@@ -8,8 +8,8 @@
 #
 # A marker immediately before a trailing carriage return matches the "(request <id>)" suffix.
 # The rename publishes the complete dashboard in one step. A command that fails on the way, such
-# as the read of the copy's last byte, ends the script at that command's status above 0 with the
-# dashboard left as it was (`set -e`).
+# as the read of the copy's last byte, ends the script at a status above 0 with the dashboard
+# left as it was and no evidence written (`set -e`).
 set -eu
 
 instruction=$1
