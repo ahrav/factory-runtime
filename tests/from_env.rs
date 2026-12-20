@@ -22,7 +22,7 @@ fn refused(var: &str) {
 #[test]
 fn the_helper_reads_the_server_from_the_environment_alone() {
     // Distinct profile values make any fallback to the client's configuration file visible.
-    let profile = env::temp_dir().join(format!("factory-runtime-{}.toml", std::process::id()));
+    let profile = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("from_env-profile.toml");
     std::fs::write(
         &profile,
         "[profile.default]\naddress = \"127.0.0.1:1\"\nnamespace = \"from-file\"\n",

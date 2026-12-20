@@ -75,6 +75,7 @@ impl Target {
             .parse()
             .map_err(|_| invalid())?;
         let plain = !host.is_empty()
+            && !self.address.contains('/')
             && port.parse::<u16>().is_ok()
             && url.username().is_empty()
             && url.password().is_none()
@@ -183,6 +184,7 @@ mod tests {
             "grpcs://h.example:7233",
             "user:secret@h.example:7233",
             "h.example/path:7233",
+            "///h.example:7233",
             "h.example:7233/",
             "h.example?q:7233",
         ] {

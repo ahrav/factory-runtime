@@ -100,7 +100,9 @@ cleanup() {
             [ "$status" -ne 0 ] || status=1
         fi
     fi
-    if ! rm -f -- "$partial" || ! rm -rf -- "$scratch"; then
+    rm -f -- "$partial" || removed=no
+    rm -rf -- "$scratch" || removed=no
+    if [ -n "${removed:-}" ]; then
         echo "check.sh: ${scratch:-$partial} was not removed" >&2
         [ "$status" -ne 0 ] || status=1
     fi
@@ -257,7 +259,7 @@ Linux/x86_64 | Linux/amd64) arch=amd64 sum=$TEMPORAL_SHA256_LINUX_AMD64 ;;
 esac
 archive_name=temporal_${TEMPORAL_VERSION}_linux_${arch}.tar.gz
 archive=$CACHE/$archive_name
-case $TMPDIR in
+case $TMPDIR/$(cd "$TMPDIR" 2>/dev/null && pwd -P) in
 *[!A-Za-z0-9/._+-]*)
     fail "TMPDIR holds a character that pg_ctl's shell command or postgresql.conf reads as" \
         "syntax; the path takes A-Z a-z 0-9 / . _ + - alone: $TMPDIR"
