@@ -33,8 +33,9 @@ repository's root, the commands stop at the first one that fails and stop the wo
     wait $request
 
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
-it starts the scripts in its own working directory. `request` starts the update and waits for its
-reply. The owner `ada` finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
+it starts the scripts in its own working directory. On SIGTERM or SIGINT it takes no new task,
+waits for the scripts it runs, reports them and ends at status 0. `request` starts the update and
+waits for its reply. The owner `ada` finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
 with the third command once it stands; the wait ends the script where the worker or `request`
 ends first. Where no answer in the owner's name comes by the duty's deadline, the instruction goes
 to the successor `lin`. Both deadlines count from the moment the server accepts the request. One
@@ -43,14 +44,17 @@ status 0 once `result.json` reads `completed` with the verifier's evidence, and 
 with the failed stage otherwise. `./check.sh` runs these commands as its whole-run case, beside
 cases of a stopped lead, of a reported success over an unchanged target, of no answer at all, of
 a failed application, of a request that waits for its worker, of a worker that starts behind the
-request's deadline and of a linked `assignments` directory; each case runs in a namespace of its
-own, and the cases run side by side.
+request's deadline, of a linked `assignments` directory and of a worker stopped over an open
+application; each case runs in a namespace of its own, and the cases run side by side.
 
-The applier runs once for a request: where it fails, or runs past its 60 seconds, the update
+The applier runs once for a request: where it fails, or runs to its 60 seconds, the update
 fails at `application`. Laying an instruction and verifying each have up to 3 attempts of 60
-seconds. Where the request's deadline passes over an open application or verification, or an
-application's 60 seconds pass while its process runs, the reply names that stage and the runtime
-stops no process, so the target can still change behind the reply. A rerun of the example in the
+seconds. The worker kills the process group of an applier or a verifier that reaches its 60
+seconds, so a hung script holds the worker no longer; an applier stopped there can leave the
+target changed in part, and a process that left the script's group runs on. Where the request's
+deadline passes over an open application or verification, the reply names that stage, and the
+stage's script runs on until it ends or reaches its 60 seconds, so the target can still change
+behind the reply. A rerun of the example in the
 same namespace takes a new id in `request.json`, in the instruction's path that the script waits
 for and in the `answer` command: `request` refuses an id whose `runs/<id>` stands beside the
 result.
