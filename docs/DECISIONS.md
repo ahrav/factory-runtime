@@ -142,7 +142,9 @@ and a wait ahead of SIGKILL.
 its arguments to `./check.sh`, which, given arguments, runs them as one
 command on the stack it started, in place of the ignored tests, with
 `TEMPORAL_ADDRESS`, `FACTORY_RUNTIME_SERVER_PID` (the server's process id) and
-`FACTORY_RUNTIME_CLUSTER` (the cluster's directory). The script's status is
+`FACTORY_RUNTIME_CLUSTER` (the cluster's directory), and with the scratch
+directory as its `TMPDIR`, so the teardown removes the command's files also
+behind an interrupt. The script's status is
 the command's, then the check that the server still runs behind it, then the
 teardown's. With no argument `./check.sh` is the gate as before, and the gate
 never runs the workload.
