@@ -130,40 +130,52 @@ const ITEM_BYTES: u64 = 256;
 
 /// What the verifier's evidence at `evidence` states: the value of its first list item
 /// `- revision: <value>`, and of its first `- found: <value>` where that is `present` or
-/// `absent`, each on a line of at most `ITEM_BYTES` bytes. It holds one such line at a time, so
-/// the evidence's size is no bound on the worker's memory, and the value travels in one payload.
-/// Evidence that cannot be read states neither.
+/// `absent`. The first line that begins with an item's name gives that item, and states none
+/// where it is longer than `ITEM_BYTES` bytes or no UTF-8 text. It holds one such line at a
+/// time, so the evidence's size is no bound on the worker's memory, and the value travels in one
+/// payload. Evidence that cannot be read to its end states neither.
 fn reading(evidence: PathBuf) -> Reading {
-    let (mut revision, mut found) = (None, None);
-    if let Ok(file) = fs::File::open(&evidence) {
-        let mut lines = BufReader::new(file);
-        let mut line = Vec::new();
-        loop {
-            line.clear();
-            match (&mut lines)
-                .take(ITEM_BYTES + 1)
-                .read_until(b'\n', &mut line)
-            {
-                Ok(0) | Err(_) => break,
-                Ok(_) if line.len() as u64 > ITEM_BYTES => {
-                    if !line.ends_with(b"\n") && lines.skip_until(b'\n').is_err() {
-                        break;
-                    }
-                    continue;
-                }
-                Ok(_) => {}
+    let unread = |evidence| Reading {
+        revision: None,
+        found: None,
+        evidence,
+    };
+    let Ok(file) = fs::File::open(&evidence) else {
+        return unread(evidence);
+    };
+    // Each item as the first line that begins with its name gives it: `Some(None)` where that
+    // line is too long, not UTF-8 text, or, for `found`, of another value.
+    let (mut revision, mut found): (Option<Option<String>>, Option<Option<String>>) = (None, None);
+    let mut lines = BufReader::new(file);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = (&mut lines)
+            .take(ITEM_BYTES + 1)
+            .read_until(b'\n', &mut line);
+        match read {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(_) => return unread(evidence),
+        }
+        let whole = line.len() as u64 <= ITEM_BYTES;
+        if !whole && !line.ends_with(b"\n") && lines.skip_until(b'\n').is_err() {
+            return unread(evidence);
+        }
+        let bytes = match line.strip_suffix(b"\n") {
+            Some(ended) => ended.strip_suffix(b"\r").unwrap_or(ended),
+            None => &line,
+        };
+        let text = std::str::from_utf8(bytes).ok().filter(|_| whole);
+        for (prefix, item) in [("- revision: ", &mut revision), ("- found: ", &mut found)] {
+            if item.is_none() && bytes.starts_with(prefix.as_bytes()) {
+                *item = Some(text.and_then(|t| t.strip_prefix(prefix)).map(str::to_owned));
             }
-            let text = String::from_utf8_lossy(&line);
-            let text = text.trim_end_matches(['\n', '\r']);
-            let value = |prefix| text.strip_prefix(prefix).map(str::to_owned);
-            revision = revision.or_else(|| value("- revision: "));
-            found =
-                found.or_else(|| value("- found: ").filter(|f| f == "present" || f == "absent"));
         }
     }
     Reading {
-        revision,
-        found,
+        revision: revision.flatten(),
+        found: found.flatten().filter(|f| f == "present" || f == "absent"),
         evidence,
     }
 }
@@ -257,11 +269,20 @@ mod tests {
         )
         .unwrap();
         let overlong = reading(over);
+        let first = dir.join("first.md");
+        let items = "- revision: r1\n- found: unknown\n- revision: r2\n- found: present\n";
+        fs::write(&first, format!("- revision: {}\n{items}", "r".repeat(300))).unwrap();
+        let first = reading(first);
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(read.revision.as_deref(), Some("r1"));
         assert_eq!(read.found.as_deref(), Some("present"));
         assert_eq!(overlong.revision, None);
         assert_eq!(overlong.found.as_deref(), Some("absent"));
+        assert_eq!(
+            (first.revision, first.found),
+            (None, None),
+            "a later item replaced the first"
+        );
     }
 
     /// When `<id>.md.tmp` is a symlink, `lay` preserves the target's contents.
