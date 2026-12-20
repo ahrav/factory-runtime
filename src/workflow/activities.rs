@@ -3,6 +3,7 @@
 
 use std::convert::identity;
 use std::fs;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -123,19 +124,45 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
     }
 }
 
+/// The most bytes of one line of the evidence that [`reading`] holds at a time: a line longer
+/// than this states no item.
+const ITEM_BYTES: u64 = 256;
+
 /// What the verifier's evidence at `evidence` states: the value of its first list item
 /// `- revision: <value>`, and of its first `- found: <value>` where that is `present` or
-/// `absent`. Evidence that cannot be read states neither.
+/// `absent`, each on a line of at most `ITEM_BYTES` bytes. It holds one such line at a time, so
+/// the evidence's size is no bound on the worker's memory, and the value travels in one payload.
+/// Evidence that cannot be read states neither.
 fn reading(evidence: PathBuf) -> Reading {
-    let text = fs::read_to_string(&evidence).unwrap_or_default();
-    let item = |name: &str| {
-        let prefix = format!("- {name}: ");
-        text.lines()
-            .find_map(|line| line.strip_prefix(&prefix).map(str::to_owned))
-    };
-    let found = item("found").filter(|found| found == "present" || found == "absent");
+    let (mut revision, mut found) = (None, None);
+    if let Ok(file) = fs::File::open(&evidence) {
+        let mut lines = BufReader::new(file);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match (&mut lines)
+                .take(ITEM_BYTES + 1)
+                .read_until(b'\n', &mut line)
+            {
+                Ok(0) | Err(_) => break,
+                Ok(_) if line.len() as u64 > ITEM_BYTES => {
+                    if !line.ends_with(b"\n") && lines.skip_until(b'\n').is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                Ok(_) => {}
+            }
+            let text = String::from_utf8_lossy(&line);
+            let text = text.trim_end_matches(['\n', '\r']);
+            let value = |prefix| text.strip_prefix(prefix).map(str::to_owned);
+            revision = revision.or_else(|| value("- revision: "));
+            found =
+                found.or_else(|| value("- found: ").filter(|f| f == "present" || f == "absent"));
+        }
+    }
     Reading {
-        revision: item("revision"),
+        revision,
         found,
         evidence,
     }
@@ -205,6 +232,36 @@ mod tests {
         let refused = owner_directory(&instruction).expect_err("a link at assignments");
         assert!(format!("{refused:?}").contains("is a link"), "{refused:?}");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The verifier's items stand behind a line of a mebibyte, and a revision longer than
+    /// `ITEM_BYTES` is not kept. Rejects a reading that copies a revision of any length into the
+    /// activity's value, which can pass the engine's payload limit (panel findings C8, C9).
+    #[test]
+    fn reading_keeps_items_of_a_bounded_length_behind_a_long_line() {
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-reading-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let long = "x".repeat(1 << 20);
+        let path = dir.join("evidence.md");
+        fs::write(
+            &path,
+            format!("# Verification\n\n> {long}\n\n- revision: r1\n- found: present\n"),
+        )
+        .unwrap();
+        let read = reading(path.clone());
+        let over = dir.join("over.md");
+        fs::write(
+            &over,
+            format!("- revision: {}\n- found: absent\n", "r".repeat(300)),
+        )
+        .unwrap();
+        let overlong = reading(over);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(read.revision.as_deref(), Some("r1"));
+        assert_eq!(read.found.as_deref(), Some("present"));
+        assert_eq!(overlong.revision, None);
+        assert_eq!(overlong.found.as_deref(), Some("absent"));
     }
 
     /// When `<id>.md.tmp` is a symlink, `lay` preserves the target's contents.
