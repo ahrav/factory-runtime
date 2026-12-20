@@ -4,7 +4,7 @@
 //! letter; the command word in small letters is what the check refuses.
 //!
 //! The tree is the one Cargo names to the running test, and a checkout is read only as git
-//! lists it.
+//! lists it. The tests of the commit hook, `hooks/pre-commit`, run it on a scratch repository.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -235,6 +235,49 @@ fn lay(root: &Path, files: &[(&str, &str)]) {
     }
 }
 
+/// Holds `command`'s git to the repository of its own directory and to git's defaults: it
+/// reads no configuration of the user or of the host, and none of the variables by which a
+/// git around the test run, as around a hook, names its own repository and index.
+fn alone(command: &mut Command) -> &mut Command {
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_COMMON_DIR",
+    ] {
+        command.env_remove(name);
+    }
+    command
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+}
+
+/// Runs git with `args` in the scratch `repository` and fails the test where git fails.
+fn git(repository: &Path, args: &[&str]) {
+    let output = alone(Command::new("git").current_dir(repository).args(args))
+        .output()
+        .expect("git runs");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Runs the tree's commit hook where git runs it, at the top of `repository`'s work tree, and
+/// returns its status and the lines of its error stream.
+fn hook(repository: &Path) -> (Option<i32>, Vec<String>) {
+    let output = alone(Command::new(tree().join("hooks/pre-commit")).current_dir(repository))
+        .output()
+        .expect("the hook runs");
+    let lines = String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .map(String::from)
+        .collect();
+    (output.status.code(), lines)
+}
+
 /// Runs `the_tree_holds_no_python` alone in a second process of this test binary, with `root`
 /// named as Cargo names the tree to a running test. Returns whether the test passed, and what
 /// the process printed.
@@ -315,4 +358,40 @@ fn a_tree_that_does_not_stand_fails_the_check_with_the_tree_named() {
         printed.contains(&format!("{} is no directory", root.display())),
         "{printed}"
     );
+}
+
+/// The hook reads the staged names from git. In its plain listing git puts a name with a
+/// letter outside ASCII, or with a double quote, between quotes, which hides the name's end;
+/// two of the names here are of that kind.
+#[test]
+fn the_hook_refuses_each_staged_python_name_and_passes_the_others() {
+    let kept = [
+        ("kept.sh", "#!/bin/sh\necho done\n"),
+        ("notes/py", "prose\n"),
+        ("requirements.md", "prose\n"),
+    ];
+    let refused = [
+        ("na\u{ef}ve.py", "print(1)\n"),
+        ("we\"ird.py", "print(1)\n"),
+        ("tools/count.py", "print(1)\n"),
+        ("deep/requirements-dev.txt", "\n"),
+        ("pyproject.toml", "\n"),
+    ];
+    let repository = made("hook", &kept);
+    git(&repository, &["init", "--quiet"]);
+    git(&repository, &["add", "--all"]);
+    let passed = hook(&repository);
+    lay(&repository, &refused);
+    git(&repository, &["add", "--all"]);
+    let (status, lines) = hook(&repository);
+    fs::remove_dir_all(&repository).expect("the directory removed");
+
+    assert_eq!(passed, (Some(0), Vec::new()), "no Python name is staged");
+    assert_eq!(status, Some(1), "{lines:?}");
+    assert!(lines[0].starts_with("pre-commit: "), "{lines:?}");
+    let mut listed: Vec<&str> = lines[1..].iter().map(String::as_str).collect();
+    listed.sort_unstable();
+    let mut expected: Vec<&str> = refused.iter().map(|(name, _)| *name).collect();
+    expected.sort_unstable();
+    assert_eq!(listed, expected);
 }
