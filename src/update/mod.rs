@@ -1,5 +1,5 @@
 //! The files and the processes of one dashboard update: the versioned request and result files,
-//! the two instructions rendered from a request, and the local process runner.
+//! the three instructions rendered from a request, and the local process runner. commentlint: allow(JUDGE)
 
 mod format;
 mod instruction;

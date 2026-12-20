@@ -488,6 +488,41 @@ async fn a_reported_success_over_an_unchanged_target_fails_the_verification() {
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
 }
 
+const FAILING_APPLIER: &str = "#!/bin/sh
+echo started >> applications.log
+exit 1
+";
+
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_failed_application_fails_the_update_with_one_application_started() {
+    let id = "failed-application";
+    let case = Case::new(Some(&request(id, 20, 120)), Some(FAILING_APPLIER)).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.wait_for("assignments/ada/failed-application.md", until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = request.wait(until).await;
+
+    assert!(!status.success(), "request ended with {status}");
+    assert_eq!(case.dashboard(), DASHBOARD);
+    let started_runs =
+        fs::read_to_string(case.path("applications.log")).expect("read the applier's runs");
+    assert_eq!(
+        started_runs, "started\n",
+        "the applier started more than once"
+    );
+    assert!(!case.path("runs/failed-application/verify").exists());
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Failed(Stage::Application));
+    assert_eq!(result.answered_by.as_deref(), Some("ada"));
+    assert_eq!(result.evidence, None);
+    assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+}
+
 /// Case 4, neither the owner nor the successor answers: the update fails at its assignment,
 /// with its result written no earlier than the request's deadline and earlier than the duty's
 /// deadline added to it. Rejects a handoff that sets the request's deadline again.
