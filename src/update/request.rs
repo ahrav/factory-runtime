@@ -20,14 +20,15 @@ pub struct Request {
 }
 
 impl Request {
-    /// Reads the request file at `path`, refusing another version, a missing field, an unknown
-    /// field and a value outside the rules, each by the field's name. Its relative paths are
+    /// Reads the request file at `path`, refusing another version, a missing field, a repeated
+    /// field, an unknown field and a value outside the rules, each by the field's name; a
+    /// string with a NUL in it is a value outside the rules. Its relative paths are
     /// read against the directory that holds it and come out absolute. Since the target's path
     /// stands in the instructions as one line of text, a target that, read so, is not UTF-8 or
     /// holds a line break is refused as a value of `target`.
     ///
-    /// The resolved `result` path must be UTF-8 text and name a file outside the writer's
-    /// staging names.
+    /// The resolved `result` path must be UTF-8 text and end with a file name outside the
+    /// writer's staging names, not with `/` or `/.`.
     ///
     /// The reader opens `path` as the caller names it and reads it whole, with no bound on its
     /// size and no check of its type: a FIFO there blocks the read until a writer opens it, and

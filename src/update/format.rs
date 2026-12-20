@@ -13,14 +13,16 @@ pub(crate) const VERSION: u64 = 0;
 /// Why a request or result file was refused, or could not be read or written.
 #[derive(Debug)]
 pub enum FormatError {
-    /// The file could not be read or written.
+    /// The file could not be read or written, or its path names no result: a path that ends
+    /// with `/` or `/.`, or a file name with the writer's staging prefix.
     Io { path: PathBuf, source: io::Error },
     /// A failure to parse the bytes as one JSON object in UTF-8.
     Json(serde_json::Error),
     /// A field is missing, repeated, unknown, or holds a value outside the format's rules.
     Field { field: String, problem: String },
-    /// A file other than this result stands at the path already: another result, or a file that
-    /// reads as no result. This writer leaves it in place; its durability is its own writer's.
+    /// An entry other than this result stands at the path already: another result, a file that
+    /// reads as no result, or an entry other than a regular file, such as a symbolic link, a
+    /// directory or a pipe. This writer leaves it in place; its durability is its own writer's.
     Stands { path: PathBuf },
 }
 

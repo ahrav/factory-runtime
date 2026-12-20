@@ -47,7 +47,8 @@ pub struct UpdateResult {
     /// assignment failed.
     pub answered_by: Option<String>,
     /// The absolute path of the verifier's evidence; `None` where no verification ran, and
-    /// possibly where the verification failed.
+    /// possibly where the verification failed. The file holds the path as text, so
+    /// [`UpdateResult::write`] refuses a path that is not UTF-8.
     pub evidence: Option<PathBuf>,
 }
 
@@ -90,7 +91,8 @@ fn no_result_name(path: &Path) -> FormatError {
 }
 
 impl UpdateResult {
-    /// Reads the result file at `path` by the request's rules. It also refuses a `failed` outcome
+    /// Reads the result file at `path` by the request's rules, a repeated field and a string
+    /// with a NUL in it refused among them. It also refuses a `failed` outcome
     /// with no `failed_stage` and a `completed` one with one; a `completed` one with no evidence;
     /// an answer where the assignment failed and none where it passed; evidence where the update
     /// failed ahead of its verification; and an evidence path that is not absolute. A path that

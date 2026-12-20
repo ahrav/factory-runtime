@@ -3,9 +3,10 @@
 
 use super::request::Request;
 
-/// The applier's instruction: a heading, a sentence, and the list `- request: <id>`,
-/// `- target: <absolute target directory>`, `- change: <change>`, in that order, each value
-/// written verbatim from the request. A command reads each value as the text after its prefix.
+/// The applier's instruction: a heading, a paragraph of two sentences, and the list
+/// `- request: <id>`, `- target: <absolute target directory>`, `- change: <change>`, in that
+/// order, each value written verbatim from the request. A command reads each value as the text
+/// after its prefix.
 pub fn applier_instruction(request: &Request) -> String {
     render(
         request,
