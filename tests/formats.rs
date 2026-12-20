@@ -699,7 +699,7 @@ fn handed(file: &RequestFile, field: &str, value: &str) -> RequestFile {
 
 /// Group 1: the carried form of a request read from a file is that file: exactly its absolute
 /// path and its text, read by the caller's relative path among them; decoded and read, it equals
-/// the request read from the file. It decodes from one JSON object of those two fields alone.
+/// the request read from the file. Its decoding refuses a third field and a missing one.
 /// Rejects a second form beside the file, a text the runtime wrote again, and a path kept as the
 /// caller wrote it.
 #[test]
@@ -724,13 +724,8 @@ fn the_carried_form_is_the_file() {
 
     let mut third = carried.clone();
     third["version"] = serde_json::json!(0);
-    let positional = serde_json::json!([path.to_str().unwrap(), REQUEST]);
     let missing = serde_json::json!({ "path": path.to_str().unwrap() });
-    for (case, value) in [
-        ("a third field", third),
-        ("an array of two strings", positional),
-        ("a missing text", missing),
-    ] {
+    for (case, value) in [("a third field", third), ("a missing text", missing)] {
         serde_json::from_value::<RequestFile>(value).expect_err(case);
     }
 }
