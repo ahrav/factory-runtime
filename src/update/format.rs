@@ -18,7 +18,8 @@ pub enum FormatError {
     Json(serde_json::Error),
     /// A field is missing, unknown, or holds a value outside the format's rules.
     Field { field: String, problem: String },
-    /// A different result stands at the path already. The first result stays.
+    /// A file other than this result stands at the path already: another result, or a file that
+    /// reads as no result. It stays.
     Stands { path: PathBuf },
 }
 
@@ -56,7 +57,7 @@ impl fmt::Display for FormatError {
             FormatError::Stands { path } => {
                 write!(
                     f,
-                    "{}: a different result stands there already",
+                    "{}: another file stands there already and stays",
                     path.display()
                 )
             }
@@ -64,15 +65,9 @@ impl fmt::Display for FormatError {
     }
 }
 
-impl error::Error for FormatError {
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
-        match self {
-            FormatError::Io { source, .. } => Some(source),
-            FormatError::Json(source) => Some(source),
-            _ => None,
-        }
-    }
-}
+/// `Display` prints the inner error, so `source` gives none: a reporter that walks the chain
+/// prints each message once.
+impl error::Error for FormatError {}
 
 /// A refusal of the field `field`.
 pub(crate) fn refuse(field: &str, problem: impl Into<String>) -> FormatError {
@@ -129,8 +124,7 @@ impl Fields {
         }
     }
 
-    /// Refuses a field that no rule took. The fields are held in the order of their names, so
-    /// this names the first unknown field in that order.
+    /// Refuses a field that no rule took, naming one of them.
     pub(crate) fn finish(self) -> Result<(), FormatError> {
         match self.0.keys().next() {
             Some(name) => Err(refuse(name, "unknown field")),
@@ -150,7 +144,7 @@ pub(crate) fn check_id(id: &str) -> Result<(), FormatError> {
     } else {
         Err(refuse(
             "id",
-            format!("expected letters, digits, - and _ alone, found {id:?}"),
+            format!("expected ASCII letters, digits, - and _ alone, found {id:?}"),
         ))
     }
 }

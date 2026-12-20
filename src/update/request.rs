@@ -22,19 +22,26 @@ pub struct Request {
 impl Request {
     /// Reads the request file at `path`, refusing another version, a missing field, an unknown
     /// field and a value outside the rules, each by the field's name. Its relative paths are
-    /// read against the directory that holds it and come out absolute.
+    /// read against the directory that holds it and come out absolute. Since the target's path
+    /// stands in the instructions as one line of text, a directory whose path is not UTF-8 or
+    /// holds a line break is refused with [`FormatError::Io`].
     pub fn read(path: &Path) -> Result<Self, FormatError> {
         let text = fs::read_to_string(path).map_err(|source| FormatError::io(path, source))?;
         let mut fields = Fields::parse(&text)?;
         let path = std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
         let base = path.parent().unwrap_or(Path::new("/"));
-        if base.to_str().is_none() {
-            let problem = io::Error::new(ErrorKind::InvalidData, "the directory is no UTF-8 text");
-            return Err(FormatError::io(base, problem));
+        if base.to_str().is_none_or(|text| text.contains(['\n', '\r'])) {
+            let problem = "the directory's path is not one line of UTF-8 text";
+            return Err(FormatError::io(
+                base,
+                io::Error::new(ErrorKind::InvalidData, problem),
+            ));
         }
         let id = fields.string("id")?;
         check_id(&id)?;
-        let target = resolve(base, "target", fields.string("target")?)?;
+        let target = fields.string("target")?;
+        one_line("target", &target)?;
+        let target = base.join(target);
         let change = fields.string("change")?;
         one_line("change", &change)?;
         let owner = fields.string("owner")?;
@@ -50,10 +57,13 @@ impl Request {
         if duty_deadline_seconds >= deadline_seconds {
             return Err(refuse(
                 "duty_deadline_seconds",
-                format!("expected fewer than {deadline_seconds}, found {duty_deadline_seconds}"),
+                format!(
+                    "expected fewer than deadline_seconds ({}), found {}",
+                    deadline_seconds, duty_deadline_seconds
+                ),
             ));
         }
-        let result = resolve(base, "result", fields.string("result")?)?;
+        let result = base.join(fields.string("result")?);
         fields.finish()?;
         Ok(Request {
             id,
@@ -67,7 +77,7 @@ impl Request {
         })
     }
 
-    /// The request's id: letters, digits, `-` and `_` alone.
+    /// The request's id: ASCII letters, digits, `-` and `_` alone.
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -107,12 +117,6 @@ impl Request {
     pub fn result(&self) -> &Path {
         &self.result
     }
-}
-
-/// Reads `value` against `base`. The path stands in the instructions as one line of text.
-fn resolve(base: &Path, field: &str, value: String) -> Result<PathBuf, FormatError> {
-    one_line(field, &value)?;
-    Ok(base.join(value))
 }
 
 /// Refuses a value that would end its line in an instruction's list.

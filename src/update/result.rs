@@ -35,17 +35,19 @@ pub enum Outcome {
 }
 
 /// The reply to one request. The file's `live_adoption` is no field of this type: every result
-/// file reads `pending`, so no file grants a use of the runtime. A completed result needs an
-/// answer and evidence; [`UpdateResult::write`] refuses what [`UpdateResult::read`] would refuse.
+/// file reads `pending`, so no file grants a use of the runtime. The outcome binds the other
+/// fields as [`UpdateResult::read`] states; [`UpdateResult::write`] refuses what `read` would
+/// refuse.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateResult {
     /// The request's id.
     pub id: String,
     pub outcome: Outcome,
-    /// The name whose answer was accepted; `None` where nobody answered.
+    /// The name whose answer was accepted; `None` where nobody answered, which is where the
+    /// assignment failed.
     pub answered_by: Option<String>,
-    /// The path of the verifier's evidence; `None` where no verification ran, and possibly where
-    /// the verification failed.
+    /// The absolute path of the verifier's evidence; `None` where no verification ran, and
+    /// possibly where the verification failed.
     pub evidence: Option<PathBuf>,
 }
 
@@ -69,8 +71,9 @@ static TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
 impl UpdateResult {
     /// Reads the result file at `path` by the request's rules. It also refuses a `failed` outcome
-    /// with no `failed_stage`, a `completed` one with a `failed_stage` or with no answer or no
-    /// evidence, and evidence where the update failed ahead of its verification.
+    /// with no `failed_stage` and a `completed` one with one; a `completed` one with no evidence;
+    /// an answer where the assignment failed and none where it passed; evidence where the update
+    /// failed ahead of its verification; and an evidence path that is not absolute.
     pub fn read(path: &Path) -> Result<Self, FormatError> {
         let text = fs::read_to_string(path).map_err(|source| FormatError::io(path, source))?;
         Self::parse(&text)
@@ -104,11 +107,20 @@ impl UpdateResult {
         };
         let answered_by = fields.optional_string("answered_by")?;
         let evidence = fields.optional_string("evidence")?.map(PathBuf::from);
-        if outcome == Outcome::Completed && answered_by.is_none() {
-            return Err(refuse(
-                "answered_by",
-                "missing where the outcome is completed",
-            ));
+        match (outcome, &answered_by) {
+            (Outcome::Failed(Stage::Assignment), Some(_)) => {
+                return Err(refuse("answered_by", "present where the assignment failed"))
+            }
+            (Outcome::Failed(Stage::Assignment), None) | (_, Some(_)) => {}
+            (_, None) => {
+                return Err(refuse(
+                    "answered_by",
+                    "missing where an answer was accepted",
+                ))
+            }
+        }
+        if evidence.as_deref().is_some_and(|path| !path.is_absolute()) {
+            return Err(refuse("evidence", "expected an absolute path"));
         }
         if outcome == Outcome::Completed && evidence.is_none() {
             return Err(refuse("evidence", "missing where the outcome is completed"));
@@ -144,7 +156,10 @@ impl UpdateResult {
     /// it. Where a result stands at `path` already, an equal one counts as written and a
     /// different one, or a file that does not read as a result, is refused with
     /// [`FormatError::Stands`]. Before it returns `Ok`, the writer syncs the directory, so the
-    /// name stands after a crash too. A writer that crashes can leave its temporary file behind.
+    /// name stands after a crash too. The directory must exist, and its own name in its parent
+    /// is the caller's to make durable. An `Err` other than a refusal can leave the result at
+    /// `path`, with its directory's sync unproven. A writer that crashes can leave its temporary
+    /// file behind.
     pub fn write(&self, path: &Path) -> Result<(), FormatError> {
         let text = self.render()?;
         // The reader's rules bind the writer: a result the reader would refuse is never written.
@@ -170,13 +185,13 @@ impl UpdateResult {
         }
     }
 
-    /// What stands at `path`.
+    /// What stands at `path`. Bytes that are not UTF-8 read as no result.
     fn standing(&self, path: &Path) -> Result<Standing, FormatError> {
-        match fs::read_to_string(path) {
-            Ok(text) if Self::parse(&text).is_ok_and(|standing| standing == *self) => {
-                Ok(Standing::Equal)
-            }
-            Ok(_) => Ok(Standing::Different),
+        match fs::read(path) {
+            Ok(bytes) => match String::from_utf8(bytes).ok().map(|text| Self::parse(&text)) {
+                Some(Ok(standing)) if standing == *self => Ok(Standing::Equal),
+                _ => Ok(Standing::Different),
+            },
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(Standing::Absent),
             Err(error) => Err(FormatError::io(path, error)),
         }
@@ -212,8 +227,11 @@ impl UpdateResult {
 
 /// What stands at a result's path.
 enum Standing {
+    /// No file.
     Absent,
+    /// A file that reads equal to the result being written.
     Equal,
+    /// Another result, or a file that reads as no result.
     Different,
 }
 
@@ -224,32 +242,32 @@ fn create_temporary(path: &Path, text: &str) -> Result<PathBuf, FormatError> {
     let name = path
         .file_name()
         .ok_or_else(|| FormatError::io(path, ErrorKind::InvalidInput.into()))?;
-    loop {
+    let (temporary, mut file) = loop {
         let temporary = path.with_file_name(format!(
             ".{}.{}-{}.tmp",
             name.to_string_lossy(),
             std::process::id(),
             TEMPORARY.fetch_add(1, Ordering::Relaxed)
         ));
-        let mut file = match OpenOptions::new()
+        match OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temporary)
         {
-            Ok(file) => file,
+            Ok(file) => break (temporary, file),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(FormatError::io(&temporary, error)),
-        };
-        return match file
-            .write_all(text.as_bytes())
-            .and_then(|()| file.sync_all())
-        {
-            Ok(()) => Ok(temporary),
-            Err(error) => {
-                let _ = fs::remove_file(&temporary);
-                Err(FormatError::io(&temporary, error))
-            }
-        };
+        }
+    };
+    match file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        Ok(()) => Ok(temporary),
+        Err(error) => {
+            let _ = fs::remove_file(&temporary);
+            Err(FormatError::io(&temporary, error))
+        }
     }
 }
 

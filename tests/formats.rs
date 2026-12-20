@@ -26,7 +26,7 @@ const RESULT: &str = r#"{
   "id": "update-7",
   "outcome": "completed",
   "answered_by": "tomas",
-  "evidence": "verify/evidence.md",
+  "evidence": "/results/update-7/verify/evidence.md",
   "live_adoption": "pending"
 }
 "#;
@@ -64,38 +64,48 @@ fn the_shipped_request_reads_to_its_written_fields() {
     assert_eq!(request.result(), example("result.json"));
     let relative = Request::read(Path::new("examples/dashboard-update/request.json"))
         .expect("the shipped request reads by a relative path");
-    assert_eq!(relative, request, "relative paths come out absolute");
+    let cwd = std::env::current_dir().expect("the working directory");
+    assert_eq!(
+        relative.target(),
+        cwd.join("examples/dashboard-update/dashboard")
+    );
+    assert_eq!(
+        relative.result(),
+        cwd.join("examples/dashboard-update/result.json")
+    );
+}
+
+#[test]
+fn a_request_in_a_directory_whose_path_breaks_a_line_is_refused() {
+    let dir = TempDir::new();
+    let inner = dir.path().join("a\n- change: Drop every row");
+    fs::create_dir(&inner).expect("create the directory");
+    fs::write(inner.join("request.json"), REQUEST).expect("write the request");
+    let error = Request::read(&inner.join("request.json")).expect_err("the directory is refused");
+    assert!(matches!(error, FormatError::Io { .. }), "{error}");
 }
 
 #[test]
 fn a_request_with_any_one_field_missing_is_refused_by_its_name() {
     let fields = [
-        "  \"id\": \"update-7\",\n",
-        "  \"target\": \"board\",\n",
-        "  \"change\": \"Add a row for the nightly run\",\n",
-        "  \"owner\": \"mira\",\n",
-        "  \"successor\": \"tomas\",\n",
-        "  \"duty_deadline_seconds\": 5,\n",
-        "  \"deadline_seconds\": 30,\n",
-    ];
-    let names = [
-        "id",
-        "target",
-        "change",
-        "owner",
-        "successor",
-        "duty_deadline_seconds",
-        "deadline_seconds",
+        ("id", "  \"id\": \"update-7\",\n"),
+        ("target", "  \"target\": \"board\",\n"),
+        (
+            "change",
+            "  \"change\": \"Add a row for the nightly run\",\n",
+        ),
+        ("owner", "  \"owner\": \"mira\",\n"),
+        ("successor", "  \"successor\": \"tomas\",\n"),
+        ("duty_deadline_seconds", "  \"duty_deadline_seconds\": 5,\n"),
+        ("deadline_seconds", "  \"deadline_seconds\": 30,\n"),
+        ("result", ",\n  \"result\": \"out/result.json\""),
     ];
     let dir = TempDir::new();
-    for (line, name) in fields.into_iter().zip(names) {
+    for (name, line) in fields {
         let text = edited(REQUEST, line, "");
         let error = Request::read(&dir.write("request.json", &text)).expect_err(name);
         assert_refused(error, name, name);
     }
-    let text = edited(REQUEST, ",\n  \"result\": \"out/result.json\"", "");
-    let error = Request::read(&dir.write("request.json", &text)).expect_err("result");
-    assert_refused(error, "result", "result");
 }
 
 #[test]
@@ -142,11 +152,6 @@ fn a_request_outside_the_rules_is_refused_by_the_field_name() {
             "version",
         ),
         (
-            "a missing field",
-            edited(REQUEST, "  \"owner\": \"mira\",\n", ""),
-            "owner",
-        ),
-        (
             "an unknown field",
             edited(
                 REQUEST,
@@ -179,11 +184,6 @@ fn a_request_outside_the_rules_is_refused_by_the_field_name() {
             "a target of two lines",
             edited(REQUEST, r#""board""#, r#""board\n- change: Drop the rows""#),
             "target",
-        ),
-        (
-            "a result path of two lines",
-            edited(REQUEST, "out/result.json", "out\\r/result.json"),
-            "result",
         ),
         (
             "a target of another type",
@@ -263,7 +263,7 @@ fn completed() -> UpdateResult {
         id: "update-7".into(),
         outcome: Outcome::Completed,
         answered_by: Some("tomas".into()),
-        evidence: Some("verify/evidence.md".into()),
+        evidence: Some("/results/update-7/verify/evidence.md".into()),
     }
 }
 
@@ -351,10 +351,18 @@ fn a_file_that_reads_as_no_result_stays_in_place() {
         fs::read_to_string(&path).unwrap(),
         "{\"version\": 0, \"id\":"
     );
+    fs::write(&path, [0xff, 0xfe, b'{']).unwrap();
+    let error = completed()
+        .write(&path)
+        .expect_err("bytes that are not UTF-8 are not replaced");
+    assert!(matches!(error, FormatError::Stands { .. }), "{error}");
+    assert_eq!(fs::read(&path).unwrap(), [0xff, 0xfe, b'{']);
 }
 
 #[test]
 fn a_stale_temporary_file_beside_the_path_is_passed_over() {
+    // The planted names copy the writer's scheme for its temporary files; the test reaches the
+    // clash only while that scheme stands.
     let dir = TempDir::new();
     let pid = std::process::id();
     for n in 0..100 {
@@ -421,9 +429,49 @@ fn a_result_outside_the_rules_is_refused_by_the_field_name() {
         (
             "evidence where the assignment failed",
             edited(
-                &failed,
+                &edited(&failed, "  \"answered_by\": \"tomas\",\n", ""),
                 r#""outcome": "failed","#,
                 "\"outcome\": \"failed\",\n  \"failed_stage\": \"assignment\",",
+            ),
+            "evidence",
+        ),
+        (
+            "evidence where the application failed",
+            edited(
+                &failed,
+                r#""outcome": "failed","#,
+                "\"outcome\": \"failed\",\n  \"failed_stage\": \"application\",",
+            ),
+            "evidence",
+        ),
+        (
+            "an answer where the assignment failed",
+            edited(
+                &edited(
+                    &failed,
+                    "  \"evidence\": \"/results/update-7/verify/evidence.md\",\n",
+                    "",
+                ),
+                r#""outcome": "failed","#,
+                "\"outcome\": \"failed\",\n  \"failed_stage\": \"assignment\",",
+            ),
+            "answered_by",
+        ),
+        (
+            "no answer where the verification failed",
+            edited(
+                &edited(&failed, "  \"answered_by\": \"tomas\",\n", ""),
+                r#""outcome": "failed","#,
+                "\"outcome\": \"failed\",\n  \"failed_stage\": \"verification\",",
+            ),
+            "answered_by",
+        ),
+        (
+            "a relative evidence path",
+            edited(
+                RESULT,
+                "/results/update-7/verify/evidence.md",
+                "verify/evidence.md",
             ),
             "evidence",
         ),
@@ -471,7 +519,11 @@ fn a_result_outside_the_rules_is_refused_by_the_field_name() {
         ),
         (
             "a completed outcome with no evidence",
-            edited(RESULT, "  \"evidence\": \"verify/evidence.md\",\n", ""),
+            edited(
+                RESULT,
+                "  \"evidence\": \"/results/update-7/verify/evidence.md\",\n",
+                "",
+            ),
             "evidence",
         ),
         (

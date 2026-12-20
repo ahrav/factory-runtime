@@ -21,8 +21,9 @@ const OUTPUT_BYTES: usize = 16 * 1024;
 /// Why a run did not pass.
 #[derive(Debug)]
 pub enum RunError {
-    /// The command held no word, or the directory, the instruction, the pipe, the start of the
-    /// process or the wait for it failed.
+    /// The command held no word, or the creation of the directory, the writing of the
+    /// instruction, the removal of an earlier evidence file, the pipe, the start of the process
+    /// or the wait for it failed.
     Io(io::Error),
     /// The process ended without a passed run.
     Failed(Failure),
@@ -59,14 +60,9 @@ impl fmt::Display for RunError {
     }
 }
 
-impl std::error::Error for RunError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            RunError::Io(error) => Some(error),
-            RunError::Failed(_) => None,
-        }
-    }
-}
+/// `Display` prints the inner error, so `source` gives none: a reporter that walks the chain
+/// prints each message once.
+impl std::error::Error for RunError {}
 
 /// Runs `command`, a list of words with no shell, on `instruction`. The runner creates `dir`
 /// where it is missing, writes the instruction to `instruction.md` there, and removes an

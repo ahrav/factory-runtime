@@ -138,10 +138,16 @@ fn verify_fails_over_a_target_that_holds_the_line_twice_or_without_the_change() 
             "another change",
             format!("{DASHBOARD}- Hide the builds (request dashboard-update-1)\n"),
         ),
-        ("a line that runs past the marker", format!("{DASHBOARD}{LINE}0\n")),
+        (
+            "a line that runs past the marker",
+            format!("{DASHBOARD}{LINE}0\n"),
+        ),
         (
             "the change inside a longer one",
-            format!("{DASHBOARD}- Show the count of builds that passed this week and last (request dashboard-update-1)\n"),
+            format!(
+                "{DASHBOARD}{}\n",
+                LINE.replace("this week", "this week and last")
+            ),
         ),
     ];
     for (case, target) in targets {
@@ -169,6 +175,19 @@ fn apply_and_verify_tell_a_lookalike_id_apart() {
     dir.write("dashboard/dashboard.md", &lookalike);
     apply(&dir, &request, "apply").expect("the applier passes");
     assert_eq!(dashboard(&dir), format!("{lookalike}{LINE}\n"));
+    verify(&dir, &request).expect("the verifier passes");
+}
+
+/// A line that names the request's marker in its middle, not at its end.
+const MID_LINE: &str = "- See the notes of (request dashboard-update-1) for the history";
+
+#[test]
+fn a_marker_in_the_middle_of_a_line_is_no_line_of_the_request() {
+    let (dir, request) = shipped_request();
+    let noted = format!("{DASHBOARD}{MID_LINE}\n");
+    dir.write("dashboard/dashboard.md", &noted);
+    apply(&dir, &request, "apply").expect("the applier passes");
+    assert_eq!(dashboard(&dir), format!("{noted}{LINE}\n"));
     verify(&dir, &request).expect("the verifier passes");
 }
 
