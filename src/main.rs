@@ -96,6 +96,13 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         }
         Err(e) => return Err(format!("{}: {e}", path.display())),
     }
+    let runs = request.runs();
+    if runs.symlink_metadata().is_ok() {
+        return Err(format!(
+            "{}: the runs of this id stand beside the result",
+            runs.display()
+        ));
+    }
     let client = connect().await?;
     let options = WorkflowStartOptions::new(TASK_QUEUE, request.id())
         .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)

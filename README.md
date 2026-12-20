@@ -50,7 +50,8 @@ seconds. Where the request's deadline passes over an open application or verific
 application's 60 seconds pass while its process runs, the reply names that stage and the runtime
 stops no process, so the target can still change behind the reply. A rerun of the example in the
 same namespace takes a new id in `request.json`, in the instruction's path that the script waits
-for and in the `answer` command.
+for and in the `answer` command: `request` refuses an id whose `runs/<id>` stands beside the
+result.
 
 The worker runs every update that a client of its namespace starts, with the worker's own
 permissions and at the paths the request names, so its Temporal server admits trusted clients

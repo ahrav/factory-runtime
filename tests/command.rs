@@ -50,6 +50,19 @@ fn request_refuses_a_file_that_stands_at_the_result_path() {
 }
 
 #[test]
+fn request_refuses_an_id_whose_runs_stand_beside_the_result() {
+    let (dir, file) = request(r#""ada""#, r#""ada""#);
+    fs::create_dir_all(dir.path().join("runs/dashboard-update-1")).expect("lay earlier runs");
+    let output = run(&["request", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("the runs of this id stand beside the result"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn a_missing_request_file_is_named_once() {
     let dir = TempDir::new();
     let file = dir.path().join("missing.json");
