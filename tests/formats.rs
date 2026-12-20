@@ -156,6 +156,14 @@ fn a_request_reads_its_relative_paths_against_its_directory() {
     );
     let request = Request::read(&dir.write("absolute.json", &absolute)).expect("the request reads");
     assert_eq!(request.target(), elsewhere);
+    let reply = dir.path().join("replies/result.json");
+    let absolute = edited(
+        REQUEST,
+        r#""out/result.json""#,
+        &format!("{:?}", reply.to_str().unwrap()),
+    );
+    let request = Request::read(&dir.write("absolute.json", &absolute)).expect("the request reads");
+    assert_eq!(request.result(), reply);
 }
 
 #[test]
@@ -177,6 +185,11 @@ fn a_request_outside_the_rules_is_refused_by_the_field_name() {
             "version",
         ),
         (
+            "a version of null",
+            edited(REQUEST, r#""version": 0"#, r#""version": null"#),
+            "version",
+        ),
+        (
             "a later version with a field of its own",
             edited(
                 REQUEST,
@@ -193,6 +206,20 @@ fn a_request_outside_the_rules_is_refused_by_the_field_name() {
                 "\"version\": 0,\n  \"priority\": 2,",
             ),
             "priority",
+        ),
+        (
+            "an unknown field of null",
+            edited(
+                REQUEST,
+                r#""version": 0,"#,
+                "\"version\": 0,\n  \"priority\": null,",
+            ),
+            "priority",
+        ),
+        (
+            "a field named in another case",
+            edited(REQUEST, r#""owner""#, r#""Owner""#),
+            "owner",
         ),
         (
             "an id with a path separator",
@@ -281,6 +308,15 @@ fn a_request_outside_the_rules_is_refused_by_the_field_name() {
                 REQUEST,
                 r#""deadline_seconds": 30"#,
                 r#""deadline_seconds": 1e400"#,
+            ),
+            "deadline_seconds",
+        ),
+        (
+            "a deadline as text",
+            edited(
+                REQUEST,
+                r#""deadline_seconds": 30"#,
+                r#""deadline_seconds": "30""#,
             ),
             "deadline_seconds",
         ),
@@ -388,6 +424,15 @@ fn a_repeated_field_is_refused_by_its_name_and_version_first() {
             "id",
         ),
         (
+            "an id repeated with one value in a request of this version",
+            edited(
+                REQUEST,
+                r#""id": "update-7","#,
+                "\"id\": \"update-7\",\n  \"id\": \"update-7\",",
+            ),
+            "id",
+        ),
+        (
             "a repeated id in a request of another version",
             edited(
                 &edited(REQUEST, r#""version": 0"#, r#""version": 1"#),
@@ -436,6 +481,61 @@ fn an_id_of_every_allowed_class_reads_unchanged() {
     let text = edited(REQUEST, r#""update-7""#, r#""Up_date-7""#);
     let request = Request::read(&dir.write("request.json", &text)).expect("the request reads");
     assert_eq!(request.id(), "Up_date-7");
+}
+
+/// The id rule lists what an id may hold, not what it may not: every other ASCII character is
+/// refused, in a request and in a result. A rule that refused only path separators, dots and
+/// white space would read `up:date-7` as an id.
+#[test]
+fn an_id_with_any_other_ascii_character_is_refused() {
+    let allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let dir = TempDir::new();
+    for c in (0..=127u8)
+        .map(char::from)
+        .filter(|&c| !allowed.contains(c))
+    {
+        let id = serde_json::to_string(&format!("up{c}date-7")).unwrap();
+        let text = edited(REQUEST, r#""update-7""#, &id);
+        let error = Request::read(&dir.write("request.json", &text)).expect_err(&id);
+        assert_refused(error, "id", &id);
+        let text = edited(RESULT, r#""update-7""#, &id);
+        let error = UpdateResult::read(&dir.write("result.json", &text)).expect_err(&id);
+        assert_refused(error, "id", &id);
+    }
+}
+
+/// The duty deadline stands below the deadline: one second below reads, where the equal one
+/// is refused. A reader that compared one off would refuse this request.
+#[test]
+fn a_duty_deadline_one_second_below_the_deadline_reads() {
+    let dir = TempDir::new();
+    let text = edited(
+        REQUEST,
+        r#""duty_deadline_seconds": 5"#,
+        r#""duty_deadline_seconds": 29"#,
+    );
+    let request = Request::read(&dir.write("request.json", &text)).expect("the request reads");
+    assert_eq!(request.duty_deadline_seconds(), 29);
+    assert_eq!(request.deadline_seconds(), 30);
+}
+
+/// A file is one JSON object. A reader that took the first object of a stream would read a
+/// file of this version ahead of whatever follows it, a later version's object among it.
+#[test]
+fn text_behind_the_object_is_refused_as_json() {
+    let dir = TempDir::new();
+    for behind in ["{\"version\": 1}\n", "x\n"] {
+        let request = Request::read(&dir.write("request.json", &format!("{REQUEST}{behind}")));
+        assert!(
+            matches!(request, Err(FormatError::Json(_))),
+            "{behind:?}: {request:?}"
+        );
+        let result = UpdateResult::read(&dir.write("result.json", &format!("{RESULT}{behind}")));
+        assert!(
+            matches!(result, Err(FormatError::Json(_))),
+            "{behind:?}: {result:?}"
+        );
+    }
 }
 
 fn completed() -> UpdateResult {
@@ -487,16 +587,45 @@ fn a_different_result_leaves_the_first_in_place() {
         .write(&path)
         .expect("the first result is written");
     let first = fs::read(&path).unwrap();
-    let other = UpdateResult {
-        outcome: Outcome::Failed(Stage::Verification),
-        ..completed()
-    };
-    let error = other
-        .write(&path)
-        .expect_err("a different result is refused");
-    assert!(matches!(error, FormatError::Stands { .. }), "{error}");
-    assert_eq!(fs::read(&path).unwrap(), first);
-    assert_eq!(names(dir.path()), ["result.json"], "after the refusal");
+    let others = [
+        (
+            "another outcome",
+            UpdateResult {
+                outcome: Outcome::Failed(Stage::Verification),
+                ..completed()
+            },
+        ),
+        (
+            "another request's id",
+            UpdateResult {
+                id: "update-8".into(),
+                ..completed()
+            },
+        ),
+        (
+            "another answer",
+            UpdateResult {
+                answered_by: Some("mira".into()),
+                ..completed()
+            },
+        ),
+        (
+            "other evidence",
+            UpdateResult {
+                evidence: Some("/results/update-7/verify-again/evidence.md".into()),
+                ..completed()
+            },
+        ),
+    ];
+    for (case, other) in others {
+        let error = other.write(&path).expect_err(case);
+        assert!(
+            matches!(error, FormatError::Stands { .. }),
+            "{case}: {error}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), first, "{case}");
+        assert_eq!(names(dir.path()), ["result.json"], "{case}");
+    }
     completed()
         .write(&path)
         .expect("an equal result counts as written");
@@ -515,6 +644,61 @@ fn a_different_result_leaves_the_first_in_place() {
         .expect_err("evidence spelled with a trailing slash is another result");
     assert!(matches!(error, FormatError::Stands { .. }), "{error}");
     assert_eq!(fs::read_to_string(&path).unwrap(), slashed);
+}
+
+/// Tells this test binary, run again as a child under a limit on the size of a file, where
+/// to write its result.
+const LIMITED_WRITE: &str = "FACTORY_RUNTIME_TEST_LIMITED_WRITE";
+
+/// A result whose text runs far past the limit of the child's write.
+fn long_result() -> UpdateResult {
+    UpdateResult {
+        evidence: Some(format!("/results/{}evidence.md", "verify/".repeat(16 * 1024)).into()),
+        ..completed()
+    }
+}
+
+/// "Whole or not at all" where the write fails midway, as on a full disk. The test runs itself
+/// again as a child whose files the system cuts at a few KiB (`ulimit -f`, with the signal of
+/// the limit ignored so that the write ends in an error): the write of the long result takes
+/// its first part and then fails. A writer that wrote at the path itself would leave that part
+/// there as the result; this one leaves no entry in the directory. The same write with no
+/// limit then passes, so the limit alone kept the child's result out.
+#[test]
+fn a_write_that_fails_midway_leaves_no_result() {
+    if let Some(path) = std::env::var_os(LIMITED_WRITE) {
+        let code = match long_result().write(Path::new(&path)) {
+            Err(FormatError::Io { source, .. }) if source.kind() == ErrorKind::FileTooLarge => 3,
+            _ => 4,
+        };
+        std::process::exit(code);
+    }
+    let dir = TempDir::new();
+    let path = dir.path().join("result.json");
+    let child = std::process::Command::new("sh")
+        .args(["-c", r#"trap '' XFSZ && ulimit -f 8 && exec "$@""#, "sh"])
+        .arg(std::env::current_exe().expect("the path of this test binary"))
+        .args(["--exact", "a_write_that_fails_midway_leaves_no_result"])
+        .env(LIMITED_WRITE, &path)
+        .output()
+        .expect("run this test again as a child");
+    assert_eq!(
+        child.status.code(),
+        Some(3),
+        "the child's write failed at the limit: {child:?}"
+    );
+    assert_eq!(
+        names(dir.path()),
+        Vec::<String>::new(),
+        "neither a part of the result nor a staging file stays"
+    );
+    long_result()
+        .write(&path)
+        .expect("the same write with no limit passes");
+    assert_eq!(
+        UpdateResult::read(&path).expect("the result reads"),
+        long_result()
+    );
 }
 
 #[test]
@@ -537,6 +721,13 @@ fn a_file_that_reads_as_no_result_stays_in_place() {
     assert!(matches!(error, FormatError::Stands { .. }), "{error}");
     assert_eq!(fs::read(&path).unwrap(), [0xff, 0xfe, b'{']);
     assert_eq!(names(dir.path()), ["result.json"], "after the bytes");
+    fs::write(&path, "").unwrap();
+    let error = completed()
+        .write(&path)
+        .expect_err("an empty file is not replaced");
+    assert!(matches!(error, FormatError::Stands { .. }), "{error}");
+    assert_eq!(fs::read(&path).unwrap(), b"");
+    assert_eq!(names(dir.path()), ["result.json"], "after the empty file");
 }
 
 #[cfg(unix)]
@@ -737,6 +928,11 @@ fn a_result_outside_the_rules_is_refused_by_the_field_name() {
         (
             "no version",
             edited(RESULT, "\"version\": 0,\n", ""),
+            "version",
+        ),
+        (
+            "a version of null",
+            edited(RESULT, r#""version": 0"#, r#""version": null"#),
             "version",
         ),
         (

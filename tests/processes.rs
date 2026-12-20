@@ -122,14 +122,28 @@ fn apply_then_verify_changes_the_target_once_and_quotes_the_line() {
     assert!(evidence.contains(&format!("> {LINE}\n")), "{evidence}");
 }
 
+/// Each verification reads the target: behind a passed one, a target that lost the line fails.
+/// A verifier that kept the answer of an earlier attempt would pass again.
+#[test]
+fn a_verification_behind_a_passed_one_reads_the_target_again() {
+    let (dir, request) = shipped_request();
+    apply(&dir, &request, "apply").expect("the applier passes");
+    verify(&dir, &request).expect("the verifier passes");
+    dir.write("dashboard/dashboard.md", DASHBOARD);
+    let failure = failure(verify(&dir, &request));
+    assert_eq!(failure.status.code(), Some(1));
+    assert_eq!(dashboard(&dir), DASHBOARD);
+}
+
 #[test]
 fn the_instructions_give_the_request_the_target_and_the_change() {
     let (dir, request) = shipped_request();
     let target = dir.path().join("dashboard");
-    for instruction in [
-        applier_instruction(&request),
-        verifier_instruction(&request),
+    for (instruction, heading) in [
+        (applier_instruction(&request), "# Apply the change"),
+        (verifier_instruction(&request), "# Verify the change"),
     ] {
+        assert_eq!(instruction.lines().next(), Some(heading));
         let items: Vec<&str> = instruction
             .lines()
             .filter(|line| line.starts_with("- "))
@@ -195,6 +209,22 @@ fn apply_twice_then_verify_leaves_the_line_once() {
     assert_eq!(dashboard(&dir), format!("{DASHBOARD}{LINE}\n"));
 }
 
+/// The request's line is found wherever it stands. An applier that looked at the last line
+/// alone would append a second line behind another request's.
+#[test]
+fn a_second_application_behind_another_requests_line_leaves_the_line_once() {
+    let (dir, request) = shipped_request();
+    apply(&dir, &request, "apply").expect("the first application passes");
+    assert_eq!(dashboard(&dir), format!("{DASHBOARD}{LINE}\n"));
+    let later = format!("{DASHBOARD}{LINE}\n- Show the queue length (request later-update)\n");
+    dir.write("dashboard/dashboard.md", &later);
+    let second = apply(&dir, &request, "apply-again").expect("the second application passes");
+    let second = fs::read_to_string(second).expect("read the second evidence");
+    assert!(second.contains("left as it was"), "{second}");
+    assert_eq!(dashboard(&dir), later);
+    verify(&dir, &request).expect("the verifier passes");
+}
+
 #[test]
 fn verify_fails_over_a_target_that_holds_the_line_twice_or_without_the_change() {
     let targets = [
@@ -222,6 +252,11 @@ fn verify_fails_over_a_target_that_holds_the_line_twice_or_without_the_change() 
                 LINE.replace("this week", "this week and last")
             ),
         ),
+        (
+            "the change behind other text",
+            format!("{DASHBOARD}{}\n", LINE.replacen("- ", "- Never ", 1)),
+        ),
+        ("the line indented", format!("{DASHBOARD}  {LINE}\n")),
     ];
     for (case, target) in targets {
         let (dir, request) = shipped_request();
@@ -239,12 +274,21 @@ fn apply_puts_the_line_on_a_line_of_its_own() {
     apply(&dir, &request, "apply").expect("the applier passes");
     assert_eq!(dashboard(&dir), format!("# Dashboard\n{LINE}\n"));
     verify(&dir, &request).expect("the verifier passes");
+    // An empty dashboard has no last line to end: the line is its first.
+    dir.write("dashboard/dashboard.md", "");
+    apply(&dir, &request, "apply-to-empty").expect("the applier passes");
+    assert_eq!(dashboard(&dir), format!("{LINE}\n"));
+    verify(&dir, &request).expect("the verifier passes");
 }
 
+/// An id is told apart to its last character and by its case.
 #[test]
 fn apply_and_verify_tell_a_lookalike_id_apart() {
     let (dir, request) = shipped_request();
-    let lookalike = format!("{DASHBOARD}- Show the open builds (request dashboard-update-10)\n");
+    let lookalike = format!(
+        "{DASHBOARD}- Show the open builds (request dashboard-update-10)\n\
+         - Show the closed builds (request Dashboard-Update-1)\n"
+    );
     dir.write("dashboard/dashboard.md", &lookalike);
     apply(&dir, &request, "apply").expect("the applier passes");
     assert_eq!(dashboard(&dir), format!("{lookalike}{LINE}\n"));
@@ -430,7 +474,7 @@ fn a_change_with_shell_and_printf_characters_reaches_the_target_as_written() {
   "version": 0,
   "id": "special-1",
   "target": "dashboard",
-  "change": "Count 100%s of \"builds\" & a \\n $HOME *  twice",
+  "change": "  Count 100%s of \"builds\" & a \\n $HOME *  twice ",
   "owner": "ada",
   "successor": "lin",
   "duty_deadline_seconds": 20,
@@ -446,8 +490,38 @@ fn a_change_with_shell_and_printf_characters_reaches_the_target_as_written() {
     assert_eq!(
         dashboard(&dir),
         format!(
-            "{DASHBOARD}- Count 100%s of \"builds\" & a \\n $HOME *  twice (request special-1)\n"
+            "{DASHBOARD}-   Count 100%s of \"builds\" & a \\n $HOME *  twice  (request special-1)\n"
         )
+    );
+}
+
+/// The paths of the target, the instruction and the evidence reach each script as one word,
+/// whatever they hold. A script that named one of them unquoted would split it at its spaces.
+#[test]
+fn paths_with_spaces_and_shell_characters_reach_each_script_as_one_word() {
+    let dir = TempDir::new();
+    let board = dir.path().join("the board; $HOME *").join("dashboard.md");
+    fs::create_dir(board.parent().unwrap()).unwrap();
+    fs::write(&board, DASHBOARD).unwrap();
+    let shipped = fs::read_to_string(example("request.json")).expect("read the shipped request");
+    let named = r#""target": "dashboard""#;
+    assert!(shipped.contains(named), "{shipped}");
+    let path = dir.write(
+        "request.json",
+        &shipped.replace(named, r#""target": "the board; $HOME *""#),
+    );
+    let request = Request::read(&path).expect("the request reads");
+    apply(&dir, &request, "the first; $HOME *").expect("the first application passes");
+    apply(&dir, &request, "the second; $HOME *").expect("the second application passes");
+    run(
+        &script(&example("verify.sh")),
+        &verifier_instruction(&request),
+        &dir.path().join("the check; $HOME *"),
+    )
+    .expect("the verifier passes");
+    assert_eq!(
+        fs::read_to_string(&board).unwrap(),
+        format!("{DASHBOARD}{LINE}\n")
     );
 }
 
@@ -583,21 +657,53 @@ fn evidence_with_a_status_above_0_is_a_failure() {
     ));
     assert_eq!(failure.status.code(), Some(3));
     assert!(failure.evidence_written);
-    assert!(RunError::Failed(failure).to_string().contains("status: 3"));
+    let shown = RunError::Failed(failure).to_string();
+    assert!(shown.contains("status: 3"), "{shown}");
+    assert!(!shown.contains("wrote no evidence"), "{shown}");
 }
 
+/// The runner holds no retry: a command that fails was started once, whichever way it failed.
+#[test]
+fn a_command_that_fails_is_started_once() {
+    let dir = TempDir::new();
+    let starts = dir.path().join("starts");
+    let cases = [
+        (
+            "a status above 0",
+            r#"echo started >>"$1"; printf 'Done.\n' >"$3"; exit 3"#,
+        ),
+        ("no evidence", r#"echo started >>"$1""#),
+    ];
+    for (case, script) in cases {
+        let command: [OsString; 5] = [
+            "sh".into(),
+            "-c".into(),
+            script.into(),
+            "sh".into(),
+            starts.clone().into(),
+        ];
+        failure(run(&command, "# Fail\n", &dir.path().join("stage")));
+        assert_eq!(fs::read_to_string(&starts).unwrap(), "started\n", "{case}");
+        fs::remove_file(&starts).unwrap();
+    }
+}
+
+/// Nothing of an earlier run in the directory stands in for this run's: not its evidence, not
+/// its output, not its instruction. A runner with one log or one instruction for the directory
+/// would carry the earlier run's lines.
 #[test]
 fn evidence_of_an_earlier_run_does_not_pass_for_this_one() {
     let dir = TempDir::new();
     let earlier = run(
-        &words(r#"printf 'Passed.\n' >"$1""#),
+        &words(r#"echo earlier; printf 'Passed.\n' >"$1""#),
         "# An earlier run\n",
         dir.path(),
     )
     .expect("the earlier run passes");
-    let failure = failure(run(&words("exit 0"), "# Do nothing\n", dir.path()));
+    let failure = failure(run(&words(r#"cat "$0""#), "# Do nothing\n", dir.path()));
     assert!(!failure.evidence_written);
     assert_ne!(failure.evidence, earlier);
+    assert_eq!(failure.output, "# Do nothing");
     assert_eq!(fs::read_to_string(earlier).unwrap(), "Passed.\n");
 }
 
@@ -680,6 +786,17 @@ fn a_failure_carries_the_last_lines_of_the_output_in_the_order_written() {
         .flat_map(|i| [format!("out {i}"), format!("err {i}")])
         .collect();
     assert_eq!(failure.output, expected.join("\n"));
+    let shown = RunError::Failed(failure).to_string();
+    assert!(shown.ends_with(&expected.join("\n")), "{shown}");
+}
+
+/// Output that is not UTF-8 is carried with its bytes replaced, not dropped.
+#[test]
+fn a_failure_carries_output_outside_utf_8_with_its_bytes_replaced() {
+    let dir = TempDir::new();
+    let script = r"printf 'caf\351\n'; echo closed >&2; exit 4";
+    let failure = failure(run(&words(script), "# Talk\n", dir.path()));
+    assert_eq!(failure.output, "caf\u{fffd}\nclosed");
 }
 
 #[test]
