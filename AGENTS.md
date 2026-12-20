@@ -15,9 +15,7 @@ verify a change, or write a pull request's body.
 ### Decisions
 
 Read `docs/DECISIONS.md` before you merge, deploy, change the tracker, or
-commit to a cost, and `docs/SPEND.md` before you commit to a cost. An entry
-that says it holds over this file does where it narrows what this file grants.
-No entry widens a grant or holds over the Hard limits.
+commit to a cost, and `docs/SPEND.md` before you commit to a cost.
 
 ## Ownership and autonomy
 
