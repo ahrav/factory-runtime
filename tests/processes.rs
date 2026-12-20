@@ -298,9 +298,9 @@ fn verify_fails_over_a_target_that_holds_the_line_twice_or_without_the_change() 
 
 /// The verifier's two items, run through the runner: over a dashboard with the request's line,
 /// `- found: present` and the revision that `sha256sum` gives for the file; with no such line,
-/// `- found: absent` and status 1; with the line twice, or a line of the request that is not
-/// the change, status 1 and no finding. Rejects a revision that is not the file's checksum, and
-/// a finding stated for an unclear target.
+/// `- found: absent` and status 1; with the line twice, a line of the request that is not the
+/// change, or a NUL byte in the request's line, status 1 and no finding. Rejects a revision that
+/// is not the file's checksum, and a finding stated for an unclear target.
 #[test]
 fn the_verifier_states_the_dashboards_revision_and_what_it_found() {
     let other = "- Hide the builds (request dashboard-update-1)";
@@ -309,6 +309,12 @@ fn the_verifier_states_the_dashboards_revision_and_what_it_found() {
         (DASHBOARD.to_owned(), Some(1), Some("absent")),
         (format!("{DASHBOARD}{LINE}\n{LINE}\n"), Some(1), None),
         (format!("{DASHBOARD}{other}\n"), Some(1), None),
+        // A NUL byte in the line of the request: a dashboard the verifier cannot read as text.
+        (
+            format!("{DASHBOARD}{}\0{}\n", &LINE[..10], &LINE[10..]),
+            Some(1),
+            None,
+        ),
     ];
     for (target, status, found) in targets {
         let (dir, request) = shipped_request();
@@ -508,6 +514,11 @@ fn a_target_with_no_dashboard_fails_each_script() {
     let verified = failure(verify(&dir, &request));
     assert_eq!(verified.status.code(), Some(1));
     assert!(verified.evidence_written);
+    let evidence = fs::read_to_string(&verified.evidence).unwrap();
+    assert!(
+        !evidence.contains("- found: "),
+        "a finding with no dashboard: {evidence}"
+    );
 }
 
 /// The shell drops a NUL byte from the text of a command substitution, so a script that read

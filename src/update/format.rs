@@ -1,5 +1,5 @@
 //! The reading rules that the request and the result share: one JSON object whose `version` is 0,
-//! read field by field so that every refusal names its field.
+//! read field by field so that every refusal names its field; and the RFC 3339 form of a moment.
 
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{error, fmt, io};
 
-/// The one version of both formats. The value 0 marks them as unstable until the first release.
+/// The one version of the request, the result and the record. The value 0 marks them as
+/// unstable until the first release.
 pub(crate) const VERSION: u64 = 0;
 
 /// Why a request or result file was refused, or could not be read or written.

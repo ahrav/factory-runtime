@@ -93,7 +93,8 @@ events:
 - `accepted_at`: the workflow's start time as the engine recorded it; both deadlines count from
   it.
 - `state`: `held` while a stage is open, `closed` once the result is fixed.
-- `holder`: who holds the duty: the owner, and the successor from the task that hands it on.
+- `holder`: who holds the duty: the owner, and the successor from the task of the duty's timer,
+  or from the task of the successor's answer that counted where that task came first.
 - `authority_version`: the duty's authority version, which reads 1 in this increment.
 - `versions`: each version with its holder, its cause (`accepted`) and when the record took it.
 - `successor`: whom the duty's deadline hands the duty to.

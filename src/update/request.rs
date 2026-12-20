@@ -12,10 +12,10 @@ use std::{fmt, fs, io};
 pub(crate) const ASSIGNMENTS: &str = "assignments";
 /// The directory of the stages' attempts that the runtime lays beside the result.
 pub(crate) const RUNS: &str = "runs";
-/// The names of the application's and the verification's directories under `runs/<id>/`. The
-/// runner numbers each run's directory under them, `attempt-<n>`, so a retry and a run that is
-/// still alive never share one.
+/// The name of the application's directory under `runs/<id>/`. The runner numbers each run's
+/// directory under it, `attempt-<n>`, so a retry and a run that is still alive never share one.
 pub(crate) const APPLY: &str = "apply";
+/// The name of the verification's directory under `runs/<id>/`, numbered as the application's.
 pub(crate) const VERIFY: &str = "verify";
 /// The reader refuses `deadline_seconds` values above 100 years of 365 days each.
 const MAX_DEADLINE_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;

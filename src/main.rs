@@ -1,7 +1,7 @@
-//! The binary `factory-runtime`: the worker, the request and the answer of one dashboard update.
+//! The binary `factory-runtime`: the worker, the request, the answer and the record of one
+//! dashboard update.
 
-use std::fs::File;
-use std::io::Write;
+use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -184,29 +184,26 @@ async fn answer(id: &str, name: &str) -> Result<ExitCode, String> {
 /// Where the server knows no such id, where no worker answers within `RECORD_TIMEOUT`, or where
 /// the update refused its request, it ends above status 0 and writes nothing.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
+    let mut staged = out
+        .file_name()
+        .ok_or("the --out path names no file")?
+        .to_owned();
+    staged.push(format!(".{}.tmp", std::process::id()));
+    let staged = out.with_file_name(staged);
     let client = connect().await?;
     let handle = client.get_workflow_handle::<DashboardUpdate>(id);
     let query = handle.query(DashboardUpdate::record, (), WorkflowQueryOptions::default());
     let text = tokio::time::timeout(RECORD_TIMEOUT, query)
         .await
-        .map_err(|_| {
-            let seconds = RECORD_TIMEOUT.as_secs();
-            format!("no worker gave the record of request {id} in {seconds} seconds")
-        })?
+        .map_err(|_| format!("no worker gave the record of request {id} in {RECORD_TIMEOUT:?}"))?
         .map_err(|e| format!("no record of request {id}: {e}"))?;
-    let name = out.file_name().ok_or("the --out path names no file")?;
-    let mut staged = name.to_owned();
-    staged.push(format!(".{}.tmp", std::process::id()));
-    let staged = out.with_file_name(staged);
-    let mut file = File::create_new(&staged).map_err(|e| format!("{}: {e}", staged.display()))?;
-    let written = file
-        .write_all(text.as_bytes())
-        .and_then(|()| std::fs::rename(&staged, out));
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&staged);
-        return Err(format!("{}: {e}", out.display()));
+    let written = fs::write(&staged, text)
+        .map_err(|e| format!("{}: {e}", staged.display()))
+        .and_then(|()| fs::rename(&staged, out).map_err(|e| format!("{}: {e}", out.display())));
+    if written.is_err() {
+        let _ = fs::remove_file(&staged);
     }
-    Ok(ExitCode::SUCCESS)
+    written.map(|()| ExitCode::SUCCESS)
 }
 
 async fn connect() -> Result<Client, String> {

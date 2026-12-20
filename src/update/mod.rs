@@ -14,7 +14,7 @@ mod runner;
 pub use format::{rfc3339, FormatError};
 pub use instruction::{applier_instruction, assignment_instruction, verifier_instruction};
 pub use request::{Request, RequestFile};
-pub(crate) use request::{APPLY, ASSIGNMENTS, VERIFY};
+pub(crate) use request::{APPLY, VERIFY};
 pub(crate) use result::publish_once;
 pub use result::{Outcome, Stage, UpdateResult};
 pub use runner::{run, Failure, RunError};

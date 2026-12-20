@@ -196,6 +196,11 @@ struct Rules {
     ends: Vec<(Stage, SystemTime)>,
     /// How the reply ended: whether the result is written.
     replied: Option<bool>,
+    /// Whose instructions stand, in the order of their layings' ends.
+    stood: Vec<&'static str>,
+    /// How each action ended, the application's and then the verification's: `open` from the
+    /// task that opens its stage.
+    outcomes: Vec<&'static str>,
 }
 
 impl Rules {
@@ -253,11 +258,18 @@ impl Rules {
         let fail = |evidence| Some(Err((stage, evidence)));
         match event {
             Event::Due(Deadline::Request) => self.ended = fail(None),
-            Event::Answer(name) if self.counts(name, t) => self.counted = Some(name.clone()),
+            Event::Answer(name) if self.counts(name, t) => {
+                self.counted = Some(name.clone());
+                self.outcomes.push("open");
+            }
             Event::Laid { name, ok } if stage == Stage::Assignment => {
                 if name == self.turn() && !self.laid {
                     self.laid = *ok;
                     self.ended = if *ok { None } else { fail(None) };
+                    if *ok {
+                        let turn = self.turn();
+                        self.stood.push(turn);
+                    }
                 }
             }
             Event::Due(Deadline::Duty) if stage == Stage::Assignment && !self.handed => {
@@ -266,8 +278,11 @@ impl Rules {
             Event::Applied(ended) if stage == Stage::Application => {
                 self.applied = ended.is_ok();
                 self.ended = if ended.is_ok() { None } else { fail(None) };
+                self.outcomes = vec![if ended.is_ok() { "completed" } else { "failed" }];
+                self.outcomes.extend(ended.is_ok().then_some("open"));
             }
             Event::Verified(ended) if stage == Stage::Verification => {
+                self.outcomes[1] = if ended.is_ok() { "completed" } else { "failed" };
                 let ended = ended.clone().map(|read| read.evidence);
                 let ended = ended.map_err(|read| (stage, read.map(|read| read.evidence)));
                 self.ended = Some(ended);
@@ -340,6 +355,16 @@ fn hold(
     }
     if out_after["holder"] != rules.holds() {
         return Err("the record's holder is not the one the rules give");
+    }
+    let list = |field: &str, key: &str| -> Vec<Value> {
+        let entries = out_after[field].as_array().cloned().unwrap_or_default();
+        entries.iter().map(|entry| entry[key].clone()).collect()
+    };
+    if list("instructions", "to") != rules.stood || list("actions", "outcome") != rules.outcomes {
+        return Err("the instructions or the actions' outcomes are not the ones the rules give");
+    }
+    if list("actions", "kind") != ["apply", "verify"][..rules.outcomes.len()] {
+        return Err("the actions are not an application and then a verification");
     }
     if *event == Event::Due(Deadline::Duty) && was.stage() == Some(Stage::Assignment) {
         let lay = Open::Lay(SUCCESSOR.to_owned());

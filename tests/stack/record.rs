@@ -1,17 +1,18 @@
 //! The record read out by the `record` command at three moments of one update, against what
-//! stands outside it: the instruction files, the result file and the dashboard's checksum. At
-//! each moment two read-outs are equal byte for byte, and the request, the acceptance's time and
-//! the successor are equal at all three. With the worker stopped, `record` writes nothing.
-//! Rejects a record kept beside the acting state, a time taken at the read, and a file written
-//! with no worker.
+//! stands outside it: the engine's start time, the instruction files, the evidence files, the
+//! result file and the dashboard's checksum. At each moment two read-outs are equal byte for
+//! byte, and the request, the acceptance's time, the versions and the successor are equal at all
+//! three. With the worker stopped, `record` writes nothing. Rejects a record kept beside the
+//! acting state, a time taken at the read, and a file written with no worker.
 
 use super::*;
+use factory_runtime::update::rfc3339;
 use serde_json::Value;
 
 /// Reads the record of `id` into `record.json` until `ready` holds of it, then once more into
-/// the same file, and returns the read-out, which the second read gives byte for byte, as no
-/// event reaches the update between the two. The case fails where `ready` does not hold at
-/// `until`.
+/// `again.json`, and returns the read-out, which the second read gives byte for byte, as no
+/// event reaches the update between the two ahead of `until`. The case fails where `ready` does
+/// not hold at `until`.
 async fn read_out(case: &Case, id: &str, ready: impl Fn(&Value) -> bool, until: Instant) -> Value {
     loop {
         let (status, bytes) = case.record(id, "record.json", until).await;
@@ -19,11 +20,15 @@ async fn read_out(case: &Case, id: &str, ready: impl Fn(&Value) -> bool, until: 
         let bytes = bytes.expect("the record's file stands");
         let out: Value = serde_json::from_slice(&bytes).expect("the record is one JSON object");
         if ready(&out) {
-            let (status, again) = case.record(id, "record.json", until).await;
+            let (status, again) = case.record(id, "again.json", until).await;
             assert!(status.success(), "record ended with {status}");
+            assert!(
+                Instant::now() < until,
+                "the second read-out came behind {until:?}"
+            );
+            let again = again.expect("the second read-out's file stands");
             assert_eq!(
-                again,
-                Some(bytes),
+                again, bytes,
                 "two read-outs with no event between them differ"
             );
             return out;
@@ -42,9 +47,9 @@ fn laid(out: &Value, name: &str) -> bool {
     instructions.is_some_and(|laid| laid.iter().any(|instruction| instruction["to"] == name))
 }
 
-/// The instruction to `name` in the read-out, which holds the first version and names the
+/// Holds that the read-out's instruction to `name` is under the first version and names the
 /// instruction file of the case's directory, which stands.
-fn instruction<'a>(case: &Case, out: &'a Value, name: &str, id: &str) -> &'a Value {
+fn instruction(case: &Case, out: &Value, name: &str, id: &str) {
     let laid = out["instructions"].as_array().expect("the instructions");
     let instruction = laid
         .iter()
@@ -54,7 +59,6 @@ fn instruction<'a>(case: &Case, out: &'a Value, name: &str, id: &str) -> &'a Val
     assert_eq!(instruction["file"], file.to_str().expect("a UTF-8 path"));
     assert_eq!(instruction["version"], 1);
     assert!(file.is_file(), "the instruction's file does not stand");
-    instruction
 }
 
 /// The SHA-256 of the file `path`, as `sha256sum` gives it.
@@ -71,7 +75,7 @@ fn sha256(path: &Path) -> String {
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_result() {
     let id = "read-out";
-    let mut case = Case::new(Some(&request(id, 4, 30)), None).await;
+    let mut case = Case::new(Some(&request(id, 4, 60)), None).await;
     let (duty, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;
@@ -83,10 +87,12 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
     assert_eq!(owner["state"], "held");
     assert_eq!(owner["holder"], "ada");
     assert_eq!(owner["authority_version"], 1);
-    let accepted = serde_json::json!([
-        { "version": 1, "holder": "ada", "cause": "accepted", "at": owner["accepted_at"] }
+    let accepted = rfc3339(case.accepted(id, until).await);
+    assert_eq!(owner["accepted_at"], accepted);
+    let versions = serde_json::json!([
+        { "version": 1, "holder": "ada", "cause": "accepted", "at": accepted }
     ]);
-    assert_eq!(owner["versions"], accepted);
+    assert_eq!(owner["versions"], versions);
     instruction(&case, &owner, "ada", id);
     let file = case.path("request.json");
     assert_eq!(
@@ -108,6 +114,9 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
     assert_eq!(successor["authority_version"], 1);
     instruction(&case, &successor, "ada", id);
     instruction(&case, &successor, "lin", id);
+    let awaited = serde_json::json!({ "kind": "answer", "name": "lin" });
+    let open = successor["open"].as_array().expect("what is open");
+    assert!(open.contains(&awaited), "{successor}");
 
     assert!(case.answer(id, "lin", until).await.success());
     let status = request.wait(until).await;
@@ -121,17 +130,18 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
     let actions = closed["actions"].as_array().expect("the actions");
     assert_eq!(actions.len(), 2, "{closed}");
     for (action, kind) in actions.iter().zip(["apply", "verify"]) {
-        assert_eq!(action["action"], kind);
+        assert_eq!(action["kind"], kind);
         assert_eq!(action["holder"], "lin");
-        assert_eq!(action["end"], "completed");
-        let evidence = action["evidence"].as_str().expect("the evidence");
-        assert!(Path::new(evidence).is_file(), "{evidence} does not stand");
+        assert_eq!(action["outcome"], "completed");
+        let evidence = case.path(&format!("runs/{id}/{kind}/attempt-1/evidence.md"));
+        assert_eq!(action["evidence"], evidence.to_str().expect("a UTF-8 path"));
+        assert!(evidence.is_file(), "{} does not stand", evidence.display());
     }
     let revision = sha256(&case.path("dashboard/dashboard.md"));
     assert_eq!(actions[1]["revision"], revision);
     assert_eq!(closed["target_revision"], revision);
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
-    for field in ["request", "accepted_at", "successor"] {
+    for field in ["request", "accepted_at", "versions", "successor"] {
         assert_eq!(owner[field], successor[field], "{field}");
         assert_eq!(owner[field], closed[field], "{field}");
     }

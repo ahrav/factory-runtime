@@ -1,6 +1,7 @@
 //! The activities of the dashboard update: each touches files or runs a process, outside the
 //! replayed workflow code.
 
+use std::convert::identity;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,10 +11,10 @@ use temporalio_macros::activities;
 use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::ApplicationFailure;
 
-use crate::update::record::{Found, Reading};
+use crate::update::record::Reading;
 use crate::update::{
     applier_instruction, assignment_instruction, publish_once, run, verifier_instruction,
-    FormatError, Request, RequestFile, RunError, Stage, UpdateResult, APPLY, ASSIGNMENTS, VERIFY,
+    FormatError, Request, RequestFile, RunError, Stage, UpdateResult, APPLY, VERIFY,
 };
 
 /// The activities, with the two commands the worker runs them on.
@@ -56,8 +57,8 @@ impl Activities {
                 ApplicationFailure::non_retryable(refused),
             ));
         }
-        owner_directory(directory(request), &input.name)?;
         let path = request.instruction(&input.name);
+        owner_directory(&path)?;
         Ok(lay(&path, &assignment_instruction(request, &input.name))?)
     }
 
@@ -69,12 +70,7 @@ impl Activities {
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(file)?;
         let dir = stage_directory(&request, APPLY)?;
-        run_stage(
-            &self.apply,
-            &applier_instruction(&request),
-            &dir,
-            |evidence| evidence,
-        )
+        run_stage(&self.apply, &applier_instruction(&request), &dir, identity)
     }
 
     /// Returns what the verifier's evidence states, which a failure carries as well where the
@@ -137,20 +133,12 @@ fn reading(evidence: PathBuf) -> Reading {
         text.lines()
             .find_map(|line| line.strip_prefix(&prefix).map(str::to_owned))
     };
-    let found = match item("found").as_deref() {
-        Some("present") => Some(Found::Present),
-        Some("absent") => Some(Found::Absent),
-        _ => None,
-    };
+    let found = item("found").filter(|found| found == "present" || found == "absent");
     Reading {
         revision: item("revision"),
         found,
         evidence,
     }
-}
-
-fn directory(request: &Request) -> &Path {
-    request.result().parent().unwrap_or(Path::new("/"))
 }
 
 /// Each activity reads the file it is handed by the one reader, [`Request::parse`], then holds
@@ -161,15 +149,14 @@ fn admit(file: RequestFile) -> Result<Request, FormatError> {
     Ok(request)
 }
 
-/// The activity reports a non-retryable failure if `beside/assignments` or
-/// `beside/assignments/<name>` is a link.
-fn owner_directory(beside: &Path, name: &str) -> Result<PathBuf, ActivityError> {
-    let assignments = beside.join(ASSIGNMENTS);
-    let owner = assignments.join(name);
-    for dir in [&assignments, &owner] {
+/// The activity reports a non-retryable failure if the directory of the instruction file
+/// `instruction`, `assignments/<name>`, or the `assignments` directory above it is a link.
+fn owner_directory(instruction: &Path) -> Result<(), ActivityError> {
+    let owner = instruction.parent().unwrap_or(Path::new("/"));
+    for dir in [owner.parent().unwrap_or(owner), owner] {
         refuse_link(dir)?;
     }
-    Ok(owner)
+    Ok(())
 }
 
 /// The activity reports a non-retryable failure if `dir`, read without following a link, is a
@@ -212,12 +199,10 @@ mod tests {
             std::env::temp_dir().join(format!("factory-runtime-owner-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         fs::create_dir(dir.join("elsewhere")).unwrap();
-        assert_eq!(
-            owner_directory(&dir, "ada").unwrap(),
-            dir.join("assignments").join("ada")
-        );
+        let instruction = dir.join("assignments").join("ada").join("update-7.md");
+        owner_directory(&instruction).unwrap();
         std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("assignments")).unwrap();
-        let refused = owner_directory(&dir, "ada").expect_err("a link at assignments");
+        let refused = owner_directory(&instruction).expect_err("a link at assignments");
         assert!(format!("{refused:?}").contains("is a link"), "{refused:?}");
         fs::remove_dir_all(&dir).unwrap();
     }

@@ -1,6 +1,7 @@
 //! The result file: the one reply to a request, written once.
 
 use super::format::{check_id, refuse, Fields, FormatError, VERSION};
+use super::record::Ended;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
@@ -268,13 +269,8 @@ impl UpdateResult {
     }
 
     /// The result of the request `id` that ended as `ended`, with `answered_by` the name whose
-    /// answer counted: the verifier's evidence, or the failed stage with the evidence that the
-    /// verifier's last attempt reported. A failed assignment names no answer.
-    pub fn of(
-        id: &str,
-        answered_by: Option<String>,
-        ended: Result<PathBuf, (Stage, Option<PathBuf>)>,
-    ) -> UpdateResult {
+    /// answer counted, which a failed assignment leaves out.
+    pub fn of(id: &str, answered_by: Option<String>, ended: Ended) -> UpdateResult {
         let (outcome, evidence) = match ended {
             Ok(evidence) => (Outcome::Completed, Some(evidence)),
             Err((stage, evidence)) => (Outcome::Failed(stage), evidence),

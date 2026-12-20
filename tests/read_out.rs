@@ -12,7 +12,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use factory_runtime::update::record::{self, Event, Found, Reading, Record};
+use factory_runtime::update::record::{self, Event, Reading, Record};
 use factory_runtime::update::{rfc3339, Request, RequestFile};
 
 /// The request's text, one line, as its file holds it.
@@ -41,12 +41,12 @@ const APPLYING: &str = r#"{
   "successor": "lin",
   "open": [
     {
-      "action": "timer",
+      "kind": "timer",
       "deadline": "request",
       "due": "2027-01-01T00:02:00.000Z"
     },
     {
-      "action": "apply",
+      "kind": "apply",
       "evidence": "/updates/runs/form-1/apply"
     }
   ],
@@ -74,11 +74,11 @@ const APPLYING: &str = r#"{
   "actions": [
     {
       "number": 1,
-      "action": "apply",
+      "kind": "apply",
       "holder": "ada",
       "version": 1,
       "started_at": "2027-01-01T00:00:02.000Z",
-      "end": "open"
+      "outcome": "open"
     }
   ]
 }
@@ -129,22 +129,22 @@ const CLOSED: &str = r#"{
   "actions": [
     {
       "number": 1,
-      "action": "apply",
+      "kind": "apply",
       "holder": "ada",
       "version": 1,
       "started_at": "2027-01-01T00:00:02.000Z",
       "ended_at": "2027-01-01T00:00:03.000Z",
-      "end": "completed",
+      "outcome": "completed",
       "evidence": "/updates/runs/form-1/apply/attempt-1/evidence.md"
     },
     {
       "number": 2,
-      "action": "verify",
+      "kind": "verify",
       "holder": "ada",
       "version": 1,
       "started_at": "2027-01-01T00:00:03.000Z",
       "ended_at": "2027-01-01T00:00:04.250Z",
-      "end": "completed",
+      "outcome": "completed",
       "evidence": "/updates/runs/form-1/verify/attempt-1/evidence.md",
       "revision": "4f2c"
     }
@@ -188,7 +188,7 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
     let read = Reading {
         evidence: "/updates/runs/form-1/verify/attempt-1/evidence.md".into(),
         revision: Some("4f2c".to_owned()),
-        found: Some(Found::Present),
+        found: Some("present".to_owned()),
     };
     let course = [
         (
@@ -208,12 +208,12 @@ fn a_moment_reads_as_rfc_3339_in_utc_to_the_millisecond() {
         UNIX_EPOCH + Duration::from_secs(seconds) + Duration::from_millis(millis)
     };
     // Each count of seconds is the day's count from 1970-01-01 times 86400, plus the time of
-    // day: 2000-02-29 is day 11016, 2024-02-29 day 19782, 2027-01-01 day 20819, and
-    // 2100-03-01 day 47541, behind a 28 February, since 2100 is no leap year.
+    // day: 2000-02-29 is day 11016, 2024-02-29 day 19782, 2024-08-01 day 19936, 2027-01-01 day
+    // 20819, and 2100-03-01 day 47541, behind a 28 February, since 2100 is no leap year.
     let moments = [
         (UNIX_EPOCH, "1970-01-01T00:00:00.000Z"),
         (
-            at(0, 0) + Duration::from_nanos(999_999),
+            UNIX_EPOCH + Duration::from_nanos(999_999),
             "1970-01-01T00:00:00.000Z",
         ),
         (
@@ -222,6 +222,8 @@ fn a_moment_reads_as_rfc_3339_in_utc_to_the_millisecond() {
         ),
         (at(951_782_400, 0), "2000-02-29T00:00:00.000Z"),
         (at(1_709_164_800 + 45_296, 789), "2024-02-29T12:34:56.789Z"),
+        (at(1_722_470_399, 999), "2024-07-31T23:59:59.999Z"),
+        (at(1_722_470_400, 0), "2024-08-01T00:00:00.000Z"),
         (at(1_798_761_599, 999), "2026-12-31T23:59:59.999Z"),
         (at(1_798_761_600, 0), "2027-01-01T00:00:00.000Z"),
         (at(4_107_542_399, 0), "2100-02-28T23:59:59.000Z"),
