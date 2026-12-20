@@ -28,8 +28,9 @@ pub struct Target {
 pub enum Error {
     /// The named variable is unset, empty or not Unicode.
     Unset(&'static str),
-    /// `Address` holds the input that failed `host:port` validation.
-    Address(String),
+    /// `TEMPORAL_ADDRESS` is not `host:port`. The refused value can hold a user name and a
+    /// password, so the error neither carries nor prints it.
+    Address,
     /// The server at the address did not accept the connection.
     Connect(String, ClientConnectError),
 }
@@ -38,7 +39,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Unset(var) => write!(f, "{var} is unset, empty or not Unicode"),
-            Error::Address(address) => write!(f, "{address} is not an address host:port"),
+            Error::Address => write!(f, "{ADDRESS_VAR} is not an address of the form host:port"),
             Error::Connect(address, e) => {
                 write!(f, "no connection to the Temporal server at {address}: {e}")
             }
@@ -69,7 +70,7 @@ impl Target {
     }
 
     fn url(&self) -> Result<Url, Error> {
-        let invalid = || Error::Address(self.address.clone());
+        let invalid = || Error::Address;
         let (host, port) = self.address.rsplit_once(':').ok_or_else(invalid)?;
         let url: Url = format!("http://{}", self.address)
             .parse()
@@ -201,11 +202,27 @@ mod tests {
             "h.example?q:7233",
         ] {
             assert!(
-                matches!(url(address), Err(Error::Address(a)) if a == address),
+                matches!(url(address), Err(Error::Address)),
                 "{address} gave {:?}",
                 url(address)
             );
         }
+    }
+
+    #[test]
+    fn a_refused_address_prints_no_part_of_its_value() {
+        let e = target("user:secret@h.example:7233")
+            .url()
+            .expect_err("an address with a user name is refused");
+        let message = e.to_string();
+        assert!(
+            !message.contains("user") && !message.contains("secret"),
+            "{message}"
+        );
+        assert_eq!(
+            message,
+            "TEMPORAL_ADDRESS is not an address of the form host:port"
+        );
     }
 
     #[test]
@@ -231,7 +248,7 @@ mod tests {
         }
         assert!(matches!(
             target("127.0.0.1").connect().await,
-            Err(Error::Address(a)) if a == "127.0.0.1"
+            Err(Error::Address)
         ));
     }
 }
