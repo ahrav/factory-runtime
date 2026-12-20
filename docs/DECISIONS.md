@@ -145,14 +145,15 @@ record with the task's time, and waits for nothing else. The events of one
 task apply in one written order, the order in which the first increment's
 workflow polled its branches. The answers of a task wait in a list that the
 same task empties, since the engine runs a signal's handler ahead of the
-task's other events. `tests/transitions.rs` walks every order of events that
-`open` lets reach an update and holds the first increment's rules at each
-step.
+task's other events; the list is empty at every wait, which an assertion
+holds where the workflow waits. `tests/transitions.rs` walks every order of
+events that `open` lets reach an update and holds the first increment's rules
+at each step.
 
 **Reason:** what an update keeps open has one owner, a function of its
 record, so the checkpoint (M3) is a reading of the record, and the model of
 the transitions (M5) and the walk read the same two functions the workflow
-runs. The price: 653 changed production lines under `src/` and 513 test
+runs. The price: 659 changed production lines under `src/` and 513 test
 lines, against the milestone's bound of 650 and 500.
 
 **What would change it:** an engine whose histories, read as the kinds of

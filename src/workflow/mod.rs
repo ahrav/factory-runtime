@@ -202,6 +202,12 @@ async fn next_task(
             Poll::Pending => true,
         });
         if ends.is_empty() {
+            // The task's poll emptied the answers it brought, so the workflow waits with the
+            // record alone.
+            debug_assert!(
+                ctx.state(|s| s.answers.is_empty()),
+                "answers wait across a wait"
+            );
             Poll::Pending
         } else {
             Poll::Ready(ends)
