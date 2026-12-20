@@ -10,6 +10,7 @@ use temporalio_client::{
     Client, WorkflowGetResultOptions, WorkflowIdReusePolicy, WorkflowSignalOptions,
     WorkflowStartOptions,
 };
+use temporalio_common::worker::WorkerDeploymentOptions;
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 
 const USAGE: &str = "usage:
@@ -63,6 +64,10 @@ async fn worker(apply: &str, verify: &str) -> Result<ExitCode, String> {
         .register_workflow::<DashboardUpdate>()
         .map_err(|e| format!("the workflow did not register: {e}"))?
         .register_activities(Activities::new(apply, verify))
+        // A named build id: without one the SDK checksums the whole executable at each start.
+        .deployment_options(WorkerDeploymentOptions::from_build_id(
+            env!("CARGO_PKG_VERSION").to_owned(),
+        ))
         .build();
     let mut worker =
         Worker::new(&runtime, client, options).map_err(|e| format!("no worker: {e}"))?;
