@@ -4,6 +4,8 @@
 # runs every test marked #[ignore] on them, and stops and removes what it started, also behind a
 # failed step or an interrupt. Its status is that of its first failed step.
 set -euo pipefail
+# Job control would make setsid fork and exit 0, so run would wait on that launcher, not the step.
+set +o monitor
 unset "${!STACK_@}" "${!PG@}" "${!SQL_@}" "${!TEMPORAL_@}"
 
 # The pins. docs/VERSIONS.md names each one; the toolchain's pin is in rust-toolchain.toml and the
@@ -113,8 +115,9 @@ cleanup() {
 # interrupt the command ends by the same signal, so a caller's loop stops as well.
 on_exit() {
     status=$?
-    trap - EXIT
+    # Signals are ignored before the EXIT trap goes, so a second one cannot end the shell between.
     trap "" HUP INT TERM
+    trap - EXIT
     cleanup
     if [ -n "$signal" ]; then
         trap - "$signal"
@@ -125,6 +128,7 @@ on_exit() {
 
 # end_by saves $1 so on_exit can re-raise the signal after cleanup.
 end_by() {
+    trap "" HUP INT TERM
     signal=$1
     exit $((128 + $(kill -l "$1")))
 }

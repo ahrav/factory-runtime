@@ -75,7 +75,10 @@ impl Target {
             .parse()
             .map_err(|_| invalid())?;
         let plain = !host.is_empty()
-            && !self.address.contains('/')
+            // The URL parser drops or rewrites these, so the dialed host could differ from the text.
+            && !self
+                .address
+                .contains(|c: char| matches!(c, '/' | '\\' | '@' | '%') || c.is_whitespace() || c.is_control())
             && port.parse::<u16>().is_ok()
             && url.username().is_empty()
             && url.password().is_none()
@@ -185,6 +188,10 @@ mod tests {
             "user:secret@h.example:7233",
             "h.example/path:7233",
             "///h.example:7233",
+            "\\\\h.example:7233",
+            "@h.example:7233",
+            "h.ex\tample:7233",
+            "h%2eexample:7233",
             "h.example:7233/",
             "h.example?q:7233",
         ] {
