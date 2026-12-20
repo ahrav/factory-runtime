@@ -186,7 +186,7 @@ fn the_command_word_is_refused_and_a_longer_word_is_kept() {
 #[test]
 fn a_made_tree_with_python_gives_one_line_for_each_breach() {
     let root =
-        std::env::temp_dir().join(format!("factory-runtime-no-python-{}", std::process::id()));
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("no-python-{}", std::process::id()));
     fs::create_dir(&root).expect("a directory of the test's own");
     fs::create_dir(root.join("tools")).expect("a directory");
     fs::write(root.join("tools/count.py"), "print(1)\n").expect("a file");
