@@ -28,6 +28,10 @@ const FILES: [&str; 5] = [
 /// The README's count of the command's ports; the frontend's is the second of them.
 const PORTS: u16 = 10;
 
+/// A working value: how long a run of the command on the stand-ins may take, where it takes
+/// about a second on a quiet host. One that holds past this is killed and fails its test.
+const RUN_WAIT: Duration = Duration::from_secs(120);
+
 /// One script stands in for each program that check.sh starts, under that program's name, and
 /// for `curl` where it fetches. It records each call, and `STAND_IN_CASE` names the one thing
 /// that goes wrong in a case.
@@ -49,7 +53,9 @@ case "$name $*" in
     ;;
 "pg_ctl "*" stop")
     pid=$(head -n 1 "$2/postmaster.pid") && kill "$pid" && rm "$2/postmaster.pid"
-    while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
+    # A postmaster that has ended and that no process has reaped works in no directory, where
+    # kill -0 finds it for as long as it stands unreaped.
+    while [ -d "/proc/$pid/cwd" ]; do sleep 0.05; done
     ;;
 "cargo "*--list*) echo "a_stack_test: test" ;;
 "cargo clippy"*) [ "$STAND_IN_CASE" != check ] || exit 101 ;;
@@ -139,6 +145,23 @@ fn output(command: &mut Command) -> String {
     let output = command.output().expect("the program runs");
     assert!(output.status.success(), "{command:?}: {output:?}");
     String::from_utf8(output.stdout).expect("text")
+}
+
+/// Waits for `child` and returns its status. Once `limit` has passed it kills the child, and
+/// `None` tells that it did not end by itself.
+fn ends_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait().expect("the child's state") {
+            return Some(status);
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 /// A block of ports that are free on the loopback address, below the range that the kernel gives
@@ -302,9 +325,10 @@ impl World {
         false
     }
 
-    /// Waits for the command and removes the world.
+    /// Waits for the command and removes the world. A command that does not end within
+    /// [`RUN_WAIT`] is killed, and behind the world's end the test fails by that.
     fn end(mut self, mut command: Child) -> Run {
-        let status = command.wait().expect("the command ends");
+        let ended = ends_within(&mut command, RUN_WAIT);
         let mut left = remaining(&self);
         for entry in fs::read_dir(&self.tmp).expect("the parent").flatten() {
             left.push(format!("the scratch entry {:?}", entry.file_name()));
@@ -317,22 +341,27 @@ impl World {
             let _ = bystander.wait();
         }
         let read = |name| fs::read_to_string(self.dir.join(name)).unwrap_or_default();
-        let run = Run {
-            status,
-            output: read("output"),
-            calls: read("calls"),
-            passwords: read("passwords"),
-            left,
-            cached: fs::read_dir(self.dir.join("cache"))
-                .expect("the cache")
-                .count(),
-            url: self.url,
-            share: self.dir.join("share/extension").display().to_string(),
-            base: self.base,
-        };
+        let (output, calls, passwords) = (read("output"), read("calls"), read("passwords"));
+        let cached = fs::read_dir(self.dir.join("cache"))
+            .expect("the cache")
+            .count();
+        let share = self.dir.join("share/extension").display().to_string();
         let _ = fs::remove_dir_all(&self.dir);
         let _ = fs::remove_dir_all(&self.tmp);
-        run
+        let Some(status) = ended else {
+            panic!("the command did not end within {RUN_WAIT:?} and was killed: {output}")
+        };
+        Run {
+            status,
+            output,
+            calls,
+            passwords,
+            left,
+            cached,
+            url: self.url,
+            share,
+            base: self.base,
+        }
     }
 }
 
@@ -381,6 +410,52 @@ fn left_nothing(case: &str, run: &Run, cached: usize) {
         "{case}, the cache's entries: {}",
         run.output
     );
+}
+
+/// A postmaster that has ended stays in the kernel's table until its parent reaps it. The
+/// stand-in's own postmaster outlives `pg_ctl`, so its parent is the host's first process, or a
+/// container's, which may reap no process it did not start. Here the test is the parent and
+/// reaps nothing until the stop has ended.
+#[test]
+fn the_stand_in_of_pg_ctl_stops_a_postmaster_that_no_process_reaps() {
+    let name = format!("one_command-{}-unreaped", std::process::id());
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let cluster = dir.join("cluster");
+    fs::create_dir(&dir).expect("a new directory for the case");
+    fs::create_dir(&cluster).expect("the cluster's directory");
+    fs::write(dir.join("pg_ctl"), STAND_IN).expect("the stand-in");
+    let mut postmaster = Command::new("sleep")
+        .arg("600")
+        .current_dir(&cluster)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("a postmaster");
+    fs::write(
+        cluster.join("postmaster.pid"),
+        format!("{}\n", postmaster.id()),
+    )
+    .expect("the postmaster's record");
+    // The words are those of check.sh's cleanup.
+    let mut stop = Command::new("sh")
+        .arg(dir.join("pg_ctl"))
+        .arg("-D")
+        .arg(&cluster)
+        .args(["-m", "fast", "-w", "stop"])
+        .env("STAND_IN_WORLD", &dir)
+        .spawn()
+        .expect("the stand-in runs");
+    let stopped = ends_within(&mut stop, Duration::from_secs(10));
+    // The postmaster has its TERM from the stop; the kill covers a stop that sent none.
+    let _ = postmaster.kill();
+    let ended = postmaster.wait().expect("the postmaster ends");
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        stopped.and_then(|status| status.code()),
+        Some(0),
+        "the stop did not end while its postmaster stood unreaped"
+    );
+    assert_eq!(ended.signal(), Some(15), "the stop ended the postmaster");
 }
 
 #[test]
