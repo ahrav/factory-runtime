@@ -261,14 +261,21 @@ fn hold(
             return Err("P8: an answer that is not the holder's first changed the record");
         }
     }
-    if after.answered_by() != rules.counted.as_deref() {
-        return Err("P8: the answer that counted is not the holder's first");
-    }
     if *event == Event::Due(Deadline::Duty) && was.stage() == Some(Stage::Assignment) {
         let lay = Open::Lay(SUCCESSOR.to_owned());
         if !was.handed && !(opens(&lay) && !opens(&timer(Deadline::Duty))) {
             return Err("P7: the duty's deadline did not hand the instruction to the successor");
         }
+    }
+    if after != before && rank(after) <= rank(before) {
+        return Err("an event moved the update backwards");
+    }
+    let ended = |open: &[Open]| open.iter().any(|action| ends(event, action));
+    if ended(&record::open(before)) && ended(&open) {
+        return Err("the end of an action left the action open");
+    }
+    if after.answered_by() != rules.counted.as_deref() {
+        return Err("P8: the answer that counted is not the holder's first");
     }
     if after.accepted_at() != at(0) || after.request() != before.request() {
         return Err("P9: an event moved the acceptance or the request");
@@ -279,10 +286,6 @@ fn hold(
                 return Err("P9: an event moved a due moment");
             }
         }
-    }
-    if after.stage() != rules.stage() || after.stage().is_some() != opens(&timer(Deadline::Request))
-    {
-        return Err("P9: a stage is open where the request's deadline does not stand over it");
     }
     if before.result().is_some() && after.result() != before.result() {
         return Err("P6: a fixed result changed");
@@ -298,6 +301,10 @@ fn hold(
             return Err("P6: the result is not the one the rules fix");
         }
         _ => {}
+    }
+    if after.stage() != rules.stage() || after.stage().is_some() != opens(&timer(Deadline::Request))
+    {
+        return Err("P9: a stage is open where the request's deadline does not stand over it");
     }
     let reply = open
         .iter()
@@ -332,16 +339,6 @@ fn hold(
     }
     if opens(&Open::Apply) && rules.counted.is_none() || opens(&Open::Verify) && !rules.applied {
         return Err("P8: a stage is open with no answer that counted or no passed application");
-    }
-    if record::open(before)
-        .iter()
-        .any(|action| ends(event, action))
-        && open.iter().any(|action| ends(event, action))
-    {
-        return Err("the end of an action left the action open");
-    }
-    if after != before && rank(after) <= rank(before) {
-        return Err("an event moved the update backwards");
     }
     Ok(())
 }

@@ -131,3 +131,29 @@ The price: the file's text stands in each payload of the workflow's history.
 
 **What would change it:** a request whose text is too large to stand in each
 payload of the history.
+
+## 2026-12-21: The update's control is a transition function, and the workflow its driver
+
+**Decision:** the dashboard update's control is one record and two pure
+functions in `src/update/record.rs`: `transition` gives the record behind one
+event at the task's time, and `open` names what a record keeps open (its
+timers with their due moments, the laying, the awaited answer, the stage's
+activity, the reply). Neither reads a clock, a file or an engine. The
+workflow's state is the record, which `transition` alone changes; the
+workflow starts what `open` names, hands each answer and each end to the
+record with the task's time, and waits for nothing else. The events of one
+task apply in one written order, the order in which the first increment's
+workflow polled its branches. The answers of a task wait in a list that the
+same task empties, since the engine runs a signal's handler ahead of the
+task's other events. `tests/transitions.rs` walks every order of events that
+`open` lets reach an update and holds the first increment's rules at each
+step.
+
+**Reason:** what an update keeps open has one owner, a function of its
+record, so the checkpoint (M3) is a reading of the record, and the model of
+the transitions (M5) and the walk read the same two functions the workflow
+runs. The price: 659 changed production lines under `src/` and 518 test
+lines, against the milestone's bound of 650 and 500.
+
+**What would change it:** an engine whose histories a driver of the two
+functions cannot keep equal to those of the workflow it replaces.
