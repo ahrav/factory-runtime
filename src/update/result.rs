@@ -337,17 +337,25 @@ mod tests {
     }
 
     /// `publish_behind` simulates a competing writer creating `result.json` between `stage` and
-    /// `publish`.
+    /// `publish`. It works in a new directory of its own, passing over one that an earlier,
+    /// interrupted run left under the same name.
     fn publish_behind(
         name: &str,
         result: &UpdateResult,
         standing: &str,
     ) -> (Result<(), FormatError>, String, usize) {
-        let dir = std::env::temp_dir().join(format!(
-            "factory-runtime-unit-{}-{name}",
-            std::process::id()
-        ));
-        fs::create_dir(&dir).unwrap();
+        let mut n: u64 = 0;
+        let dir = loop {
+            let dir = std::env::temp_dir().join(format!(
+                "factory-runtime-unit-{}-{name}-{n}",
+                std::process::id()
+            ));
+            match fs::create_dir(&dir) {
+                Ok(()) => break dir,
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => n += 1,
+                Err(error) => panic!("create {}: {error}", dir.display()),
+            }
+        };
         let path = dir.join("result.json");
         let staged = stage(&path, &result.render().unwrap()).unwrap();
         fs::write(&path, standing).unwrap();
