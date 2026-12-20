@@ -29,13 +29,14 @@ use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
 use temporalio_common::ActivityDefinition;
 
 use crate::meter::{descendants, Meter, Stack};
-use crate::record::{line, oracle, Fault, Kind, Run, Times, Update};
+use crate::record::{line, oracle, Fault, Kind, Run, Times, Update, Window};
 use crate::rules::{late, send_at, GRACE_SECONDS, GROUPS, LATE_MS, LOAD_ANSWER_MS};
 
 /// How often the owner, the waits and the reading of a history look again.
 const POLL: Duration = Duration::from_millis(10);
 
-/// How long a script that a killed worker started may run: an activity's attempt.
+/// How long a script that a killed worker started may run: an activity's attempt, the
+/// workflow's `ACTIVITY_TIMEOUT`.
 const SCRIPT_SECONDS: u64 = 60;
 
 /// A directory of the run's own, removed with what it holds when dropped.
@@ -43,9 +44,11 @@ struct Workdir(PathBuf);
 
 impl Workdir {
     fn new(name: &str) -> Result<Workdir, Fault> {
-        let base = std::path::absolute(std::env::temp_dir()).map_err(|e| Fault(e.to_string()))?;
-        let path = base.join(name);
-        fs::create_dir(&path).map_err(|e| Fault(format!("no work directory: {e}")))?;
+        let fault = |e: std::io::Error| Fault(format!("no work directory {name}: {e}"));
+        let path = std::path::absolute(std::env::temp_dir())
+            .map_err(fault)?
+            .join(name);
+        fs::create_dir(&path).map_err(fault)?;
         Ok(Workdir(path))
     }
 }
@@ -56,24 +59,44 @@ impl Drop for Workdir {
     }
 }
 
-/// A worker process. Dropping it ends the process by its id and reaps it, then waits, for up to
-/// an activity's attempt, for the scripts it started to end, so that no process of the run
-/// outlives the run and none writes into its directory behind the removal.
-struct Worker(Child);
+/// A worker process and the scripts it had started when it was killed. Dropping it ends the
+/// process by its id where nothing did, reaps it, then waits, for up to an activity's attempt,
+/// for those scripts to end, so that no process of the run outlives the run and none writes into
+/// its directory behind the removal.
+struct Worker {
+    child: Child,
+    scripts: Option<Vec<u32>>,
+}
+
+impl Worker {
+    /// Ends the process by its id. Its scripts are noted first, since its end hands them to
+    /// another parent.
+    fn kill(&mut self) {
+        self.scripts = Some(descendants(self.child.id()));
+        let _ = self.child.kill();
+    }
+}
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        let scripts = descendants(self.0.id());
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        if self.scripts.is_none() {
+            self.kill();
+        }
+        let _ = self.child.wait();
+        let scripts = self.scripts.take().unwrap_or_default();
         let until = Instant::now() + Duration::from_secs(SCRIPT_SECONDS);
         let running = || {
-            scripts
+            let alive = scripts
                 .iter()
-                .any(|pid| Path::new(&format!("/proc/{pid}")).exists())
+                .filter(|pid| Path::new(&format!("/proc/{pid}")).exists());
+            alive.copied().collect::<Vec<u32>>()
         };
-        while running() && Instant::now() < until {
+        while !running().is_empty() && Instant::now() < until {
             std::thread::sleep(POLL);
+        }
+        let left = running();
+        if !left.is_empty() {
+            eprintln!("workload: the killed worker's scripts {left:?} still run");
         }
     }
 }
@@ -84,6 +107,7 @@ struct Due {
     id: String,
     name: String,
     instruction: PathBuf,
+    result: PathBuf,
     after: Duration,
     answered: bool,
 }
@@ -109,6 +133,9 @@ impl Owner {
                 }
                 let now = SystemTime::now();
                 let mut dues = looked.lock().expect("the owner's list");
+                // An update with its result is owed nothing more, so the list holds the open
+                // updates and the answers that went.
+                dues.retain(|due| due.answered || !due.result.exists());
                 for due in dues.iter_mut().filter(|due| !due.answered) {
                     let appeared = fs::metadata(&due.instruction).and_then(|m| m.modified());
                     if appeared.is_ok_and(|at| now >= at + due.after) {
@@ -132,11 +159,12 @@ impl Owner {
         Owner { dues, held, task }
     }
 
-    fn owe(&self, id: &str, name: &str, instruction: &Path, after: Duration) {
+    fn owe(&self, update: &Update, name: &str, instruction: &Path, after: Duration) {
         self.dues.lock().expect("the owner's list").push(Due {
-            id: id.to_owned(),
+            id: update.id.clone(),
             name: name.to_owned(),
             instruction: instruction.to_owned(),
+            result: update.result.clone(),
             after,
             answered: false,
         });
@@ -184,7 +212,8 @@ impl Driver {
     /// of the registration and a namespace the server holds already counted as registered, and
     /// starts the run's worker on the example's scripts in a directory named as the namespace.
     pub async fn new(namespace: &str, example: &Path) -> Result<Driver, Fault> {
-        let example = std::path::absolute(example).map_err(|e| Fault(e.to_string()))?;
+        let example = std::path::absolute(example)
+            .map_err(|e| Fault(format!("the example's path does not resolve: {e}")))?;
         // The worker splits each of its commands into words at blank space.
         if example
             .to_str()
@@ -241,12 +270,15 @@ impl Driver {
             .stderr(Stdio::inherit())
             .spawn()
             .map_err(|e| Fault(format!("the worker did not start: {e}")))?;
-        self.worker = Some(Worker(child));
+        self.worker = Some(Worker {
+            child,
+            scripts: None,
+        });
         Ok(())
     }
 
     fn worker_pid(&self) -> u32 {
-        self.worker.as_ref().expect("the run's worker").0.id()
+        self.worker.as_ref().expect("the run's worker").child.id()
     }
 
     /// Lays the update `id`: a directory of its own with the example's request, with the id and
@@ -257,25 +289,31 @@ impl Driver {
         let fault = |e: String| Fault(format!("update {id}: {e}"));
         let text = fs::read_to_string(self.example.join("request.json"))
             .map_err(|e| fault(format!("the example's request does not read: {e}")))?;
-        let mut value: Value = serde_json::from_str(&text).map_err(|e| fault(e.to_string()))?;
-        value["id"] = id.into();
+        let mut value: Value = serde_json::from_str(&text)
+            .map_err(|e| fault(format!("the example's request is not JSON: {e}")))?;
+        let fields = value
+            .as_object_mut()
+            .ok_or_else(|| fault("the example's request is not an object".into()))?;
+        fields.insert("id".into(), id.into());
         for field in ["duty_deadline_seconds", "deadline_seconds"] {
-            let seconds = value[field].as_u64().unwrap_or(0);
-            value[field] = (seconds + later).into();
+            let seconds = fields.get(field).and_then(Value::as_u64);
+            let seconds =
+                seconds.ok_or_else(|| fault(format!("the example's {field} is no count")))?;
+            fields.insert(field.into(), (seconds + later).into());
         }
         let dir = self.work.0.join(id);
         let file = dir.join("request.json");
         fs::create_dir(&dir)
             .and_then(|()| fs::write(&file, format!("{value:#}\n")))
-            .map_err(|e| fault(e.to_string()))?;
+            .map_err(|e| fault(format!("its request was not written: {e}")))?;
         let request = Request::read(&file)
             .and_then(|request| request.check().map(|()| request))
             .and_then(|request| request.check_paths().map(|()| request))
-            .map_err(|e| fault(e.to_string()))?;
+            .map_err(|e| fault(format!("its request is refused: {e}")))?;
         let target = request.target().join("dashboard.md");
         fs::create_dir_all(request.target())
             .and_then(|()| fs::write(&target, "# Dashboard\n"))
-            .map_err(|e| fault(e.to_string()))?;
+            .map_err(|e| fault(format!("its target was not laid: {e}")))?;
         // The instructions stand in `assignments/<name>/<id>.md` beside the result file.
         let beside = request.result().parent().unwrap_or(Path::new("/"));
         let instruction = |name: &str| {
@@ -307,8 +345,8 @@ impl Driver {
     /// successor's.
     fn owe(&self, prepared: &Prepared) {
         for (name, instruction) in &prepared.instructions {
-            let id = &prepared.update.id;
-            self.owner.owe(id, name, instruction, prepared.after);
+            let update = &prepared.update;
+            self.owner.owe(update, name, instruction, prepared.after);
         }
     }
 
@@ -319,9 +357,9 @@ impl Driver {
         &self,
         prepared: &[Prepared],
         interval: Duration,
-        bound: Duration,
         start: Instant,
     ) -> Result<(), Fault> {
+        let bound = Duration::from_millis(LATE_MS);
         let mut sends = Vec::new();
         let mut late_send = None;
         for (k, update) in (0u64..).zip(prepared) {
@@ -336,9 +374,11 @@ impl Driver {
             sends.push(tokio::spawn(start_one(self.client.clone(), request)));
         }
         for (update, send) in prepared.iter().zip(sends) {
-            let started = send.await.map_err(|e| Fault(e.to_string()))?;
             let id = &update.update.id;
-            started.map_err(|e| Fault(format!("update {id}: it did not start: {e}")))?;
+            let joined = send
+                .await
+                .map_err(|e| Fault(format!("update {id}: its send: {e}")))?;
+            joined?;
         }
         match late_send {
             Some((id, by)) => Err(Fault(format!(
@@ -355,7 +395,7 @@ impl Driver {
     /// the way is a fault.
     async fn wait(&mut self, updates: &[Update], until: Instant) -> Result<(), Fault> {
         while Instant::now() < until && !updates.iter().all(|update| update.result.exists()) {
-            let worker = &mut self.worker.as_mut().expect("the run's worker").0;
+            let worker = &mut self.worker.as_mut().expect("the run's worker").child;
             if let Ok(Some(status)) = worker.try_wait() {
                 return Err(Fault(format!("the worker ended, {status}")));
             }
@@ -401,9 +441,7 @@ impl Driver {
     async fn warm(&mut self, after: Duration) -> Result<(), Fault> {
         let warm = self.prepare("warm", 0, after)?;
         self.owe(&warm);
-        start_one(self.client.clone(), warm.request.clone())
-            .await
-            .map_err(|e| Fault(format!("update warm: it did not start: {e}")))?;
+        start_one(self.client.clone(), warm.request.clone()).await?;
         let until = last_wait(std::slice::from_ref(&warm));
         self.wait(std::slice::from_ref(&warm.update), until).await?;
         match oracle(std::slice::from_ref(&warm.update))?.first() {
@@ -422,12 +460,14 @@ impl Driver {
 
 /// Starts the update's workflow as `request` starts it: on the task queue, under the request's
 /// id, refusing an id that ran before.
-async fn start_one(client: Client, request: Request) -> Result<(), String> {
+async fn start_one(client: Client, request: Request) -> Result<(), Fault> {
     let options = WorkflowStartOptions::new(TASK_QUEUE, request.id())
         .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
         .build();
+    let id = request.id().to_owned();
     let started = client.start_workflow(DashboardUpdate::run, request, options);
-    started.await.map(|_| ()).map_err(|e| e.to_string())
+    let started = started.await.map(|_| ());
+    started.map_err(|e| Fault(format!("update {id}: it did not start: {e}")))
 }
 
 /// The moment of an event, on the server's clock.
@@ -487,11 +527,22 @@ pub struct Arrivals {
     pub answer: Duration,
 }
 
-/// The lead from the last update laid to the first send.
+/// The lead from the start of the readings to the first send.
 const LEAD: Duration = Duration::from_millis(50);
 
-/// The load scenario: open arrivals, with the groups' CPU time and memory read from the first
-/// arrival to the last result where `stack` is given; it returns the run's line.
+/// The schedule's start, `LEAD` from now, and its arrival window on the host's clock.
+fn schedule(arrivals: &Arrivals) -> (Instant, Window) {
+    let (start, at) = (Instant::now() + LEAD, SystemTime::now() + LEAD);
+    let window = Window {
+        start: at,
+        end: at + arrivals.window,
+    };
+    (start, window)
+}
+
+/// The load scenario: open arrivals, with the groups' CPU time and memory read from the lead
+/// ahead of the first arrival to the last result where `stack` is given; it returns the run's
+/// line.
 pub async fn load(
     namespace: &str,
     example: &Path,
@@ -504,35 +555,25 @@ pub async fn load(
     let prepared = driver.prepare_all(arrivals.count, arrivals.answer)?;
     let roots = stack.map(|stack| stack.roots(driver.worker_pid()));
     let meter = roots.map(Meter::start).transpose()?;
-    let (start, started) = (Instant::now() + LEAD, SystemTime::now() + LEAD);
-    let bound = Duration::from_millis(LATE_MS);
-    driver
-        .send(&prepared, arrivals.interval, bound, start)
-        .await?;
+    let (start, window) = schedule(arrivals);
+    driver.send(&prepared, arrivals.interval, start).await?;
     let until = last_wait(&prepared);
     let mut updates: Vec<Update> = prepared.into_iter().map(|p| p.update).collect();
     driver.wait(&updates, until).await?;
     let readings = meter.map(Meter::finish).transpose()?;
     driver.histories(&mut updates, until).await?;
     let mut figures = Map::new();
-    let mut cpu = Vec::new();
     if let Some((cpu_ms, peak)) = readings {
         for (at, group) in GROUPS.iter().enumerate() {
             figures.insert(format!("{group}_cpu_ms"), json!(cpu_ms[at]));
             figures.insert(format!("{group}_peak_mib"), json!(peak[at]));
-            cpu.push((*group, cpu_ms[at]));
         }
     }
-    let end = started + arrivals.window;
     line(&Run {
         parameters,
-        kind: Kind::Load {
-            start: started,
-            end,
-        },
+        kind: Kind::Load(window),
         updates,
         figures,
-        cpu_ms: cpu,
     })
 }
 
@@ -549,13 +590,10 @@ pub async fn idle(
 ) -> Result<String, Fault> {
     let mut driver = Driver::new(namespace, example).await?;
     driver.warm(Duration::from_millis(LOAD_ANSWER_MS)).await?;
-    let window = Duration::from_secs(seconds);
-    let open = driver.prepare("idle", seconds, window)?;
+    let open = driver.prepare("idle", seconds, Duration::ZERO)?;
     driver.owner.hold(true);
     driver.owe(&open);
-    start_one(driver.client.clone(), open.request.clone())
-        .await
-        .map_err(|e| Fault(format!("update idle: it did not start: {e}")))?;
+    start_one(driver.client.clone(), open.request.clone()).await?;
     let until = last_wait(std::slice::from_ref(&open));
     let instruction = &open.instructions[0].1;
     let appeared = loop {
@@ -568,8 +606,8 @@ pub async fn idle(
         tokio::time::sleep(POLL).await;
     };
     let meter = Meter::start(stack.roots(driver.worker_pid()))?;
-    let left = (appeared + window).duration_since(SystemTime::now());
-    tokio::time::sleep(left.unwrap_or_default()).await;
+    let end = appeared + Duration::from_secs(seconds);
+    tokio::time::sleep(end.duration_since(SystemTime::now()).unwrap_or_default()).await;
     let (cpu_ms, peak) = meter.finish()?;
     driver.owner.hold(false);
     let mut updates = vec![open.update];
@@ -585,15 +623,15 @@ pub async fn idle(
         kind: Kind::Idle,
         updates,
         figures,
-        cpu_ms: Vec::new(),
     })
 }
 
 /// The recovery scenario: at the arrival window's end the owner holds its answers until the
-/// history of every update records its reply's completion, or its instruction's and no answer
-/// went, so every update open at the kill is open in its assignment and no activity is open on
-/// the worker. Then the worker is killed by its process id, the next one starts at once, and the
-/// owner answers again. It returns the run's line.
+/// history of every update records its reply's completion, or the completion of the activity
+/// that lays its instruction with no answer sent, so every update open at the kill is open in
+/// its assignment and no activity is open on the worker. Then the worker is killed by its
+/// process id, the next one starts at once, and the owner answers again. It returns the run's
+/// line.
 pub async fn recovery(
     namespace: &str,
     example: &Path,
@@ -603,46 +641,59 @@ pub async fn recovery(
     let mut driver = Driver::new(namespace, example).await?;
     driver.warm(arrivals.answer).await?;
     let prepared = driver.prepare_all(arrivals.count, arrivals.answer)?;
-    let start = Instant::now() + LEAD;
-    let bound = Duration::from_millis(LATE_MS);
-    driver
-        .send(&prepared, arrivals.interval, bound, start)
-        .await?;
+    let (start, window) = schedule(arrivals);
+    driver.send(&prepared, arrivals.interval, start).await?;
     tokio::time::sleep_until((start + arrivals.window).into()).await;
     driver.owner.hold(true);
     let until = last_wait(&prepared);
     let reply = ActivityDefinition::name(&Activities::reply);
     let assign = ActivityDefinition::name(&Activities::assign);
-    let mut settled = vec![false; prepared.len()];
-    while settled.contains(&false) && Instant::now() < until {
-        for (at, update) in prepared.iter().enumerate() {
-            if settled[at] {
-                continue;
-            }
-            let Ok(events) = driver.history(&update.update.id).await else {
-                continue;
-            };
-            let waits =
-                completed(&events, assign).is_some() && !driver.owner.answered(&update.update.id);
-            settled[at] = completed(&events, reply).is_some() || waits;
+    let mut unsettled: Vec<(&Prepared, String)> = prepared
+        .iter()
+        .map(|p| (p, "not read".to_owned()))
+        .collect();
+    while !unsettled.is_empty() {
+        if Instant::now() >= until {
+            let (prepared, why) = &unsettled[0];
+            let id = &prepared.update.id;
+            return Err(Fault(format!(
+                "update {id}: it did not settle ahead of the kill: {why}"
+            )));
         }
+        let mut left = Vec::new();
+        for (prepared, _) in unsettled {
+            let id = &prepared.update.id;
+            let why = match driver.history(id).await {
+                Ok(events) if completed(&events, reply).is_some() => continue,
+                Ok(events)
+                    if completed(&events, assign).is_some() && !driver.owner.answered(id) =>
+                {
+                    continue
+                }
+                Ok(_) => "its history records no reply and no instruction unanswered".into(),
+                Err(e) => format!("its history does not read: {e}"),
+            };
+            left.push((prepared, why));
+        }
+        unsettled = left;
         tokio::time::sleep(POLL).await;
     }
+    let mut old = driver.worker.take().expect("the run's worker");
+    old.kill();
     let kill = SystemTime::now();
-    driver.worker = None;
     let open: Vec<usize> = (0..prepared.len())
         .filter(|&at| !prepared[at].update.result.exists())
         .collect();
     driver.start_worker()?;
     driver.owner.hold(false);
+    drop(old);
     let mut updates: Vec<Update> = prepared.into_iter().map(|p| p.update).collect();
     driver.wait(&updates, until).await?;
     driver.histories(&mut updates, until).await?;
     line(&Run {
         parameters,
-        kind: Kind::Recovery { kill, open },
+        kind: Kind::Recovery { window, kill, open },
         updates,
         figures: Map::new(),
-        cpu_ms: Vec::new(),
     })
 }

@@ -28,7 +28,7 @@ use std::time::{Duration, SystemTime};
 use common::TempDir;
 use factory_runtime::connection::Target;
 use factory_runtime::update::{Outcome, Stage};
-use record::{line, Fault, Kind, Run, Times, Update};
+use record::{line, Fault, Kind, Run, Times, Update, Window};
 use rules::{Ended, Reading, Worse};
 use serde_json::{json, Map, Value};
 
@@ -88,23 +88,27 @@ fn written(update: &Update) -> SystemTime {
 }
 
 /// Times whose acceptance stands `accepted_ago` ahead of the result's writing, with the first
-/// workflow task and the reply `queue_ms` and `latency_ms` behind the acceptance.
+/// workflow task and the reply `queue_ms` and `latency_ms` behind the acceptance, and a second
+/// task a millisecond ahead of the reply.
 fn times(update: &Update, accepted_ago: Duration, queue_ms: u64, latency_ms: u64) -> Times {
     let accepted = written(update) - accepted_ago;
+    let ms = Duration::from_millis;
     Times {
         accepted,
-        tasks: vec![accepted + Duration::from_millis(queue_ms)],
-        replied: Some(accepted + Duration::from_millis(latency_ms)),
+        tasks: vec![accepted + ms(queue_ms), accepted + ms(latency_ms - 1)],
+        replied: Some(accepted + ms(latency_ms)),
     }
 }
 
+/// A load run whose driver read 300 ms of the worker's CPU time.
 fn load_run(updates: Vec<Update>, start: SystemTime, end: SystemTime) -> Run {
+    let mut figures = Map::new();
+    figures.insert("worker_cpu_ms".into(), json!(300.0));
     Run {
         parameters: json!({"rate": 1.0}),
-        kind: Kind::Load { start, end },
+        kind: Kind::Load(Window { start, end }),
         updates,
-        figures: Map::new(),
-        cpu_ms: vec![("worker", 300.0)],
+        figures,
     }
 }
 
@@ -199,6 +203,34 @@ fn a_doubled_line_of_a_completed_update_is_a_fault_and_no_figure() {
     );
 }
 
+/// A completed update whose history records no reply is a fault, not an update left out of the
+/// delays.
+#[test]
+fn a_completed_update_with_no_reply_in_its_history_is_a_fault_and_no_figure() {
+    let dir = TempDir::new();
+    let mut updates = vec![
+        update(&dir, "u-1", Some(Outcome::Completed), 1),
+        update(&dir, "u-2", Some(Outcome::Completed), 1),
+    ];
+    for update in &mut updates {
+        update.times = Some(times(update, Duration::from_secs(1), 10, 100));
+    }
+    updates[1].times.as_mut().expect("times").replied = None;
+    let now = SystemTime::now();
+    let fault = line(&load_run(updates, now, now)).expect_err("no reply");
+    assert_eq!(fault.0, "update u-2: no reply in its history");
+}
+
+/// A result that names another request is a fault.
+#[test]
+fn a_result_of_another_request_is_a_fault() {
+    let dir = TempDir::new();
+    let other = update(&dir, "u-1", None, 1);
+    fs::write(&other.result, result("u-9", Outcome::Completed)).expect("write the result");
+    let fault = record::oracle(&[other]).expect_err("another request's result");
+    assert_eq!(fault.0, "update u-1: its result names u-9");
+}
+
 /// The oracle asks nothing of a failed update's target: a failed update with no line, or with
 /// two, is counted and no fault.
 #[test]
@@ -216,36 +248,54 @@ fn a_failed_updates_target_is_asked_nothing() {
     }
 }
 
-/// A recovery run reads the times worked by hand from the kill, half a second ahead of the open
-/// update's result: its tasks at a second ahead of the kill and 2 seconds behind it give 2 s to
-/// the first task behind the kill and 0.5 s to the last result. Rejects a first task taken over
-/// every task, which reads 0. A run with none open is invalid, and an open update that failed
-/// is a fault.
+/// A recovery run reads the times worked by hand from the kill. Two updates stand open: one
+/// with tasks a second ahead of the kill and 2 seconds behind it and its result half a second
+/// behind, the other with a task 3 seconds behind the kill and its result 1.5 seconds behind.
+/// They give 2 s to the first task behind the kill, 1.5 s to the last result, and no completion
+/// inside an arrival window that ends at the kill. Rejects a first task taken over every task,
+/// which reads 0, the latest task in place of the first, which reads 3, and the first result in
+/// place of the last, which reads 0.5. A run with none open is invalid, and an open update that
+/// failed is a fault.
 #[test]
 fn a_recovery_reads_its_times_from_the_kill_and_needs_its_open_updates_completed() {
     let dir = TempDir::new();
     let mut done = update(&dir, "u-1", Some(Outcome::Completed), 1);
     let kill = written(&done) - Duration::from_millis(500);
+    let s = Duration::from_secs;
     done.times = Some(Times {
-        accepted: kill - Duration::from_secs(2),
-        tasks: vec![kill - Duration::from_secs(1), kill + Duration::from_secs(2)],
+        accepted: kill - s(2),
+        tasks: vec![kill - s(1), kill + s(2)],
         replied: Some(written(&done)),
     });
-    let mut failed = update(&dir, "u-2", Some(Outcome::Failed(Stage::Application)), 0);
-    failed.times = Some(times(&failed, Duration::from_secs(1), 10, 100));
+    let mut later = update(&dir, "u-2", Some(Outcome::Completed), 1);
+    let moved = fs::File::options().write(true).open(&later.result);
+    moved
+        .and_then(|file| file.set_modified(kill + Duration::from_millis(1_500)))
+        .expect("move the second result");
+    later.times = Some(Times {
+        accepted: kill - s(1),
+        tasks: vec![kill + s(3)],
+        replied: Some(written(&later)),
+    });
+    let mut failed = update(&dir, "u-3", Some(Outcome::Failed(Stage::Application)), 0);
+    failed.times = Some(times(&failed, s(1), 10, 100));
+    let window = Window {
+        start: kill - s(10),
+        end: kill,
+    };
     let run = |updates: Vec<Update>, open: Vec<usize>| Run {
         parameters: json!({}),
-        kind: Kind::Recovery { kill, open },
+        kind: Kind::Recovery { window, kill, open },
         updates,
         figures: Map::new(),
-        cpu_ms: Vec::new(),
     };
-    let line = line(&run(vec![done.clone()], vec![0])).expect("a correct recovery");
+    let line = line(&run(vec![done.clone(), later], vec![0, 1])).expect("a correct recovery");
     let line: Value = serde_json::from_str(&line).expect("the line is JSON");
-    assert_eq!(line["counts"]["open_at_kill"], 1);
+    assert_eq!(line["counts"]["open_at_kill"], 2);
     let figure = |name: &str| line["figures"][name].as_f64().expect(name);
     assert!((figure("recovery_first_task_s") - 2.0).abs() < 1e-9);
-    assert!((figure("recovery_last_result_s") - 0.5).abs() < 1e-9);
+    assert!((figure("recovery_last_result_s") - 1.5).abs() < 1e-9);
+    assert_eq!(figure("verified_per_second"), 0.0);
     assert_eq!(
         record::line(&run(vec![done], vec![]))
             .expect_err("none open")
@@ -256,7 +306,7 @@ fn a_recovery_reads_its_times_from_the_kill_and_needs_its_open_updates_completed
         record::line(&run(vec![failed], vec![0]))
             .expect_err("open and failed")
             .0,
-        "update u-2: open at the kill, it did not end completed"
+        "update u-3: open at the kill, it did not end completed"
     );
 }
 
@@ -327,6 +377,8 @@ fn nearest_rank_takes_the_ceiling_of_the_rank() {
     assert_eq!(rules::nearest_rank(&one_to(10), 95), Some(10.0));
     assert_eq!(rules::nearest_rank(&one_to(5), 50), Some(3.0));
     assert_eq!(rules::nearest_rank(&one_to(4), 50), Some(2.0));
+    // ⌈95 · 15 / 100⌉ is 15, where rounding the rank gives 14.
+    assert_eq!(rules::nearest_rank(&one_to(15), 95), Some(15.0));
     assert_eq!(rules::nearest_rank(&[7.0], 95), Some(7.0));
     assert_eq!(rules::nearest_rank(&[], 50), None);
 }
@@ -339,6 +391,13 @@ fn a_spread_is_the_least_the_median_and_the_greatest() {
         (1.0, 3.0, 5.0)
     );
     assert_eq!(rules::spread(&[]), None);
+    // The median of four by nearest rank is the second value, not their mean nor the mean of
+    // the two middle ones.
+    let skewed = rules::spread(&[4.0, 1.0, 100.0, 2.0]).expect("values");
+    assert_eq!(
+        (skewed.least, skewed.median, skewed.greatest),
+        (1.0, 2.0, 100.0)
+    );
 }
 
 /// Each reading of the rule, on arms worked by hand. Rejects a rule that reads two noisy sets
@@ -433,7 +492,8 @@ fn a_comparison_compares_no_arms_whose_workloads_differ() {
 }
 
 /// Each value that `docs/PERFORMANCE.md` states stands on the line that names it, as the
-/// program's default, behind the colon. Rejects a default changed in the program alone.
+/// constant the program takes its default from, behind the colon. Rejects a constant changed
+/// alone.
 #[test]
 fn the_definitions_state_the_programs_defaults() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/PERFORMANCE.md");
@@ -508,7 +568,7 @@ async fn five_updates_at_once_complete_with_their_lines_once() {
         answer: Duration::from_millis(rules::LOAD_ANSWER_MS),
     };
     let started = std::time::Instant::now();
-    let namespace = format!("{base}-workload");
+    let namespace = format!("{base}-workload-{}", std::process::id());
     let line = drive::load(&namespace, &example, &arrivals, None, json!({}))
         .await
         .unwrap_or_else(|fault| panic!("{fault}"));

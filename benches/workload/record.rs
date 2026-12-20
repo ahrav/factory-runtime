@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use factory_runtime::update::{Outcome, UpdateResult};
 use serde_json::{json, Map, Value};
 
-use crate::rules::{ended, nearest_rank, Ended, WORKLOAD};
+use crate::rules::{ended, nearest_rank, Ended, GROUPS, WORKLOAD};
 
 /// Why a run has no figures: the update it names, where one is to blame, and what is wrong.
 #[derive(Debug, PartialEq, Eq)]
@@ -44,37 +44,57 @@ pub struct Update {
     pub times: Option<Times>,
 }
 
+/// The arrival window of a run.
+#[derive(Clone, Copy, Debug)]
+pub struct Window {
+    pub start: SystemTime,
+    pub end: SystemTime,
+}
+
 /// A scenario, with what it adds to the line.
 #[derive(Clone, Debug)]
 pub enum Kind {
-    /// The arrival window; its figures are the delays and the verified completions a second.
-    Load { start: SystemTime, end: SystemTime },
+    /// The arrival window; its figures are the delays, the verified completions a second and
+    /// the groups' CPU time for each completed update.
+    Load(Window),
     /// The idle window; its figures are the driver's alone.
     Idle,
-    /// The worker's kill and the updates open at it, by their index in the run's updates.
-    Recovery { kill: SystemTime, open: Vec<usize> },
+    /// The arrival window, the worker's kill and the updates open at it, by their index in the
+    /// run's updates.
+    Recovery {
+        window: Window,
+        kill: SystemTime,
+        open: Vec<usize>,
+    },
 }
 
 impl Kind {
     /// The scenario's name, as the line and the command's `--scenario` spell it.
     pub fn name(&self) -> &'static str {
         match self {
-            Kind::Load { .. } => "load",
+            Kind::Load(_) => "load",
             Kind::Idle => "idle",
             Kind::Recovery { .. } => "recovery",
         }
     }
 }
 
-/// A run as the driver saw it. `figures` holds those the driver read itself, such as the CPU
-/// time and the peak memory of each group; `cpu_ms` names the groups' CPU time from the first
-/// arrival to the last result, which the line divides by the completed updates.
+/// A run as the driver saw it. `figures` holds those the driver read itself: in `load` each
+/// group's CPU time from the first arrival to the last result, `<group>_cpu_ms`, which the line
+/// divides by the completed updates, and its peak memory.
 pub struct Run {
     pub parameters: Value,
     pub kind: Kind,
     pub updates: Vec<Update>,
     pub figures: Map<String, Value>,
-    pub cpu_ms: Vec<(&'static str, f64)>,
+}
+
+/// An update's times as the line reads them, its reply recorded.
+struct Read<'a> {
+    accepted: SystemTime,
+    first_task: SystemTime,
+    replied: SystemTime,
+    tasks: &'a [SystemTime],
 }
 
 /// How each update ended, by the files, with its result's time: every update started has its
@@ -115,21 +135,26 @@ pub fn oracle(updates: &[Update]) -> Result<Vec<(Outcome, SystemTime)>, Fault> {
 /// The run's line of JSON, or the fault that leaves it with no figure.
 pub fn line(run: &Run) -> Result<String, Fault> {
     let outcomes = oracle(&run.updates)?;
-    // Each update's acceptance, its first workflow task and its reply's completion.
-    let mut times = Vec::new();
+    let mut read = Vec::new();
     for update in &run.updates {
         let found = update.times.as_ref().and_then(|t| {
-            let replied = t.replied?;
-            Some((t.accepted, t.tasks.first().copied()?, replied, &t.tasks))
+            Some(Read {
+                accepted: t.accepted,
+                first_task: t.tasks.first().copied()?,
+                replied: t.replied?,
+                tasks: &t.tasks,
+            })
         });
         let no_reply = || Fault(format!("update {}: no reply in its history", update.id));
-        times.push(found.ok_or_else(no_reply)?);
+        read.push(found.ok_or_else(no_reply)?);
     }
     let ends: Vec<Ended> = outcomes
         .iter()
         .zip(&run.updates)
-        .zip(&times)
-        .map(|(((outcome, written), update), t)| ended(*outcome, *written, t.0, update.deadline))
+        .zip(&read)
+        .map(|(((outcome, written), update), t)| {
+            ended(*outcome, *written, t.accepted, update.deadline)
+        })
         .collect();
     let count = |kind| ends.iter().filter(|e| **e == kind).count();
     let completed = count(Ended::Completed);
@@ -141,36 +166,43 @@ pub fn line(run: &Run) -> Result<String, Fault> {
     });
     let mut figures = run.figures.clone();
     let since = |later: SystemTime, earlier: SystemTime| {
-        later
-            .duration_since(earlier)
-            .unwrap_or_default()
-            .as_secs_f64()
+        let elapsed = later.duration_since(earlier).unwrap_or_default();
+        elapsed.as_secs_f64()
+    };
+    // The completed updates whose result was written inside the window, over its length.
+    let verified = |window: &Window| {
+        let inside = outcomes.iter().filter(|(outcome, written)| {
+            *outcome == Outcome::Completed && *written >= window.start && *written <= window.end
+        });
+        json!(inside.count() as f64 / since(window.end, window.start))
     };
     match &run.kind {
-        Kind::Load { start, end } => {
-            let queue: Vec<f64> = times.iter().map(|t| since(t.1, t.0) * 1e3).collect();
-            let latency: Vec<f64> = times.iter().map(|t| since(t.2, t.0) * 1e3).collect();
+        Kind::Load(window) => {
+            let queue: Vec<f64> = read
+                .iter()
+                .map(|t| since(t.first_task, t.accepted))
+                .collect();
+            let latency: Vec<f64> = read.iter().map(|t| since(t.replied, t.accepted)).collect();
             for (name, values) in [("queue_delay", &queue), ("latency", &latency)] {
                 for (rank, label) in [(50, "median"), (95, "p95")] {
-                    let value = nearest_rank(values, rank).map_or(Value::Null, Value::from);
-                    figures.insert(format!("{name}_{label}_ms"), value);
+                    let value = nearest_rank(values, rank).map(|seconds| seconds * 1e3);
+                    figures.insert(format!("{name}_{label}_ms"), json!(value));
                 }
             }
-            let verified = outcomes
-                .iter()
-                .filter(|(outcome, written)| {
-                    *outcome == Outcome::Completed && written >= start && written <= end
-                })
-                .count();
-            let per_second = verified as f64 / since(*end, *start);
-            figures.insert("verified_per_second".into(), json!(per_second));
-            for (group, cpu) in &run.cpu_ms {
-                let each = (completed > 0).then(|| cpu / completed as f64);
-                figures.insert(format!("{group}_cpu_per_completion_ms"), json!(each));
+            figures.insert("verified_per_second".into(), verified(window));
+            for group in GROUPS {
+                let cpu = run
+                    .figures
+                    .get(&format!("{group}_cpu_ms"))
+                    .and_then(Value::as_f64);
+                if let Some(cpu) = cpu {
+                    let each = (completed > 0).then(|| cpu / completed as f64);
+                    figures.insert(format!("{group}_cpu_per_completion_ms"), json!(each));
+                }
             }
         }
         Kind::Idle => {}
-        Kind::Recovery { kill, open } => {
+        Kind::Recovery { window, kill, open } => {
             if open.is_empty() {
                 return Err(Fault("no update stood open at the kill".into()));
             }
@@ -181,13 +213,16 @@ pub fn line(run: &Run) -> Result<String, Fault> {
                     return Err(Fault(fault));
                 }
             }
-            let first = times
+            // The first task behind the kill is one of an update open at it, which only the
+            // next worker can take: its signal goes once that worker runs.
+            let first = open
                 .iter()
-                .flat_map(|t| t.3.iter().copied())
+                .flat_map(|&at| read[at].tasks.iter().copied())
                 .filter(|task| task > kill)
                 .min()
                 .ok_or_else(|| Fault("no workflow task started behind the kill".into()))?;
             let last = open.iter().map(|&at| outcomes[at].1).max().unwrap_or(*kill);
+            figures.insert("verified_per_second".into(), verified(window));
             figures.insert("recovery_first_task_s".into(), json!(since(first, *kill)));
             figures.insert("recovery_last_result_s".into(), json!(since(last, *kill)));
             counts["open_at_kill"] = json!(open.len());

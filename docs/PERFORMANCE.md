@@ -83,9 +83,9 @@ nearest rank: the ⌈p·n/100⌉-th smallest.
 Every update started is counted once: `completed` behind a passed verification, `timed out`
 where its `failed` result was written at or behind its request's deadline counted from its
 acceptance, and `failed` for any other `failed` result. A run waits until every update it
-started has its result, and no longer than the grace. Verified completions a second are the
-`completed` updates whose result was written inside the arrival window, over that window's
-length.
+started has its result, and no longer than the grace. Verified completions a second, a figure
+of `load` and of `recovery`, are the `completed` updates whose result was written inside the
+arrival window, over that window's length; `idle` has no arrival window.
 
 Correctness is read from the files behind each run: every update started has its one result,
 and every `completed` one has its request's line exactly once in its target; the target of a
@@ -127,7 +127,8 @@ overlap and their medians differ by more than the threshold, the figure reads `s
 head's median stands on the worse side and `faster` otherwise. Else it reads `inconclusive`, as
 it does with fewer than 5 runs an arm, whatever `--runs` says. The threshold is a tenth of the
 base arm's median, a working value held against the spread of the head compared with itself:
-the first baseline sets it where that comparison reads a difference.
+the first baseline keeps it where that comparison reads `inconclusive` in every judged figure,
+and sets a greater one where it reads a difference.
 
 ## The budget
 

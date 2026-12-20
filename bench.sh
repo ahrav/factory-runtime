@@ -25,7 +25,7 @@ for ((at = 0; at < ${#args[@]}; at++)); do
         case ${args[at]} in /*) ;; *) args[at]=$PWD/${args[at]} ;; esac
     fi
 done
-set -- "${args[@]}"
+set -- ${args[@]+"${args[@]}"}
 cd "$(dirname "$0")"
 
 base=()
@@ -43,7 +43,10 @@ if [ "${1:-}" = --against ]; then
         partial=$(mktemp -d "$tree.XXXXXX")
         trap 'rm -rf -- "$partial"' EXIT
         git archive "$commit" | tar -x -C "$partial"
-        mv -T -- "$partial" "$tree"
+        # A run beside this one may have laid the tree first; its tree stands.
+        mv -T -- "$partial" "$tree" 2>/dev/null || [ -d "$tree" ] ||
+            fail "the tree of $commit was not laid"
+        rm -rf -- "$partial"
         trap - EXIT
     fi
     # The base arm's harness, built in its own tree, where its build stays; a target directory
@@ -57,4 +60,4 @@ if [ "${1:-}" = --against ]; then
     base=(--base "$commit" --base-run "$program")
 fi
 
-exec ./check.sh cargo bench --locked --bench workload -- "${base[@]}" "$@"
+exec ./check.sh cargo bench --locked --bench workload -- ${base[@]+"${base[@]}"} "$@"

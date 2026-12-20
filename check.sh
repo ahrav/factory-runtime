@@ -388,6 +388,8 @@ if [ $# -eq 0 ]; then
     set -- cargo test --workspace --all-features --locked -- --ignored --show-output
     what="the ignored tests"
 else
+    # setsid would read a first word that starts with - as an option of its own.
+    case $1 in -*) fail "the command $1 starts with -, which no command's name does" ;; esac
     what="the command $1${2:+ $2}"
     export TMPDIR=$scratch
 fi

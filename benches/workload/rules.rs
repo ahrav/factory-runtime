@@ -16,7 +16,7 @@ pub const WORKLOAD: &str = "dashboard-update-1";
 pub const LOAD_RATE: f64 = 1.0;
 pub const LOAD_SECONDS: u64 = 60;
 /// The scripted owner's answer behind its instruction's appearance, in the load scenario and in
-/// every run's warm update.
+/// the warm updates of the load and the idle scenarios.
 pub const LOAD_ANSWER_MS: u64 = 100;
 /// The runs of a report, and the fewest runs an arm that a comparison judges.
 pub const RUNS: usize = 5;

@@ -146,12 +146,9 @@ prints one report over 5 runs:
 
     ./bench.sh
 
-`./bench.sh --scenario idle` reads the idle cost of the stack and one worker with one update
-open, `./bench.sh --scenario recovery` the recovery time behind a killed worker, and
-`./bench.sh --against REVISION` runs the tree and the commit REVISION names by turns and
-compares them. It needs the prerequisites of `./check.sh`, and it ends above status 0 with no
-figure where a run is incorrect or invalid. A measured figure stands in a pull request's body
-and in no file of the tree.
+`./bench.sh --scenario idle` and `./bench.sh --scenario recovery` measure the idle cost and the
+recovery time, and `./bench.sh --against REVISION` compares the tree with the commit REVISION
+names. It needs the prerequisites of `./check.sh`.
 
 ## Public text
 

@@ -154,47 +154,46 @@ fn run(options: &Options) -> ExitCode {
         .unwrap_or_default()
         .as_nanos();
     let namespace = format!("factory-runtime-bench-{}-{nanos}", std::process::id());
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build();
-    let ran = runtime
-        .map_err(|e| Fault(format!("no runtime: {e}")))
-        .and_then(|runtime| {
-            runtime.block_on(async {
-                let (late, grace) = (rules::LATE_MS, rules::GRACE_SECONDS);
-                match options.scenario {
-                    Scenario::Load => {
-                        let rate = options.rate.unwrap_or(rules::LOAD_RATE);
-                        let seconds = options.seconds.unwrap_or(rules::LOAD_SECONDS);
-                        let answer = rules::LOAD_ANSWER_MS;
-                        let parameters = json!({
-                            "rate": rate, "seconds": seconds, "answer_ms": answer,
-                            "late_ms": late, "grace_s": grace,
-                        });
-                        let arrivals = arrivals(rate, seconds, answer)?;
-                        let stack = meter::Stack::from_env()?;
-                        drive::load(&namespace, &example, &arrivals, Some(&stack), parameters).await
-                    }
-                    Scenario::Idle => {
-                        let seconds = options.seconds.unwrap_or(rules::IDLE_SECONDS);
-                        let parameters = json!({ "seconds": seconds, "grace_s": grace });
-                        let stack = meter::Stack::from_env()?;
-                        drive::idle(&namespace, &example, seconds, &stack, parameters).await
-                    }
-                    Scenario::Recovery => {
-                        let rate = options.rate.unwrap_or(rules::RECOVERY_RATE);
-                        let seconds = options.seconds.unwrap_or(rules::RECOVERY_SECONDS);
-                        let answer = rules::RECOVERY_ANSWER_MS;
-                        let parameters = json!({
-                            "rate": rate, "seconds": seconds, "answer_ms": answer,
-                            "late_ms": late, "grace_s": grace,
-                        });
-                        let arrivals = arrivals(rate, seconds, answer)?;
-                        drive::recovery(&namespace, &example, &arrivals, parameters).await
-                    }
-                }
-            })
+    let grace = rules::GRACE_SECONDS;
+    // The arrivals of a scenario of arrivals, with the parameters its line names.
+    let arrive = |rate: f64, seconds: u64, answer: u64| {
+        let parameters = json!({
+            "rate": rate, "seconds": seconds, "answer_ms": answer,
+            "late_ms": rules::LATE_MS, "grace_s": grace,
         });
+        arrivals(rate, seconds, answer).map(|arrivals| (arrivals, parameters))
+    };
+    let (rate, seconds) = (options.rate, options.seconds);
+    let ran = async {
+        match options.scenario {
+            Scenario::Load => {
+                let rate = rate.unwrap_or(rules::LOAD_RATE);
+                let seconds = seconds.unwrap_or(rules::LOAD_SECONDS);
+                let (arrivals, parameters) = arrive(rate, seconds, rules::LOAD_ANSWER_MS)?;
+                let stack = meter::Stack::from_env()?;
+                drive::load(&namespace, &example, &arrivals, Some(&stack), parameters).await
+            }
+            Scenario::Idle => {
+                let seconds = seconds.unwrap_or(rules::IDLE_SECONDS);
+                let parameters = json!({ "seconds": seconds, "grace_s": grace });
+                let stack = meter::Stack::from_env()?;
+                drive::idle(&namespace, &example, seconds, &stack, parameters).await
+            }
+            Scenario::Recovery => {
+                let rate = rate.unwrap_or(rules::RECOVERY_RATE);
+                let seconds = seconds.unwrap_or(rules::RECOVERY_SECONDS);
+                let (arrivals, parameters) = arrive(rate, seconds, rules::RECOVERY_ANSWER_MS)?;
+                drive::recovery(&namespace, &example, &arrivals, parameters).await
+            }
+        }
+    };
+    let ran = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime.block_on(ran),
+        Err(e) => Err(Fault(format!("no runtime: {e}"))),
+    };
     match ran {
         Ok(line) => {
             println!("{line}");
@@ -308,7 +307,7 @@ fn report(options: &Options) -> ExitCode {
         first["scenario"].as_str().unwrap_or(""),
         first["parameters"]
     );
-    println!("{} on {}.", commits(options), host());
+    println!("{}, on {}.", commits(options), host());
     let arms = match options.base {
         Some(_) => {
             println!(
@@ -329,19 +328,23 @@ fn report(options: &Options) -> ExitCode {
         }
     };
     println!();
+    table(&arms, &lines);
+    ExitCode::SUCCESS
+}
+
+/// Prints each count and figure of the lines with its least, median and greatest for each arm,
+/// and, behind two arms, its reading.
+fn table(arms: &[Arm], lines: &[(Arm, Value)]) {
     let cell = |text: String| format!("{text:>32}");
     let heads: Vec<String> = arms
         .iter()
         .map(|arm| cell(format!("{} least / median / greatest", arm.name())))
         .collect();
     let compared = arms.len() > 1;
-    println!(
-        "{:<34}{}{}",
-        "figure",
-        heads.join(""),
-        if compared { "  reading" } else { "" }
-    );
-    for (section, judged) in [("counts", false), ("figures", true)] {
+    let reading = if compared { "  reading" } else { "" };
+    println!("{:<34}{}{reading}", "figure", heads.join(""));
+    let first = &lines[0].1;
+    for section in ["counts", "figures"] {
         let Some(held) = first[section].as_object() else {
             continue;
         };
@@ -355,14 +358,13 @@ fn report(options: &Options) -> ExitCode {
                 .iter()
                 .map(|arm| match spread(&values(*arm)) {
                     Some(s) => {
-                        let (least, median, greatest) =
-                            (shown(s.least), shown(s.median), shown(s.greatest));
-                        cell(format!("{least} / {median} / {greatest}"))
+                        let (least, median) = (shown(s.least), shown(s.median));
+                        cell(format!("{least} / {median} / {}", shown(s.greatest)))
                     }
                     None => cell("no value".into()),
                 })
                 .collect();
-            let reading = match (compared, judged.then(|| worse(name)).flatten()) {
+            let reading = match (compared, worse(name)) {
                 (false, _) => String::new(),
                 (true, None) => "  not judged".into(),
                 (true, Some(side)) => {
@@ -373,7 +375,6 @@ fn report(options: &Options) -> ExitCode {
             println!("{name:<34}{}{reading}", cells.join(""));
         }
     }
-    ExitCode::SUCCESS
 }
 
 /// A line's names in the order of [`rules::names`], any other behind them.
@@ -428,14 +429,16 @@ fn commits(options: &Options) -> String {
 
 /// The host's shape: its architecture, its cores and its memory.
 fn host() -> String {
-    let cores = std::thread::available_parallelism().map_or(0, |n| n.get());
+    let cores = std::thread::available_parallelism()
+        .map_or("an unknown count of".into(), |n| n.to_string());
     let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
-    let kib: u64 = meminfo
+    let kib: Option<u64> = meminfo
         .lines()
         .find(|line| line.starts_with("MemTotal:"))
-        .and_then(|line| line.split_whitespace().nth(1)?.parse().ok())
-        .unwrap_or(0);
-    let gib = kib as f64 / (1024.0 * 1024.0);
+        .and_then(|line| line.split_whitespace().nth(1)?.parse().ok());
+    let memory = kib.map_or("an unknown amount".into(), |kib| {
+        format!("{:.0} GiB", kib as f64 / (1024.0 * 1024.0))
+    });
     let arch = std::env::consts::ARCH;
-    format!("a host of {arch}, {cores} cores and {gib:.0} GiB of memory")
+    format!("a host of {arch}, {cores} cores and {memory} of memory")
 }

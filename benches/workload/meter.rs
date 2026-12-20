@@ -132,12 +132,12 @@ fn pss_kib(roots: [u32; 3]) -> [Option<u64>; 3] {
 }
 
 /// The readings of a window: each group's CPU time from its start, and the peak of its memory,
-/// sampled each second on a thread of its own.
+/// sampled each second on a thread of its own, which ends with the meter.
 pub struct Meter {
     roots: [u32; 3],
     before: [f64; 3],
     stop: Arc<AtomicBool>,
-    thread: std::thread::JoinHandle<[Option<u64>; 3]>,
+    thread: Option<std::thread::JoinHandle<[Option<u64>; 3]>>,
 }
 
 impl Meter {
@@ -164,26 +164,30 @@ impl Meter {
             roots,
             before,
             stop,
-            thread,
+            thread: Some(thread),
         })
     }
 
     /// Each group's CPU time over the window in milliseconds, and its peak memory in MiB.
-    pub fn finish(self) -> Result<([f64; 3], [f64; 3]), Fault> {
-        let after = cpu_ms(self.roots)?;
+    pub fn finish(mut self) -> Result<([f64; 3], [f64; 3]), Fault> {
+        let after = cpu_ms(self.roots);
         self.stop.store(true, Ordering::SeqCst);
-        let peak = self.thread.join().unwrap_or([None; 3]);
+        let thread = self.thread.take().map(std::thread::JoinHandle::join);
+        let peak = thread.and_then(Result::ok).unwrap_or([None; 3]);
+        let after = after?;
         let mut mib = [0.0; 3];
         for (at, peak) in peak.into_iter().enumerate() {
-            let kib = peak.ok_or_else(|| {
-                Fault(format!(
-                    "the memory of the {} group did not read",
-                    GROUPS[at]
-                ))
-            })?;
-            mib[at] = kib as f64 / 1024.0;
+            let group = GROUPS[at];
+            let unread = || Fault(format!("the memory of the {group} group did not read"));
+            mib[at] = peak.ok_or_else(unread)? as f64 / 1024.0;
         }
         let cpu = std::array::from_fn(|at| after[at] - self.before[at]);
         Ok((cpu, mib))
+    }
+}
+
+impl Drop for Meter {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
     }
 }
