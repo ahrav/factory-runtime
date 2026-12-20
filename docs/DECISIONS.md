@@ -57,3 +57,27 @@ dashboard, and the runtime authorizes none of its own uses.
 
 **What would change it:** the adopting factory's own check granting one live
 target for a pinned release.
+
+## 2026-12-20: A change of the tracker keeps its approval gate
+
+**Decision:** the Mutation Gate of `docs/agents/issue-tracker.md` holds over
+"Don't ask" in the section "Ownership and autonomy" of `AGENTS.md`; the
+approval comes from a maintainer or from the party a maintainer gave
+publication to, and that party is another than the one that drafted the set.
+
+**Reason:** the gate is the narrower rule, and an issue is public text that an
+edit does not take back.
+
+**What would change it:** the owner's word.
+
+## 2026-12-20: What "CI is green" means while no hosted check runs the project's checks
+
+**Decision:** "CI is green" in `AGENTS.md` means that the checks the README
+names have passed at the pull request's head, with each command and its result
+in the pull request's body; a passing secret scan alone is not that.
+
+**Reason:** the tree holds no workflow, so no hosted check on a pull request
+runs the project's checks.
+
+**What would change it:** a hosted check that runs the README's checks on each
+pull request.
