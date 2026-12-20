@@ -1,0 +1,26 @@
+# What the runtime trusts on its host
+
+This is a stated limit of the first increment. A review reads a change against it, and a later
+change that moves it says so here.
+
+The worker, the commands and the example's scripts run as one user on one host. They act in
+directories that a request, a caller or a command names: the request's directory with its target
+and its result, the runtime's two trees beside the result, the scratch and cache directories of
+`./check.sh`, and a test's temporary directory.
+
+Those directories, and every directory through which their paths resolve, are trusted. They are
+writable by that user and by parties it trusts with its own rights, and by nobody else. The caller
+sees to that, as it sees to it that no untrusted local user reaches the local stack's server,
+which authenticates no client.
+
+Inside that boundary the runtime keeps its own names apart from the caller's, refuses a request
+that is spelled wrongly, compares paths as they resolve, and writes each file so that its own
+crash, retry, second process or second request leaves no half state and loses no data of the
+caller's. A failure of that kind is a defect of the runtime.
+
+The runtime owes no defense against another party that writes, links, mounts or swaps a name in
+those directories between two of its steps.
+
+The first change that lets a request reach a worker from a party other than the worker's user
+owns the file operations that hold against such a party: opens relative to a held directory, with
+no link followed, for every path that party names.
