@@ -179,7 +179,8 @@ successor from the task of the duty's timer, or from the task of the
 successor's answer that counted where that task came first. Every answer
 read is kept, `counted`, or `refused` with its reason; an action entry
 stands for one activity with the engine's retries inside it. In one task the
-end of a laying that stands comes ahead of the answers, so the record lists
+end of a laying that stands comes first, ahead of the request's timer and the
+answers, so the record lists
 an instruction its holder answered at once; a laying that ends behind an
 answer that counted in an earlier task, or behind the handoff, is left to
 run and listed nowhere. A query named

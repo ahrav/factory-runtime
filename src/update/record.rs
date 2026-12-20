@@ -67,15 +67,15 @@ pub enum Event {
 
 impl Event {
     /// The place of an event among the events of one workflow task, which [`task`] applies in
-    /// this order: the request's timer, the end of a laying that stands, the answers in the order
+    /// this order: the end of a laying that stands, the request's timer, the answers in the order
     /// of their arrival, the end of a laying whose attempts are spent, the duty's timer, then the
     /// ends of the application, the verification and the reply. It is the order in which the
-    /// first increment's workflow polled its branches, with a laying that stands taken ahead of
-    /// an answer in its task, so the record lists that instruction and the control is unchanged.
+    /// first increment's workflow polled its branches, with a laying that stands taken first in
+    /// its task, so the record lists that instruction and the control is unchanged.
     fn place(&self) -> u8 {
         match self {
-            Event::Due(Deadline::Request) => 0,
-            Event::Laid { ok: true, .. } => 1,
+            Event::Laid { ok: true, .. } => 0,
+            Event::Due(Deadline::Request) => 1,
             Event::Answer(_) => 2,
             Event::Laid { ok: false, .. } => 3,
             Event::Due(Deadline::Duty) => 4,
@@ -582,8 +582,8 @@ pub fn open(record: &Record) -> Vec<Open> {
 /// The record behind the events of one workflow task, which reached it together at the
 /// workflow's time `at`: each goes through [`transition`] in the order [`Event`] writes for one
 /// task, so an answer or a stage's end in the task of the request's timer counts for nothing,
-/// and an answer comes behind a laying that stands and ahead of a failed laying's end and of the
-/// duty's timer.
+/// a laying that stands is listed ahead of everything else of its task, and an answer comes
+/// ahead of a failed laying's end and of the duty's timer.
 pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
     events.sort_by_key(Event::place);
     events
