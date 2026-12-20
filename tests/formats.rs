@@ -354,6 +354,8 @@ fn a_request_in_its_serde_form_is_held_to_the_readers_rules() {
         ),
         ("result", serde_json::json!("out/result.json")),
         ("duty_deadline_seconds", serde_json::json!(30)),
+        ("deadline_seconds", serde_json::json!(3_153_600_001_u64)),
+        ("duty_deadline_seconds", serde_json::json!(u64::MAX)),
     ];
     for (field, value) in cases {
         let error = check(field, &value).expect_err(&value.to_string());

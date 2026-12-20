@@ -270,6 +270,23 @@ impl Case {
             .status()
     }
 
+    /// The sleep target is the server-reported start time for workflow `id` plus `after`.
+    async fn sleep_behind_start(&self, id: &str, after: Duration, until: Instant) {
+        let handle = self.client.get_workflow_handle::<DashboardUpdate>(id);
+        let start = loop {
+            let described = handle.describe(WorkflowDescribeOptions::default()).await;
+            if let Some(start) = described.ok().and_then(|described| described.start_time()) {
+                break start;
+            }
+            assert!(Instant::now() < until, "the workflow did not start in time");
+            tokio::time::sleep(POLL).await;
+        };
+        let left = (start + after)
+            .duration_since(SystemTime::now())
+            .unwrap_or_default();
+        tokio::time::sleep(left).await;
+    }
+
     /// The request's deadlines, read from the case's request file.
     fn deadlines(&self) -> (Duration, Duration) {
         let request = Request::read(&self.path("request.json")).expect("the request reads");
@@ -579,7 +596,7 @@ async fn a_late_worker_finds_the_duty_handed_off_and_the_deadline_from_the_start
     let (mut request, started, started_at) = case.request();
     let until = started + deadline;
 
-    tokio::time::sleep_until((started + duty).into()).await;
+    case.sleep_behind_start(id, duty, until).await;
     assert!(case.answer(id, "ada", until).await.success());
     case.start_worker();
     case.wait_for("assignments/lin/late-worker.md", until).await;
@@ -616,7 +633,8 @@ async fn a_worker_behind_the_deadline_fails_the_assignment_with_nothing_laid() {
     let (duty, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
 
-    tokio::time::sleep_until((started + deadline).into()).await;
+    case.sleep_behind_start(id, deadline, started + deadline)
+        .await;
     case.start_worker();
     let status = request.wait(started + deadline + duty).await;
 
