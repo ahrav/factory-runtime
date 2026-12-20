@@ -1,0 +1,11 @@
+#!/bin/sh
+# Refuses a commit that adds a Python file or a file of Python packaging. Enable it once in a
+# clone: git config core.hooksPath hooks. The whole rule, which also reads each line for a call
+# of the interpreter, is tests/no_python.rs, and `cargo test` runs it.
+found=$(git diff --cached --name-only --diff-filter=ACR |
+    grep -E '(\.(py|pyi|pyw|pyx|ipynb)|(^|/)(pyproject\.toml|setup\.cfg|Pipfile|Pipfile\.lock|tox\.ini|\.python-version|requirements[^/]*\.txt))$')
+if [ -n "$found" ]; then
+    echo "pre-commit: the project holds no Python; write it in Rust, or in shell for a short script:" >&2
+    echo "$found" >&2
+    exit 1
+fi

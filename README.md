@@ -51,6 +51,11 @@ Run these from the top directory. They need a Rust toolchain with rustfmt and cl
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
     cargo test --workspace --all-features --locked
 
+The project holds no Python: `cargo test` fails on a Python file and on a line that calls the
+interpreter (`tests/no_python.rs`). Enable the commit hook once in a clone:
+
+    git config core.hooksPath hooks
+
 ## Public text
 
 Every text of this repository is public. Commits, issues, logs and release artifacts hold 0
