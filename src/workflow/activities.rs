@@ -12,7 +12,7 @@ use temporalio_sdk::ApplicationFailure;
 
 use crate::update::{
     applier_instruction, assignment_instruction, create_temporary, run, verifier_instruction,
-    FormatError, Outcome, Request, RunError, Stage, UpdateResult, ASSIGNMENTS, RUNS,
+    FormatError, Outcome, Request, RunError, Stage, UpdateResult, ASSIGNMENTS,
 };
 
 /// The name of the application's directory under `runs/<id>/`.
@@ -156,19 +156,26 @@ fn owner_directory(beside: &Path, name: &str) -> Result<PathBuf, ActivityError> 
 }
 
 fn stage_directory(request: &Request, stage: &str) -> PathBuf {
-    directory(request).join(RUNS).join(request.id()).join(stage)
+    request.runs().join(stage)
 }
 
-/// Readers see the new contents at `path` only after the rename succeeds.
+/// `lay` preserves an existing file at `path` and returns `Ok(())` if its bytes match
+/// `text.as_bytes()`.
 fn lay(path: &Path, text: &str) -> Result<(), FormatError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| FormatError::io(parent, e))?;
     }
     let temporary = create_temporary(path, text)?;
-    fs::rename(&temporary, path).map_err(|e| {
-        let _ = fs::remove_file(&temporary);
-        FormatError::io(path, e)
-    })
+    let linked = fs::hard_link(&temporary, path);
+    let _ = fs::remove_file(&temporary);
+    match linked {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => match fs::read(path) {
+            Ok(bytes) if bytes == text.as_bytes() => Ok(()),
+            _ => Err(FormatError::stands(path)),
+        },
+        Err(e) => Err(FormatError::io(path, e)),
+    }
 }
 
 #[cfg(test)]
@@ -205,6 +212,7 @@ mod tests {
 
         lay(&path, "# Assignment\n").unwrap();
         lay(&path, "# Assignment\n").unwrap();
+        lay(&path, "# Another assignment\n").expect_err("other bytes stand at the name");
 
         assert_eq!(fs::read_to_string(&sentinel).unwrap(), "another file\n");
         assert!(path.symlink_metadata().unwrap().file_type().is_file());

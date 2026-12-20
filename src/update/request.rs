@@ -184,6 +184,12 @@ impl Request {
     pub fn result(&self) -> &Path {
         &self.result
     }
+
+    /// `runs/<id>` beside the result file groups attempts by stage.
+    pub fn runs(&self) -> PathBuf {
+        let beside = self.result.parent().unwrap_or(Path::new("/"));
+        beside.join(RUNS).join(&self.id)
+    }
 }
 
 /// `resolved` canonicalizes the longest prefix for which `canonicalize` succeeds, then appends
