@@ -41,14 +41,6 @@ global:
   membership:
     maxJoinDuration: 30s
     broadcastAddress: "127.0.0.1"
-  pprof:
-    host: "127.0.0.1"
-    port: {{ env "STACK_PPROF_PORT" }}
-  metrics:
-    prometheus:
-      framework: "tally"
-      timerType: "histogram"
-      listenAddress: "127.0.0.1:{{ env "STACK_METRICS_PORT" }}"
 
 services:
   frontend:

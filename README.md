@@ -73,7 +73,7 @@ It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and 
 runtime and no system service. It reads `TMPDIR` for its scratch directory, a path of the
 characters `A-Z a-z 0-9 / . _ + -`. Two variables move what it uses:
 
-- `FACTORY_RUNTIME_PORT_BASE`: the first of its 12 ports on 127.0.0.1, default 17230.
+- `FACTORY_RUNTIME_PORT_BASE`: the first of its 10 ports on 127.0.0.1, default 17230.
 - `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, a directory of the caller's
   own outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
 
