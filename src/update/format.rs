@@ -133,12 +133,11 @@ impl Fields {
     }
 }
 
-/// Checks the value of the field `field` as an id: ASCII letters, digits, `-` and `_` alone,
-/// since the value names a file or a directory. The caller has refused an empty value already.
 pub(crate) fn check_id(field: &str, value: &str) -> Result<(), FormatError> {
-    if value
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    if !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         Ok(())
     } else {

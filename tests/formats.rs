@@ -288,19 +288,71 @@ fn a_repeated_version_is_refused_and_not_read_as_the_later_one() {
 }
 
 #[test]
-fn a_name_that_leaves_its_directory_is_refused_by_the_field_name() {
+fn a_request_the_runtime_cannot_carry_out_is_refused_by_the_field_name() {
     let dir = TempDir::new();
     let read = |text: &str| Request::read(&dir.write("request.json", text)).expect("it reads");
-    assert!(read(REQUEST).check_names().is_ok());
+    assert!(read(REQUEST).check().is_ok());
     let cases = [
         (r#""mira""#, r#""../mira""#, "owner"),
         (r#""tomas""#, r#""to/mas""#, "successor"),
         (r#""tomas""#, r#""tomas ""#, "successor"),
+        (r#""out/result.json""#, r#""out/runs""#, "result"),
+        (r#""out/result.json""#, r#""out/assignments""#, "result"),
+        (r#""board""#, r#""out/assignments/mira""#, "target"),
+        (r#""board""#, r#""out/runs/update-7/apply""#, "target"),
+        (
+            r#""deadline_seconds": 30"#,
+            r#""deadline_seconds": 9223372036854775808"#,
+            "deadline_seconds",
+        ),
     ];
     for (from, to, field) in cases {
         let request = read(&edited(REQUEST, from, to));
-        let error = request.check_names().expect_err(to);
+        let error = request.check().expect_err(to);
         assert_refused(error, field, to);
+    }
+    // Request::check caps deadline_seconds at i64::MAX.
+    let largest = edited(
+        REQUEST,
+        r#""deadline_seconds": 30"#,
+        r#""deadline_seconds": 9223372036854775807"#,
+    );
+    assert!(read(&largest).check().is_ok());
+}
+
+#[test]
+fn a_request_in_its_serde_form_is_held_to_the_readers_rules() {
+    let dir = TempDir::new();
+    let request = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
+    let carried = serde_json::to_value(&request).expect("the serde form");
+    let check = |field: &str, value: &serde_json::Value| {
+        let mut edited = carried.clone();
+        edited[field] = value.clone();
+        let request: Request = serde_json::from_value(edited).expect("it decodes");
+        request.check()
+    };
+    assert!(check("id", &serde_json::json!("update-7")).is_ok());
+    let cases = [
+        ("id", serde_json::json!("")),
+        ("owner", serde_json::json!("")),
+        ("successor", serde_json::json!("")),
+        ("successor", serde_json::json!("mira")),
+        ("change", serde_json::json!("")),
+        (
+            "change",
+            serde_json::json!("Add a row\n- change: Drop the rows"),
+        ),
+        ("target", serde_json::json!("board")),
+        (
+            "target",
+            serde_json::json!("/board\n- change: Drop the rows"),
+        ),
+        ("result", serde_json::json!("out/result.json")),
+        ("duty_deadline_seconds", serde_json::json!(30)),
+    ];
+    for (field, value) in cases {
+        let error = check(field, &value).expect_err(&value.to_string());
+        assert_refused(error, field, &value.to_string());
     }
 }
 

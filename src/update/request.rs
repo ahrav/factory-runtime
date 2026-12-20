@@ -5,6 +5,13 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// The directory of the owners' instructions that the runtime lays beside the result.
+pub(crate) const ASSIGNMENTS: &str = "assignments";
+/// The directory of the stages' attempts that the runtime lays beside the result.
+pub(crate) const RUNS: &str = "runs";
+/// The largest request deadline in seconds: the range of a timer's duration.
+const MAX_DEADLINE_SECONDS: u64 = i64::MAX as u64;
+
 /// A request that the reader accepted. Every field holds a value inside the format's rules, and
 /// a relative path is resolved against the directory that holds the request file. Its serde form
 /// carries an accepted request between the runtime's own processes and is not the request
@@ -33,43 +40,15 @@ impl Request {
         let path = std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
         let base = path.parent().unwrap_or(Path::new("/"));
         let id = fields.string("id")?;
-        check_id("id", &id)?;
         let target = base.join(fields.string("target")?);
-        if target
-            .to_str()
-            .is_none_or(|text| text.contains(['\n', '\r']))
-        {
-            let problem =
-                "expected a path that, read against the request's directory, is one line \
-                           of UTF-8 text";
-            return Err(refuse("target", problem));
-        }
         let change = fields.string("change")?;
-        if change.contains(['\n', '\r']) {
-            return Err(refuse("change", "expected one line of text"));
-        }
         let owner = fields.string("owner")?;
         let successor = fields.string("successor")?;
-        if successor == owner {
-            return Err(refuse(
-                "successor",
-                "expected a name other than the owner's",
-            ));
-        }
         let duty_deadline_seconds = fields.seconds("duty_deadline_seconds")?;
         let deadline_seconds = fields.seconds("deadline_seconds")?;
-        if duty_deadline_seconds >= deadline_seconds {
-            return Err(refuse(
-                "duty_deadline_seconds",
-                format!(
-                    "expected fewer than deadline_seconds ({}), found {}",
-                    deadline_seconds, duty_deadline_seconds
-                ),
-            ));
-        }
         let result = base.join(fields.string("result")?);
         fields.finish()?;
-        Ok(Request {
+        let request = Request {
             id,
             target,
             change,
@@ -78,16 +57,83 @@ impl Request {
             duty_deadline_seconds,
             deadline_seconds,
             result,
-        })
+        };
+        request.check_values()?;
+        Ok(request)
     }
 
-    /// Refuses an id, an owner or a successor that holds a character outside those of an id, by
-    /// the field's name, since each names a file or a directory. [`Request::read`] checks the id
-    /// already; a request that reached a process by its serde form is checked here again.
-    pub fn check_names(&self) -> Result<(), FormatError> {
+    /// Refuses values outside the format's rules, each by the field's name. [`Request::read`]
+    /// applies these rules when reading a file; [`Request::check`] applies them to an existing
+    /// `Request`.
+    fn check_values(&self) -> Result<(), FormatError> {
         check_id("id", &self.id)?;
+        if !self.target.is_absolute()
+            || self
+                .target
+                .to_str()
+                .is_none_or(|text| text.contains(['\n', '\r']))
+        {
+            let problem =
+                "expected a path that, read against the request's directory, is one line \
+                           of UTF-8 text";
+            return Err(refuse("target", problem));
+        }
+        if self.change.is_empty() || self.change.contains(['\n', '\r']) {
+            return Err(refuse("change", "expected one line of text"));
+        }
+        if self.successor == self.owner {
+            return Err(refuse(
+                "successor",
+                "expected a name other than the owner's",
+            ));
+        }
+        if self.duty_deadline_seconds >= self.deadline_seconds {
+            return Err(refuse(
+                "duty_deadline_seconds",
+                format!(
+                    "expected fewer than deadline_seconds ({}), found {}",
+                    self.deadline_seconds, self.duty_deadline_seconds
+                ),
+            ));
+        }
+        if !self.result.is_absolute() {
+            return Err(refuse("result", "expected an absolute path"));
+        }
+        Ok(())
+    }
+
+    /// `Request::check` reports the first format or runtime constraint violation by field name.
+    /// `owner` and `successor` must be valid ids, and `deadline_seconds` must be at most
+    /// `MAX_DEADLINE_SECONDS`. `ASSIGNMENTS` and `RUNS` are reserved names in `result`'s parent
+    /// directory; `result` must have a distinct name, and `target` must lie outside both reserved
+    /// trees.
+    pub fn check(&self) -> Result<(), FormatError> {
+        self.check_values()?;
         check_id("owner", &self.owner)?;
-        check_id("successor", &self.successor)
+        check_id("successor", &self.successor)?;
+        if self.deadline_seconds > MAX_DEADLINE_SECONDS {
+            return Err(refuse(
+                "deadline_seconds",
+                format!("expected at most {MAX_DEADLINE_SECONDS}, the range of a timer"),
+            ));
+        }
+        let beside = self.result.parent().unwrap_or(Path::new("/"));
+        for name in [ASSIGNMENTS, RUNS] {
+            let tree = beside.join(name);
+            if self.result == tree {
+                return Err(refuse(
+                    "result",
+                    format!("expected a name other than {name}, a directory of the runtime"),
+                ));
+            }
+            if self.target.starts_with(&tree) {
+                return Err(refuse(
+                    "target",
+                    format!("expected a path outside {}", tree.display()),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The request's id: ASCII letters, digits, `-` and `_` alone.

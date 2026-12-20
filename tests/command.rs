@@ -1,0 +1,69 @@
+//! These tests exercise CLI validation before the command connects to Temporal.
+
+mod common;
+
+use common::{example, TempDir};
+use std::fs;
+use std::process::{Command, Output};
+
+fn run(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+        .args(args)
+        .env_remove("TEMPORAL_ADDRESS")
+        .env_remove("TEMPORAL_NAMESPACE")
+        .output()
+        .expect("run the binary")
+}
+
+fn request(from: &str, to: &str) -> (TempDir, String) {
+    let dir = TempDir::new();
+    let text = fs::read_to_string(example("request.json")).expect("read the shipped request");
+    assert!(text.contains(from), "{from} stands in the shipped request");
+    let file = dir.write("request.json", &text.replacen(from, to, 1));
+    (dir, file.to_str().expect("a UTF-8 path").to_owned())
+}
+
+#[test]
+fn request_refuses_an_owner_that_leaves_its_directory_by_the_field_name() {
+    let (_dir, file) = request(r#""ada""#, r#""../ada""#);
+    let output = run(&["request", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("field `owner`"), "{stderr}");
+}
+
+#[test]
+fn request_refuses_a_file_that_stands_at_the_result_path() {
+    let (dir, file) = request(r#""ada""#, r#""ada""#);
+    let standing = dir.write("result.json", "an earlier result\n");
+    let output = run(&["request", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("a file stands at the result's path"),
+        "{stderr}"
+    );
+    assert_eq!(
+        fs::read_to_string(&standing).expect("read the standing file"),
+        "an earlier result\n"
+    );
+}
+
+#[test]
+fn a_missing_request_file_is_named_once() {
+    let dir = TempDir::new();
+    let file = dir.path().join("missing.json");
+    let file = file.to_str().expect("a UTF-8 path");
+    let output = run(&["request", file]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr.matches(file).count(), 1, "{stderr}");
+}
+
+#[test]
+fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
+    let output = run(&["deliver"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("usage:"), "{stderr}");
+}

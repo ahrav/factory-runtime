@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use factory_runtime::connection::Target;
-use factory_runtime::update::{Outcome, Request, UpdateResult};
+use factory_runtime::update::{FormatError, Outcome, Request, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
 use temporalio_client::{
     Client, WorkflowGetResultOptions, WorkflowIdReusePolicy, WorkflowSignalOptions,
@@ -17,7 +17,9 @@ const USAGE: &str = "usage:
   factory-runtime request <file>
   factory-runtime answer --request <id> --as <name>
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names. Each
-command of the worker is split into words at blank space and started with no shell.";
+command of the worker is split into words at blank space and started with no shell. The applier
+runs once for a request and the verifier up to 3 times, each run for up to 60 seconds; a run
+that outlives its 60 seconds keeps running, and the runtime stops no process.";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -71,12 +73,24 @@ async fn worker(apply: &str, verify: &str) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Starts the update of the request file `file`, waits for its close, and ends at status 0
-/// where the result reads `completed`.
+/// `request` rejects an occupied result path before starting the workflow. After the workflow
+/// closes, `request` returns status 0 if the result id matches the request id and the outcome is
+/// `completed`.
 async fn request(file: &Path) -> Result<ExitCode, String> {
     let request = Request::read(file)
-        .and_then(|request| request.check_names().map(|()| request))
-        .map_err(|e| format!("{}: {e}", file.display()))?;
+        .and_then(|request| request.check().map(|()| request))
+        .map_err(|e| located(file, e))?;
+    let path = request.result();
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(_) => {
+            return Err(format!(
+                "{}: a file stands at the result's path",
+                path.display()
+            ))
+        }
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    }
     let client = connect().await?;
     let options = WorkflowStartOptions::new(TASK_QUEUE, request.id())
         .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
@@ -89,8 +103,14 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         .get_result(WorkflowGetResultOptions::default())
         .await
         .map_err(|e| format!("request {} ended with no reply: {e}", request.id()))?;
-    let path = request.result();
-    let result = UpdateResult::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let result = UpdateResult::read(path).map_err(|e| located(path, e))?;
+    if result.id != request.id() {
+        return Err(format!(
+            "{}: the result names request {}",
+            path.display(),
+            result.id
+        ));
+    }
     match result.outcome {
         Outcome::Completed => {
             println!(
@@ -131,6 +151,14 @@ async fn answer(id: &str, name: &str) -> Result<ExitCode, String> {
 async fn connect() -> Result<Client, String> {
     let target = Target::from_env().map_err(|e| e.to_string())?;
     target.connect().await.map_err(|e| e.to_string())
+}
+
+/// `located` relies on `FormatError::Io`'s `Display` implementation for path context.
+fn located(path: &Path, error: FormatError) -> String {
+    match error {
+        FormatError::Io { .. } => error.to_string(),
+        error => format!("{}: {error}", path.display()),
+    }
 }
 
 /// Splits the command of `flag` into its words at blank space.

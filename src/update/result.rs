@@ -236,7 +236,7 @@ enum Standing {
 /// Lays `text` into a new file beside `path`, syncs it so it is whole before it is linked, and
 /// returns its path. A name that stands already, left by a writer that crashed or held by
 /// another, is passed over for the next.
-fn create_temporary(path: &Path, text: &str) -> Result<PathBuf, FormatError> {
+pub(crate) fn create_temporary(path: &Path, text: &str) -> Result<PathBuf, FormatError> {
     let name = path
         .file_name()
         .ok_or_else(|| FormatError::io(path, ErrorKind::InvalidInput.into()))?;

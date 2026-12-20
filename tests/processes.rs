@@ -95,7 +95,7 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
 
 #[test]
 fn the_assignment_gives_the_request_the_change_and_the_answer_in_its_own_name() {
-    let (_dir, request) = shipped_request();
+    let request = Request::read(&example("request.json")).expect("the shipped request reads");
     for name in ["ada", "lin"] {
         let instruction = assignment_instruction(&request, name);
         let items: Vec<&str> = instruction
