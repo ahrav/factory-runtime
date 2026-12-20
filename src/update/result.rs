@@ -1,14 +1,16 @@
 //! The result file: the one reply to a request, written once.
 
 use super::format::{check_id, refuse, Fields, FormatError, VERSION};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The stage at which an update failed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The stage at which an update failed. Its serde form carries it between the runtime's own
+/// processes and is no file's format: a result file names a stage as [`UpdateResult::write`]
+/// renders it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Stage {
     Assignment,
     Application,
@@ -82,7 +84,7 @@ impl UpdateResult {
     fn parse(text: &str) -> Result<Self, FormatError> {
         let mut fields = Fields::parse(text)?;
         let id = fields.string("id")?;
-        check_id(&id)?;
+        check_id("id", &id)?;
         let outcome = fields.string("outcome")?;
         let stage = fields.optional_string("failed_stage")?;
         let outcome = match (outcome.as_str(), stage) {

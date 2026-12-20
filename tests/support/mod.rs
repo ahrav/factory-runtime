@@ -3,7 +3,6 @@
 //! A test that calls [`client`] is marked `#[ignore]`: it reaches the server that
 //! `TEMPORAL_ADDRESS` names, in the namespace that `TEMPORAL_NAMESPACE` names, and no other.
 
-use std::future::Future;
 use std::time::{Duration, Instant};
 
 use factory_runtime::connection::Target;
@@ -14,17 +13,6 @@ use temporalio_common::protos::temporal::api::workflowservice::v1::{
 
 /// A working value: how long the namespace may take to be served behind its registration.
 const NAMESPACE_WAIT: Duration = Duration::from_secs(120);
-
-/// A working value: how long a stack test may take as a whole, the namespace's wait included.
-const TEST_WAIT: Duration = Duration::from_secs(180);
-
-/// Runs a stack test's body, and fails the test where the body has not ended within
-/// [`TEST_WAIT`]: a workflow that never closes fails the test in place of holding the command.
-pub async fn bounded<F: Future>(body: F) -> F::Output {
-    tokio::time::timeout(TEST_WAIT, body)
-        .await
-        .unwrap_or_else(|_| panic!("the test did not end within {TEST_WAIT:?}"))
-}
 
 /// Connects to the named server and returns a client once the server serves the namespace,
 /// registering the namespace where the server holds none of that name.

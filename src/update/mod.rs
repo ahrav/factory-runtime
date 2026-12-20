@@ -11,4 +11,4 @@ pub use format::FormatError;
 pub use instruction::{applier_instruction, verifier_instruction};
 pub use request::Request;
 pub use result::{Outcome, Stage, UpdateResult};
-pub use runner::{run, Failure, RunError};
+pub use runner::{run, Failure, RunError, EVIDENCE};

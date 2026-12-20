@@ -10,6 +10,34 @@ The runtime delivers one dashboard update from request through assignment, appli
 verification and a reply to the requester. The update finishes when the lead loses context or stops
 responding.
 
+The binary `factory-runtime` runs it by three commands on a Temporal server that serves the
+namespace, here on a copy of the shipped example, whose dashboard target is the file
+`dashboard/dashboard.md` beside its request:
+
+    cargo build
+    export PATH="$PWD/target/debug:$PATH"
+    cp -R examples/dashboard-update /tmp/update && cd /tmp/update
+    mkdir dashboard && printf '# Dashboard\n' > dashboard/dashboard.md
+    export TEMPORAL_ADDRESS=127.0.0.1:7233 TEMPORAL_NAMESPACE=default
+    factory-runtime worker --apply "sh /tmp/update/apply.sh" --verify "sh /tmp/update/verify.sh" &
+    factory-runtime request request.json &
+    factory-runtime answer --request dashboard-update-1 --as ada
+
+The worker runs the workflow and its activities until it is stopped; it creates no namespace.
+`request` starts the update and waits for its reply. The owner `ada` finds an instruction in
+`assignments/ada/dashboard-update-1.md` and answers with the third command; where no answer in the
+owner's name comes by the duty's deadline, the instruction goes to the successor `lin`. One process
+applies the change, another reads the target and verifies it, and `request` ends at status 0 once
+`result.json` reads `completed` with the verifier's evidence, and above status 0 with the failed
+stage otherwise. `./check.sh` runs these commands as its whole-run case, beside three cases of a
+stopped lead, of a reported success over an unchanged target and of no answer at all. Where the
+request's deadline passes over an open application or verification, the reply names that stage and
+the runtime stops no process, so the target can still change behind the reply.
+
+The live step stays outstanding. A live update needs a dashboard of a running factory as its
+target, an applier and a verifier for that dashboard, and the adopting factory's grant of one live
+target for a pinned release. Until then every result reads `live_adoption` as `pending`.
+
 ## What the runtime owns
 
 - Durable execution.

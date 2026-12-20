@@ -418,6 +418,7 @@ dependencies = [
 name = "factory-runtime"
 version = "0.0.0"
 dependencies = [
+ "futures",
  "serde",
  "serde_json",
  "temporalio-client",

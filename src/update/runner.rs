@@ -11,7 +11,7 @@ use std::process::{Command, ExitStatus, Stdio};
 /// The name of the instruction's file in the caller's directory.
 const INSTRUCTION: &str = "instruction.md";
 /// The name of the evidence's file in the caller's directory.
-const EVIDENCE: &str = "evidence.md";
+pub const EVIDENCE: &str = "evidence.md";
 
 /// How many of the process's last lines of output a failure carries.
 const OUTPUT_LINES: usize = 20;

@@ -133,18 +133,18 @@ impl Fields {
     }
 }
 
-/// Checks an id: ASCII letters, digits, `-` and `_` alone, since an id names files. The caller
-/// has refused an empty id already.
-pub(crate) fn check_id(id: &str) -> Result<(), FormatError> {
-    if id
+/// Checks the value of the field `field` as an id: ASCII letters, digits, `-` and `_` alone,
+/// since an id names files. The caller has refused an empty value already.
+pub(crate) fn check_id(field: &str, value: &str) -> Result<(), FormatError> {
+    if value
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         Ok(())
     } else {
         Err(refuse(
-            "id",
-            format!("expected ASCII letters, digits, - and _ alone, found {id:?}"),
+            field,
+            format!("expected ASCII letters, digits, - and _ alone, found {value:?}"),
         ))
     }
 }

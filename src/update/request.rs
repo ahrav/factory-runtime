@@ -1,12 +1,15 @@
 //! The request file: one dashboard update, as the requester wrote it.
 
 use super::format::{check_id, refuse, Fields, FormatError};
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// A request that the reader accepted. Every field holds a value inside the format's rules, and
-/// a relative path is resolved against the directory that holds the request file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// a relative path is resolved against the directory that holds the request file. Its serde form
+/// carries an accepted request between the runtime's own processes and is not the request
+/// format: [`Request::read`] alone reads a request file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     id: String,
     target: PathBuf,
@@ -30,7 +33,7 @@ impl Request {
         let path = std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
         let base = path.parent().unwrap_or(Path::new("/"));
         let id = fields.string("id")?;
-        check_id(&id)?;
+        check_id("id", &id)?;
         let target = base.join(fields.string("target")?);
         if target
             .to_str()
@@ -76,6 +79,13 @@ impl Request {
             deadline_seconds,
             result,
         })
+    }
+
+    /// Refuses an owner or a successor whose name holds a character outside those of an id, by
+    /// the field's name, since such a name names a directory.
+    pub fn check_names(&self) -> Result<(), FormatError> {
+        check_id("owner", &self.owner)?;
+        check_id("successor", &self.successor)
     }
 
     /// The request's id: ASCII letters, digits, `-` and `_` alone.
