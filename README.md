@@ -66,14 +66,14 @@ The prerequisites of `./check.sh`:
 - The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql17-server` and `postgresql17-contrib`).
-- `curl`, `tar` and `sha256sum`, and network access to crates.io and to the server's release
-  archive on github.com.
+- `curl`, `tar`, `gzip`, `sha256sum` and `awk`, and network access to crates.io and to the
+  server's release archive on github.com.
 
 It needs no root, no container runtime and no system service. Two variables move what it uses:
 
 - `FACTORY_RUNTIME_PORT_BASE`: the first of its 12 ports on 127.0.0.1, default 17230.
-- `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, outside the tree; default
-  `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
+- `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, a directory of the caller's
+  own outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
 
 The platforms: Linux on arm64 or amd64.
 

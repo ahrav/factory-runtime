@@ -29,6 +29,5 @@ of its test pipelines: "PostgreSQL 13.18, 14.15, 15.10 and 16.6". No page read n
 for v1.32.4, and none names 17 as tested upstream. The evidence for 17 is this project's own:
 `./check.sh` sets up both schemas and passes its stack tests on PostgreSQL 17.12.
 
-The schema of the visibility store creates the extension `btree_gin`, so the PostgreSQL
-installation needs its contributed modules (on Amazon Linux 2023, the package
-`postgresql17-contrib`).
+The schema of the visibility store creates the extension `btree_gin`; the README's prerequisites
+name the package that holds it.

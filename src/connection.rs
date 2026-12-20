@@ -11,13 +11,11 @@ use temporalio_client::{
     Client, ClientOptions, Connection, ConnectionOptions, Url,
 };
 
-/// The variable that names the server's address, as `host:port` or as a URL.
-pub const ADDRESS_VAR: &str = "TEMPORAL_ADDRESS";
-/// The variable that names the namespace.
-pub const NAMESPACE_VAR: &str = "TEMPORAL_NAMESPACE";
+const ADDRESS_VAR: &str = "TEMPORAL_ADDRESS";
+const NAMESPACE_VAR: &str = "TEMPORAL_NAMESPACE";
 
 /// A server's address and a namespace on it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Target {
     /// The address, as `host:port` or as a URL.
     pub address: String,
@@ -25,15 +23,15 @@ pub struct Target {
     pub namespace: String,
 }
 
-/// Why a connection was not made.
+/// Why a connection was not made. Each message holds its cause.
 #[derive(Debug)]
 pub enum Error {
     /// The named variable is unset, empty or not Unicode.
     Unset(&'static str),
-    /// The address is not a URL.
+    /// The address is neither `host:port` nor a URL.
     Address(String),
-    /// The server did not accept the connection.
-    Connect(ClientConnectError),
+    /// The server at the address did not accept the connection.
+    Connect(String, ClientConnectError),
     /// The client could not be made on the connection.
     Client(ClientNewError),
 }
@@ -41,23 +39,17 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Unset(var) => write!(f, "{var} is unset; it names the Temporal server to use"),
-            Error::Address(address) => write!(f, "{ADDRESS_VAR} is not an address: {address}"),
-            Error::Connect(e) => write!(f, "no connection to the Temporal server: {e}"),
+            Error::Unset(var) => write!(f, "{var} is unset or empty"),
+            Error::Address(address) => write!(f, "{address} is not an address"),
+            Error::Connect(address, e) => {
+                write!(f, "no connection to the Temporal server at {address}: {e}")
+            }
             Error::Client(e) => write!(f, "no Temporal client: {e}"),
         }
     }
 }
 
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Error::Connect(e) => Some(e),
-            Error::Client(e) => Some(e),
-            Error::Unset(_) | Error::Address(_) => None,
-        }
-    }
-}
+impl std::error::Error for Error {}
 
 impl Target {
     /// Reads the target from `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE`.
@@ -67,7 +59,7 @@ impl Target {
 
     /// Reads the target through `lookup`, which returns a variable's value. An empty value counts
     /// as unset.
-    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, Error> {
+    fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, Error> {
         let read = |var: &'static str| {
             lookup(var)
                 .filter(|value| !value.is_empty())
@@ -79,19 +71,24 @@ impl Target {
         })
     }
 
-    /// Connects a client to the address, bound to the namespace.
-    pub async fn connect(&self) -> Result<Client, Error> {
+    /// The address as a URL: `host:port` takes the scheme `http`, and a URL stands as given.
+    fn url(&self) -> Result<Url, Error> {
         let url = if self.address.contains("://") {
             self.address.clone()
         } else {
             format!("http://{}", self.address)
         };
-        let url = url
-            .parse::<Url>()
-            .map_err(|_| Error::Address(self.address.clone()))?;
-        let connection = Connection::connect(ConnectionOptions::new(url).build())
+        match url.parse::<Url>() {
+            Ok(url) if url.has_host() => Ok(url),
+            _ => Err(Error::Address(self.address.clone())),
+        }
+    }
+
+    /// Connects a client to the address, bound to the namespace.
+    pub async fn connect(&self) -> Result<Client, Error> {
+        let connection = Connection::connect(ConnectionOptions::new(self.url()?).build())
             .await
-            .map_err(Error::Connect)?;
+            .map_err(|e| Error::Connect(self.address.clone(), e))?;
         Client::new(
             connection,
             ClientOptions::new(self.namespace.clone()).build(),
@@ -104,44 +101,49 @@ impl Target {
 mod tests {
     use super::*;
 
-    fn lookup<'a>(vars: &'a [(&str, &str)]) -> impl Fn(&str) -> Option<String> + 'a {
-        move |name| {
+    type Vars<'a> = &'a [(&'a str, &'a str)];
+
+    fn read(vars: Vars) -> Result<Target, Error> {
+        Target::from_lookup(|name| {
             vars.iter()
                 .find(|(var, _)| *var == name)
                 .map(|(_, value)| value.to_string())
-        }
+        })
     }
 
-    fn unset_var(vars: &[(&str, &str)]) -> Option<&'static str> {
-        match Target::from_lookup(lookup(vars)) {
-            Err(Error::Unset(var)) => Some(var),
-            _ => None,
+    fn target(address: &str) -> Target {
+        Target {
+            address: address.into(),
+            namespace: "ns".into(),
         }
     }
 
     #[test]
-    fn names_the_variable_that_is_unset() {
-        assert_eq!(unset_var(&[]), Some("TEMPORAL_ADDRESS"));
-        assert_eq!(
-            unset_var(&[("TEMPORAL_NAMESPACE", "ns")]),
-            Some("TEMPORAL_ADDRESS")
-        );
-        assert_eq!(
-            unset_var(&[("TEMPORAL_ADDRESS", "127.0.0.1:7233")]),
-            Some("TEMPORAL_NAMESPACE")
-        );
-    }
-
-    #[test]
-    fn an_empty_value_counts_as_unset() {
-        let vars = [
-            ("TEMPORAL_ADDRESS", "127.0.0.1:7233"),
-            ("TEMPORAL_NAMESPACE", ""),
+    fn refuses_by_name_a_variable_that_is_unset_or_empty() {
+        let cases: [(Vars, &[&str]); 4] = [
+            (&[], &["TEMPORAL_ADDRESS", "TEMPORAL_NAMESPACE"]),
+            (&[("TEMPORAL_NAMESPACE", "ns")], &["TEMPORAL_ADDRESS"]),
+            (
+                &[("TEMPORAL_ADDRESS", "127.0.0.1:7233")],
+                &["TEMPORAL_NAMESPACE"],
+            ),
+            (
+                &[
+                    ("TEMPORAL_ADDRESS", "127.0.0.1:7233"),
+                    ("TEMPORAL_NAMESPACE", ""),
+                ],
+                &["TEMPORAL_NAMESPACE"],
+            ),
         ];
-        assert_eq!(unset_var(&vars), Some("TEMPORAL_NAMESPACE"));
-        assert!(Error::Unset("TEMPORAL_NAMESPACE")
-            .to_string()
-            .starts_with("TEMPORAL_NAMESPACE is unset"));
+        for (vars, named) in cases {
+            match read(vars) {
+                Err(e @ Error::Unset(var)) => {
+                    assert!(named.contains(&var), "{vars:?} named {var}");
+                    assert!(e.to_string().starts_with(var));
+                }
+                other => panic!("{vars:?} gave {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -150,13 +152,20 @@ mod tests {
             ("TEMPORAL_ADDRESS", "127.0.0.1:7233"),
             ("TEMPORAL_NAMESPACE", "ns"),
         ];
-        let target = Target::from_lookup(lookup(&vars)).expect("both variables are set");
+        assert_eq!(read(&vars).expect("both are set"), target("127.0.0.1:7233"));
+    }
+
+    #[test]
+    fn an_address_is_host_and_port_or_a_url() {
+        let url = |address| target(address).url().map(|url| url.to_string());
         assert_eq!(
-            target,
-            Target {
-                address: "127.0.0.1:7233".into(),
-                namespace: "ns".into()
-            }
+            url("127.0.0.1:7233").ok().as_deref(),
+            Some("http://127.0.0.1:7233/")
         );
+        assert_eq!(
+            url("https://h.example:7233").ok().as_deref(),
+            Some("https://h.example:7233/")
+        );
+        assert!(matches!(url("not an address"), Err(Error::Address(a)) if a == "not an address"));
     }
 }

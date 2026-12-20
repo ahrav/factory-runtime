@@ -7,7 +7,7 @@ repository = "https://github.com/ahrav/factory-runtime"
 publish = false
 
 [dependencies]
-temporalio-client = { version = "1.4.0", features = ["vendored-protox"] }
+temporalio-client = { version = "1.4.0", default-features = false, features = ["vendored-protox"] }
 
 [dev-dependencies]
 temporalio-common = "1.4.0"
