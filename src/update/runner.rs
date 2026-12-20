@@ -23,8 +23,9 @@ const OUTPUT_BYTES: u64 = 16 * 1024;
 #[derive(Debug)]
 pub enum RunError {
     /// The runner returns `Io` if the command or `dir` is empty, or any of these steps fails:
-    /// making `dir` absolute, creating `dir` or the attempt directory, writing the instruction,
-    /// creating the output file, starting the process, or waiting for it.
+    /// making `dir` absolute, creating `dir`, reading it, creating the attempt directory,
+    /// writing the instruction, creating the output file, starting the process, or waiting for
+    /// it.
     Io(io::Error),
     /// The process ended without a passed run.
     Failed(Failure),
@@ -72,8 +73,9 @@ impl fmt::Display for RunError {
 impl std::error::Error for RunError {}
 
 /// Runs `command`, a list of words with no shell, on `instruction`. The runner creates `dir`
-/// where it is missing and, under it, `attempt-<n>` with the lowest free `n` from 1, so each
-/// run's files stand apart from those of every earlier or overlapping run in `dir`. It writes
+/// where it is missing and, under it, `attempt-<n>` with `n` one past the highest that stands
+/// in `dir` (1 where none stands), so each run's files stand apart from those of every earlier
+/// or overlapping run in `dir`, also where an earlier attempt's directory was removed. It writes
 /// `instruction.md` there and appends two words to the command: the paths of `instruction.md`
 /// and `evidence.md`, both in the attempt directory. Standard output and standard error go to
 /// `output.log` there. The run passes where the process ends at status 0 and the evidence file
@@ -131,15 +133,32 @@ pub fn run<S: AsRef<OsStr>>(
 }
 
 fn create_attempt(dir: &Path) -> io::Result<PathBuf> {
-    let mut n: u64 = 1;
+    let mut n = highest_attempt(dir)?;
     loop {
+        n = n.checked_add(1).ok_or_else(|| {
+            io::Error::other("no attempt number stands past the highest in the directory")
+        })?;
         let attempt = dir.join(format!("{ATTEMPT}{n}"));
         match fs::create_dir(&attempt) {
             Ok(()) => return Ok(attempt),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => n += 1,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
     }
+}
+
+/// The highest `n` of an `attempt-<n>` entry in `dir`, or 0 where there is none.
+fn highest_attempt(dir: &Path) -> io::Result<u64> {
+    let mut highest = 0;
+    for entry in fs::read_dir(dir)? {
+        let name = entry?.file_name();
+        let n = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(ATTEMPT))
+            .and_then(|n| n.parse::<u64>().ok());
+        highest = highest.max(n.unwrap_or(0));
+    }
+    Ok(highest)
 }
 
 /// Whether `path` names a regular file of UTF-8 text with a character other than white space,

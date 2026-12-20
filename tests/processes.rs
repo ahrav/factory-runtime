@@ -424,6 +424,20 @@ fn the_runner_passes_the_instruction_and_returns_the_evidence() {
     );
 }
 
+/// A writer that still holds the path of a removed attempt directory must not find a later
+/// run's files there: the numbers go on past the highest that stands, not into the gap.
+#[test]
+fn an_attempt_after_a_removed_one_takes_a_number_past_the_highest() {
+    let dir = TempDir::new();
+    for _ in 0..2 {
+        run(&["cp"], "# Copy\n", dir.path()).expect("the run passes");
+    }
+    fs::remove_dir_all(dir.path().join("attempt-1")).unwrap();
+    let evidence = run(&["cp"], "# Copy\n", dir.path()).expect("the run passes");
+    assert_eq!(evidence, dir.path().join("attempt-3/evidence.md"));
+    assert!(!dir.path().join("attempt-1").exists());
+}
+
 #[test]
 fn a_relative_directory_gives_absolute_paths() {
     let dir = TempDir::new();
