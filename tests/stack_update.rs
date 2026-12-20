@@ -19,11 +19,13 @@ use tokio::sync::{Mutex, MutexGuard};
 
 use common::{example, TempDir};
 use factory_runtime::update::{Outcome, Request, Stage, UpdateResult};
-use factory_runtime::workflow::DashboardUpdate;
+use factory_runtime::workflow::{Activities, DashboardUpdate};
 use temporalio_client::{
     Client, WorkflowDescribeOptions, WorkflowExecutionStatus, WorkflowFetchHistoryOptions,
 };
 use temporalio_common::protos::temporal::api::enums::v1::EventType;
+use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
+use temporalio_common::ActivityDefinition;
 
 /// Held by the case that runs. A case that fails releases it as it unwinds, so the next case
 /// takes it also behind a failed one.
@@ -46,9 +48,13 @@ struct Process {
 }
 
 impl Process {
-    /// Starts the binary with `args`, its output written to `<name>.log` in `dir`.
+    /// Starts the binary with `args`, its output appended to `<name>.log` in `dir`.
     fn start(name: &str, dir: &Path, args: &[&str]) -> Process {
-        let log = fs::File::create(dir.join(format!("{name}.log"))).expect("create a log");
+        let log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(format!("{name}.log")))
+            .expect("open a log");
         let child = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
             .args(args)
             .stdin(Stdio::null())
@@ -145,30 +151,44 @@ impl Case {
             .await
     }
 
-    /// Waits until the workflow `id` has completed a task behind the latest signal of its
-    /// history, which is the task that took the signal, and fails the case where it has not at
-    /// `until`. Returns whether the workflow scheduled an activity behind that signal, as the
-    /// client reads its history.
-    async fn scheduled_behind_last_signal(&self, id: &str, until: Instant) -> bool {
+    /// Waits until the history of the workflow `id` holds its `signals`-th signal and a completed
+    /// task behind it, which is the task that took the signal, and fails the case where it does
+    /// not at `until`. Returns whether the workflow scheduled the application behind that
+    /// signal, as the client reads its history.
+    async fn applied_behind_signal(&self, id: &str, signals: usize, until: Instant) -> bool {
         let handle = self.client.get_workflow_handle::<DashboardUpdate>(id);
+        let apply = ActivityDefinition::name(&Activities::apply).to_owned();
         loop {
             let events = handle
                 .fetch_history(WorkflowFetchHistoryOptions::default())
                 .into_events()
                 .await
                 .expect("read the workflow's history");
-            let types: Vec<EventType> = events.iter().map(|event| event.event_type()).collect();
-            let signal = types
+            let signal = events
                 .iter()
-                .rposition(|kind| *kind == EventType::WorkflowExecutionSignaled)
-                .expect("a signal in the history");
-            let behind = &types[signal..];
-            if behind.contains(&EventType::WorkflowTaskCompleted) {
-                return behind.contains(&EventType::ActivityTaskScheduled);
+                .enumerate()
+                .filter(|(_, event)| event.event_type() == EventType::WorkflowExecutionSignaled)
+                .nth(signals - 1);
+            if let Some((signal, _)) = signal {
+                let behind = &events[signal..];
+                let taken = behind
+                    .iter()
+                    .any(|event| event.event_type() == EventType::WorkflowTaskCompleted);
+                if taken {
+                    return behind.iter().any(|event| match &event.attributes {
+                        Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled)) => {
+                            scheduled
+                                .activity_type
+                                .as_ref()
+                                .is_some_and(|kind| kind.name == apply)
+                        }
+                        _ => false,
+                    });
+                }
             }
             assert!(
                 Instant::now() < until,
-                "the workflow took no task behind its signal in time"
+                "the workflow took no task behind signal {signals} in time"
             );
             tokio::time::sleep(POLL).await;
         }
@@ -354,7 +374,7 @@ async fn the_successor_completes_inside_the_deadline_where_the_lead_stopped() {
         "the successor's early answer went out behind the duty's deadline"
     );
     assert!(
-        !case.scheduled_behind_last_signal(id, until).await,
+        !case.applied_behind_signal(id, 1, until).await,
         "the successor's answer ahead of the handoff started a stage"
     );
 
@@ -382,7 +402,7 @@ async fn the_successor_completes_inside_the_deadline_where_the_lead_stopped() {
 
     assert!(case.answer(id, "ada", until).await.success());
     assert!(
-        !case.scheduled_behind_last_signal(id, until).await,
+        !case.applied_behind_signal(id, 2, until).await,
         "the owner's answer behind the handoff started a stage"
     );
     assert!(case.answer(id, "lin", until).await.success());

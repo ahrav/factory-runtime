@@ -97,7 +97,7 @@ impl Activities {
 
     /// Writes the one result: `completed` with the verifier's evidence behind a passed
     /// verification alone, else `failed` with its stage. A failed verification names the
-    /// evidence of the latest attempt whose verifier wrote its file, and none where none did.
+    /// evidence of the last attempt where its verifier wrote its file, and none where it did not.
     #[activity]
     pub async fn reply(_ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
         let request = &reply.request;
@@ -148,16 +148,16 @@ fn stage_directory(request: &Request, stage: &str) -> PathBuf {
         .join(stage)
 }
 
-/// The evidence of the highest-numbered attempt under `stage` whose process wrote it, by the
-/// process runner's test of written evidence.
+/// The evidence of the highest-numbered attempt under `stage`, where its process wrote it by the
+/// process runner's test of written evidence, and none where it did not: a file an earlier
+/// attempt's process wrote late is no evidence of the stage's end.
 fn latest_evidence(stage: &Path) -> Option<PathBuf> {
-    fs::read_dir(stage)
+    let latest = fs::read_dir(stage)
         .ok()?
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
-        .map(|attempt| (attempt, stage.join(attempt.to_string()).join(EVIDENCE)))
-        .filter(|(_, evidence)| evidence_written(evidence))
-        .max_by_key(|(attempt, _)| *attempt)
-        .map(|(_, evidence)| evidence)
+        .max()?;
+    let evidence = stage.join(latest.to_string()).join(EVIDENCE);
+    evidence_written(&evidence).then_some(evidence)
 }
 
 /// Writes `text` to `path` under a temporary name and renames it into place, so a reader sees a

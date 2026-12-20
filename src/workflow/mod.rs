@@ -9,7 +9,6 @@ mod activities;
 
 pub use activities::Activities;
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use futures::FutureExt;
@@ -67,11 +66,24 @@ impl DashboardUpdate {
         request
             .check_names()
             .map_err(|e| ApplicationFailure::new(e.to_string()))?;
-        // A stage that ends in the task in which the deadline fires counts as ended.
-        let ended = select! {
-            ended = stages(ctx, &request).fuse() => ended,
-            _ = ctx.timer(Duration::from_secs(request.deadline_seconds())) => {
-                Err(ctx.state(|s| s.stage))
+        // The deadline is polled ahead of the assignment and the application, so no stage starts
+        // in the task in which it fires, and behind the verification, so a verification that
+        // passes in that task counts as passed.
+        let mut deadline =
+            std::pin::pin!(ctx.timer(Duration::from_secs(request.deadline_seconds())));
+        let applied = select! {
+            _ = deadline => Err(ctx.state(|s| s.stage)),
+            applied = assign_and_apply(ctx, &request).fuse() => applied,
+        };
+        let ended = match applied {
+            Err(stage) => Err(stage),
+            Ok(()) => {
+                ctx.state_mut(|s| s.stage = Stage::Verification);
+                select! {
+                    verified = ctx.execute_activity(Activities::verify, request.clone(), options())
+                        => verified.map_err(|_| Stage::Verification),
+                    _ = deadline => Err(Stage::Verification),
+                }
             }
         };
         let reply = Reply {
@@ -94,21 +106,17 @@ impl DashboardUpdate {
     }
 }
 
-/// The three stages in their order. Each returns the stage it fails as its error; the
-/// verification returns the path of the verifier's evidence.
-async fn stages(
+/// The assignment and then the application. Each returns the stage it fails as its error.
+async fn assign_and_apply(
     ctx: &WorkflowContext<DashboardUpdate>,
     request: &Request,
-) -> Result<PathBuf, Stage> {
+) -> Result<(), Stage> {
     assignment(ctx, request).await?;
     ctx.state_mut(|s| s.stage = Stage::Application);
     ctx.execute_activity(Activities::apply, request.clone(), options())
         .await
-        .map_err(|_| Stage::Application)?;
-    ctx.state_mut(|s| s.stage = Stage::Verification);
-    ctx.execute_activity(Activities::verify, request.clone(), options())
-        .await
-        .map_err(|_| Stage::Verification)
+        .map(|_| ())
+        .map_err(|_| Stage::Application)
 }
 
 /// The owner's turn until the duty's deadline, then the successor's. The duty's timer moves the
