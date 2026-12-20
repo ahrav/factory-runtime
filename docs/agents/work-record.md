@@ -20,6 +20,6 @@ shows another risk.
   affected checks are rerun after a fix.
 - Tests are sized by risk, with expectations taken from the requirement, an
   independent model or observable effects.
-- For a critical check, the pull request's body shows that a plausible broken
+- For a critical check the pull request's body shows that a plausible broken
   implementation fails it.
 - A measured figure enters the pull request's body as text.
