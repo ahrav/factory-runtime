@@ -24,10 +24,14 @@ the workload these definitions state changes it. It covers no script of the exam
 Each run has a namespace and a worker of its own: the release build's `worker` subcommand as
 a child process on the example's applier and verifier, ended by its process id. `--example`
 names the example's directory, the tree's `examples/dashboard-update` by default. Each update
-is the example's request with an id and a directory of its own and with the request's target,
-written as a file, read by the request reader and started as `request` starts it; its
-deadlines stay the example's. A scripted owner answers each update by the signal that `answer`
-sends, a stated time behind its instruction file's appearance, in the owner's name and, behind
+is the example's request with an id and a directory of its own, its target `dashboard` and its
+result `result.json` in that directory whatever the example names, written as a file, read by
+the request reader and started as `request` starts it; its deadlines stay the example's (the
+shipped request's 20 and 120 seconds), and the run's parameters name them, so arms whose
+deadlines differ compare as differing workloads. The worker runs on copies of the example's
+scripts in the run's directory. A scripted owner answers each update by the signal that `answer`
+sends, a stated time behind its instruction file's appearance, read as the moment the runtime
+linked it into place (the file's change time), in the owner's name and, behind
 a handoff, in the successor's. Requests and answers go by the library calls behind `request`
 and `answer` on one client. No agent and no model is called. A run works in a directory of its
 own under the scratch directory of `./check.sh`, which the teardown removes.
@@ -95,7 +99,8 @@ does.
 
 CPU time and memory are read from `/proc` for three groups: the worker, the server, and the
 database's postmaster, each with its descendants. CPU time is the group's user and system time,
-that of its ended children included, from the first arrival to the last result, in `load` also
+that of its ended children included, from 50 ms ahead of the first arrival to the moment the
+run sees the last result, in `load` also
 for each verified completion, that is each `completed` update, and over the window in `idle`.
 Memory is the peak of the group's summed proportional set size, sampled each second. One stack
 serves every run of a command, so a report states the order of its runs.

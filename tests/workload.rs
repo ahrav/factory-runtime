@@ -442,6 +442,26 @@ fn a_comparison_reads_a_difference_only_where_the_runs_show_one() {
     assert_eq!(judge(&base, Worse::Greater), Reading::Inconclusive);
 }
 
+/// An update's request is the example's with its id, its deadlines moved, and its target and
+/// result inside the update's own directory whatever paths the example names. Rejects a
+/// request that keeps the example's paths, which would write outside the run's directory.
+#[test]
+fn an_updates_request_keeps_its_files_in_its_own_directory() {
+    let example = "{\"version\": 0, \"id\": \"x\", \"target\": \"/elsewhere\", \"change\": \"c\", \
+                   \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 20, \
+                   \"deadline_seconds\": 120, \"result\": \"../result.json\"}";
+    let laid = drive::laid_request(example, "u-7", 60).expect("a request");
+    let laid: Value = serde_json::from_str(&laid).expect("JSON");
+    assert_eq!(laid["id"], "u-7");
+    assert_eq!(laid["target"], "dashboard");
+    assert_eq!(laid["result"], "result.json");
+    assert_eq!(laid["duty_deadline_seconds"], 80);
+    assert_eq!(laid["deadline_seconds"], 180);
+    assert!(drive::laid_request("[]", "u-7", 0).is_err());
+    let huge = example.replace("120", &u64::MAX.to_string());
+    assert!(drive::laid_request(&huge, "u-7", 60).is_err());
+}
+
 /// The figures a comparison judges, with their worse sides, and those it judges none of.
 /// Rejects verified completions judged with the greater as the worse, and a count or the CPU
 /// time over the arrivals judged at all.
