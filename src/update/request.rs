@@ -81,9 +81,11 @@ impl Request {
         })
     }
 
-    /// Refuses an owner or a successor whose name holds a character outside those of an id, by
-    /// the field's name, since such a name names a directory.
+    /// Refuses an id, an owner or a successor that holds a character outside those of an id, by
+    /// the field's name, since each names a file or a directory. [`Request::read`] checks the id
+    /// already; a request that reached a process by its serde form is checked here again.
     pub fn check_names(&self) -> Result<(), FormatError> {
+        check_id("id", &self.id)?;
         check_id("owner", &self.owner)?;
         check_id("successor", &self.successor)
     }

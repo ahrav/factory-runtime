@@ -21,7 +21,14 @@ command of the worker is split into words at blank space and started with no she
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(args) = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string().ok())
+        .collect::<Option<Vec<String>>>()
+    else {
+        eprintln!("factory-runtime: an argument is not UTF-8 text\n{USAGE}");
+        return ExitCode::from(2);
+    };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let ran = match args.as_slice() {
         ["worker", "--apply", apply, "--verify", verify] => worker(apply, verify).await,
@@ -48,13 +55,15 @@ async fn worker(apply: &str, verify: &str) -> Result<ExitCode, String> {
     let apply = words("--apply", apply)?;
     let verify = words("--verify", verify)?;
     let client = connect().await?;
-    let runtime = Runtime::from_current_tokio(Default::default()).map_err(|e| e.to_string())?;
+    let runtime = Runtime::from_current_tokio(Default::default())
+        .map_err(|e| format!("no worker runtime: {e}"))?;
     let options = WorkerOptions::new(TASK_QUEUE)
         .register_workflow::<DashboardUpdate>()
-        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("the workflow did not register: {e}"))?
         .register_activities(Activities::new(apply, verify))
         .build();
-    let mut worker = Worker::new(&runtime, client, options).map_err(|e| e.to_string())?;
+    let mut worker =
+        Worker::new(&runtime, client, options).map_err(|e| format!("no worker: {e}"))?;
     worker
         .run()
         .await

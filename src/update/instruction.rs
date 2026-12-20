@@ -1,7 +1,20 @@
-//! The two instructions rendered from a request: Markdown with one list whose items give the
-//! request, the target and the change.
+//! The instructions rendered from a request: the present owner's assignment, and the applier's
+//! and the verifier's, Markdown with one list whose items give the request, the target and the
+//! change.
 
 use super::request::Request;
+
+/// The instruction of `name`, the duty's present owner: the request, the change and the command
+/// that answers in that name.
+pub fn assignment_instruction(request: &Request, name: &str) -> String {
+    format!(
+        "# Assignment\n\nYou own the dashboard update of request {id}. Answer once you take the \
+         duty; the update goes on behind your answer.\n\n- request: {id}\n- change: {change}\n\n\
+         The answer:\n\n    factory-runtime answer --request {id} --as {name}\n",
+        id = request.id(),
+        change = request.change(),
+    )
+}
 
 /// The applier's instruction.
 pub fn applier_instruction(request: &Request) -> String {

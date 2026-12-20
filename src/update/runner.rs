@@ -11,7 +11,7 @@ use std::process::{Command, ExitStatus, Stdio};
 /// The name of the instruction's file in the caller's directory.
 const INSTRUCTION: &str = "instruction.md";
 /// The name of the evidence's file in the caller's directory.
-pub const EVIDENCE: &str = "evidence.md";
+pub(crate) const EVIDENCE: &str = "evidence.md";
 
 /// How many of the process's last lines of output a failure carries.
 const OUTPUT_LINES: usize = 20;
@@ -117,7 +117,7 @@ pub fn run<S: AsRef<OsStr>>(
     };
     let output = tail(reader);
     let status = child.wait().map_err(RunError::Io)?;
-    let evidence_written = fs::read_to_string(&evidence).is_ok_and(|text| !text.trim().is_empty());
+    let evidence_written = evidence_written(&evidence);
     if status.success() && evidence_written {
         Ok(evidence)
     } else {
@@ -128,6 +128,12 @@ pub fn run<S: AsRef<OsStr>>(
             output,
         }))
     }
+}
+
+/// Whether the file at `evidence` holds UTF-8 text other than white space: the runner's test of
+/// written evidence.
+pub(crate) fn evidence_written(evidence: &Path) -> bool {
+    fs::read_to_string(evidence).is_ok_and(|text| !text.trim().is_empty())
 }
 
 /// Reads the process's output to its end and keeps its last lines. The reader closes on return,

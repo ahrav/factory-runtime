@@ -2,6 +2,11 @@
 //! replayed workflow code. Each changes nothing twice where Temporal retries it: an instruction
 //! is laid again as the same file, the example's applier is idempotent by the request's id, the
 //! verifier writes nothing to the target, and an equal result counts as written.
+//!
+//! A stage's process runs in a directory of its attempt's own, `runs/<id>/<stage>/<attempt>/`
+//! beside the result file, as the process runner asks of a caller that bounds a run: a process
+//! that outlives its attempt's timeout, which nothing stops, cannot write the evidence of the
+//! next attempt.
 
 use std::fs;
 use std::io;
@@ -13,8 +18,14 @@ use temporalio_macros::activities;
 use temporalio_sdk::activities::{ActivityContext, ActivityError};
 
 use crate::update::{
-    applier_instruction, run, verifier_instruction, Outcome, Request, Stage, UpdateResult, EVIDENCE,
+    applier_instruction, assignment_instruction, evidence_written, run, verifier_instruction,
+    Outcome, Request, Stage, UpdateResult, EVIDENCE,
 };
+
+/// The name of the application's directory under `runs/<id>/`.
+const APPLY: &str = "apply";
+/// The name of the verification's directory under `runs/<id>/`.
+const VERIFY: &str = "verify";
 
 /// The activities, with the two commands the worker runs them on.
 pub struct Activities {
@@ -57,69 +68,49 @@ impl Activities {
             .join("assignments")
             .join(&input.name)
             .join(format!("{}.md", request.id()));
-        let text = format!(
-            "# Assignment\n\nYou own the dashboard update of request {id}. Answer once you take \
-             the duty; the update goes on behind your answer.\n\n- request: {id}\n- change: \
-             {change}\n\nThe answer:\n\n    factory-runtime answer --request {id} --as {name}\n",
-            id = request.id(),
-            change = request.change(),
-            name = input.name,
-        );
-        Ok(lay(&path, &text)?)
+        Ok(lay(&path, &assignment_instruction(request, &input.name))?)
     }
 
-    /// Runs the applier in `runs/<id>/apply/` beside the result file and returns the path of its
-    /// evidence.
+    /// Runs the applier in its attempt's directory under `runs/<id>/apply/` and returns the path
+    /// of its evidence.
     #[activity]
     pub async fn apply(
         self: Arc<Self>,
-        _ctx: ActivityContext,
+        ctx: ActivityContext,
         request: Request,
     ) -> Result<PathBuf, ActivityError> {
-        let instruction = applier_instruction(&request);
-        run_stage(
-            self.apply.clone(),
-            instruction,
-            stage_directory(&request, "apply"),
-        )
-        .await
+        let dir = stage_directory(&request, APPLY).join(ctx.info().attempt.to_string());
+        run_stage(self.apply.clone(), applier_instruction(&request), dir).await
     }
 
-    /// Runs the verifier in `runs/<id>/verify/` beside the result file and returns the path of
-    /// its evidence. The verifier's instruction holds nothing of the applier's evidence.
+    /// Runs the verifier in its attempt's directory under `runs/<id>/verify/` and returns the
+    /// path of its evidence. The verifier's instruction holds nothing of the applier's evidence.
     #[activity]
     pub async fn verify(
         self: Arc<Self>,
-        _ctx: ActivityContext,
+        ctx: ActivityContext,
         request: Request,
     ) -> Result<PathBuf, ActivityError> {
-        let instruction = verifier_instruction(&request);
-        run_stage(
-            self.verify.clone(),
-            instruction,
-            stage_directory(&request, "verify"),
-        )
-        .await
+        let dir = stage_directory(&request, VERIFY).join(ctx.info().attempt.to_string());
+        run_stage(self.verify.clone(), verifier_instruction(&request), dir).await
     }
 
     /// Writes the one result: `completed` with the verifier's evidence behind a passed
     /// verification alone, else `failed` with its stage. A failed verification names the
-    /// evidence where the verifier wrote its file.
+    /// evidence of the latest attempt whose verifier wrote its file, and none where none did.
     #[activity]
     pub async fn reply(_ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
         let request = &reply.request;
         let (outcome, evidence) = match reply.ended {
             Ok(evidence) => (Outcome::Completed, Some(evidence)),
-            Err(Stage::Verification) => {
-                let evidence = stage_directory(request, "verify").join(EVIDENCE);
-                let written = evidence.is_file();
-                (
-                    Outcome::Failed(Stage::Verification),
-                    written.then_some(evidence),
-                )
-            }
+            Err(Stage::Verification) => (
+                Outcome::Failed(Stage::Verification),
+                latest_evidence(&stage_directory(request, VERIFY)),
+            ),
             Err(stage) => (Outcome::Failed(stage), None),
         };
+        // The result file names no answer where the assignment failed, and the writer refuses
+        // one; an answer that counted as the deadline fired over the assignment goes unnamed.
         let answered_by = match outcome {
             Outcome::Failed(Stage::Assignment) => None,
             _ => reply.answered_by,
@@ -149,12 +140,24 @@ fn directory(request: &Request) -> &Path {
     request.result().parent().unwrap_or(Path::new("/"))
 }
 
-/// The directory of a stage's run: `runs/<id>/<stage>/` beside the result file.
+/// The directory of a stage's attempts: `runs/<id>/<stage>/` beside the result file.
 fn stage_directory(request: &Request, stage: &str) -> PathBuf {
     directory(request)
         .join("runs")
         .join(request.id())
         .join(stage)
+}
+
+/// The evidence of the highest-numbered attempt under `stage` whose process wrote it, by the
+/// process runner's test of written evidence.
+fn latest_evidence(stage: &Path) -> Option<PathBuf> {
+    fs::read_dir(stage)
+        .ok()?
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .map(|attempt| (attempt, stage.join(attempt.to_string()).join(EVIDENCE)))
+        .filter(|(_, evidence)| evidence_written(evidence))
+        .max_by_key(|(attempt, _)| *attempt)
+        .map(|(_, evidence)| evidence)
 }
 
 /// Writes `text` to `path` under a temporary name and renames it into place, so a reader sees a

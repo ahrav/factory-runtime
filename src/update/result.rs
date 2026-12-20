@@ -7,10 +7,10 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The stage at which an update failed. Its serde form carries it between the runtime's own
-/// processes and is no file's format: a result file names a stage as [`UpdateResult::write`]
-/// renders it.
+/// A stage of an update; a failed result names one. Its serde form spells the stage as a result
+/// file does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Stage {
     Assignment,
     Application,

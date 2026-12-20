@@ -20,7 +20,10 @@ use tokio::sync::{Mutex, MutexGuard};
 use common::{example, TempDir};
 use factory_runtime::update::{Outcome, Request, Stage, UpdateResult};
 use factory_runtime::workflow::DashboardUpdate;
-use temporalio_client::{Client, WorkflowDescribeOptions, WorkflowExecutionStatus};
+use temporalio_client::{
+    Client, WorkflowDescribeOptions, WorkflowExecutionStatus, WorkflowFetchHistoryOptions,
+};
+use temporalio_common::protos::temporal::api::enums::v1::EventType;
 
 /// Held by the case that runs. A case that fails releases it as it unwinds, so the next case
 /// takes it also behind a failed one.
@@ -38,13 +41,13 @@ const POLL: Duration = Duration::from_millis(100);
 /// A child process of a case. Dropping it ends the process by the id it was started with and
 /// reaps it, on every exit of the case, a failed assertion among them.
 struct Process {
-    name: &'static str,
+    name: String,
     child: Child,
 }
 
 impl Process {
     /// Starts the binary with `args`, its output written to `<name>.log` in `dir`.
-    fn start(name: &'static str, dir: &Path, args: &[&str]) -> Process {
+    fn start(name: &str, dir: &Path, args: &[&str]) -> Process {
         let log = fs::File::create(dir.join(format!("{name}.log"))).expect("create a log");
         let child = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
             .args(args)
@@ -53,7 +56,10 @@ impl Process {
             .stderr(log)
             .spawn()
             .unwrap_or_else(|e| panic!("start {name}: {e}"));
-        Process { name, child }
+        Process {
+            name: name.to_owned(),
+            child,
+        }
     }
 
     /// Waits for the process to end, and fails the case where it has not ended at `until`.
@@ -130,12 +136,42 @@ impl Case {
         (process, started.0, started.1)
     }
 
-    /// Runs `answer` once in the name `name`, and returns how it ended.
+    /// Runs `answer` once in the name `name`, and returns how it ended. Its output goes to
+    /// `answer-<name>.log`.
     async fn answer(&self, id: &str, name: &str, until: Instant) -> ExitStatus {
         let args = ["answer", "--request", id, "--as", name];
-        Process::start("answer", self.dir.path(), &args)
+        Process::start(&format!("answer-{name}"), self.dir.path(), &args)
             .wait(until)
             .await
+    }
+
+    /// Waits until the workflow `id` has completed a task behind the latest signal of its
+    /// history, which is the task that took the signal, and fails the case where it has not at
+    /// `until`. Returns whether the workflow scheduled an activity behind that signal, as the
+    /// client reads its history.
+    async fn scheduled_behind_last_signal(&self, id: &str, until: Instant) -> bool {
+        let handle = self.client.get_workflow_handle::<DashboardUpdate>(id);
+        loop {
+            let events = handle
+                .fetch_history(WorkflowFetchHistoryOptions::default())
+                .into_events()
+                .await
+                .expect("read the workflow's history");
+            let types: Vec<EventType> = events.iter().map(|event| event.event_type()).collect();
+            let signal = types
+                .iter()
+                .rposition(|kind| *kind == EventType::WorkflowExecutionSignaled)
+                .expect("a signal in the history");
+            let behind = &types[signal..];
+            if behind.contains(&EventType::WorkflowTaskCompleted) {
+                return behind.contains(&EventType::ActivityTaskScheduled);
+            }
+            assert!(
+                Instant::now() < until,
+                "the workflow took no task behind its signal in time"
+            );
+            tokio::time::sleep(POLL).await;
+        }
     }
 
     /// Waits for the file `name` of the case's directory, and fails the case where it is not
@@ -168,7 +204,8 @@ impl Case {
     }
 
     /// The one result: the result file stands alone beside its request, with no other file of
-    /// the writer's, and reads `live_adoption` as `pending`.
+    /// the writer's, whose temporary names hold the result's name, and reads `live_adoption`
+    /// as `pending`.
     fn result(&self) -> UpdateResult {
         let mut written: Vec<String> = fs::read_dir(self.dir.path())
             .expect("list the case's directory")
@@ -210,12 +247,16 @@ impl Case {
 }
 
 impl Drop for Case {
-    /// Prints the processes' logs where the case fails, ahead of the processes' end.
+    /// Prints the processes' logs where the case fails, ahead of the worker's end.
     fn drop(&mut self) {
         if std::thread::panicking() {
-            for name in ["worker", "request", "answer"] {
-                if let Ok(log) = fs::read_to_string(self.path(&format!("{name}.log"))) {
-                    eprintln!("--- {name}.log\n{log}");
+            let Ok(entries) = fs::read_dir(self.dir.path()) else {
+                return;
+            };
+            for path in entries.filter_map(|entry| Some(entry.ok()?.path())) {
+                if path.extension().is_some_and(|extension| extension == "log") {
+                    let log = fs::read_to_string(&path).unwrap_or_default();
+                    eprintln!("--- {}\n{log}", path.file_name().unwrap().display());
                 }
             }
         }
@@ -279,22 +320,23 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     let result = case.result();
     assert_eq!(result.outcome, Outcome::Completed);
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
-    let evidence = case.path("runs/dashboard-update-1/verify/evidence.md");
+    let evidence = case.path("runs/dashboard-update-1/verify/1/evidence.md");
     assert_eq!(result.evidence.as_deref(), Some(evidence.as_path()));
     let quoted = fs::read_to_string(&evidence).expect("read the verifier's evidence");
     assert!(quoted.contains(&format!("> {}\n", line(id))), "{quoted}");
     assert!(case
-        .path("runs/dashboard-update-1/apply/evidence.md")
+        .path("runs/dashboard-update-1/apply/1/evidence.md")
         .is_file());
     assert_eq!(case.assignments(), ["ada/dashboard-update-1.md"]);
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
 }
 
 /// Case 2, the lead stopped ahead of its answer: nobody answers in the owner's name by the
-/// duty's deadline, the successor's instruction stands behind it, a late answer in the owner's
-/// name changes nothing, and the successor's answer completes the update inside the request's
-/// deadline. Rejects a workflow that waits for the lead with no deadline, which never replies,
-/// and one that takes any answer.
+/// duty's deadline, and the successor's answer ahead of it changes nothing. The successor's
+/// instruction stands behind the duty's deadline, a late answer in the owner's name changes
+/// nothing, and the successor's answer completes the update inside the request's deadline.
+/// Rejects a workflow that waits for the lead with no deadline, which never replies, and one
+/// that takes any answer.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn the_successor_completes_inside_the_deadline_where_the_lead_stopped() {
@@ -306,11 +348,31 @@ async fn the_successor_completes_inside_the_deadline_where_the_lead_stopped() {
 
     case.wait_for("assignments/ada/lead-stopped.md", until)
         .await;
+    assert!(case.answer(id, "lin", until).await.success());
+    assert!(
+        started.elapsed() < duty,
+        "the successor's early answer went out behind the duty's deadline"
+    );
+    assert!(
+        !case.scheduled_behind_last_signal(id, until).await,
+        "the successor's answer ahead of the handoff started a stage"
+    );
+
     case.wait_for("assignments/lin/lead-stopped.md", until)
         .await;
     assert!(
         started.elapsed() >= duty,
         "the successor's instruction stood ahead of the duty's deadline"
+    );
+    let instruction = fs::read_to_string(case.path("assignments/lin/lead-stopped.md"))
+        .expect("read the successor's instruction");
+    assert!(
+        instruction.contains("- request: lead-stopped\n"),
+        "{instruction}"
+    );
+    assert!(
+        instruction.contains("factory-runtime answer --request lead-stopped --as lin"),
+        "{instruction}"
     );
     assert_eq!(
         case.dashboard(),
@@ -319,6 +381,10 @@ async fn the_successor_completes_inside_the_deadline_where_the_lead_stopped() {
     );
 
     assert!(case.answer(id, "ada", until).await.success());
+    assert!(
+        !case.scheduled_behind_last_signal(id, until).await,
+        "the owner's answer behind the handoff started a stage"
+    );
     assert!(case.answer(id, "lin", until).await.success());
     let status = request.wait(until).await;
 
@@ -327,7 +393,7 @@ async fn the_successor_completes_inside_the_deadline_where_the_lead_stopped() {
     let result = case.result();
     assert_eq!(result.outcome, Outcome::Completed);
     assert_eq!(result.answered_by.as_deref(), Some("lin"));
-    let evidence = case.path("runs/lead-stopped/verify/evidence.md");
+    let evidence = case.path("runs/lead-stopped/verify/1/evidence.md");
     assert_eq!(result.evidence.as_deref(), Some(evidence.as_path()));
     assert_eq!(
         case.assignments(),
@@ -361,12 +427,13 @@ async fn a_reported_success_over_an_unchanged_target_fails_the_verification() {
     assert!(!status.success(), "request ended with {status}");
     assert_eq!(case.dashboard(), DASHBOARD);
     assert!(case
-        .path("runs/unchanged-target/apply/evidence.md")
+        .path("runs/unchanged-target/apply/1/evidence.md")
         .is_file());
     let result = case.result();
     assert_eq!(result.outcome, Outcome::Failed(Stage::Verification));
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
-    let evidence = case.path("runs/unchanged-target/verify/evidence.md");
+    // The verifier fails each of its three attempts, and the result names the last one's file.
+    let evidence = case.path("runs/unchanged-target/verify/3/evidence.md");
     assert_eq!(result.evidence.as_deref(), Some(evidence.as_path()));
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
 }
@@ -381,11 +448,12 @@ async fn no_answer_fails_the_assignment_at_the_original_deadline() {
     let case = Case::new(Some(&request(id, 15, 20)), None).await;
     let (duty, deadline) = case.deadlines();
     let (mut request, started, started_at) = case.request();
-    let until = started + deadline + duty;
 
-    case.wait_for("assignments/lin/nobody-answers.md", until)
+    // The instruction is due inside the deadline, and the result no later than a deadline set
+    // again would bring it.
+    case.wait_for("assignments/lin/nobody-answers.md", started + deadline)
         .await;
-    let status = request.wait(until).await;
+    let status = request.wait(started + deadline + duty).await;
 
     assert!(!status.success(), "request ended with {status}");
     assert_eq!(case.dashboard(), DASHBOARD);

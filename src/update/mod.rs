@@ -8,7 +8,8 @@ mod result;
 mod runner;
 
 pub use format::FormatError;
-pub use instruction::{applier_instruction, verifier_instruction};
+pub use instruction::{applier_instruction, assignment_instruction, verifier_instruction};
 pub use request::Request;
 pub use result::{Outcome, Stage, UpdateResult};
-pub use runner::{run, Failure, RunError, EVIDENCE};
+pub(crate) use runner::{evidence_written, EVIDENCE};
+pub use runner::{run, Failure, RunError};

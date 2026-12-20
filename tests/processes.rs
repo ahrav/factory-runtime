@@ -5,7 +5,8 @@ mod common;
 
 use common::{example, TempDir};
 use factory_runtime::update::{
-    applier_instruction, run, verifier_instruction, Failure, Request, RunError,
+    applier_instruction, assignment_instruction, run, verifier_instruction, Failure, Request,
+    RunError,
 };
 use std::ffi::OsString;
 use std::fs;
@@ -88,6 +89,30 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
                 format!("- target: {}", target.display()),
                 "- change: Show the count of builds that passed this week".to_owned(),
             ]
+        );
+    }
+}
+
+#[test]
+fn the_assignment_gives_the_request_the_change_and_the_answer_in_its_own_name() {
+    let (_dir, request) = shipped_request();
+    for name in ["ada", "lin"] {
+        let instruction = assignment_instruction(&request, name);
+        let items: Vec<&str> = instruction
+            .lines()
+            .filter(|line| line.starts_with("- "))
+            .collect();
+        assert_eq!(
+            items,
+            [
+                "- request: dashboard-update-1",
+                "- change: Show the count of builds that passed this week",
+            ]
+        );
+        let answer = format!("    factory-runtime answer --request dashboard-update-1 --as {name}");
+        assert!(
+            instruction.lines().any(|line| line == answer),
+            "{instruction}"
         );
     }
 }
