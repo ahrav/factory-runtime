@@ -48,6 +48,7 @@ cluster=
 server_pid=
 job=
 signal=
+removed=
 
 # now uses whole seconds from /proc/uptime, so wall-clock adjustments leave each deadline
 # unchanged.
@@ -100,10 +101,10 @@ cleanup() {
             [ "$status" -ne 0 ] || status=1
         fi
     fi
-    rm -f -- "$partial" || removed=no
-    rm -rf -- "$scratch" || removed=no
-    if [ -n "${removed:-}" ]; then
-        echo "check.sh: ${scratch:-$partial} was not removed" >&2
+    rm -f -- "$partial" || removed=$partial
+    rm -rf -- "$scratch" || removed="${removed:+$removed and }$scratch"
+    if [ -n "$removed" ]; then
+        echo "check.sh: $removed was not removed" >&2
         [ "$status" -ne 0 ] || status=1
     fi
 }
