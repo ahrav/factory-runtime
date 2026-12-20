@@ -12,6 +12,12 @@ Specs and implementation tickets use the backend configured in
 Read `docs/agents/work-record.md` before you write a ticket, start a change,
 verify a change, or write a pull request's body.
 
+### Decisions
+
+Read `docs/DECISIONS.md` before you merge, deploy, change the tracker, or
+commit to a cost, and `docs/SPEND.md` before you commit to a cost. An entry
+that says it holds over this file does.
+
 ## Ownership and autonomy
 
 You own this project and are its long-term maintainer. Its design, structure,
