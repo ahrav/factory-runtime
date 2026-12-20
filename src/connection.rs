@@ -176,6 +176,7 @@ mod tests {
             ("127.0.0.1:7233", "http://127.0.0.1:7233/"),
             ("[::1]:7233", "http://[::1]:7233/"),
             ("h.example:80", "http://h.example/"),
+            ("H.Example:7233", "http://h.example:7233/"),
         ] {
             assert_eq!(url(address).ok().as_deref(), Some(expected), "{address}");
         }
@@ -243,7 +244,11 @@ mod tests {
             .expect("a free port")
             .to_string();
         match target(&address).connect().await {
-            Err(e @ Error::Connect(..)) => assert!(e.to_string().contains(&address), "{e}"),
+            Err(e @ Error::Connect(..)) => {
+                // The cause's own text can hold the address, so the test reads the message's start.
+                let named = format!("no connection to the Temporal server at {address}: ");
+                assert!(e.to_string().starts_with(&named), "{e}");
+            }
             other => panic!("{address} gave {:?}", other.map(|_| ())),
         }
         assert!(matches!(

@@ -259,11 +259,14 @@ for offset in "${!ports[@]}"; do
     ! listening "$port" || fail "the port $port is taken"
 done
 
-# 5. The server's archive for this platform, held to its sha256 on every run.
-case "$(uname -s)/$(uname -m)" in
-Linux/aarch64 | Linux/arm64) arch=arm64 sum=$TEMPORAL_SHA256_LINUX_ARM64 ;;
-Linux/x86_64 | Linux/amd64) arch=amd64 sum=$TEMPORAL_SHA256_LINUX_AMD64 ;;
-*) fail "the platform $(uname -s)/$(uname -m) has no pinned archive" ;;
+# 5. The server's archive for this platform, held to its sha256 on every run. One command
+# substitution reads the platform: bash 5.2 parses a word's second one with a signal pending from
+# the first, fails the signal's trap on a syntax error, and ends at status 2, not by the signal.
+platform=$(uname -sm)
+case $platform in
+"Linux aarch64" | "Linux arm64") arch=arm64 sum=$TEMPORAL_SHA256_LINUX_ARM64 ;;
+"Linux x86_64" | "Linux amd64") arch=amd64 sum=$TEMPORAL_SHA256_LINUX_AMD64 ;;
+*) fail "the platform $platform has no pinned archive" ;;
 esac
 archive_name=temporal_${TEMPORAL_VERSION}_linux_${arch}.tar.gz
 archive=$CACHE/$archive_name
