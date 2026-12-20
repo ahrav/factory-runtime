@@ -31,9 +31,11 @@ if [ ! -f "$dashboard" ]; then
     exit 1
 fi
 # The shell drops a NUL byte from a command's output, so a dashboard that holds one fails ahead
-# of any reading of its text.
-if [ -n "$(tr -cd '\000' <"$dashboard" | tr '\000' x)" ]; then
-    printf '# Verification\n\nFailed: the dashboard at `%s` holds a NUL byte.\n' "$dashboard" >"$evidence"
+# of any reading of its text. The comparison streams, and a failed tr or cmp fails as well.
+# shellcheck disable=SC2094 # tr and cmp both only read the dashboard.
+if ! tr -d '\000' <"$dashboard" | cmp -s - "$dashboard"; then
+    printf '# Verification\n\nFailed: the dashboard at `%s` holds a NUL byte, or could not be read.\n' \
+        "$dashboard" >"$evidence"
     exit 1
 fi
 

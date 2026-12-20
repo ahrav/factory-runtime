@@ -400,6 +400,23 @@ fn a_dashboard_that_holds_a_nul_byte_fails_each_script() {
         ended.as_bytes(),
         "the dashboard stays"
     );
+    // A check that cannot read refuses as well: a `tr` that fails leaves no clean scan behind.
+    fs::write(&target, format!("{DASHBOARD}{LINE}\n")).unwrap();
+    let bin = stub(&dir, "tr", "#!/bin/sh\nexit 1\n");
+    let verified = failure(run(
+        &script_with(&bin, &[], &example("verify.sh")),
+        &verifier_instruction(&request),
+        &dir.path().join("verify"),
+    ));
+    assert_eq!(verified.status.code(), Some(1));
+    fs::write(&target, DASHBOARD).unwrap();
+    let applied = failure(run(
+        &script_with(&bin, &[], &example("apply.sh")),
+        &applier_instruction(&request),
+        &dir.path().join("apply"),
+    ));
+    assert_eq!(applied.status.code(), Some(2));
+    assert_eq!(dashboard(&dir), DASHBOARD, "the dashboard stays");
 }
 
 #[test]

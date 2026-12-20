@@ -34,17 +34,19 @@ if [ ! -f "$dashboard" ]; then
     echo "apply.sh: no dashboard at $dashboard" >&2
     exit 2
 fi
-# The shell drops a NUL byte from a command's output, so a dashboard that holds one is refused
-# ahead of any reading of its text.
-if [ -n "$(tr -cd '\000' <"$dashboard" | tr '\000' x)" ]; then
-    echo "apply.sh: the dashboard at $dashboard holds a NUL byte" >&2
-    exit 2
-fi
 
 copy=$target/.dashboard.md.apply-$$
 trap 'rm -f "$copy"' EXIT
 trap 'exit 1' HUP INT TERM
 cp -p "$dashboard" "$copy"
+
+# The shell drops a NUL byte from a command's output, so a copy that holds one is refused ahead
+# of any reading of its text. The comparison streams, and a failed tr or cmp refuses as well.
+# shellcheck disable=SC2094 # tr and cmp both only read the copy.
+if ! tr -d '\000' <"$copy" | cmp -s - "$copy"; then
+    echo "apply.sh: the dashboard at $dashboard holds a NUL byte, or could not be read" >&2
+    exit 2
+fi
 
 marker="(request $id)"
 held=$(MARKER=$marker awk '
