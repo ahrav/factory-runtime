@@ -392,12 +392,12 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Completed);
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
-    let evidence = case.path("runs/dashboard-update-1/verify/1/evidence.md");
+    let evidence = case.path("runs/dashboard-update-1/verify/attempt-1/evidence.md");
     assert_eq!(result.evidence.as_deref(), Some(evidence.as_path()));
     let quoted = fs::read_to_string(&evidence).expect("read the verifier's evidence");
     assert!(quoted.contains(&format!("> {}\n", line(id))), "{quoted}");
     assert!(case
-        .path("runs/dashboard-update-1/apply/1/evidence.md")
+        .path("runs/dashboard-update-1/apply/attempt-1/evidence.md")
         .is_file());
     assert_eq!(case.assignments(), ["ada/dashboard-update-1.md"]);
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
@@ -473,7 +473,7 @@ async fn the_successor_completes_inside_the_deadline_where_the_lead_stopped() {
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Completed);
     assert_eq!(result.answered_by.as_deref(), Some("lin"));
-    let evidence = case.path("runs/lead-stopped/verify/1/evidence.md");
+    let evidence = case.path("runs/lead-stopped/verify/attempt-1/evidence.md");
     assert_eq!(result.evidence.as_deref(), Some(evidence.as_path()));
     assert_eq!(
         case.assignments(),
@@ -507,13 +507,13 @@ async fn a_reported_success_over_an_unchanged_target_fails_the_verification() {
     assert!(!status.success(), "request ended with {status}");
     assert_eq!(case.dashboard(), DASHBOARD);
     assert!(case
-        .path("runs/unchanged-target/apply/1/evidence.md")
+        .path("runs/unchanged-target/apply/attempt-1/evidence.md")
         .is_file());
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Failed(Stage::Verification));
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
     // The verifier fails each of its three attempts, and the result names the last one's file.
-    let evidence = case.path("runs/unchanged-target/verify/3/evidence.md");
+    let evidence = case.path("runs/unchanged-target/verify/attempt-3/evidence.md");
     assert_eq!(result.evidence.as_deref(), Some(evidence.as_path()));
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
 }

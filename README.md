@@ -110,8 +110,9 @@ One command runs the checks and the tests on a local stack, from the top directo
 It runs the three plain checks, holds the tree's pins to [docs/VERSIONS.md](docs/VERSIONS.md),
 starts the pinned Temporal server on a PostgreSQL cluster of its own, runs every test marked
 `#[ignore]` on them, and stops and removes what it started. Every listener binds the loopback
-address. It ends at status 0 where every step passed, and above status 0 with the failed step
-named. The three plain checks run alone with no stack:
+address. What the runtime trusts on its host stands in [docs/TRUST.md](docs/TRUST.md). It ends at
+status 0 where every step passed, and above status 0 with the failed step named. The three plain
+checks run alone with no stack:
 
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -124,12 +125,14 @@ The prerequisites of `./check.sh`:
 - The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql17-server` and `postgresql17-contrib`).
-- `curl`, `tar`, `gzip`, `sha256sum` and `awk`, and network access to crates.io and to the
-  server's release archive on github.com.
+- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`, `sed`, `grep` and `setsid` (util-linux), and
+  network access to crates.io and to the server's release archive on github.com.
 
-It needs no root, no container runtime and no system service. Two variables move what it uses:
+It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
+runtime and no system service. It reads `TMPDIR` for its scratch directory, a path of the
+characters `A-Z a-z 0-9 / . _ + -`. Two variables move what it uses:
 
-- `FACTORY_RUNTIME_PORT_BASE`: the first of its 12 ports on 127.0.0.1, default 17230.
+- `FACTORY_RUNTIME_PORT_BASE`: the first of its 10 ports on 127.0.0.1, default 17230.
 - `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, a directory of the caller's
   own outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
 

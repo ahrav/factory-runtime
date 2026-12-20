@@ -3,43 +3,53 @@
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs;
-use std::io::{self, ErrorKind, PipeReader, Read};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
-/// The name of the instruction's file in the caller's directory.
+const ATTEMPT: &str = "attempt-";
 const INSTRUCTION: &str = "instruction.md";
-/// The name of the evidence's file in the caller's directory.
 const EVIDENCE: &str = "evidence.md";
+const OUTPUT: &str = "output.log";
 
 /// How many of the process's last lines of output a failure carries.
 const OUTPUT_LINES: usize = 20;
-/// How many of the process's last bytes of output the runner keeps while it reads.
-const OUTPUT_BYTES: usize = 16 * 1024;
+/// `OUTPUT_BYTES` limits how far back from the end of `output.log` the runner reads to populate
+/// [`Failure::output`].
+const OUTPUT_BYTES: u64 = 16 * 1024;
+/// How many bytes of the evidence file the runner holds at a time while it judges the file.
+const EVIDENCE_BYTES: usize = 64 * 1024;
 
 /// Why a run did not pass.
 #[derive(Debug)]
 pub enum RunError {
-    /// The command held no word, or making `dir` absolute (an empty `dir` is refused), the
-    /// creation of the directory, the writing of the
-    /// instruction, the removal of an earlier evidence file, the pipe, the start of the process
-    /// or the wait for it failed.
+    /// The runner returns `Io` if the command or `dir` is empty, or any of these steps fails:
+    /// making `dir` absolute, creating `dir`, reading it, creating the attempt directory,
+    /// writing the instruction, creating the output file, starting the process, or waiting for
+    /// it.
     Io(io::Error),
     /// The process ended without a passed run.
     Failed(Failure),
 }
 
-/// A process that ended at a status above 0, or with no text in its evidence file, or both.
+/// The runner reports `Failure` if the process exits unsuccessfully or `evidence_written` is
+/// false.
 #[derive(Debug)]
 pub struct Failure {
-    /// How the process ended.
+    /// `status.code()` returns `None` when a signal terminates the process. In a `Failure`,
+    /// status 0 implies `evidence_written` is false.
     pub status: ExitStatus,
     /// The absolute path where the evidence was to be written. A file may stand there.
     pub evidence: PathBuf,
-    /// Whether the evidence file held UTF-8 text other than white space when the process ended.
+    /// `evidence_written` is true if the runner's check of the evidence path, made after the
+    /// process exited, found a regular UTF-8 file (a symbolic link to one counts) that holds at
+    /// least one character other than white space, a control character or a default ignorable
+    /// code point, such as a zero-width space or a byte order mark.
     pub evidence_written: bool,
-    /// The last lines of the process's standard output and standard error, as it wrote them.
+    /// `output` contains up to the last 20 lines of combined standard output and standard
+    /// error in log order, from the last 16 KiB of `output.log` in the attempt's directory. The
+    /// first line can be partial, and the runner replaces invalid UTF-8 sequences with U+FFFD.
     pub output: String,
 }
 
@@ -66,19 +76,43 @@ impl fmt::Display for RunError {
 impl std::error::Error for RunError {}
 
 /// Runs `command`, a list of words with no shell, on `instruction`. The runner creates `dir`
-/// where it is missing, writes the instruction to `instruction.md` there, and removes an
-/// `evidence.md` an earlier run left there. It starts the command with two more words: the
-/// instruction's path and the path of `evidence.md` in `dir`, where the evidence is to be
-/// written. The run passes where the process ends at status 0 and the evidence file holds text;
-/// it returns the evidence's path. Delivery alone completes nothing: status 0 with no evidence is
-/// a failure. A relative `dir`, which must not be empty, is read against the working directory,
-/// and the two paths the
-/// command receives, the path returned and [`Failure::evidence`] are absolute.
+/// where it is missing and, under it, the attempt directory `attempt-<n>`, with `n` one past
+/// the highest that stands in `dir` (1 where none stands), so each run's files stand apart from
+/// those of every earlier or overlapping run in `dir`, also where an attempt below the highest
+/// was removed ahead of the run. Where the highest attempt's directory was removed, or one is
+/// removed while the runner reads `dir` or between that read and its creation of the attempt
+/// directory, the next run can take its number again. A caller that removes attempt
+/// directories does so while no run in `dir` picks its number, and keeps the highest and each
+/// whose paths a running command or a saved result still names. The runner
+/// reads `dir` for the numbers, so `dir` must be readable. It writes `instruction.md` in the
+/// attempt directory and appends two words to the command: the paths of `instruction.md` and
+/// `evidence.md`, both in the attempt directory. Standard output and standard error go to
+/// `output.log` in the attempt directory; it keeps the whole output, and the attempt
+/// directories stay after the run: bounding and removing them are the caller's. The runner
+/// syncs none of the attempt's files or directories; making the evidence durable ahead of a
+/// result that names it is the caller's as well. The run
+/// passes where the process ends at status 0 and the evidence file holds text. The runner reads
+/// the evidence file to its end to judge that, 64 KiB at a time, so the file's size bounds
+/// the time of the check and not the runner's memory. On success,
+/// `run` returns the evidence path. `run` resolves a relative `dir` against the working
+/// directory. Both paths appended to `command`, the path `run` returns, and
+/// [`Failure::evidence`] are absolute.
 ///
-/// The call returns once the process has ended and every process that holds its output has
-/// closed it, so a process it left running holds the call. The runner keeps no handle a caller
-/// could stop; a caller that bounds a run gives each attempt a directory of its own, so that a
-/// late attempt cannot write the evidence of the next.
+/// `run` blocks until the command exits, with no bound, and returns no handle to the process:
+/// a caller that stops waiting does not stop the command. The runner waits for the command
+/// process alone. Descendants that inherit its output handles can write to `output.log` after
+/// `run` returns, and stopping them is the caller's. A descendant that is still running when
+/// the command exits can also change `evidence.md` or `output.log` between that exit and the
+/// runner's read of them.
+///
+/// The runner and the command name every file of the attempt by its path, so the run holds
+/// while `dir` and the attempt directory stay where they are from the start of the run to its
+/// end. The runner checks that `evidence.md` is a regular file, following a symbolic link,
+/// ahead of opening it, and opens `output.log` for reading only on a failure. A party that
+/// writes in the attempt directory can put a FIFO at either name between the check and the
+/// open, or ahead of the read of `output.log`, and the open then blocks until a writer opens
+/// the FIFO. The attempt directory is the caller's, and the runner does not defend it against
+/// such a party.
 pub fn run<S: AsRef<OsStr>>(
     command: &[S],
     instruction: &str,
@@ -92,32 +126,28 @@ pub fn run<S: AsRef<OsStr>>(
     })?;
     let dir = std::path::absolute(dir).map_err(RunError::Io)?;
     fs::create_dir_all(&dir).map_err(RunError::Io)?;
-    let instruction_path = dir.join(INSTRUCTION);
-    let evidence = dir.join(EVIDENCE);
-    fs::write(&instruction_path, instruction).map_err(RunError::Io)?;
-    // Evidence of an earlier run in this directory must not pass for this run's.
-    match fs::remove_file(&evidence) {
-        Err(error) if error.kind() != ErrorKind::NotFound => return Err(RunError::Io(error)),
-        _ => {}
-    }
-    let (reader, writer) = io::pipe().map_err(RunError::Io)?;
-    let mut child = {
-        let mut process = Command::new(program);
-        process
-            .args(words)
-            .arg(&instruction_path)
-            .arg(&evidence)
-            .stdin(Stdio::null());
-        process
-            .stdout(writer.try_clone().map_err(RunError::Io)?)
-            .stderr(writer);
-        process.spawn().map_err(RunError::Io)?
-        // `process` drops here with its ends of the pipe, so the read below ends with the
-        // process's own output.
-    };
-    let output = tail(reader);
-    let status = child.wait().map_err(RunError::Io)?;
-    let evidence_written = fs::read_to_string(&evidence).is_ok_and(|text| !text.trim().is_empty());
+    let attempt = create_attempt(&dir).map_err(RunError::Io)?;
+    let instruction_path = attempt.join(INSTRUCTION);
+    let evidence = attempt.join(EVIDENCE);
+    let output_path = attempt.join(OUTPUT);
+    File::create_new(&instruction_path)
+        .and_then(|mut file| file.write_all(instruction.as_bytes()))
+        .map_err(RunError::Io)?;
+    let output = OpenOptions::new()
+        .append(true)
+        .create_new(true)
+        .open(&output_path)
+        .map_err(RunError::Io)?;
+    let status = Command::new(program)
+        .args(words)
+        .arg(&instruction_path)
+        .arg(&evidence)
+        .stdin(Stdio::null())
+        .stdout(output.try_clone().map_err(RunError::Io)?)
+        .stderr(output)
+        .status()
+        .map_err(RunError::Io)?;
+    let evidence_written = holds_text(&evidence);
     if status.success() && evidence_written {
         Ok(evidence)
     } else {
@@ -125,32 +155,142 @@ pub fn run<S: AsRef<OsStr>>(
             status,
             evidence,
             evidence_written,
-            output,
+            output: tail(&output_path),
         }))
     }
 }
 
-/// Reads the process's output to its end and keeps its last lines. The reader closes on return,
-/// so a process still writing after a read error ends rather than blocks.
-fn tail(mut reader: PipeReader) -> String {
-    let mut kept = Vec::new();
-    let mut chunk = [0u8; 8192];
+fn create_attempt(dir: &Path) -> io::Result<PathBuf> {
+    let mut n = highest_attempt(dir)?;
     loop {
-        match reader.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(read) => {
-                kept.extend_from_slice(&chunk[..read]);
-                // Trim in steps of `OUTPUT_BYTES` rather than on each read, so that the bytes
-                // move once per step.
-                if kept.len() > 2 * OUTPUT_BYTES {
-                    kept.drain(..kept.len() - OUTPUT_BYTES);
-                }
-            }
-            Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(_) => break,
+        n = n.checked_add(1).ok_or_else(|| {
+            io::Error::other("no attempt number stands past the highest in the directory")
+        })?;
+        let attempt = dir.join(format!("{ATTEMPT}{n}"));
+        match fs::create_dir(&attempt) {
+            Ok(()) => return Ok(attempt),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
         }
     }
-    let text = String::from_utf8_lossy(&kept);
+}
+
+/// The highest `n` of an `attempt-<n>` entry in `dir`, or 0 where there is none.
+fn highest_attempt(dir: &Path) -> io::Result<u64> {
+    let mut highest = 0;
+    for entry in fs::read_dir(dir)? {
+        let name = entry?.file_name();
+        let n = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(ATTEMPT))
+            .and_then(|n| n.parse::<u64>().ok());
+        highest = highest.max(n.unwrap_or(0));
+    }
+    Ok(highest)
+}
+
+/// Whether `path` names a regular file of UTF-8 text with a character other than white space,
+/// a control character or a default ignorable code point. The regular-file check precedes the
+/// open, so evidence validation skips pipes and devices before opening them.
+fn holds_text(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|entry| {
+        entry.is_file() && File::open(path).is_ok_and(|file| reads_as_text(file, entry.len()))
+    })
+}
+
+/// Whether `file`, of `length` bytes when the runner looked, is UTF-8 text to its end and
+/// holds a visible character. The file is read through one buffer of at most `EVIDENCE_BYTES`,
+/// so its size is no bound on the runner's memory, and each part is judged once: the bytes of
+/// a character that the end of a part cuts wait for the next part.
+fn reads_as_text(mut file: File, length: u64) -> bool {
+    let size = usize::try_from(length).unwrap_or(EVIDENCE_BYTES);
+    let mut buffer = vec![0; size.clamp(EVIDENCE_BYTES / 16, EVIDENCE_BYTES)];
+    // How many bytes at the buffer's start wait for the rest of their character.
+    let mut held = 0;
+    let mut seen = false;
+    loop {
+        let filled = match file.read(&mut buffer[held..]) {
+            Ok(0) => return seen && held == 0,
+            Ok(read) => held + read,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        };
+        let whole = whole_characters(&buffer[..filled]);
+        let Ok(text) = std::str::from_utf8(&buffer[..whole]) else {
+            return false;
+        };
+        seen = seen || text.chars().any(visible);
+        buffer.copy_within(whole..filled, 0);
+        held = filled - whole;
+    }
+}
+
+/// The length of `bytes` without the bytes at its end that open a character of UTF-8 and stop
+/// short of its end, at most 3, so that text cut at any byte splits behind a whole character.
+/// The check of the text is `from_utf8`'s: bytes that are no text fail there, or wait for a
+/// next part and fail with it or at the end of the file.
+fn whole_characters(bytes: &[u8]) -> usize {
+    for (back, byte) in bytes.iter().rev().take(3).enumerate() {
+        let width = match byte {
+            0x80..=0xBF => continue,
+            0xC0..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF7 => 4,
+            _ => 1,
+        };
+        return if width > back + 1 {
+            bytes.len() - back - 1
+        } else {
+            bytes.len()
+        };
+    }
+    bytes.len()
+}
+
+/// Whether a reader of the evidence sees `c`.
+fn visible(c: char) -> bool {
+    !c.is_whitespace() && !c.is_control() && !default_ignorable(c)
+}
+
+/// Unicode's default ignorable code points (`Default_Ignorable_Code_Point` of Unicode 16), which
+/// a reader of the evidence does not see: zero-width characters, joiners, variation selectors,
+/// the byte order mark and the like.
+fn default_ignorable(c: char) -> bool {
+    const RANGES: [(u32, u32); 17] = [
+        (0x00AD, 0x00AD),
+        (0x034F, 0x034F),
+        (0x061C, 0x061C),
+        (0x115F, 0x1160),
+        (0x17B4, 0x17B5),
+        (0x180B, 0x180F),
+        (0x200B, 0x200F),
+        (0x202A, 0x202E),
+        (0x2060, 0x206F),
+        (0x3164, 0x3164),
+        (0xFE00, 0xFE0F),
+        (0xFEFF, 0xFEFF),
+        (0xFFA0, 0xFFA0),
+        (0xFFF0, 0xFFF8),
+        (0x1BCA0, 0x1BCA3),
+        (0x1D173, 0x1D17A),
+        (0xE0000, 0xE0FFF),
+    ];
+    RANGES
+        .iter()
+        .any(|&(low, high)| (low..=high).contains(&u32::from(c)))
+}
+
+fn tail(path: &Path) -> String {
+    let mut bytes = Vec::new();
+    let read = File::open(path).and_then(|mut file| {
+        let length = file.metadata()?.len();
+        file.seek(SeekFrom::Start(length.saturating_sub(OUTPUT_BYTES)))?;
+        file.take(OUTPUT_BYTES).read_to_end(&mut bytes)
+    });
+    if read.is_err() {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(OUTPUT_LINES)..].join("\n")
 }

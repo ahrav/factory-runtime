@@ -1,6 +1,7 @@
 //! The request file: one dashboard update, as the requester wrote it.
 
-use super::format::{check_id, refuse, Fields, FormatError};
+use super::format::{check_id, holds_string, refuse, Fields, FormatError};
+use super::result::holds_result;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -12,6 +13,10 @@ pub(crate) const RUNS: &str = "runs";
 /// `Request::check` rejects `deadline_seconds` values above 100 years of 365 days each.
 const MAX_DEADLINE_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
 const MAX_NAME_BYTES: usize = 200;
+
+/// The rule of the request's `result` field, which a refusal states.
+const RESULT_RULE: &str =
+    "expected a path of UTF-8 text that ends with a file name outside the writer's staging names";
 
 /// A request that the reader accepted. Every field holds a value inside the format's rules, and
 /// a relative path is resolved against the directory that holds the request file. Its serde form
@@ -30,16 +35,25 @@ pub struct Request {
 }
 
 impl Request {
-    /// Reads the request file at `path`, refusing another version, a missing field, an unknown
-    /// field and a value outside the rules, each by the field's name. Its relative paths are
+    /// Reads the request file at `path`, refusing another version, a missing field, a repeated
+    /// field, an unknown field and a value outside the rules, each by the field's name; a
+    /// string with a NUL in it is a value outside the rules. Its relative paths are
     /// read against the directory that holds it and come out absolute. Since the target's path
     /// stands in the instructions as one line of text, a target that, read so, is not UTF-8 or
     /// holds a line break is refused as a value of `target`.
+    ///
+    /// The resolved `result` path must be UTF-8 text and end with a file name outside the
+    /// writer's staging names, not with `/` or `/.`.
+    ///
+    /// The reader opens `path` as the caller names it and reads it whole, with no bound on its
+    /// size and no check of its type: a FIFO there blocks the read until a writer opens it, and
+    /// a symbolic link is followed. The file is the caller's to name.
     pub fn read(path: &Path) -> Result<Self, FormatError> {
-        let text = fs::read_to_string(path).map_err(|source| FormatError::io(path, source))?;
-        let mut fields = Fields::parse(&text)?;
         let path = std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
-        let base = path.parent().unwrap_or(Path::new("/"));
+        let bytes = fs::read(&path).map_err(|source| FormatError::io(&path, source))?;
+        let mut fields = Fields::parse(&bytes)?;
+        let mut base = path.clone();
+        base.pop();
         let id = fields.string("id")?;
         let target = base.join(fields.string("target")?);
         let change = fields.string("change")?;
@@ -72,14 +86,14 @@ impl Request {
             || self
                 .target
                 .to_str()
-                .is_none_or(|text| text.contains(['\n', '\r', '\0']))
+                .is_none_or(|text| !holds_string(text) || text.contains(['\n', '\r']))
         {
             let problem =
                 "expected a path that, read against the request's directory, is one line \
                            of UTF-8 text";
             return Err(refuse("target", problem));
         }
-        if self.change.is_empty() || self.change.contains(['\n', '\r', '\0']) {
+        if !holds_string(&self.change) || self.change.contains(['\n', '\r']) {
             return Err(refuse("change", "expected one line of text"));
         }
         if self.successor == self.owner {
@@ -100,6 +114,11 @@ impl Request {
         if !self.result.is_absolute() {
             return Err(refuse("result", "expected an absolute path"));
         }
+        if self.result.to_str().is_none_or(|text| !holds_string(text))
+            || !holds_result(&self.result)
+        {
+            return Err(refuse("result", RESULT_RULE));
+        }
         Ok(())
     }
 
@@ -111,10 +130,6 @@ impl Request {
         self.check_values()?;
         check_id("owner", &self.owner)?;
         check_id("successor", &self.successor)?;
-        let raw = self.result.as_os_str().as_encoded_bytes();
-        if self.result.file_name().is_none() || raw.ends_with(b"/") || raw.ends_with(b"/.") {
-            return Err(refuse("result", "expected a path that names a file"));
-        }
         let named = [
             ("id", self.id.len()),
             ("result", self.result.file_name().map_or(0, |n| n.len())),

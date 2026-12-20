@@ -4,6 +4,9 @@
 # runs every test marked #[ignore] on them, and stops and removes what it started, also behind a
 # failed step or an interrupt. Its status is that of its first failed step.
 set -euo pipefail
+# Job control would make setsid fork and exit 0, so run would wait on that launcher, not the step.
+set +o monitor
+unset "${!STACK_@}" "${!PG@}" "${!SQL_@}" "${!TEMPORAL_@}"
 
 # The pins. docs/VERSIONS.md names each one; the toolchain's pin is in rust-toolchain.toml and the
 # SDK's in Cargo.lock.
@@ -17,14 +20,19 @@ FRONTEND_WAIT_SECONDS=120
 STOP_WAIT_SECONDS=30
 
 PORT_BASE=${FACTORY_RUNTIME_PORT_BASE:-17230}
-PORT_COUNT=12
 CACHE=${FACTORY_RUNTIME_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/factory-runtime}
+TMPDIR=${TMPDIR:-/tmp}
 NAMESPACE=factory-runtime-check
+
+# The script resolves the caller's relative paths against the caller's directory before the cd.
+case $CACHE in /*) ;; *) CACHE=$PWD/$CACHE ;; esac
+case $TMPDIR in /*) ;; *) TMPDIR=$PWD/$TMPDIR ;; esac
+case ${RUSTC:-} in /* | '') ;; */*) RUSTC=$PWD/$RUSTC ;; esac
+# Cargo gives the exported RUSTC precedence over its configured compiler.
+export RUSTC=${RUSTC:-rustc}
 
 cd "$(dirname "$0")"
 repo=$(pwd)
-# The STACK_ variables are the command's own, and only the server's environment holds them.
-unset "${!STACK_@}"
 
 fail() {
     echo "check.sh: $*" >&2
@@ -40,28 +48,65 @@ scratch=
 partial=
 cluster=
 server_pid=
+job=
+signal=
+removed=
+
+# now uses whole seconds from /proc/uptime, so wall-clock adjustments leave each deadline
+# unchanged.
+now() {
+    local uptime
+    read -r uptime _ </proc/uptime
+    echo "${uptime%.*}"
+}
+
+# running checks $1 against the shell's running jobs, because the kernel can reuse a reaped
+# child's process id.
+running() {
+    [[ -n $1 && $'\n'$(jobs -pr)$'\n' == *$'\n'$1$'\n'* ]]
+}
+
+# stop signals $2, the job $1's process id or process group, only while $1 runs: TERM, then KILL
+# once STOP_WAIT_SECONDS have passed.
+stop() {
+    local deadline=$(($(now) + STOP_WAIT_SECONDS))
+    ! running "$1" || kill -TERM -- "$2" 2>/dev/null || true
+    while running "$1" && [ "$(now)" -lt "$deadline" ]; do
+        sleep 0.5
+    done
+    ! running "$1" || kill -KILL -- "$2" 2>/dev/null || true
+    wait "$1" 2>/dev/null || true
+}
+
+# A postmaster runs in its data directory, so postmaster_running rejects a stale process id whose
+# new holder works outside $cluster.
+postmaster_running() {
+    local pid
+    pid=$(head -n 1 "$cluster/postmaster.pid" 2>/dev/null) && [ -n "$pid" ] &&
+        [ "$(readlink "/proc/$pid/cwd" 2>/dev/null)" = "$cluster" ]
+}
 
 cleanup() {
-    if [ -n "$server_pid" ]; then
-        kill -TERM "$server_pid" 2>/dev/null || true
-        local deadline=$((SECONDS + STOP_WAIT_SECONDS))
-        while kill -0 "$server_pid" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do
+    [ -z "$job" ] || stop "$job" "-$job"
+    [ -z "$server_pid" ] || stop "$server_pid" "$server_pid"
+    if [ -n "$cluster" ]; then
+        # Cleanup can begin before the forked postmaster creates postmaster.pid.
+        for ((tick = 0; tick < 10; tick++)); do
+            [ ! -f "$cluster/postmaster.pid" ] || break
             sleep 0.5
         done
-        kill -KILL "$server_pid" 2>/dev/null || true
-        wait "$server_pid" 2>/dev/null || true
-    fi
-    if [ -n "$cluster" ] && [ -f "$cluster/postmaster.pid" ]; then
-        pg_ctl -D "$cluster" -m fast -w stop >/dev/null 2>&1 ||
-            pg_ctl -D "$cluster" -m immediate -w stop >/dev/null 2>&1 || true
-        if [ -f "$cluster/postmaster.pid" ]; then
+        ! postmaster_running || pg_ctl -D "$cluster" -m fast -w stop >/dev/null 2>&1 ||
+            ! postmaster_running || pg_ctl -D "$cluster" -m immediate -w stop >/dev/null 2>&1 || true
+        if postmaster_running; then
             echo "check.sh: the cluster in $cluster did not stop; its directory stays" >&2
             scratch=
             [ "$status" -ne 0 ] || status=1
         fi
     fi
-    if ! rm -rf "$partial" "$scratch"; then
-        echo "check.sh: ${scratch:-$partial} was not removed" >&2
+    rm -f -- "$partial" || removed=$partial
+    rm -rf -- "$scratch" || removed="${removed:+$removed and }$scratch"
+    if [ -n "$removed" ]; then
+        echo "check.sh: $removed was not removed" >&2
         [ "$status" -ne 0 ] || status=1
     fi
 }
@@ -70,34 +115,81 @@ cleanup() {
 # interrupt the command ends by the same signal, so a caller's loop stops as well.
 on_exit() {
     status=$?
+    # Signals are ignored before the EXIT trap goes, so a second one cannot end the shell between.
+    trap "" HUP INT TERM
     trap - EXIT
-    trap "" INT TERM
     cleanup
-    case $status in
-    130) trap - INT && kill -s INT $$ ;;
-    143) trap - TERM && kill -s TERM $$ ;;
-    esac
+    if [ -n "$signal" ]; then
+        trap - "$signal"
+        kill -s "$signal" $$
+    fi
     exit "$status"
 }
+
+# end_by saves $1 so on_exit can re-raise the signal after cleanup.
+end_by() {
+    trap "" HUP INT TERM
+    signal=$1
+    # A signal that on_exit takes before it ignores signals leaves the cleanup to on_exit, since an
+    # exit inside the EXIT trap would skip it.
+    [[ " ${FUNCNAME[*]} " != *" on_exit "* ]] || return 0
+    exit $((128 + $(kill -l "$1")))
+}
+
+# hold retains the first trapped signal so spawn can act on it after recording the job's process
+# id.
+hold() {
+    signal=${signal:-$1}
+}
+
+on_signals() {
+    local name
+    for name in HUP INT TERM; do
+        trap "$1 $name" "$name"
+    done
+}
 trap on_exit EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+on_signals end_by
+
+# spawn defers handling the first HUP, INT or TERM until it records the job's process id in the
+# variable named by $1.
+spawn() {
+    on_signals hold
+    "${@:2}" &
+    printf -v "$1" %s "$!"
+    on_signals end_by
+    [ -z "$signal" ] || end_by "$signal"
+}
+
+# A HUP, INT or TERM delivered to the shell during the wait triggers the cleanup while job still
+# holds the process id.
+run() {
+    local job_status=0
+    spawn job setsid "$@"
+    wait "$job" || job_status=$?
+    job=
+    return "$job_status"
+}
 
 # Prints a log's last lines with the run's password masked, and ends the command. The password
 # reaches awk through its environment, which no other user of the host can read.
 fail_log() {
-    echo "check.sh: the last lines of $(basename "$1"):" >&2
-    tail -n 40 "$1" | PASSWORD=${STACK_POSTGRES_PASSWORD:-} \
-        awk 'ENVIRON["PASSWORD"] != "" { gsub(ENVIRON["PASSWORD"], "<password>") } 1' >&2
-    shift
-    fail "$@"
+    echo "check.sh: the last lines of $(basename "$2"):" >&2
+    tail -n 40 "$2" 2>&1 | PASSWORD=${STACK_POSTGRES_PASSWORD:-} \
+        awk 'ENVIRON["PASSWORD"] != "" { gsub(ENVIRON["PASSWORD"], "<password>") } 1' >&2 || true
+    echo "check.sh: ${*:3}" >&2
+    exit "$1"
 }
 
 # 1. Each pin of the tree stands in docs/VERSIONS.md, between backquotes. This step comes first,
 # since the three checks run on the toolchain and the lock file that two of the pins name.
 step "the pins against docs/VERSIONS.md"
+for program in sed awk grep setsid; do
+    command -v "$program" >/dev/null || fail "the program $program is not on the PATH"
+done
 rust_channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
-[ -n "$rust_channel" ] || fail "rust-toolchain.toml names no channel in the form channel = \"...\""
+[[ -n $rust_channel && $rust_channel != *$'\n'* ]] ||
+    fail "rust-toolchain.toml names no channel, or several, in the form channel = \"...\""
 lock_version() {
     local versions
     versions=$(awk -v name="$1" '$0 == "name = \"" name "\"" {
@@ -109,29 +201,30 @@ lock_version() {
 sdk_version=$(lock_version temporalio-sdk)
 client_version=$(lock_version temporalio-client)
 for pin in \
-    "rust $rust_channel" \
-    "temporal-server $TEMPORAL_VERSION" \
-    "temporalio-sdk $sdk_version" \
-    "temporalio-client $client_version" \
-    "postgresql $POSTGRES_MAJOR"; do
-    grep -qF -- "\`$pin\`" docs/VERSIONS.md || fail "the pin '$pin' is not in docs/VERSIONS.md"
+    "\`rust $rust_channel\`" \
+    "\`temporal-server $TEMPORAL_VERSION\`" \
+    "\`temporalio-sdk $sdk_version\`" \
+    "\`temporalio-client $client_version\`" \
+    "\`postgresql $POSTGRES_MAJOR\`" \
+    "linux_arm64 \`$TEMPORAL_SHA256_LINUX_ARM64\`" \
+    "linux_amd64 \`$TEMPORAL_SHA256_LINUX_AMD64\`"; do
+    grep -qF -- "$pin" docs/VERSIONS.md || fail "the pin $pin is not in docs/VERSIONS.md"
 done
-for pin in "linux_arm64 $TEMPORAL_SHA256_LINUX_ARM64" "linux_amd64 $TEMPORAL_SHA256_LINUX_AMD64"; do
-    grep -qF -- "${pin% *} \`${pin#* }\`" docs/VERSIONS.md ||
-        fail "the pin '$pin' is not in docs/VERSIONS.md"
-done
-"${RUSTC:-rustc}" --version | grep -qF "rustc $rust_channel " ||
-    fail "the toolchain in use is $("${RUSTC:-rustc}" --version), where the pin is $rust_channel"
+"$RUSTC" --version | grep -qF "rustc $rust_channel " ||
+    fail "the toolchain in use is $("$RUSTC" --version), where the pin is $rust_channel"
 
 # 2. The three checks.
 step "the three checks"
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --all-features --locked
+run cargo fmt --all --check
+run cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+run cargo test --workspace --all-features --locked
+ignored=$(cargo test --workspace --all-features --locked -- --ignored --list 2>/dev/null) ||
+    fail "cargo test failed to list the tests marked #[ignore]"
+[[ $ignored == *': test'* ]] || fail "no test is marked #[ignore]"
 
 # 3. The prerequisites.
 step "the prerequisites"
-for program in initdb pg_ctl postgres curl tar gzip sha256sum awk; do
+for program in initdb pg_ctl postgres curl tar gzip sha256sum; do
     command -v "$program" >/dev/null || fail "the program $program is not on the PATH"
 done
 for program in initdb pg_ctl postgres; do
@@ -140,38 +233,30 @@ for program in initdb pg_ctl postgres; do
         fail "$program is of PostgreSQL ${major:-unknown}, where the pin is $POSTGRES_MAJOR"
 done
 # initdb --show prints its settings to its error stream and creates nothing.
-share=$(initdb --show -D /nonexistent 2>&1 >/dev/null | sed -n 's/^share_path=//p')
+settings=$(initdb --show -D /nonexistent 2>&1 >/dev/null) || fail "initdb --show failed: $settings"
+share=$(sed -n 's/^share_path=//p' <<<"$settings")
 [ -f "$share/extension/btree_gin.control" ] ||
     fail "the PostgreSQL extension btree_gin is not installed under $share/extension"
 
 # 4. The ports: the base plus a fixed offset for each listener, each free before any start. The
 # names are those that stack/temporal.yaml reads.
+ports=(STACK_POSTGRES_PORT STACK_FRONTEND_PORT STACK_FRONTEND_MEMBERSHIP_PORT STACK_FRONTEND_HTTP_PORT
+    STACK_HISTORY_PORT STACK_HISTORY_MEMBERSHIP_PORT STACK_MATCHING_PORT STACK_MATCHING_MEMBERSHIP_PORT
+    STACK_WORKER_PORT STACK_WORKER_MEMBERSHIP_PORT)
 step "the ports from $PORT_BASE"
 case $PORT_BASE in
-'' | *[!0-9]*) fail "FACTORY_RUNTIME_PORT_BASE is not a port number: $PORT_BASE" ;;
+*[!0-9]* | ??????*) fail "FACTORY_RUNTIME_PORT_BASE is not a port number: $PORT_BASE" ;;
 esac
 PORT_BASE=$((10#$PORT_BASE))
-[ "$PORT_BASE" -ge 1024 ] && [ $((PORT_BASE + PORT_COUNT - 1)) -le 65535 ] ||
-    fail "FACTORY_RUNTIME_PORT_BASE leaves its $PORT_COUNT ports outside 1024 to 65535: $PORT_BASE"
-STACK_POSTGRES_PORT=$PORT_BASE
-STACK_FRONTEND_PORT=$((PORT_BASE + 1))
-STACK_FRONTEND_MEMBERSHIP_PORT=$((PORT_BASE + 2))
-STACK_FRONTEND_HTTP_PORT=$((PORT_BASE + 3))
-STACK_HISTORY_PORT=$((PORT_BASE + 4))
-STACK_HISTORY_MEMBERSHIP_PORT=$((PORT_BASE + 5))
-STACK_MATCHING_PORT=$((PORT_BASE + 6))
-STACK_MATCHING_MEMBERSHIP_PORT=$((PORT_BASE + 7))
-STACK_WORKER_PORT=$((PORT_BASE + 8))
-STACK_WORKER_MEMBERSHIP_PORT=$((PORT_BASE + 9))
-STACK_PPROF_PORT=$((PORT_BASE + 10))
-STACK_METRICS_PORT=$((PORT_BASE + 11))
+[ "$PORT_BASE" -ge 1024 ] && [ $((PORT_BASE + ${#ports[@]} - 1)) -le 65535 ] ||
+    fail "FACTORY_RUNTIME_PORT_BASE leaves its ${#ports[@]} ports outside 1024 to 65535: $PORT_BASE"
 listening() {
     (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
 }
-for port in $(seq "$PORT_BASE" $((PORT_BASE + PORT_COUNT - 1))); do
-    if listening "$port"; then
-        fail "the port $port is taken"
-    fi
+for offset in "${!ports[@]}"; do
+    port=$((PORT_BASE + offset))
+    printf -v "${ports[offset]}" %d "$port"
+    ! listening "$port" || fail "the port $port is taken"
 done
 
 # 5. The server's archive for this platform, held to its sha256 on every run.
@@ -182,40 +267,58 @@ Linux/x86_64 | Linux/amd64) arch=amd64 sum=$TEMPORAL_SHA256_LINUX_AMD64 ;;
 esac
 archive_name=temporal_${TEMPORAL_VERSION}_linux_${arch}.tar.gz
 archive=$CACHE/$archive_name
-mkdir -p "$CACHE"
-if [ ! -f "$archive" ]; then
+case $TMPDIR/$(cd "$TMPDIR" 2>/dev/null && pwd -P) in
+*[!A-Za-z0-9/._+-]*)
+    fail "TMPDIR holds a character that pg_ctl's shell command or postgresql.conf reads as" \
+        "syntax; the path takes A-Z a-z 0-9 / . _ + - alone: $TMPDIR"
+    ;;
+esac
+scratch=$(mktemp -d "$TMPDIR/factory-runtime-check.XXXXXX")
+step "the stack in $scratch"
+# tar extracts the copy in the scratch directory whose sum was checked, since the cache's entry
+# can change after the check.
+copy=$scratch/$archive_name
+held() {
+    local digest
+    digest=$(sha256sum <"$copy") && [ "${digest%% *}" = "$sum" ]
+}
+if [ -f "$archive" ]; then
+    cp -- "$archive" "$copy"
+    if ! held; then
+        rm -f -- "$archive"
+        fail "the archive $archive_name is not at its pinned sha256; it is removed"
+    fi
+else
     step "fetching $archive_name"
-    partial=$(mktemp "$archive.XXXXXX")
-    curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
-        --connect-timeout 30 --max-time 900 --output "$partial" \
+    run curl --disable --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+        --connect-timeout 30 --max-time 900 --output "$copy" \
         "https://github.com/temporalio/temporal/releases/download/v$TEMPORAL_VERSION/$archive_name"
-    echo "$sum  $partial" | sha256sum --check --status ||
-        fail "the fetched $archive_name is not at its pinned sha256; it is removed"
-    mv "$partial" "$archive"
+    held || fail "the fetched $archive_name is not at its pinned sha256"
+    mkdir -p -- "$CACHE"
+    partial=$(mktemp "$archive.XXXXXX")
+    cp -- "$copy" "$partial"
+    mv -T -- "$partial" "$archive"
     partial=
 fi
-if ! echo "$sum  $archive" | sha256sum --check --status; then
-    rm -f "$archive"
-    fail "the archive $archive_name is not at its pinned sha256; it is removed"
-fi
+run tar -xzf "$copy" -C "$scratch" temporal-server temporal-sql-tool
+rm -f -- "$copy"
 
 # 6. A scratch directory, and in it a cluster with a user and a password made for the run.
-scratch=$(mktemp -d "${TMPDIR:-/tmp}/factory-runtime-check.XXXXXX")
-step "the stack in $scratch"
-tar -xzf "$archive" -C "$scratch" temporal-server temporal-sql-tool
-cluster=$scratch/cluster
+# Shell tracing would print the password in the lines below.
+set +o xtrace
 STACK_POSTGRES_USER=check
 STACK_POSTGRES_PASSWORD=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
-initdb -D "$cluster" -U "$STACK_POSTGRES_USER" --auth=scram-sha-256 --encoding=UTF8 --no-locale \
-    --no-sync --pwfile=<(printf '%s\n' "$STACK_POSTGRES_PASSWORD") >"$scratch/initdb.log" 2>&1 ||
-    fail_log "$scratch/initdb.log" "initdb failed"
-cat >>"$cluster/postgresql.conf" <<CONF
+run initdb -D "$scratch/cluster" -U "$STACK_POSTGRES_USER" --auth=scram-sha-256 --encoding=UTF8 \
+    --no-locale --no-sync --pwfile=<(printf '%s\n' "$STACK_POSTGRES_PASSWORD") \
+    >"$scratch/initdb.log" 2>&1 || fail_log $? "$scratch/initdb.log" "initdb failed"
+cat >>"$scratch/cluster/postgresql.conf" <<CONF
 listen_addresses = '127.0.0.1'
 port = $STACK_POSTGRES_PORT
 unix_socket_directories = '$scratch'
 CONF
-pg_ctl -D "$cluster" -l "$scratch/cluster.log" -w -t 60 start >/dev/null ||
-    fail_log "$scratch/cluster.log" "the cluster did not start"
+cluster=$(cd "$scratch/cluster" && pwd -P)
+run pg_ctl -D "$cluster" -l "$scratch/cluster.log" -w -t 60 start >/dev/null ||
+    fail_log $? "$scratch/cluster.log" "the cluster did not start"
 
 # 7. The schema of each store, by the archive's own tool. The databases' names are those that
 # stack/temporal.yaml names.
@@ -224,10 +327,10 @@ schema() {
     local database=$1 name=$2 command
     for command in create-database "setup-schema -v 0.0" "update-schema -s $name"; do
         # shellcheck disable=SC2086 # each command splits into its words
-        SQL_PASSWORD=$STACK_POSTGRES_PASSWORD "$scratch/temporal-sql-tool" --endpoint 127.0.0.1 \
+        SQL_PASSWORD=$STACK_POSTGRES_PASSWORD run "$scratch/temporal-sql-tool" --endpoint 127.0.0.1 \
             --port "$STACK_POSTGRES_PORT" --user "$STACK_POSTGRES_USER" --plugin postgres12 \
             --database "$database" $command >>"$scratch/schema.log" 2>&1 ||
-            fail_log "$scratch/schema.log" "the schema tool failed: $command on $database"
+            fail_log $? "$scratch/schema.log" "the schema tool failed: $command on $database"
     done
 }
 schema temporal postgresql/v12/temporal
@@ -237,29 +340,49 @@ schema temporal_visibility postgresql/v12/visibility
 # the environment, so the password stands in no file. LOCALHOST_IP holds the listeners that
 # bindOnLocalHost places to the loopback address, whatever the caller's environment sets.
 step "the server"
-template_names=$(grep -o 'env "[A-Z0-9_]*"' stack/temporal.yaml | sed 's/env "\(.*\)"/\1/')
-for name in $(echo "$template_names" | sort -u); do
-    [ -n "${!name:-}" ] || fail "stack/temporal.yaml reads $name, which check.sh does not set"
-done
-(
-    # exec keeps the subshell's process id, $!, as the server's own, which the cleanup stops. The
-    # server starts in the scratch directory, so anything it writes there goes with it.
+names=$(grep -o 'env "[A-Za-z0-9_]*"' stack/temporal.yaml) || fail "stack/temporal.yaml reads no variable"
+while read -r _ name; do
+    name=${name//\"/}
+    [[ $name == STACK_* && -n ${!name:-} ]] ||
+        fail "stack/temporal.yaml reads $name, which check.sh does not set"
+done <<<"$names"
+start_server() {
+    # exec preserves the background job's process id, so server_pid identifies temporal-server.
+    # temporal-server resolves relative output paths from $scratch.
     cd "$scratch"
     export LOCALHOST_IP=127.0.0.1 "${!STACK_@}"
     exec "$scratch/temporal-server" --config-file "$repo/stack/temporal.yaml" --allow-no-auth \
         start >"$scratch/server.log" 2>&1
-) &
-server_pid=$!
-deadline=$((SECONDS + FRONTEND_WAIT_SECONDS))
-until listening "$STACK_FRONTEND_PORT"; do
-    kill -0 "$server_pid" 2>/dev/null || fail_log "$scratch/server.log" "the server ended"
-    [ "$SECONDS" -lt "$deadline" ] ||
-        fail_log "$scratch/server.log" "the frontend did not listen in ${FRONTEND_WAIT_SECONDS}s"
+}
+spawn server_pid start_server
+server_listens() {
+    local inode
+    inode=$(awk -v address="$(printf '0100007F:%04X' "$1")" \
+        '$2 == address && $4 == "0A" { print $10; exit }' /proc/net/tcp)
+    [ -n "$inode" ] &&
+        [ -n "$(find "/proc/$server_pid/fd" -lname "socket:\[$inode\]" -print -quit 2>/dev/null)" ]
+}
+frontend_serves() {
+    curl --disable --silent --fail --noproxy '*' --max-time 2 --output /dev/null \
+        "http://127.0.0.1:$STACK_FRONTEND_HTTP_PORT/api/v1/system-info"
+}
+deadline=$(($(now) + FRONTEND_WAIT_SECONDS))
+until server_listens "$STACK_FRONTEND_PORT" && frontend_serves; do
+    if ! running "$server_pid"; then
+        server_status=0
+        wait "$server_pid" || server_status=$?
+        server_pid=
+        fail_log $((server_status ? server_status : 1)) "$scratch/server.log" "the server ended"
+    fi
+    [ "$(now)" -lt "$deadline" ] ||
+        fail_log 1 "$scratch/server.log" "the frontend did not serve in ${FRONTEND_WAIT_SECONDS}s"
     sleep 0.5
 done
 
 # 9. Every test marked #[ignore], on the stack.
 step "the ignored tests on 127.0.0.1:$STACK_FRONTEND_PORT, namespace $NAMESPACE"
 TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE \
-    cargo test --workspace --all-features --locked -- --ignored
+    run cargo test --workspace --all-features --locked -- --ignored --show-output ||
+    fail_log $? "$scratch/server.log" "the ignored tests failed"
+running "$server_pid" || fail_log 1 "$scratch/server.log" "the server ended during the tests"
 step "passed"
