@@ -20,7 +20,8 @@ pub enum Stage {
 impl Stage {
     const ALL: [Stage; 3] = [Stage::Assignment, Stage::Application, Stage::Verification];
 
-    fn name(self) -> &'static str {
+    /// The stage's name as a result file holds it.
+    pub fn name(self) -> &'static str {
         match self {
             Stage::Assignment => "assignment",
             Stage::Application => "application",

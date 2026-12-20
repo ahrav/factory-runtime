@@ -93,8 +93,9 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         }
         Outcome::Failed(stage) => {
             println!(
-                "request {}: failed at {stage:?}; result {}",
+                "request {}: failed at {}; result {}",
                 result.id,
+                stage.name(),
                 path.display()
             );
             Ok(ExitCode::FAILURE)

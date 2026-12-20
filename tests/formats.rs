@@ -287,6 +287,23 @@ fn a_repeated_version_is_refused_and_not_read_as_the_later_one() {
     );
 }
 
+#[test]
+fn a_name_that_leaves_its_directory_is_refused_by_the_field_name() {
+    let dir = TempDir::new();
+    let read = |text: &str| Request::read(&dir.write("request.json", text)).expect("it reads");
+    assert!(read(REQUEST).check_names().is_ok());
+    let cases = [
+        (r#""mira""#, r#""../mira""#, "owner"),
+        (r#""tomas""#, r#""to/mas""#, "successor"),
+        (r#""tomas""#, r#""tomas ""#, "successor"),
+    ];
+    for (from, to, field) in cases {
+        let request = read(&edited(REQUEST, from, to));
+        let error = request.check_names().expect_err(to);
+        assert_refused(error, field, to);
+    }
+}
+
 fn completed() -> UpdateResult {
     UpdateResult {
         id: "update-7".into(),
