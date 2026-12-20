@@ -7,7 +7,9 @@
 # no evidence. It calls no model and reaches no network.
 #
 # A marker immediately before a trailing carriage return matches the "(request <id>)" suffix.
-# The rename publishes the complete dashboard in one step.
+# The rename publishes the complete dashboard in one step. A command that fails on the way, such
+# as the read of the copy's last byte, ends the script at that command's status above 0 with the
+# dashboard left as it was (`set -e`).
 set -eu
 
 instruction=$1

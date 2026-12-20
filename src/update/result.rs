@@ -77,8 +77,16 @@ impl UpdateResult {
     /// Reads the result file at `path` by the request's rules. It also refuses a `failed` outcome
     /// with no `failed_stage` and a `completed` one with one; a `completed` one with no evidence;
     /// an answer where the assignment failed and none where it passed; evidence where the update
-    /// failed ahead of its verification; and an evidence path that is not absolute.
+    /// failed ahead of its verification; and an evidence path that is not absolute. A file name
+    /// with the writer's staging prefix gets [`FormatError::Io`]: a staging file is no result.
     pub fn read(path: &Path) -> Result<Self, FormatError> {
+        if !holds_result(path) {
+            let problem = "expected a file name outside the writer's staging prefix";
+            return Err(FormatError::io(
+                path,
+                io::Error::new(ErrorKind::InvalidInput, problem),
+            ));
+        }
         let bytes = fs::read(path).map_err(|source| FormatError::io(path, source))?;
         Self::parse(&bytes)
     }

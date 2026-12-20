@@ -600,6 +600,14 @@ fn a_path_with_the_staging_prefix_is_written_not_at_all() {
 }
 
 #[test]
+fn a_staging_file_is_read_as_no_result() {
+    let dir = TempDir::new();
+    let path = dir.write(".result-staging-1-0", RESULT);
+    let error = UpdateResult::read(&path).expect_err("a staging file is no result");
+    assert!(matches!(error, FormatError::Io { .. }), "{error}");
+}
+
+#[test]
 fn a_result_outside_the_rules_is_written_not_at_all() {
     let dir = TempDir::new();
     let path = dir.path().join("result.json");
