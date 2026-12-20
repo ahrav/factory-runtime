@@ -52,8 +52,9 @@ One command runs the checks and the tests on a local stack, from the top directo
 It runs the three plain checks, holds the tree's pins to [docs/VERSIONS.md](docs/VERSIONS.md),
 starts the pinned Temporal server on a PostgreSQL cluster of its own, runs every test marked
 `#[ignore]` on them, and stops and removes what it started. Every listener binds the loopback
-address. It ends at status 0 where every step passed, and above status 0 with the failed step
-named. The three plain checks run alone with no stack:
+address. What the runtime trusts on its host stands in [docs/TRUST.md](docs/TRUST.md). It ends at
+status 0 where every step passed, and above status 0 with the failed step named. The three plain
+checks run alone with no stack:
 
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
