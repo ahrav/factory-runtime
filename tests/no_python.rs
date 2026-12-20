@@ -1,48 +1,61 @@
 //! The project holds no Python. This check reads every file of the tree that git does not
 //! ignore and fails on a Python file, a file of Python packaging, a script that starts under a
-//! Python interpreter, and a line that calls one. Prose names the language with a capital
-//! letter; the command word in small letters is what the check refuses.
+//! Python interpreter, and a line that calls one or a tool of the language. Prose names the
+//! language with a capital letter; the command word in small letters is what the check refuses.
 //!
 //! The tree is the one Cargo names to the running test, and a checkout is read only as git
 //! lists it. The tests of the commit hook, `hooks/pre-commit`, run it on a scratch repository.
 
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The two files that must name the command word to refuse it.
 const RULE_FILES: [&str; 2] = ["tests/no_python.rs", "hooks/pre-commit"];
 
-/// Whether the file name alone marks Python source or Python packaging.
+/// Whether the file name alone, in either case, marks Python source or Python packaging.
 fn name_is_python(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
-    const SUFFIXES: [&str; 5] = [".py", ".pyi", ".pyw", ".pyx", ".ipynb"];
+    let name = name.to_ascii_lowercase();
+    const SUFFIXES: [&str; 11] = [
+        ".py", ".pyi", ".pyw", ".pyx", ".ipynb", ".pyc", ".pyo", ".pyz", ".pyzw", ".pyd", ".pxd",
+    ];
     const NAMES: [&str; 6] = [
         "pyproject.toml",
         "setup.cfg",
-        "Pipfile",
-        "Pipfile.lock",
+        "pipfile",
+        "pipfile.lock",
         "tox.ini",
         ".python-version",
     ];
     SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
-        || NAMES.contains(&name)
+        || NAMES.contains(&name.as_str())
         || (name.starts_with("requirements") && name.ends_with(".txt"))
 }
 
-/// Whether the line holds the interpreter's command word: `python` with an optional version,
-/// as a word of its own. A longer word that only contains it is another word.
+/// Whether the line holds a command word of the language: the interpreter's name or a tool's.
 fn line_calls_python(line: &str) -> bool {
-    const WORD: &str = "python";
+    const WORDS: [&str; 6] = ["python", "pythonw", "ipython", "pip", "pytest", "pypy"];
+    WORDS.iter().any(|word| calls(line, word))
+}
+
+/// Whether the line holds `word` with an optional version and, behind a version, a build's
+/// letters, as a word of its own. A longer word that only contains it is another word.
+fn calls(line: &str, word: &str) -> bool {
     let in_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut from = 0;
-    while let Some(at) = line[from..].find(WORD) {
+    while let Some(at) = line[from..].find(word) {
         let start = from + at;
-        let end = start + WORD.len();
+        let end = start + word.len();
         let before = line[..start].chars().next_back();
-        let version = line[end..].trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+        let mut version = line[end..].trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+        if line[..line.len() - version.len()].ends_with(|c: char| c.is_ascii_digit()) {
+            version = version.trim_start_matches(['d', 'm', 't', 'u']);
+        }
         if !before.is_some_and(in_word) && !version.chars().next().is_some_and(in_word) {
             return true;
         }
@@ -77,7 +90,7 @@ fn files(root: &Path) -> Result<Vec<PathBuf>, String> {
 /// `listed_by_git` returns tracked paths and non-ignored untracked paths relative to `root`.
 /// A launch error or unsuccessful exit yields what git or the launch said.
 fn listed_by_git(root: &Path) -> Result<Vec<PathBuf>, String> {
-    let output = Command::new("git")
+    let output = own(&mut Command::new("git"))
         .arg("-C")
         .arg(root)
         .args([
@@ -182,7 +195,13 @@ fn a_python_name_is_refused_and_a_near_name_is_kept() {
         "pyproject.toml",
         "requirements-dev.txt",
         ".python-version",
+        "tool.PY",
+        "Requirements.txt",
+        "PYPROJECT.TOML",
     ] {
+        assert!(name_is_python(Path::new(name)), "{name} is refused");
+    }
+    for name in ["a.pyc", "a.pyo", "a.pyz", "a.pyzw", "a.pyd", "a.pxd"] {
         assert!(name_is_python(Path::new(name)), "{name} is refused");
     }
     for name in ["copy.rs", "happy", "notes.pyc.md", "requirements.md", "py"] {
@@ -198,6 +217,13 @@ fn the_command_word_is_refused_and_a_longer_word_is_kept() {
         "exec python3.12 -c 'print(1)'",
         "Command::new(\"python3\")",
         "run `python`.",
+        "pip3",
+        "pytest",
+        "pypy3",
+        "ipython",
+        "pythonw",
+        "python3m",
+        "python3.13t",
     ] {
         assert!(line_calls_python(line), "{line:?} is refused");
     }
@@ -206,6 +232,9 @@ fn the_command_word_is_refused_and_a_longer_word_is_kept() {
         "a pythonic name",
         "cpython_abi",
         "python3x",
+        "a pipeline",
+        "pippin",
+        "pytester",
         "",
     ] {
         assert!(!line_calls_python(line), "{line:?} is kept");
@@ -235,10 +264,9 @@ fn lay(root: &Path, files: &[(&str, &str)]) {
     }
 }
 
-/// Holds `command`'s git to the repository of its own directory and to git's defaults: it
-/// reads no configuration of the user or of the host, and none of the variables by which a
-/// git around the test run, as around a hook, names its own repository and index.
-fn alone(command: &mut Command) -> &mut Command {
+/// Holds `command`'s git to the repository of its own directory: it reads none of the variables
+/// by which a git around the run, as around a hook or `git rebase -x`, names its repository.
+fn own(command: &mut Command) -> &mut Command {
     for name in [
         "GIT_DIR",
         "GIT_WORK_TREE",
@@ -249,6 +277,12 @@ fn alone(command: &mut Command) -> &mut Command {
         command.env_remove(name);
     }
     command
+}
+
+/// Holds `command`'s git as `own` does, and to git's defaults: it reads no configuration of the
+/// user or of the host.
+fn alone(command: &mut Command) -> &mut Command {
+    own(command)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
 }
@@ -269,6 +303,7 @@ fn git(repository: &Path, args: &[&str]) {
 /// returns its status and the lines of its error stream.
 fn hook(repository: &Path) -> (Option<i32>, Vec<String>) {
     let output = alone(Command::new(tree().join("hooks/pre-commit")).current_dir(repository))
+        .env("LC_ALL", "C.UTF-8")
         .output()
         .expect("the hook runs");
     let lines = String::from_utf8_lossy(&output.stderr)
@@ -282,7 +317,8 @@ fn hook(repository: &Path) -> (Option<i32>, Vec<String>) {
 /// named as Cargo names the tree to a running test. Returns whether the test passed, and what
 /// the process printed.
 fn checked(root: &Path) -> (bool, String) {
-    let output = Command::new(std::env::current_exe().expect("the test binary's path"))
+    let binary = std::env::current_exe().expect("the test binary's path");
+    let output = own(&mut Command::new(binary))
         .args(["--exact", "the_tree_holds_no_python"])
         .env("CARGO_MANIFEST_DIR", root)
         .output()
@@ -362,7 +398,8 @@ fn a_tree_that_does_not_stand_fails_the_check_with_the_tree_named() {
 
 /// The hook reads the staged names from git. In its plain listing git puts a name with a
 /// letter outside ASCII, or with a double quote, between quotes, which hides the name's end;
-/// two of the names here are of that kind.
+/// two of the names here are of that kind. Names in capitals, a name outside UTF-8 and a staged
+/// rename are refused too, and an empty stage passes.
 #[test]
 fn the_hook_refuses_each_staged_python_name_and_passes_the_others() {
     let kept = [
@@ -376,22 +413,54 @@ fn the_hook_refuses_each_staged_python_name_and_passes_the_others() {
         ("tools/count.py", "print(1)\n"),
         ("deep/requirements-dev.txt", "\n"),
         ("pyproject.toml", "\n"),
+        ("tool.PY", "print(1)\n"),
+        ("Requirements.txt", "\n"),
+        ("PYPROJECT.TOML", "\n"),
     ];
     let repository = made("hook", &kept);
     git(&repository, &["init", "--quiet"]);
+    let empty = hook(&repository);
     git(&repository, &["add", "--all"]);
     let passed = hook(&repository);
+    let commit = "-c user.name=t -c user.email=t commit -m.";
+    git(&repository, &commit.split(' ').collect::<Vec<_>>());
+    git(&repository, &["mv", "notes/py", "notes/py.pyz"]);
     lay(&repository, &refused);
+    let unread = OsStr::from_bytes(b"bad\xff.py");
+    fs::write(repository.join(unread), "print(1)\n").expect("a file");
     git(&repository, &["add", "--all"]);
     let (status, lines) = hook(&repository);
     fs::remove_dir_all(&repository).expect("the directory removed");
 
+    assert_eq!(empty, (Some(0), Vec::new()), "nothing is staged");
     assert_eq!(passed, (Some(0), Vec::new()), "no Python name is staged");
     assert_eq!(status, Some(1), "{lines:?}");
     assert!(lines[0].starts_with("pre-commit: "), "{lines:?}");
     let mut listed: Vec<&str> = lines[1..].iter().map(String::as_str).collect();
     listed.sort_unstable();
     let mut expected: Vec<&str> = refused.iter().map(|(name, _)| *name).collect();
+    expected.extend(["notes/py.pyz", "bad\u{fffd}.py"]);
     expected.sort_unstable();
     assert_eq!(listed, expected);
+}
+
+/// A checkout is read as git lists it: the files it tracks and the files it would add, and not
+/// the files it ignores.
+#[test]
+fn a_checkout_is_read_as_git_lists_it() {
+    let root = made(
+        "listed",
+        &[
+            (".gitignore", "ignored.py\n"),
+            ("tracked.py", "print(1)\n"),
+            ("loose.py", "print(1)\n"),
+            ("ignored.py", "print(1)\n"),
+        ],
+    );
+    git(&root, &["init", "--quiet"]);
+    git(&root, &["add", "tracked.py"]);
+    let found = files(&root).map(|files| findings(&root, files));
+    fs::remove_dir_all(&root).expect("the directory removed");
+    let named = ["loose.py: a Python file", "tracked.py: a Python file"];
+    assert_eq!(found, Ok(named.map(String::from).to_vec()));
 }
