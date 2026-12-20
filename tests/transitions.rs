@@ -293,9 +293,6 @@ fn hold(
     if after.accepted_at() != at(0) || after.request() != before.request() {
         return Err("P9: an event moved the acceptance or the request");
     }
-    if after.ends() != rules.ends || after.replied() != rules.replied {
-        return Err("a stage's or the reply's end is not the one of the task that ended it");
-    }
     for action in &open {
         if let Open::Timer { deadline, .. } = action {
             if *action != timer(*deadline) {
@@ -317,6 +314,9 @@ fn hold(
             return Err("P6: the result is not the one the rules fix");
         }
         _ => {}
+    }
+    if after.ends() != rules.ends || after.replied() != rules.replied {
+        return Err("a stage's or the reply's end is not the one of the task that ended it");
     }
     if after.stage() != rules.stage() || after.stage().is_some() != opens(&timer(Deadline::Request))
     {
