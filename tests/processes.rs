@@ -297,7 +297,7 @@ fn overlapping_applications_leave_the_line_once() {
         &dir,
         "tail",
         "#!/bin/sh\n: >\"$PAUSED\"\ni=0\nwhile [ ! -e \"$GATE\" ] && [ $i -lt 200 ]; do\n    \
-         sleep 0.05\n    i=$((i + 1))\ndone\nexec \"$REAL_TAIL\" \"$@\"\n",
+         sleep 0.05\n    i=$((i + 1))\ndone\n[ -e \"$GATE\" ] || exit 9\nexec \"$REAL_TAIL\" \"$@\"\n",
     );
     let real_tail = on_path("tail");
     let command = script_with(
@@ -425,17 +425,32 @@ fn the_runner_passes_the_instruction_and_returns_the_evidence() {
 }
 
 /// A writer that still holds the path of a removed attempt directory must not find a later
-/// run's files there: the numbers go on past the highest that stands, not into the gap.
+/// run's files there: the numbers go on past the highest that stands, not into a gap. Two gaps
+/// below the highest tell this apart from the lowest free number and from a count of entries.
 #[test]
 fn an_attempt_after_a_removed_one_takes_a_number_past_the_highest() {
     let dir = TempDir::new();
-    for _ in 0..2 {
+    for _ in 0..4 {
         run(&["cp"], "# Copy\n", dir.path()).expect("the run passes");
     }
     fs::remove_dir_all(dir.path().join("attempt-1")).unwrap();
+    fs::remove_dir_all(dir.path().join("attempt-3")).unwrap();
     let evidence = run(&["cp"], "# Copy\n", dir.path()).expect("the run passes");
-    assert_eq!(evidence, dir.path().join("attempt-3/evidence.md"));
+    assert_eq!(evidence, dir.path().join("attempt-5/evidence.md"));
     assert!(!dir.path().join("attempt-1").exists());
+    assert!(!dir.path().join("attempt-3").exists());
+}
+
+#[test]
+fn a_command_ended_by_a_signal_is_a_failure_also_with_evidence() {
+    let dir = TempDir::new();
+    let failure = failure(run(
+        &words(r#"printf 'Done.\n' >"$1"; kill -KILL $$"#),
+        "# Die\n",
+        dir.path(),
+    ));
+    assert_eq!(failure.status.code(), None, "{:?}", failure.status);
+    assert!(failure.evidence_written);
 }
 
 #[test]
