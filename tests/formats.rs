@@ -107,6 +107,15 @@ fn a_request_in_a_directory_whose_path_is_not_utf_8_is_refused() {
     fs::write(inner.join("request.json"), REQUEST).expect("write the request");
     let error = Request::read(&inner.join("request.json")).expect_err("not UTF-8");
     assert_refused(error, "target", "a directory that is not UTF-8");
+    // An absolute target leaves the relative result as the path read against `inner`.
+    let absolute = edited(
+        REQUEST,
+        r#""board""#,
+        &format!("{:?}", dir.path().join("board").to_str().unwrap()),
+    );
+    fs::write(inner.join("absolute.json"), absolute).expect("write the request");
+    let error = Request::read(&inner.join("absolute.json")).expect_err("not UTF-8");
+    assert_refused(error, "result", "a result in a directory that is not UTF-8");
 }
 
 #[test]
@@ -265,6 +274,74 @@ fn a_request_outside_the_rules_is_refused_by_the_field_name() {
             ),
             "deadline_seconds",
         ),
+        (
+            "a deadline out of any number's range",
+            edited(
+                REQUEST,
+                r#""deadline_seconds": 30"#,
+                r#""deadline_seconds": 1e400"#,
+            ),
+            "deadline_seconds",
+        ),
+        (
+            "a version out of any number's range",
+            edited(REQUEST, r#""version": 0"#, r#""version": 1e400"#),
+            "version",
+        ),
+        (
+            "a later version beside a number out of range",
+            edited(
+                REQUEST,
+                r#""version": 0,"#,
+                "\"version\": 1,\n  \"scope\": 1e400,",
+            ),
+            "version",
+        ),
+        (
+            "a NUL in the target",
+            edited(REQUEST, r#""board""#, r#""bo\u0000ard""#),
+            "target",
+        ),
+        (
+            "a NUL in the change",
+            edited(REQUEST, "nightly run", "nightly\\u0000run"),
+            "change",
+        ),
+        (
+            "a NUL in the result",
+            edited(REQUEST, "out/result.json", "out/res\\u0000ult.json"),
+            "result",
+        ),
+        (
+            "a result named as the writer's staging file",
+            edited(REQUEST, "out/result.json", "out/.result-staging-1-0"),
+            "result",
+        ),
+        (
+            "a result that names no file",
+            edited(REQUEST, "out/result.json", "out/.."),
+            "result",
+        ),
+        (
+            "an id with a space",
+            edited(REQUEST, r#""update-7""#, r#""update 7""#),
+            "id",
+        ),
+        (
+            "an id with a line break",
+            edited(REQUEST, r#""update-7""#, r#""update\n7""#),
+            "id",
+        ),
+        (
+            "an id with a dot",
+            edited(REQUEST, r#""update-7""#, r#""update.7""#),
+            "id",
+        ),
+        (
+            "an id with a letter outside ASCII",
+            edited(REQUEST, r#""update-7""#, r#""updaté-7""#),
+            "id",
+        ),
     ];
     let dir = TempDir::new();
     for (case, text, field) in cases {
@@ -273,18 +350,76 @@ fn a_request_outside_the_rules_is_refused_by_the_field_name() {
     }
 }
 #[test]
-fn a_repeated_version_is_refused_and_not_read_as_the_later_one() {
+fn a_repeated_field_is_refused_by_its_name_and_version_first() {
+    let dir = TempDir::new();
+    let cases = [
+        (
+            "a repeated version in a request",
+            edited(
+                REQUEST,
+                r#""version": 0,"#,
+                "\"version\": 1,\n  \"version\": 0,",
+            ),
+            "version",
+        ),
+        (
+            "a repeated id in a request of this version",
+            edited(
+                REQUEST,
+                r#""id": "update-7","#,
+                "\"id\": \"update-7\",\n  \"id\": \"update-8\",",
+            ),
+            "id",
+        ),
+        (
+            "a repeated id in a request of another version",
+            edited(
+                &edited(REQUEST, r#""version": 0"#, r#""version": 1"#),
+                r#""id": "update-7","#,
+                "\"id\": \"update-7\",\n  \"id\": \"update-7\",",
+            ),
+            "version",
+        ),
+    ];
+    for (case, text, field) in cases {
+        let error = Request::read(&dir.write("request.json", &text)).expect_err(case);
+        assert_refused(error, field, case);
+    }
     let text = edited(
-        REQUEST,
+        RESULT,
         r#""version": 0,"#,
         "\"version\": 1,\n  \"version\": 0,",
     );
+    let error = UpdateResult::read(&dir.write("result.json", &text)).expect_err("a result");
+    assert_refused(error, "version", "a repeated version in a result");
+}
+
+#[test]
+fn bytes_outside_utf_8_in_a_file_are_refused_as_json() {
     let dir = TempDir::new();
-    let error = Request::read(&dir.write("request.json", &text)).expect_err("a repeated field");
-    assert!(
-        error.to_string().contains("duplicate field `version`"),
-        "{error}"
-    );
+    for (name, text, field) in [
+        ("request.json", REQUEST, "mira"),
+        ("result.json", RESULT, "tomas"),
+    ] {
+        let mut bytes = text.as_bytes().to_vec();
+        bytes[text.find(field).expect("the name stands in the file")] = 0xff;
+        let path = dir.path().join(name);
+        fs::write(&path, &bytes).unwrap();
+        let error = if name == "request.json" {
+            Request::read(&path).map(|_| ()).expect_err(name)
+        } else {
+            UpdateResult::read(&path).map(|_| ()).expect_err(name)
+        };
+        assert!(matches!(error, FormatError::Json(_)), "{name}: {error}");
+    }
+}
+
+#[test]
+fn an_id_of_every_allowed_class_reads_unchanged() {
+    let dir = TempDir::new();
+    let text = edited(REQUEST, r#""update-7""#, r#""Up_date-7""#);
+    let request = Request::read(&dir.write("request.json", &text)).expect("the request reads");
+    assert_eq!(request.id(), "Up_date-7");
 }
 
 fn completed() -> UpdateResult {
@@ -294,6 +429,15 @@ fn completed() -> UpdateResult {
         answered_by: Some("tomas".into()),
         evidence: Some("/results/update-7/verify/evidence.md".into()),
     }
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
 }
 
 #[test]
@@ -308,16 +452,14 @@ fn a_written_result_reads_back_equal_and_holds_live_adoption_pending() {
     let written: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     let expected: serde_json::Value = serde_json::from_str(RESULT).unwrap();
-    assert_eq!(written, expected);
-    assert_eq!(written["live_adoption"], "pending");
-    let names: Vec<_> = fs::read_dir(dir.path())
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
     assert_eq!(
-        names,
+        written, expected,
+        "the written file is the hand-written one, live_adoption pending among its fields"
+    );
+    assert_eq!(
+        names(dir.path()),
         ["result.json"],
-        "no temporary file stays beside the result"
+        "no staging file stays beside the result"
     );
 }
 
@@ -338,10 +480,25 @@ fn a_different_result_leaves_the_first_in_place() {
         .expect_err("a different result is refused");
     assert!(matches!(error, FormatError::Stands { .. }), "{error}");
     assert_eq!(fs::read(&path).unwrap(), first);
+    assert_eq!(names(dir.path()), ["result.json"], "after the refusal");
     completed()
         .write(&path)
         .expect("an equal result counts as written");
     assert_eq!(fs::read(&path).unwrap(), first);
+    assert_eq!(names(dir.path()), ["result.json"], "after the equal write");
+    let compact: String = RESULT.split_whitespace().collect();
+    fs::write(&path, &compact).unwrap();
+    completed()
+        .write(&path)
+        .expect("an equal result in other spacing counts as written");
+    assert_eq!(fs::read_to_string(&path).unwrap(), compact);
+    let slashed = edited(RESULT, "evidence.md", "evidence.md/");
+    fs::write(&path, &slashed).unwrap();
+    let error = completed()
+        .write(&path)
+        .expect_err("evidence spelled with a trailing slash is another result");
+    assert!(matches!(error, FormatError::Stands { .. }), "{error}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), slashed);
 }
 
 #[test]
@@ -356,26 +513,66 @@ fn a_file_that_reads_as_no_result_stays_in_place() {
         fs::read_to_string(&path).unwrap(),
         "{\"version\": 0, \"id\":"
     );
+    assert_eq!(names(dir.path()), ["result.json"], "after the torn file");
     fs::write(&path, [0xff, 0xfe, b'{']).unwrap();
     let error = completed()
         .write(&path)
         .expect_err("bytes that are not UTF-8 are not replaced");
     assert!(matches!(error, FormatError::Stands { .. }), "{error}");
     assert_eq!(fs::read(&path).unwrap(), [0xff, 0xfe, b'{']);
+    assert_eq!(names(dir.path()), ["result.json"], "after the bytes");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_entry_other_than_a_regular_file_stays_in_place() {
+    use std::os::unix::fs::FileTypeExt;
+    let dir = TempDir::new();
+    let path = dir.path().join("result.json");
+    fs::create_dir(&path).unwrap();
+    let error = completed().write(&path).expect_err("a directory");
+    assert!(matches!(error, FormatError::Stands { .. }), "{error}");
+    assert!(path.is_dir());
+    fs::remove_dir(&path).unwrap();
+
+    let missing = dir.path().join("missing.json");
+    std::os::unix::fs::symlink(&missing, &path).unwrap();
+    let error = completed().write(&path).expect_err("a dangling link");
+    assert!(matches!(error, FormatError::Stands { .. }), "{error}");
+    assert_eq!(fs::read_link(&path).unwrap(), missing);
+    assert!(!missing.exists(), "nothing is written through the link");
+    fs::remove_file(&path).unwrap();
+    let equal = dir.write("equal.json", RESULT);
+    std::os::unix::fs::symlink(&equal, &path).unwrap();
+    let error = completed()
+        .write(&path)
+        .expect_err("a link to an equal result");
+    assert!(matches!(error, FormatError::Stands { .. }), "{error}");
+    assert_eq!(fs::read_link(&path).unwrap(), equal);
+    fs::remove_file(&path).unwrap();
+
+    let made = std::process::Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .expect("run mkfifo");
+    assert!(made.success());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let pipe = path.clone();
+    std::thread::spawn(move || sender.send(completed().write(&pipe)).unwrap());
+    let error = receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the writer returns over a pipe with no writer")
+        .expect_err("a pipe");
+    assert!(matches!(error, FormatError::Stands { .. }), "{error}");
+    assert!(fs::symlink_metadata(&path).unwrap().file_type().is_fifo());
+    assert_eq!(names(dir.path()), ["equal.json", "result.json"]);
 }
 
 #[test]
-fn a_stale_temporary_file_beside_the_path_is_passed_over() {
-    // The planted names copy the writer's scheme for its temporary files; the test reaches the
-    // clash only while that scheme stands.
+fn a_stale_staging_file_beside_the_path_is_passed_over() {
     let dir = TempDir::new();
-    let pid = std::process::id();
-    for n in 0..100 {
-        dir.write(
-            &format!(".result.json.{pid}-{n}.tmp"),
-            "left by a crashed writer",
-        );
-    }
+    let stale = format!(".result-staging-{}-0", std::process::id());
+    dir.write(&stale, "left by a crashed writer");
     let path = dir.path().join("result.json");
     completed().write(&path).expect("the result is written");
     assert_eq!(
@@ -383,9 +580,22 @@ fn a_stale_temporary_file_beside_the_path_is_passed_over() {
         completed()
     );
     assert_eq!(
-        fs::read_dir(dir.path()).unwrap().count(),
-        101,
-        "the stale files stay"
+        fs::read_to_string(dir.path().join(&stale)).unwrap(),
+        "left by a crashed writer"
+    );
+    assert_eq!(names(dir.path()), [stale.as_str(), "result.json"]);
+}
+
+#[test]
+fn a_path_with_the_staging_prefix_is_written_not_at_all() {
+    let dir = TempDir::new();
+    let path = dir.path().join(".result-staging-1-0");
+    let error = completed().write(&path).expect_err("a staging name");
+    assert!(matches!(error, FormatError::Io { .. }), "{error}");
+    assert_eq!(
+        names(dir.path()),
+        Vec::<String>::new(),
+        "nothing is written"
     );
 }
 
@@ -400,6 +610,24 @@ fn a_result_outside_the_rules_is_written_not_at_all() {
     .write(&path)
     .expect_err("refused");
     assert_refused(error, "id", "an id with a path separator");
+    let error = UpdateResult {
+        evidence: Some("/results/update-7/evi\0dence.md".into()),
+        ..completed()
+    }
+    .write(&path)
+    .expect_err("refused");
+    assert_refused(error, "evidence", "evidence with a NUL");
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let error = UpdateResult {
+            evidence: Some(std::ffi::OsStr::from_bytes(b"/results/\xff/evidence.md").into()),
+            ..completed()
+        }
+        .write(&path)
+        .expect_err("refused");
+        assert_refused(error, "evidence", "evidence outside UTF-8");
+    }
     assert_eq!(
         fs::read_dir(dir.path()).unwrap().count(),
         0,
@@ -593,6 +821,57 @@ fn a_result_outside_the_rules_is_refused_by_the_field_name() {
             "no live adoption",
             edited(RESULT, ",\n  \"live_adoption\": \"pending\"", ""),
             "live_adoption",
+        ),
+        (
+            "a stage of null where the outcome is completed",
+            edited(
+                RESULT,
+                r#""outcome": "completed","#,
+                "\"outcome\": \"completed\",\n  \"failed_stage\": null,",
+            ),
+            "failed_stage",
+        ),
+        (
+            "an answer of null where the assignment failed",
+            edited(
+                &failed_at("assignment", false, false),
+                r#""id": "update-7","#,
+                "\"id\": \"update-7\",\n  \"answered_by\": null,",
+            ),
+            "answered_by",
+        ),
+        (
+            "evidence of null where the verification failed",
+            edited(
+                &failed_at("verification", true, false),
+                r#""id": "update-7","#,
+                "\"id\": \"update-7\",\n  \"evidence\": null,",
+            ),
+            "evidence",
+        ),
+        (
+            "evidence with a NUL",
+            edited(RESULT, "verify/evidence", "verify/evi\\u0000dence"),
+            "evidence",
+        ),
+        (
+            "a version out of any number's range",
+            edited(RESULT, r#""version": 0"#, r#""version": 1e400"#),
+            "version",
+        ),
+        (
+            "an unknown field holding a number out of range",
+            edited(
+                RESULT,
+                r#""version": 0,"#,
+                "\"version\": 0,\n  \"grant\": 1e400,",
+            ),
+            "grant",
+        ),
+        (
+            "an id with a letter outside ASCII",
+            edited(RESULT, r#""update-7""#, r#""updaté-7""#),
+            "id",
         ),
     ];
     let dir = TempDir::new();

@@ -1,6 +1,7 @@
 //! Support for the tests: temporary directories and the shipped example's files.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -11,14 +12,21 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 
 impl TempDir {
     pub fn new() -> Self {
-        let name = format!(
-            "factory-runtime-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
-        let path = std::env::temp_dir().join(name);
-        fs::create_dir(&path).expect("create a temporary directory");
-        TempDir(path)
+        let base =
+            std::path::absolute(std::env::temp_dir()).expect("an absolute temporary directory");
+        loop {
+            let name = format!(
+                "factory-runtime-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            );
+            let path = base.join(name);
+            match fs::create_dir(&path) {
+                Ok(()) => return TempDir(path),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("create {}: {error}", path.display()),
+            }
+        }
     }
 
     pub fn path(&self) -> &Path {

@@ -1,6 +1,7 @@
 //! The request file: one dashboard update, as the requester wrote it.
 
 use super::format::{check_id, refuse, Fields, FormatError};
+use super::result::holds_result;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -24,11 +25,15 @@ impl Request {
     /// read against the directory that holds it and come out absolute. Since the target's path
     /// stands in the instructions as one line of text, a target that, read so, is not UTF-8 or
     /// holds a line break is refused as a value of `target`.
+    ///
+    /// The resolved `result` path must be UTF-8 text and name a file outside the writer's
+    /// staging names.
     pub fn read(path: &Path) -> Result<Self, FormatError> {
-        let text = fs::read_to_string(path).map_err(|source| FormatError::io(path, source))?;
-        let mut fields = Fields::parse(&text)?;
         let path = std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
-        let base = path.parent().unwrap_or(Path::new("/"));
+        let bytes = fs::read(&path).map_err(|source| FormatError::io(&path, source))?;
+        let mut fields = Fields::parse(&bytes)?;
+        let mut base = path.clone();
+        base.pop();
         let id = fields.string("id")?;
         check_id(&id)?;
         let target = base.join(fields.string("target")?);
@@ -65,6 +70,11 @@ impl Request {
             ));
         }
         let result = base.join(fields.string("result")?);
+        if result.to_str().is_none() || !holds_result(&result) {
+            let problem = "expected a path of UTF-8 text that names a file outside the writer's \
+                           staging names";
+            return Err(refuse("result", problem));
+        }
         fields.finish()?;
         Ok(Request {
             id,
