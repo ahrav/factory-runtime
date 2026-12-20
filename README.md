@@ -103,7 +103,8 @@ events:
   instruction with its file, the answer with the holder's name, the application or the
   verification with the directory of its evidence, and the reply with the result's file.
 - `instructions`: each instruction that stands: to whom, its version, its file and when it was
-  laid.
+  laid. A laying that ends behind an answer that counted in an earlier task, or behind the
+  handoff, is left to run and stands in no entry.
 - `answers`: each answer the update read: the name, when, and `counted`, or `refused` with the
   reason.
 - `actions`: each application and verification the workflow starts, one activity with the

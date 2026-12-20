@@ -178,7 +178,11 @@ the acceptance has no task time of its own. The holder is stored: the
 successor from the task of the duty's timer, or from the task of the
 successor's answer that counted where that task came first. Every answer
 read is kept, `counted`, or `refused` with its reason; an action entry
-stands for one activity with the engine's retries inside it. A query named
+stands for one activity with the engine's retries inside it. In one task the
+end of a laying that stands comes ahead of the answers, so the record lists
+an instruction its holder answered at once; a laying that ends behind an
+answer that counted in an earlier task, or behind the handoff, is left to
+run and listed nowhere. A query named
 `record` returns the read-out, and `record --request <id> --out <file>`
 writes it through a new file and a rename, with a call timeout of 15
 seconds, the parent's call timeout of `transfer`.

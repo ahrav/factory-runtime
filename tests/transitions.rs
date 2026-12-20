@@ -590,8 +590,10 @@ fn the_owners_answer_in_the_task_of_the_duty_timer_counts_for_nothing() {
 }
 
 /// Group 2: a stage's end, or the holder's answer, in the task of the request's timer fails the
-/// stage that was open; an answer comes ahead of the end of its instruction's laying, and the
-/// answers of one task keep their order. Rejects an end counted in the deadline's task.
+/// stage that was open; an answer comes ahead of the end of its instruction's laying that
+/// failed and behind one that stands, which the record then lists, and the answers of one task
+/// keep their order. Rejects an end counted in the deadline's task, and a laying that stands
+/// dropped from `instructions` behind the answer of its task (panel finding C15).
 #[test]
 fn a_stages_end_in_the_task_of_the_request_timer_fails_that_stage() {
     let due = Event::Due(Deadline::Request);
@@ -616,4 +618,7 @@ fn a_stages_end_in_the_task_of_the_request_timer_fails_that_stage() {
         record::task(accepted(), answers, at(0)).answered_by(),
         Some(OWNER)
     );
+    let laid = record::task(accepted(), vec![answer(OWNER), laid(OWNER, true)], at(0));
+    assert_eq!(laid.answered_by(), Some(OWNER));
+    assert_eq!(read_out(&laid)["instructions"][0]["to"], OWNER);
 }

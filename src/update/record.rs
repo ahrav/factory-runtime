@@ -67,18 +67,21 @@ pub enum Event {
 
 impl Event {
     /// The place of an event among the events of one workflow task, which [`task`] applies in
-    /// this order: the request's timer, the answers in the order of their arrival, the end of a
-    /// laying, the duty's timer, then the ends of the application, the verification and the
-    /// reply. It is the order in which the first increment's workflow polled its branches.
+    /// this order: the request's timer, the end of a laying that stands, the answers in the order
+    /// of their arrival, the end of a laying whose attempts are spent, the duty's timer, then the
+    /// ends of the application, the verification and the reply. It is the order in which the
+    /// first increment's workflow polled its branches, with a laying that stands taken ahead of
+    /// an answer in its task, so the record lists that instruction and the control is unchanged.
     fn place(&self) -> u8 {
         match self {
             Event::Due(Deadline::Request) => 0,
-            Event::Answer(_) => 1,
-            Event::Laid { .. } => 2,
-            Event::Due(Deadline::Duty) => 3,
-            Event::Applied(_) => 4,
-            Event::Verified(_) => 5,
-            Event::Replied { .. } => 6,
+            Event::Laid { ok: true, .. } => 1,
+            Event::Answer(_) => 2,
+            Event::Laid { ok: false, .. } => 3,
+            Event::Due(Deadline::Duty) => 4,
+            Event::Applied(_) => 5,
+            Event::Verified(_) => 6,
+            Event::Replied { .. } => 7,
         }
     }
 }
@@ -207,7 +210,9 @@ pub struct Record {
     opened: Option<Opened>,
     /// Each stage that ended, with the moment it ended, in the order of the stages.
     ends: Vec<(Stage, SystemTime)>,
-    /// Each instruction that stands, in the order of the layings' ends.
+    /// Each instruction that stands, in the order of the layings' ends. A laying whose end
+    /// reaches the record behind the answer that counted in an earlier task, or behind the
+    /// handoff, is left to run as an action the record no longer names, and stands in no entry.
     instructions: Vec<Instruction>,
     /// Each answer read, in the order of their reading.
     answers: Vec<Answer>,
@@ -577,7 +582,8 @@ pub fn open(record: &Record) -> Vec<Open> {
 /// The record behind the events of one workflow task, which reached it together at the
 /// workflow's time `at`: each goes through [`transition`] in the order [`Event`] writes for one
 /// task, so an answer or a stage's end in the task of the request's timer counts for nothing,
-/// and an answer comes ahead of the end of its instruction's laying and of the duty's timer.
+/// and an answer comes behind a laying that stands and ahead of a failed laying's end and of the
+/// duty's timer.
 pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
     events.sort_by_key(Event::place);
     events
