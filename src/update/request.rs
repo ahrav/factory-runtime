@@ -11,6 +11,7 @@ pub(crate) const ASSIGNMENTS: &str = "assignments";
 pub(crate) const RUNS: &str = "runs";
 /// `Request::check` rejects `deadline_seconds` values above 100 years of 365 days each.
 const MAX_DEADLINE_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
+const MAX_NAME_BYTES: usize = 200;
 
 /// A request that the reader accepted. Every field holds a value inside the format's rules, and
 /// a relative path is resolved against the directory that holds the request file. Its serde form
@@ -71,14 +72,14 @@ impl Request {
             || self
                 .target
                 .to_str()
-                .is_none_or(|text| text.contains(['\n', '\r']))
+                .is_none_or(|text| text.contains(['\n', '\r', '\0']))
         {
             let problem =
                 "expected a path that, read against the request's directory, is one line \
                            of UTF-8 text";
             return Err(refuse("target", problem));
         }
-        if self.change.is_empty() || self.change.contains(['\n', '\r']) {
+        if self.change.is_empty() || self.change.contains(['\n', '\r', '\0']) {
             return Err(refuse("change", "expected one line of text"));
         }
         if self.successor == self.owner {
@@ -110,6 +111,22 @@ impl Request {
         self.check_values()?;
         check_id("owner", &self.owner)?;
         check_id("successor", &self.successor)?;
+        let raw = self.result.as_os_str().as_encoded_bytes();
+        if self.result.file_name().is_none() || raw.ends_with(b"/") || raw.ends_with(b"/.") {
+            return Err(refuse("result", "expected a path that names a file"));
+        }
+        let named = [
+            ("id", self.id.len()),
+            ("result", self.result.file_name().map_or(0, |n| n.len())),
+        ];
+        for (field, length) in named {
+            if length > MAX_NAME_BYTES {
+                return Err(refuse(
+                    field,
+                    format!("expected at most {MAX_NAME_BYTES} bytes"),
+                ));
+            }
+        }
         if self.deadline_seconds > MAX_DEADLINE_SECONDS {
             return Err(refuse(
                 "deadline_seconds",

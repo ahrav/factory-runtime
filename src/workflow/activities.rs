@@ -11,8 +11,9 @@ use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::ApplicationFailure;
 
 use crate::update::{
-    applier_instruction, assignment_instruction, create_temporary, run, verifier_instruction,
-    FormatError, Outcome, Request, RunError, Stage, UpdateResult, ASSIGNMENTS,
+    applier_instruction, assignment_instruction, create_temporary, run, sync_directory,
+    verifier_instruction, FormatError, Outcome, Request, RunError, Stage, UpdateResult,
+    ASSIGNMENTS,
 };
 
 /// The name of the application's directory under `runs/<id>/`.
@@ -108,6 +109,9 @@ impl Activities {
             answered_by,
             evidence,
         };
+        if let Some(parent) = request.result().parent() {
+            fs::create_dir_all(parent).map_err(|e| FormatError::io(parent, e))?;
+        }
         Ok(result.write(request.result())?)
     }
 }
@@ -169,7 +173,7 @@ fn lay(path: &Path, text: &str) -> Result<(), FormatError> {
     let linked = fs::hard_link(&temporary, path);
     let _ = fs::remove_file(&temporary);
     match linked {
-        Ok(()) => Ok(()),
+        Ok(()) => sync_directory(path),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => match fs::read(path) {
             Ok(bytes) if bytes == text.as_bytes() => Ok(()),
             _ => Err(FormatError::stands(path)),

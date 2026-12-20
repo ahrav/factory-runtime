@@ -11,6 +11,6 @@ pub use format::FormatError;
 pub use instruction::{applier_instruction, assignment_instruction, verifier_instruction};
 pub use request::Request;
 pub(crate) use request::ASSIGNMENTS;
-pub(crate) use result::create_temporary;
+pub(crate) use result::{create_temporary, sync_directory};
 pub use result::{Outcome, Stage, UpdateResult};
 pub use runner::{run, Failure, RunError};

@@ -300,6 +300,9 @@ fn a_request_the_runtime_cannot_carry_out_is_refused_by_the_field_name() {
         (r#""out/result.json""#, r#""out/assignments""#, "result"),
         (r#""board""#, r#""out/assignments/mira""#, "target"),
         (r#""board""#, r#""out/runs/update-7/apply""#, "target"),
+        (r#""out/result.json""#, r#""out/""#, "result"),
+        (r#""out/result.json""#, r#""out/.""#, "result"),
+        (r#""update-7""#, &format!("\"{}\"", "u".repeat(201)), "id"),
         (
             r#""deadline_seconds": 30"#,
             r#""deadline_seconds": 3153600001"#,
@@ -319,6 +322,9 @@ fn a_request_the_runtime_cannot_carry_out_is_refused_by_the_field_name() {
             .expect_err(to);
         assert_refused(error, field, to);
     }
+    let nul = edited(REQUEST, "nightly run", "nightly\\u0000run");
+    let refused = Request::read(&dir.write("request.json", &nul)).expect_err("a NUL in the change");
+    assert_refused(refused, "change", "NUL");
     // Request::check caps deadline_seconds at 100 years of 365 days: 3,153,600,000 seconds.
     let largest = edited(
         REQUEST,

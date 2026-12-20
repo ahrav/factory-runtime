@@ -270,7 +270,7 @@ pub(crate) fn create_temporary(path: &Path, text: &str) -> Result<PathBuf, Forma
 }
 
 /// Syncs the directory that holds `path`, so that its name stands after a crash.
-fn sync_directory(path: &Path) -> Result<(), FormatError> {
+pub(crate) fn sync_directory(path: &Path) -> Result<(), FormatError> {
     let directory = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
