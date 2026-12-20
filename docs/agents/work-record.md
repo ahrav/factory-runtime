@@ -21,6 +21,8 @@ shows another risk.
   affected checks are rerun after a fix.
 - The pull request's body names the head commit its checks ran at, with each
   command and its result.
+- These results alone do not make "CI is green": `docs/DECISIONS.md` says what
+  does, in its entries on what "CI is green" means.
 - Tests are sized by risk, with expectations taken from the requirement, an
   independent model or observable effects.
 - For a critical check the pull request's body shows that a plausible broken

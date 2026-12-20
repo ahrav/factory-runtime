@@ -14,10 +14,14 @@
 //! A completion that reaches the workflow in one task with the deadline's timer counts as behind the deadline. commentlint: allow(JUDGE)
 //! An answer counts by the task that takes it, with a handoff that is due made first. commentlint: allow(JUDGE)
 //!
-//! The application has one attempt: an attempt that timed out can still be running, so a timeout
-//! or an applier failure fails the application. Laying an instruction, verifying and replying
-//! have three attempts each. An action that the record no longer names is left to run, and its
-//! end counts for nothing.
+//! The application has one attempt: an applier that failed, or that the worker stopped at its
+//! attempt's timeout, can have changed the target in part, so a timeout or an applier failure
+//! fails the application. Laying an instruction, verifying and replying have three attempts
+//! each. An action that the record no longer names is left to run, and its end counts for
+//! nothing.
+//!
+//! The worker kills the process group of an applier or a verifier that runs to its attempt's
+//! timeout, so a command that hangs holds its activity slot no longer than that.
 
 mod activities;
 
@@ -46,7 +50,8 @@ use activities::{Assignment, Reply};
 /// The task queue on which the worker polls and the command starts the workflow.
 pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
 
-/// A working value: how long one attempt of an activity may run.
+/// A working value: how long one attempt of an activity may run. `Activities::apply` and
+/// `Activities::verify` stop their command at it, counted from the command's start.
 const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
 /// `assign`, `verify`, and `reply` share this attempt limit.
 const ACTIVITY_ATTEMPTS: u32 = 3;
