@@ -2,9 +2,10 @@
 # The example's verifier. It reads dashboard.md in the target directory itself and takes nothing
 # from the applier. It passes where exactly one line ends with "(request <id>)" and that line is
 # "- <change> (request <id>)", and quotes that line in its evidence, Markdown, written to the
-# second word. Otherwise it writes what it read and ends at status 1; an instruction that names
-# no request, target or change ends it at status 2 with no evidence. It calls no model and
-# reaches no network.
+# second word. Otherwise, a dashboard.md that holds a NUL byte among them, it writes what it
+# read and ends at status 1; an instruction that names no request, target or change ends it at
+# status 2 with no evidence. A command that fails on the way ends it at a status above 0, with
+# no evidence or a short one (`set -e`). It calls no model and reaches no network.
 #
 # A marker immediately before a trailing carriage return matches the "(request <id>)" suffix.
 set -eu
@@ -27,6 +28,12 @@ fi
 dashboard=$target/dashboard.md
 if [ ! -f "$dashboard" ]; then
     printf '# Verification\n\nFailed: no dashboard at `%s`.\n' "$dashboard" >"$evidence"
+    exit 1
+fi
+# The shell drops a NUL byte from a command's output, so a dashboard that holds one fails ahead
+# of any reading of its text.
+if [ -n "$(tr -cd '\000' <"$dashboard" | tr '\000' x)" ]; then
+    printf '# Verification\n\nFailed: the dashboard at `%s` holds a NUL byte.\n' "$dashboard" >"$evidence"
     exit 1
 fi
 

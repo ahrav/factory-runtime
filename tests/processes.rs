@@ -377,6 +377,31 @@ fn a_target_with_no_dashboard_fails_each_script() {
     assert!(verified.evidence_written);
 }
 
+/// The shell drops a NUL byte from the text of a command substitution, so a script that read
+/// the dashboard so would see the request's line in a line that holds a NUL inside it, and a
+/// last byte of NUL would read as no byte.
+#[test]
+fn a_dashboard_that_holds_a_nul_byte_fails_each_script() {
+    let (dir, request) = shipped_request();
+    let (before, after) = LINE.split_at(10);
+    let target = dir.path().join("dashboard/dashboard.md");
+    let text = format!("{DASHBOARD}{before}\0{after}\n");
+    fs::write(&target, &text).unwrap();
+    let verified = failure(verify(&dir, &request));
+    assert_eq!(verified.status.code(), Some(1));
+    assert!(verified.evidence_written);
+    let ended = format!("{DASHBOARD}\0");
+    fs::write(&target, &ended).unwrap();
+    let applied = failure(apply(&dir, &request, "apply"));
+    assert_eq!(applied.status.code(), Some(2));
+    assert!(!applied.evidence.exists());
+    assert_eq!(
+        fs::read(&target).unwrap(),
+        ended.as_bytes(),
+        "the dashboard stays"
+    );
+}
+
 #[test]
 fn a_change_with_shell_and_printf_characters_reaches_the_target_as_written() {
     let dir = TempDir::new();

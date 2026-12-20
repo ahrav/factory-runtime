@@ -3,13 +3,15 @@
 # "- <change> (request <id>)" to dashboard.md in the target directory unless a line that ends
 # with "(request <id>)" stands there already, so applying twice changes the target once. It
 # writes its evidence, Markdown, to the second word, and ends at status 0. An instruction that
-# names no request, target or change, or a target with no dashboard.md, ends it at status 2 with
-# no evidence. It calls no model and reaches no network.
+# names no request, target or change, a target with no dashboard.md, or a dashboard.md that
+# holds a NUL byte ends it at status 2 with no evidence. It calls no model and reaches no
+# network.
 #
 # A marker immediately before a trailing carriage return matches the "(request <id>)" suffix.
-# The rename publishes the complete dashboard in one step. A command that fails on the way, such
-# as the read of the copy's last byte, ends the script at a status above 0 with the dashboard
-# left as it was and no evidence written (`set -e`).
+# The rename publishes the complete dashboard in one step. A command that fails ahead of the
+# rename, such as the read of the copy's last byte, ends the script at a status above 0 with
+# the dashboard left as it was and no evidence written (`set -e`). One that fails behind the
+# rename, in the write of the evidence, ends it so with the dashboard changed.
 set -eu
 
 instruction=$1
@@ -30,6 +32,12 @@ fi
 dashboard=$target/dashboard.md
 if [ ! -f "$dashboard" ]; then
     echo "apply.sh: no dashboard at $dashboard" >&2
+    exit 2
+fi
+# The shell drops a NUL byte from a command's output, so a dashboard that holds one is refused
+# ahead of any reading of its text.
+if [ -n "$(tr -cd '\000' <"$dashboard" | tr '\000' x)" ]; then
+    echo "apply.sh: the dashboard at $dashboard holds a NUL byte" >&2
     exit 2
 fi
 
