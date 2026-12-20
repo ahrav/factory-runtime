@@ -663,6 +663,41 @@ fn the_runtimes_directories_are_compared_as_the_paths_resolve() {
     );
 }
 
+/// The file system reads `sub/..` as nothing while `sub` does not stand, and the runtime's later
+/// writes make `sub`: so a `result` spelled through `sub/..` would name one file at the check and
+/// another at the writes. It is refused by its field. A `..` that follows directories that stand
+/// passes.
+#[test]
+fn a_result_through_a_directory_that_does_not_stand_is_refused() {
+    let dir = TempDir::new();
+    let read = |text: &str| Request::read(&dir.write("request.json", text)).expect("it reads");
+    let spelled = |result: &str| {
+        read(&edited(
+            REQUEST,
+            r#""out/result.json""#,
+            &format!("\"{result}\""),
+        ))
+    };
+    for result in [
+        "sub/../result.json",
+        "sub/../out/result.json",
+        "out/sub/../../result.json",
+    ] {
+        let refused = spelled(result).check_paths().expect_err(result);
+        assert_refused(refused, "result", result);
+    }
+    fs::create_dir(dir.path().join("out")).expect("lay out");
+    for result in [
+        "../result.json",
+        "../out/result.json",
+        "out/../result.json",
+        "out/../out/result.json",
+    ] {
+        let request = spelled(result);
+        assert!(request.check_paths().is_ok(), "{result}");
+    }
+}
+
 #[test]
 fn a_request_in_its_serde_form_is_held_to_the_readers_rules() {
     let dir = TempDir::new();
@@ -718,6 +753,8 @@ fn a_request_in_its_serde_form_is_held_to_the_rules_of_the_result_path_and_of_nu
             "change",
             serde_json::json!("Add a row\u{0}for the nightly run"),
         ),
+        ("result", serde_json::json!("/out/res\u{0}ult.json")),
+        ("target", serde_json::json!("/bo\u{0}ard")),
     ];
     let mut passed = Vec::new();
     for (field, value) in cases {
