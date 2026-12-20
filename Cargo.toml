@@ -24,3 +24,9 @@ tokio = { version = "1.54.2", features = ["time"] }
 # the test binaries and their links.
 [profile.dev]
 debug = "line-tables-only"
+
+# The end-to-end workload of ./bench.sh; cargo test runs no bench target.
+[[bench]]
+name = "workload"
+path = "benches/workload/main.rs"
+harness = false

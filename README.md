@@ -138,6 +138,21 @@ characters `A-Z a-z 0-9 / . _ + -`. Two variables move what it uses:
 
 The platforms: Linux on arm64 or amd64.
 
+## Performance
+
+One command measures the runtime under the workload that
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md) defines, on the stack that `./check.sh` starts, and
+prints one report over 5 runs:
+
+    ./bench.sh
+
+`./bench.sh --scenario idle` reads the idle cost of the stack and one worker with one update
+open, `./bench.sh --scenario recovery` the recovery time behind a killed worker, and
+`./bench.sh --against REVISION` runs the tree and the commit REVISION names by turns and
+compares them. It needs the prerequisites of `./check.sh`, and it ends above status 0 with no
+figure where a run is incorrect or invalid. A measured figure stands in a pull request's body
+and in no file of the tree.
+
 ## Public text
 
 Every text of this repository is public. Commits, issues, logs and release artifacts hold 0

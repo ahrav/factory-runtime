@@ -1,0 +1,144 @@
+//! The rules of the workload: its values, the send schedule, how an update ended, nearest rank,
+//! the spread over runs and the comparison of two arms. No function here reads a file or a clock,
+//! and `tests/workload.rs` holds each rule to values worked by hand.
+
+use std::time::{Duration, SystemTime};
+
+use factory_runtime::update::Outcome;
+
+/// The workload's identifier, carried by every run's line. Change it where the workload that
+/// `docs/PERFORMANCE.md` defines changes; it covers no script of the example.
+pub const WORKLOAD: &str = "dashboard-update-1";
+
+/// The reference workload (working values): the arrival rate a second and the arrival window.
+pub const LOAD_RATE: f64 = 1.0;
+pub const LOAD_SECONDS: u64 = 60;
+/// The scripted owner's answer behind its instruction's appearance, in the load scenario.
+pub const LOAD_ANSWER_MS: u64 = 100;
+/// The runs of a report, and the fewest runs an arm that a comparison judges.
+pub const RUNS: usize = 5;
+/// A send later than this behind its schedule makes the run invalid.
+pub const LATE_MS: u64 = 100;
+/// How long a run waits for results behind the last request deadline it started.
+pub const GRACE_SECONDS: u64 = 60;
+/// The idle scenario's window, counted from its instruction's appearance.
+pub const IDLE_SECONDS: u64 = 60;
+/// The recovery scenario: arrivals a second, their window and the owner's answer.
+pub const RECOVERY_RATE: f64 = 8.0;
+pub const RECOVERY_SECONDS: u64 = 10;
+pub const RECOVERY_ANSWER_MS: u64 = 1_000;
+/// The threshold of a comparison, as a share of the base arm's median.
+pub const THRESHOLD: f64 = 0.1;
+
+/// The number of arrivals of a window: one each 1/rate seconds from its start, inside it.
+pub fn arrivals(rate: f64, seconds: u64) -> u64 {
+    (rate * seconds as f64).floor() as u64
+}
+
+/// The interval between two arrivals at `rate` a second.
+pub fn interval(rate: f64) -> Duration {
+    Duration::from_secs_f64(1.0 / rate)
+}
+
+/// The moment of the `k`-th send, the first being 0, counted from the run's start.
+pub fn send_at(k: u64, interval: Duration) -> Duration {
+    interval * u32::try_from(k).unwrap_or(u32::MAX)
+}
+
+/// Whether a send made `sent` behind the run's start, scheduled `scheduled` behind it, is later
+/// than the bound.
+pub fn late(scheduled: Duration, sent: Duration, bound: Duration) -> bool {
+    sent.saturating_sub(scheduled) > bound
+}
+
+/// How an update ended, as a report counts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Completed,
+    Failed,
+    TimedOut,
+}
+
+/// A `failed` result written at or behind its request's deadline, counted from the request's
+/// acceptance, is `timed out`; every other `failed` one is `failed`.
+pub fn ended(
+    outcome: Outcome,
+    written: SystemTime,
+    accepted: SystemTime,
+    deadline: Duration,
+) -> Ended {
+    match outcome {
+        Outcome::Completed => Ended::Completed,
+        Outcome::Failed(_) if written >= accepted + deadline => Ended::TimedOut,
+        Outcome::Failed(_) => Ended::Failed,
+    }
+}
+
+/// The value of nearest rank `percent` of `values`: the ⌈percent·n/100⌉-th smallest.
+pub fn nearest_rank(values: &[f64], percent: usize) -> Option<f64> {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let rank = (percent * sorted.len()).div_ceil(100).max(1);
+    sorted.get(rank - 1).copied()
+}
+
+/// The least, the median by nearest rank and the greatest of a figure over runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spread {
+    pub least: f64,
+    pub median: f64,
+    pub greatest: f64,
+}
+
+pub fn spread(values: &[f64]) -> Option<Spread> {
+    Some(Spread {
+        least: nearest_rank(values, 0)?,
+        median: nearest_rank(values, 50)?,
+        greatest: nearest_rank(values, 100)?,
+    })
+}
+
+/// Which side of a figure is the worse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Worse {
+    Greater,
+    Smaller,
+}
+
+/// The reading of one judged figure of a comparison.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading {
+    Slower,
+    Faster,
+    Inconclusive,
+}
+
+impl Reading {
+    pub fn name(self) -> &'static str {
+        match self {
+            Reading::Slower => "slower",
+            Reading::Faster => "faster",
+            Reading::Inconclusive => "inconclusive",
+        }
+    }
+}
+
+/// Reads `slower` or `faster` where each arm has at least [`RUNS`] runs, the arms' ranges do not
+/// overlap and their medians differ by more than `threshold` of the base arm's median, by the
+/// side the head's median stands on; else `inconclusive`.
+pub fn judge(head: &[f64], base: &[f64], worse: Worse, threshold: f64) -> Reading {
+    if head.len() < RUNS || base.len() < RUNS {
+        return Reading::Inconclusive;
+    }
+    let (Some(h), Some(b)) = (spread(head), spread(base)) else {
+        return Reading::Inconclusive;
+    };
+    let overlap = h.least <= b.greatest && b.least <= h.greatest;
+    if overlap || (h.median - b.median).abs() <= threshold * b.median.abs() {
+        return Reading::Inconclusive;
+    }
+    match (worse, h.median > b.median) {
+        (Worse::Greater, true) | (Worse::Smaller, false) => Reading::Slower,
+        _ => Reading::Faster,
+    }
+}

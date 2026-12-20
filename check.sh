@@ -2,7 +2,8 @@
 # The one command: runs the README's three checks, holds the tree's pins to docs/VERSIONS.md,
 # starts the pinned Temporal server on a PostgreSQL cluster of its own as processes of the caller,
 # runs every test marked #[ignore] on them, and stops and removes what it started, also behind a
-# failed step or an interrupt. Its status is that of its first failed step.
+# failed step or an interrupt. Given arguments, it runs them as one command on the stack in place
+# of those tests. Its status is that of its first failed step.
 set -euo pipefail
 # Job control would make setsid fork and exit 0, so run would wait on that launcher, not the step.
 set +o monitor
@@ -379,10 +380,17 @@ until server_listens "$STACK_FRONTEND_PORT" && frontend_serves; do
     sleep 0.5
 done
 
-# 9. Every test marked #[ignore], on the stack.
-step "the ignored tests on 127.0.0.1:$STACK_FRONTEND_PORT, namespace $NAMESPACE"
+# 9. Every test marked #[ignore], on the stack. Given arguments, the script runs them as one
+# command in their place, with the server's process id and the cluster's directory.
+if [ $# -eq 0 ]; then
+    set -- cargo test --workspace --all-features --locked -- --ignored --show-output
+    what="the ignored tests"
+else
+    what="the command $1"
+fi
+step "$what on 127.0.0.1:$STACK_FRONTEND_PORT, namespace $NAMESPACE"
 TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE \
-    run cargo test --workspace --all-features --locked -- --ignored --show-output ||
-    fail_log $? "$scratch/server.log" "the ignored tests failed"
-running "$server_pid" || fail_log 1 "$scratch/server.log" "the server ended during the tests"
+    FACTORY_RUNTIME_SERVER_PID=$server_pid FACTORY_RUNTIME_CLUSTER=$cluster \
+    run "$@" || fail_log $? "$scratch/server.log" "$what failed"
+running "$server_pid" || fail_log 1 "$scratch/server.log" "the server ended during $what"
 step "passed"
