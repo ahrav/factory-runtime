@@ -60,6 +60,10 @@ checks run alone with no stack:
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
     cargo test --workspace --all-features --locked
 
+Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of the PostgreSQL
+programs and of the server. For these it needs the programs of the last line of the prerequisites
+below, and neither PostgreSQL nor Temporal.
+
 The prerequisites of `./check.sh`:
 
 - The Rust toolchain that `rust-toolchain.toml` names, with rustfmt and clippy; rustup installs

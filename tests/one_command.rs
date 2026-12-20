@@ -1,0 +1,486 @@
+//! These tests run the whole of `./check.sh` on stand-ins of the programs it starts, to verify
+//! what it reports and what it leaves behind: its status and the line that names a failure, the
+//! processes and the files that remain, and the processes it did not start.
+//!
+//! A case's world holds a copy of the tree's files; stand-ins of `cargo`, of the PostgreSQL
+//! programs and, for the fetch, of `curl`, ahead on the `PATH`; and a cache whose archive holds
+//! stand-ins of the server's two programs, with the archive's sum in the place of the platform's
+//! pinned sum in the copy.
+
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::time::{Duration, Instant};
+
+const FILES: [&str; 5] = [
+    "check.sh",
+    "rust-toolchain.toml",
+    "Cargo.lock",
+    "docs/VERSIONS.md",
+    "stack/temporal.yaml",
+];
+
+/// The README's count of the command's ports; the frontend's is the second of them.
+const PORTS: u16 = 10;
+
+/// One script stands in for each program that check.sh starts, under that program's name, and
+/// for `curl` where it fetches. It records each call, and `STAND_IN_CASE` names the one thing
+/// that goes wrong in a case.
+const STAND_IN: &str = r#"#!/bin/sh
+name=$(basename "$0")
+echo "$name $*" >>"$STAND_IN_WORLD/calls"
+case "$name $*" in
+*" --version") echo "$name (PostgreSQL) $STAND_IN_MAJOR.0" ;;
+"initdb --show"*) echo "share_path=$STAND_IN_WORLD/share" >&2 ;;
+"initdb "*)
+    mkdir "$2" && : >"$2/postgresql.conf"
+    for arg; do
+        case $arg in --pwfile=*) cat "${arg#--pwfile=}" >>"$STAND_IN_WORLD/passwords" ;; esac
+    done
+    ;;
+"pg_ctl "*" start")
+    # The postmaster's stand-in works in the cluster's directory and outlives pg_ctl.
+    cd "$2" && { sleep 600 >/dev/null 2>&1 & echo $! >postmaster.pid; }
+    ;;
+"pg_ctl "*" stop")
+    pid=$(head -n 1 "$2/postmaster.pid") && kill "$pid" && rm "$2/postmaster.pid"
+    while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
+    ;;
+"cargo "*--list*) echo "a_stack_test: test" ;;
+"cargo clippy"*) [ "$STAND_IN_CASE" != check ] || exit 101 ;;
+"cargo "*--ignored*)
+    echo "on $TEMPORAL_ADDRESS $TEMPORAL_NAMESPACE" >>"$STAND_IN_WORLD/calls"
+    case $STAND_IN_CASE in
+    test) exit 101 ;;
+    interrupt) sleep 600 & wait ;;
+    server)
+        pid=$(cat "$STAND_IN_WORLD/server.pid") && kill "$pid"
+        while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
+        ;;
+    esac
+    ;;
+"temporal-server "*)
+    echo $$ >"$STAND_IN_WORLD/server.pid"
+    [ "$STAND_IN_CASE" != password ] || { echo "password=$STACK_POSTGRES_PASSWORD"; exit 1; }
+    exec "$STAND_IN_TEST" --exact stand_in_server
+    ;;
+"curl "*" https://"*)
+    # The fetch writes the world's archive to the file that the word ahead of the URL names.
+    for arg; do
+        file=$last last=$arg
+    done
+    cp "$STAND_IN_WORLD/fetched" "$file"
+    ;;
+"curl "*) PATH=${PATH#*:} exec curl "$@" ;;
+esac
+"#;
+
+/// The server's stand-in: the archive's script starts this test binary on this one test, which
+/// listens on the frontend's two ports and answers each HTTP request. Under `cargo test` the
+/// ports are unset and it returns at once.
+#[test]
+fn stand_in_server() {
+    let port = |name| std::env::var(name).ok().and_then(|port| port.parse().ok());
+    let (Some(grpc), Some(http)) = (
+        port("STACK_FRONTEND_PORT"),
+        port("STACK_FRONTEND_HTTP_PORT"),
+    ) else {
+        return;
+    };
+    let listen = |port: u16| TcpListener::bind(("127.0.0.1", port)).expect("a free port");
+    let _frontend = listen(grpc);
+    for stream in listen(http).incoming() {
+        let mut stream = stream.expect("a connection");
+        let _ = stream.read(&mut [0; 1024]);
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+    }
+}
+
+struct World {
+    dir: PathBuf,
+    /// The parent of the command's scratch directory.
+    tmp: PathBuf,
+    archive: PathBuf,
+    /// The address of the pinned archive in the server's release.
+    url: String,
+    base: u16,
+    /// Processes under the names of the stack's two programs, which the command did not start.
+    bystanders: Vec<Child>,
+}
+
+/// What a run of the command gave and what it left.
+struct Run {
+    status: ExitStatus,
+    output: String,
+    calls: String,
+    passwords: String,
+    /// Each process and scratch entry of the command's that remains, and each bystander it ended.
+    left: Vec<String>,
+    /// The count of the cache's entries.
+    cached: usize,
+    url: String,
+    /// The directory of the world's PostgreSQL extensions.
+    share: String,
+    base: u16,
+}
+
+fn output(command: &mut Command) -> String {
+    let output = command.output().expect("the program runs");
+    assert!(output.status.success(), "{command:?}: {output:?}");
+    String::from_utf8(output.stdout).expect("text")
+}
+
+/// A block of ports that are free on the loopback address, below the range that the kernel gives
+/// to outgoing connections. Each case of each test process takes a block of its own.
+fn free_base() -> u16 {
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    loop {
+        let block = NEXT.fetch_add(1, Ordering::Relaxed);
+        let base = 20000 + (std::process::id() % 100) as u16 * 100 + block * PORTS;
+        if (base..base + PORTS).all(|port| TcpListener::bind(("127.0.0.1", port)).is_ok()) {
+            return base;
+        }
+    }
+}
+
+fn world(case: &str) -> World {
+    let name = format!("one_command-{}-{case}", std::process::id());
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(&name);
+    fs::create_dir(&dir).expect("a new directory for the world");
+    // The scratch directory's parent stands where a caller's does, since check.sh refuses a
+    // TMPDIR with a character outside its set, which the path of a checkout can hold.
+    let tmp = std::env::temp_dir().join(format!("factory-runtime-{name}"));
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&tmp)
+        .expect("a new parent for the scratch directory");
+    // The kernel names a process's directory by its path without symbolic links.
+    let dir = dir.canonicalize().expect("the world's path");
+    let tmp = tmp.canonicalize().expect("the parent's path");
+    for sub in ["tree/docs", "tree/stack", "bin", "pack", "cache", "by"] {
+        fs::create_dir_all(dir.join(sub)).expect("a directory of the world");
+    }
+    fs::create_dir_all(dir.join("share/extension")).expect("the share directory");
+    fs::write(dir.join("share/extension/btree_gin.control"), "").expect("the extension");
+
+    let stand_in = dir.join("bin/stand-in");
+    fs::write(&stand_in, STAND_IN).expect("the stand-in");
+    fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).expect("its mode");
+    for name in ["cargo", "curl", "initdb", "pg_ctl", "postgres"] {
+        symlink(&stand_in, dir.join("bin").join(name)).expect("a stand-in on the PATH");
+    }
+    for name in ["temporal-server", "temporal-sql-tool"] {
+        symlink(&stand_in, dir.join("pack").join(name)).expect("a stand-in for the archive");
+    }
+
+    let tree = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = fs::read_to_string(tree.join("check.sh")).expect("check.sh");
+    let pin = |name: &str| {
+        let line = script.lines().find_map(|line| line.strip_prefix(name));
+        line.unwrap_or_else(|| panic!("check.sh has no {name}"))
+    };
+    let (arch, sum) = match std::env::consts::ARCH {
+        "aarch64" => ("arm64", pin("TEMPORAL_SHA256_LINUX_ARM64=")),
+        "x86_64" => ("amd64", pin("TEMPORAL_SHA256_LINUX_AMD64=")),
+        other => panic!("check.sh pins no archive for {other}"),
+    };
+    let version = pin("TEMPORAL_VERSION=");
+    let name = format!("temporal_{version}_linux_{arch}.tar.gz");
+    let url = format!("https://github.com/temporalio/temporal/releases/download/v{version}/{name}");
+    let archive = dir.join("cache").join(name);
+    let mut tar = Command::new("tar");
+    tar.arg("-czf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(dir.join("pack"));
+    output(tar.args(["temporal-server", "temporal-sql-tool"]));
+    let stand_in_sum = output(Command::new("sha256sum").arg(&archive));
+    for file in FILES {
+        let text = fs::read_to_string(tree.join(file)).expect("a file of the tree");
+        fs::write(
+            dir.join("tree").join(file),
+            text.replace(sum, &stand_in_sum[..64]),
+        )
+        .expect("the copy of a file");
+    }
+
+    // A shell under each program's name, held by its open input, so nothing is written and run.
+    let bystanders = ["postgres", "temporal-server"].map(|name| {
+        symlink("/bin/sh", dir.join("by").join(name)).expect("a bystander's name");
+        Command::new(dir.join("by").join(name))
+            .args(["-c", "read -r line"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("a bystander")
+    });
+    World {
+        dir,
+        tmp,
+        archive,
+        url,
+        base: free_base(),
+        bystanders: bystanders.into(),
+    }
+}
+
+/// Finds and ends the processes that work in one of the world's directories: those that the
+/// command started, and theirs.
+fn remaining(world: &World) -> Vec<String> {
+    let mut found = Vec::new();
+    for process in fs::read_dir("/proc").expect("/proc").flatten() {
+        let Ok(directory) = fs::read_link(process.path().join("cwd")) else {
+            continue;
+        };
+        if directory.starts_with(&world.dir) || directory.starts_with(&world.tmp) {
+            let pid = process.file_name().to_string_lossy().into_owned();
+            let line = fs::read_to_string(process.path().join("cmdline")).unwrap_or_default();
+            let _ = Command::new("kill").args(["-KILL", &pid]).status();
+            found.push(format!("the process {pid}: {}", line.replace('\0', " ")));
+        }
+    }
+    found
+}
+
+impl World {
+    /// Starts the command where `case` names what goes wrong, with its output in a file, so that
+    /// a process it leaves holds no pipe of the test's.
+    fn start(&self, case: &str, trace: bool) -> Child {
+        let output = File::create(self.dir.join("output")).expect("the output's file");
+        let path = std::env::var("PATH").expect("a PATH");
+        let mut command = Command::new("bash");
+        if trace {
+            command.arg("-x");
+        }
+        command
+            .arg(self.dir.join("tree/check.sh"))
+            .env_remove("RUSTC")
+            .env("PATH", format!("{}:{path}", self.dir.join("bin").display()))
+            .env("TMPDIR", &self.tmp)
+            .env("FACTORY_RUNTIME_CACHE", self.dir.join("cache"))
+            .env("FACTORY_RUNTIME_PORT_BASE", self.base.to_string())
+            .env("STAND_IN_WORLD", &self.dir)
+            .env("STAND_IN_CASE", case)
+            .env("STAND_IN_MAJOR", if case == "major" { "16" } else { "17" })
+            .env(
+                "STAND_IN_TEST",
+                std::env::current_exe().expect("this binary"),
+            )
+            .stdin(Stdio::null())
+            .stdout(output.try_clone().expect("the output's file"))
+            .stderr(output)
+            .spawn()
+            .expect("bash runs")
+    }
+
+    /// Sends the command a TERM once the tests run on the stack, and tells whether it did. A
+    /// command that ends ahead of the tests gets none, and one that runs 60 s without them is
+    /// killed, so that the world's end follows in each case.
+    fn term_at_the_tests(&self, command: &mut Child) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while command.try_wait().expect("the command's state").is_none() {
+            let calls = fs::read_to_string(self.dir.join("calls")).unwrap_or_default();
+            if calls.contains("\non ") {
+                output(Command::new("kill").args(["-TERM", &command.id().to_string()]));
+                return true;
+            }
+            if Instant::now() > deadline {
+                let _ = command.kill();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    /// Waits for the command and removes the world.
+    fn end(mut self, mut command: Child) -> Run {
+        let status = command.wait().expect("the command ends");
+        let mut left = remaining(&self);
+        for entry in fs::read_dir(&self.tmp).expect("the parent").flatten() {
+            left.push(format!("the scratch entry {:?}", entry.file_name()));
+        }
+        for bystander in &mut self.bystanders {
+            if bystander.try_wait().expect("a bystander's state").is_some() {
+                left.push("a process that the command did not start has ended".into());
+            }
+            let _ = bystander.kill();
+            let _ = bystander.wait();
+        }
+        let read = |name| fs::read_to_string(self.dir.join(name)).unwrap_or_default();
+        let run = Run {
+            status,
+            output: read("output"),
+            calls: read("calls"),
+            passwords: read("passwords"),
+            left,
+            cached: fs::read_dir(self.dir.join("cache"))
+                .expect("the cache")
+                .count(),
+            url: self.url,
+            share: self.dir.join("share/extension").display().to_string(),
+            base: self.base,
+        };
+        let _ = fs::remove_dir_all(&self.dir);
+        let _ = fs::remove_dir_all(&self.tmp);
+        run
+    }
+}
+
+/// Runs the command to its end in a new world where `case` names what goes wrong.
+fn run(case: &str, trace: bool) -> Run {
+    let world = world(case);
+    let _taken = (case == "port").then(|| {
+        TcpListener::bind(("127.0.0.1", world.base + 5)).expect("the port that the case takes")
+    });
+    let fetched = world.dir.join("fetched");
+    match case {
+        "extension" => {
+            fs::remove_file(world.dir.join("share/extension/btree_gin.control")).expect("no file");
+        }
+        "fetch" | "fetched" => fs::rename(&world.archive, &fetched).expect("an empty cache"),
+        _ => {}
+    }
+    if case == "archive" || case == "fetched" {
+        let path = if case == "archive" {
+            &world.archive
+        } else {
+            &fetched
+        };
+        let mut archive = OpenOptions::new().append(true).open(path);
+        archive
+            .as_mut()
+            .expect("the archive")
+            .write_all(b"x")
+            .expect("one more byte");
+    }
+    let command = world.start(case, trace);
+    world.end(command)
+}
+
+/// Asserts P2 of a run: 0 processes and scratch entries of its own remain, the processes it did
+/// not start run on, and the cache holds `cached` entries.
+fn left_nothing(case: &str, run: &Run, cached: usize) {
+    assert!(
+        run.left.is_empty(),
+        "{case} left {:?}: {}",
+        run.left,
+        run.output
+    );
+    assert_eq!(
+        run.cached, cached,
+        "{case}, the cache's entries: {}",
+        run.output
+    );
+}
+
+#[test]
+fn a_passing_run_ends_at_0_with_the_ignored_tests_run_and_leaves_nothing() {
+    let run = run("pass", false);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    assert!(run.output.contains("check.sh: passed"), "{}", run.output);
+    let tests = format!(
+        "cargo test --workspace --all-features --locked -- --ignored --show-output\n\
+         on 127.0.0.1:{} factory-runtime-check\n",
+        run.base + 1
+    );
+    assert!(run.calls.contains(&tests), "{}", run.calls);
+    left_nothing("pass", &run, 1);
+}
+
+#[test]
+fn a_run_on_an_empty_cache_fetches_the_archive_from_its_release_and_caches_it() {
+    let run = run("fetch", false);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    assert!(
+        run.calls.contains(&format!(" {}\n", run.url)),
+        "{}",
+        run.calls
+    );
+    left_nothing("fetch", &run, 1);
+}
+
+#[test]
+fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
+    // The case, its status, the end of its line (PORT stands for the taken port and SHARE for the
+    // world's extension directory), whether the stack started, and the cache's entries behind it.
+    #[rustfmt::skip]
+    let cases = [
+        ("check", 101, "the three checks", false, 1),
+        ("test", 101, "the ignored tests failed", true, 1),
+        ("server", 1, "the server ended during the tests", true, 1),
+        ("major", 1, "initdb is of PostgreSQL 16, where the pin is 17", false, 1),
+        ("extension", 1, "btree_gin is not installed under SHARE", false, 1),
+        ("port", 1, "the port PORT is taken", false, 1),
+        ("fetched", 1, "is not at its pinned sha256", false, 0),
+        ("archive", 1, "is not at its pinned sha256; it is removed", false, 0),
+    ];
+    for (case, status, line, started, cached) in cases {
+        let run = run(case, false);
+        assert_eq!(run.status.code(), Some(status), "{case}: {}", run.output);
+        let line = line.replace("PORT", &(run.base + 5).to_string());
+        let line = line.replace("SHARE", &run.share);
+        let last = run
+            .output
+            .lines()
+            .rfind(|line| line.starts_with("check.sh: "));
+        assert!(
+            last.is_some_and(|last| last.ends_with(&line)),
+            "{case} does not end on {line:?}: {}",
+            run.output
+        );
+        assert_eq!(
+            run.calls.contains("initdb -D"),
+            started,
+            "{case}: {}",
+            run.calls
+        );
+        let tested = run.calls.contains("--ignored --show-output");
+        assert_eq!(tested, started, "{case}: {}", run.calls);
+        left_nothing(case, &run, cached);
+    }
+}
+
+#[test]
+fn the_password_is_made_for_each_run_and_stands_in_no_line_of_the_output() {
+    // The server's stand-in prints the password it was given and ends; the second run traces.
+    let runs = [run("password", false), run("password", true)];
+    for run in &runs {
+        assert_eq!(run.status.code(), Some(1), "{}", run.output);
+        // 128 bits are 32 hexadecimal digits.
+        let password = run.passwords.trim_end();
+        assert!(
+            password.len() >= 32,
+            "a password of {} characters",
+            password.len()
+        );
+        assert!(run.output.contains("password=<password>"), "{}", run.output);
+        assert!(
+            !run.output.contains(password),
+            "the output holds the password"
+        );
+        assert!(
+            !run.calls.contains(password),
+            "a command line holds the password"
+        );
+        left_nothing("password", run, 1);
+    }
+    assert_ne!(
+        runs[0].passwords, runs[1].passwords,
+        "two runs, one password"
+    );
+}
+
+#[test]
+fn a_term_during_the_tests_ends_the_command_by_it_and_leaves_nothing() {
+    let world = world("interrupt");
+    let mut command = world.start("interrupt", false);
+    let sent = world.term_at_the_tests(&mut command);
+    let run = world.end(command);
+    assert!(sent, "the tests did not start: {}", run.output);
+    assert_eq!(run.status.signal(), Some(15), "{}", run.output);
+    left_nothing("interrupt", &run, 1);
+}
