@@ -78,7 +78,9 @@ impl std::error::Error for RunError {}
 /// the highest that stands in `dir` (1 where none stands), so each run's files stand apart from
 /// those of every earlier or overlapping run in `dir`, also where an attempt below the highest
 /// was removed ahead of the run. Where the highest attempt's directory was removed, or one is
-/// removed while the runner reads `dir`, the next run can take its number again. The runner
+/// removed between the runner's read of `dir` and its creation of the attempt directory, the
+/// next run can take its number again; a caller that removes attempt directories keeps the
+/// highest, and each whose paths a running command or a saved result still names. The runner
 /// reads `dir` for the numbers, so `dir` must be readable. It writes `instruction.md` in the
 /// attempt directory and appends two words to the command: the paths of `instruction.md` and
 /// `evidence.md`, both in the attempt directory. Standard output and standard error go to

@@ -6,6 +6,7 @@ mod common;
 use common::{example, TempDir};
 use factory_runtime::update::{FormatError, Outcome, Request, Stage, UpdateResult};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 const REQUEST: &str = r#"{
@@ -333,6 +334,11 @@ fn a_request_outside_the_rules_is_refused_by_the_field_name() {
             "result",
         ),
         (
+            "a result spelled as the request's own directory",
+            edited(REQUEST, "out/result.json", "."),
+            "result",
+        ),
+        (
             "an id with a space",
             edited(REQUEST, r#""update-7""#, r#""update 7""#),
             "id",
@@ -596,14 +602,19 @@ fn a_path_with_the_staging_prefix_is_written_not_at_all() {
 #[test]
 fn a_path_spelled_as_a_directory_is_written_not_at_all() {
     let dir = TempDir::new();
-    for spelling in ["result.json/", "result.json/."] {
-        let path = PathBuf::from(format!("{}/{spelling}", dir.path().display()));
+    for spelling in ["result.json/", "result.json/.", "."] {
+        let path = dir.path().join(spelling);
         let error = completed().write(&path).expect_err(spelling);
         assert!(
-            matches!(error, FormatError::Io { .. }),
-            "{spelling}: {error}"
+            matches!(&error, FormatError::Io { source, .. } if source.kind() == ErrorKind::InvalidInput),
+            "{spelling}: refused ahead of any write, found {error}"
         );
         assert_eq!(names(dir.path()), Vec::<String>::new(), "{spelling}");
+        let error = UpdateResult::read(&path).expect_err(spelling);
+        assert!(
+            matches!(&error, FormatError::Io { source, .. } if source.kind() == ErrorKind::InvalidInput),
+            "{spelling}: refused ahead of any read, found {error}"
+        );
     }
 }
 
