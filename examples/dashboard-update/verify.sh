@@ -2,9 +2,12 @@
 # The example's verifier. It reads dashboard.md in the target directory itself and takes nothing
 # from the applier. It passes where exactly one line ends with "(request <id>)" and that line is
 # "- <change> (request <id>)", and quotes that line in its evidence, Markdown, written to the
-# second word. Otherwise it writes what it read and ends at status 1; an instruction that names
-# no request, target or change ends it at status 2 with no evidence. It calls no model and
-# reaches no network.
+# second word. Otherwise, a dashboard.md that holds a NUL byte among them, it writes what it
+# read and ends at status 1; an instruction that names no request, target or change ends it at
+# status 2 with no evidence. A command that fails on the way ends it at a status above 0, with
+# no evidence or a short one (`set -e`). It calls no model and reaches no network.
+#
+# A marker immediately before a trailing carriage return matches the "(request <id>)" suffix.
 set -eu
 
 instruction=$1
@@ -27,10 +30,19 @@ if [ ! -f "$dashboard" ]; then
     printf '# Verification\n\nFailed: no dashboard at `%s`.\n' "$dashboard" >"$evidence"
     exit 1
 fi
+# The shell drops a NUL byte from a command's output, so a dashboard that holds one fails ahead
+# of any reading of its text. The comparison streams, and a failed tr or cmp fails as well.
+# shellcheck disable=SC2094 # tr and cmp both only read the dashboard.
+if ! tr -d '\000' <"$dashboard" | cmp -s - "$dashboard"; then
+    printf '# Verification\n\nFailed: the dashboard at `%s` holds a NUL byte, or could not be read.\n' \
+        "$dashboard" >"$evidence"
+    exit 1
+fi
 
 marker="(request $id)"
 lines=$(MARKER=$marker awk '
     BEGIN { n = length(ENVIRON["MARKER"]) }
+    { sub(/\r$/, "") }
     length($0) >= n && substr($0, length($0) - n + 1) == ENVIRON["MARKER"]
 ' "$dashboard")
 count=$(printf '%s' "$lines" | awk 'END { print NR }')

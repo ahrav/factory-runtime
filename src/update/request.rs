@@ -1,8 +1,13 @@
 //! The request file: one dashboard update, as the requester wrote it.
 
 use super::format::{check_id, refuse, Fields, FormatError};
+use super::result::holds_result;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// The rule of the request's `result` field, which a refusal states.
+const RESULT_RULE: &str =
+    "expected a path of UTF-8 text that ends with a file name outside the writer's staging names";
 
 /// A request that the reader accepted. Every field holds a value inside the format's rules, and
 /// a relative path is resolved against the directory that holds the request file.
@@ -19,16 +24,25 @@ pub struct Request {
 }
 
 impl Request {
-    /// Reads the request file at `path`, refusing another version, a missing field, an unknown
-    /// field and a value outside the rules, each by the field's name. Its relative paths are
+    /// Reads the request file at `path`, refusing another version, a missing field, a repeated
+    /// field, an unknown field and a value outside the rules, each by the field's name; a
+    /// string with a NUL in it is a value outside the rules. Its relative paths are
     /// read against the directory that holds it and come out absolute. Since the target's path
     /// stands in the instructions as one line of text, a target that, read so, is not UTF-8 or
     /// holds a line break is refused as a value of `target`.
+    ///
+    /// The resolved `result` path must be UTF-8 text and end with a file name outside the
+    /// writer's staging names, not with `/` or `/.`.
+    ///
+    /// The reader opens `path` as the caller names it and reads it whole, with no bound on its
+    /// size and no check of its type: a FIFO there blocks the read until a writer opens it, and
+    /// a symbolic link is followed. The file is the caller's to name.
     pub fn read(path: &Path) -> Result<Self, FormatError> {
-        let text = fs::read_to_string(path).map_err(|source| FormatError::io(path, source))?;
-        let mut fields = Fields::parse(&text)?;
         let path = std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
-        let base = path.parent().unwrap_or(Path::new("/"));
+        let bytes = fs::read(&path).map_err(|source| FormatError::io(&path, source))?;
+        let mut fields = Fields::parse(&bytes)?;
+        let mut base = path.clone();
+        base.pop();
         let id = fields.string("id")?;
         check_id(&id)?;
         let target = base.join(fields.string("target")?);
@@ -64,7 +78,14 @@ impl Request {
                 ),
             ));
         }
-        let result = base.join(fields.string("result")?);
+        let field = fields.string("result")?;
+        if !holds_result(Path::new(&field)) {
+            return Err(refuse("result", RESULT_RULE));
+        }
+        let result = base.join(&field);
+        if result.to_str().is_none() {
+            return Err(refuse("result", RESULT_RULE));
+        }
         fields.finish()?;
         Ok(Request {
             id,
