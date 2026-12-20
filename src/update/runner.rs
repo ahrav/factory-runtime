@@ -75,7 +75,9 @@ impl std::error::Error for RunError {}
 /// Runs `command`, a list of words with no shell, on `instruction`. The runner creates `dir`
 /// where it is missing and, under it, `attempt-<n>` with `n` one past the highest that stands
 /// in `dir` (1 where none stands), so each run's files stand apart from those of every earlier
-/// or overlapping run in `dir`, also where an earlier attempt's directory was removed. It writes
+/// or overlapping run in `dir`, also where an attempt below the highest was removed. Where the
+/// highest attempt's directory was removed, the next run takes its number again. The runner
+/// reads `dir` for the numbers, so `dir` must be readable. It writes
 /// `instruction.md` there and appends two words to the command: the paths of `instruction.md`
 /// and `evidence.md`, both in the attempt directory. Standard output and standard error go to
 /// `output.log` there. The run passes where the process ends at status 0 and the evidence file
@@ -89,7 +91,8 @@ impl std::error::Error for RunError {}
 /// `output.log` between that exit and the runner's read of them.
 ///
 /// The runner checks that `evidence.md` is a regular file ahead of opening it, and opens
-/// `output.log` only on a failure. A party that writes in the attempt directory can put a FIFO
+/// `output.log` for reading only on a failure. A party that writes in the attempt directory
+/// can put a FIFO
 /// at either name between the check and the open, or ahead of the read of `output.log`, and the
 /// open then blocks until a writer opens the FIFO. The attempt directory is the caller's, and
 /// the runner does not defend it against such a party.
