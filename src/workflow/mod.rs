@@ -32,7 +32,7 @@ use temporalio_sdk::{
     WorkflowContext, WorkflowContextView, WorkflowResult,
 };
 
-use crate::update::{Request, Stage};
+use crate::update::{Request, RequestFile, Stage};
 use activities::{Assignment, Reply};
 
 /// The task queue on which the worker polls and the command starts the workflow.
@@ -47,7 +47,8 @@ const APPLY_ATTEMPTS: u32 = 1;
 /// One dashboard update. Its id is the request's.
 #[workflow]
 pub struct DashboardUpdate {
-    request: Request,
+    /// The request that the workflow's input reads to, or the reader's refusal of it.
+    request: Result<Request, String>,
     /// The name whose answer counted, once one did.
     answered_by: Option<String>,
     /// If the request deadline expires before verification, the failure result names the active
@@ -57,29 +58,29 @@ pub struct DashboardUpdate {
 
 #[workflow_methods]
 impl DashboardUpdate {
+    /// Reads its input, the request's file, by the one reader in the workflow's first task.
     #[init]
-    pub fn new(_ctx: &WorkflowContextView, request: Request) -> Self {
+    pub fn new(_ctx: &WorkflowContextView, file: RequestFile) -> Self {
         DashboardUpdate {
-            request,
+            request: Request::parse(file).map_err(|e| e.to_string()),
             answered_by: None,
             stage: Stage::Assignment,
         }
     }
 
     /// One request deadline covers all stages. The workflow sends a reply even when the deadline
-    /// expires. If `request.check()` fails, the workflow returns an `ApplicationFailure` before
-    /// any activity accesses files.
+    /// expires. Where the reader refused the request's file, the workflow fails with the reader's
+    /// message before any activity starts.
     #[run]
     pub async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<()> {
         let ctx = &*ctx;
-        let request = ctx.state(|s| s.request.clone());
-        request
-            .check()
-            .map_err(|e| ApplicationFailure::new(e.to_string()))?;
+        let request = ctx
+            .state(|s| s.request.clone())
+            .map_err(ApplicationFailure::new)?;
         let ended = stages(ctx, &request).await;
         let reply = Reply {
             answered_by: ctx.state(|s| s.answered_by.clone()),
-            request,
+            file: request.file().clone(),
             ended,
         };
         ctx.execute_activity(Activities::reply, reply, options(ACTIVITY_ATTEMPTS))
@@ -88,11 +89,14 @@ impl DashboardUpdate {
     }
 
     /// The workflow accepts only the first answer matching the present owner at workflow task
-    /// time.
+    /// time, and none where the reader refused the request's file.
     #[signal]
     pub fn answer(&mut self, ctx: &mut SyncWorkflowContext<Self>, name: String) {
+        let Ok(request) = &self.request else {
+            return;
+        };
         let since_start = since_start(ctx.workflow_time(), ctx.info().start_time());
-        if self.answered_by.is_none() && name == present(&self.request, since_start) {
+        if self.answered_by.is_none() && name == present(request, since_start) {
             self.answered_by = Some(name);
         }
     }
@@ -137,7 +141,7 @@ async fn stages(
     }
     select! {
         _ = deadline => Err((Stage::Verification, None)),
-        verified = ctx.execute_activity(Activities::verify, request.clone(), options(ACTIVITY_ATTEMPTS))
+        verified = ctx.execute_activity(Activities::verify, request.file().clone(), options(ACTIVITY_ATTEMPTS))
             => verified.map_err(|e| (Stage::Verification, reported_evidence(&e))),
     }
 }
@@ -159,10 +163,14 @@ async fn assign_and_apply(
 ) -> Result<(), Stage> {
     assignment(ctx, request, duty).await?;
     ctx.state_mut(|s| s.stage = Stage::Application);
-    ctx.execute_activity(Activities::apply, request.clone(), options(APPLY_ATTEMPTS))
-        .await
-        .map(|_| ())
-        .map_err(|_| Stage::Application)
+    ctx.execute_activity(
+        Activities::apply,
+        request.file().clone(),
+        options(APPLY_ATTEMPTS),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|_| Stage::Application)
 }
 
 /// If the duty's timer wins the race with the owner's turn, `assignment` starts the successor's
@@ -190,7 +198,7 @@ async fn turn(
     name: &str,
 ) -> Result<(), Stage> {
     let input = Assignment {
-        request: request.clone(),
+        file: request.file().clone(),
         name: name.to_owned(),
     };
     let mut answered = std::pin::pin!(ctx.wait_condition(|s| s.answered_by.is_some()));

@@ -5,7 +5,8 @@
 //! the client reads it.
 //!
 //! Each case registers a namespace of its own and hands it to its `worker`, `request` and
-//! `answer` in `TEMPORAL_NAMESPACE`, so a case is alone on the one task queue and the cases run
+//! `answer` in `TEMPORAL_NAMESPACE`, or to its own client where a case starts the workflow
+//! itself, so a case is alone on the one task queue and the cases run
 //! side by side. Each wait of a case ends at the latest moment its expectation allows, counted
 //! from the request's start by the request's own deadlines; the cases set no time bound of their
 //! own, and the one made delay is case 5's, ahead of its worker's start.
@@ -19,10 +20,11 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
 use common::{example, TempDir};
-use factory_runtime::update::{Outcome, Request, Stage, UpdateResult};
-use factory_runtime::workflow::{Activities, DashboardUpdate};
+use factory_runtime::update::{Outcome, Request, RequestFile, Stage, UpdateResult};
+use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
 use temporalio_client::{
     Client, WorkflowDescribeOptions, WorkflowExecutionStatus, WorkflowFetchHistoryOptions,
+    WorkflowStartOptions,
 };
 use temporalio_common::protos::temporal::api::enums::v1::EventType;
 use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
@@ -701,5 +703,70 @@ async fn a_linked_assignments_directory_fails_the_assignment_with_nothing_laid_t
         .collect();
     assert!(laid.is_empty(), "an instruction was laid through the link");
     assert!(!case.path("runs").exists(), "a stage ran");
+    assert_eq!(case.dashboard(), DASHBOARD);
+}
+
+/// A refused request file fails the update ahead of every activity: a client of the case's own
+/// starts the workflow with a carried form whose text names a result with the result writer's
+/// staging prefix, while the `request.json` on disk is valid; an answer in the owner's name ends
+/// at status 0 and waits with it, and the worker starts last. The update fails inside the
+/// request's deadline with the field `result` in its message, with no activity scheduled, no
+/// file of the runtime laid and the dashboard unchanged. Rejects a workflow that hands the file
+/// on unread, and one that reads the file on disk.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_refused_request_file_fails_the_update_ahead_of_every_activity() {
+    let id = "refused-file";
+    let staging = ".result-staging-1-0";
+    let valid = request(id, 5, 30);
+    let mut case = Case::without_worker(Some(&valid), None).await;
+    let (_, deadline) = case.deadlines();
+    let text = valid.replace("\"result.json\"", &format!("\"{staging}\""));
+    let file: RequestFile = serde_json::from_value(serde_json::json!({
+        "path": case.path("request.json").to_str().expect("a UTF-8 path"),
+        "text": text,
+    }))
+    .expect("the carried form decodes");
+    let until = Instant::now() + deadline;
+    let handle = case
+        .client
+        .start_workflow(
+            DashboardUpdate::run,
+            file,
+            WorkflowStartOptions::new(TASK_QUEUE, id).build(),
+        )
+        .await
+        .expect("the server takes the update");
+    assert!(case.answer(id, "ada", until).await.success());
+    case.start_worker();
+
+    while case.status(id).await == WorkflowExecutionStatus::Running {
+        assert!(Instant::now() < until, "the update did not end in time");
+        tokio::time::sleep(POLL).await;
+    }
+    assert_eq!(case.status(id).await, WorkflowExecutionStatus::Failed);
+    let events = handle
+        .fetch_history(WorkflowFetchHistoryOptions::default())
+        .into_events()
+        .await
+        .expect("read the workflow's history");
+    let failure = events
+        .iter()
+        .find_map(|event| match &event.attributes {
+            Some(Attributes::WorkflowExecutionFailedEventAttributes(failed)) => {
+                Some(failed.failure.as_ref()?.message.clone())
+            }
+            _ => None,
+        })
+        .expect("the history holds the failure");
+    assert!(failure.contains("field `result`"), "{failure}");
+    let scheduled = events
+        .iter()
+        .filter(|event| event.event_type() == EventType::ActivityTaskScheduled)
+        .count();
+    assert_eq!(scheduled, 0, "activities were scheduled for a refused file");
+    for name in ["assignments", "runs", "result.json", staging] {
+        assert!(!case.path(name).exists(), "{name} stands");
+    }
     assert_eq!(case.dashboard(), DASHBOARD);
 }
