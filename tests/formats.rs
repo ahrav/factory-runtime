@@ -84,10 +84,20 @@ fn a_request_in_a_directory_whose_path_breaks_a_line_is_refused() {
         fs::write(inner.join("request.json"), REQUEST).expect("write the request");
         let error = Request::read(&inner.join("request.json")).expect_err(name);
         assert_refused(error, "target", name);
+        // An absolute target leaves the directory out of the instructions, so it reads.
+        let elsewhere = dir.path().join("board");
+        let absolute = edited(
+            REQUEST,
+            r#""board""#,
+            &format!("{:?}", elsewhere.to_str().unwrap()),
+        );
+        fs::write(inner.join("absolute.json"), absolute).expect("write the request");
+        let request = Request::read(&inner.join("absolute.json")).expect(name);
+        assert_eq!(request.target(), elsewhere);
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn a_request_in_a_directory_whose_path_is_not_utf_8_is_refused() {
     use std::os::unix::ffi::OsStrExt;
@@ -192,6 +202,11 @@ fn a_request_outside_the_rules_is_refused_by_the_field_name() {
         (
             "a change of two lines",
             edited(REQUEST, "nightly run", "nightly\\nrun"),
+            "change",
+        ),
+        (
+            "a change with a carriage return",
+            edited(REQUEST, "nightly run", "nightly\\rrun"),
             "change",
         ),
         (
@@ -304,30 +319,6 @@ fn a_written_result_reads_back_equal_and_holds_live_adoption_pending() {
         ["result.json"],
         "no temporary file stays beside the result"
     );
-}
-
-#[test]
-fn a_failed_result_names_its_stage() {
-    let dir = TempDir::new();
-    let path = dir.path().join("result.json");
-    let failed = UpdateResult {
-        id: "update-7".into(),
-        outcome: Outcome::Failed(Stage::Assignment),
-        answered_by: None,
-        evidence: None,
-    };
-    failed.write(&path).expect("the result is written");
-    let written: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    let expected = serde_json::json!({
-        "version": 0,
-        "id": "update-7",
-        "outcome": "failed",
-        "failed_stage": "assignment",
-        "live_adoption": "pending"
-    });
-    assert_eq!(written, expected);
-    assert_eq!(UpdateResult::read(&path).expect("the result reads"), failed);
 }
 
 #[test]

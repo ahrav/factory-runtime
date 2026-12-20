@@ -228,13 +228,21 @@ fn a_relative_directory_gives_absolute_paths() {
             .expect("an absolute temporary directory"),
     );
     assert!(relative.is_relative());
-    let evidence =
-        run(&words(r#"cat "$0" >"$1""#), "# Relative\n", &relative).expect("the run passes");
+    // From `/`, a relative word would name another file.
+    let evidence = run(
+        &words(r#"cd / && cat "$0" >"$1""#),
+        "# Relative\n",
+        &relative,
+    )
+    .expect("the run passes");
     assert!(evidence.is_absolute(), "{}", evidence.display());
+    assert_eq!(fs::read_to_string(&evidence).unwrap(), "# Relative\n");
     assert_eq!(
-        fs::read_to_string(dir.path().join("evidence.md")).unwrap(),
-        "# Relative\n"
+        fs::canonicalize(&evidence).unwrap(),
+        fs::canonicalize(dir.path().join("evidence.md")).unwrap()
     );
+    let failure = failure(run(&words("exit 1"), "# Fail\n", &relative));
+    assert_eq!(failure.evidence, evidence);
 }
 
 #[test]

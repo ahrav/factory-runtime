@@ -21,7 +21,8 @@ const OUTPUT_BYTES: usize = 16 * 1024;
 /// Why a run did not pass.
 #[derive(Debug)]
 pub enum RunError {
-    /// The command held no word, or the creation of the directory, the writing of the
+    /// The command held no word, or making `dir` absolute (an empty `dir` is refused), the
+    /// creation of the directory, the writing of the
     /// instruction, the removal of an earlier evidence file, the pipe, the start of the process
     /// or the wait for it failed.
     Io(io::Error),
@@ -70,7 +71,8 @@ impl std::error::Error for RunError {}
 /// instruction's path and the path of `evidence.md` in `dir`, where the evidence is to be
 /// written. The run passes where the process ends at status 0 and the evidence file holds text;
 /// it returns the evidence's path. Delivery alone completes nothing: status 0 with no evidence is
-/// a failure. A relative `dir` is read against the working directory, and the two paths the
+/// a failure. A relative `dir`, which must not be empty, is read against the working directory,
+/// and the two paths the
 /// command receives, the path returned and [`Failure::evidence`] are absolute.
 ///
 /// The call returns once the process has ended and every process that holds its output has
