@@ -12,7 +12,9 @@ through assignment, application, independent verification and the reply, on
 real local Temporal and PostgreSQL, finishing when the lead stops. Behind it
 wait, in the order of what builds on what: the duty contract (one record a
 duty, transfer of authority, stable ids, adapters), the checkpoint and
-scaling, verification depth, performance figures, and the first release.
+scaling, verification depth, performance figures, and the first release. Until
+the repository holds a roadmap file, this entry and the entries that change it
+are the roadmap that `AGENTS.md` names.
 
 **Reason:** the first increment builds what the others share, and the duty
 contract is specified against working code.
@@ -61,9 +63,11 @@ target for a pinned release.
 ## 2026-12-20: A change of the tracker keeps its approval gate
 
 **Decision:** the Mutation Gate of `docs/agents/issue-tracker.md` holds over
-"Don't ask" in the section "Ownership and autonomy" of `AGENTS.md`; the
-approval comes from a maintainer or from the party a maintainer gave
-publication to, and that party is another than the one that drafted the set.
+"Don't ask" in the section "Ownership and autonomy" of `AGENTS.md`: before an
+issue is created or edited, the exact set that was previewed has the explicit
+approval of the user the change is for, or of the party that user delegated
+publication to, and whoever approves is another party than the one that
+drafted the set.
 
 **Reason:** the gate is the narrower rule, and an issue is public text that an
 edit does not take back.
@@ -74,10 +78,11 @@ edit does not take back.
 
 **Decision:** "CI is green" in `AGENTS.md` means that the checks the README
 names have passed at the pull request's head, with each command and its result
-in the pull request's body; a passing secret scan alone is not that.
+in the pull request's body, and that every hosted check reported on that head
+has passed; a passing secret scan alone is not that.
 
-**Reason:** the tree holds no workflow, so no hosted check on a pull request
-runs the project's checks.
+**Reason:** no workflow in this tree runs the README's checks, so their
+results come from a run at the head, which the body records.
 
 **What would change it:** a hosted check that runs the README's checks on each
 pull request.

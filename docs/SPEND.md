@@ -8,10 +8,12 @@ asks for, is kept by the project's maintainers outside this repository,
 because every text of the repository is public (see the README's section
 "Public text").
 
-An agent that provisions a resource or commits to a cost reports the kind of
-resource and its running cost to the project's maintainers in the report that
-ends its run, and the maintainers enter it in the record. The agent writes no
-account, no resource name and no amount into a file of this repository.
+An agent that provisions a resource or commits to a cost tells the project's
+maintainers at the time it commits, in a report that is not public, the kind
+of resource, any one-time charge and its running cost, and the maintainers
+enter it in the record. The agent writes no account, no resource name and no
+amount into a file of this repository or into a public text such as a ticket,
+a pull request or a comment.
 
 This file holds no amount beside the section's figure, no account and no
 resource name.
