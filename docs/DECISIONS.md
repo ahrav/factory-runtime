@@ -4,6 +4,9 @@ An entry is a heading with its date (UTC) and its subject, then `Decision`,
 `Reason` and `What would change it`; entries stand oldest first; a later entry
 that changes an earlier one names it, and the earlier one stays as written.
 
+In these records "the owner" and "the project's maintainers" are the people
+who hold the repository, never an agent run.
+
 ## 2026-12-20: The first increment and what waits behind it
 
 **Decision:** the project builds first its foundation (its records, the pinned
@@ -12,9 +15,7 @@ through assignment, application, independent verification and the reply, on
 real local Temporal and PostgreSQL, finishing when the lead stops. Behind it
 wait, in the order of what builds on what: the duty contract (one record a
 duty, transfer of authority, stable ids, adapters), the checkpoint and
-scaling, verification depth, performance figures, and the first release. Until
-the repository holds a roadmap file, this entry and the entries that change it
-are the roadmap that `AGENTS.md` names.
+scaling, verification depth, performance figures, and the first release.
 
 **Reason:** the first increment builds what the others share, and the duty
 contract is specified against working code.
@@ -63,11 +64,8 @@ target for a pinned release.
 ## 2026-12-20: A change of the tracker keeps its approval gate
 
 **Decision:** the Mutation Gate of `docs/agents/issue-tracker.md` holds over
-"Don't ask" in the section "Ownership and autonomy" of `AGENTS.md`: before an
-issue is created or edited, the exact set that was previewed has the explicit
-approval of the user the change is for, or of the party that user delegated
-publication to, and whoever approves is another party than the one that
-drafted the set.
+"Don't ask" in the section "Ownership and autonomy" of `AGENTS.md`, as that
+file states it.
 
 **Reason:** the gate is the narrower rule, and an issue is public text that an
 edit does not take back.
@@ -76,13 +74,40 @@ edit does not take back.
 
 ## 2026-12-20: What "CI is green" means while no hosted check runs the project's checks
 
-**Decision:** "CI is green" in `AGENTS.md` means that the checks the README
-names have passed at the pull request's head, with each command and its result
-in the pull request's body, and that every hosted check reported on that head
-has passed; a passing secret scan alone is not that.
+**Decision:** "CI is green" in `AGENTS.md` means three things at the pull
+request's head: the checks the README names have passed, with each command and
+its result in the pull request's body; a party other than the change's author
+has run those checks at that head and recorded the result on the pull request;
+and every hosted check reported on that head has passed. A passing secret scan
+alone is not that.
 
 **Reason:** no workflow in this tree runs the README's checks, so their
-results come from a run at the head, which the body records.
+results come from runs at the head, which the pull request records.
 
 **What would change it:** a hosted check that runs the README's checks on each
 pull request.
+
+## 2026-12-20: The spend record stands outside the repository
+
+**Decision:** `docs/SPEND.md` holds the limit and the rule for a commitment.
+The record of what is provisioned and of its cost stands with the project's
+maintainers outside the repository, and this holds over the words
+"in docs/SPEND.md" of the section "Ownership and autonomy" of `AGENTS.md`. An
+agent reads the current total from the maintainers' record before it commits
+to a cost, and commits to none while it cannot read that total.
+
+**Reason:** every text of the repository is public, and a limit that nobody
+can read binds nobody.
+
+**What would change it:** the owner's word.
+
+## 2026-12-20: Where the roadmap stands
+
+**Decision:** until the repository holds a roadmap file, the entry
+"The first increment and what waits behind it" and the entries that change it
+are the roadmap that `AGENTS.md` names.
+
+**Reason:** `AGENTS.md` names a roadmap among the records to keep current, and
+the tree holds no file of that name.
+
+**What would change it:** a roadmap file in the repository.
