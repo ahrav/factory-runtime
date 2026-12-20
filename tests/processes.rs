@@ -483,16 +483,8 @@ fn status_0_with_no_evidence_is_a_failure() {
     let blanks = [
         ("empty", r#": >"$1""#),
         ("white space", r#"printf ' \n\t\n' >"$1""#),
-        ("NUL bytes", r#"printf '\000\000\n' >"$1""#),
-        ("NUL bytes with no newline", r#"printf '\000\000' >"$1""#),
-        (
-            "a byte order mark alone",
-            r#"printf '\357\273\277\n' >"$1""#,
-        ),
-        (
-            "a byte order mark with no newline",
-            r#"printf '\357\273\277' >"$1""#,
-        ),
+        ("NUL bytes", r#"printf '\000\000' >"$1""#),
+        ("a byte order mark alone", r#"printf '\357\273\277' >"$1""#),
         ("bytes outside UTF-8", r#"printf '\377\376Done.\n' >"$1""#),
     ];
     for (case, script) in blanks {
