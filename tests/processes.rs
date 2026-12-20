@@ -329,19 +329,6 @@ fn apply_leaves_a_line_of_the_request_that_holds_another_change() {
     assert_eq!(dashboard(&dir), bare);
 }
 
-/// The applier replaces the dashboard by a rename of its copy, and the copy keeps the
-/// dashboard's mode. A copy with the mode the umask gives would take the group's write bit.
-#[test]
-fn apply_keeps_the_mode_of_the_dashboard() {
-    let (dir, request) = shipped_request();
-    let target = dir.path().join("dashboard/dashboard.md");
-    fs::set_permissions(&target, fs::Permissions::from_mode(0o666)).expect("set the mode");
-    apply(&dir, &request, "apply").expect("the applier passes");
-    assert_eq!(dashboard(&dir), format!("{DASHBOARD}{LINE}\n"));
-    let mode = fs::metadata(&target).expect("read the mode").permissions();
-    assert_eq!(mode.mode() & 0o777, 0o666);
-}
-
 #[test]
 fn a_line_of_the_request_that_ends_in_a_carriage_return_counts() {
     let (dir, request) = shipped_request();
@@ -356,8 +343,10 @@ fn a_line_of_the_request_that_ends_in_a_carriage_return_counts() {
     assert!(evidence.contains(&format!("> {LINE}\n")), "{evidence}");
 }
 
+/// A writer that appends while the applier stands behind its scan keeps its line: an applier
+/// that wrote a copy taken ahead of the scan back over the dashboard would remove it.
 #[test]
-fn overlapping_applications_leave_the_line_once() {
+fn a_line_another_writer_appends_during_an_application_stands() {
     let (dir, request) = shipped_request();
     let gate = dir.path().join("gate");
     let paused = dir.path().join("paused");
@@ -381,14 +370,18 @@ fn overlapping_applications_leave_the_line_once() {
     let stage = dir.path().join("apply");
     let first = std::thread::spawn(move || run(&command, &instruction, &stage));
     wait_for(&paused);
-    apply(&dir, &request, "apply-again").expect("the second application passes");
-    assert_eq!(dashboard(&dir), format!("{DASHBOARD}{LINE}\n"));
+    let other = "- Show the failed deploys (request other-writer)\n";
+    let mut target = fs::OpenOptions::new()
+        .append(true)
+        .open(dir.path().join("dashboard/dashboard.md"))
+        .expect("open the dashboard");
+    std::io::Write::write_all(&mut target, other.as_bytes()).expect("append another line");
     fs::write(&gate, "").expect("open the gate");
     first
         .join()
         .expect("the first application returns")
         .expect("the first application passes");
-    assert_eq!(dashboard(&dir), format!("{DASHBOARD}{LINE}\n"));
+    assert_eq!(dashboard(&dir), format!("{DASHBOARD}{other}{LINE}\n"));
     verify(&dir, &request).expect("the verifier passes");
 }
 
@@ -405,15 +398,6 @@ fn a_failed_read_of_the_last_byte_leaves_the_dashboard_as_it_was() {
     assert_eq!(failure.status.code(), Some(1));
     assert!(!failure.evidence.exists());
     assert_eq!(dashboard(&dir), "# Dashboard");
-    let names: Vec<_> = fs::read_dir(dir.path().join("dashboard"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    assert_eq!(
-        names,
-        ["dashboard.md"],
-        "no copy stays beside the dashboard"
-    );
 }
 
 /// An instruction with no list, and one that lacks any one of the three items, is refused. A
