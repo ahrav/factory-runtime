@@ -257,6 +257,10 @@ fn verify_fails_over_a_target_that_holds_the_line_twice_or_without_the_change() 
             format!("{DASHBOARD}{}\n", LINE.replacen("- ", "- Never ", 1)),
         ),
         ("the line indented", format!("{DASHBOARD}  {LINE}\n")),
+        (
+            "the line beside a line that is the marker alone",
+            format!("{DASHBOARD}(request dashboard-update-1)\n{LINE}\n"),
+        ),
     ];
     for (case, target) in targets {
         let (dir, request) = shipped_request();
