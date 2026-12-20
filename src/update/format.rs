@@ -27,7 +27,9 @@ pub enum FormatError {
 }
 
 impl FormatError {
-    /// The name of the refused field, where the refusal is about one field.
+    /// The name of the refused field, where the refusal is about one field. The name of an
+    /// unknown or a repeated field is given as the file holds it, with any control character
+    /// in it; `Display` shows it escaped.
     pub fn field(&self) -> Option<&str> {
         match self {
             FormatError::Field { field, .. } => Some(field),
@@ -54,7 +56,11 @@ impl fmt::Display for FormatError {
         match self {
             FormatError::Io { path, source } => write!(f, "{}: {source}", path.display()),
             FormatError::Json(source) => write!(f, "not one JSON object: {source}"),
-            FormatError::Field { field, problem } => write!(f, "field `{field}`: {problem}"),
+            // An unknown or a repeated field's name comes from the file, so it is shown escaped:
+            // no control character of the file reaches a terminal or opens a line in a log.
+            FormatError::Field { field, problem } => {
+                write!(f, "field `{}`: {problem}", field.escape_debug())
+            }
             FormatError::Stands { path } => {
                 write!(
                     f,

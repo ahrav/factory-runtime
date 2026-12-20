@@ -455,6 +455,50 @@ fn a_repeated_field_is_refused_by_its_name_and_version_first() {
     assert_refused(error, "version", "a repeated version in a result");
 }
 
+/// The name of an unknown or a repeated field comes from the file, so a refusal shows it with
+/// its control characters escaped, on one line. A message that carried the name as the file
+/// holds it would bring an escape sequence to a terminal and a made-up second refusal to a
+/// log. `field()` still gives the name as the file holds it.
+#[test]
+fn a_refusal_shows_a_field_name_with_its_control_characters_escaped() {
+    let dir = TempDir::new();
+    let key = r#""a\u001b[2J\nfield `id`: fine""#;
+    let name = "a\u{1b}[2J\nfield `id`: fine";
+    let unknown = edited(
+        REQUEST,
+        r#""version": 0,"#,
+        &format!("\"version\": 0,\n  {key}: 2,"),
+    );
+    let error = Request::read(&dir.write("request.json", &unknown)).expect_err("an unknown field");
+    assert_eq!(error.field(), Some(name));
+    assert_eq!(
+        error.to_string(),
+        r"field `a\u{1b}[2J\nfield `id`: fine`: unknown field"
+    );
+    let repeated = edited(
+        REQUEST,
+        r#""version": 0,"#,
+        &format!("\"version\": 0,\n  {key}: 2,\n  {key}: 2,"),
+    );
+    let error = Request::read(&dir.write("request.json", &repeated)).expect_err("a repeated field");
+    assert_eq!(error.field(), Some(name));
+    assert_eq!(
+        error.to_string(),
+        r"field `a\u{1b}[2J\nfield `id`: fine`: repeated"
+    );
+    let unknown = edited(
+        RESULT,
+        r#""version": 0,"#,
+        &format!("\"version\": 0,\n  {key}: 2,"),
+    );
+    let error = UpdateResult::read(&dir.write("result.json", &unknown)).expect_err("a result");
+    assert_eq!(error.field(), Some(name));
+    assert_eq!(
+        error.to_string(),
+        r"field `a\u{1b}[2J\nfield `id`: fine`: unknown field"
+    );
+}
+
 #[test]
 fn bytes_outside_utf_8_in_a_file_are_refused_as_json() {
     let dir = TempDir::new();
