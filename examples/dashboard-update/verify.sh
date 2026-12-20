@@ -26,6 +26,11 @@ if [ -z "$id" ] || [ -z "$target" ] || [ -z "$change" ]; then
     exit 2
 fi
 dashboard=$target/dashboard.md
+# The dashboard is a regular file of the target: one that is a symbolic link fails.
+if [ -L "$dashboard" ]; then
+    printf '# Verification\n\nFailed: the dashboard at `%s` is a symbolic link.\n' "$dashboard" >"$evidence"
+    exit 1
+fi
 if [ ! -f "$dashboard" ]; then
     printf '# Verification\n\nFailed: no dashboard at `%s`.\n' "$dashboard" >"$evidence"
     exit 1

@@ -1043,3 +1043,32 @@ fn a_run_that_cannot_start_is_an_io_error() {
         Err(RunError::Io(_))
     ));
 }
+
+/// A dashboard that is a symbolic link to a regular file, the file behind it holding `DASHBOARD`.
+fn linked_dashboard() -> (TempDir, Request, PathBuf) {
+    let (dir, request) = shipped_request();
+    let behind = dir.path().join("behind.md");
+    fs::write(&behind, DASHBOARD).unwrap();
+    let target = dir.path().join("dashboard/dashboard.md");
+    fs::remove_file(&target).unwrap();
+    std::os::unix::fs::symlink(&behind, &target).unwrap();
+    (dir, request, behind)
+}
+
+#[test]
+fn apply_refuses_a_dashboard_that_is_a_symbolic_link() {
+    let (dir, request, behind) = linked_dashboard();
+    let applied = failure(apply(&dir, &request, "apply"));
+    assert_eq!(applied.status.code(), Some(2));
+    assert!(!applied.evidence.exists());
+    assert_eq!(fs::read_to_string(&behind).unwrap(), DASHBOARD);
+}
+
+#[test]
+fn verify_fails_over_a_dashboard_that_is_a_symbolic_link() {
+    let (dir, request, _) = linked_dashboard();
+    let verified = failure(verify(&dir, &request));
+    assert_eq!(verified.status.code(), Some(1));
+    let evidence = fs::read_to_string(&verified.evidence).unwrap();
+    assert!(evidence.contains("is a symbolic link"), "{evidence}");
+}
