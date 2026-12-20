@@ -59,11 +59,12 @@ if [ "$held" -gt 0 ]; then
 fi
 
 # A file whose last line has no newline gets one in the same printf as the line, so the line
-# stands on its own and no kill leaves the newline alone.
+# stands on its own and no kill leaves the newline alone. The printf is the program, not the
+# builtin: bash's builtin flushes at each newline, so the newline would take a write of its own.
 last=$(tail -c 1 "$dashboard")
 line="- $change $marker"
 if [ -n "$last" ]; then
-    printf '\n%s\n' "$line" >>"$dashboard"
+    env printf '\n%s\n' "$line" >>"$dashboard"
 else
     printf '%s\n' "$line" >>"$dashboard"
 fi
