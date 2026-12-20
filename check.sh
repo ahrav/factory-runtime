@@ -381,12 +381,15 @@ until server_listens "$STACK_FRONTEND_PORT" && frontend_serves; do
 done
 
 # 9. Every test marked #[ignore], on the stack. Given arguments, the script runs them as one
-# command in their place, with the server's process id and the cluster's directory.
+# command in their place, with the server's process id and the cluster's directory, and with the
+# scratch directory as the command's TMPDIR, so the teardown removes its files also behind an
+# interrupt.
 if [ $# -eq 0 ]; then
     set -- cargo test --workspace --all-features --locked -- --ignored --show-output
     what="the ignored tests"
 else
-    what="the command $1"
+    what="the command $1${2:+ $2}"
+    export TMPDIR=$scratch
 fi
 step "$what on 127.0.0.1:$STACK_FRONTEND_PORT, namespace $NAMESPACE"
 TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE \

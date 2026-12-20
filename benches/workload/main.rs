@@ -6,6 +6,7 @@
 //! compares the two arms; that line is all that passes between them.
 
 mod drive;
+mod meter;
 mod record;
 mod rules;
 
@@ -15,7 +16,8 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 
-use rules::{judge, spread, Reading, Worse};
+use record::Fault;
+use rules::{comparable, judge, spread, worse};
 
 const USAGE: &str = "usage: ./bench.sh [--against REVISION] [--scenario load|idle|recovery] \
 [--rate PER_SECOND] [--seconds SECONDS] [--runs RUNS] [--example DIRECTORY]";
@@ -78,11 +80,11 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 }
             }
             "--rate" => {
-                let rate: f64 = value.parse().map_err(|_| bad())?;
-                if !(rate.is_finite() && rate > 0.0) {
-                    return Err(bad());
-                }
-                options.rate = Some(rate);
+                let rate = value
+                    .parse()
+                    .ok()
+                    .filter(|r: &f64| r.is_finite() && *r > 0.0);
+                options.rate = Some(rate.ok_or_else(bad)?);
             }
             "--seconds" => {
                 options.seconds = Some(value.parse().ok().filter(|s| *s > 0).ok_or_else(bad)?)
@@ -123,64 +125,76 @@ fn main() -> ExitCode {
     }
 }
 
-/// One run: its line of JSON on the output and status 0, or its fault and status 1.
+/// The arrivals of `rate` a second over `seconds`, each answered `answer_ms` behind its
+/// instruction; a window with no arrival is refused.
+fn arrivals(rate: f64, seconds: u64, answer_ms: u64) -> Result<drive::Arrivals, Fault> {
+    let count = rules::arrivals(rate, seconds);
+    if count == 0 {
+        let refused = format!("{rate} a second over {seconds} seconds starts no update");
+        return Err(Fault(refused));
+    }
+    Ok(drive::Arrivals {
+        count,
+        interval: rules::interval(rate),
+        window: Duration::from_secs(seconds),
+        answer: Duration::from_millis(answer_ms),
+    })
+}
+
+/// One run in a namespace of its own: its line of JSON on the output and status 0, or its
+/// fault and status 1.
 fn run(options: &Options) -> ExitCode {
+    let tree = Path::new(env!("CARGO_MANIFEST_DIR"));
     let example = options
         .example
         .clone()
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/dashboard-update"));
+        .unwrap_or_else(|| tree.join("examples/dashboard-update"));
     let nanos = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let namespace = format!("factory-runtime-bench-{}-{nanos}", std::process::id());
-    let arrivals = |rate: f64, seconds: u64, answer_ms: u64| drive::Arrivals {
-        count: rules::arrivals(rate, seconds),
-        interval: rules::interval(rate),
-        window: Duration::from_secs(seconds),
-        answer: Duration::from_millis(answer_ms),
-    };
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(e) => {
-            eprintln!("workload: no runtime: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let ran = runtime.block_on(async {
-        match options.scenario {
-            Scenario::Load => {
-                let rate = options.rate.unwrap_or(rules::LOAD_RATE);
-                let seconds = options.seconds.unwrap_or(rules::LOAD_SECONDS);
-                let parameters = json!({
-                    "rate": rate, "seconds": seconds, "answer_ms": rules::LOAD_ANSWER_MS,
-                    "late_ms": rules::LATE_MS, "grace_s": rules::GRACE_SECONDS,
-                });
-                let stack = drive::Stack::from_env()?;
-                let arrivals = arrivals(rate, seconds, rules::LOAD_ANSWER_MS);
-                drive::load(&namespace, &example, &arrivals, Some(&stack), parameters).await
-            }
-            Scenario::Idle => {
-                let seconds = options.seconds.unwrap_or(rules::IDLE_SECONDS);
-                let parameters = json!({ "seconds": seconds, "grace_s": rules::GRACE_SECONDS });
-                let stack = drive::Stack::from_env()?;
-                drive::idle(&namespace, &example, seconds, &stack, parameters).await
-            }
-            Scenario::Recovery => {
-                let rate = options.rate.unwrap_or(rules::RECOVERY_RATE);
-                let seconds = options.seconds.unwrap_or(rules::RECOVERY_SECONDS);
-                let parameters = json!({
-                    "rate": rate, "seconds": seconds, "answer_ms": rules::RECOVERY_ANSWER_MS,
-                    "late_ms": rules::LATE_MS, "grace_s": rules::GRACE_SECONDS,
-                });
-                let arrivals = arrivals(rate, seconds, rules::RECOVERY_ANSWER_MS);
-                drive::recovery(&namespace, &example, &arrivals, parameters).await
-            }
-        }
-    });
+        .build();
+    let ran = runtime
+        .map_err(|e| Fault(format!("no runtime: {e}")))
+        .and_then(|runtime| {
+            runtime.block_on(async {
+                let (late, grace) = (rules::LATE_MS, rules::GRACE_SECONDS);
+                match options.scenario {
+                    Scenario::Load => {
+                        let rate = options.rate.unwrap_or(rules::LOAD_RATE);
+                        let seconds = options.seconds.unwrap_or(rules::LOAD_SECONDS);
+                        let answer = rules::LOAD_ANSWER_MS;
+                        let parameters = json!({
+                            "rate": rate, "seconds": seconds, "answer_ms": answer,
+                            "late_ms": late, "grace_s": grace,
+                        });
+                        let arrivals = arrivals(rate, seconds, answer)?;
+                        let stack = meter::Stack::from_env()?;
+                        drive::load(&namespace, &example, &arrivals, Some(&stack), parameters).await
+                    }
+                    Scenario::Idle => {
+                        let seconds = options.seconds.unwrap_or(rules::IDLE_SECONDS);
+                        let parameters = json!({ "seconds": seconds, "grace_s": grace });
+                        let stack = meter::Stack::from_env()?;
+                        drive::idle(&namespace, &example, seconds, &stack, parameters).await
+                    }
+                    Scenario::Recovery => {
+                        let rate = options.rate.unwrap_or(rules::RECOVERY_RATE);
+                        let seconds = options.seconds.unwrap_or(rules::RECOVERY_SECONDS);
+                        let answer = rules::RECOVERY_ANSWER_MS;
+                        let parameters = json!({
+                            "rate": rate, "seconds": seconds, "answer_ms": answer,
+                            "late_ms": late, "grace_s": grace,
+                        });
+                        let arrivals = arrivals(rate, seconds, answer)?;
+                        drive::recovery(&namespace, &example, &arrivals, parameters).await
+                    }
+                }
+            })
+        });
     match ran {
         Ok(line) => {
             println!("{line}");
@@ -209,9 +223,9 @@ impl Arm {
     }
 }
 
-/// Runs the arm's `run` once with the caller's options and reads its line, the last line of its
-/// output.
-fn run_arm(program: &Path, options: &Options) -> Option<Value> {
+/// Runs the arm's program `run` once with the caller's options, and reads its line, the last
+/// line of its output, or why it gave none.
+fn run_arm(program: &Path, options: &Options) -> Result<Value, String> {
     let mut command = Command::new(program);
     command.args(["run", "--scenario", options.scenario.name()]);
     if let Some(rate) = options.rate {
@@ -226,32 +240,23 @@ fn run_arm(program: &Path, options: &Options) -> Option<Value> {
     let output = command
         .stdin(Stdio::null())
         .stderr(Stdio::inherit())
-        .output()
-        .ok()?;
+        .output();
+    let output = output.map_err(|e| format!("it did not start: {e}"))?;
     if !output.status.success() {
-        return None;
+        return Err(format!("it ended, {}", output.status));
     }
-    let text = String::from_utf8(output.stdout).ok()?;
-    serde_json::from_str(text.lines().rev().find(|line| !line.trim().is_empty())?).ok()
+    let text = String::from_utf8_lossy(&output.stdout);
+    let last = text
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("");
+    serde_json::from_str(last).map_err(|e| format!("its last line is no line of a run: {e}"))
 }
 
-/// The figures a comparison judges, by their name's ending or whole name, with the worse side;
-/// every other figure is printed and judged by none.
-fn worse(name: &str) -> Option<Worse> {
-    if name == "verified_per_second" {
-        return Some(Worse::Smaller);
-    }
-    let greater = name.starts_with("queue_delay_")
-        || name.starts_with("latency_")
-        || name.starts_with("recovery_")
-        || name.ends_with("_cpu_per_completion_ms")
-        || name.ends_with("_idle_cpu_s")
-        || name.ends_with("_peak_mib");
-    greater.then_some(Worse::Greater)
-}
-
-/// Runs the runs, one by one on the one stack, and prints the report, or the comparison where a
-/// base arm is given. A run with no line ends the command above status 0 with no figure.
+/// Runs the runs one by one on the one stack and prints the report, or the comparison where a
+/// base arm is given. A run with no line ends the command above status 0 with no figure, and so
+/// do two arms whose workloads differ.
 fn report(options: &Options) -> ExitCode {
     let head = match std::env::current_exe() {
         Ok(program) => program,
@@ -261,52 +266,38 @@ fn report(options: &Options) -> ExitCode {
         }
     };
     // The arm that goes first changes from pair to pair.
-    let order: Vec<Arm> = match options.base_run {
-        Some(_) => (0..options.runs)
+    let order: Vec<(Arm, &Path)> = match &options.base_run {
+        Some(base) => (0..options.runs)
             .flat_map(|pair| match pair % 2 {
-                0 => [Arm::Head, Arm::Base],
-                _ => [Arm::Base, Arm::Head],
+                0 => [(Arm::Head, head.as_path()), (Arm::Base, base.as_path())],
+                _ => [(Arm::Base, base.as_path()), (Arm::Head, head.as_path())],
             })
             .collect(),
-        None => vec![Arm::Head; options.runs],
+        None => vec![(Arm::Head, head.as_path()); options.runs],
     };
     let mut lines: Vec<(Arm, Value)> = Vec::new();
-    for (at, arm) in order.iter().enumerate() {
-        eprintln!(
-            "workload: run {} of {}, {}",
-            at + 1,
-            order.len(),
-            arm.name()
-        );
-        let program = match arm {
-            Arm::Head => head.as_path(),
-            Arm::Base => options.base_run.as_deref().unwrap_or(&head),
-        };
-        let Some(line) = run_arm(program, options) else {
-            eprintln!(
-                "workload: run {} of {} ({}) gave no line; no figure is printed",
-                at + 1,
-                order.len(),
-                arm.name()
-            );
-            return ExitCode::FAILURE;
-        };
-        lines.push((*arm, line));
+    for (at, (arm, program)) in order.iter().enumerate() {
+        let (number, of, name) = (at + 1, order.len(), arm.name());
+        eprintln!("workload: run {number} of {of}, {name}");
+        match run_arm(program, options) {
+            Ok(line) => lines.push((*arm, line)),
+            Err(why) => {
+                eprintln!("workload: run {number} of {of} ({name}) gave no line: {why}; no figure is printed");
+                return ExitCode::FAILURE;
+            }
+        }
     }
     let first = &lines[0].1;
-    let same = |line: &Value| {
-        ["workload", "scenario", "parameters"]
-            .iter()
-            .all(|key| line[key] == first[key])
-    };
-    if let Some((arm, differs)) = lines.iter().find(|(_, line)| !same(line)) {
+    if let Some((arm, differs)) = lines.iter().find(|(_, line)| !comparable(line, first)) {
         eprintln!(
-            "workload: the arms' workloads differ ({} runs {} with {}, against {} with {}); \
+            "workload: the arms' workloads differ ({} runs {} {} with {}, against {} {} with {}); \
              no figure is compared",
             arm.name(),
             differs["workload"],
+            differs["scenario"],
             differs["parameters"],
             first["workload"],
+            first["scenario"],
             first["parameters"]
         );
         return ExitCode::FAILURE;
@@ -318,7 +309,7 @@ fn report(options: &Options) -> ExitCode {
         first["parameters"]
     );
     println!("{} on {}.", commits(options), host());
-    let arms: Vec<Arm> = match options.base {
+    let arms = match options.base {
         Some(_) => {
             println!(
                 "{} runs an arm by turns on one stack: the head first in the odd pairs, the base \
@@ -332,67 +323,50 @@ fn report(options: &Options) -> ExitCode {
             vec![Arm::Head, Arm::Base]
         }
         None => {
-            println!(
-                "{} runs one by one on one stack, in the order of their numbers.",
-                options.runs
-            );
+            let runs = options.runs;
+            println!("{runs} runs one by one on one stack, in the order of their numbers.");
             vec![Arm::Head]
         }
     };
     println!();
-    let columns: Vec<String> = arms
+    let cell = |text: String| format!("{text:>32}");
+    let heads: Vec<String> = arms
         .iter()
-        .map(|arm| {
-            format!(
-                "{:>32}",
-                format!("{} least / median / greatest", arm.name())
-            )
-        })
+        .map(|arm| cell(format!("{} least / median / greatest", arm.name())))
         .collect();
+    let compared = arms.len() > 1;
     println!(
         "{:<34}{}{}",
         "figure",
-        columns.join(""),
-        if arms.len() > 1 { "  reading" } else { "" }
+        heads.join(""),
+        if compared { "  reading" } else { "" }
     );
     for (section, judged) in [("counts", false), ("figures", true)] {
-        let Some(names) = first[section].as_object() else {
+        let Some(held) = first[section].as_object() else {
             continue;
         };
-        for name in ordered(names.keys()) {
-            let name = name.as_str();
+        for name in ordered(held.keys()) {
             let values = |arm: Arm| -> Vec<f64> {
-                lines
-                    .iter()
-                    .filter(|(of, _)| *of == arm)
-                    .filter_map(|(_, line)| line[section][name].as_f64())
+                let of = lines.iter().filter(|(of, _)| *of == arm);
+                of.filter_map(|(_, line)| line[section][name].as_f64())
                     .collect()
             };
             let cells: Vec<String> = arms
                 .iter()
                 .map(|arm| match spread(&values(*arm)) {
-                    Some(s) => format!(
-                        "{:>32}",
-                        format!(
-                            "{} / {} / {}",
-                            shown(s.least),
-                            shown(s.median),
-                            shown(s.greatest)
-                        )
-                    ),
-                    None => format!("{:>32}", "no value"),
+                    Some(s) => {
+                        let (least, median, greatest) =
+                            (shown(s.least), shown(s.median), shown(s.greatest));
+                        cell(format!("{least} / {median} / {greatest}"))
+                    }
+                    None => cell("no value".into()),
                 })
                 .collect();
-            let reading = match (arms.len() > 1, judged.then(|| worse(name)).flatten()) {
+            let reading = match (compared, judged.then(|| worse(name)).flatten()) {
                 (false, _) => String::new(),
                 (true, None) => "  not judged".into(),
                 (true, Some(side)) => {
-                    let reading: Reading = judge(
-                        &values(Arm::Head),
-                        &values(Arm::Base),
-                        side,
-                        rules::THRESHOLD,
-                    );
+                    let reading = judge(&values(Arm::Head), &values(Arm::Base), side);
                     format!("  {}", reading.name())
                 }
             };
@@ -402,7 +376,21 @@ fn report(options: &Options) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// A figure with three significant places at most behind the point.
+/// A line's names in the order of [`rules::names`], any other behind them.
+fn ordered<'a>(held: impl Iterator<Item = &'a String>) -> Vec<&'a String> {
+    let order: Vec<String> = rules::names().into_iter().map(|(name, _)| name).collect();
+    let mut held: Vec<&String> = held.collect();
+    held.sort_by_key(|name| {
+        order
+            .iter()
+            .position(|known| known == *name)
+            .unwrap_or(order.len())
+    });
+    held
+}
+
+/// A figure as a whole number where it is one, else with three decimals under 10, one under 100
+/// and none above.
 fn shown(value: f64) -> String {
     match value.abs() {
         _ if value.fract() == 0.0 => format!("{value:.0}"),
@@ -412,7 +400,8 @@ fn shown(value: f64) -> String {
     }
 }
 
-/// The commit the head's harness stands on, with whether its tree is clean, and the base's.
+/// The commit the head's harness stands on, with whether its tracked files are as committed,
+/// and the base's commit.
 fn commits(options: &Options) -> String {
     let dir = env!("CARGO_MANIFEST_DIR");
     let git = |args: &[&str]| {
@@ -422,15 +411,11 @@ fn commits(options: &Options) -> String {
             .args(args)
             .output()
             .ok()?;
-        output
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        output.status.success().then_some(text)
     };
-    let head = match (
-        git(&["rev-parse", "HEAD"]),
-        git(&["status", "--porcelain", "--untracked-files=no"]),
-    ) {
+    let changes = git(&["status", "--porcelain", "--untracked-files=no"]);
+    let head = match (git(&["rev-parse", "HEAD"]), changes) {
         (Some(commit), Some(changes)) if changes.is_empty() => format!("commit {commit}, clean"),
         (Some(commit), Some(_)) => format!("commit {commit} with changes to its tracked files"),
         _ => "an unknown commit".into(),
@@ -444,53 +429,13 @@ fn commits(options: &Options) -> String {
 /// The host's shape: its architecture, its cores and its memory.
 fn host() -> String {
     let cores = std::thread::available_parallelism().map_or(0, |n| n.get());
-    let kib: u64 = std::fs::read_to_string("/proc/meminfo")
-        .ok()
-        .and_then(|text| {
-            let line = text
-                .lines()
-                .find(|line| line.starts_with("MemTotal:"))?
-                .to_owned();
-            line.split_whitespace().nth(1)?.parse().ok()
-        })
+    let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let kib: u64 = meminfo
+        .lines()
+        .find(|line| line.starts_with("MemTotal:"))
+        .and_then(|line| line.split_whitespace().nth(1)?.parse().ok())
         .unwrap_or(0);
-    format!(
-        "a host of {}, {cores} cores and {:.0} GiB of memory",
-        std::env::consts::ARCH,
-        kib as f64 / (1024.0 * 1024.0)
-    )
-}
-
-/// The names of a line's counts or figures in the report's order: the counts of the updates,
-/// the delays, the rate and the recovery times, then each group's readings; any other after.
-fn ordered<'a>(names: impl Iterator<Item = &'a String>) -> Vec<&'a String> {
-    let mut order: Vec<String> = [
-        "started",
-        "completed",
-        "failed",
-        "timed_out",
-        "open_at_kill",
-        "queue_delay_median_ms",
-        "queue_delay_p95_ms",
-        "latency_median_ms",
-        "latency_p95_ms",
-        "verified_per_second",
-        "recovery_first_task_s",
-        "recovery_last_result_s",
-    ]
-    .map(String::from)
-    .to_vec();
-    for group in drive::GROUPS {
-        for reading in ["cpu_ms", "cpu_per_completion_ms", "idle_cpu_s", "peak_mib"] {
-            order.push(format!("{group}_{reading}"));
-        }
-    }
-    let mut names: Vec<&String> = names.collect();
-    names.sort_by_key(|name| {
-        order
-            .iter()
-            .position(|known| known == *name)
-            .unwrap_or(order.len())
-    });
-    names
+    let gib = kib as f64 / (1024.0 * 1024.0);
+    let arch = std::env::consts::ARCH;
+    format!("a host of {arch}, {cores} cores and {gib:.0} GiB of memory")
 }

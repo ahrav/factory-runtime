@@ -7,8 +7,13 @@
 //! harness to its own runtime, which a comparison of two revisions rests on.
 
 #[allow(dead_code)]
+mod common;
+#[allow(dead_code)]
 #[path = "../benches/workload/drive.rs"]
 mod drive;
+#[allow(dead_code)]
+#[path = "../benches/workload/meter.rs"]
+mod meter;
 #[allow(dead_code)]
 #[path = "../benches/workload/record.rs"]
 mod record;
@@ -17,62 +22,42 @@ mod record;
 mod rules;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use common::TempDir;
 use factory_runtime::connection::Target;
 use factory_runtime::update::{Outcome, Stage};
 use record::{line, Fault, Kind, Run, Times, Update};
 use rules::{Ended, Reading, Worse};
 use serde_json::{json, Map, Value};
 
-/// A directory of its own under the system's temporary directory, removed when dropped.
-struct Dir(PathBuf);
-
-impl Dir {
-    fn new(case: &str) -> Dir {
-        let path = std::env::temp_dir().join(format!(
-            "factory-runtime-workload-{case}-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("make the case's directory");
-        Dir(path)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// The text of a result file of the update `id`, written by hand in the format of the result.
+/// The text of a result file of the update `id`, written by hand in the result's format: an
+/// answer stands in every result but one of a failed assignment.
 fn result(id: &str, outcome: Outcome) -> String {
     match outcome {
         Outcome::Completed => format!(
             "{{\"version\": 0, \"id\": \"{id}\", \"outcome\": \"completed\", \"answered_by\": \
              \"ada\", \"evidence\": \"/evidence.md\", \"live_adoption\": \"pending\"}}\n"
         ),
-        Outcome::Failed(stage) => format!(
-            "{{\"version\": 0, \"id\": \"{id}\", \"outcome\": \"failed\", \"failed_stage\": \
-             \"{}\",{} \"live_adoption\": \"pending\"}}\n",
-            stage.name(),
-            // An answer stands in every result but one of a failed assignment.
-            if stage == Stage::Assignment {
-                ""
-            } else {
-                " \"answered_by\": \"ada\","
-            }
-        ),
+        Outcome::Failed(stage) => {
+            let answer = match stage {
+                Stage::Assignment => "",
+                _ => " \"answered_by\": \"ada\",",
+            };
+            format!(
+                "{{\"version\": 0, \"id\": \"{id}\", \"outcome\": \"failed\", \"failed_stage\": \
+                 \"{}\",{answer} \"live_adoption\": \"pending\"}}\n",
+                stage.name()
+            )
+        }
     }
 }
 
 /// Lays the update `id` in `dir`: its result where given, and its target with its line `held`
-/// times. Its times stand `queue` and `latency` milliseconds behind its acceptance, which
-/// stands `accepted` behind the result's writing.
-fn update(dir: &Dir, id: &str, outcome: Option<Outcome>, held: usize) -> Update {
-    let at = dir.0.join(id);
+/// times. Its times are left unread.
+fn update(dir: &TempDir, id: &str, outcome: Option<Outcome>, held: usize) -> Update {
+    let at = dir.path().join(id);
     fs::create_dir_all(at.join("dashboard")).expect("make the update's directory");
     let line = format!("- Show the count of builds that passed this week (request {id})");
     let target = at.join("dashboard/dashboard.md");
@@ -115,7 +100,6 @@ fn times(update: &Update, accepted_ago: Duration, queue_ms: u64, latency_ms: u64
 
 fn load_run(updates: Vec<Update>, start: SystemTime, end: SystemTime) -> Run {
     Run {
-        scenario: "load",
         parameters: json!({"rate": 1.0}),
         kind: Kind::Load { start, end },
         updates,
@@ -126,35 +110,35 @@ fn load_run(updates: Vec<Update>, start: SystemTime, end: SystemTime) -> Run {
 
 /// A run of four updates, three completed with their lines once and one failed at its
 /// deadline, makes the line of the figures worked by hand: queue delays of 10, 20, 30 and 40 ms
-/// and latencies of 100 to 400 ms give a median at rank 2 of 4 and a p95 at rank 4; three
-/// completions written inside a window of 20 seconds give 0.15 a second; 300 ms of the worker's
-/// CPU over three completions give 100 ms each. Rejects a latency over completed updates alone,
-/// whose p95 would read 300 ms.
+/// and latencies of 100 to 400 ms give a median at rank 2 of 4 and a p95 at rank 4; two
+/// completions written inside a window of 20 seconds, the third behind it, give 0.1 a second;
+/// 300 ms of the worker's CPU over three completed updates give 100 ms each. Rejects a latency
+/// over completed updates alone, whose p95 would read 300 ms, and a rate that counts the
+/// completion behind the window, which would read 0.15.
 #[test]
 fn a_correct_run_makes_its_line_with_the_figures_worked_by_hand() {
-    let dir = Dir::new("correct");
+    let dir = TempDir::new();
     let mut updates = vec![
         update(&dir, "u-1", Some(Outcome::Completed), 1),
         update(&dir, "u-2", Some(Outcome::Completed), 1),
         update(&dir, "u-3", Some(Outcome::Completed), 1),
         update(&dir, "u-4", Some(Outcome::Failed(Stage::Assignment)), 0),
     ];
-    let quick = Duration::from_secs(1);
-    for (at, update) in updates.iter_mut().enumerate() {
-        let n = at as u64 + 1;
+    for (n, update) in (1..).zip(updates.iter_mut()) {
         // The failed one was written 121 seconds behind its acceptance, past its deadline.
-        let ago = if n == 4 {
-            Duration::from_secs(121)
-        } else {
-            quick
-        };
+        let ago = Duration::from_secs(if n == 4 { 121 } else { 1 });
         update.times = Some(times(update, ago, 10 * n, 100 * n));
     }
     let start = written(&updates[0]) - Duration::from_secs(10);
-    let line = line(&load_run(updates, start, start + Duration::from_secs(20)))
-        .expect("a correct run has a line");
+    let end = start + Duration::from_secs(20);
+    let behind = fs::File::options().write(true).open(&updates[2].result);
+    behind
+        .and_then(|file| file.set_modified(end + Duration::from_secs(1)))
+        .expect("move the third result behind the window");
+    let line = line(&load_run(updates, start, end)).expect("a correct run has a line");
     let line: Value = serde_json::from_str(&line).expect("the line is JSON");
     assert_eq!(line["workload"], rules::WORKLOAD);
+    assert_eq!(line["scenario"], "load");
     assert_eq!(
         line["counts"],
         json!({"started": 4, "completed": 3, "failed": 0, "timed_out": 1})
@@ -164,38 +148,42 @@ fn a_correct_run_makes_its_line_with_the_figures_worked_by_hand() {
     assert_eq!(figure("queue_delay_p95_ms"), 40.0);
     assert_eq!(figure("latency_median_ms"), 200.0);
     assert_eq!(figure("latency_p95_ms"), 400.0);
-    assert_eq!(figure("verified_per_second"), 0.15);
+    assert_eq!(figure("verified_per_second"), 0.1);
     assert_eq!(figure("worker_cpu_per_completion_ms"), 100.0);
+    // Every name the line holds stands in the report's table.
+    let table: Vec<String> = rules::names().into_iter().map(|(name, _)| name).collect();
+    for section in ["counts", "figures"] {
+        for name in line[section].as_object().expect(section).keys() {
+            assert!(table.contains(name), "{name} is not in the table");
+        }
+    }
 }
 
 /// The line's function returns the fault, which names the update, and no line.
-fn faulted(case: &str, outcome: Option<Outcome>, held: usize) -> Fault {
-    let dir = Dir::new(case);
+fn faulted(outcome: Option<Outcome>, held: usize) -> Fault {
+    let dir = TempDir::new();
     let good = update(&dir, "u-1", Some(Outcome::Completed), 1);
     let bad = update(&dir, "u-2", outcome, held);
     let mut updates = vec![good, bad];
+    let now = SystemTime::now();
     for update in &mut updates {
         update.times = Some(Times {
-            accepted: SystemTime::now(),
-            tasks: vec![SystemTime::now()],
-            replied: Some(SystemTime::now()),
+            accepted: now,
+            tasks: vec![now],
+            replied: Some(now),
         });
     }
-    let now = SystemTime::now();
     line(&load_run(updates, now, now + Duration::from_secs(1))).expect_err("a faulty run")
 }
 
 #[test]
 fn a_missing_result_is_a_fault_and_no_figure() {
-    assert_eq!(
-        faulted("missing-result", None, 0).0,
-        "update u-2: no result"
-    );
+    assert_eq!(faulted(None, 0).0, "update u-2: no result");
 }
 
 #[test]
 fn a_missing_line_of_a_completed_update_is_a_fault_and_no_figure() {
-    let fault = faulted("missing-line", Some(Outcome::Completed), 0);
+    let fault = faulted(Some(Outcome::Completed), 0);
     assert_eq!(
         fault.0,
         "update u-2: completed with its line 0 times in its target, where once is due"
@@ -204,7 +192,7 @@ fn a_missing_line_of_a_completed_update_is_a_fault_and_no_figure() {
 
 #[test]
 fn a_doubled_line_of_a_completed_update_is_a_fault_and_no_figure() {
-    let fault = faulted("doubled-line", Some(Outcome::Completed), 2);
+    let fault = faulted(Some(Outcome::Completed), 2);
     assert_eq!(
         fault.0,
         "update u-2: completed with its line 2 times in its target, where once is due"
@@ -216,7 +204,7 @@ fn a_doubled_line_of_a_completed_update_is_a_fault_and_no_figure() {
 #[test]
 fn a_failed_updates_target_is_asked_nothing() {
     for held in [0, 2] {
-        let dir = Dir::new(&format!("failed-{held}"));
+        let dir = TempDir::new();
         let failed = update(
             &dir,
             "u-1",
@@ -228,34 +216,47 @@ fn a_failed_updates_target_is_asked_nothing() {
     }
 }
 
-/// A recovery run with no update open at the kill is invalid, and one whose open update ended
-/// failed is a fault.
+/// A recovery run reads the times worked by hand from the kill, half a second ahead of the open
+/// update's result: its tasks at a second ahead of the kill and 2 seconds behind it give 2 s to
+/// the first task behind the kill and 0.5 s to the last result. Rejects a first task taken over
+/// every task, which reads 0. A run with none open is invalid, and an open update that failed
+/// is a fault.
 #[test]
-fn a_recovery_with_none_open_or_an_open_one_failed_has_no_figure() {
-    let dir = Dir::new("recovery");
-    let mut updates = vec![update(
-        &dir,
-        "u-1",
-        Some(Outcome::Failed(Stage::Application)),
-        0,
-    )];
-    updates[0].times = Some(times(&updates[0], Duration::from_secs(1), 10, 100));
-    let kill = written(&updates[0]) - Duration::from_millis(500);
-    let run = |open: Vec<usize>| Run {
-        scenario: "recovery",
+fn a_recovery_reads_its_times_from_the_kill_and_needs_its_open_updates_completed() {
+    let dir = TempDir::new();
+    let mut done = update(&dir, "u-1", Some(Outcome::Completed), 1);
+    let kill = written(&done) - Duration::from_millis(500);
+    done.times = Some(Times {
+        accepted: kill - Duration::from_secs(2),
+        tasks: vec![kill - Duration::from_secs(1), kill + Duration::from_secs(2)],
+        replied: Some(written(&done)),
+    });
+    let mut failed = update(&dir, "u-2", Some(Outcome::Failed(Stage::Application)), 0);
+    failed.times = Some(times(&failed, Duration::from_secs(1), 10, 100));
+    let run = |updates: Vec<Update>, open: Vec<usize>| Run {
         parameters: json!({}),
         kind: Kind::Recovery { kill, open },
-        updates: updates.clone(),
+        updates,
         figures: Map::new(),
         cpu_ms: Vec::new(),
     };
+    let line = line(&run(vec![done.clone()], vec![0])).expect("a correct recovery");
+    let line: Value = serde_json::from_str(&line).expect("the line is JSON");
+    assert_eq!(line["counts"]["open_at_kill"], 1);
+    let figure = |name: &str| line["figures"][name].as_f64().expect(name);
+    assert!((figure("recovery_first_task_s") - 2.0).abs() < 1e-9);
+    assert!((figure("recovery_last_result_s") - 0.5).abs() < 1e-9);
     assert_eq!(
-        line(&run(vec![])).expect_err("none open").0,
+        record::line(&run(vec![done], vec![]))
+            .expect_err("none open")
+            .0,
         "no update stood open at the kill"
     );
     assert_eq!(
-        line(&run(vec![0])).expect_err("open and failed").0,
-        "update u-1: open at the kill, it did not end completed"
+        record::line(&run(vec![failed], vec![0]))
+            .expect_err("open and failed")
+            .0,
+        "update u-2: open at the kill, it did not end completed"
     );
 }
 
@@ -286,8 +287,10 @@ fn a_failure_at_the_deadline_is_timed_out_and_one_ahead_of_it_failed() {
     );
 }
 
-/// The k-th send stands k intervals behind the run's start, whatever came before it: at 4 a
-/// second the fourth send (k = 3) stands at 750 ms, at 1 a second the 60th at 59 s.
+/// The k-th send stands k intervals behind the run's start: at 4 a second the fourth send
+/// (k = 3) stands at 750 ms, at 1 a second the 60th at 59 s. A window holds the moments inside
+/// it: 60 at 1 a second over 60 s, 3 at 0.5 a second over 5 s (0, 2 and 4 s), 3 at 0.1 a
+/// second over 30 s (0, 10 and 20 s).
 #[test]
 fn the_kth_send_stands_k_intervals_behind_the_start() {
     assert_eq!(
@@ -301,7 +304,8 @@ fn the_kth_send_stands_k_intervals_behind_the_start() {
     assert_eq!(rules::send_at(0, rules::interval(8.0)), Duration::ZERO);
     assert_eq!(rules::arrivals(1.0, 60), 60);
     assert_eq!(rules::arrivals(8.0, 10), 80);
-    assert_eq!(rules::arrivals(0.5, 5), 2);
+    assert_eq!(rules::arrivals(0.5, 5), 3);
+    assert_eq!(rules::arrivals(0.1, 30), 3);
 }
 
 /// A send more than the bound behind its moment is late; one at the bound, or ahead of its
@@ -338,11 +342,12 @@ fn a_spread_is_the_least_the_median_and_the_greatest() {
 }
 
 /// Each reading of the rule, on arms worked by hand. Rejects a rule that reads two noisy sets
-/// of runs as a difference, and one that reads too few runs.
+/// of runs as a difference, one that reads too few runs, and one that takes the threshold from
+/// the head's median.
 #[test]
 fn a_comparison_reads_a_difference_only_where_the_runs_show_one() {
     let base = [100.0, 101.0, 102.0, 103.0, 104.0];
-    let judge = |head: &[f64], worse| rules::judge(head, &base, worse, rules::THRESHOLD);
+    let judge = |head: &[f64], worse| rules::judge(head, &base, worse);
     // Ranges apart and medians 20 % apart: the head's on the worse side reads slower.
     let higher = [120.0, 121.0, 122.0, 123.0, 124.0];
     assert_eq!(judge(&higher, Worse::Greater), Reading::Slower);
@@ -350,29 +355,89 @@ fn a_comparison_reads_a_difference_only_where_the_runs_show_one() {
     let lower = [80.0, 81.0, 82.0, 83.0, 84.0];
     assert_eq!(judge(&lower, Worse::Greater), Reading::Faster);
     assert_eq!(judge(&lower, Worse::Smaller), Reading::Slower);
-    // Ranges apart, medians 8 % apart: inside the threshold of 10.2.
+    // Ranges apart, medians 8 apart: inside the threshold of 10.2.
     let near = [108.0, 109.0, 110.0, 111.0, 112.0];
     assert_eq!(judge(&near, Worse::Greater), Reading::Inconclusive);
+    // Medians 9.5 apart: inside a tenth of the base's median, 10.2, outside a tenth of the
+    // head's, 9.25.
+    let under = [90.5, 91.5, 92.5, 93.5, 94.5];
+    assert_eq!(judge(&under, Worse::Greater), Reading::Inconclusive);
     // Medians 20 % apart, ranges overlapping at one run.
     let overlapping = [104.0, 121.0, 122.0, 123.0, 124.0];
     assert_eq!(judge(&overlapping, Worse::Greater), Reading::Inconclusive);
-    // Four runs of the head.
+    // Four runs of one arm.
     assert_eq!(judge(&higher[..4], Worse::Greater), Reading::Inconclusive);
-    assert_eq!(
-        rules::judge(&higher, &base[..4], Worse::Greater, rules::THRESHOLD),
-        Reading::Inconclusive
-    );
+    let short_base = rules::judge(&higher, &base[..4], Worse::Greater);
+    assert_eq!(short_base, Reading::Inconclusive);
     // The head against itself.
     assert_eq!(judge(&base, Worse::Greater), Reading::Inconclusive);
 }
 
+/// The figures a comparison judges, with their worse sides, and those it judges none of.
+/// Rejects verified completions judged with the greater as the worse, and a count or the CPU
+/// time over the arrivals judged at all.
+#[test]
+fn a_comparison_judges_the_figures_of_its_definition() {
+    let greater = [
+        "queue_delay_median_ms",
+        "queue_delay_p95_ms",
+        "latency_median_ms",
+        "latency_p95_ms",
+        "recovery_first_task_s",
+        "recovery_last_result_s",
+        "worker_cpu_per_completion_ms",
+        "server_idle_cpu_s",
+        "database_peak_mib",
+    ];
+    for name in greater {
+        assert_eq!(rules::worse(name), Some(Worse::Greater), "{name}");
+    }
+    assert_eq!(rules::worse("verified_per_second"), Some(Worse::Smaller));
+    for name in [
+        "started",
+        "timed_out",
+        "open_at_kill",
+        "worker_cpu_ms",
+        "unknown",
+    ] {
+        assert_eq!(rules::worse(name), None, "{name}");
+    }
+}
+
+/// Two lines compare where their workload, scenario and parameters are equal, and not where one
+/// of them differs, a parameter among them.
+#[test]
+fn a_comparison_compares_no_arms_whose_workloads_differ() {
+    let line = |workload: &str, scenario: &str, rate: f64| {
+        json!({
+            "workload": workload, "scenario": scenario, "parameters": {"rate": rate},
+            "counts": {"started": 1}, "figures": {},
+        })
+    };
+    let one = line(rules::WORKLOAD, "load", 1.0);
+    let mut same = line(rules::WORKLOAD, "load", 1.0);
+    same["figures"]["latency_p95_ms"] = json!(5.0);
+    assert!(rules::comparable(&one, &same));
+    assert!(!rules::comparable(
+        &one,
+        &line("dashboard-update-2", "load", 1.0)
+    ));
+    assert!(!rules::comparable(
+        &one,
+        &line(rules::WORKLOAD, "idle", 1.0)
+    ));
+    assert!(!rules::comparable(
+        &one,
+        &line(rules::WORKLOAD, "load", 4.0)
+    ));
+}
+
 /// Each value that `docs/PERFORMANCE.md` states stands on the line that names it, as the
-/// program's default. Rejects a default changed in the program alone.
+/// program's default, behind the colon. Rejects a default changed in the program alone.
 #[test]
 fn the_definitions_state_the_programs_defaults() {
-    let text =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/PERFORMANCE.md"))
-            .expect("read the definitions");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/PERFORMANCE.md");
+    let text = fs::read_to_string(path).expect("read the definitions");
     let values = [
         (
             "The reference rate",
@@ -415,14 +480,13 @@ fn the_definitions_state_the_programs_defaults() {
         ),
     ];
     for (name, value) in values {
-        let lines: Vec<&str> = text
-            .lines()
-            .filter(|line| line.starts_with(&format!("- {name}")))
-            .collect();
+        let named = |line: &&str| line.starts_with(&format!("- {name}"));
+        let lines: Vec<&str> = text.lines().filter(named).collect();
         assert_eq!(lines.len(), 1, "{name} is named on one line: {lines:?}");
+        let stated = format!(": {value}");
         assert!(
-            lines[0].contains(&value),
-            "{name}: {} holds no {value}",
+            lines[0].contains(&stated),
+            "{name}: {} states no {value}",
             lines[0]
         );
     }
@@ -444,15 +508,10 @@ async fn five_updates_at_once_complete_with_their_lines_once() {
         answer: Duration::from_millis(rules::LOAD_ANSWER_MS),
     };
     let started = std::time::Instant::now();
-    let line = drive::load(
-        &format!("{base}-workload"),
-        &example,
-        &arrivals,
-        None,
-        json!({}),
-    )
-    .await
-    .unwrap_or_else(|fault| panic!("{fault}"));
+    let namespace = format!("{base}-workload");
+    let line = drive::load(&namespace, &example, &arrivals, None, json!({}))
+        .await
+        .unwrap_or_else(|fault| panic!("{fault}"));
     eprintln!(
         "the short form ran in {:.1} s",
         started.elapsed().as_secs_f64()

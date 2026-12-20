@@ -1,10 +1,12 @@
 //! The rules of the workload: its values, the send schedule, how an update ended, nearest rank,
-//! the spread over runs and the comparison of two arms. No function here reads a file or a clock,
-//! and `tests/workload.rs` holds each rule to values worked by hand.
+//! the spread over runs, the figures a comparison judges and the comparison of two arms. No
+//! function here reads a file or a clock, and `tests/workload.rs` holds each rule to values
+//! worked by hand.
 
 use std::time::{Duration, SystemTime};
 
 use factory_runtime::update::Outcome;
+use serde_json::Value;
 
 /// The workload's identifier, carried by every run's line. Change it where the workload that
 /// `docs/PERFORMANCE.md` defines changes; it covers no script of the example.
@@ -13,7 +15,8 @@ pub const WORKLOAD: &str = "dashboard-update-1";
 /// The reference workload (working values): the arrival rate a second and the arrival window.
 pub const LOAD_RATE: f64 = 1.0;
 pub const LOAD_SECONDS: u64 = 60;
-/// The scripted owner's answer behind its instruction's appearance, in the load scenario.
+/// The scripted owner's answer behind its instruction's appearance, in the load scenario and in
+/// every run's warm update.
 pub const LOAD_ANSWER_MS: u64 = 100;
 /// The runs of a report, and the fewest runs an arm that a comparison judges.
 pub const RUNS: usize = 5;
@@ -30,9 +33,13 @@ pub const RECOVERY_ANSWER_MS: u64 = 1_000;
 /// The threshold of a comparison, as a share of the base arm's median.
 pub const THRESHOLD: f64 = 0.1;
 
-/// The number of arrivals of a window: one each 1/rate seconds from its start, inside it.
+/// The groups whose CPU time and memory a run reads, in the order of every reading.
+pub const GROUPS: [&str; 3] = ["worker", "server", "database"];
+
+/// The number of arrivals of a window: one each 1/rate seconds from its start, the moments that
+/// stand inside it. The margin keeps a product such as 0.1 · 30 at 3 moments, not 4.
 pub fn arrivals(rate: f64, seconds: u64) -> u64 {
-    (rate * seconds as f64).floor() as u64
+    (rate * seconds as f64 - 1e-9).ceil().max(0.0) as u64
 }
 
 /// The interval between two arrivals at `rate` a second.
@@ -74,7 +81,8 @@ pub fn ended(
     }
 }
 
-/// The value of nearest rank `percent` of `values`: the ⌈percent·n/100⌉-th smallest.
+/// The value of nearest rank `percent` of `values`: the ⌈percent·n/100⌉-th smallest, and the
+/// smallest at percent 0.
 pub fn nearest_rank(values: &[f64], percent: usize) -> Option<f64> {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
@@ -105,6 +113,56 @@ pub enum Worse {
     Smaller,
 }
 
+/// Every count and figure a run's line can hold, in the report's order, each with the side a
+/// comparison judges the worse; the counts and the groups' CPU time over the arrivals are
+/// printed and judged by none.
+pub fn names() -> Vec<(String, Option<Worse>)> {
+    let counts = [
+        "started",
+        "completed",
+        "failed",
+        "timed_out",
+        "open_at_kill",
+    ];
+    let mut names: Vec<(String, Option<Worse>)> =
+        counts.iter().map(|name| (name.to_string(), None)).collect();
+    let greater = [
+        "queue_delay_median_ms",
+        "queue_delay_p95_ms",
+        "latency_median_ms",
+        "latency_p95_ms",
+    ];
+    names.extend(greater.map(|name| (name.to_string(), Some(Worse::Greater))));
+    names.push(("verified_per_second".into(), Some(Worse::Smaller)));
+    for name in ["recovery_first_task_s", "recovery_last_result_s"] {
+        names.push((name.into(), Some(Worse::Greater)));
+    }
+    for group in GROUPS {
+        names.push((format!("{group}_cpu_ms"), None));
+        for reading in ["cpu_per_completion_ms", "idle_cpu_s", "peak_mib"] {
+            names.push((format!("{group}_{reading}"), Some(Worse::Greater)));
+        }
+    }
+    names
+}
+
+/// The side a comparison judges the worse of the figure `name`; none for a count, for the CPU
+/// time over the arrivals and for a name the table does not hold.
+pub fn worse(name: &str) -> Option<Worse> {
+    names()
+        .into_iter()
+        .find(|(known, _)| known == name)
+        .and_then(|(_, side)| side)
+}
+
+/// Whether two runs' lines may be compared: their workload's identifier, their scenario and its
+/// parameters are equal.
+pub fn comparable(one: &Value, other: &Value) -> bool {
+    ["workload", "scenario", "parameters"]
+        .iter()
+        .all(|key| one[key] == other[key])
+}
+
 /// The reading of one judged figure of a comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reading {
@@ -124,9 +182,9 @@ impl Reading {
 }
 
 /// Reads `slower` or `faster` where each arm has at least [`RUNS`] runs, the arms' ranges do not
-/// overlap and their medians differ by more than `threshold` of the base arm's median, by the
+/// overlap and their medians differ by more than [`THRESHOLD`] of the base arm's median, by the
 /// side the head's median stands on; else `inconclusive`.
-pub fn judge(head: &[f64], base: &[f64], worse: Worse, threshold: f64) -> Reading {
+pub fn judge(head: &[f64], base: &[f64], worse: Worse) -> Reading {
     if head.len() < RUNS || base.len() < RUNS {
         return Reading::Inconclusive;
     }
@@ -134,7 +192,7 @@ pub fn judge(head: &[f64], base: &[f64], worse: Worse, threshold: f64) -> Readin
         return Reading::Inconclusive;
     };
     let overlap = h.least <= b.greatest && b.least <= h.greatest;
-    if overlap || (h.median - b.median).abs() <= threshold * b.median.abs() {
+    if overlap || (h.median - b.median).abs() <= THRESHOLD * b.median.abs() {
         return Reading::Inconclusive;
     }
     match (worse, h.median > b.median) {

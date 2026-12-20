@@ -1,13 +1,12 @@
 //! The driver of one run on the stack that `./check.sh` starts: a namespace and a worker of the
 //! run's own, the updates' directories, the open arrivals, the scripted owner, the wait for the
-//! results, the histories and the readings of `/proc`. The worker is the binary's `worker`
-//! subcommand as a child process, on the example's applier and verifier; requests and answers
-//! go by the library calls behind `request` and `answer`, on one client.
+//! results and the histories. The worker is the binary's `worker` subcommand as a child process
+//! on the example's applier and verifier; requests and answers go by the library calls behind
+//! `request` and `answer`, on one client.
 //!
 //! The run works in a directory of its own making under the system's temporary directory, which
-//! the caller trusts as `docs/TRUST.md` states, and removes it and its processes on every end.
+//! the caller trusts as `docs/TRUST.md` states, and removes it and its processes on every return.
 
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -16,8 +15,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use factory_runtime::connection::Target;
-use factory_runtime::update::Request;
+use factory_runtime::update::{Outcome, Request};
 use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
+use serde_json::{json, Map, Value};
 use temporalio_client::grpc::WorkflowService;
 use temporalio_client::{
     tonic, Client, RegisterNamespaceOptions, WorkflowFetchHistoryOptions, WorkflowIdReusePolicy,
@@ -25,32 +25,26 @@ use temporalio_client::{
 };
 use temporalio_common::protos::temporal::api::enums::v1::EventType;
 use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
+use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
 use temporalio_common::ActivityDefinition;
 
-use factory_runtime::update::Outcome;
-use serde_json::{json, Map, Value};
-use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
-
+use crate::meter::{descendants, Meter, Stack};
 use crate::record::{line, oracle, Fault, Kind, Run, Times, Update};
-use crate::rules::{late, send_at, GRACE_SECONDS, LATE_MS, LOAD_ANSWER_MS};
+use crate::rules::{late, send_at, GRACE_SECONDS, GROUPS, LATE_MS, LOAD_ANSWER_MS};
 
-/// How often the owner, the wait for results and the wait for files look again.
+/// How often the owner, the waits and the reading of a history look again.
 const POLL: Duration = Duration::from_millis(10);
+
+/// How long a script that a killed worker started may run: an activity's attempt.
+const SCRIPT_SECONDS: u64 = 60;
 
 /// A directory of the run's own, removed with what it holds when dropped.
 struct Workdir(PathBuf);
 
 impl Workdir {
-    fn new() -> Result<Workdir, Fault> {
+    fn new(name: &str) -> Result<Workdir, Fault> {
         let base = std::path::absolute(std::env::temp_dir()).map_err(|e| Fault(e.to_string()))?;
-        let nanos = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path = base.join(format!(
-            "factory-runtime-bench-{}-{nanos}",
-            std::process::id()
-        ));
+        let path = base.join(name);
         fs::create_dir(&path).map_err(|e| Fault(format!("no work directory: {e}")))?;
         Ok(Workdir(path))
     }
@@ -62,18 +56,30 @@ impl Drop for Workdir {
     }
 }
 
-/// A worker process, ended by its process id and reaped when dropped.
+/// A worker process. Dropping it ends the process by its id and reaps it, then waits, for up to
+/// an activity's attempt, for the scripts it started to end, so that no process of the run
+/// outlives the run and none writes into its directory behind the removal.
 struct Worker(Child);
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        let scripts = descendants(self.0.id());
         let _ = self.0.kill();
         let _ = self.0.wait();
+        let until = Instant::now() + Duration::from_secs(SCRIPT_SECONDS);
+        let running = || {
+            scripts
+                .iter()
+                .any(|pid| Path::new(&format!("/proc/{pid}")).exists())
+        };
+        while running() && Instant::now() < until {
+            std::thread::sleep(POLL);
+        }
     }
 }
 
-/// One answer the owner owes: the update, its present owner, its instruction, and how long
-/// behind the instruction's appearance the answer goes.
+/// One answer the owner owes: the update, the name it answers in, the instruction of that name,
+/// and how long behind the instruction's appearance the answer goes.
 struct Due {
     id: String,
     name: String,
@@ -82,8 +88,8 @@ struct Due {
     answered: bool,
 }
 
-/// The scripted owner: it answers each update `after` behind its instruction file's appearance,
-/// by the file's time, unless it is held; a held answer goes once the hold ends.
+/// The scripted owner: it answers in each name `after` behind that name's instruction file's
+/// appearance, by the file's time, unless it is held; a held answer goes once the hold ends.
 struct Owner {
     dues: Arc<Mutex<Vec<Due>>>,
     held: Arc<AtomicBool>,
@@ -108,12 +114,16 @@ impl Owner {
                     if appeared.is_ok_and(|at| now >= at + due.after) {
                         due.answered = true;
                         let handle = client.get_workflow_handle::<DashboardUpdate>(&due.id);
-                        let name = due.name.clone();
-                        // A signal to an update that has ended already is refused and leaves
-                        // it as it ended.
+                        let (id, name) = (due.id.clone(), due.name.clone());
                         tokio::spawn(async move {
                             let options = WorkflowSignalOptions::default();
-                            let _ = handle.signal(DashboardUpdate::answer, name, options).await;
+                            let sent =
+                                handle.signal(DashboardUpdate::answer, name.clone(), options);
+                            if let Err(e) = sent.await {
+                                eprintln!(
+                                    "workload: update {id}: the answer of {name} did not go: {e}"
+                                );
+                            }
                         });
                     }
                 }
@@ -122,28 +132,21 @@ impl Owner {
         Owner { dues, held, task }
     }
 
-    /// The instruction stands in `assignments/<name>/<id>.md` beside the result file; `owe`
-    /// returns its path.
-    fn owe(&self, request: &Request, after: Duration) -> PathBuf {
-        let beside = request.result().parent().unwrap_or(Path::new("/"));
-        let instruction = beside
-            .join("assignments")
-            .join(request.owner())
-            .join(format!("{}.md", request.id()));
+    fn owe(&self, id: &str, name: &str, instruction: &Path, after: Duration) {
         self.dues.lock().expect("the owner's list").push(Due {
-            id: request.id().to_owned(),
-            name: request.owner().to_owned(),
-            instruction: instruction.clone(),
+            id: id.to_owned(),
+            name: name.to_owned(),
+            instruction: instruction.to_owned(),
             after,
             answered: false,
         });
-        instruction
     }
 
     fn hold(&self, on: bool) {
         self.held.store(on, Ordering::SeqCst);
     }
 
+    /// Whether an answer to the update `id` went, in any name.
     fn answered(&self, id: &str) -> bool {
         let dues = self.dues.lock().expect("the owner's list");
         dues.iter().any(|due| due.id == id && due.answered)
@@ -156,10 +159,11 @@ impl Drop for Owner {
     }
 }
 
-/// An update laid ahead of its send: its owner's instruction's path, the update as a line counts
-/// it, and its request.
+/// An update laid ahead of its send: the instruction of its owner and of its successor, the
+/// answer's delay, the update as a line counts it, and its request.
 struct Prepared {
-    instruction: PathBuf,
+    instructions: [(String, PathBuf); 2],
+    after: Duration,
     update: Update,
     request: Request,
 }
@@ -173,40 +177,40 @@ pub struct Driver {
     namespace: String,
     example: PathBuf,
     work: Workdir,
-    workers: u32,
 }
 
 impl Driver {
     /// Registers `namespace` on the server that `TEMPORAL_ADDRESS` names, with no question ahead
     /// of the registration and a namespace the server holds already counted as registered, and
-    /// starts the run's worker on the example's scripts.
+    /// starts the run's worker on the example's scripts in a directory named as the namespace.
     pub async fn new(namespace: &str, example: &Path) -> Result<Driver, Fault> {
         let example = std::path::absolute(example).map_err(|e| Fault(e.to_string()))?;
+        // The worker splits each of its commands into words at blank space.
         if example
             .to_str()
-            .is_none_or(|text| text.contains(char::is_whitespace))
+            .is_none_or(|t| t.contains(char::is_whitespace))
         {
-            return Err(Fault(
-                "the example's path is not UTF-8 text with no blank".into(),
-            ));
+            let refused = "the example's path is not UTF-8 text with no blank";
+            return Err(Fault(refused.into()));
         }
         let address = Target::from_env()
             .map_err(|e| Fault(e.to_string()))?
             .address;
+        let namespace = namespace.to_owned();
         let target = Target {
             address,
-            namespace: namespace.to_owned(),
+            namespace: namespace.clone(),
         };
         let client = target.connect().await.map_err(|e| Fault(e.to_string()))?;
         let options = RegisterNamespaceOptions::builder()
-            .namespace(namespace.to_owned())
+            .namespace(namespace.clone())
             .description("a run of the workload of ./bench.sh")
             .build();
-        match client
+        let registered = client
             .clone()
             .register_namespace(tonic::Request::new(options.into()))
-            .await
-        {
+            .await;
+        match registered {
             Ok(_) => {}
             Err(status) if status.code() == tonic::Code::AlreadyExists => {}
             Err(status) => return Err(Fault(format!("the namespace did not register: {status}"))),
@@ -215,54 +219,45 @@ impl Driver {
             owner: Owner::start(client.clone()),
             worker: None,
             client,
-            namespace: namespace.to_owned(),
+            work: Workdir::new(&namespace)?,
+            namespace,
             example,
-            work: Workdir::new()?,
-            workers: 0,
         };
         driver.start_worker()?;
         Ok(driver)
     }
 
-    /// Starts a worker of the run's namespace in the run's directory.
+    /// Starts a worker of the run's namespace in the run's directory. Its errors reach the
+    /// command's error stream; its output goes nowhere, since the run's line is the run's output.
     fn start_worker(&mut self) -> Result<(), Fault> {
-        self.workers += 1;
         let script = |name: &str| format!("sh {}", self.example.join(name).display());
-        let log = fs::File::create(self.work.0.join(format!("worker-{}.log", self.workers)))
-            .map_err(|e| Fault(format!("no worker log: {e}")))?;
+        let (apply, verify) = (script("apply.sh"), script("verify.sh"));
         let child = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
-            .args([
-                "worker",
-                "--apply",
-                &script("apply.sh"),
-                "--verify",
-                &script("verify.sh"),
-            ])
+            .args(["worker", "--apply", &apply, "--verify", &verify])
             .current_dir(&self.work.0)
             .env("TEMPORAL_NAMESPACE", &self.namespace)
             .stdin(Stdio::null())
-            .stdout(log.try_clone().map_err(|e| Fault(e.to_string()))?)
-            .stderr(log)
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
             .spawn()
             .map_err(|e| Fault(format!("the worker did not start: {e}")))?;
         self.worker = Some(Worker(child));
         Ok(())
     }
 
-    /// The worker's process id.
-    pub fn worker_pid(&self) -> u32 {
-        self.worker.as_ref().map_or(0, |worker| worker.0.id())
+    fn worker_pid(&self) -> u32 {
+        self.worker.as_ref().expect("the run's worker").0.id()
     }
 
     /// Lays the update `id`: a directory of its own with the example's request, with the id and
     /// with both deadlines `later` seconds behind the example's, and the request's target with
-    /// `dashboard.md`. The owner answers it `after` behind its instruction's appearance.
+    /// `dashboard.md`. The owner answers it `after` behind its instruction's appearance. The
+    /// line is the one the example's applier appends, `- <change> (request <id>)`.
     fn prepare(&self, id: &str, later: u64, after: Duration) -> Result<Prepared, Fault> {
         let fault = |e: String| Fault(format!("update {id}: {e}"));
         let text = fs::read_to_string(self.example.join("request.json"))
             .map_err(|e| fault(format!("the example's request does not read: {e}")))?;
-        let mut value: serde_json::Value =
-            serde_json::from_str(&text).map_err(|e| fault(e.to_string()))?;
+        let mut value: Value = serde_json::from_str(&text).map_err(|e| fault(e.to_string()))?;
         value["id"] = id.into();
         for field in ["duty_deadline_seconds", "deadline_seconds"] {
             let seconds = value[field].as_u64().unwrap_or(0);
@@ -281,20 +276,40 @@ impl Driver {
         fs::create_dir_all(request.target())
             .and_then(|()| fs::write(&target, "# Dashboard\n"))
             .map_err(|e| fault(e.to_string()))?;
-        let instruction = self.owner.owe(&request, after);
-        let update = Update {
-            id: id.to_owned(),
-            result: request.result().to_owned(),
-            target,
-            line: format!("- {} (request {id})", request.change()),
-            deadline: Duration::from_secs(request.deadline_seconds()),
-            times: None,
+        // The instructions stand in `assignments/<name>/<id>.md` beside the result file.
+        let beside = request.result().parent().unwrap_or(Path::new("/"));
+        let instruction = |name: &str| {
+            let path = beside
+                .join("assignments")
+                .join(name)
+                .join(format!("{id}.md"));
+            (name.to_owned(), path)
         };
         Ok(Prepared {
-            instruction,
-            update,
+            instructions: [
+                instruction(request.owner()),
+                instruction(request.successor()),
+            ],
+            after,
+            update: Update {
+                id: id.to_owned(),
+                result: request.result().to_owned(),
+                target,
+                line: format!("- {} (request {id})", request.change()),
+                deadline: Duration::from_secs(request.deadline_seconds()),
+                times: None,
+            },
             request,
         })
+    }
+
+    /// The owner owes the update an answer in its owner's name and, behind a handoff, in its
+    /// successor's.
+    fn owe(&self, prepared: &Prepared) {
+        for (name, instruction) in &prepared.instructions {
+            let id = &prepared.update.id;
+            self.owner.owe(id, name, instruction, prepared.after);
+        }
     }
 
     /// Sends each prepared update at its moment of the schedule counted from `start`, whatever
@@ -316,19 +331,14 @@ impl Driver {
             if late_send.is_none() && late(scheduled, sent, bound) {
                 late_send = Some((&update.update.id, sent - scheduled));
             }
-            sends.push(tokio::spawn(start_one(
-                self.client.clone(),
-                update.request.clone(),
-            )));
+            self.owe(update);
+            let request = update.request.clone();
+            sends.push(tokio::spawn(start_one(self.client.clone(), request)));
         }
         for (update, send) in prepared.iter().zip(sends) {
             let started = send.await.map_err(|e| Fault(e.to_string()))?;
-            started.map_err(|e| {
-                Fault(format!(
-                    "update {}: it did not start: {e}",
-                    update.update.id
-                ))
-            })?;
+            let id = &update.update.id;
+            started.map_err(|e| Fault(format!("update {id}: it did not start: {e}")))?;
         }
         match late_send {
             Some((id, by)) => Err(Fault(format!(
@@ -341,72 +351,64 @@ impl Driver {
         }
     }
 
-    /// Waits until every update has its result file, or until `until`.
-    async fn wait(&self, updates: &[Update], until: Instant) {
+    /// Waits until every update has its result file, or until `until`; a worker that ends on
+    /// the way is a fault.
+    async fn wait(&mut self, updates: &[Update], until: Instant) -> Result<(), Fault> {
         while Instant::now() < until && !updates.iter().all(|update| update.result.exists()) {
+            let worker = &mut self.worker.as_mut().expect("the run's worker").0;
+            if let Ok(Some(status)) = worker.try_wait() {
+                return Err(Fault(format!("the worker ended, {status}")));
+            }
             tokio::time::sleep(POLL).await;
         }
+        Ok(())
     }
 
-    /// Reads each update's times from its workflow's history.
-    async fn histories(&self, updates: &mut [Update]) {
-        for update in updates {
-            update.times = self.times(&update.id).await;
-        }
-    }
-
-    async fn times(&self, id: &str) -> Option<Times> {
+    async fn history(&self, id: &str) -> Result<Vec<HistoryEvent>, String> {
         let handle = self.client.get_workflow_handle::<DashboardUpdate>(id);
         let options = WorkflowFetchHistoryOptions::default();
-        let events = handle.fetch_history(options).into_events().await.ok()?;
-        let at = |event: &HistoryEvent| SystemTime::try_from(event.event_time?).ok();
-        let of = |kind| {
-            events
-                .iter()
-                .filter(move |event| event.event_type() == kind)
-        };
-        let accepted = of(EventType::WorkflowExecutionStarted).find_map(at)?;
-        let tasks = of(EventType::WorkflowTaskStarted).filter_map(at).collect();
-        let reply = ActivityDefinition::name(&Activities::reply);
-        let scheduled: Vec<i64> = events
-            .iter()
-            .filter(|event| {
-                matches!(&event.attributes,
-                    Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled))
-                    if scheduled.activity_type.as_ref().is_some_and(|kind| kind.name == reply))
-            })
-            .map(|event| event.event_id)
-            .collect();
-        let replied = events
-            .iter()
-            .filter(|event| {
-                matches!(&event.attributes,
-                    Some(Attributes::ActivityTaskCompletedEventAttributes(completed))
-                    if scheduled.contains(&completed.scheduled_event_id))
-            })
-            .filter_map(at)
-            .next_back();
-        Some(Times {
-            accepted,
-            tasks,
-            replied,
-        })
+        let events = handle.fetch_history(options).into_events().await;
+        events.map_err(|e| e.to_string())
+    }
+
+    /// Reads each update's times from its workflow's history. The reply links its result file
+    /// ahead of reporting its completion, so an update with a result is read again until its
+    /// history records the reply, or until `until`.
+    async fn histories(&self, updates: &mut [Update], until: Instant) -> Result<(), Fault> {
+        for update in updates {
+            loop {
+                let read = self.history(&update.id).await;
+                let times = read.as_deref().ok().and_then(times);
+                let replied = times.as_ref().is_some_and(|t| t.replied.is_some());
+                if replied || !update.result.exists() || Instant::now() >= until {
+                    if let Err(e) = read {
+                        let id = &update.id;
+                        return Err(Fault(format!(
+                            "update {id}: its history does not read: {e}"
+                        )));
+                    }
+                    update.times = times;
+                    break;
+                }
+                tokio::time::sleep(POLL).await;
+            }
+        }
+        Ok(())
     }
 
     /// The update ahead of the arrivals, which warms the run and stands outside its figures: it
     /// must complete.
-    async fn warm(&self, after: Duration) -> Result<(), Fault> {
+    async fn warm(&mut self, after: Duration) -> Result<(), Fault> {
         let warm = self.prepare("warm", 0, after)?;
+        self.owe(&warm);
         start_one(self.client.clone(), warm.request.clone())
             .await
-            .map_err(|e| Fault(format!("the warm update did not start: {e}")))?;
-        let until = Instant::now() + warm.update.deadline + Duration::from_secs(GRACE_SECONDS);
-        self.wait(std::slice::from_ref(&warm.update), until).await;
+            .map_err(|e| Fault(format!("update warm: it did not start: {e}")))?;
+        let until = last_wait(std::slice::from_ref(&warm));
+        self.wait(std::slice::from_ref(&warm.update), until).await?;
         match oracle(std::slice::from_ref(&warm.update))?.first() {
             Some((Outcome::Completed, _)) => Ok(()),
-            _ => Err(Fault(
-                "update warm: the warm update did not complete".into(),
-            )),
+            _ => Err(Fault("update warm: it did not complete".into())),
         }
     }
 
@@ -424,173 +426,56 @@ async fn start_one(client: Client, request: Request) -> Result<(), String> {
     let options = WorkflowStartOptions::new(TASK_QUEUE, request.id())
         .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
         .build();
-    client
-        .start_workflow(DashboardUpdate::run, request, options)
-        .await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    let started = client.start_workflow(DashboardUpdate::run, request, options);
+    started.await.map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// The names of the three groups a run reads in `/proc`, in the order of every reading.
-pub const GROUPS: [&str; 3] = ["worker", "server", "database"];
-
-/// Linux reports a process's times in clock ticks of 1/100 second to every user program.
-const TICK_MS: f64 = 10.0;
-
-/// The server's process id and the database's postmaster, as `./check.sh` hands them to its
-/// command in `FACTORY_RUNTIME_SERVER_PID` and `FACTORY_RUNTIME_CLUSTER`, whose `postmaster.pid`
-/// names the postmaster first.
-pub struct Stack {
-    server: u32,
-    postmaster: u32,
+/// The moment of an event, on the server's clock.
+fn at(event: &HistoryEvent) -> Option<SystemTime> {
+    SystemTime::try_from(event.event_time?).ok()
 }
 
-impl Stack {
-    pub fn from_env() -> Result<Stack, Fault> {
-        let var = |name: &str| {
-            std::env::var(name).map_err(|_| Fault(format!("{name} is unset: run under ./bench.sh")))
-        };
-        let pid = |text: &str, what: &str| {
-            text.trim()
-                .parse()
-                .map_err(|_| Fault(format!("{what} names no process id")))
-        };
-        let server = pid(
-            &var("FACTORY_RUNTIME_SERVER_PID")?,
-            "FACTORY_RUNTIME_SERVER_PID",
-        )?;
-        let cluster = PathBuf::from(var("FACTORY_RUNTIME_CLUSTER")?);
-        let text = fs::read_to_string(cluster.join("postmaster.pid"))
-            .map_err(|e| Fault(format!("the cluster's postmaster.pid does not read: {e}")))?;
-        let postmaster = pid(text.lines().next().unwrap_or(""), "postmaster.pid")?;
-        Ok(Stack { server, postmaster })
-    }
-
-    fn roots(&self, worker: u32) -> [u32; 3] {
-        [worker, self.server, self.postmaster]
-    }
+/// The moment the history records the last completion of an activity of the type `activity`.
+fn completed(events: &[HistoryEvent], activity: &str) -> Option<SystemTime> {
+    let scheduled: Vec<i64> = events
+        .iter()
+        .filter(|event| {
+            matches!(&event.attributes,
+                Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled))
+                if scheduled.activity_type.as_ref().is_some_and(|kind| kind.name == activity))
+        })
+        .map(|event| event.event_id)
+        .collect();
+    events
+        .iter()
+        .filter(|event| {
+            matches!(&event.attributes,
+                Some(Attributes::ActivityTaskCompletedEventAttributes(done))
+                if scheduled.contains(&done.scheduled_event_id))
+        })
+        .filter_map(at)
+        .next_back()
 }
 
-/// Each process of the host, by its id: its parent's id and its user and system time, that of
-/// its ended children included, in ticks.
-fn processes() -> HashMap<u32, (u32, u64)> {
-    let mut table = HashMap::new();
-    for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse().ok())
-        else {
-            continue;
-        };
-        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
-            continue;
-        };
-        // The fields behind the command's closing parenthesis, from the state on: the parent's
-        // id is the second, utime, stime, cutime and cstime the twelfth to the fifteenth.
-        let Some((_, rest)) = stat.rsplit_once(')') else {
-            continue;
-        };
-        let fields: Vec<&str> = rest.split_whitespace().collect();
-        let number = |at: usize| {
-            fields
-                .get(at)
-                .and_then(|f| f.parse::<u64>().ok())
-                .unwrap_or(0)
-        };
-        let ticks = number(11) + number(12) + number(13) + number(14);
-        table.insert(pid, (number(1) as u32, ticks));
-    }
-    table
-}
-
-/// The group of `root`: the process and its descendants.
-fn members(table: &HashMap<u32, (u32, u64)>, root: u32) -> Vec<u32> {
-    let mut group = vec![root];
-    let mut at = 0;
-    while at < group.len() {
-        let parent = group[at];
-        group.extend(
-            table
-                .iter()
-                .filter(|(_, (ppid, _))| *ppid == parent)
-                .map(|(pid, _)| *pid),
-        );
-        at += 1;
-    }
-    group.retain(|pid| table.contains_key(pid));
-    group
-}
-
-/// The CPU time of each group, in milliseconds.
-fn cpu_ms(roots: [u32; 3]) -> [f64; 3] {
-    let table = processes();
-    roots.map(|root| {
-        let ticks: u64 = members(&table, root).iter().map(|pid| table[pid].1).sum();
-        ticks as f64 * TICK_MS
-    })
-}
-
-/// The summed proportional set size of each group, in KiB.
-fn pss_kib(roots: [u32; 3]) -> [u64; 3] {
-    let table = processes();
-    roots.map(|root| {
-        members(&table, root)
+/// An update's times from its history: its acceptance, its workflow tasks and its reply.
+fn times(events: &[HistoryEvent]) -> Option<Times> {
+    let of = |kind| {
+        events
             .iter()
-            .filter_map(|pid| fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).ok())
-            .filter_map(|text| {
-                let line = text.lines().find(|line| line.starts_with("Pss:"))?;
-                line.split_whitespace().nth(1)?.parse::<u64>().ok()
-            })
-            .sum()
+            .filter(move |event| event.event_type() == kind)
+    };
+    Some(Times {
+        accepted: of(EventType::WorkflowExecutionStarted).find_map(at)?,
+        tasks: of(EventType::WorkflowTaskStarted).filter_map(at).collect(),
+        replied: completed(events, ActivityDefinition::name(&Activities::reply)),
     })
 }
 
-/// The readings of a window: each group's CPU time from its start, and the peak of its memory,
-/// sampled each second on a thread of its own.
-struct Meter {
-    roots: [u32; 3],
-    before: [f64; 3],
-    stop: Arc<AtomicBool>,
-    thread: std::thread::JoinHandle<[u64; 3]>,
-}
-
-impl Meter {
-    fn start(roots: [u32; 3]) -> Meter {
-        let before = cpu_ms(roots);
-        let stop: Arc<AtomicBool> = Arc::default();
-        let stopped = stop.clone();
-        let thread = std::thread::spawn(move || {
-            let mut peak = [0; 3];
-            loop {
-                for (peak, now) in peak.iter_mut().zip(pss_kib(roots)) {
-                    *peak = (*peak).max(now);
-                }
-                let next = Instant::now() + Duration::from_secs(1);
-                while Instant::now() < next {
-                    if stopped.load(Ordering::SeqCst) {
-                        return peak;
-                    }
-                    std::thread::sleep(POLL);
-                }
-            }
-        });
-        Meter {
-            roots,
-            before,
-            stop,
-            thread,
-        }
-    }
-
-    /// Each group's CPU time over the window in milliseconds, and its peak memory in MiB.
-    fn finish(self) -> ([f64; 3], [f64; 3]) {
-        let after = cpu_ms(self.roots);
-        self.stop.store(true, Ordering::SeqCst);
-        let peak = self.thread.join().unwrap_or([0; 3]);
-        let mib = peak.map(|kib| kib as f64 / 1024.0);
-        (std::array::from_fn(|at| after[at] - self.before[at]), mib)
-    }
+/// The latest moment a run waits for its updates' results: the grace behind the latest request
+/// deadline it started.
+fn last_wait(prepared: &[Prepared]) -> Instant {
+    let deadline = prepared.iter().map(|p| p.update.deadline).max();
+    Instant::now() + deadline.unwrap_or_default() + Duration::from_secs(GRACE_SECONDS)
 }
 
 /// The arrivals of a run: `count` of them one `interval` apart from its start, over an arrival
@@ -605,19 +490,8 @@ pub struct Arrivals {
 /// The lead from the last update laid to the first send.
 const LEAD: Duration = Duration::from_millis(50);
 
-/// The latest moment a run waits for its updates' results: the grace behind the latest request
-/// deadline it started.
-fn last_wait(prepared: &[Prepared]) -> Instant {
-    let deadline = prepared
-        .iter()
-        .map(|p| p.update.deadline)
-        .max()
-        .unwrap_or_default();
-    Instant::now() + deadline + Duration::from_secs(GRACE_SECONDS)
-}
-
-/// The load scenario: open arrivals with the groups' CPU time and memory read from the first
-/// arrival to the last result, where `stack` is given; it returns the run's line.
+/// The load scenario: open arrivals, with the groups' CPU time and memory read from the first
+/// arrival to the last result where `stack` is given; it returns the run's line.
 pub async fn load(
     namespace: &str,
     example: &Path,
@@ -625,26 +499,21 @@ pub async fn load(
     stack: Option<&Stack>,
     parameters: Value,
 ) -> Result<String, Fault> {
-    let driver = Driver::new(namespace, example).await?;
+    let mut driver = Driver::new(namespace, example).await?;
     driver.warm(arrivals.answer).await?;
     let prepared = driver.prepare_all(arrivals.count, arrivals.answer)?;
-    let start = Instant::now() + LEAD;
-    tokio::time::sleep_until(start.into()).await;
-    let started = SystemTime::now();
-    let meter = stack.map(|stack| Meter::start(stack.roots(driver.worker_pid())));
+    let roots = stack.map(|stack| stack.roots(driver.worker_pid()));
+    let meter = roots.map(Meter::start).transpose()?;
+    let (start, started) = (Instant::now() + LEAD, SystemTime::now() + LEAD);
+    let bound = Duration::from_millis(LATE_MS);
     driver
-        .send(
-            &prepared,
-            arrivals.interval,
-            Duration::from_millis(LATE_MS),
-            start,
-        )
+        .send(&prepared, arrivals.interval, bound, start)
         .await?;
     let until = last_wait(&prepared);
     let mut updates: Vec<Update> = prepared.into_iter().map(|p| p.update).collect();
-    driver.wait(&updates, until).await;
-    let readings = meter.map(Meter::finish);
-    driver.histories(&mut updates).await;
+    driver.wait(&updates, until).await?;
+    let readings = meter.map(Meter::finish).transpose()?;
+    driver.histories(&mut updates, until).await?;
     let mut figures = Map::new();
     let mut cpu = Vec::new();
     if let Some((cpu_ms, peak)) = readings {
@@ -654,12 +523,12 @@ pub async fn load(
             cpu.push((*group, cpu_ms[at]));
         }
     }
+    let end = started + arrivals.window;
     line(&Run {
-        scenario: "load",
         parameters,
         kind: Kind::Load {
             start: started,
-            end: started + arrivals.window,
+            end,
         },
         updates,
         figures,
@@ -668,8 +537,9 @@ pub async fn load(
 }
 
 /// The idle scenario: one update open and unanswered, its deadlines `seconds` behind the
-/// example's, read over `seconds` from its instruction's appearance, at whose end the owner
-/// answers; it returns the run's line.
+/// example's, read over `seconds` from its instruction's appearance. The owner is held over the
+/// window, so its answer and what the answer starts stand behind the readings; then it answers,
+/// and the run ends as any run does. It returns the run's line.
 pub async fn idle(
     namespace: &str,
     example: &Path,
@@ -677,16 +547,19 @@ pub async fn idle(
     stack: &Stack,
     parameters: Value,
 ) -> Result<String, Fault> {
-    let driver = Driver::new(namespace, example).await?;
+    let mut driver = Driver::new(namespace, example).await?;
     driver.warm(Duration::from_millis(LOAD_ANSWER_MS)).await?;
     let window = Duration::from_secs(seconds);
     let open = driver.prepare("idle", seconds, window)?;
+    driver.owner.hold(true);
+    driver.owe(&open);
     start_one(driver.client.clone(), open.request.clone())
         .await
         .map_err(|e| Fault(format!("update idle: it did not start: {e}")))?;
     let until = last_wait(std::slice::from_ref(&open));
+    let instruction = &open.instructions[0].1;
     let appeared = loop {
-        if let Ok(at) = fs::metadata(&open.instruction).and_then(|m| m.modified()) {
+        if let Ok(at) = fs::metadata(instruction).and_then(|m| m.modified()) {
             break at;
         }
         if Instant::now() >= until {
@@ -694,22 +567,20 @@ pub async fn idle(
         }
         tokio::time::sleep(POLL).await;
     };
-    let meter = Meter::start(stack.roots(driver.worker_pid()));
-    let left = (appeared + window)
-        .duration_since(SystemTime::now())
-        .unwrap_or_default();
-    tokio::time::sleep(left).await;
-    let (cpu_ms, peak) = meter.finish();
+    let meter = Meter::start(stack.roots(driver.worker_pid()))?;
+    let left = (appeared + window).duration_since(SystemTime::now());
+    tokio::time::sleep(left.unwrap_or_default()).await;
+    let (cpu_ms, peak) = meter.finish()?;
+    driver.owner.hold(false);
     let mut updates = vec![open.update];
-    driver.wait(&updates, until).await;
-    driver.histories(&mut updates).await;
+    driver.wait(&updates, until).await?;
+    driver.histories(&mut updates, until).await?;
     let mut figures = Map::new();
     for (at, group) in GROUPS.iter().enumerate() {
         figures.insert(format!("{group}_idle_cpu_s"), json!(cpu_ms[at] / 1e3));
         figures.insert(format!("{group}_peak_mib"), json!(peak[at]));
     }
     line(&Run {
-        scenario: "idle",
         parameters,
         kind: Kind::Idle,
         updates,
@@ -718,10 +589,11 @@ pub async fn idle(
     })
 }
 
-/// The recovery scenario: at the arrival window's end the owner holds its answers until every
-/// update stands in its assignment with its instruction laid or has its result, so the updates
-/// open at the kill are open in the assignment; then the worker is killed by its process id and
-/// the next one started at once, and the owner answers again. It returns the run's line.
+/// The recovery scenario: at the arrival window's end the owner holds its answers until the
+/// history of every update records its reply's completion, or its instruction's and no answer
+/// went, so every update open at the kill is open in its assignment and no activity is open on
+/// the worker. Then the worker is killed by its process id, the next one starts at once, and the
+/// owner answers again. It returns the run's line.
 pub async fn recovery(
     namespace: &str,
     example: &Path,
@@ -732,21 +604,28 @@ pub async fn recovery(
     driver.warm(arrivals.answer).await?;
     let prepared = driver.prepare_all(arrivals.count, arrivals.answer)?;
     let start = Instant::now() + LEAD;
+    let bound = Duration::from_millis(LATE_MS);
     driver
-        .send(
-            &prepared,
-            arrivals.interval,
-            Duration::from_millis(LATE_MS),
-            start,
-        )
+        .send(&prepared, arrivals.interval, bound, start)
         .await?;
     tokio::time::sleep_until((start + arrivals.window).into()).await;
     driver.owner.hold(true);
     let until = last_wait(&prepared);
-    let settled = |p: &Prepared| {
-        p.update.result.exists() || (p.instruction.exists() && !driver.owner.answered(&p.update.id))
-    };
-    while Instant::now() < until && !prepared.iter().all(settled) {
+    let reply = ActivityDefinition::name(&Activities::reply);
+    let assign = ActivityDefinition::name(&Activities::assign);
+    let mut settled = vec![false; prepared.len()];
+    while settled.contains(&false) && Instant::now() < until {
+        for (at, update) in prepared.iter().enumerate() {
+            if settled[at] {
+                continue;
+            }
+            let Ok(events) = driver.history(&update.update.id).await else {
+                continue;
+            };
+            let waits =
+                completed(&events, assign).is_some() && !driver.owner.answered(&update.update.id);
+            settled[at] = completed(&events, reply).is_some() || waits;
+        }
         tokio::time::sleep(POLL).await;
     }
     let kill = SystemTime::now();
@@ -757,10 +636,9 @@ pub async fn recovery(
     driver.start_worker()?;
     driver.owner.hold(false);
     let mut updates: Vec<Update> = prepared.into_iter().map(|p| p.update).collect();
-    driver.wait(&updates, until).await;
-    driver.histories(&mut updates).await;
+    driver.wait(&updates, until).await?;
+    driver.histories(&mut updates, until).await?;
     line(&Run {
-        scenario: "recovery",
         parameters,
         kind: Kind::Recovery { kill, open },
         updates,

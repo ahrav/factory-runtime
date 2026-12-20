@@ -6,22 +6,27 @@
 # there, and the program runs the two arms by turns. A revision with no workload is refused.
 set -euo pipefail
 
+fail() {
+    echo "bench.sh: $*" >&2
+    exit 1
+}
+
+# The caller's relative paths are read against the caller's directory, before the cd, and
+# ./check.sh gets them absolute.
 CACHE=${FACTORY_RUNTIME_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/factory-runtime}
 case $CACHE in /*) ;; *) CACHE=$PWD/$CACHE ;; esac
-# The example's directory, where given relative, is the caller's, read before the cd.
+export FACTORY_RUNTIME_CACHE=$CACHE
+case ${TMPDIR:-} in /* | '') ;; *) export TMPDIR=$PWD/$TMPDIR ;; esac
+case ${RUSTC:-} in /* | '') ;; */*) export RUSTC=$PWD/$RUSTC ;; esac
 args=("$@")
-for ((at = 1; at < ${#args[@]}; at++)); do
-    if [ "${args[at - 1]}" = --example ]; then
+for ((at = 0; at < ${#args[@]}; at++)); do
+    [ "${args[at]}" != --against ] || [ "$at" -eq 0 ] || fail "--against goes first"
+    if [ "$at" -gt 0 ] && [ "${args[at - 1]}" = --example ]; then
         case ${args[at]} in /*) ;; *) args[at]=$PWD/${args[at]} ;; esac
     fi
 done
 set -- "${args[@]}"
 cd "$(dirname "$0")"
-
-fail() {
-    echo "bench.sh: $*" >&2
-    exit 1
-}
 
 base=()
 if [ "${1:-}" = --against ]; then
@@ -42,10 +47,12 @@ if [ "${1:-}" = --against ]; then
         trap - EXIT
     fi
     # The base arm's harness, built in its own tree, where its build stays; a target directory
-    # of the caller's would hold one binary for both arms.
+    # of the caller's would hold one binary for both arms. The diagnostics go to the error
+    # stream.
     program=$(cd "$tree" && CARGO_TARGET_DIR=$tree/target cargo bench --locked --bench workload \
-        --no-run --message-format=json |
-        grep -F '"kind":["bench"]' | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -n 1)
+        --no-run --message-format=json-render-diagnostics |
+        grep -F '"kind":["bench"]' | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -n 1) ||
+        fail "the workload of $commit did not build"
     [ -n "$program" ] || fail "the workload of $commit did not build"
     base=(--base "$commit" --base-run "$program")
 fi

@@ -25,7 +25,7 @@ tokio = { version = "1.54.2", features = ["time"] }
 [profile.dev]
 debug = "line-tables-only"
 
-# The end-to-end workload of ./bench.sh; cargo test runs no bench target.
+# The end-to-end workload of ./bench.sh, which cargo test does not run.
 [[bench]]
 name = "workload"
 path = "benches/workload/main.rs"

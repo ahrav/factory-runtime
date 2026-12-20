@@ -27,8 +27,10 @@ names the example's directory, the tree's `examples/dashboard-update` by default
 is the example's request with an id and a directory of its own and with the request's target,
 written as a file, read by the request reader and started as `request` starts it; its
 deadlines stay the example's. A scripted owner answers each update by the signal that `answer`
-sends, a stated time behind its instruction file's appearance. Requests and answers go by the
-library calls behind `request` and `answer` on one client. No agent and no model is called.
+sends, a stated time behind its instruction file's appearance, in the owner's name and, behind
+a handoff, in the successor's. Requests and answers go by the library calls behind `request`
+and `answer` on one client. No agent and no model is called. A run works in a directory of its
+own under the scratch directory of `./check.sh`, which the teardown removes.
 
 One update ahead of the arrivals warms each run, must complete, and stands outside the figures.
 
@@ -58,11 +60,12 @@ or sets another.
 - **`load`**, the default: the arrivals at the rate over the window.
 - **`idle`**, the cost of one campaign at rest: the stack and one worker with one update open
   and unanswered, its deadlines the window behind the example's, read over the window from its
-  instruction's appearance. At the window's end the owner answers, and the run ends as any run
-  does.
+  instruction's appearance. The owner is held over the window; at its end the owner answers,
+  and the run ends as any run does.
 - **`recovery`**: the arrivals at the recovery's rate over its window. At the window's end the
-  owner holds its answers until every update has its instruction laid or its result, so every
-  update open at the kill is open in its assignment; then the worker is killed by its process
+  owner holds its answers until the history of every update records its reply's completion, or
+  its instruction's with no answer sent, so every update open at the kill is open in its
+  assignment and no activity is open on the worker; then the worker is killed by its process
   id, the next one starts at once, and the owner answers again. The run reads the times from
   the kill to the first workflow task started behind it and to the last result of the updates
   open at the kill, each of which must end `completed` with its line once. The report states
@@ -93,9 +96,9 @@ does.
 CPU time and memory are read from `/proc` for three groups: the worker, the server, and the
 database's postmaster, each with its descendants. CPU time is the group's user and system time,
 that of its ended children included, from the first arrival to the last result, in `load` also
-for each verified completion, and over the window in `idle`. Memory is the peak of the group's
-summed proportional set size, sampled each second. One stack serves every run of a command, so
-a report states the order of its runs.
+for each verified completion, that is each `completed` update, and over the window in `idle`.
+Memory is the peak of the group's summed proportional set size, sampled each second. One stack
+serves every run of a command, so a report states the order of its runs.
 
 ## The report
 
@@ -122,9 +125,9 @@ the greater is the worse, and verified completions a second, where the smaller i
 prints the counts for both arms and judges none. Where the arms' ranges of a judged figure do not
 overlap and their medians differ by more than the threshold, the figure reads `slower` if the
 head's median stands on the worse side and `faster` otherwise. Else it reads `inconclusive`, as
-it does with fewer runs an arm than a report takes. The threshold is a tenth of the base arm's
-median, a working value held against the spread of the head compared with itself: the first
-baseline sets it where that comparison reads a difference.
+it does with fewer than 5 runs an arm, whatever `--runs` says. The threshold is a tenth of the
+base arm's median, a working value held against the spread of the head compared with itself:
+the first baseline sets it where that comparison reads a difference.
 
 ## The budget
 

@@ -44,7 +44,7 @@ pub struct Update {
     pub times: Option<Times>,
 }
 
-/// What a scenario adds to the line.
+/// A scenario, with what it adds to the line.
 #[derive(Clone, Debug)]
 pub enum Kind {
     /// The arrival window; its figures are the delays and the verified completions a second.
@@ -55,11 +55,21 @@ pub enum Kind {
     Recovery { kill: SystemTime, open: Vec<usize> },
 }
 
+impl Kind {
+    /// The scenario's name, as the line and the command's `--scenario` spell it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Kind::Load { .. } => "load",
+            Kind::Idle => "idle",
+            Kind::Recovery { .. } => "recovery",
+        }
+    }
+}
+
 /// A run as the driver saw it. `figures` holds those the driver read itself, such as the CPU
-/// time and the peak memory of each group; `cpu_ms` names the groups' CPU time over the window,
-/// which the line divides by the verified completions.
+/// time and the peak memory of each group; `cpu_ms` names the groups' CPU time from the first
+/// arrival to the last result, which the line divides by the completed updates.
 pub struct Run {
-    pub scenario: &'static str,
     pub parameters: Value,
     pub kind: Kind,
     pub updates: Vec<Update>,
@@ -67,9 +77,9 @@ pub struct Run {
     pub cpu_ms: Vec<(&'static str, f64)>,
 }
 
-/// How each update ended, by the files: every update started has its one result, naming its
-/// request, and every `completed` one has its line exactly once in its target. A failed or
-/// timed-out update's target is asked nothing.
+/// How each update ended, by the files, with its result's time: every update started has its
+/// one result, naming its request, and every `completed` one has its line exactly once in its
+/// target. A failed or timed-out update's target is asked nothing.
 pub fn oracle(updates: &[Update]) -> Result<Vec<(Outcome, SystemTime)>, Fault> {
     updates
         .iter()
@@ -105,47 +115,41 @@ pub fn oracle(updates: &[Update]) -> Result<Vec<(Outcome, SystemTime)>, Fault> {
 /// The run's line of JSON, or the fault that leaves it with no figure.
 pub fn line(run: &Run) -> Result<String, Fault> {
     let outcomes = oracle(&run.updates)?;
+    // Each update's acceptance, its first workflow task and its reply's completion.
     let mut times = Vec::new();
     for update in &run.updates {
-        let found = update.times.as_ref().filter(|t| t.replied.is_some());
-        let found =
-            found.ok_or_else(|| Fault(format!("update {}: no reply in its history", update.id)))?;
-        times.push(found);
+        let found = update.times.as_ref().and_then(|t| {
+            let replied = t.replied?;
+            Some((t.accepted, t.tasks.first().copied()?, replied, &t.tasks))
+        });
+        let no_reply = || Fault(format!("update {}: no reply in its history", update.id));
+        times.push(found.ok_or_else(no_reply)?);
     }
     let ends: Vec<Ended> = outcomes
         .iter()
         .zip(&run.updates)
         .zip(&times)
-        .map(|(((outcome, written), update), t)| {
-            ended(*outcome, *written, t.accepted, update.deadline)
-        })
+        .map(|(((outcome, written), update), t)| ended(*outcome, *written, t.0, update.deadline))
         .collect();
     let count = |kind| ends.iter().filter(|e| **e == kind).count();
+    let completed = count(Ended::Completed);
     let mut counts = json!({
         "started": run.updates.len(),
-        "completed": count(Ended::Completed),
+        "completed": completed,
         "failed": count(Ended::Failed),
         "timed_out": count(Ended::TimedOut),
     });
     let mut figures = run.figures.clone();
-    let ms = |d: Duration| d.as_secs_f64() * 1e3;
-    let since =
-        |later: SystemTime, earlier: SystemTime| later.duration_since(earlier).unwrap_or_default();
+    let since = |later: SystemTime, earlier: SystemTime| {
+        later
+            .duration_since(earlier)
+            .unwrap_or_default()
+            .as_secs_f64()
+    };
     match &run.kind {
         Kind::Load { start, end } => {
-            let queue: Vec<f64> = times
-                .iter()
-                .map(|t| {
-                    ms(since(
-                        t.tasks.first().copied().unwrap_or(t.accepted),
-                        t.accepted,
-                    ))
-                })
-                .collect();
-            let latency: Vec<f64> = times
-                .iter()
-                .map(|t| ms(since(t.replied.unwrap_or(t.accepted), t.accepted)))
-                .collect();
+            let queue: Vec<f64> = times.iter().map(|t| since(t.1, t.0) * 1e3).collect();
+            let latency: Vec<f64> = times.iter().map(|t| since(t.2, t.0) * 1e3).collect();
             for (name, values) in [("queue_delay", &queue), ("latency", &latency)] {
                 for (rank, label) in [(50, "median"), (95, "p95")] {
                     let value = nearest_rank(values, rank).map_or(Value::Null, Value::from);
@@ -158,12 +162,8 @@ pub fn line(run: &Run) -> Result<String, Fault> {
                     *outcome == Outcome::Completed && written >= start && written <= end
                 })
                 .count();
-            let window = since(*end, *start).as_secs_f64();
-            figures.insert(
-                "verified_per_second".into(),
-                json!(verified as f64 / window),
-            );
-            let completed = count(Ended::Completed);
+            let per_second = verified as f64 / since(*end, *start);
+            figures.insert("verified_per_second".into(), json!(per_second));
             for (group, cpu) in &run.cpu_ms {
                 let each = (completed > 0).then(|| cpu / completed as f64);
                 figures.insert(format!("{group}_cpu_per_completion_ms"), json!(each));
@@ -176,33 +176,26 @@ pub fn line(run: &Run) -> Result<String, Fault> {
             }
             for &at in open {
                 if outcomes[at].0 != Outcome::Completed {
-                    return Err(Fault(format!(
-                        "update {}: open at the kill, it did not end completed",
-                        run.updates[at].id
-                    )));
+                    let id = &run.updates[at].id;
+                    let fault = format!("update {id}: open at the kill, it did not end completed");
+                    return Err(Fault(fault));
                 }
             }
             let first = times
                 .iter()
-                .flat_map(|t| t.tasks.iter().copied())
+                .flat_map(|t| t.3.iter().copied())
                 .filter(|task| task > kill)
                 .min()
                 .ok_or_else(|| Fault("no workflow task started behind the kill".into()))?;
             let last = open.iter().map(|&at| outcomes[at].1).max().unwrap_or(*kill);
-            figures.insert(
-                "recovery_first_task_s".into(),
-                json!(since(first, *kill).as_secs_f64()),
-            );
-            figures.insert(
-                "recovery_last_result_s".into(),
-                json!(since(last, *kill).as_secs_f64()),
-            );
+            figures.insert("recovery_first_task_s".into(), json!(since(first, *kill)));
+            figures.insert("recovery_last_result_s".into(), json!(since(last, *kill)));
             counts["open_at_kill"] = json!(open.len());
         }
     }
     let line = json!({
         "workload": WORKLOAD,
-        "scenario": run.scenario,
+        "scenario": run.kind.name(),
         "parameters": run.parameters,
         "counts": counts,
         "figures": figures,
