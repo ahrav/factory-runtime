@@ -13,13 +13,13 @@ const FILES: [&str; 4] = [
     "docs/VERSIONS.md",
 ];
 
+/// Builds the case's copy of the files in a new directory under Cargo's per-package test
+/// directory. `create_dir` fails on a directory that stands, so no earlier one is reused.
 fn copy(case: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "factory-runtime-pins-{}-{case}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(dir.join("docs")).expect("the copy's directory");
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("pins-{}-{case}", std::process::id()));
+    fs::create_dir(&dir).expect("a new directory for the copy");
+    fs::create_dir(dir.join("docs")).expect("the copy's docs directory");
     let tree = Path::new(env!("CARGO_MANIFEST_DIR"));
     for file in FILES {
         fs::copy(tree.join(file), dir.join(file)).expect("the copy of a file");
