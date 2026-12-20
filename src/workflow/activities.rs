@@ -164,19 +164,21 @@ fn stage_directory(request: &Request, stage: &str) -> PathBuf {
 }
 
 /// `lay` preserves an existing file at `path` and returns `Ok(())` if its bytes match
-/// `text.as_bytes()`.
+/// `text.as_bytes()`. It reports a failed read of that file, and a temporary name it could not
+/// remove.
 fn lay(path: &Path, text: &str) -> Result<(), FormatError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| FormatError::io(parent, e))?;
     }
     let temporary = create_temporary(path, text)?;
     let linked = fs::hard_link(&temporary, path);
-    let _ = fs::remove_file(&temporary);
+    let removed = fs::remove_file(&temporary).map_err(|e| FormatError::io(&temporary, e));
     match linked {
-        Ok(()) => sync_directory(path),
+        Ok(()) => removed.and_then(|()| sync_directory(path)),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => match fs::read(path) {
-            Ok(bytes) if bytes == text.as_bytes() => Ok(()),
-            _ => Err(FormatError::stands(path)),
+            Ok(bytes) if bytes == text.as_bytes() => removed,
+            Ok(_) => Err(FormatError::stands(path)),
+            Err(e) => Err(FormatError::io(path, e)),
         },
         Err(e) => Err(FormatError::io(path, e)),
     }
@@ -227,6 +229,22 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["update-7.md", "update-7.md.tmp"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A standing name that cannot be read is reported by the read's error, not as standing.
+    #[test]
+    fn lay_reports_a_failed_read_of_a_standing_name() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-read-{}", std::process::id()));
+        let path = dir.join("update-8.md");
+        fs::create_dir_all(&path).unwrap();
+
+        let refused = lay(&path, "# Assignment\n").expect_err("a directory at the name");
+
+        assert!(
+            matches!(&refused, FormatError::Io { path: at, .. } if *at == path),
+            "{refused:?}"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 }
