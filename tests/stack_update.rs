@@ -4,9 +4,11 @@
 //! from the dashboard target, the result file, the instruction files and the workflow's state as
 //! the client reads it.
 //!
-//! The cases run one at a time, by one lock, since every worker polls the one task queue. Each
-//! wait of a case ends at the latest moment its expectation allows, counted from the request's
-//! start by the request's own deadlines; the cases set no time bound of their own.
+//! Each case registers a namespace of its own and hands it to its `worker`, `request` and
+//! `answer` in `TEMPORAL_NAMESPACE`, so a case is alone on the one task queue and the cases run
+//! side by side. Each wait of a case ends at the latest moment its expectation allows, counted
+//! from the request's start by the request's own deadlines; the cases set no time bound of their
+//! own, and the one made delay is case 5's, ahead of its worker's start.
 
 mod common;
 mod support;
@@ -15,7 +17,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime};
-use tokio::sync::{Mutex, MutexGuard};
 
 use common::{example, TempDir};
 use factory_runtime::update::{Outcome, Request, Stage, UpdateResult};
@@ -28,10 +29,6 @@ use temporalio_common::protos::temporal::api::history::v1::history_event::Attrib
 use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
 use temporalio_common::ActivityDefinition;
 
-/// Held by the case that runs. A case that fails releases it as it unwinds, so the next case
-/// takes it also behind a failed one.
-static CASES: Mutex<()> = Mutex::const_new(());
-
 /// The dashboard target as the cases lay it down, with a line of another request.
 const DASHBOARD: &str = "# Dashboard\n\n- Show the open incidents (request earlier-update)\n";
 
@@ -41,15 +38,15 @@ const CHANGE: &str = "Show the count of builds that passed this week";
 /// How often a wait looks again.
 const POLL: Duration = Duration::from_millis(100);
 
-/// A child process of a case. Dropping it ends the process by the id it was started with and
-/// reaps it, on every exit of the case, a failed assertion among them.
+/// A child process of a case, in the case's namespace. Dropping it ends the process by the id it
+/// was started with and reaps it, on every exit of the case, a failed assertion among them.
 struct Process {
     name: String,
     child: Child,
 }
 
 impl Process {
-    fn start(name: &str, dir: &Path, args: &[&str]) -> Process {
+    fn start(name: &str, dir: &Path, namespace: &str, args: &[&str]) -> Process {
         let log = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -57,6 +54,7 @@ impl Process {
             .expect("open a log");
         let child = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
             .current_dir(dir)
+            .env("TEMPORAL_NAMESPACE", namespace)
             .args(args)
             .stdin(Stdio::null())
             .stdout(log.try_clone().expect("share the log"))
@@ -88,21 +86,22 @@ impl Drop for Process {
     }
 }
 
-/// One case: its directory with the copy of the example, its worker, a client, and the lock.
-/// The fields drop in this order, so the worker ends ahead of its directory's removal and the
-/// lock passes on last.
+/// One case: its directory with the copy of the example, its worker, its namespace and a client
+/// bound to it. The fields drop in this order, so the worker ends ahead of its directory's
+/// removal.
 struct Case {
     worker: Option<Process>,
     dir: TempDir,
+    namespace: String,
     client: Client,
     applier: &'static str,
-    _lock: MutexGuard<'static, ()>,
 }
 
 impl Case {
-    /// Takes the lock, copies the shipped example with the dashboard target, writes `request`
-    /// over the shipped request where given, and starts the worker on the shipped verifier and
-    /// on `applier`, a script's text, where given, else on the shipped applier.
+    /// Copies the shipped example with the dashboard target, writes `request` over the shipped
+    /// request where given, registers the namespace of the request's id, and starts the worker on
+    /// the shipped verifier and on `applier`, a script's text, where given, else on the shipped
+    /// applier.
     async fn new(request: Option<&str>, applier: Option<&str>) -> Case {
         let mut case = Case::without_worker(request, applier).await;
         case.start_worker();
@@ -110,8 +109,6 @@ impl Case {
     }
 
     async fn without_worker(request: Option<&str>, applier: Option<&str>) -> Case {
-        let lock = CASES.lock().await;
-        let client = support::client().await;
         let dir = TempDir::new();
         for name in ["request.json", "apply.sh", "verify.sh"] {
             fs::copy(example(name), dir.path().join(name)).expect("copy the example");
@@ -128,12 +125,18 @@ impl Case {
             }
             None => "apply.sh",
         };
+        let id = Request::read(&dir.path().join("request.json"))
+            .expect("the case's request reads")
+            .id()
+            .to_owned();
+        let namespace = support::namespace(&id);
+        let client = support::client(&namespace).await;
         Case {
             worker: None,
             dir,
+            namespace,
             client,
             applier,
-            _lock: lock,
         }
     }
 
@@ -141,7 +144,11 @@ impl Case {
     fn start_worker(&mut self) {
         let apply = format!("sh {}", self.applier);
         let args = ["worker", "--apply", &apply, "--verify", "sh verify.sh"];
-        self.worker = Some(Process::start("worker", self.dir.path(), &args));
+        self.worker = Some(self.start("worker", &args));
+    }
+
+    fn start(&self, name: &str, args: &[&str]) -> Process {
+        Process::start(name, self.dir.path(), &self.namespace, args)
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -153,7 +160,7 @@ impl Case {
         let file = self.path("request.json");
         let file = file.to_str().expect("a UTF-8 path");
         let started = (Instant::now(), SystemTime::now());
-        let process = Process::start("request", self.dir.path(), &["request", file]);
+        let process = self.start("request", &["request", file]);
         (process, started.0, started.1)
     }
 
@@ -161,7 +168,7 @@ impl Case {
     /// `answer-<name>.log`.
     async fn answer(&self, id: &str, name: &str, until: Instant) -> ExitStatus {
         let args = ["answer", "--request", id, "--as", name];
-        Process::start(&format!("answer-{name}"), self.dir.path(), &args)
+        self.start(&format!("answer-{name}"), &args)
             .wait(until)
             .await
     }
@@ -270,17 +277,23 @@ impl Case {
             .status()
     }
 
-    /// The sleep target is the server-reported start time for workflow `id` plus `after`.
-    async fn sleep_behind_start(&self, id: &str, after: Duration, until: Instant) {
+    /// The workflow's start as the server reports it, once the server has accepted the request;
+    /// the case fails where it has not accepted it at `until`.
+    async fn accepted(&self, id: &str, until: Instant) -> SystemTime {
         let handle = self.client.get_workflow_handle::<DashboardUpdate>(id);
-        let start = loop {
+        loop {
             let described = handle.describe(WorkflowDescribeOptions::default()).await;
             if let Some(start) = described.ok().and_then(|described| described.start_time()) {
-                break start;
+                return start;
             }
             assert!(Instant::now() < until, "the workflow did not start in time");
             tokio::time::sleep(POLL).await;
-        };
+        }
+    }
+
+    /// The sleep target is the server-reported start time for workflow `id` plus `after`.
+    async fn sleep_behind_start(&self, id: &str, after: Duration, until: Instant) {
+        let start = self.accepted(id, until).await;
         let left = (start + after)
             .duration_since(SystemTime::now())
             .unwrap_or_default();
@@ -404,7 +417,7 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn the_successor_completes_inside_the_deadline_where_the_lead_stopped() {
     let id = "lead-stopped";
-    let case = Case::new(Some(&request(id, 5, 30)), None).await;
+    let case = Case::new(Some(&request(id, 2, 30)), None).await;
     let (duty, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;
@@ -547,7 +560,7 @@ async fn a_failed_application_fails_the_update_with_one_application_started() {
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn no_answer_fails_the_assignment_at_the_original_deadline() {
     let id = "nobody-answers";
-    let case = Case::new(Some(&request(id, 15, 20)), None).await;
+    let case = Case::new(Some(&request(id, 4, 6)), None).await;
     let (duty, deadline) = case.deadlines();
     let (mut request, started, started_at) = case.request();
 
@@ -583,26 +596,39 @@ async fn no_answer_fails_the_assignment_at_the_original_deadline() {
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
 }
 
-/// The owner answers after the duty's deadline but before the worker starts, and nobody answers
-/// after the handoff. The workflow treats the owner's late answer as expired, writes only the
-/// successor's assignment, and records an assignment failure at the request's deadline counted
-/// from the request's start.
+/// Case 5's one made delay: its worker starts this long behind its request, behind the duty's
+/// deadline and ahead of the request's.
+const WORKER_DELAY: Duration = Duration::from_secs(4);
+
+/// Case 5, a request that waits for its worker: the owner answers as soon as the server accepts
+/// the request, ahead of the duty's deadline, while no worker of the namespace runs; the worker
+/// starts behind the duty's deadline, and nobody answers again. The task that reads the owner's
+/// answer stands behind the duty's deadline, so it counts for nothing: the successor's
+/// instruction is the one laid, and the update fails at its assignment at the request's deadline
+/// counted from the request's acceptance. Rejects a workflow that counts its deadlines from its
+/// first task, which replies 4 seconds late, and one that takes a queued answer ahead of a
+/// handoff that is due, which completes the update in the owner's name.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_late_worker_finds_the_duty_handed_off_and_the_deadline_from_the_start() {
     let id = "late-worker";
-    let mut case = Case::without_worker(Some(&request(id, 5, 12)), None).await;
+    let mut case = Case::without_worker(Some(&request(id, 2, 6)), None).await;
     let (duty, deadline) = case.deadlines();
     let (mut request, started, started_at) = case.request();
     let until = started + deadline;
 
-    case.sleep_behind_start(id, duty, until).await;
+    case.accepted(id, until).await;
     assert!(case.answer(id, "ada", until).await.success());
+    assert!(
+        started.elapsed() < duty,
+        "the owner's answer went out behind the duty's deadline"
+    );
+    tokio::time::sleep_until((started + WORKER_DELAY).into()).await;
     case.start_worker();
     case.wait_for("assignments/lin/late-worker.md", until).await;
     assert!(
         !case.applied_by_signal(id, 1, until).await,
-        "the owner's answer behind the duty's deadline started a stage"
+        "the owner's answer ahead of the duty's deadline, read behind it, started a stage"
     );
     let status = request.wait(until + duty).await;
 
