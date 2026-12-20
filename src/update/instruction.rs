@@ -3,7 +3,9 @@
 
 use super::request::Request;
 
-/// The applier's instruction.
+/// The applier's instruction: a heading, a sentence, and the list `- request: <id>`,
+/// `- target: <absolute target directory>`, `- change: <change>`, in that order, each value
+/// written verbatim from the request. A command reads each value as the text after its prefix.
 pub fn applier_instruction(request: &Request) -> String {
     render(
         request,
@@ -12,8 +14,8 @@ pub fn applier_instruction(request: &Request) -> String {
     )
 }
 
-/// The verifier's instruction. It is rendered from the request alone, so it holds nothing of the
-/// applier's evidence: the verifier reads the target itself.
+/// The verifier's instruction, with the list of [`applier_instruction`]. It is rendered from the
+/// request alone. The verifier reads the target directly.
 pub fn verifier_instruction(request: &Request) -> String {
     render(
         request,

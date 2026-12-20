@@ -3,43 +3,49 @@
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs;
-use std::io::{self, ErrorKind, PipeReader, Read};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
-/// The name of the instruction's file in the caller's directory.
+const ATTEMPT: &str = "attempt-";
 const INSTRUCTION: &str = "instruction.md";
-/// The name of the evidence's file in the caller's directory.
 const EVIDENCE: &str = "evidence.md";
+const OUTPUT: &str = "output.log";
 
 /// How many of the process's last lines of output a failure carries.
 const OUTPUT_LINES: usize = 20;
-/// How many of the process's last bytes of output the runner keeps while it reads.
-const OUTPUT_BYTES: usize = 16 * 1024;
+/// `OUTPUT_BYTES` limits how far back from the end of `output.log` the runner reads to populate
+/// [`Failure::output`].
+const OUTPUT_BYTES: u64 = 16 * 1024;
 
 /// Why a run did not pass.
 #[derive(Debug)]
 pub enum RunError {
-    /// The command held no word, or making `dir` absolute (an empty `dir` is refused), the
-    /// creation of the directory, the writing of the
-    /// instruction, the removal of an earlier evidence file, the pipe, the start of the process
-    /// or the wait for it failed.
+    /// The runner returns `Io` if the command or `dir` is empty, or any of these steps fails:
+    /// making `dir` absolute, creating `dir` or the attempt directory, writing the instruction,
+    /// creating the output file, starting the process, or waiting for it.
     Io(io::Error),
     /// The process ended without a passed run.
     Failed(Failure),
 }
 
-/// A process that ended at a status above 0, or with no text in its evidence file, or both.
+/// The runner reports `Failure` if the process exits unsuccessfully or `evidence_written` is
+/// false.
 #[derive(Debug)]
 pub struct Failure {
-    /// How the process ended.
+    /// `status.code()` returns `None` when a signal terminates the process. In a `Failure`,
+    /// status 0 implies `evidence_written` is false.
     pub status: ExitStatus,
     /// The absolute path where the evidence was to be written. A file may stand there.
     pub evidence: PathBuf,
-    /// Whether the evidence file held UTF-8 text other than white space when the process ended.
+    /// `evidence_written` is true if, when the process ended, the evidence path named a regular
+    /// UTF-8 file holding at least one character other than white space, a control character
+    /// or a byte order mark.
     pub evidence_written: bool,
-    /// The last lines of the process's standard output and standard error, as it wrote them.
+    /// `output` contains up to the last 20 lines of combined standard output and standard
+    /// error in log order, from the last 16 KiB of `output.log` in the attempt's directory. The
+    /// first line can be partial, and the runner replaces invalid UTF-8 sequences with U+FFFD.
     pub output: String,
 }
 
@@ -66,19 +72,17 @@ impl fmt::Display for RunError {
 impl std::error::Error for RunError {}
 
 /// Runs `command`, a list of words with no shell, on `instruction`. The runner creates `dir`
-/// where it is missing, writes the instruction to `instruction.md` there, and removes an
-/// `evidence.md` an earlier run left there. It starts the command with two more words: the
-/// instruction's path and the path of `evidence.md` in `dir`, where the evidence is to be
-/// written. The run passes where the process ends at status 0 and the evidence file holds text;
-/// it returns the evidence's path. Delivery alone completes nothing: status 0 with no evidence is
-/// a failure. A relative `dir`, which must not be empty, is read against the working directory,
-/// and the two paths the
-/// command receives, the path returned and [`Failure::evidence`] are absolute.
+/// where it is missing and, under it, `attempt-<n>` with the lowest free `n` from 1, so each
+/// run's files stand apart from those of every earlier or overlapping run in `dir`. It writes
+/// `instruction.md` there and appends two words to the command: the paths of `instruction.md`
+/// and `evidence.md`, both in the attempt directory. Standard output and standard error go to
+/// `output.log` there. The run passes where the process ends at status 0 and the evidence file
+/// holds text. On success, `run` returns the evidence path. `run` resolves a relative `dir`
+/// against the working directory. Both paths appended to `command`, the path `run` returns,
+/// and [`Failure::evidence`] are absolute.
 ///
-/// The call returns once the process has ended and every process that holds its output has
-/// closed it, so a process it left running holds the call. The runner keeps no handle a caller
-/// could stop; a caller that bounds a run gives each attempt a directory of its own, so that a
-/// late attempt cannot write the evidence of the next.
+/// The runner waits for the command process alone. Descendants that inherit its output handles
+/// can write to `output.log` after `run` returns, and stopping them is the caller's.
 pub fn run<S: AsRef<OsStr>>(
     command: &[S],
     instruction: &str,
@@ -92,32 +96,28 @@ pub fn run<S: AsRef<OsStr>>(
     })?;
     let dir = std::path::absolute(dir).map_err(RunError::Io)?;
     fs::create_dir_all(&dir).map_err(RunError::Io)?;
-    let instruction_path = dir.join(INSTRUCTION);
-    let evidence = dir.join(EVIDENCE);
-    fs::write(&instruction_path, instruction).map_err(RunError::Io)?;
-    // Evidence of an earlier run in this directory must not pass for this run's.
-    match fs::remove_file(&evidence) {
-        Err(error) if error.kind() != ErrorKind::NotFound => return Err(RunError::Io(error)),
-        _ => {}
-    }
-    let (reader, writer) = io::pipe().map_err(RunError::Io)?;
-    let mut child = {
-        let mut process = Command::new(program);
-        process
-            .args(words)
-            .arg(&instruction_path)
-            .arg(&evidence)
-            .stdin(Stdio::null());
-        process
-            .stdout(writer.try_clone().map_err(RunError::Io)?)
-            .stderr(writer);
-        process.spawn().map_err(RunError::Io)?
-        // `process` drops here with its ends of the pipe, so the read below ends with the
-        // process's own output.
-    };
-    let output = tail(reader);
-    let status = child.wait().map_err(RunError::Io)?;
-    let evidence_written = fs::read_to_string(&evidence).is_ok_and(|text| !text.trim().is_empty());
+    let attempt = create_attempt(&dir).map_err(RunError::Io)?;
+    let instruction_path = attempt.join(INSTRUCTION);
+    let evidence = attempt.join(EVIDENCE);
+    let output_path = attempt.join(OUTPUT);
+    File::create_new(&instruction_path)
+        .and_then(|mut file| file.write_all(instruction.as_bytes()))
+        .map_err(RunError::Io)?;
+    let output = OpenOptions::new()
+        .append(true)
+        .create_new(true)
+        .open(&output_path)
+        .map_err(RunError::Io)?;
+    let status = Command::new(program)
+        .args(words)
+        .arg(&instruction_path)
+        .arg(&evidence)
+        .stdin(Stdio::null())
+        .stdout(output.try_clone().map_err(RunError::Io)?)
+        .stderr(output)
+        .status()
+        .map_err(RunError::Io)?;
+    let evidence_written = holds_text(&evidence);
     if status.success() && evidence_written {
         Ok(evidence)
     } else {
@@ -125,32 +125,50 @@ pub fn run<S: AsRef<OsStr>>(
             status,
             evidence,
             evidence_written,
-            output,
+            output: tail(&output_path),
         }))
     }
 }
 
-/// Reads the process's output to its end and keeps its last lines. The reader closes on return,
-/// so a process still writing after a read error ends rather than blocks.
-fn tail(mut reader: PipeReader) -> String {
-    let mut kept = Vec::new();
-    let mut chunk = [0u8; 8192];
+fn create_attempt(dir: &Path) -> io::Result<PathBuf> {
+    let mut n: u64 = 1;
     loop {
-        match reader.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(read) => {
-                kept.extend_from_slice(&chunk[..read]);
-                // Trim in steps of `OUTPUT_BYTES` rather than on each read, so that the bytes
-                // move once per step.
-                if kept.len() > 2 * OUTPUT_BYTES {
-                    kept.drain(..kept.len() - OUTPUT_BYTES);
-                }
-            }
-            Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(_) => break,
+        let attempt = dir.join(format!("{ATTEMPT}{n}"));
+        match fs::create_dir(&attempt) {
+            Ok(()) => return Ok(attempt),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => n += 1,
+            Err(error) => return Err(error),
         }
     }
-    let text = String::from_utf8_lossy(&kept);
+}
+
+/// Whether `path` names a regular file of UTF-8 text with a character other than white space,
+/// a control character or a byte order mark. The regular-file check precedes the open, so
+/// evidence validation skips pipes and devices before opening them.
+fn holds_text(path: &Path) -> bool {
+    if !fs::metadata(path).is_ok_and(|entry| entry.is_file()) {
+        return false;
+    }
+    let mut text = String::new();
+    File::open(path)
+        .and_then(|mut file| file.read_to_string(&mut text))
+        .is_ok()
+        && text
+            .chars()
+            .any(|c| !c.is_whitespace() && !c.is_control() && c != '\u{feff}')
+}
+
+fn tail(path: &Path) -> String {
+    let mut bytes = Vec::new();
+    let read = File::open(path).and_then(|mut file| {
+        let length = file.metadata()?.len();
+        file.seek(SeekFrom::Start(length.saturating_sub(OUTPUT_BYTES)))?;
+        file.take(OUTPUT_BYTES).read_to_end(&mut bytes)
+    });
+    if read.is_err() {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(OUTPUT_LINES)..].join("\n")
 }

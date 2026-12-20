@@ -9,7 +9,10 @@ use factory_runtime::update::{
 };
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 /// The dashboard target as the tests lay it down, with a line of another request.
 const DASHBOARD: &str = "# Dashboard\n\n- Show the open incidents (request earlier-update)\n";
@@ -59,10 +62,60 @@ fn verify(dir: &TempDir, request: &Request) -> Result<PathBuf, RunError> {
     )
 }
 
+fn words(script: &str) -> Vec<OsString> {
+    vec!["sh".into(), "-c".into(), script.into()]
+}
+
+fn stub(dir: &TempDir, name: &str, text: &str) -> PathBuf {
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(&bin).expect("create the stub directory");
+    let path = bin.join(name);
+    fs::write(&path, text).expect("write the stub");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("make the stub run");
+    bin
+}
+
+fn script_with(bin: &Path, vars: &[(&str, &Path)], path: &Path) -> Vec<OsString> {
+    let mut search = OsString::from("PATH=");
+    search.push(bin);
+    search.push(":");
+    search.push(std::env::var_os("PATH").unwrap_or_default());
+    let mut words = vec!["env".into(), search];
+    for (name, value) in vars {
+        let mut word = OsString::from(format!("{name}="));
+        word.push(value);
+        words.push(word);
+    }
+    words.extend(["sh".into(), path.into()]);
+    words
+}
+
+fn wait_for(path: &Path) {
+    let start = Instant::now();
+    while !path.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn on_path(name: &str) -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").expect("a search path"))
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+        .expect("the program stands on the search path")
+}
+
 #[test]
 fn apply_then_verify_changes_the_target_once_and_quotes_the_line() {
     let (dir, request) = shipped_request();
-    apply(&dir, &request, "apply").expect("the applier passes");
+    let applied = apply(&dir, &request, "apply").expect("the applier passes");
+    let applied = fs::read_to_string(applied).expect("read the applier's evidence");
+    assert!(applied.contains("Appended this line"), "{applied}");
+    assert!(applied.contains(&format!("> {LINE}\n")), "{applied}");
     let evidence = verify(&dir, &request).expect("the verifier passes");
     assert_eq!(dashboard(&dir), format!("{DASHBOARD}{LINE}\n"));
     let evidence = fs::read_to_string(evidence).expect("read the verifier's evidence");
@@ -98,23 +151,34 @@ fn verify_with_no_apply_fails() {
     let failure = failure(verify(&dir, &request));
     assert_eq!(failure.status.code(), Some(1));
     assert!(failure.evidence_written);
-    assert_eq!(failure.evidence, dir.path().join("verify/evidence.md"));
+    assert_eq!(
+        failure.evidence,
+        dir.path().join("verify/attempt-1/evidence.md")
+    );
     assert_eq!(dashboard(&dir), DASHBOARD);
 }
 
 #[test]
 fn verify_behind_an_applier_that_reports_success_and_leaves_the_target_fails() {
     let (dir, request) = shipped_request();
+    let target = dir.path().join("dashboard/dashboard.md");
     let made = dir.write(
         "made-apply.sh",
-        "printf '# Application\\n\\nApplied the change.\\n' >\"$2\"\n",
+        &format!(
+            "printf '# Application\\n\\nAppended this line to the dashboard at `%s`:\\n\\n> %s\\n' \
+             '{}' '{LINE}' >\"$2\"\n",
+            target.display()
+        ),
     );
-    run(
+    let report = run(
         &script(&made),
         &applier_instruction(&request),
         &dir.path().join("apply"),
     )
     .expect("the made applier reports success");
+    let report = fs::read_to_string(report).expect("read the made report");
+    assert!(report.contains(&format!("> {LINE}\n")), "{report}");
+    assert_eq!(dashboard(&dir), DASHBOARD);
     let failure = failure(verify(&dir, &request));
     assert_eq!(failure.status.code(), Some(1));
     assert_eq!(dashboard(&dir), DASHBOARD);
@@ -130,13 +194,22 @@ fn apply_twice_then_verify_leaves_the_line_once() {
     verify(&dir, &request).expect("the verifier passes");
     assert_eq!(dashboard(&dir), format!("{DASHBOARD}{LINE}\n"));
 }
+
 #[test]
 fn verify_fails_over_a_target_that_holds_the_line_twice_or_without_the_change() {
     let targets = [
         ("the line twice", format!("{DASHBOARD}{LINE}\n{LINE}\n")),
         (
+            "the line once with each line ending",
+            format!("{DASHBOARD}{LINE}\r\n{LINE}\n"),
+        ),
+        (
             "another change",
             format!("{DASHBOARD}- Hide the builds (request dashboard-update-1)\n"),
+        ),
+        (
+            "the line beside another change of the request",
+            format!("{DASHBOARD}{LINE}\n- Hide the builds (request dashboard-update-1)\n"),
         ),
         (
             "a line that runs past the marker",
@@ -178,7 +251,6 @@ fn apply_and_verify_tell_a_lookalike_id_apart() {
     verify(&dir, &request).expect("the verifier passes");
 }
 
-/// A line that names the request's marker in its middle, not at its end.
 const MID_LINE: &str = "- See the notes of (request dashboard-update-1) for the history";
 
 #[test]
@@ -191,22 +263,161 @@ fn a_marker_in_the_middle_of_a_line_is_no_line_of_the_request() {
     verify(&dir, &request).expect("the verifier passes");
 }
 
-fn words(script: &str) -> Vec<OsString> {
-    vec!["sh".into(), "-c".into(), script.into()]
+#[test]
+fn apply_leaves_a_line_of_the_request_that_holds_another_change() {
+    let (dir, request) = shipped_request();
+    let other = format!("{DASHBOARD}- Hide the builds (request dashboard-update-1)\n");
+    dir.write("dashboard/dashboard.md", &other);
+    let evidence = apply(&dir, &request, "apply").expect("the applier passes");
+    let evidence = fs::read_to_string(evidence).expect("read the evidence");
+    assert!(evidence.contains("left as it was"), "{evidence}");
+    assert_eq!(dashboard(&dir), other);
 }
 
-// Under `sh -c`, the runner's two words arrive as `$0`, the instruction, and `$1`, the evidence.
+#[test]
+fn a_line_of_the_request_that_ends_in_a_carriage_return_counts() {
+    let (dir, request) = shipped_request();
+    let crlf = format!("{DASHBOARD}{LINE}\r\n");
+    dir.write("dashboard/dashboard.md", &crlf);
+    let evidence = apply(&dir, &request, "apply").expect("the applier passes");
+    let evidence = fs::read_to_string(evidence).expect("read the evidence");
+    assert!(evidence.contains("left as it was"), "{evidence}");
+    assert_eq!(dashboard(&dir), crlf);
+    let evidence = verify(&dir, &request).expect("the verifier passes");
+    let evidence = fs::read_to_string(evidence).expect("read the evidence");
+    assert!(evidence.contains(&format!("> {LINE}\n")), "{evidence}");
+}
+
+#[test]
+fn overlapping_applications_leave_the_line_once() {
+    let (dir, request) = shipped_request();
+    let gate = dir.path().join("gate");
+    let paused = dir.path().join("paused");
+    let bin = stub(
+        &dir,
+        "tail",
+        "#!/bin/sh\n: >\"$PAUSED\"\ni=0\nwhile [ ! -e \"$GATE\" ] && [ $i -lt 200 ]; do\n    \
+         sleep 0.05\n    i=$((i + 1))\ndone\nexec \"$REAL_TAIL\" \"$@\"\n",
+    );
+    let real_tail = on_path("tail");
+    let command = script_with(
+        &bin,
+        &[
+            ("GATE", &gate),
+            ("PAUSED", &paused),
+            ("REAL_TAIL", &real_tail),
+        ],
+        &example("apply.sh"),
+    );
+    let instruction = applier_instruction(&request);
+    let stage = dir.path().join("apply");
+    let first = std::thread::spawn(move || run(&command, &instruction, &stage));
+    wait_for(&paused);
+    apply(&dir, &request, "apply-again").expect("the second application passes");
+    assert_eq!(dashboard(&dir), format!("{DASHBOARD}{LINE}\n"));
+    fs::write(&gate, "").expect("open the gate");
+    first
+        .join()
+        .expect("the first application returns")
+        .expect("the first application passes");
+    assert_eq!(dashboard(&dir), format!("{DASHBOARD}{LINE}\n"));
+    verify(&dir, &request).expect("the verifier passes");
+}
+
+#[test]
+fn a_failed_read_of_the_last_byte_leaves_the_dashboard_as_it_was() {
+    let (dir, request) = shipped_request();
+    dir.write("dashboard/dashboard.md", "# Dashboard");
+    let bin = stub(&dir, "tail", "#!/bin/sh\nexit 1\n");
+    let failure = failure(run(
+        &script_with(&bin, &[], &example("apply.sh")),
+        &applier_instruction(&request),
+        &dir.path().join("apply"),
+    ));
+    assert_eq!(failure.status.code(), Some(1));
+    assert!(!failure.evidence.exists());
+    assert_eq!(dashboard(&dir), "# Dashboard");
+    let names: Vec<_> = fs::read_dir(dir.path().join("dashboard"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        names,
+        ["dashboard.md"],
+        "no copy stays beside the dashboard"
+    );
+}
+
+#[test]
+fn the_scripts_refuse_an_instruction_that_names_no_request() {
+    let (dir, _) = shipped_request();
+    for (name, stage) in [("apply.sh", "apply"), ("verify.sh", "verify")] {
+        let failure = failure(run(
+            &script(&example(name)),
+            "# Apply the change\n\nThe list is missing.\n",
+            &dir.path().join(stage),
+        ));
+        assert_eq!(failure.status.code(), Some(2), "{name}");
+        assert!(!failure.evidence.exists(), "{name}");
+    }
+    assert_eq!(dashboard(&dir), DASHBOARD);
+}
+
+#[test]
+fn a_target_with_no_dashboard_fails_each_script() {
+    let (dir, request) = shipped_request();
+    let target = dir.path().join("dashboard/dashboard.md");
+    fs::remove_file(&target).unwrap();
+    let applied = failure(apply(&dir, &request, "apply"));
+    assert_eq!(applied.status.code(), Some(2));
+    assert!(!applied.evidence.exists());
+    assert!(!target.exists(), "the applier creates no dashboard");
+    let verified = failure(verify(&dir, &request));
+    assert_eq!(verified.status.code(), Some(1));
+    assert!(verified.evidence_written);
+}
+
+#[test]
+fn a_change_with_shell_and_printf_characters_reaches_the_target_as_written() {
+    let dir = TempDir::new();
+    fs::create_dir(dir.path().join("dashboard")).unwrap();
+    dir.write("dashboard/dashboard.md", DASHBOARD);
+    let path = dir.write(
+        "request.json",
+        r#"{
+  "version": 0,
+  "id": "special-1",
+  "target": "dashboard",
+  "change": "Count 100%s of \"builds\" & a \\n $HOME *  twice",
+  "owner": "ada",
+  "successor": "lin",
+  "duty_deadline_seconds": 20,
+  "deadline_seconds": 120,
+  "result": "result.json"
+}
+"#,
+    );
+    let request = Request::read(&path).expect("the request reads");
+    apply(&dir, &request, "apply").expect("the first application passes");
+    apply(&dir, &request, "apply-again").expect("the second application passes");
+    verify(&dir, &request).expect("the verifier passes");
+    assert_eq!(
+        dashboard(&dir),
+        format!(
+            "{DASHBOARD}- Count 100%s of \"builds\" & a \\n $HOME *  twice (request special-1)\n"
+        )
+    );
+}
+
+// When the command ends with the `sh -c` script, the shell binds the runner's instruction path
+// to `$0` and its evidence path to `$1`.
 
 #[test]
 fn the_runner_passes_the_instruction_and_returns_the_evidence() {
     let dir = TempDir::new();
-    let evidence = run(
-        &words(r#"cat "$0" >"$1""#),
-        "# Hand-written\n\n- request: r-1\n",
-        dir.path(),
-    )
-    .expect("the run passes");
-    assert_eq!(evidence, dir.path().join("evidence.md"));
+    let evidence =
+        run(&["cp"], "# Hand-written\n\n- request: r-1\n", dir.path()).expect("the run passes");
+    assert_eq!(evidence, dir.path().join("attempt-1/evidence.md"));
     assert_eq!(
         fs::read_to_string(evidence).unwrap(),
         "# Hand-written\n\n- request: r-1\n"
@@ -216,7 +427,6 @@ fn the_runner_passes_the_instruction_and_returns_the_evidence() {
 #[test]
 fn a_relative_directory_gives_absolute_paths() {
     let dir = TempDir::new();
-    // The same temporary directory, named relative to the working directory.
     let cwd = std::env::current_dir().expect("the working directory");
     let mut relative = PathBuf::new();
     for _ in cwd.components().skip(1) {
@@ -228,38 +438,49 @@ fn a_relative_directory_gives_absolute_paths() {
             .expect("an absolute temporary directory"),
     );
     assert!(relative.is_relative());
-    // From `/`, a relative word would name another file.
-    let evidence = run(
-        &words(r#"cd / && cat "$0" >"$1""#),
-        "# Relative\n",
-        &relative,
-    )
-    .expect("the run passes");
+    let absolute_words = r#"case "$0" in /*) ;; *) exit 7 ;; esac; case "$1" in /*) ;; *) exit 8 ;; esac; cat "$0" >"$1""#;
+    let evidence = run(&words(absolute_words), "# Relative\n", &relative).expect("the run passes");
     assert!(evidence.is_absolute(), "{}", evidence.display());
     assert_eq!(fs::read_to_string(&evidence).unwrap(), "# Relative\n");
     assert_eq!(
         fs::canonicalize(&evidence).unwrap(),
-        fs::canonicalize(dir.path().join("evidence.md")).unwrap()
+        fs::canonicalize(dir.path().join("attempt-1/evidence.md")).unwrap()
     );
     let failure = failure(run(&words("exit 1"), "# Fail\n", &relative));
-    assert_eq!(failure.evidence, evidence);
+    assert!(failure.evidence.is_absolute());
+    assert_eq!(
+        fs::canonicalize(failure.evidence.parent().unwrap()).unwrap(),
+        fs::canonicalize(dir.path().join("attempt-2")).unwrap()
+    );
 }
 
 #[test]
 fn status_0_with_no_evidence_is_a_failure() {
     let dir = TempDir::new();
-    let nothing = failure(run(&words("exit 0"), "# Do nothing\n", dir.path()));
+    let nothing = failure(run(
+        &words("printf 'Done.\\n'"),
+        "# Do nothing\n",
+        dir.path(),
+    ));
     assert!(nothing.status.success());
     assert!(!nothing.evidence_written);
     let shown = RunError::Failed(nothing).to_string();
     assert!(shown.contains("wrote no evidence"), "{shown}");
-    for script in [r#": >"$1""#, r#"printf ' \n\t\n' >"$1""#] {
-        let blank = failure(run(&words(script), "# Write nothing\n", dir.path()));
-        assert!(blank.status.success(), "{script}");
-        assert!(
-            !blank.evidence_written,
-            "an empty or blank file holds no text: {script}"
-        );
+    let blanks = [
+        ("empty", r#": >"$1""#),
+        ("white space", r#"printf ' \n\t\n' >"$1""#),
+        ("NUL bytes", r#"printf '\000\000\n' >"$1""#),
+        (
+            "a byte order mark alone",
+            r#"printf '\357\273\277\n' >"$1""#,
+        ),
+        ("bytes outside UTF-8", r#"printf '\377\376Done.\n' >"$1""#),
+    ];
+    for (case, script) in blanks {
+        let script = format!("{script}; printf 'Done.\\n'");
+        let blank = failure(run(&words(&script), "# Write nothing\n", dir.path()));
+        assert!(blank.status.success(), "{case}");
+        assert!(!blank.evidence_written, "{case} holds no text");
     }
 }
 
@@ -287,29 +508,125 @@ fn evidence_with_a_status_above_0_is_a_failure() {
 #[test]
 fn evidence_of_an_earlier_run_does_not_pass_for_this_one() {
     let dir = TempDir::new();
-    dir.write("evidence.md", "# An earlier run\n\nPassed.\n");
+    let earlier = run(
+        &words(r#"printf 'Passed.\n' >"$1""#),
+        "# An earlier run\n",
+        dir.path(),
+    )
+    .expect("the earlier run passes");
     let failure = failure(run(&words("exit 0"), "# Do nothing\n", dir.path()));
+    assert!(!failure.evidence_written);
+    assert_ne!(failure.evidence, earlier);
+    assert_eq!(fs::read_to_string(earlier).unwrap(), "Passed.\n");
+}
+
+#[test]
+fn a_late_process_of_an_earlier_run_cannot_supply_this_runs_evidence() {
+    let dir = TempDir::new();
+    let gate = dir.path().join("gate");
+    let written = dir.path().join("written");
+    let late = format!(
+        "i=0; while [ ! -e '{gate}' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done; \
+         printf 'Late.\\n' >\"$1\"; : >'{written}'",
+        gate = gate.display(),
+        written = written.display(),
+    );
+    let stage = dir.path().join("apply");
+    let earlier = {
+        let stage = stage.clone();
+        std::thread::spawn(move || run(&words(&late), "# Late\n", &stage))
+    };
+    wait_for(&stage.join("attempt-1/instruction.md"));
+    let silent = format!(
+        ": >'{gate}'; i=0; while [ ! -e '{written}' ] && [ $i -lt 200 ]; do sleep 0.05; \
+         i=$((i + 1)); done",
+        gate = gate.display(),
+        written = written.display(),
+    );
+    let failure = failure(run(&words(&silent), "# Write nothing\n", &stage));
+    assert!(written.exists(), "the earlier run wrote its evidence first");
+    assert!(failure.status.success());
+    assert!(!failure.evidence_written);
+    let earlier = earlier
+        .join()
+        .expect("the earlier run returns")
+        .expect("the earlier run passes");
+    assert_eq!(earlier, stage.join("attempt-1/evidence.md"));
+    assert_eq!(failure.evidence, stage.join("attempt-2/evidence.md"));
+}
+
+#[test]
+fn the_run_returns_when_the_command_ends_while_a_descendant_holds_its_output() {
+    let dir = TempDir::new();
+    let gate = dir.path().join("gate");
+    let script = format!(
+        "(i=0; while [ ! -e '{gate}' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done) & \
+         printf 'Done.\\n' >\"$1\"",
+        gate = gate.display(),
+    );
+    let (sender, receiver) = mpsc::channel();
+    let path = dir.path().to_path_buf();
+    std::thread::spawn(move || sender.send(run(&words(&script), "# Leave\n", &path)));
+    let returned = receiver.recv_timeout(Duration::from_secs(5));
+    fs::write(&gate, "").expect("release the descendant");
+    returned
+        .expect("the run returns while the descendant runs")
+        .expect("the run passes");
+}
+
+#[test]
+fn a_pipe_left_at_the_evidence_path_is_no_evidence() {
+    let dir = TempDir::new();
+    let (sender, receiver) = mpsc::channel();
+    let path = dir.path().to_path_buf();
+    std::thread::spawn(move || sender.send(run(&words(r#"mkfifo "$1""#), "# Pipe\n", &path)));
+    let failure = failure(
+        receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the run returns over a pipe with no writer"),
+    );
+    assert!(failure.status.success());
     assert!(!failure.evidence_written);
 }
 
 #[test]
-fn a_failure_carries_the_last_lines_of_the_output() {
+fn a_failure_carries_the_last_lines_of_the_output_in_the_order_written() {
     let dir = TempDir::new();
-    let script =
-        "i=1; while [ $i -le 30 ]; do echo out $i; i=$((i + 1)); done; echo last >&2; exit 4";
+    let script = "i=1; while [ $i -le 15 ]; do echo out $i; echo err $i >&2; i=$((i + 1)); done; \
+                  exit 4";
     let failure = failure(run(&words(script), "# Talk\n", dir.path()));
-    let lines: Vec<&str> = failure.output.lines().collect();
-    assert_eq!(lines.len(), 20);
-    assert_eq!(lines.first(), Some(&"out 12"));
-    assert_eq!(lines.last(), Some(&"last"));
+    let expected: Vec<String> = (6..=15)
+        .flat_map(|i| [format!("out {i}"), format!("err {i}")])
+        .collect();
+    assert_eq!(failure.output, expected.join("\n"));
 }
 
 #[test]
-fn a_command_of_no_words_does_not_start() {
+fn a_failure_carries_the_last_lines_of_output_far_past_its_window() {
+    let dir = TempDir::new();
+    let script = "awk 'BEGIN { for (i = 1; i <= 20000; i++) print \"line \" i }'; exit 3";
+    let failure = failure(run(&words(script), "# Talk a lot\n", dir.path()));
+    let lines: Vec<&str> = failure.output.lines().collect();
+    assert_eq!(lines.len(), 20);
+    assert_eq!(lines.first(), Some(&"line 19981"));
+    assert_eq!(lines.last(), Some(&"line 20000"));
+}
+
+#[test]
+fn a_run_that_cannot_start_is_an_io_error() {
     let dir = TempDir::new();
     let empty: [&str; 0] = [];
     assert!(matches!(
         run(&empty, "# Nothing\n", dir.path()),
+        Err(RunError::Io(_))
+    ));
+    let missing = dir.path().join("no-such-program");
+    match run(&[&missing], "# Nothing\n", &dir.path().join("stage")) {
+        Err(RunError::Io(error)) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
+        other => panic!("expected an I/O error, found {other:?}"),
+    }
+    assert!(matches!(
+        run(&["true"], "# Nothing\n", Path::new("")),
         Err(RunError::Io(_))
     ));
 }

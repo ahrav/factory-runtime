@@ -5,6 +5,8 @@
 # second word. Otherwise it writes what it read and ends at status 1; an instruction that names
 # no request, target or change ends it at status 2 with no evidence. It calls no model and
 # reaches no network.
+#
+# A marker immediately before a trailing carriage return matches the "(request <id>)" suffix.
 set -eu
 
 instruction=$1
@@ -31,6 +33,7 @@ fi
 marker="(request $id)"
 lines=$(MARKER=$marker awk '
     BEGIN { n = length(ENVIRON["MARKER"]) }
+    { sub(/\r$/, "") }
     length($0) >= n && substr($0, length($0) - n + 1) == ENVIRON["MARKER"]
 ' "$dashboard")
 count=$(printf '%s' "$lines" | awk 'END { print NR }')
