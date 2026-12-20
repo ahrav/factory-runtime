@@ -9,8 +9,8 @@ Specs and implementation tickets use the backend configured in
 
 ### Work record
 
-Read `docs/agents/work-record.md` before you write a ticket's `Risk`, verify a
-change, or write a pull request's body.
+Read `docs/agents/work-record.md` before you write a ticket, start a change,
+verify a change, or write a pull request's body.
 
 ## Ownership and autonomy
 
