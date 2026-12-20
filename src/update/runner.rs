@@ -84,7 +84,15 @@ impl std::error::Error for RunError {}
 /// and [`Failure::evidence`] are absolute.
 ///
 /// The runner waits for the command process alone. Descendants that inherit its output handles
-/// can write to `output.log` after `run` returns, and stopping them is the caller's.
+/// can write to `output.log` after `run` returns, and stopping them is the caller's. A
+/// descendant that is still running when the command exits can also change `evidence.md` or
+/// `output.log` between that exit and the runner's read of them.
+///
+/// The runner checks that `evidence.md` is a regular file ahead of opening it, and opens
+/// `output.log` only on a failure. A party that writes in the attempt directory can put a FIFO
+/// at either name between the check and the open, or ahead of the read of `output.log`, and the
+/// open then blocks until a writer opens the FIFO. The attempt directory is the caller's, and
+/// the runner does not defend it against such a party.
 pub fn run<S: AsRef<OsStr>>(
     command: &[S],
     instruction: &str,

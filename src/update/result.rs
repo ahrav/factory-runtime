@@ -79,6 +79,10 @@ impl UpdateResult {
     /// an answer where the assignment failed and none where it passed; evidence where the update
     /// failed ahead of its verification; and an evidence path that is not absolute. A file name
     /// with the writer's staging prefix gets [`FormatError::Io`]: a staging file is no result.
+    ///
+    /// The reader opens `path` as the caller names it and reads it whole, with no bound on its
+    /// size and no check of its type: a FIFO there blocks the read until a writer opens it, and
+    /// a symbolic link is followed. The file is the caller's to name.
     pub fn read(path: &Path) -> Result<Self, FormatError> {
         if !holds_result(path) {
             let problem = "expected a file name outside the writer's staging prefix";
@@ -169,11 +173,21 @@ impl UpdateResult {
     /// A file name with the staging prefix `.result-staging-` gets [`FormatError::Io`].
     ///
     /// Before `Ok`, the writer syncs the result's file and then its directory, so the result
-    /// stands after a crash. For an equal result, the writer syncs the same open file handle it
-    /// used to verify equality. The directory must exist, and its own name in its parent is the
-    /// caller's to make durable. A sync error can leave the result at `path` with its durability
-    /// unconfirmed; a later `Ok` for the same result rests on that later sync alone. A writer
-    /// that crashes can leave its staging file behind.
+    /// stands after a crash. That holds while `path` and the directories on it stay where they
+    /// are from the start of the write to its end: the writer names the directory by path for
+    /// its sync, and a rename or a replacement of a directory on the path in that time can leave
+    /// the synced directory another than the one that holds the result. For an equal result, the
+    /// writer syncs the same open file handle it used to verify equality. The directory must
+    /// exist, and its own name in its parent is the caller's to make durable. A sync error can
+    /// leave the result at `path` with its durability unconfirmed; a later `Ok` for the same
+    /// result rests on that later sync alone. A writer that crashes can leave its staging file
+    /// behind.
+    ///
+    /// The check of the entry at `path` and its open are two steps. A party that writes in the
+    /// result's directory can swap a regular file there for a FIFO or a symbolic link between
+    /// them; the open can then block on the FIFO or follow the link, and the writer reads the
+    /// file whole, with no bound on its size. The directory is the caller's, and the writer does
+    /// not defend it against such a party.
     pub fn write(&self, path: &Path) -> Result<(), FormatError> {
         let path = &std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
         if !holds_result(path) {

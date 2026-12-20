@@ -28,6 +28,10 @@ impl Request {
     ///
     /// The resolved `result` path must be UTF-8 text and name a file outside the writer's
     /// staging names.
+    ///
+    /// The reader opens `path` as the caller names it and reads it whole, with no bound on its
+    /// size and no check of its type: a FIFO there blocks the read until a writer opens it, and
+    /// a symbolic link is followed. The file is the caller's to name.
     pub fn read(path: &Path) -> Result<Self, FormatError> {
         let path = std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
         let bytes = fs::read(&path).map_err(|source| FormatError::io(&path, source))?;
