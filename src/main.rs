@@ -1,7 +1,9 @@
 //! The binary `factory-runtime`: the worker, the request, the answer and the record of one
 //! dashboard update.
 
-use std::fs;
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -184,12 +186,7 @@ async fn answer(id: &str, name: &str) -> Result<ExitCode, String> {
 /// Where the server knows no such id, where no worker answers within `RECORD_TIMEOUT`, or where
 /// the update refused its request, it ends above status 0 and writes nothing.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
-    let mut staged = out
-        .file_name()
-        .ok_or("the --out path names no file")?
-        .to_owned();
-    staged.push(format!(".{}.tmp", std::process::id()));
-    let staged = out.with_file_name(staged);
+    let name = out.file_name().ok_or("the --out path names no file")?;
     let client = connect().await?;
     let handle = client.get_workflow_handle::<DashboardUpdate>(id);
     let query = handle.query(DashboardUpdate::record, (), WorkflowQueryOptions::default());
@@ -197,13 +194,37 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
         .await
         .map_err(|_| format!("no worker gave the record of request {id} in {RECORD_TIMEOUT:?}"))?
         .map_err(|e| format!("no record of request {id}: {e}"))?;
-    let written = fs::write(&staged, text)
+    replace(out, name, &text).map(|()| ExitCode::SUCCESS)
+}
+
+/// Writes `text` to a file it creates beside `out`, under the first free name
+/// `<name>.<pid>-<n>.tmp`, and renames that file over `out`. An entry that stands at a staging
+/// name stays as it is, and a failed write or rename removes only the file this call created.
+fn replace(out: &Path, name: &OsStr, text: &str) -> Result<(), String> {
+    let (staged, mut file) = (0..)
+        .find_map(|n: u64| {
+            let mut staged = name.to_owned();
+            staged.push(format!(".{}-{n}.tmp", std::process::id()));
+            let staged = out.with_file_name(staged);
+            match File::create_new(&staged) {
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => None,
+                created => Some(
+                    created
+                        .map(|file| (staged.clone(), file))
+                        .map_err(|e| (staged, e)),
+                ),
+            }
+        })
+        .expect("some staging name is free")
+        .map_err(|(staged, e)| format!("{}: {e}", staged.display()))?;
+    let written = file
+        .write_all(text.as_bytes())
         .map_err(|e| format!("{}: {e}", staged.display()))
         .and_then(|()| fs::rename(&staged, out).map_err(|e| format!("{}: {e}", out.display())));
     if written.is_err() {
         let _ = fs::remove_file(&staged);
     }
-    written.map(|()| ExitCode::SUCCESS)
+    written
 }
 
 async fn connect() -> Result<Client, String> {
@@ -226,4 +247,40 @@ fn words(flag: &str, command: &str) -> Result<Vec<String>, String> {
         return Err(format!("the command of {flag} holds no word"));
     }
     Ok(words)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Files that stand at the first two staging names, the process's own, stay as they were, and
+    /// the record replaces the file at `out`. Rejects a staging write that truncates or renames
+    /// a file it did not create (panel finding C1).
+    #[test]
+    fn replace_leaves_an_entry_at_a_staging_name_alone() {
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-replace-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let out = dir.join("record.json");
+        fs::write(&out, "an earlier record\n").unwrap();
+        let pid = std::process::id();
+        let standing = [
+            format!("record.json.{pid}.tmp"),
+            format!("record.json.{pid}-0.tmp"),
+        ];
+        for name in &standing {
+            fs::write(dir.join(name), "a file of another writer\n").unwrap();
+        }
+        replace(&out, OsStr::new("record.json"), "{}\n").unwrap();
+        let kept: Vec<String> = standing
+            .iter()
+            .map(|name| fs::read_to_string(dir.join(name)).unwrap())
+            .collect();
+        let written = fs::read_to_string(&out).unwrap();
+        let count = fs::read_dir(&dir).unwrap().count();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(written, "{}\n");
+        assert_eq!(kept, ["a file of another writer\n"; 2]);
+        assert_eq!(count, 3, "the staging file of this call is gone");
+    }
 }
