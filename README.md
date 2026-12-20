@@ -16,23 +16,37 @@ namespace, here on a copy of the shipped example, whose dashboard target is the 
 
     cargo build
     export PATH="$PWD/target/debug:$PATH"
-    cp -R examples/dashboard-update /tmp/update && cd /tmp/update
+    demo=$(mktemp -d) && cp -R examples/dashboard-update/. "$demo" && cd "$demo"
     mkdir dashboard && printf '# Dashboard\n' > dashboard/dashboard.md
     export TEMPORAL_ADDRESS=127.0.0.1:7233 TEMPORAL_NAMESPACE=default
-    factory-runtime worker --apply "sh /tmp/update/apply.sh" --verify "sh /tmp/update/verify.sh" &
-    factory-runtime request request.json &
+    factory-runtime worker --apply "sh apply.sh" --verify "sh verify.sh" &
+    factory-runtime request request.json & request=$!
+    until [ -f assignments/ada/dashboard-update-1.md ] || ! kill -0 $request; do sleep 1; done
     factory-runtime answer --request dashboard-update-1 --as ada
+    wait $request
 
-The worker runs the workflow and its activities until it is stopped; it creates no namespace.
-`request` starts the update and waits for its reply. The owner `ada` finds an instruction in
-`assignments/ada/dashboard-update-1.md` and answers with the third command; where no answer in the
-owner's name comes by the duty's deadline, the instruction goes to the successor `lin`. One process
-applies the change, another reads the target and verifies it, and `request` ends at status 0 once
-`result.json` reads `completed` with the verifier's evidence, and above status 0 with the failed
-stage otherwise. `./check.sh` runs these commands as its whole-run case, beside three cases of a
-stopped lead, of a reported success over an unchanged target and of no answer at all. Where the
-request's deadline passes over an open application or verification, the reply names that stage and
-the runtime stops no process, so the target can still change behind the reply.
+The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
+it starts the scripts in its own working directory. `request` starts the update and waits for its
+reply. The owner `ada` finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
+with the third command once it stands; where no answer in the owner's name comes by the duty's
+deadline, the instruction goes to the successor `lin`. Both deadlines count from the moment the
+server accepts the request. One process applies the change, another reads the target and
+verifies it, and `request` ends at status 0 once `result.json` reads `completed` with the
+verifier's evidence, and above status 0 with the failed stage otherwise. `./check.sh` runs these
+commands as its whole-run case, beside four cases of a stopped lead, of a reported success over
+an unchanged target, of no answer at all and of a worker that starts behind the duty's deadline.
+
+The applier runs once for a request: where it fails, or runs past its 60 seconds, the update
+fails at `application`. Laying an instruction and verifying each have up to 3 attempts of 60
+seconds. Where the request's deadline passes over an open application or verification, or an
+application's 60 seconds pass while its process runs, the reply names that stage and the runtime
+stops no process, so the target can still change behind the reply. A rerun of the example in the
+same namespace takes a fresh directory and a new id, in `request.json` and in the `answer`
+command.
+
+The worker runs every update that a client of its namespace starts, with the worker's own
+permissions and at the paths the request names, so its Temporal server admits trusted clients
+alone. The local stack that `./check.sh` starts authenticates no client.
 
 The live step stays outstanding. A live update needs a dashboard of a running factory as its
 target, an applier and a verifier for that dashboard, and the adopting factory's grant of one live
