@@ -54,7 +54,10 @@ for and in the `answer` command.
 
 The worker runs every update that a client of its namespace starts, with the worker's own
 permissions and at the paths the request names, so its Temporal server admits trusted clients
-alone. The local stack that `./check.sh` starts authenticates no client.
+alone. The local stack that `./check.sh` starts authenticates no client. The worker and the
+example's scripts act in the directories a request names with the worker's own permissions, so
+those directories are writable by the worker's user and by parties it trusts alone; a
+shared-writable directory is no place for a request.
 
 The live step stays outstanding. A live update needs a dashboard of a running factory as its
 target, an applier and a verifier for that dashboard, and the adopting factory's grant of one live
