@@ -41,8 +41,10 @@ if [ "${1:-}" = --against ]; then
         mv -T -- "$partial" "$tree"
         trap - EXIT
     fi
-    # The base arm's harness, built in its own tree, where its build stays.
-    program=$(cd "$tree" && cargo bench --locked --bench workload --no-run --message-format=json |
+    # The base arm's harness, built in its own tree, where its build stays; a target directory
+    # of the caller's would hold one binary for both arms.
+    program=$(cd "$tree" && CARGO_TARGET_DIR=$tree/target cargo bench --locked --bench workload \
+        --no-run --message-format=json |
         grep -F '"kind":["bench"]' | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -n 1)
     [ -n "$program" ] || fail "the workload of $commit did not build"
     base=(--base "$commit" --base-run "$program")

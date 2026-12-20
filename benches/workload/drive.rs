@@ -546,67 +546,50 @@ fn pss_kib(roots: [u32; 3]) -> [u64; 3] {
     })
 }
 
-/// Samples the groups' memory each second on a thread of its own, and keeps each peak.
-struct Sampler {
+/// The readings of a window: each group's CPU time from its start, and the peak of its memory,
+/// sampled each second on a thread of its own.
+struct Meter {
+    roots: [u32; 3],
+    before: [f64; 3],
     stop: Arc<AtomicBool>,
     thread: std::thread::JoinHandle<[u64; 3]>,
 }
 
-impl Sampler {
-    fn start(roots: [u32; 3]) -> Sampler {
+impl Meter {
+    fn start(roots: [u32; 3]) -> Meter {
+        let before = cpu_ms(roots);
         let stop: Arc<AtomicBool> = Arc::default();
         let stopped = stop.clone();
         let thread = std::thread::spawn(move || {
             let mut peak = [0; 3];
-            let sample = |peak: &mut [u64; 3]| {
+            loop {
                 for (peak, now) in peak.iter_mut().zip(pss_kib(roots)) {
                     *peak = (*peak).max(now);
                 }
-            };
-            loop {
-                sample(&mut peak);
                 let next = Instant::now() + Duration::from_secs(1);
                 while Instant::now() < next {
                     if stopped.load(Ordering::SeqCst) {
-                        sample(&mut peak);
                         return peak;
                     }
                     std::thread::sleep(POLL);
                 }
             }
         });
-        Sampler { stop, thread }
-    }
-
-    /// Takes one more sample and returns each group's peak, in MiB.
-    fn finish(self) -> [f64; 3] {
-        self.stop.store(true, Ordering::SeqCst);
-        let peak = self.thread.join().unwrap_or([0; 3]);
-        peak.map(|kib| kib as f64 / 1024.0)
-    }
-}
-
-/// The readings of a window: each group's CPU time from its start, and its memory's peak.
-struct Meter {
-    roots: [u32; 3],
-    before: [f64; 3],
-    sampler: Sampler,
-}
-
-impl Meter {
-    fn start(roots: [u32; 3]) -> Meter {
         Meter {
             roots,
-            before: cpu_ms(roots),
-            sampler: Sampler::start(roots),
+            before,
+            stop,
+            thread,
         }
     }
 
     /// Each group's CPU time over the window in milliseconds, and its peak memory in MiB.
     fn finish(self) -> ([f64; 3], [f64; 3]) {
         let after = cpu_ms(self.roots);
-        let peak = self.sampler.finish();
-        (std::array::from_fn(|at| after[at] - self.before[at]), peak)
+        self.stop.store(true, Ordering::SeqCst);
+        let peak = self.thread.join().unwrap_or([0; 3]);
+        let mib = peak.map(|kib| kib as f64 / 1024.0);
+        (std::array::from_fn(|at| after[at] - self.before[at]), mib)
     }
 }
 
