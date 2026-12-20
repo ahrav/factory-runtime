@@ -74,10 +74,11 @@ impl Request {
                 ),
             ));
         }
-        let result = base.join(fields.string("result")?);
-        if result.to_str().is_none() || !holds_result(&result) {
-            let problem = "expected a path of UTF-8 text that names a file outside the writer's \
-                           staging names";
+        let field = fields.string("result")?;
+        let result = base.join(&field);
+        if !holds_result(Path::new(&field)) || result.to_str().is_none() {
+            let problem = "expected a path of UTF-8 text that ends with a file name outside the \
+                           writer's staging names";
             return Err(refuse("result", problem));
         }
         fields.finish()?;
