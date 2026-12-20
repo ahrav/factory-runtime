@@ -252,10 +252,11 @@ fn a_failed_updates_target_is_asked_nothing() {
 /// with tasks a second ahead of the kill and 2 seconds behind it and its result half a second
 /// behind, the other with a task 3 seconds behind the kill and its result 1.5 seconds behind.
 /// They give 2 s to the first task behind the kill, 1.5 s to the last result, and no completion
-/// inside an arrival window that ends at the kill. Rejects a first task taken over every task,
-/// which reads 0, the latest task in place of the first, which reads 3, and the first result in
-/// place of the last, which reads 0.5. A run with none open is invalid, and an open update that
-/// failed is a fault.
+/// inside an arrival window that ends at the kill. A third update, closed ahead of the kill, has
+/// its closing task a second behind the kill. Rejects a first task taken over every task, which
+/// reads 0, over every update, which reads 1, the latest task in place of the first, which
+/// reads 3, and the first result in place of the last, which reads 0.5. A run with none open is
+/// invalid, and an open update that failed is a fault.
 #[test]
 fn a_recovery_reads_its_times_from_the_kill_and_needs_its_open_updates_completed() {
     let dir = TempDir::new();
@@ -279,6 +280,14 @@ fn a_recovery_reads_its_times_from_the_kill_and_needs_its_open_updates_completed
     });
     let mut failed = update(&dir, "u-3", Some(Outcome::Failed(Stage::Application)), 0);
     failed.times = Some(times(&failed, s(1), 10, 100));
+    // An update that was not open at the kill: its closing task behind the kill is no task of
+    // the recovery.
+    let mut closed = update(&dir, "u-4", Some(Outcome::Completed), 1);
+    closed.times = Some(Times {
+        accepted: kill - s(3),
+        tasks: vec![kill - s(2), kill + s(1)],
+        replied: Some(kill - s(1)),
+    });
     let window = Window {
         start: kill - s(10),
         end: kill,
@@ -289,7 +298,8 @@ fn a_recovery_reads_its_times_from_the_kill_and_needs_its_open_updates_completed
         updates,
         figures: Map::new(),
     };
-    let line = line(&run(vec![done.clone(), later], vec![0, 1])).expect("a correct recovery");
+    let updates = vec![done.clone(), later, closed];
+    let line = line(&run(updates, vec![0, 1])).expect("a correct recovery");
     let line: Value = serde_json::from_str(&line).expect("the line is JSON");
     assert_eq!(line["counts"]["open_at_kill"], 2);
     let figure = |name: &str| line["figures"][name].as_f64().expect(name);
@@ -568,7 +578,11 @@ async fn five_updates_at_once_complete_with_their_lines_once() {
         answer: Duration::from_millis(rules::LOAD_ANSWER_MS),
     };
     let started = std::time::Instant::now();
-    let namespace = format!("{base}-workload-{}", std::process::id());
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .expect("a clock behind 1970")
+        .as_nanos();
+    let namespace = format!("{base}-workload-{}-{nanos}", std::process::id());
     let line = drive::load(&namespace, &example, &arrivals, None, json!({}))
         .await
         .unwrap_or_else(|fault| panic!("{fault}"));
