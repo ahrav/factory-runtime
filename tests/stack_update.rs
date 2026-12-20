@@ -9,7 +9,8 @@
 //! itself, so a case is alone on the one task queue and the cases run
 //! side by side. Each wait of a case ends at the latest moment its expectation allows, counted
 //! from the request's start by the request's own deadlines; the cases set no time bound of their
-//! own, and the one made delay is case 5's, ahead of its worker's start.
+//! own, and the made delays are case 5's, ahead of its worker's start, and the second that case
+//! 9's applier takes, in which the signal reaches its worker.
 
 mod common;
 mod support;
@@ -22,6 +23,7 @@ use std::time::{Duration, Instant, SystemTime};
 use common::{example, TempDir};
 use factory_runtime::update::{Outcome, Request, RequestFile, Stage, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
+use rustix::process::{kill_process, Pid, Signal};
 use temporalio_client::{
     Client, WorkflowDescribeOptions, WorkflowExecutionStatus, WorkflowFetchHistoryOptions,
     WorkflowStartOptions,
@@ -67,6 +69,12 @@ impl Process {
             name: name.to_owned(),
             child,
         }
+    }
+
+    /// Sends the process SIGTERM, the signal a supervisor stops it by.
+    fn terminate(&self) {
+        kill_process(Pid::from_child(&self.child), Signal::TERM)
+            .unwrap_or_else(|e| panic!("signal {}: {e}", self.name));
     }
 
     /// Waits for the process to end, and fails the case where it has not ended at `until`.
@@ -704,6 +712,68 @@ async fn a_linked_assignments_directory_fails_the_assignment_with_nothing_laid_t
     assert!(laid.is_empty(), "an instruction was laid through the link");
     assert!(!case.path("runs").exists(), "a stage ran");
     assert_eq!(case.dashboard(), DASHBOARD);
+}
+
+/// A made applier: it records its start, takes a second, and then applies as the shipped applier
+/// does.
+const SLOW_APPLIER: &str = "#!/bin/sh
+echo started >> applications.log
+sleep 1
+exec sh apply.sh \"$1\" \"$2\"
+";
+
+/// Case 9, a worker stopped over an open application: SIGTERM reaches the worker while its
+/// applier runs. The worker ends at status 0 behind the application, with the target changed, and
+/// a second worker carries the update to `completed` on the one application. Rejects a worker
+/// that ends at the signal, which loses the application's outcome: the update then fails at
+/// `application` behind a target that the applier, left running, has changed.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update_completes() {
+    let id = "stopped-worker";
+    let mut case = Case::new(Some(&request(id, 20, 120)), Some(SLOW_APPLIER)).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.wait_for("assignments/ada/stopped-worker.md", until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    case.wait_for("applications.log", until).await;
+    assert_eq!(
+        case.dashboard(),
+        DASHBOARD,
+        "the application ended ahead of the signal"
+    );
+    let mut worker = case.worker.take().expect("the case's worker");
+    worker.terminate();
+    let ended = worker.wait(until).await;
+
+    assert!(
+        ended.success(),
+        "the worker ended with {ended} over an open application"
+    );
+    assert_eq!(
+        case.dashboard(),
+        format!("{DASHBOARD}{}\n", line(id)),
+        "the worker ended ahead of its application"
+    );
+    drop(worker);
+    case.start_worker();
+    let status = request.wait(until).await;
+
+    assert!(status.success(), "request ended with {status}");
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    let started_runs =
+        fs::read_to_string(case.path("applications.log")).expect("read the applier's runs");
+    assert_eq!(
+        started_runs, "started\n",
+        "the applier started more than once"
+    );
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some("ada"));
+    assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
 }
 
 /// A refused request file fails the update ahead of every activity: a client of the case's own

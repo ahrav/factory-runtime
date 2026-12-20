@@ -10,6 +10,7 @@ use temporalio_macros::activities;
 use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::ApplicationFailure;
 
+use super::ACTIVITY_TIMEOUT;
 use crate::update::{
     applier_instruction, assignment_instruction, publish_once, run, verifier_instruction,
     FormatError, Outcome, Request, RequestFile, RunError, Stage, UpdateResult, ASSIGNMENTS,
@@ -115,9 +116,10 @@ impl Activities {
 }
 
 /// `run_stage` includes the evidence path in application failure details only when
-/// `failure.evidence_written` is true.
+/// `failure.evidence_written` is true. The command runs for `ACTIVITY_TIMEOUT` at most: the
+/// runner stops it there, so the activity returns and frees its slot of the worker.
 fn run_stage(command: &[String], instruction: &str, dir: &Path) -> Result<PathBuf, ActivityError> {
-    match run(command, instruction, dir) {
+    match run(command, instruction, dir, ACTIVITY_TIMEOUT) {
         Ok(evidence) => Ok(evidence),
         Err(RunError::Failed(failure)) => {
             let evidence = failure.evidence_written.then(|| failure.evidence.clone());

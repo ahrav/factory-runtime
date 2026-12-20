@@ -1,12 +1,20 @@
 //! The local process runner: one command, a Markdown instruction in and Markdown evidence out.
-//! It holds no timer, no retry and no state of its own; the caller bounds and repeats a run.
+//! It holds no retry and no state of its own: the caller names each run's limit and repeats a
+//! run.
 
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
+
+use rustix::io::Errno;
+use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 
 const ATTEMPT: &str = "attempt-";
 const INSTRUCTION: &str = "instruction.md";
@@ -26,11 +34,14 @@ const EVIDENCE_BYTES: usize = 64 * 1024;
 pub enum RunError {
     /// The runner returns `Io` if the command or `dir` is empty, or any of these steps fails:
     /// making `dir` absolute, creating `dir`, reading it, creating the attempt directory,
-    /// writing the instruction, creating the output file, starting the process, or waiting for
-    /// it.
+    /// writing the instruction, creating the output file, starting the process, starting the
+    /// limit's timer, or waiting for the process.
     Io(io::Error),
     /// The process ended without a passed run.
     Failed(Failure),
+    /// The process ran to the run's `limit`, and the runner killed its process group. The
+    /// attempt's files stay as the stopped processes left them, and the runner judges none.
+    Stopped { limit: Duration },
 }
 
 /// The runner reports `Failure` if the process exits unsuccessfully or `evidence_written` is
@@ -67,6 +78,12 @@ impl fmt::Display for RunError {
                 }
                 Ok(())
             }
+            RunError::Stopped { limit } => {
+                write!(
+                    f,
+                    "the process ran past its limit of {limit:?} and was stopped"
+                )
+            }
         }
     }
 }
@@ -98,12 +115,19 @@ impl std::error::Error for RunError {}
 /// directory. Both paths appended to `command`, the path `run` returns, and
 /// [`Failure::evidence`] are absolute.
 ///
-/// `run` blocks until the command exits, with no bound, and returns no handle to the process:
-/// a caller that stops waiting does not stop the command. The runner waits for the command
-/// process alone. Descendants that inherit its output handles can write to `output.log` after
-/// `run` returns, and stopping them is the caller's. A descendant that is still running when
-/// the command exits can also change `evidence.md` or `output.log` between that exit and the
-/// runner's read of them.
+/// `run` blocks until the command exits or has run for `limit`, whichever comes first. The
+/// command starts as the leader of a process group of its own. Where it runs to `limit`, the
+/// runner sends SIGKILL to that group, waits for the command's end and returns
+/// [`RunError::Stopped`]: the command and each descendant that stayed in its group end there,
+/// with no step of their own, so a stopped run can leave its work in part. A descendant that
+/// left the group runs on. A command that ends in the moment of `limit` can read as stopped.
+/// A signal that the caller's own process group receives does not reach the command.
+///
+/// The runner waits for the command process alone. Where the command exits inside `limit`, the
+/// runner signals nothing: descendants that inherit its output handles can write to
+/// `output.log` after `run` returns, and stopping them is the caller's. A descendant that is
+/// still running when the command exits can also change `evidence.md` or `output.log` between
+/// that exit and the runner's read of them.
 ///
 /// The runner and the command name every file of the attempt by its path, so the run holds
 /// while `dir` and the attempt directory stay where they are from the start of the run to its
@@ -117,6 +141,7 @@ pub fn run<S: AsRef<OsStr>>(
     command: &[S],
     instruction: &str,
     dir: &Path,
+    limit: Duration,
 ) -> Result<PathBuf, RunError> {
     let (program, words) = command.split_first().ok_or_else(|| {
         RunError::Io(io::Error::new(
@@ -138,15 +163,20 @@ pub fn run<S: AsRef<OsStr>>(
         .create_new(true)
         .open(&output_path)
         .map_err(RunError::Io)?;
-    let status = Command::new(program)
+    let mut child = Command::new(program)
         .args(words)
         .arg(&instruction_path)
         .arg(&evidence)
         .stdin(Stdio::null())
         .stdout(output.try_clone().map_err(RunError::Io)?)
         .stderr(output)
-        .status()
+        .process_group(0)
+        .spawn()
         .map_err(RunError::Io)?;
+    let (status, stopped) = wait_within(&mut child, limit).map_err(RunError::Io)?;
+    if stopped {
+        return Err(RunError::Stopped { limit });
+    }
     let evidence_written = holds_text(&evidence);
     if status.success() && evidence_written {
         Ok(evidence)
@@ -157,6 +187,55 @@ pub fn run<S: AsRef<OsStr>>(
             evidence_written,
             output: tail(&output_path),
         }))
+    }
+}
+
+/// Waits for `child`, the leader of a process group of its own, to end, and reads its status.
+/// Where it runs to `limit`, the process group is killed first, and the second value is true.
+///
+/// The main thread waits for the end with the child left unread, so the child's id names the
+/// child, and no later process, for as long as the timer can signal the group: the status is
+/// read behind the timer's end. The wait wakes at the child's end, and at no interval.
+fn wait_within(child: &mut Child, limit: Duration) -> io::Result<(ExitStatus, bool)> {
+    let group = Pid::from_child(child);
+    let (ended, timer_wait) = mpsc::channel::<()>();
+    let waited = thread::scope(|scope| {
+        let timer = thread::Builder::new().spawn_scoped(scope, move || {
+            let outlived = timer_wait.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);
+            if outlived {
+                // The group is gone where its last process ended in this moment.
+                let _ = kill_process_group(group, Signal::KILL);
+            }
+            outlived
+        });
+        let timer = match timer {
+            Ok(timer) => timer,
+            Err(error) => {
+                // With no timer the run has no bound, so the command does not run on.
+                let _ = kill_process_group(group, Signal::KILL);
+                return Err(error);
+            }
+        };
+        let exited = exited_unread(group);
+        drop(ended);
+        let stopped = timer.join().expect("the timer does not panic");
+        exited.map(|()| stopped)
+    });
+    let status = child.wait()?;
+    Ok((status, waited?))
+}
+
+/// Blocks until the child `pid` has ended, and leaves its status unread.
+fn exited_unread(pid: Pid) -> io::Result<()> {
+    loop {
+        match waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+        ) {
+            Ok(_) => return Ok(()),
+            Err(Errno::INTR) => {}
+            Err(errno) => return Err(errno.into()),
+        }
     }
 }
 

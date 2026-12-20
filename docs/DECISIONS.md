@@ -112,6 +112,29 @@ the tree holds no file of that name.
 
 **What would change it:** a roadmap file in the repository.
 
+## 2026-12-20: A command is stopped at its attempt's timeout, and a stopped worker waits for its commands
+
+**Decision:** the worker kills the process group of an applier or a verifier
+that has run for its attempt's 60 seconds, and on SIGTERM or SIGINT it takes
+no new task, waits for the activities it runs, reports them and ends at
+status 0. Each command starts as the leader of a process group of its own.
+The application keeps its one attempt, and the reply keeps no timeout of its
+own. This changes the first increment's earlier statement that the runtime
+stops no process.
+
+**Reason:** a command that hung kept its activity slot of the worker until it
+ended. The worker holds 100 slots by the SDK's default, and with none free it
+starts no reply, so `request` waits with no end. A worker ended at the signal lost the outcome of an
+application it had started, and the update failed at `application` behind a
+target that the applier, left running, had changed. With the commands bounded,
+a slot comes free by itself, so the reply needs no timeout, and one would
+fail an update that waits for a worker.
+
+**What would change it:** a milestone that counts attempts in the workflow by
+a heartbeat, which can stop a command at the request's deadline as well, or a
+command that needs a step of its own ahead of its end, which asks for SIGTERM
+and a wait ahead of SIGKILL.
+
 ## 2026-12-20: A request has one form and one reader
 
 **Decision:** wherever the runtime carries a request between its processes, it
