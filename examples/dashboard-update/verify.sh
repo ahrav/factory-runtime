@@ -40,9 +40,12 @@ if [ "$count" -ne 1 ]; then
         "$count" "$dashboard" "$marker" >"$evidence"
     exit 1
 fi
-if [ "$lines" != "- $change $marker" ]; then
-    printf '# Verification\n\nFailed: the line for request %s is not the line of the change.\n\nRead:\n\n> %s\n\nExpected:\n\n> %s\n' \
-        "$id" "$lines" "- $change $marker" >"$evidence"
+expected="- $change $marker"
+if [ "$lines" != "$expected" ]; then
+    {
+        printf '# Verification\n\nFailed: the line for request %s is not the line of the change.\n' "$id"
+        printf '\nRead:\n\n> %s\n\nExpected:\n\n> %s\n' "$lines" "$expected"
+    } >"$evidence"
     exit 1
 fi
 printf '# Verification\n\nPassed: one line of the dashboard at `%s` ends with `%s` and holds the change:\n\n> %s\n' \

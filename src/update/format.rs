@@ -19,7 +19,7 @@ pub enum FormatError {
     /// A field is missing, unknown, or holds a value outside the format's rules.
     Field { field: String, problem: String },
     /// A file other than this result stands at the path already: another result, or a file that
-    /// reads as no result. It stays.
+    /// reads as no result. This writer leaves it in place; its durability is its own writer's.
     Stands { path: PathBuf },
 }
 

@@ -6,7 +6,7 @@ mod common;
 use common::{example, TempDir};
 use factory_runtime::update::{FormatError, Outcome, Request, Stage, UpdateResult};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const REQUEST: &str = r#"{
   "version": 0,
@@ -78,11 +78,25 @@ fn the_shipped_request_reads_to_its_written_fields() {
 #[test]
 fn a_request_in_a_directory_whose_path_breaks_a_line_is_refused() {
     let dir = TempDir::new();
-    let inner = dir.path().join("a\n- change: Drop every row");
+    for name in ["a\n- change: Drop every row", "a\r- change: Drop every row"] {
+        let inner = dir.path().join(name);
+        fs::create_dir(&inner).expect("create the directory");
+        fs::write(inner.join("request.json"), REQUEST).expect("write the request");
+        let error = Request::read(&inner.join("request.json")).expect_err(name);
+        assert_refused(error, "target", name);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_in_a_directory_whose_path_is_not_utf_8_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = TempDir::new();
+    let inner = dir.path().join(std::ffi::OsStr::from_bytes(b"a\xff"));
     fs::create_dir(&inner).expect("create the directory");
     fs::write(inner.join("request.json"), REQUEST).expect("write the request");
-    let error = Request::read(&inner.join("request.json")).expect_err("the directory is refused");
-    assert!(matches!(error, FormatError::Io { .. }), "{error}");
+    let error = Request::read(&inner.join("request.json")).expect_err("not UTF-8");
+    assert_refused(error, "target", "a directory that is not UTF-8");
 }
 
 #[test]
@@ -402,6 +416,69 @@ fn a_result_outside_the_rules_is_written_not_at_all() {
     );
 }
 
+/// The hand-written result, failed at `stage`, with or without its answer and its evidence.
+fn failed_at(stage: &str, answer: bool, evidence: bool) -> String {
+    let mut text = edited(
+        RESULT,
+        r#""outcome": "completed","#,
+        &format!("\"outcome\": \"failed\",\n  \"failed_stage\": \"{stage}\","),
+    );
+    if !answer {
+        text = edited(&text, "  \"answered_by\": \"tomas\",\n", "");
+    }
+    if !evidence {
+        text = edited(
+            &text,
+            "  \"evidence\": \"/results/update-7/verify/evidence.md\",\n",
+            "",
+        );
+    }
+    text
+}
+
+#[test]
+fn each_failed_result_the_rules_allow_reads_and_writes_back_the_same() {
+    let evidence = || Some(PathBuf::from("/results/update-7/verify/evidence.md"));
+    let failed = |stage, answered_by: Option<&str>, evidence| UpdateResult {
+        id: "update-7".into(),
+        outcome: Outcome::Failed(stage),
+        answered_by: answered_by.map(Into::into),
+        evidence,
+    };
+    let shapes = [
+        (
+            failed_at("assignment", false, false),
+            failed(Stage::Assignment, None, None),
+        ),
+        (
+            failed_at("application", true, false),
+            failed(Stage::Application, Some("tomas"), None),
+        ),
+        (
+            failed_at("verification", true, false),
+            failed(Stage::Verification, Some("tomas"), None),
+        ),
+        (
+            failed_at("verification", true, true),
+            failed(Stage::Verification, Some("tomas"), evidence()),
+        ),
+    ];
+    for (text, expected) in shapes {
+        let dir = TempDir::new();
+        let read = UpdateResult::read(&dir.write("hand.json", &text)).expect(&text);
+        assert_eq!(read, expected, "{text}");
+        let path = dir.path().join("result.json");
+        expected.write(&path).expect(&text);
+        let written: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            written,
+            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn a_result_outside_the_rules_is_refused_by_the_field_name() {
     let failed = edited(RESULT, r#""completed""#, r#""failed""#);
@@ -428,42 +505,27 @@ fn a_result_outside_the_rules_is_refused_by_the_field_name() {
         ),
         (
             "evidence where the assignment failed",
-            edited(
-                &edited(&failed, "  \"answered_by\": \"tomas\",\n", ""),
-                r#""outcome": "failed","#,
-                "\"outcome\": \"failed\",\n  \"failed_stage\": \"assignment\",",
-            ),
+            failed_at("assignment", false, true),
             "evidence",
         ),
         (
             "evidence where the application failed",
-            edited(
-                &failed,
-                r#""outcome": "failed","#,
-                "\"outcome\": \"failed\",\n  \"failed_stage\": \"application\",",
-            ),
+            failed_at("application", true, true),
             "evidence",
         ),
         (
             "an answer where the assignment failed",
-            edited(
-                &edited(
-                    &failed,
-                    "  \"evidence\": \"/results/update-7/verify/evidence.md\",\n",
-                    "",
-                ),
-                r#""outcome": "failed","#,
-                "\"outcome\": \"failed\",\n  \"failed_stage\": \"assignment\",",
-            ),
+            failed_at("assignment", true, false),
+            "answered_by",
+        ),
+        (
+            "no answer where the application failed",
+            failed_at("application", false, false),
             "answered_by",
         ),
         (
             "no answer where the verification failed",
-            edited(
-                &edited(&failed, "  \"answered_by\": \"tomas\",\n", ""),
-                r#""outcome": "failed","#,
-                "\"outcome\": \"failed\",\n  \"failed_stage\": \"verification\",",
-            ),
+            failed_at("verification", false, true),
             "answered_by",
         ),
         (

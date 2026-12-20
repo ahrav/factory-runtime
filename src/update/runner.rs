@@ -34,7 +34,7 @@ pub enum RunError {
 pub struct Failure {
     /// How the process ended.
     pub status: ExitStatus,
-    /// The path where the evidence was to be written. A file may stand there.
+    /// The absolute path where the evidence was to be written. A file may stand there.
     pub evidence: PathBuf,
     /// Whether the evidence file held UTF-8 text other than white space when the process ended.
     pub evidence_written: bool,
@@ -70,7 +70,8 @@ impl std::error::Error for RunError {}
 /// instruction's path and the path of `evidence.md` in `dir`, where the evidence is to be
 /// written. The run passes where the process ends at status 0 and the evidence file holds text;
 /// it returns the evidence's path. Delivery alone completes nothing: status 0 with no evidence is
-/// a failure.
+/// a failure. A relative `dir` is read against the working directory, and the two paths the
+/// command receives, the path returned and [`Failure::evidence`] are absolute.
 ///
 /// The call returns once the process has ended and every process that holds its output has
 /// closed it, so a process it left running holds the call. The runner keeps no handle a caller
@@ -87,7 +88,8 @@ pub fn run<S: AsRef<OsStr>>(
             "the command holds no word",
         ))
     })?;
-    fs::create_dir_all(dir).map_err(RunError::Io)?;
+    let dir = std::path::absolute(dir).map_err(RunError::Io)?;
+    fs::create_dir_all(&dir).map_err(RunError::Io)?;
     let instruction_path = dir.join(INSTRUCTION);
     let evidence = dir.join(EVIDENCE);
     fs::write(&instruction_path, instruction).map_err(RunError::Io)?;

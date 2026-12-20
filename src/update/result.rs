@@ -107,17 +107,12 @@ impl UpdateResult {
         };
         let answered_by = fields.optional_string("answered_by")?;
         let evidence = fields.optional_string("evidence")?.map(PathBuf::from);
-        match (outcome, &answered_by) {
-            (Outcome::Failed(Stage::Assignment), Some(_)) => {
-                return Err(refuse("answered_by", "present where the assignment failed"))
-            }
-            (Outcome::Failed(Stage::Assignment), None) | (_, Some(_)) => {}
-            (_, None) => {
-                return Err(refuse(
-                    "answered_by",
-                    "missing where an answer was accepted",
-                ))
-            }
+        let assignment_failed = outcome == Outcome::Failed(Stage::Assignment);
+        if assignment_failed && answered_by.is_some() {
+            return Err(refuse("answered_by", "present where the assignment failed"));
+        }
+        if !assignment_failed && answered_by.is_none() {
+            return Err(refuse("answered_by", "missing where the assignment passed"));
         }
         if evidence.as_deref().is_some_and(|path| !path.is_absolute()) {
             return Err(refuse("evidence", "expected an absolute path"));
@@ -158,8 +153,8 @@ impl UpdateResult {
     /// [`FormatError::Stands`]. Before it returns `Ok`, the writer syncs the directory, so the
     /// name stands after a crash too. The directory must exist, and its own name in its parent
     /// is the caller's to make durable. An `Err` other than a refusal can leave the result at
-    /// `path`, with its directory's sync unproven. A writer that crashes can leave its temporary
-    /// file behind.
+    /// `path`, with its directory's sync unproven; an `Ok` behind such an `Err` rests on the later
+    /// sync alone. A writer that crashes can leave its temporary file behind.
     pub fn write(&self, path: &Path) -> Result<(), FormatError> {
         let text = self.render()?;
         // The reader's rules bind the writer: a result the reader would refuse is never written.

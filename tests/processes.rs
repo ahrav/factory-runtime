@@ -214,6 +214,30 @@ fn the_runner_passes_the_instruction_and_returns_the_evidence() {
 }
 
 #[test]
+fn a_relative_directory_gives_absolute_paths() {
+    let dir = TempDir::new();
+    // The same temporary directory, named relative to the working directory.
+    let cwd = std::env::current_dir().expect("the working directory");
+    let mut relative = PathBuf::new();
+    for _ in cwd.components().skip(1) {
+        relative.push("..");
+    }
+    relative.push(
+        dir.path()
+            .strip_prefix("/")
+            .expect("an absolute temporary directory"),
+    );
+    assert!(relative.is_relative());
+    let evidence =
+        run(&words(r#"cat "$0" >"$1""#), "# Relative\n", &relative).expect("the run passes");
+    assert!(evidence.is_absolute(), "{}", evidence.display());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("evidence.md")).unwrap(),
+        "# Relative\n"
+    );
+}
+
+#[test]
 fn status_0_with_no_evidence_is_a_failure() {
     let dir = TempDir::new();
     let nothing = failure(run(&words("exit 0"), "# Do nothing\n", dir.path()));
