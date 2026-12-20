@@ -5,6 +5,10 @@ use super::result::holds_result;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// The rule of the request's `result` field, which a refusal states.
+const RESULT_RULE: &str =
+    "expected a path of UTF-8 text that ends with a file name outside the writer's staging names";
+
 /// A request that the reader accepted. Every field holds a value inside the format's rules, and
 /// a relative path is resolved against the directory that holds the request file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,11 +79,12 @@ impl Request {
             ));
         }
         let field = fields.string("result")?;
+        if !holds_result(Path::new(&field)) {
+            return Err(refuse("result", RESULT_RULE));
+        }
         let result = base.join(&field);
-        if !holds_result(Path::new(&field)) || result.to_str().is_none() {
-            let problem = "expected a path of UTF-8 text that ends with a file name outside the \
-                           writer's staging names";
-            return Err(refuse("result", problem));
+        if result.to_str().is_none() {
+            return Err(refuse("result", RESULT_RULE));
         }
         fields.finish()?;
         Ok(Request {
