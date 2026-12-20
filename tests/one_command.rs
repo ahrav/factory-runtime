@@ -3,9 +3,9 @@
 //! processes and the files that remain, and the processes it did not start.
 //!
 //! A case's world holds a copy of the tree's files; stand-ins of `cargo`, of the PostgreSQL
-//! programs and, for the fetch, of `curl`, ahead on the `PATH`; and a cache whose archive holds
-//! stand-ins of the server's two programs, with the archive's sum in the place of the platform's
-//! pinned sum in the copy.
+//! programs and, for a case each, of `curl` and `uname`, ahead on the `PATH`; and a cache whose
+//! archive holds stand-ins of the server's two programs, with the archive's sum in the place of
+//! the platform's pinned sum in the copy.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
@@ -77,6 +77,12 @@ case "$name $*" in
     cp "$STAND_IN_WORLD/fetched" "$file"
     ;;
 "curl "*) PATH=${PATH#*:} exec curl "$@" ;;
+"uname "*)
+    # bash runs a command substitution's one command in the substitution's own process, so this
+    # script's parent is the command, and the TERM reaches it while it reads the platform.
+    [ "$STAND_IN_CASE" != platform ] || kill -TERM "$PPID"
+    PATH=${PATH#*:} exec uname "$@"
+    ;;
 esac
 "#;
 
@@ -171,7 +177,7 @@ fn world(case: &str) -> World {
     let stand_in = dir.join("bin/stand-in");
     fs::write(&stand_in, STAND_IN).expect("the stand-in");
     fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).expect("its mode");
-    for name in ["cargo", "curl", "initdb", "pg_ctl", "postgres"] {
+    for name in ["cargo", "curl", "initdb", "pg_ctl", "postgres", "uname"] {
         symlink(&stand_in, dir.join("bin").join(name)).expect("a stand-in on the PATH");
     }
     for name in ["temporal-server", "temporal-sql-tool"] {
@@ -475,12 +481,22 @@ fn the_password_is_made_for_each_run_and_stands_in_no_line_of_the_output() {
 }
 
 #[test]
-fn a_term_during_the_tests_ends_the_command_by_it_and_leaves_nothing() {
-    let world = world("interrupt");
-    let mut command = world.start("interrupt", false);
-    let sent = world.term_at_the_tests(&mut command);
-    let run = world.end(command);
-    assert!(sent, "the tests did not start: {}", run.output);
-    assert_eq!(run.status.signal(), Some(15), "{}", run.output);
-    left_nothing("interrupt", &run, 1);
+fn a_term_ends_the_command_by_it_and_leaves_nothing() {
+    // The test sends the TERM once the tests run on the stack (interrupt), and uname's stand-in
+    // sends it while the command reads the platform, ahead of the stack (platform).
+    for case in ["interrupt", "platform"] {
+        let world = world(case);
+        let mut command = world.start(case, false);
+        let sent = case == "platform" || world.term_at_the_tests(&mut command);
+        let run = world.end(command);
+        assert!(sent, "{case}: the tests did not start: {}", run.output);
+        assert_eq!(run.status.signal(), Some(15), "{case}: {}", run.output);
+        assert_eq!(
+            run.calls.contains("initdb -D"),
+            case == "interrupt",
+            "{}",
+            run.calls
+        );
+        left_nothing(case, &run, 1);
+    }
 }
