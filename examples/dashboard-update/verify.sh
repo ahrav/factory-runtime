@@ -69,7 +69,7 @@ lines=$(MARKER=$marker awk '
     BEGIN { n = length(ENVIRON["MARKER"]) }
     { sub(/\r$/, "") }
     length($0) >= n && substr($0, length($0) - n + 1) == ENVIRON["MARKER"]
-' "$copy")
+' <"$copy")
 count=$(printf '%s' "$lines" | awk 'END { print NR }')
 
 if [ "$count" -ne 1 ]; then
