@@ -32,6 +32,17 @@ fn request_refuses_an_owner_that_leaves_its_directory_by_the_field_name() {
     assert!(stderr.contains("field `owner`"), "{stderr}");
 }
 
+/// A result named as the runtime's directory `runs` reads, and `check_paths` refuses it behind
+/// the reader. Rejects a command that leaves `check_paths` out.
+#[test]
+fn request_refuses_a_result_named_as_a_directory_of_the_runtime() {
+    let (_dir, file) = request(r#""result.json""#, r#""runs""#);
+    let output = run(&["request", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("field `result`"), "{stderr}");
+}
+
 #[test]
 fn request_refuses_a_file_that_stands_at_the_result_path() {
     let (dir, file) = request(r#""ada""#, r#""ada""#);

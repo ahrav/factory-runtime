@@ -830,6 +830,19 @@ async fn a_refused_request_file_fails_the_update_ahead_of_every_activity() {
         })
         .expect("the history holds the failure");
     assert!(failure.contains("field `result`"), "{failure}");
+    // The request's deadline counts from the server's acceptance, the history's first event.
+    let at = |event: &HistoryEvent| {
+        let time = event.event_time.as_ref().expect("an event's time");
+        Duration::new(time.seconds as u64, time.nanos as u32)
+    };
+    let failed = events
+        .iter()
+        .find(|event| event.event_type() == EventType::WorkflowExecutionFailed)
+        .expect("the history holds the failure");
+    assert!(
+        at(failed) - at(&events[0]) < deadline,
+        "the update failed behind its deadline"
+    );
     let scheduled = events
         .iter()
         .filter(|event| event.event_type() == EventType::ActivityTaskScheduled)

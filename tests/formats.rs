@@ -591,10 +591,10 @@ fn text_behind_the_object_is_refused_as_json() {
     }
 }
 
-/// Group 3: each refusal that the second door (`Request::check`) alone held at the start stands
-/// in the reader, through `Request::read`, by the field's name: the owner and the successor as
-/// ids, the id and the result's file name at most 200 bytes, and `deadline_seconds` at most 100
-/// years. The value at each bound reads. Rejects a door removed with a refusal lost.
+/// Group 3: each refusal that the second door alone held at the start stands in the reader,
+/// through `Request::read`, by the field's name: the owner and the successor as ids, the id and
+/// the result's file name at most 200 bytes, and `deadline_seconds` at most 100 years. The value
+/// at each bound reads. Rejects a door removed with a refusal lost.
 #[test]
 fn the_second_doors_refusals_stand_in_the_reader() {
     let dir = TempDir::new();
