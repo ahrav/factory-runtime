@@ -42,7 +42,9 @@ process applies the change, another reads the target and verifies it, and `reque
 status 0 once `result.json` reads `completed` with the verifier's evidence, and above status 0
 with the failed stage otherwise. `./check.sh` runs these commands as its whole-run case, beside
 cases of a stopped lead, of a reported success over an unchanged target, of no answer at all, of
-a failed application and of a worker that starts late.
+a failed application, of a request that waits for its worker, of a worker that starts behind the
+request's deadline and of a linked `assignments` directory; each case runs in a namespace of its
+own, and the cases run side by side.
 
 The applier runs once for a request: where it fails, or runs past its 60 seconds, the update
 fails at `application`. Laying an instruction and verifying each have up to 3 attempts of 60
@@ -58,7 +60,9 @@ permissions and at the paths the request names, so its Temporal server admits tr
 alone. The local stack that `./check.sh` starts authenticates no client. The worker and the
 example's scripts act in the directories a request names with the worker's own permissions, so
 those directories are writable by the worker's user and by parties it trusts alone; a
-shared-writable directory is no place for a request.
+shared-writable directory is no place for a request, as [docs/TRUST.md](docs/TRUST.md) states. An
+update's files are written to survive a killed process; what a loss of power leaves of the
+evidence a result names and of an instruction's name is outside this increment.
 
 The live step stays outstanding. A live update needs a dashboard of a running factory as its
 target, an applier and a verifier for that dashboard, and the adopting factory's grant of one live
