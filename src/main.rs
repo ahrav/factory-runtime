@@ -1,26 +1,34 @@
 //! The binary `factory-runtime`: the worker, the request and the answer of one dashboard update.
 
+use std::fs::File;
+use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use factory_runtime::connection::Target;
 use factory_runtime::update::{FormatError, Outcome, Request, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
 use temporalio_client::{
-    Client, WorkflowGetResultOptions, WorkflowIdReusePolicy, WorkflowSignalOptions,
-    WorkflowStartOptions,
+    Client, WorkflowGetResultOptions, WorkflowIdReusePolicy, WorkflowQueryOptions,
+    WorkflowSignalOptions, WorkflowStartOptions,
 };
 use temporalio_common::worker::WorkerDeploymentOptions;
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
+
+/// A working value: how long `record` waits for a worker to answer its query.
+const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 
 const USAGE: &str = "usage:
   factory-runtime worker --apply <command> --verify <command>
   factory-runtime request <file>
   factory-runtime answer --request <id> --as <name>
+  factory-runtime record --request <id> --out <file>
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names. Each
 command of the worker is split into words at blank space and started with no shell. The applier
 runs once for a request and the verifier up to 3 times, each run for up to 60 seconds; a run
-that outlives its 60 seconds keeps running, and the runtime stops no process.";
+that outlives its 60 seconds keeps running, and the runtime stops no process. `record` writes the
+update's record as a worker returns it, and waits up to 15 seconds for one.";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -37,6 +45,7 @@ async fn main() -> ExitCode {
         ["worker", "--apply", apply, "--verify", verify] => worker(apply, verify).await,
         ["request", file] => request(Path::new(file)).await,
         ["answer", "--request", id, "--as", name] => answer(id, name).await,
+        ["record", "--request", id, "--out", out] => record(id, Path::new(out)).await,
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -167,6 +176,36 @@ async fn answer(id: &str, name: &str) -> Result<ExitCode, String> {
         )
         .await
         .map_err(|e| format!("no answer was delivered to request {id}: {e}"))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Writes the record of the request `id`, as a query of its workflow returns it, whole at `out`:
+/// to a new file beside `out`, which a rename puts in the place of any file standing there.
+/// Where the server knows no such id, where no worker answers within `RECORD_TIMEOUT`, or where
+/// the update refused its request, it ends above status 0 and writes nothing.
+async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
+    let client = connect().await?;
+    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
+    let query = handle.query(DashboardUpdate::record, (), WorkflowQueryOptions::default());
+    let text = tokio::time::timeout(RECORD_TIMEOUT, query)
+        .await
+        .map_err(|_| {
+            let seconds = RECORD_TIMEOUT.as_secs();
+            format!("no worker gave the record of request {id} in {seconds} seconds")
+        })?
+        .map_err(|e| format!("no record of request {id}: {e}"))?;
+    let name = out.file_name().ok_or("the --out path names no file")?;
+    let mut staged = name.to_owned();
+    staged.push(format!(".{}.tmp", std::process::id()));
+    let staged = out.with_file_name(staged);
+    let mut file = File::create_new(&staged).map_err(|e| format!("{}: {e}", staged.display()))?;
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|()| std::fs::rename(&staged, out));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&staged);
+        return Err(format!("{}: {e}", out.display()));
+    }
     Ok(ExitCode::SUCCESS)
 }
 

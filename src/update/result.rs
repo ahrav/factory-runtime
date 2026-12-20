@@ -235,6 +235,15 @@ impl UpdateResult {
     }
 
     fn render(&self) -> Result<String, FormatError> {
+        let mut text =
+            serde_json::to_string_pretty(&self.repr()?).expect("strings and a number serialize");
+        text.push('\n');
+        Ok(text)
+    }
+
+    /// The result's fields in the file's order. An evidence path that is not UTF-8 text is
+    /// refused.
+    fn repr(&self) -> Result<Repr<'_>, FormatError> {
         let evidence = self
             .evidence
             .as_deref()
@@ -247,7 +256,7 @@ impl UpdateResult {
             Outcome::Completed => ("completed", None),
             Outcome::Failed(stage) => ("failed", Some(stage.name())),
         };
-        let repr = Repr {
+        Ok(Repr {
             version: VERSION,
             id: &self.id,
             outcome,
@@ -255,10 +264,35 @@ impl UpdateResult {
             answered_by: self.answered_by.as_deref(),
             evidence,
             live_adoption: "pending",
+        })
+    }
+
+    /// The result of the request `id` that ended as `ended`, with `answered_by` the name whose
+    /// answer counted: the verifier's evidence, or the failed stage with the evidence that the
+    /// verifier's last attempt reported. A failed assignment names no answer.
+    pub fn of(
+        id: &str,
+        answered_by: Option<String>,
+        ended: Result<PathBuf, (Stage, Option<PathBuf>)>,
+    ) -> UpdateResult {
+        let (outcome, evidence) = match ended {
+            Ok(evidence) => (Outcome::Completed, Some(evidence)),
+            Err((stage, evidence)) => (Outcome::Failed(stage), evidence),
         };
-        let mut text = serde_json::to_string_pretty(&repr).expect("strings and a number serialize");
-        text.push('\n');
-        Ok(text)
+        UpdateResult {
+            id: id.to_owned(),
+            outcome,
+            answered_by: answered_by.filter(|_| outcome != Outcome::Failed(Stage::Assignment)),
+            evidence,
+        }
+    }
+}
+
+/// The result as its file holds it, with its fields in the file's order.
+impl Serialize for UpdateResult {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let repr = self.repr().map_err(serde::ser::Error::custom)?;
+        repr.serialize(serializer)
     }
 }
 

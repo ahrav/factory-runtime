@@ -6,19 +6,24 @@
 //! open activity, and each open timer at or behind its due moment. Beside each record it keeps
 //! [`Rules`], what the first increment's rules make of the events so far, read from the events
 //! alone and never from the two functions, and it holds the rules behind every delivery. Each
-//! other event leaves the record equal. Rejects a transition that takes any answer, one that
-//! sets the request's deadline again at the handoff, and a function of what is open with no
-//! deadline over the verification.
+//! other event leaves the record equal. An answer that does not count leaves the fields the two
+//! functions act on equal, which the walk reads as the record's read-out with no `answers`, and
+//! adds one entry to `answers`, `refused` with its reason. Rejects a transition that takes any
+//! answer, one that sets the request's deadline again at the handoff, a function of what is open
+//! with no deadline over the verification, and a holder that stays the owner's behind the
+//! handoff.
 //!
 //! Group 2, one task's events: the owner's answer in the task of the duty's timer counts for
 //! nothing, and a stage's end in the task of the request's timer fails that stage. Rejects an
 //! answer taken ahead of a due handoff and an end counted in the deadline's task.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use factory_runtime::update::record::{self, Deadline, Ended, Event, Open, Record};
+use factory_runtime::update::record::{self, Deadline, Ended, Event, Open, Reading, Record};
 use factory_runtime::update::{Request, RequestFile, Stage};
+use serde_json::Value;
 
 const OWNER: &str = "ada";
 const SUCCESSOR: &str = "lin";
@@ -49,6 +54,38 @@ fn moments() -> [SystemTime; 5] {
 /// The evidence a passed verification returns, and the one a failed last attempt reports.
 fn evidence(name: &str) -> PathBuf {
     PathBuf::from(format!("/updates/runs/walk-1/verify/{name}/evidence.md"))
+}
+
+/// What the verifier's evidence of `name` states.
+fn reading(name: &str) -> Reading {
+    Reading {
+        evidence: evidence(name),
+        revision: Some(format!("revision-{name}")),
+        found: None,
+    }
+}
+
+/// The evidence a passed application returns.
+fn application() -> PathBuf {
+    PathBuf::from("/updates/runs/walk-1/apply/attempt-1/evidence.md")
+}
+
+/// The record's read-out as JSON.
+fn read_out(record: &Record) -> Value {
+    serde_json::from_str(&record.read_out()).expect("the read-out is one JSON object")
+}
+
+/// The read-out with no `answers`: the fields the two functions act on and what they leave.
+fn acting(out: &Value) -> Vec<(&String, &Value)> {
+    let fields = out.as_object().expect("an object");
+    fields
+        .iter()
+        .filter(|(name, _)| *name != "answers")
+        .collect()
+}
+
+fn answers_of(out: &Value) -> Vec<Value> {
+    out["answers"].as_array().cloned().unwrap_or_default()
 }
 
 /// The walk's request, read by the one reader from a made-up file.
@@ -83,10 +120,10 @@ fn ends_of(action: &Open) -> Vec<Event> {
     match action {
         Open::Timer { deadline, .. } => vec![Event::Due(*deadline)],
         Open::Lay(name) => vec![laid(name, true), laid(name, false)],
-        Open::Apply => [true, false].map(|ok| Event::Applied { ok }).to_vec(),
+        Open::Apply => vec![Event::Applied(Ok(application())), Event::Applied(Err(None))],
         Open::Verify => vec![
-            Event::Verified(Ok(evidence("passed"))),
-            Event::Verified(Err(Some(evidence("failed")))),
+            Event::Verified(Ok(reading("passed"))),
+            Event::Verified(Err(Some(reading("failed")))),
             Event::Verified(Err(None)),
         ],
         Open::Reply { .. } => [true, false].map(|ok| Event::Replied { ok }).to_vec(),
@@ -190,6 +227,16 @@ impl Rules {
         }
     }
 
+    /// Who holds the duty: the owner, and the successor behind the handoff or behind the
+    /// successor's answer that counted.
+    fn holds(&self) -> &'static str {
+        if self.counted.as_deref() == Some(SUCCESSOR) {
+            SUCCESSOR
+        } else {
+            self.turn()
+        }
+    }
+
     /// Whether an answer in `name` at `t` counts.
     fn counts(&self, name: &str, t: SystemTime) -> bool {
         self.stage() == Some(Stage::Assignment) && name == Rules::holder(t)
@@ -216,12 +263,14 @@ impl Rules {
             Event::Due(Deadline::Duty) if stage == Stage::Assignment && !self.handed => {
                 (self.handed, self.laid) = (true, false);
             }
-            Event::Applied { ok } if stage == Stage::Application => {
-                self.applied = *ok;
-                self.ended = if *ok { None } else { fail(None) };
+            Event::Applied(ended) if stage == Stage::Application => {
+                self.applied = ended.is_ok();
+                self.ended = if ended.is_ok() { None } else { fail(None) };
             }
             Event::Verified(ended) if stage == Stage::Verification => {
-                self.ended = Some(ended.clone().map_err(|evidence| (stage, evidence)));
+                let ended = ended.clone().map(|read| read.evidence);
+                let ended = ended.map_err(|read| (stage, read.map(|read| read.evidence)));
+                self.ended = Some(ended);
             }
             _ => {}
         }
@@ -259,20 +308,38 @@ fn rank(record: &Record) -> (u8, bool, bool) {
 }
 
 /// Holds the rules of group 1 over one delivery: `before`, with the rules `was` up to it, took
-/// `event` in a task at `t` and gave `after`, with the rules `rules` up to it.
+/// `event` in a task at `t` and gave `after`, with the rules `rules` up to it; each record comes
+/// with its read-out.
 fn hold(
-    before: &Record,
+    (before, out_before): (&Record, &Value),
     was: &Rules,
     (event, t): (&Event, SystemTime),
-    after: &Record,
+    (after, out_after): (&Record, &Value),
     rules: &Rules,
 ) -> Result<(), &'static str> {
     let open = record::open(after);
     let opens = |action: &Open| open.contains(action);
+    let changed = acting(out_before) != acting(out_after);
     if let Event::Answer(name) = event {
-        if !was.counts(name, t) && after != before {
-            return Err("P8: an answer that is not the holder's first changed the record");
+        let counts = was.counts(name, t);
+        if !counts && changed {
+            return Err("P8: an answer that is not the holder's first changed more than answers");
         }
+        let (kept, read) = (answers_of(out_before), answers_of(out_after));
+        let last = read
+            .last()
+            .filter(|_| read.len() == kept.len() + 1 && read.starts_with(&kept));
+        let verdict = if counts { "counted" } else { "refused" };
+        if !last.is_some_and(|last| {
+            last["name"] == *name
+                && last["verdict"] == verdict
+                && last["reason"].is_null() == counts
+        }) {
+            return Err("an answer did not add its one entry, with its verdict, to the answers");
+        }
+    }
+    if out_after["holder"] != rules.holds() {
+        return Err("the record's holder is not the one the rules give");
     }
     if *event == Event::Due(Deadline::Duty) && was.stage() == Some(Stage::Assignment) {
         let lay = Open::Lay(SUCCESSOR.to_owned());
@@ -280,7 +347,7 @@ fn hold(
             return Err("P7: the duty's deadline did not hand the instruction to the successor");
         }
     }
-    if after != before && rank(after) <= rank(before) {
+    if changed && rank(after) <= rank(before) {
         return Err("an event moved the update backwards");
     }
     let ended = |open: &[Open]| open.iter().any(|action| ends_of(action).contains(event));
@@ -399,11 +466,18 @@ fn trace(nodes: &[Node], mut node: usize, last: String) -> String {
 }
 
 /// Walks every order of deliveries from the accepted request and holds the rules at each one.
+/// Two records that differ in their answers alone are one node, so the answers of every order
+/// end the walk.
 fn walk() -> Result<Report, String> {
     let mut nodes: Vec<Node> = vec![(accepted(), at(0), Rules::default(), None)];
+    // Each node's key: its read-out with no answers, its moment and its rules.
+    let key =
+        |out: &Value, t: SystemTime, rules: &Rules| format!("{:?} {t:?} {rules:?}", acting(out));
+    let mut seen = HashSet::from([key(&read_out(&nodes[0].0), at(0), &nodes[0].2)]);
     let (mut deliveries, mut next) = (0, 0);
     while next < nodes.len() {
         let (record, now, was, _) = nodes[next].clone();
+        let out = read_out(&record);
         let delivered = deliveries_of(&record, now);
         for event in alphabet() {
             let after = record::transition(record.clone(), &event, now);
@@ -417,13 +491,20 @@ fn walk() -> Result<Report, String> {
             let after = record::transition(record.clone(), &event, t);
             let mut rules = was.clone();
             rules.read(&event, t);
-            if let Err(rule) = hold(&record, &was, (&event, t), &after, &rules) {
+            let out_after = read_out(&after);
+            let delivery = (&event, t);
+            if let Err(rule) = hold(
+                (&record, &out),
+                &was,
+                delivery,
+                (&after, &out_after),
+                &rules,
+            ) {
                 let seconds = t.duration_since(at(0)).unwrap_or_default().as_secs();
                 let last = format!("{event:?} at {seconds} s: {rule}");
                 return Err(trace(&nodes, next, last));
             }
-            let known = |(r, m, s, _): &Node| *r == after && *m == t && *s == rules;
-            if !nodes.iter().any(known) {
+            if seen.insert(key(&out_after, t, &rules)) {
                 nodes.push((after, t, rules, Some((next, event, t))));
             }
         }
@@ -496,10 +577,10 @@ fn a_stages_end_in_the_task_of_the_request_timer_fails_that_stage() {
     assert_eq!(assigned.result().cloned(), failed(Stage::Assignment));
     assert_eq!(assigned.answered_by(), None);
     let applying = record::transition(accepted(), &answer(OWNER), at(0));
-    let applied = task(applying.clone(), Event::Applied { ok: true });
+    let applied = task(applying.clone(), Event::Applied(Ok(application())));
     assert_eq!(applied.result().cloned(), failed(Stage::Application));
-    let verifying = record::transition(applying, &Event::Applied { ok: true }, at(0));
-    let verified = task(verifying, Event::Verified(Ok(evidence("passed"))));
+    let verifying = record::transition(applying, &Event::Applied(Ok(application())), at(0));
+    let verified = task(verifying, Event::Verified(Ok(reading("passed"))));
     assert_eq!(verified.result().cloned(), failed(Stage::Verification));
 
     let answered = record::task(accepted(), vec![laid(OWNER, false), answer(OWNER)], at(0));

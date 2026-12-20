@@ -5,6 +5,7 @@ use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 use std::collections::btree_map::{BTreeMap, Entry};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::{error, fmt, io};
 
 /// The one version of both formats. The value 0 marks them as unstable until the first release.
@@ -157,6 +158,39 @@ impl Fields {
             None => Ok(()),
         }
     }
+}
+
+/// The moment `at` as RFC 3339 in UTC to the millisecond, `YYYY-MM-DDTHH:MM:SS.mmmZ`, by the
+/// arithmetic of the proleptic Gregorian calendar: a fraction of a millisecond is dropped, and a
+/// moment ahead of 1970 counts back from it.
+pub fn rfc3339(at: SystemTime) -> String {
+    let nanos = match at.duration_since(UNIX_EPOCH) {
+        Ok(since) => since.as_nanos() as i128,
+        Err(ahead) => -(ahead.duration().as_nanos() as i128),
+    };
+    let millis = nanos.div_euclid(1_000_000);
+    let (days, of_day) = (millis.div_euclid(86_400_000), millis.rem_euclid(86_400_000));
+    // The civil date of a day count, in years that begin on 1 March, so a leap day ends a year,
+    // and in eras of 400 years of 146097 days each.
+    let shifted = days + 719_468;
+    let (era, of_era) = (shifted.div_euclid(146_097), shifted.rem_euclid(146_097));
+    let year_of_era = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let day_of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_from_march = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+    let month = if month_from_march < 10 {
+        month_from_march + 3
+    } else {
+        month_from_march - 9
+    };
+    let year = era * 400 + year_of_era + i128::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        of_day / 3_600_000,
+        of_day / 60_000 % 60,
+        of_day / 1000 % 60,
+        of_day % 1000
+    )
 }
 
 pub(crate) fn check_id(field: &str, value: &str) -> Result<(), FormatError> {

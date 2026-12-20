@@ -10,16 +10,11 @@ use temporalio_macros::activities;
 use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::ApplicationFailure;
 
+use crate::update::record::{Found, Reading};
 use crate::update::{
     applier_instruction, assignment_instruction, publish_once, run, verifier_instruction,
-    FormatError, Outcome, Request, RequestFile, RunError, Stage, UpdateResult, ASSIGNMENTS,
+    FormatError, Request, RequestFile, RunError, Stage, UpdateResult, APPLY, ASSIGNMENTS, VERIFY,
 };
-
-/// The name of the application's directory under `runs/<id>/`. The runner numbers each run's
-/// directory under it, `attempt-<n>`, so a retry and a run that is still alive never share one.
-const APPLY: &str = "apply";
-/// The name of the verification's directory under `runs/<id>/`, numbered as the application's.
-const VERIFY: &str = "verify";
 
 /// The activities, with the two commands the worker runs them on.
 pub struct Activities {
@@ -61,8 +56,8 @@ impl Activities {
                 ApplicationFailure::non_retryable(refused),
             ));
         }
-        let path =
-            owner_directory(directory(request), &input.name)?.join(format!("{}.md", request.id()));
+        owner_directory(directory(request), &input.name)?;
+        let path = request.instruction(&input.name);
         Ok(lay(&path, &assignment_instruction(request, &input.name))?)
     }
 
@@ -74,39 +69,32 @@ impl Activities {
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(file)?;
         let dir = stage_directory(&request, APPLY)?;
-        run_stage(&self.apply, &applier_instruction(&request), &dir)
+        run_stage(
+            &self.apply,
+            &applier_instruction(&request),
+            &dir,
+            |evidence| evidence,
+        )
     }
 
+    /// Returns what the verifier's evidence states, which a failure carries as well where the
+    /// verifier wrote evidence.
     #[activity]
     pub fn verify(
         self: Arc<Self>,
         _ctx: ActivityContext,
         file: RequestFile,
-    ) -> Result<PathBuf, ActivityError> {
+    ) -> Result<Reading, ActivityError> {
         let request = admit(file)?;
         let dir = stage_directory(&request, VERIFY)?;
-        run_stage(&self.verify, &verifier_instruction(&request), &dir)
+        run_stage(&self.verify, &verifier_instruction(&request), &dir, reading)
     }
 
     /// Retries with the same `Reply` write the same result to the same path.
     #[activity]
     pub fn reply(_ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
         let request = &admit(reply.file)?;
-        let (outcome, evidence) = match reply.ended {
-            Ok(evidence) => (Outcome::Completed, Some(evidence)),
-            Err((stage, evidence)) => (Outcome::Failed(stage), evidence),
-        };
-        // Assignment failure requires `answered_by` to be `None`.
-        let answered_by = match outcome {
-            Outcome::Failed(Stage::Assignment) => None,
-            _ => reply.answered_by,
-        };
-        let result = UpdateResult {
-            id: request.id().to_owned(),
-            outcome,
-            answered_by,
-            evidence,
-        };
+        let result = UpdateResult::of(request.id(), reply.answered_by, reply.ended);
         if let Some(parent) = request.result().parent() {
             fs::create_dir_all(parent).map_err(|e| FormatError::io(parent, e))?;
         }
@@ -114,21 +102,50 @@ impl Activities {
     }
 }
 
-/// `run_stage` includes the evidence path in application failure details only when
-/// `failure.evidence_written` is true.
-fn run_stage(command: &[String], instruction: &str, dir: &Path) -> Result<PathBuf, ActivityError> {
+/// `run_stage` returns what `read` makes of the evidence, and includes it in the application
+/// failure's details only when `failure.evidence_written` is true.
+fn run_stage<T: Serialize + Send + Sync + 'static>(
+    command: &[String],
+    instruction: &str,
+    dir: &Path,
+    read: impl Fn(PathBuf) -> T,
+) -> Result<T, ActivityError> {
     match run(command, instruction, dir) {
-        Ok(evidence) => Ok(evidence),
+        Ok(evidence) => Ok(read(evidence)),
         Err(RunError::Failed(failure)) => {
-            let evidence = failure.evidence_written.then(|| failure.evidence.clone());
+            let details = failure
+                .evidence_written
+                .then(|| read(failure.evidence.clone()));
             let message = RunError::Failed(failure).to_string();
             Err(ActivityError::application(
                 ApplicationFailure::builder(message)
-                    .maybe_details(evidence)
+                    .maybe_details(details)
                     .build(),
             ))
         }
         Err(error) => Err(error.into()),
+    }
+}
+
+/// What the verifier's evidence at `evidence` states: the value of its first list item
+/// `- revision: <value>`, and of its first `- found: <value>` where that is `present` or
+/// `absent`. Evidence that cannot be read states neither.
+fn reading(evidence: PathBuf) -> Reading {
+    let text = fs::read_to_string(&evidence).unwrap_or_default();
+    let item = |name: &str| {
+        let prefix = format!("- {name}: ");
+        text.lines()
+            .find_map(|line| line.strip_prefix(&prefix).map(str::to_owned))
+    };
+    let found = match item("found").as_deref() {
+        Some("present") => Some(Found::Present),
+        Some("absent") => Some(Found::Absent),
+        _ => None,
+    };
+    Reading {
+        revision: item("revision"),
+        found,
+        evidence,
     }
 }
 

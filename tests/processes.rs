@@ -296,6 +296,44 @@ fn verify_fails_over_a_target_that_holds_the_line_twice_or_without_the_change() 
     }
 }
 
+/// The verifier's two items, run through the runner: over a dashboard with the request's line,
+/// `- found: present` and the revision that `sha256sum` gives for the file; with no such line,
+/// `- found: absent` and status 1; with the line twice, or a line of the request that is not
+/// the change, status 1 and no finding. Rejects a revision that is not the file's checksum, and
+/// a finding stated for an unclear target.
+#[test]
+fn the_verifier_states_the_dashboards_revision_and_what_it_found() {
+    let other = "- Hide the builds (request dashboard-update-1)";
+    let targets = [
+        (format!("{DASHBOARD}{LINE}\n"), None, Some("present")),
+        (DASHBOARD.to_owned(), Some(1), Some("absent")),
+        (format!("{DASHBOARD}{LINE}\n{LINE}\n"), Some(1), None),
+        (format!("{DASHBOARD}{other}\n"), Some(1), None),
+    ];
+    for (target, status, found) in targets {
+        let (dir, request) = shipped_request();
+        let path = dir.write("dashboard/dashboard.md", &target);
+        let evidence = match verify(&dir, &request) {
+            Ok(evidence) if status.is_none() => evidence,
+            Err(RunError::Failed(failure)) if failure.status.code() == status => failure.evidence,
+            other => panic!("{target:?}: expected status {status:?}, found {other:?}"),
+        };
+        let sum = std::process::Command::new("sha256sum")
+            .arg(&path)
+            .output()
+            .expect("run sha256sum");
+        let sum = String::from_utf8(sum.stdout).expect("a checksum in UTF-8");
+        let mut expected = vec![format!("- revision: {}", &sum[..64])];
+        expected.extend(found.map(|found| format!("- found: {found}")));
+        let text = fs::read_to_string(evidence).expect("read the verifier's evidence");
+        let items: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("- revision: ") || line.starts_with("- found: "))
+            .collect();
+        assert_eq!(items, expected, "{target:?}");
+    }
+}
+
 #[test]
 fn apply_puts_the_line_on_a_line_of_its_own() {
     let (dir, request) = shipped_request();

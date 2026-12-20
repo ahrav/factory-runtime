@@ -12,6 +12,11 @@ use std::{fmt, fs, io};
 pub(crate) const ASSIGNMENTS: &str = "assignments";
 /// The directory of the stages' attempts that the runtime lays beside the result.
 pub(crate) const RUNS: &str = "runs";
+/// The names of the application's and the verification's directories under `runs/<id>/`. The
+/// runner numbers each run's directory under them, `attempt-<n>`, so a retry and a run that is
+/// still alive never share one.
+pub(crate) const APPLY: &str = "apply";
+pub(crate) const VERIFY: &str = "verify";
 /// The reader refuses `deadline_seconds` values above 100 years of 365 days each.
 const MAX_DEADLINE_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
 const MAX_NAME_BYTES: usize = 200;
@@ -281,6 +286,15 @@ impl Request {
     pub fn runs(&self) -> PathBuf {
         let beside = self.result.parent().unwrap_or(Path::new("/"));
         beside.join(RUNS).join(&self.id)
+    }
+
+    /// `assignments/<name>/<id>.md` beside the result file: the instruction laid for `name`.
+    pub fn instruction(&self, name: &str) -> PathBuf {
+        let beside = self.result.parent().unwrap_or(Path::new("/"));
+        beside
+            .join(ASSIGNMENTS)
+            .join(name)
+            .join(format!("{}.md", self.id))
     }
 }
 

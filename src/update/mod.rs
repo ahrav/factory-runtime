@@ -11,10 +11,10 @@ mod request;
 mod result;
 mod runner;
 
-pub use format::FormatError;
+pub use format::{rfc3339, FormatError};
 pub use instruction::{applier_instruction, assignment_instruction, verifier_instruction};
-pub(crate) use request::ASSIGNMENTS;
 pub use request::{Request, RequestFile};
+pub(crate) use request::{APPLY, ASSIGNMENTS, VERIFY};
 pub(crate) use result::publish_once;
 pub use result::{Outcome, Stage, UpdateResult};
 pub use runner::{run, Failure, RunError};
