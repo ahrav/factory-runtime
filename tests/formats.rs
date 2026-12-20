@@ -1,0 +1,402 @@
+//! The request and result formats. Every expectation is written by hand here: the valid files,
+//! the values they read to, and the field each refusal must name.
+
+mod common;
+
+use common::{example, TempDir};
+use factory_runtime::update::{FormatError, Outcome, Request, Stage, UpdateResult};
+use std::fs;
+
+const REQUEST: &str = r#"{
+  "version": 0,
+  "id": "update-7",
+  "target": "board",
+  "change": "Add a row for the nightly run",
+  "owner": "mira",
+  "successor": "tomas",
+  "duty_deadline_seconds": 5,
+  "deadline_seconds": 30,
+  "result": "out/result.json"
+}
+"#;
+
+const RESULT: &str = r#"{
+  "version": 0,
+  "id": "update-7",
+  "outcome": "completed",
+  "answered_by": "tomas",
+  "evidence": "verify/evidence.md",
+  "live_adoption": "pending"
+}
+"#;
+
+/// `text` with `from` replaced once by `to`; the replaced text must stand in `text`.
+fn edited(text: &str, from: &str, to: &str) -> String {
+    assert!(
+        text.contains(from),
+        "{from:?} stands in the hand-written file"
+    );
+    text.replacen(from, to, 1)
+}
+
+fn assert_refused(error: FormatError, field: &str, case: &str) {
+    assert_eq!(error.field(), Some(field), "{case}: {error}");
+    assert!(
+        error.to_string().contains(&format!("`{field}`")),
+        "{case}: {error}"
+    );
+}
+
+#[test]
+fn the_shipped_request_reads_to_its_written_fields() {
+    let request = Request::read(&example("request.json")).expect("the shipped request reads");
+    assert_eq!(request.id(), "dashboard-update-1");
+    assert_eq!(request.target(), example("dashboard"));
+    assert_eq!(
+        request.change(),
+        "Show the count of builds that passed this week"
+    );
+    assert_eq!(request.owner(), "ada");
+    assert_eq!(request.successor(), "lin");
+    assert_eq!(request.duty_deadline_seconds(), 20);
+    assert_eq!(request.deadline_seconds(), 120);
+    assert_eq!(request.result(), example("result.json"));
+}
+
+#[test]
+fn a_request_reads_its_relative_paths_against_its_directory() {
+    let dir = TempDir::new();
+    let request = Request::read(&dir.write("request.json", REQUEST)).expect("the request reads");
+    assert_eq!(request.target(), dir.path().join("board"));
+    assert_eq!(request.result(), dir.path().join("out/result.json"));
+    let elsewhere = dir.path().join("elsewhere");
+    let absolute = edited(
+        REQUEST,
+        r#""board""#,
+        &format!("{:?}", elsewhere.to_str().unwrap()),
+    );
+    let request = Request::read(&dir.write("absolute.json", &absolute)).expect("the request reads");
+    assert_eq!(request.target(), elsewhere);
+}
+
+#[test]
+fn a_request_outside_the_rules_is_refused_by_the_field_name() {
+    let cases = [
+        (
+            "another version",
+            edited(REQUEST, r#""version": 0"#, r#""version": 1"#),
+            "version",
+        ),
+        (
+            "a version as text",
+            edited(REQUEST, r#""version": 0"#, r#""version": "0""#),
+            "version",
+        ),
+        (
+            "no version",
+            edited(REQUEST, "\"version\": 0,\n", ""),
+            "version",
+        ),
+        (
+            "a later version with a field of its own",
+            edited(
+                REQUEST,
+                r#""version": 0,"#,
+                "\"version\": 1,\n  \"scope\": \"ops\",",
+            ),
+            "version",
+        ),
+        (
+            "a missing field",
+            edited(REQUEST, "  \"owner\": \"mira\",\n", ""),
+            "owner",
+        ),
+        (
+            "an unknown field",
+            edited(
+                REQUEST,
+                r#""version": 0,"#,
+                "\"version\": 0,\n  \"priority\": 2,",
+            ),
+            "priority",
+        ),
+        (
+            "an id with a path separator",
+            edited(REQUEST, r#""update-7""#, r#""up/date-7""#),
+            "id",
+        ),
+        (
+            "an id that climbs",
+            edited(REQUEST, r#""update-7""#, r#""..""#),
+            "id",
+        ),
+        (
+            "an empty id",
+            edited(REQUEST, r#""update-7""#, r#""""#),
+            "id",
+        ),
+        (
+            "a change of two lines",
+            edited(REQUEST, "nightly run", "nightly\\nrun"),
+            "change",
+        ),
+        (
+            "a target of another type",
+            edited(REQUEST, r#""board""#, "3"),
+            "target",
+        ),
+        (
+            "an empty owner",
+            edited(REQUEST, r#""mira""#, r#""""#),
+            "owner",
+        ),
+        (
+            "the owner as successor",
+            edited(REQUEST, r#""tomas""#, r#""mira""#),
+            "successor",
+        ),
+        (
+            "a duty deadline at the deadline",
+            edited(
+                REQUEST,
+                r#""duty_deadline_seconds": 5"#,
+                r#""duty_deadline_seconds": 30"#,
+            ),
+            "duty_deadline_seconds",
+        ),
+        (
+            "a duty deadline above the deadline",
+            edited(
+                REQUEST,
+                r#""duty_deadline_seconds": 5"#,
+                r#""duty_deadline_seconds": 31"#,
+            ),
+            "duty_deadline_seconds",
+        ),
+        (
+            "a duty deadline in part seconds",
+            edited(
+                REQUEST,
+                r#""duty_deadline_seconds": 5"#,
+                r#""duty_deadline_seconds": 5.5"#,
+            ),
+            "duty_deadline_seconds",
+        ),
+        (
+            "a negative deadline",
+            edited(
+                REQUEST,
+                r#""deadline_seconds": 30"#,
+                r#""deadline_seconds": -30"#,
+            ),
+            "deadline_seconds",
+        ),
+    ];
+    let dir = TempDir::new();
+    for (case, text, field) in cases {
+        let error = Request::read(&dir.write("request.json", &text)).expect_err(case);
+        assert_refused(error, field, case);
+    }
+}
+#[test]
+fn a_repeated_version_is_refused_and_not_read_as_the_later_one() {
+    let text = edited(
+        REQUEST,
+        r#""version": 0,"#,
+        "\"version\": 1,\n  \"version\": 0,",
+    );
+    let dir = TempDir::new();
+    let error = Request::read(&dir.write("request.json", &text)).expect_err("a repeated field");
+    assert!(
+        error.to_string().contains("duplicate field `version`"),
+        "{error}"
+    );
+}
+
+fn completed() -> UpdateResult {
+    UpdateResult {
+        id: "update-7".into(),
+        outcome: Outcome::Completed,
+        answered_by: Some("tomas".into()),
+        evidence: Some("verify/evidence.md".into()),
+    }
+}
+
+#[test]
+fn a_written_result_reads_back_equal_and_holds_live_adoption_pending() {
+    let dir = TempDir::new();
+    let path = dir.path().join("result.json");
+    completed().write(&path).expect("the result is written");
+    assert_eq!(
+        UpdateResult::read(&path).expect("the result reads"),
+        completed()
+    );
+    let written: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let expected: serde_json::Value = serde_json::from_str(RESULT).unwrap();
+    assert_eq!(written, expected);
+    assert_eq!(written["live_adoption"], "pending");
+    let names: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        names,
+        ["result.json"],
+        "no temporary file stays beside the result"
+    );
+}
+
+#[test]
+fn a_failed_result_names_its_stage() {
+    let dir = TempDir::new();
+    let path = dir.path().join("result.json");
+    let failed = UpdateResult {
+        id: "update-7".into(),
+        outcome: Outcome::Failed(Stage::Assignment),
+        answered_by: None,
+        evidence: None,
+    };
+    failed.write(&path).expect("the result is written");
+    let written: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let expected = serde_json::json!({
+        "version": 0,
+        "id": "update-7",
+        "outcome": "failed",
+        "failed_stage": "assignment",
+        "live_adoption": "pending"
+    });
+    assert_eq!(written, expected);
+    assert_eq!(UpdateResult::read(&path).expect("the result reads"), failed);
+}
+
+#[test]
+fn a_different_result_leaves_the_first_in_place() {
+    let dir = TempDir::new();
+    let path = dir.path().join("result.json");
+    completed()
+        .write(&path)
+        .expect("the first result is written");
+    let first = fs::read(&path).unwrap();
+    let other = UpdateResult {
+        outcome: Outcome::Failed(Stage::Verification),
+        ..completed()
+    };
+    let error = other
+        .write(&path)
+        .expect_err("a different result is refused");
+    assert!(matches!(error, FormatError::Stands { .. }), "{error}");
+    assert_eq!(fs::read(&path).unwrap(), first);
+    completed()
+        .write(&path)
+        .expect("an equal result counts as written");
+    assert_eq!(fs::read(&path).unwrap(), first);
+}
+
+#[test]
+fn a_result_outside_the_rules_is_written_not_at_all() {
+    let dir = TempDir::new();
+    let path = dir.path().join("result.json");
+    let error = UpdateResult {
+        id: "up/date-7".into(),
+        ..completed()
+    }
+    .write(&path)
+    .expect_err("refused");
+    assert_refused(error, "id", "an id with a path separator");
+    assert_eq!(
+        fs::read_dir(dir.path()).unwrap().count(),
+        0,
+        "nothing is written"
+    );
+}
+
+#[test]
+fn a_result_outside_the_rules_is_refused_by_the_field_name() {
+    let failed = edited(RESULT, r#""completed""#, r#""failed""#);
+    let cases = [
+        (
+            "another version",
+            edited(RESULT, r#""version": 0"#, r#""version": 1"#),
+            "version",
+        ),
+        (
+            "no version",
+            edited(RESULT, "\"version\": 0,\n", ""),
+            "version",
+        ),
+        (
+            "a missing id",
+            edited(RESULT, "  \"id\": \"update-7\",\n", ""),
+            "id",
+        ),
+        (
+            "an unknown field",
+            edited(
+                RESULT,
+                r#""version": 0,"#,
+                "\"version\": 0,\n  \"grant\": true,",
+            ),
+            "grant",
+        ),
+        (
+            "an id with a path separator",
+            edited(RESULT, r#""update-7""#, r#""up/date-7""#),
+            "id",
+        ),
+        (
+            "a failed outcome with no stage",
+            failed.clone(),
+            "failed_stage",
+        ),
+        (
+            "a failed outcome with an unknown stage",
+            edited(
+                &failed,
+                r#""outcome": "failed","#,
+                "\"outcome\": \"failed\",\n  \"failed_stage\": \"reply\",",
+            ),
+            "failed_stage",
+        ),
+        (
+            "a completed outcome with a stage",
+            edited(
+                RESULT,
+                r#""outcome": "completed","#,
+                "\"outcome\": \"completed\",\n  \"failed_stage\": \"verification\",",
+            ),
+            "failed_stage",
+        ),
+        (
+            "an unknown outcome",
+            edited(RESULT, r#""completed""#, r#""done""#),
+            "outcome",
+        ),
+        (
+            "a completed outcome with no evidence",
+            edited(RESULT, "  \"evidence\": \"verify/evidence.md\",\n", ""),
+            "evidence",
+        ),
+        (
+            "a completed outcome with no answer",
+            edited(RESULT, "  \"answered_by\": \"tomas\",\n", ""),
+            "answered_by",
+        ),
+        (
+            "a live adoption granted",
+            edited(RESULT, r#""pending""#, r#""granted""#),
+            "live_adoption",
+        ),
+        (
+            "no live adoption",
+            edited(RESULT, ",\n  \"live_adoption\": \"pending\"", ""),
+            "live_adoption",
+        ),
+    ];
+    let dir = TempDir::new();
+    for (case, text, field) in cases {
+        let error = UpdateResult::read(&dir.write("result.json", &text)).expect_err(case);
+        assert_refused(error, field, case);
+    }
+}
