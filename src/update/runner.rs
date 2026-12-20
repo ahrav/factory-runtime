@@ -83,7 +83,9 @@ impl std::error::Error for RunError {}
 /// attempt directory and appends two words to the command: the paths of `instruction.md` and
 /// `evidence.md`, both in the attempt directory. Standard output and standard error go to
 /// `output.log` in the attempt directory; it keeps the whole output, and the attempt
-/// directories stay after the run: bounding and removing them are the caller's. The run
+/// directories stay after the run: bounding and removing them are the caller's. The runner
+/// syncs none of the attempt's files or directories; making the evidence durable ahead of a
+/// result that names it is the caller's as well. The run
 /// passes where the process ends at status 0 and the evidence file holds text. On success,
 /// `run` returns the evidence path. `run` resolves a relative `dir` against the working
 /// directory. Both paths appended to `command`, the path `run` returns, and
