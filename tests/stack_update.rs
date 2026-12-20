@@ -653,3 +653,27 @@ async fn a_worker_behind_the_deadline_fails_the_assignment_with_nothing_laid() {
     assert_eq!(case.dashboard(), DASHBOARD);
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
 }
+
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_linked_assignments_directory_fails_the_assignment_with_nothing_laid_through_it() {
+    let id = "linked-assignments";
+    let case = Case::new(Some(&request(id, 20, 120)), None).await;
+    fs::create_dir(case.path("elsewhere")).expect("lay another directory");
+    std::os::unix::fs::symlink(case.path("elsewhere"), case.path("assignments"))
+        .expect("link the assignments directory");
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+
+    let status = request.wait(started + deadline).await;
+
+    assert!(!status.success(), "request ended with {status}");
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
+    let laid: Vec<_> = fs::read_dir(case.path("elsewhere"))
+        .expect("list the linked directory")
+        .collect();
+    assert!(laid.is_empty(), "an instruction was laid through the link");
+    assert!(!case.path("runs").exists(), "a stage ran");
+    assert_eq!(case.dashboard(), DASHBOARD);
+}

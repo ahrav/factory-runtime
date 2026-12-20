@@ -78,7 +78,12 @@ async fn worker(apply: &str, verify: &str) -> Result<ExitCode, String> {
 /// `completed`.
 async fn request(file: &Path) -> Result<ExitCode, String> {
     let request = Request::read(file)
-        .and_then(|request| request.check().map(|()| request))
+        .and_then(|request| {
+            request
+                .check()
+                .and_then(|()| request.check_paths())
+                .map(|()| request)
+        })
         .map_err(|e| located(file, e))?;
     let path = request.result();
     match path.symlink_metadata() {

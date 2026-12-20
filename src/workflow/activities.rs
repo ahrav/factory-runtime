@@ -54,7 +54,7 @@ impl Activities {
     #[activity]
     pub fn assign(_ctx: ActivityContext, input: Assignment) -> Result<(), ActivityError> {
         let request = &input.request;
-        request.check()?;
+        admit(request)?;
         if input.name != request.owner() && input.name != request.successor() {
             let refused = format!("{} is neither the owner nor the successor", input.name);
             return Err(ActivityError::application(
@@ -72,7 +72,7 @@ impl Activities {
         ctx: ActivityContext,
         request: Request,
     ) -> Result<PathBuf, ActivityError> {
-        request.check()?;
+        admit(&request)?;
         let dir = stage_directory(&request, APPLY).join(ctx.info().attempt.to_string());
         run_stage(&self.apply, &applier_instruction(&request), &dir)
     }
@@ -83,7 +83,7 @@ impl Activities {
         ctx: ActivityContext,
         request: Request,
     ) -> Result<PathBuf, ActivityError> {
-        request.check()?;
+        admit(&request)?;
         let dir = stage_directory(&request, VERIFY).join(ctx.info().attempt.to_string());
         run_stage(&self.verify, &verifier_instruction(&request), &dir)
     }
@@ -92,7 +92,7 @@ impl Activities {
     #[activity]
     pub fn reply(_ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
         let request = &reply.request;
-        request.check()?;
+        admit(request)?;
         let (outcome, evidence) = match reply.ended {
             Ok(evidence) => (Outcome::Completed, Some(evidence)),
             Err((stage, evidence)) => (Outcome::Failed(stage), evidence),
@@ -132,6 +132,11 @@ fn run_stage(command: &[String], instruction: &str, dir: &Path) -> Result<PathBu
 
 fn directory(request: &Request) -> &Path {
     request.result().parent().unwrap_or(Path::new("/"))
+}
+
+fn admit(request: &Request) -> Result<(), FormatError> {
+    request.check()?;
+    request.check_paths()
 }
 
 /// The activity reports a non-retryable failure if `beside/assignments` or
@@ -174,7 +179,8 @@ mod tests {
     fn an_assignments_directory_that_is_a_link_fails_the_instruction() {
         let dir =
             std::env::temp_dir().join(format!("factory-runtime-owner-{}", std::process::id()));
-        fs::create_dir_all(dir.join("elsewhere")).unwrap();
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir(dir.join("elsewhere")).unwrap();
         assert_eq!(
             owner_directory(&dir, "ada").unwrap(),
             dir.join("assignments").join("ada")
@@ -189,6 +195,7 @@ mod tests {
     #[test]
     fn lay_leaves_a_link_at_a_fixed_temporary_name_alone() {
         let dir = std::env::temp_dir().join(format!("factory-runtime-lay-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
         let owner = dir.join("assignments").join("ada");
         fs::create_dir_all(&owner).unwrap();
         let sentinel = dir.join("sentinel.md");

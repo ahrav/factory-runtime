@@ -313,7 +313,10 @@ fn a_request_the_runtime_cannot_carry_out_is_refused_by_the_field_name() {
     ];
     for (from, to, field) in cases {
         let request = read(&edited(REQUEST, from, to));
-        let error = request.check().expect_err(to);
+        let error = request
+            .check()
+            .and_then(|()| request.check_paths())
+            .expect_err(to);
         assert_refused(error, field, to);
     }
     // Request::check caps deadline_seconds at 100 years of 365 days: 3,153,600,000 seconds.
@@ -338,12 +341,27 @@ fn the_runtimes_directories_are_compared_as_the_paths_resolve() {
 
     let linked = read(&edited(REQUEST, r#""board""#, r#""link/board""#));
     assert_refused(
-        linked.check().expect_err("a link into runs"),
+        linked.check_paths().expect_err("a link into runs"),
         "target",
         "link",
     );
     let folded = read(&edited(REQUEST, r#""board""#, r#""out/runs/../board""#));
-    assert!(folded.check().is_ok(), "out/runs/../board names out/board");
+    assert!(
+        folded.check_paths().is_ok(),
+        "out/runs/../board names out/board"
+    );
+    fs::remove_dir_all(dir.path().join("out/runs")).expect("remove the runs tree");
+    fs::create_dir(dir.path().join("elsewhere")).expect("lay another directory");
+    std::os::unix::fs::symlink(dir.path().join("elsewhere"), dir.path().join("out/runs"))
+        .expect("link the runs tree elsewhere");
+    let named = read(&edited(REQUEST, r#""out/result.json""#, r#""out/runs""#));
+    assert_refused(
+        named
+            .check_paths()
+            .expect_err("a result named as a linked runs"),
+        "result",
+        "linked runs",
+    );
 }
 
 #[test]

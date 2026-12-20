@@ -104,9 +104,8 @@ impl Request {
 
     /// `Request::check` reports the first format or runtime constraint violation by field name.
     /// `owner` and `successor` must be valid ids, and `deadline_seconds` must be at most
-    /// `MAX_DEADLINE_SECONDS`. `ASSIGNMENTS` and `RUNS` are reserved names in `result`'s parent
-    /// directory; `result` must have a distinct name, and `target` must lie outside both reserved
-    /// trees.
+    /// `MAX_DEADLINE_SECONDS`. `Request::check` depends only on request values, so its result is
+    /// stable across workflow replay.
     pub fn check(&self) -> Result<(), FormatError> {
         self.check_values()?;
         check_id("owner", &self.owner)?;
@@ -117,8 +116,16 @@ impl Request {
                 format!("expected at most {MAX_DEADLINE_SECONDS}, 100 years"),
             ));
         }
+        Ok(())
+    }
+
+    /// `ASSIGNMENTS` and `RUNS` are reserved names in `result`'s directory: `result` must have a
+    /// distinct name within its resolved parent directory. The resolved `target` must lie outside
+    /// both trees formed by joining that parent with each reserved name.
+    pub fn check_paths(&self) -> Result<(), FormatError> {
         let beside = resolved(self.result.parent().unwrap_or(Path::new("/")));
-        let (result, target) = (resolved(&self.result), resolved(&self.target));
+        let result = beside.join(self.result.file_name().unwrap_or_default());
+        let target = resolved(&self.target);
         for name in [ASSIGNMENTS, RUNS] {
             let tree = beside.join(name);
             if result == tree {
