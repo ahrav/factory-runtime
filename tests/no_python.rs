@@ -2,6 +2,9 @@
 //! ignore and fails on a Python file, a file of Python packaging, a script that starts under a
 //! Python interpreter, and a line that calls one. Prose names the language with a capital
 //! letter; the command word in small letters is what the check refuses.
+//!
+//! The tree is the one Cargo names to the running test, and a checkout is read only as git
+//! lists it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,15 +51,32 @@ fn line_calls_python(line: &str) -> bool {
     false
 }
 
-/// The files to read, relative to `root`: those git tracks or would add, or every file outside
-/// `.git` and `target` where `root` is no git checkout.
-fn files(root: &Path) -> Vec<PathBuf> {
-    listed_by_git(root).unwrap_or_else(|| walked(root))
+/// The files to read, relative to `root`. A git checkout, a tree with a `.git` of its own, is
+/// read as git lists it: the files git tracks or would add. A tree with none is walked: every
+/// file outside `.git` and `target`. A checkout is never walked, since the walk reads the
+/// files git ignores and would hide that git failed; and git is never asked of a tree with no
+/// `.git`, since it would answer for a repository that stands above the tree.
+fn files(root: &Path) -> Result<Vec<PathBuf>, String> {
+    if !root.is_dir() {
+        return Err(format!(
+            "the tree {} is no directory; `cargo test` names the tree to the run",
+            root.display()
+        ));
+    }
+    if root.join(".git").symlink_metadata().is_err() {
+        return Ok(walked(root));
+    }
+    listed_by_git(root).map_err(|error| {
+        format!(
+            "git could not list the files of the checkout {}: {error}",
+            root.display()
+        )
+    })
 }
 
 /// `listed_by_git` returns tracked paths and non-ignored untracked paths relative to `root`.
-/// A launch error or unsuccessful exit yields `None`.
-fn listed_by_git(root: &Path) -> Option<Vec<PathBuf>> {
+/// A launch error or unsuccessful exit yields what git or the launch said.
+fn listed_by_git(root: &Path) -> Result<Vec<PathBuf>, String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
@@ -68,15 +88,15 @@ fn listed_by_git(root: &Path) -> Option<Vec<PathBuf>> {
             "--exclude-standard",
         ])
         .output()
-        .ok()
-        .filter(|output| output.status.success())?;
-    Some(
-        String::from_utf8_lossy(&output.stdout)
-            .split('\0')
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from)
-            .collect(),
-    )
+        .map_err(|error| format!("git did not start: {error}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().into());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .collect())
 }
 
 /// `walked` returns file paths relative to `root` and skips the top-level `.git` and `target`
@@ -133,10 +153,19 @@ fn findings(root: &Path, files: Vec<PathBuf>) -> Vec<String> {
     found
 }
 
+/// The tree under test: the package's directory as Cargo names it to the running test. Cargo
+/// reuses a test binary that was built from another copy of the tree, so the name compiled into
+/// the binary can be that copy's; it serves only a run outside Cargo, which names no tree.
+fn tree() -> PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from)
+}
+
 #[test]
 fn the_tree_holds_no_python() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let found = findings(root, files(root));
+    let root = tree();
+    let files = files(&root).unwrap_or_else(|error| panic!("{error}"));
+    let found = findings(&root, files);
     assert!(
         found.is_empty(),
         "the project holds no Python; write it in Rust, or in shell for a short script:\n{}",
@@ -183,16 +212,54 @@ fn the_command_word_is_refused_and_a_longer_word_is_kept() {
     }
 }
 
+/// The name of a case's tree: a directory of the test's own under Cargo's test directory.
+fn named(case: &str) -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("no-python-{}-{case}", std::process::id()))
+}
+
+/// Lays the case's tree with `files`, each a path and its text, and returns its directory.
+/// `create_dir` refuses a name that stands, so no earlier tree is reused.
+fn made(case: &str, files: &[(&str, &str)]) -> PathBuf {
+    let root = named(case);
+    fs::create_dir(&root).expect("a directory of the test's own");
+    lay(&root, files);
+    root
+}
+
+/// Writes `files`, each a path and its text, under `root`.
+fn lay(root: &Path, files: &[(&str, &str)]) {
+    for (path, text) in files {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().expect("a file's directory")).expect("a directory");
+        fs::write(path, text).expect("a file");
+    }
+}
+
+/// Runs `the_tree_holds_no_python` alone in a second process of this test binary, with `root`
+/// named as Cargo names the tree to a running test. Returns whether the test passed, and what
+/// the process printed.
+fn checked(root: &Path) -> (bool, String) {
+    let output = Command::new(std::env::current_exe().expect("the test binary's path"))
+        .args(["--exact", "the_tree_holds_no_python"])
+        .env("CARGO_MANIFEST_DIR", root)
+        .output()
+        .expect("the test binary runs");
+    let mut printed = String::from_utf8_lossy(&output.stdout).into_owned();
+    printed.push_str(&String::from_utf8_lossy(&output.stderr));
+    (output.status.success(), printed)
+}
+
 #[test]
 fn a_made_tree_with_python_gives_one_line_for_each_breach() {
-    let root =
-        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("no-python-{}", std::process::id()));
-    fs::create_dir(&root).expect("a directory of the test's own");
-    fs::create_dir(root.join("tools")).expect("a directory");
-    fs::write(root.join("tools/count.py"), "print(1)\n").expect("a file");
-    fs::write(root.join("run.sh"), "#!/bin/sh\npython3 tools/count\n").expect("a file");
-    fs::write(root.join("start"), "#!/usr/bin/env python3\n").expect("a file");
-    fs::write(root.join("kept.sh"), "#!/bin/sh\necho done\n").expect("a file");
+    let root = made(
+        "breaches",
+        &[
+            ("tools/count.py", "print(1)\n"),
+            ("run.sh", "#!/bin/sh\npython3 tools/count\n"),
+            ("start", "#!/usr/bin/env python3\n"),
+            ("kept.sh", "#!/bin/sh\necho done\n"),
+        ],
+    );
     let found = findings(&root, walked(&root));
     fs::remove_dir_all(&root).expect("the directory removed");
     assert_eq!(
@@ -202,5 +269,50 @@ fn a_made_tree_with_python_gives_one_line_for_each_breach() {
             "start:1: starts under a Python interpreter",
             "tools/count.py: a Python file",
         ]
+    );
+}
+
+/// Cargo reuses a test binary that was built from another copy of the tree, so the tree named
+/// at the build is not the tree under test. The breach stands only in the tree named to the run.
+#[test]
+fn the_tree_read_is_the_one_cargo_names_at_run_time() {
+    let root = made("named", &[("run.sh", "#!/bin/sh\npython3 tools/count\n")]);
+    let (passed, printed) = checked(&root);
+    fs::remove_dir_all(&root).expect("the directory removed");
+    assert!(!passed, "the check read another tree:\n{printed}");
+    assert!(
+        printed.contains("run.sh:2: calls a Python interpreter"),
+        "{printed}"
+    );
+}
+
+/// The tree's `.git` names no repository, so git refuses to list it and looks no further up.
+/// A walk in its place would read another set of files and hide that git failed.
+#[test]
+fn a_checkout_that_git_cannot_list_fails_the_check_and_is_not_walked() {
+    let root = made(
+        "unlisted",
+        &[
+            (".git", "gitdir: nowhere\n"),
+            ("kept.sh", "#!/bin/sh\necho done\n"),
+        ],
+    );
+    let (passed, printed) = checked(&root);
+    fs::remove_dir_all(&root).expect("the directory removed");
+    assert!(!passed, "the check passed on a walk:\n{printed}");
+    assert!(
+        printed.contains("git could not list the files of the checkout"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn a_tree_that_does_not_stand_fails_the_check_with_the_tree_named() {
+    let root = named("absent");
+    let (passed, printed) = checked(&root);
+    assert!(!passed, "the check passed with no tree to read:\n{printed}");
+    assert!(
+        printed.contains(&format!("{} is no directory", root.display())),
+        "{printed}"
     );
 }
