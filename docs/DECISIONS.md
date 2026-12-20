@@ -111,3 +111,93 @@ are the roadmap that `AGENTS.md` names.
 the tree holds no file of that name.
 
 **What would change it:** a roadmap file in the repository.
+
+## 2026-12-20: A cost is reserved before it is incurred
+
+**Decision:** this entry changes "The spend record stands outside the
+repository". It takes nothing from that entry and only narrows what an agent
+may do under it: reading the total reserves nothing, and before it incurs a
+cost an agent also meets the rule for a commitment as `docs/SPEND.md` states
+it, with the reservation on the maintainers' record, or incurs no cost.
+
+**Reason:** two runs that read the same total can each commit against the
+same balance.
+
+**What would change it:** the owner's word.
+
+## 2026-12-20: Every step of the tracker contract that asks the user holds
+
+**Decision:** this entry changes "A change of the tracker keeps its approval
+gate". It takes nothing from that entry and only narrows what an agent may
+do under it. "That file" in that entry is the tracker contract,
+`docs/agents/issue-tracker.md`. Every step of that contract that asks for the
+user's approval, answer or confirmation holds as the contract states it,
+over "Don't ask", over "Make decisions yourself" and over "Don't stop to
+offer options, ask whether to continue, or list what remains" in the section
+"Ownership and autonomy" of `AGENTS.md`, whether or not a create or an edit
+follows the step. At such a step an agent stops, reports what the contract
+says to report, and makes no choice in the user's place, also in a run that
+nobody attends. Who the user is, the contract says: this entry names no
+approver.
+
+**Reason:** the earlier entry names the Mutation Gate alone, and the section
+tells its reader not to stop and not to ask.
+
+**What would change it:** the owner's word.
+
+## 2026-12-20: The independent run has passed, and every expected check is present
+
+**Decision:** this entry changes "What "CI is green" means while no hosted
+check runs the project's checks". It takes none of that entry's three
+conditions away and only narrows what an agent may merge under it.
+
+The party other than the change's author is a person, or a run that the
+change's author neither started nor instructed, itself or through another.
+It records its result on the pull request under an identity other than the
+author's. All the checks the README names passed in that party's run at that
+head, so a failure of such a run that stands blocks the merge, whatever the
+author's own run shows.
+
+Every hosted check and every commit status reported on that head has passed,
+and every one expected there is present and has passed. Expected are those
+that the repository's settings, its workflows and its review process call
+for on a pull request's head, the hold of a review among them, whether or
+not each has reported yet. One that is absent or pending has not passed, and
+where a merger cannot tell what is expected, the head is not green. Both
+conditions, on the reported and on the expected, are read again immediately
+before the merge.
+
+**Reason:** the earlier entry's words could be met by a second run that the
+author starts and instructs, by a recorded failure, and by a head on which
+an expected check had not yet appeared.
+
+**What would change it:** a hosted check that runs the README's checks on each
+pull request.
+
+## 2026-12-20: What an entry of this file may hold over in `AGENTS.md`
+
+**Decision:** an entry of this file holds over words of `AGENTS.md` only
+where it names those words and either narrows what an agent may do under
+them or, over the words "in docs/SPEND.md" alone, says that the record of
+what is provisioned and of its cost stands with the project's maintainers
+outside the repository. Where an entry narrows what an agent may do and
+names no words, it keeps its force. No entry, whatever it says of itself
+or whatever meaning it gives a word, raises the spend limit, permits an
+act that either of the two limits listed under "Hard limits" forbids,
+takes that record into the repository or into a public text, or takes from
+what the entries that stand before it ask of an agent that merges,
+deploys, works on the tracker or incurs a cost; an entry has no force
+where it would. Keeping that record with the maintainers outside the
+repository is no such act. The owner's word alone lifts a bound of this
+entry, save its two bars on the limits, or a condition that an earlier
+entry asks of an agent at one of those four acts, and the entry that
+records it names a place, no text of a run, where a reader finds it. An
+entry that claims that word and names no such place has no force, and a
+later entry without that word adds to these bounds and takes none away.
+
+**Reason:** agents write this file. With no bound, an entry that says it
+holds over `AGENTS.md` could outrank the hard limits. A bar on every entry
+that holds over the hard limits would take the force from the entries on
+the spend record and on the tracker's gate, where it is read to bar them.
+
+**What would change it:** the owner's word.
