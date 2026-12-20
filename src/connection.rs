@@ -4,20 +4,20 @@
 //! `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` and fails by name where one is unset: it reads no
 //! configuration file and has no default address, so a caller reaches no server it did not name.
 
-use std::fmt;
+use std::{fmt, time::Duration};
 
 use temporalio_client::{
-    errors::{ClientConnectError, ClientNewError},
-    Client, ClientOptions, Connection, ConnectionOptions, Url,
+    errors::ClientConnectError, Client, ClientOptions, ConnectionOptions, Url,
 };
 
 const ADDRESS_VAR: &str = "TEMPORAL_ADDRESS";
 const NAMESPACE_VAR: &str = "TEMPORAL_NAMESPACE";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A server's address and a namespace on it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Target {
-    /// The address, as `host:port` or as a URL.
+    /// The address, in the form `host:port`.
     pub address: String,
     /// The namespace.
     pub namespace: String,
@@ -28,23 +28,20 @@ pub struct Target {
 pub enum Error {
     /// The named variable is unset, empty or not Unicode.
     Unset(&'static str),
-    /// The address is neither `host:port` nor a URL.
+    /// `Address` holds the input that failed `host:port` validation.
     Address(String),
     /// The server at the address did not accept the connection.
     Connect(String, ClientConnectError),
-    /// The client could not be made on the connection.
-    Client(ClientNewError),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Unset(var) => write!(f, "{var} is unset or empty"),
-            Error::Address(address) => write!(f, "{address} is not an address"),
+            Error::Unset(var) => write!(f, "{var} is unset, empty or not Unicode"),
+            Error::Address(address) => write!(f, "{address} is not an address host:port"),
             Error::Connect(address, e) => {
                 write!(f, "no connection to the Temporal server at {address}: {e}")
             }
-            Error::Client(e) => write!(f, "no Temporal client: {e}"),
         }
     }
 }
@@ -71,29 +68,45 @@ impl Target {
         })
     }
 
-    /// The address as a URL: `host:port` takes the scheme `http`, and a URL stands as given.
     fn url(&self) -> Result<Url, Error> {
-        let url = if self.address.contains("://") {
-            self.address.clone()
+        let invalid = || Error::Address(self.address.clone());
+        let (host, port) = self.address.rsplit_once(':').ok_or_else(invalid)?;
+        let url: Url = format!("http://{}", self.address)
+            .parse()
+            .map_err(|_| invalid())?;
+        let plain = !host.is_empty()
+            // The URL parser drops, decodes or rewrites parts of a host, so the host it parsed must
+            // be the text given; then the dialed host is the one the caller named.
+            && url
+                .host_str()
+                .is_some_and(|parsed| parsed.eq_ignore_ascii_case(host))
+            && !self.address.contains('/')
+            && port.parse::<u16>().is_ok()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none();
+        if plain {
+            Ok(url)
         } else {
-            format!("http://{}", self.address)
-        };
-        match url.parse::<Url>() {
-            Ok(url) if url.has_host() => Ok(url),
-            _ => Err(Error::Address(self.address.clone())),
+            Err(invalid())
         }
+    }
+
+    fn connection_options(&self) -> Result<ConnectionOptions, Error> {
+        Ok(ConnectionOptions::new(self.url()?)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .dns_load_balancing(None)
+            .build())
     }
 
     /// Connects a client to the address, bound to the namespace.
     pub async fn connect(&self) -> Result<Client, Error> {
-        let connection = Connection::connect(ConnectionOptions::new(self.url()?).build())
+        let options = ClientOptions::new(self.namespace.clone()).build();
+        Client::connect(self.connection_options()?, options)
             .await
-            .map_err(|e| Error::Connect(self.address.clone(), e))?;
-        Client::new(
-            connection,
-            ClientOptions::new(self.namespace.clone()).build(),
-        )
-        .map_err(Error::Client)
+            .map_err(|e| Error::Connect(self.address.clone(), e))
     }
 }
 
@@ -156,16 +169,69 @@ mod tests {
     }
 
     #[test]
-    fn an_address_is_host_and_port_or_a_url() {
+    fn an_address_is_a_host_and_a_port() {
         let url = |address| target(address).url().map(|url| url.to_string());
-        assert_eq!(
-            url("127.0.0.1:7233").ok().as_deref(),
-            Some("http://127.0.0.1:7233/")
-        );
-        assert_eq!(
-            url("https://h.example:7233").ok().as_deref(),
-            Some("https://h.example:7233/")
-        );
-        assert!(matches!(url("not an address"), Err(Error::Address(a)) if a == "not an address"));
+        for (address, expected) in [
+            ("127.0.0.1:7233", "http://127.0.0.1:7233/"),
+            ("[::1]:7233", "http://[::1]:7233/"),
+            ("h.example:80", "http://h.example/"),
+        ] {
+            assert_eq!(url(address).ok().as_deref(), Some(expected), "{address}");
+        }
+        for address in [
+            "not an address",
+            "127.0.0.1",
+            "localhost:",
+            "h.example:65536",
+            ":7233",
+            "http://h.example:7233",
+            "https://h.example:7233",
+            "grpcs://h.example:7233",
+            "user:secret@h.example:7233",
+            "h.example/path:7233",
+            "///h.example:7233",
+            "\\\\h.example:7233",
+            "@h.example:7233",
+            "h.ex\tample:7233",
+            "h%2eexample:7233",
+            "h.ex\r\nample:7233",
+            "127.1:7233",
+            "\u{ff48}.example:7233",
+            "h.example:7233/",
+            "h.example?q:7233",
+        ] {
+            assert!(
+                matches!(url(address), Err(Error::Address(a)) if a == address),
+                "{address} gave {:?}",
+                url(address)
+            );
+        }
+    }
+
+    #[test]
+    fn the_connection_is_plain_bounded_and_to_the_one_address() {
+        let options = target("h.example:7233")
+            .connection_options()
+            .expect("an address");
+        assert_eq!(options.target.as_str(), "http://h.example:7233/");
+        assert!(options.tls_options.is_none());
+        assert!(options.dns_load_balancing.is_none());
+        assert_eq!(options.connect_timeout, Some(CONNECT_TIMEOUT));
+    }
+
+    #[tokio::test]
+    async fn connect_names_the_address_it_cannot_reach() {
+        let address = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .expect("a free port")
+            .to_string();
+        match target(&address).connect().await {
+            Err(e @ Error::Connect(..)) => assert!(e.to_string().contains(&address), "{e}"),
+            other => panic!("{address} gave {:?}", other.map(|_| ())),
+        }
+        assert!(matches!(
+            target("127.0.0.1").connect().await,
+            Err(Error::Address(a)) if a == "127.0.0.1"
+        ));
     }
 }

@@ -27,7 +27,10 @@ Temporal Server v1.20 and later." Its page on persistence
 (https://docs.temporal.io/temporal-service/persistence, read on 2026-12-20) names the versions
 of its test pipelines: "PostgreSQL 13.18, 14.15, 15.10 and 16.6". No page read names a version
 for v1.32.4, and none names 17 as tested upstream. The evidence for 17 is this project's own:
-`./check.sh` sets up both schemas and passes its stack tests on PostgreSQL 17.12.
+`./check.sh` sets up both schemas and passes its stack tests on PostgreSQL 17.12. The pin on 17 is
+the project's decision, recorded in `docs/DECISIONS.md` under "The pinned stack, and the local
+stack as processes of the caller": it rests on those stack tests, and a support statement of
+Temporal that excludes the major would change it.
 
 The schema of the visibility store creates the extension `btree_gin`; the README's prerequisites
 name the package that holds it.

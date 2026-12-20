@@ -4,8 +4,8 @@
 mod support;
 
 use temporalio_client::{WorkflowGetResultOptions, WorkflowStartOptions};
-use temporalio_macros::{workflow, workflow_methods};
 use temporalio_sdk::{Runtime, Worker, WorkerOptions, WorkflowContext, WorkflowResult};
+use temporalio_workflow::{workflow, workflow_methods};
 
 const TASK_QUEUE: &str = "stack-smoke";
 
@@ -24,8 +24,7 @@ impl AddOne {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_trivial_workflow_completes_with_the_result_the_client_reads() {
-    support::bounded(async {
-        let client = support::client().await;
+    support::on_stack(|client| async move {
         let runtime = Runtime::from_current_tokio(Default::default()).expect("a runtime");
         let options = WorkerOptions::new(TASK_QUEUE)
             .register_workflow::<AddOne>()
