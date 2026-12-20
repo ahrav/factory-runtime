@@ -1,14 +1,16 @@
 //! The result file: the one reply to a request, written once.
 
 use super::format::{check_id, refuse, Fields, FormatError, VERSION};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The stage at which an update failed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A stage of an update; a failed result names one. Its serde form spells the stage as a result
+/// file does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Stage {
     Assignment,
     Application,
@@ -18,7 +20,8 @@ pub enum Stage {
 impl Stage {
     const ALL: [Stage; 3] = [Stage::Assignment, Stage::Application, Stage::Verification];
 
-    fn name(self) -> &'static str {
+    /// The stage's name as a result file holds it.
+    pub fn name(self) -> &'static str {
         match self {
             Stage::Assignment => "assignment",
             Stage::Application => "application",
@@ -113,7 +116,7 @@ impl UpdateResult {
     fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
         let mut fields = Fields::parse(bytes)?;
         let id = fields.string("id")?;
-        check_id(&id)?;
+        check_id("id", &id)?;
         let outcome = fields.string("outcome")?;
         let stage = fields.optional_string("failed_stage")?;
         let outcome = match (outcome.as_str(), stage) {
@@ -215,60 +218,12 @@ impl UpdateResult {
         let text = self.render()?;
         // The writer publishes only text that `Self::parse` accepts.
         Self::parse(text.as_bytes())?;
-        if let Some(standing) = self.standing(path)? {
-            return settle(&standing, path);
-        }
-        let staged = stage(path, &text)?;
-        self.publish(&staged, path)
+        publish_once(path, &text, &|bytes| self.stands_in(bytes))
     }
 
-    /// Links the staged file to `path`, then removes the staging name on a best-effort basis.
-    /// If another writer wins the link race, `publish` checks its result with `standing` and
-    /// settles an equal one.
-    fn publish(&self, staged: &Path, path: &Path) -> Result<(), FormatError> {
-        let linked = fs::hard_link(staged, path);
-        let _ = fs::remove_file(staged);
-        match linked {
-            Ok(()) => sync_directory(path),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => match self.standing(path)? {
-                Some(standing) => settle(&standing, path),
-                None => Err(FormatError::io(path, error)),
-            },
-            Err(error) => Err(FormatError::io(path, error)),
-        }
-    }
-
-    /// Returns the handle that read an equal result at `path`, or `None` where `path` is missing
-    /// at lookup or open. It returns [`FormatError::Stands`], and leaves the entry in place, for
-    /// a different result, invalid result bytes, or an entry other than a regular file, a
-    /// symbolic link among them, since the writer lays regular files alone. It returns an I/O
-    /// error for any read failure and for lookup or open failures other than `NotFound`.
-    /// `standing` checks the file type first by path and again on the opened handle.
-    fn standing(&self, path: &Path) -> Result<Option<File>, FormatError> {
-        match fs::symlink_metadata(path) {
-            Ok(entry) if entry.is_file() => {}
-            Ok(_) => return Err(FormatError::stands(path)),
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(FormatError::io(path, error)),
-        }
-        let mut file = match File::open(path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(FormatError::io(path, error)),
-        };
-        let entry = file
-            .metadata()
-            .map_err(|error| FormatError::io(path, error))?;
-        if !entry.is_file() {
-            return Err(FormatError::stands(path));
-        }
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)
-            .map_err(|error| FormatError::io(path, error))?;
-        match Self::parse(&bytes) {
-            Ok(standing) if standing.same_as(self) => Ok(Some(file)),
-            _ => Err(FormatError::stands(path)),
-        }
+    /// Whether `bytes` read as a result equal to this one.
+    fn stands_in(&self, bytes: &[u8]) -> bool {
+        Self::parse(bytes).is_ok_and(|standing| standing.same_as(self))
     }
 
     /// Result equality compares evidence paths as written because `Path` equality treats `/a/`
@@ -304,6 +259,73 @@ impl UpdateResult {
         let mut text = serde_json::to_string_pretty(&repr).expect("strings and a number serialize");
         text.push('\n');
         Ok(text)
+    }
+}
+
+/// Publishes `text` at `path` once, as [`UpdateResult::write`] states it for a result: the text
+/// is staged beside `path`, synced and hard-linked, an entry that stands at `path` stays, and
+/// the file and its directory are synced before `Ok`. `same` tells whether the bytes of a
+/// regular file that stands at `path` count as this text: such a file counts as published, and
+/// every other entry gets [`FormatError::Stands`]. `path` is absolute and its directory exists.
+pub(crate) fn publish_once(
+    path: &Path,
+    text: &str,
+    same: &dyn Fn(&[u8]) -> bool,
+) -> Result<(), FormatError> {
+    if let Some(standing) = standing(path, same)? {
+        return settle(&standing, path);
+    }
+    let staged = stage(path, text)?;
+    publish(&staged, path, same)
+}
+
+/// Links the staged file to `path`, then removes the staging name on a best-effort basis.
+/// If another writer wins the link race, `publish` checks its file with `standing` and
+/// settles an equal one.
+fn publish(staged: &Path, path: &Path, same: &dyn Fn(&[u8]) -> bool) -> Result<(), FormatError> {
+    let linked = fs::hard_link(staged, path);
+    let _ = fs::remove_file(staged);
+    match linked {
+        Ok(()) => sync_directory(path),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => match standing(path, same)? {
+            Some(standing) => settle(&standing, path),
+            None => Err(FormatError::io(path, error)),
+        },
+        Err(error) => Err(FormatError::io(path, error)),
+    }
+}
+
+/// Returns the handle that read a file at `path` whose bytes `same` takes as equal, or `None`
+/// where `path` is missing at lookup or open. It returns [`FormatError::Stands`], and leaves the
+/// entry in place, for bytes that `same` refuses, or an entry other than a regular file, a
+/// symbolic link among them, since the writer lays regular files alone. It returns an I/O
+/// error for any read failure and for lookup or open failures other than `NotFound`.
+/// `standing` checks the file type first by path and again on the opened handle.
+fn standing(path: &Path, same: &dyn Fn(&[u8]) -> bool) -> Result<Option<File>, FormatError> {
+    match fs::symlink_metadata(path) {
+        Ok(entry) if entry.is_file() => {}
+        Ok(_) => return Err(FormatError::stands(path)),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(FormatError::io(path, error)),
+    }
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(FormatError::io(path, error)),
+    };
+    let entry = file
+        .metadata()
+        .map_err(|error| FormatError::io(path, error))?;
+    if !entry.is_file() {
+        return Err(FormatError::stands(path));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|error| FormatError::io(path, error))?;
+    if same(&bytes) {
+        Ok(Some(file))
+    } else {
+        Err(FormatError::stands(path))
     }
 }
 
@@ -393,7 +415,7 @@ mod tests {
         let path = dir.join("result.json");
         let staged = stage(&path, &result.render().unwrap()).unwrap();
         fs::write(&path, standing).unwrap();
-        let outcome = result.publish(&staged, &path);
+        let outcome = publish(&staged, &path, &|bytes| result.stands_in(bytes));
         let text = fs::read_to_string(&path).unwrap();
         let count = fs::read_dir(&dir).unwrap().count();
         fs::remove_dir_all(&dir).unwrap();
@@ -441,7 +463,7 @@ mod tests {
             ..completed()
         };
         let second = stage(&path, &other.render().unwrap()).unwrap();
-        let outcome = completed().publish(&first, &path);
+        let outcome = publish(&first, &path, &|bytes| completed().stands_in(bytes));
         let linked = path.exists();
         let second_stands = second.exists();
         fs::remove_dir_all(&dir).unwrap();

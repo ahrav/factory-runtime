@@ -397,10 +397,13 @@ dependencies = [
 name = "factory-runtime"
 version = "0.0.0"
 dependencies = [
+ "futures",
+ "rustix",
  "serde",
  "serde_json",
  "temporalio-client",
  "temporalio-common",
+ "temporalio-macros",
  "temporalio-sdk",
  "temporalio-workflow",
  "tokio",

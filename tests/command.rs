@@ -1,0 +1,129 @@
+//! These tests exercise CLI validation before the command connects to Temporal.
+
+mod common;
+
+use common::{example, TempDir};
+use std::fs;
+use std::process::{Command, Output};
+
+fn run(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+        .args(args)
+        .env_remove("TEMPORAL_ADDRESS")
+        .env_remove("TEMPORAL_NAMESPACE")
+        .output()
+        .expect("run the binary")
+}
+
+fn request(from: &str, to: &str) -> (TempDir, String) {
+    let dir = TempDir::new();
+    let text = fs::read_to_string(example("request.json")).expect("read the shipped request");
+    assert!(text.contains(from), "{from} stands in the shipped request");
+    let file = dir.write("request.json", &text.replacen(from, to, 1));
+    (dir, file.to_str().expect("a UTF-8 path").to_owned())
+}
+
+#[test]
+fn request_refuses_an_owner_that_leaves_its_directory_by_the_field_name() {
+    let (_dir, file) = request(r#""ada""#, r#""../ada""#);
+    let output = run(&["request", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("field `owner`"), "{stderr}");
+}
+
+#[test]
+fn request_refuses_a_file_that_stands_at_the_result_path() {
+    let (dir, file) = request(r#""ada""#, r#""ada""#);
+    let standing = dir.write("result.json", "an earlier result\n");
+    let output = run(&["request", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("a file stands at the result's path"),
+        "{stderr}"
+    );
+    assert_eq!(
+        fs::read_to_string(&standing).expect("read the standing file"),
+        "an earlier result\n"
+    );
+}
+
+#[test]
+fn request_refuses_an_id_whose_runs_stand_beside_the_result() {
+    let (dir, file) = request(r#""ada""#, r#""ada""#);
+    fs::create_dir_all(dir.path().join("runs/dashboard-update-1")).expect("lay earlier runs");
+    let output = run(&["request", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("the runs of this id stand beside the result"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn request_refuses_a_runs_directory_that_is_a_link() {
+    let (dir, file) = request(r#""ada""#, r#""ada""#);
+    fs::create_dir(dir.path().join("elsewhere")).expect("lay another directory");
+    std::os::unix::fs::symlink(dir.path().join("elsewhere"), dir.path().join("runs"))
+        .expect("lay runs as a link");
+    let output = run(&["request", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let runs = dir.path().join("runs");
+    let named = format!("{}: the runs directory is a link", runs.display());
+    assert!(stderr.contains(&named), "{stderr}");
+}
+
+/// A `result` spelled `sub/../result.json`, with no directory `sub` beside the request, reads to
+/// nothing until a write makes `sub`, and to `result.json` from then: the command refuses it by
+/// its field ahead of any connection, where a result stands at `result.json`, and makes no `sub`.
+#[test]
+fn request_refuses_a_result_through_a_directory_that_does_not_stand_beside_a_result() {
+    let (dir, file) = request(r#""result.json""#, r#""sub/../result.json""#);
+    let standing = dir.write("result.json", "an earlier result\n");
+    let output = run(&["request", &file]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("field `result`"), "{stderr}");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!dir.path().join("sub").exists());
+    assert_eq!(
+        fs::read_to_string(&standing).expect("read the standing file"),
+        "an earlier result\n"
+    );
+}
+
+/// The same `result`, where `runs` beside the request is a link: the command refuses it by its
+/// field ahead of any connection.
+#[test]
+fn request_refuses_a_result_through_a_directory_that_does_not_stand_beside_a_linked_runs() {
+    let (dir, file) = request(r#""result.json""#, r#""sub/../result.json""#);
+    fs::create_dir(dir.path().join("elsewhere")).expect("lay another directory");
+    std::os::unix::fs::symlink(dir.path().join("elsewhere"), dir.path().join("runs"))
+        .expect("lay runs as a link");
+    let output = run(&["request", &file]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("field `result`"), "{stderr}");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!dir.path().join("sub").exists());
+}
+
+#[test]
+fn a_missing_request_file_is_named_once() {
+    let dir = TempDir::new();
+    let file = dir.path().join("missing.json");
+    let file = file.to_str().expect("a UTF-8 path");
+    let output = run(&["request", file]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr.matches(file).count(), 1, "{stderr}");
+}
+
+#[test]
+fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
+    let output = run(&["deliver"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("usage:"), "{stderr}");
+}

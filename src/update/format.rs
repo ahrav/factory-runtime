@@ -121,14 +121,13 @@ impl Fields {
             .ok_or_else(|| refuse(name, "missing"))
     }
 
-    /// When present, the field must contain a non-empty string free of NUL, which no path or
-    /// process argument can carry.
+    /// When present, the field must contain a string that [`holds_string`] passes.
     pub(crate) fn optional_string(&mut self, name: &str) -> Result<Option<String>, FormatError> {
         let Some(found) = self.0.remove(name) else {
             return Ok(None);
         };
         match serde_json::from_str::<String>(found.get()) {
-            Ok(text) if !text.is_empty() && !text.contains('\0') => Ok(Some(text)),
+            Ok(text) if holds_string(&text) => Ok(Some(text)),
             _ => Err(refuse(
                 name,
                 format!(
@@ -159,20 +158,26 @@ impl Fields {
     }
 }
 
-/// Checks an id: ASCII letters, digits, `-` and `_` alone, since an id names files. The caller
-/// has refused an empty id already.
-pub(crate) fn check_id(id: &str) -> Result<(), FormatError> {
-    if id
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+pub(crate) fn check_id(field: &str, value: &str) -> Result<(), FormatError> {
+    if !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         Ok(())
     } else {
         Err(refuse(
-            "id",
-            format!("expected ASCII letters, digits, - and _ alone, found {id:?}"),
+            field,
+            format!("expected ASCII letters, digits, - and _ alone, found {value:?}"),
         ))
     }
+}
+
+/// The rule of every string of both formats: not empty, and free of NUL, which no path or
+/// process argument can carry. The readers hold a file's strings to it, and a check of values
+/// that reached the runtime another way calls it as well.
+pub(crate) fn holds_string(text: &str) -> bool {
+    !text.is_empty() && !text.contains('\0')
 }
 
 /// A JSON object's fields with the first value of each name, and each name that repeats, so

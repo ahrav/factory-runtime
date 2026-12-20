@@ -1,0 +1,213 @@
+//! The binary `factory-runtime`: the worker, the request and the answer of one dashboard update.
+
+use std::path::Path;
+use std::process::ExitCode;
+
+use factory_runtime::connection::Target;
+use factory_runtime::update::{FormatError, Outcome, Request, UpdateResult};
+use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
+use temporalio_client::{
+    Client, WorkflowGetResultOptions, WorkflowIdReusePolicy, WorkflowSignalOptions,
+    WorkflowStartOptions,
+};
+use temporalio_common::worker::WorkerDeploymentOptions;
+use temporalio_sdk::{Runtime, Worker, WorkerOptions};
+use tokio::signal::unix::{signal, Signal, SignalKind};
+
+const USAGE: &str = "usage:
+  factory-runtime worker --apply <command> --verify <command>
+  factory-runtime request <file>
+  factory-runtime answer --request <id> --as <name>
+The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names. Each
+command of the worker is split into words at blank space and started with no shell. The applier
+runs once for a request and the verifier up to 3 times, each run for up to 60 seconds; the
+worker kills the process group of a run that reaches its 60 seconds. On SIGTERM or SIGINT the
+worker takes no new task, waits for its running activities and ends at status 0.";
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let Some(args) = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string().ok())
+        .collect::<Option<Vec<String>>>()
+    else {
+        eprintln!("factory-runtime: an argument is not UTF-8 text\n{USAGE}");
+        return ExitCode::from(2);
+    };
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let ran = match args.as_slice() {
+        ["worker", "--apply", apply, "--verify", verify] => worker(apply, verify).await,
+        ["request", file] => request(Path::new(file)).await,
+        ["answer", "--request", id, "--as", name] => answer(id, name).await,
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match ran {
+        Ok(code) => code,
+        Err(message) => {
+            eprintln!("factory-runtime: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Registers the workflow and its activities on the task queue and runs until SIGTERM or SIGINT
+/// reaches it. It then polls for no new task, waits for the activities it runs, each of which
+/// ends inside its attempt's timeout, reports them and ends at status 0, so a stopped worker
+/// loses the outcome of no command it started. Where the namespace is missing it ends with the
+/// worker's message: the runtime creates no namespace.
+async fn worker(apply: &str, verify: &str) -> Result<ExitCode, String> {
+    let apply = words("--apply", apply)?;
+    let verify = words("--verify", verify)?;
+    let client = connect().await?;
+    let mut terminate = stop_signal(SignalKind::terminate())?;
+    let mut interrupt = stop_signal(SignalKind::interrupt())?;
+    let stop = async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    };
+    let runtime = Runtime::from_current_tokio(Default::default())
+        .map_err(|e| format!("no worker runtime: {e}"))?;
+    let options = WorkerOptions::new(TASK_QUEUE)
+        .register_workflow::<DashboardUpdate>()
+        .map_err(|e| format!("the workflow did not register: {e}"))?
+        .register_activities(Activities::new(apply, verify))
+        // A named build id: without one the SDK checksums the whole executable at each start.
+        .deployment_options(WorkerDeploymentOptions::from_build_id(
+            env!("CARGO_PKG_VERSION").to_owned(),
+        ))
+        .build();
+    Worker::new(&runtime, client, options)
+        .map_err(|e| format!("no worker: {e}"))?
+        .run_until(stop)
+        .await
+        .map_err(|e| format!("the worker stopped: {e}"))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Takes the signal `kind` from its default, which ends the process at once.
+fn stop_signal(kind: SignalKind) -> Result<Signal, String> {
+    signal(kind).map_err(|e| format!("no handler of a stop signal: {e}"))
+}
+
+/// `request` rejects an occupied result path before starting the workflow. After the workflow
+/// closes, `request` returns status 0 if the result id matches the request id and the outcome is
+/// `completed`.
+async fn request(file: &Path) -> Result<ExitCode, String> {
+    let request = Request::read(file)
+        .and_then(|request| {
+            request
+                .check()
+                .and_then(|()| request.check_paths())
+                .map(|()| request)
+        })
+        .map_err(|e| located(file, e))?;
+    let path = request.result();
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(_) => {
+            return Err(format!(
+                "{}: a file stands at the result's path",
+                path.display()
+            ))
+        }
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    }
+    let runs = request.runs();
+    // The runtime's directory `runs` is read without following a link ahead of its first use.
+    if let Some(tree) = runs.parent() {
+        if tree
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return Err(format!("{}: the runs directory is a link", tree.display()));
+        }
+    }
+    if runs.symlink_metadata().is_ok() {
+        return Err(format!(
+            "{}: the runs of this id stand beside the result",
+            runs.display()
+        ));
+    }
+    let client = connect().await?;
+    let options = WorkflowStartOptions::new(TASK_QUEUE, request.id())
+        .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
+        .build();
+    let handle = client
+        .start_workflow(DashboardUpdate::run, request.clone(), options)
+        .await
+        .map_err(|e| format!("request {} did not start: {e}", request.id()))?;
+    handle
+        .get_result(WorkflowGetResultOptions::default())
+        .await
+        .map_err(|e| format!("request {} ended with no reply: {e}", request.id()))?;
+    let result = UpdateResult::read(path).map_err(|e| located(path, e))?;
+    if result.id != request.id() {
+        return Err(format!(
+            "{}: the result names request {}",
+            path.display(),
+            result.id
+        ));
+    }
+    match result.outcome {
+        Outcome::Completed => {
+            println!(
+                "request {}: completed; result {}",
+                result.id,
+                path.display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Outcome::Failed(stage) => {
+            println!(
+                "request {}: failed at {}; result {}",
+                result.id,
+                stage.name(),
+                path.display()
+            );
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
+/// Sends one answer in the name `name` to the update of the request `id`. The server's taking
+/// it completes nothing: the result's `answered_by` names whose answer counted.
+async fn answer(id: &str, name: &str) -> Result<ExitCode, String> {
+    let client = connect().await?;
+    client
+        .get_workflow_handle::<DashboardUpdate>(id)
+        .signal(
+            DashboardUpdate::answer,
+            name.to_owned(),
+            WorkflowSignalOptions::default(),
+        )
+        .await
+        .map_err(|e| format!("no answer was delivered to request {id}: {e}"))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn connect() -> Result<Client, String> {
+    let target = Target::from_env().map_err(|e| e.to_string())?;
+    target.connect().await.map_err(|e| e.to_string())
+}
+
+/// `located` relies on `FormatError::Io`'s `Display` implementation for path context.
+fn located(path: &Path, error: FormatError) -> String {
+    match error {
+        FormatError::Io { .. } => error.to_string(),
+        error => format!("{}: {error}", path.display()),
+    }
+}
+
+/// Splits the command of `flag` into its words at blank space.
+fn words(flag: &str, command: &str) -> Result<Vec<String>, String> {
+    let words: Vec<String> = command.split_whitespace().map(str::to_owned).collect();
+    if words.is_empty() {
+        return Err(format!("the command of {flag} holds no word"));
+    }
+    Ok(words)
+}

@@ -10,6 +10,68 @@ The runtime delivers one dashboard update from request through assignment, appli
 verification and a reply to the requester. The update finishes when the lead loses context or stops
 responding.
 
+The binary `factory-runtime` runs it by three commands on a Temporal server that serves the
+namespace, here on a copy of the shipped example in a fresh directory, whose dashboard target is
+the file `dashboard/dashboard.md` beside its request. Saved as a script and run by `sh` from the
+repository's root, the commands stop at the first one that fails and stop the worker and
+`request` on exit:
+
+    set -e
+    cargo build
+    export PATH="$PWD/target/debug:$PATH"
+    demo=$(mktemp -d)
+    cp -R examples/dashboard-update/. "$demo"
+    cd "$demo"
+    mkdir dashboard
+    printf '# Dashboard\n' > dashboard/dashboard.md
+    export TEMPORAL_ADDRESS=127.0.0.1:7233 TEMPORAL_NAMESPACE=default
+    factory-runtime worker --apply "sh apply.sh" --verify "sh verify.sh" & worker=$!
+    factory-runtime request request.json & request=$!
+    trap 'kill $worker $request 2>/dev/null || true' EXIT
+    until [ -f assignments/ada/dashboard-update-1.md ]; do kill -0 $worker $request; sleep 1; done
+    factory-runtime answer --request dashboard-update-1 --as ada
+    wait $request
+
+The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
+it starts the scripts in its own working directory. On SIGTERM or SIGINT it takes no new task,
+waits for the scripts it runs, reports them and ends at status 0. `request` starts the update and
+waits for its reply. The owner `ada` finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
+with the third command once it stands; the wait ends the script where the worker or `request`
+ends first. Where no answer in the owner's name comes by the duty's deadline, the instruction goes
+to the successor `lin`. Both deadlines count from the moment the server accepts the request. One
+process applies the change, another reads the target and verifies it, and `request` ends at
+status 0 once `result.json` reads `completed` with the verifier's evidence, and above status 0
+with the failed stage otherwise. `./check.sh` runs these commands as its whole-run case, beside
+cases of a stopped lead, of a reported success over an unchanged target, of no answer at all, of
+a failed application, of a request that waits for its worker, of a worker that starts behind the
+request's deadline, of a linked `assignments` directory and of a worker stopped over an open
+application; each case runs in a namespace of its own, and the cases run side by side.
+
+The applier runs once for a request: where it fails, or runs to its 60 seconds, the update
+fails at `application`. Laying an instruction and verifying each have up to 3 attempts of 60
+seconds. The worker kills the process group of an applier or a verifier that reaches its 60
+seconds, so a hung script holds the worker no longer; an applier stopped there can leave the
+target changed in part, and a process that left the script's group runs on. Where the request's
+deadline passes over an open application or verification, the reply names that stage, and the
+stage's script runs on until it ends or reaches its 60 seconds, so the target can still change
+behind the reply. A rerun of the example in the
+same namespace takes a new id in `request.json`, in the instruction's path that the script waits
+for and in the `answer` command: `request` refuses an id whose `runs/<id>` stands beside the
+result.
+
+The worker runs every update that a client of its namespace starts, with the worker's own
+permissions and at the paths the request names, so its Temporal server admits trusted clients
+alone. The local stack that `./check.sh` starts authenticates no client. The worker and the
+example's scripts act in the directories a request names with the worker's own permissions, so
+those directories are writable by the worker's user and by parties it trusts alone; a
+shared-writable directory is no place for a request, as [docs/TRUST.md](docs/TRUST.md) states. An
+update's files are written to survive a killed process; what a loss of power leaves of the
+evidence a result names and of an instruction's name is outside this increment.
+
+The live step stays outstanding. A live update needs a dashboard of a running factory as its
+target, an applier and a verifier for that dashboard, and the adopting factory's grant of one live
+target for a pinned release. Until then every result reads `live_adoption` as `pending`.
+
 ## What the runtime owns
 
 - Durable execution.

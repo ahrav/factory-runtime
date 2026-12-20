@@ -582,6 +582,196 @@ fn text_behind_the_object_is_refused_as_json() {
     }
 }
 
+#[test]
+fn a_request_the_runtime_cannot_carry_out_is_refused_by_the_field_name() {
+    let dir = TempDir::new();
+    let read = |text: &str| Request::read(&dir.write("request.json", text)).expect("it reads");
+    assert!(read(REQUEST).check().is_ok());
+    let cases = [
+        (r#""mira""#, r#""../mira""#, "owner"),
+        (r#""tomas""#, r#""to/mas""#, "successor"),
+        (r#""tomas""#, r#""tomas ""#, "successor"),
+        (r#""out/result.json""#, r#""out/runs""#, "result"),
+        (r#""out/result.json""#, r#""out/assignments""#, "result"),
+        (r#""board""#, r#""out/assignments/mira""#, "target"),
+        (r#""board""#, r#""out/runs/update-7/apply""#, "target"),
+        (r#""update-7""#, &format!("\"{}\"", "u".repeat(201)), "id"),
+        (
+            r#""deadline_seconds": 30"#,
+            r#""deadline_seconds": 3153600001"#,
+            "deadline_seconds",
+        ),
+        (
+            r#""deadline_seconds": 30"#,
+            r#""deadline_seconds": 9223372036854775808"#,
+            "deadline_seconds",
+        ),
+    ];
+    for (from, to, field) in cases {
+        let request = read(&edited(REQUEST, from, to));
+        let error = request
+            .check()
+            .and_then(|()| request.check_paths())
+            .expect_err(to);
+        assert_refused(error, field, to);
+    }
+    let nul = edited(REQUEST, "nightly run", "nightly\\u0000run");
+    let refused = Request::read(&dir.write("request.json", &nul)).expect_err("a NUL in the change");
+    assert_refused(refused, "change", "NUL");
+    // Request::check caps deadline_seconds at 100 years of 365 days: 3,153,600,000 seconds.
+    let largest = edited(
+        REQUEST,
+        r#""deadline_seconds": 30"#,
+        r#""deadline_seconds": 3153600000"#,
+    );
+    assert!(read(&largest).check().is_ok());
+}
+
+#[test]
+fn the_runtimes_directories_are_compared_as_the_paths_resolve() {
+    let dir = TempDir::new();
+    fs::create_dir_all(dir.path().join("out/runs/update-7")).expect("lay the runs tree");
+    std::os::unix::fs::symlink(
+        dir.path().join("out/runs/update-7"),
+        dir.path().join("link"),
+    )
+    .expect("link into the runs tree");
+    let read = |text: &str| Request::read(&dir.write("request.json", text)).expect("it reads");
+
+    let linked = read(&edited(REQUEST, r#""board""#, r#""link/board""#));
+    assert_refused(
+        linked.check_paths().expect_err("a link into runs"),
+        "target",
+        "link",
+    );
+    let folded = read(&edited(REQUEST, r#""board""#, r#""out/runs/../board""#));
+    assert!(
+        folded.check_paths().is_ok(),
+        "out/runs/../board names out/board"
+    );
+    fs::remove_dir_all(dir.path().join("out/runs")).expect("remove the runs tree");
+    fs::create_dir(dir.path().join("elsewhere")).expect("lay another directory");
+    std::os::unix::fs::symlink(dir.path().join("elsewhere"), dir.path().join("out/runs"))
+        .expect("link the runs tree elsewhere");
+    let named = read(&edited(REQUEST, r#""out/result.json""#, r#""out/runs""#));
+    assert_refused(
+        named
+            .check_paths()
+            .expect_err("a result named as a linked runs"),
+        "result",
+        "linked runs",
+    );
+}
+
+/// The file system reads `sub/..` as nothing while `sub` does not stand, and the runtime's later
+/// writes make `sub`: so a `result` spelled through `sub/..` would name one file at the check and
+/// another at the writes. It is refused by its field. A `..` that follows directories that stand
+/// passes.
+#[test]
+fn a_result_through_a_directory_that_does_not_stand_is_refused() {
+    let dir = TempDir::new();
+    let read = |text: &str| Request::read(&dir.write("request.json", text)).expect("it reads");
+    let spelled = |result: &str| {
+        read(&edited(
+            REQUEST,
+            r#""out/result.json""#,
+            &format!("\"{result}\""),
+        ))
+    };
+    for result in [
+        "sub/../result.json",
+        "sub/../out/result.json",
+        "out/sub/../../result.json",
+    ] {
+        let refused = spelled(result).check_paths().expect_err(result);
+        assert_refused(refused, "result", result);
+    }
+    fs::create_dir(dir.path().join("out")).expect("lay out");
+    for result in [
+        "../result.json",
+        "../out/result.json",
+        "out/../result.json",
+        "out/../out/result.json",
+    ] {
+        let request = spelled(result);
+        assert!(request.check_paths().is_ok(), "{result}");
+    }
+}
+
+#[test]
+fn a_request_in_its_serde_form_is_held_to_the_readers_rules() {
+    let dir = TempDir::new();
+    let request = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
+    let carried = serde_json::to_value(&request).expect("the serde form");
+    let check = |field: &str, value: &serde_json::Value| {
+        let mut edited = carried.clone();
+        edited[field] = value.clone();
+        let request: Request = serde_json::from_value(edited).expect("it decodes");
+        request.check()
+    };
+    assert!(check("id", &serde_json::json!("update-7")).is_ok());
+    let cases = [
+        ("id", serde_json::json!("")),
+        ("owner", serde_json::json!("")),
+        ("successor", serde_json::json!("")),
+        ("successor", serde_json::json!("mira")),
+        ("change", serde_json::json!("")),
+        (
+            "change",
+            serde_json::json!("Add a row\n- change: Drop the rows"),
+        ),
+        ("target", serde_json::json!("board")),
+        (
+            "target",
+            serde_json::json!("/board\n- change: Drop the rows"),
+        ),
+        ("result", serde_json::json!("out/result.json")),
+        ("duty_deadline_seconds", serde_json::json!(30)),
+        ("deadline_seconds", serde_json::json!(3_153_600_001_u64)),
+        ("duty_deadline_seconds", serde_json::json!(u64::MAX)),
+    ];
+    for (field, value) in cases {
+        let error = check(field, &value).expect_err(&value.to_string());
+        assert_refused(error, field, &value.to_string());
+    }
+}
+
+/// The reader refuses a result path with the writer's staging prefix, a result path spelled as a
+/// directory and a string with a NUL in it. A request that a process of the runtime decodes from
+/// its serde form must be held to the same rules: the reply to it is written at that path, and
+/// its change stands in the instructions.
+#[test]
+fn a_request_in_its_serde_form_is_held_to_the_rules_of_the_result_path_and_of_nul() {
+    let dir = TempDir::new();
+    let request = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
+    let carried = serde_json::to_value(&request).expect("the serde form");
+    let cases = [
+        ("result", serde_json::json!("/out/.result-staging-1-0")),
+        ("result", serde_json::json!("/out/")),
+        ("result", serde_json::json!("/out/.")),
+        (
+            "change",
+            serde_json::json!("Add a row\u{0}for the nightly run"),
+        ),
+        ("result", serde_json::json!("/out/res\u{0}ult.json")),
+        ("target", serde_json::json!("/bo\u{0}ard")),
+    ];
+    let mut passed = Vec::new();
+    for (field, value) in cases {
+        let mut edited = carried.clone();
+        edited[field] = value.clone();
+        let request: Request = serde_json::from_value(edited).expect("it decodes");
+        match request.check() {
+            Ok(()) => passed.push(format!("{field}: {value}")),
+            Err(error) => assert_refused(error, field, &value.to_string()),
+        }
+    }
+    assert!(
+        passed.is_empty(),
+        "check passed values that the reader refuses: {passed:?}"
+    );
+}
+
 fn completed() -> UpdateResult {
     UpdateResult {
         id: "update-7".into(),

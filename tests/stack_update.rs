@@ -1,0 +1,775 @@
+//! Each dashboard update test runs the built binary's subcommands as child processes on the
+//! stack that `./check.sh` starts, on its own copy of the
+//! shipped example in a temporary directory and with its own request id. Every expectation comes
+//! from the dashboard target, the result file, the instruction files and the workflow's state as
+//! the client reads it.
+//!
+//! Each case registers a namespace of its own and hands it to its `worker`, `request` and
+//! `answer` in `TEMPORAL_NAMESPACE`, so a case is alone on the one task queue and the cases run
+//! side by side. Each wait of a case ends at the latest moment its expectation allows, counted
+//! from the request's start by the request's own deadlines; the cases set no time bound of their
+//! own, and the made delays are case 5's, ahead of its worker's start, and the second that case
+//! 9's applier takes, in which the signal reaches its worker.
+
+mod common;
+mod support;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant, SystemTime};
+
+use common::{example, TempDir};
+use factory_runtime::update::{Outcome, Request, Stage, UpdateResult};
+use factory_runtime::workflow::{Activities, DashboardUpdate};
+use rustix::process::{kill_process, Pid, Signal};
+use temporalio_client::{
+    Client, WorkflowDescribeOptions, WorkflowExecutionStatus, WorkflowFetchHistoryOptions,
+};
+use temporalio_common::protos::temporal::api::enums::v1::EventType;
+use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
+use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
+use temporalio_common::ActivityDefinition;
+
+/// The dashboard target as the cases lay it down, with a line of another request.
+const DASHBOARD: &str = "# Dashboard\n\n- Show the open incidents (request earlier-update)\n";
+
+/// The change of every request of the cases, as the shipped request holds it.
+const CHANGE: &str = "Show the count of builds that passed this week";
+
+/// How often a wait looks again.
+const POLL: Duration = Duration::from_millis(100);
+
+/// A child process of a case, in the case's namespace. Dropping it ends the process by the id it
+/// was started with and reaps it, on every exit of the case, a failed assertion among them.
+struct Process {
+    name: String,
+    child: Child,
+}
+
+impl Process {
+    fn start(name: &str, dir: &Path, namespace: &str, args: &[&str]) -> Process {
+        let log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(format!("{name}.log")))
+            .expect("open a log");
+        let child = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+            .current_dir(dir)
+            .env("TEMPORAL_NAMESPACE", namespace)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().expect("share the log"))
+            .stderr(log)
+            .spawn()
+            .unwrap_or_else(|e| panic!("start {name}: {e}"));
+        Process {
+            name: name.to_owned(),
+            child,
+        }
+    }
+
+    /// Sends the process SIGTERM, the signal a supervisor stops it by.
+    fn terminate(&self) {
+        kill_process(Pid::from_child(&self.child), Signal::TERM)
+            .unwrap_or_else(|e| panic!("signal {}: {e}", self.name));
+    }
+
+    /// Waits for the process to end, and fails the case where it has not ended at `until`.
+    async fn wait(&mut self, until: Instant) -> ExitStatus {
+        loop {
+            if let Some(status) = self.child.try_wait().expect("look at the process") {
+                return status;
+            }
+            assert!(Instant::now() < until, "{} did not end in time", self.name);
+            tokio::time::sleep(POLL).await;
+        }
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// One case: its directory with the copy of the example, its worker, its namespace and a client
+/// bound to it. The fields drop in this order, so the worker ends ahead of its directory's
+/// removal.
+struct Case {
+    worker: Option<Process>,
+    dir: TempDir,
+    namespace: String,
+    client: Client,
+    applier: &'static str,
+}
+
+impl Case {
+    /// Copies the shipped example with the dashboard target, writes `request` over the shipped
+    /// request where given, registers the namespace of the request's id, and starts the worker on
+    /// the shipped verifier and on `applier`, a script's text, where given, else on the shipped
+    /// applier.
+    async fn new(request: Option<&str>, applier: Option<&str>) -> Case {
+        let mut case = Case::without_worker(request, applier).await;
+        case.start_worker();
+        case
+    }
+
+    async fn without_worker(request: Option<&str>, applier: Option<&str>) -> Case {
+        let dir = TempDir::new();
+        for name in ["request.json", "apply.sh", "verify.sh"] {
+            fs::copy(example(name), dir.path().join(name)).expect("copy the example");
+        }
+        if let Some(text) = request {
+            dir.write("request.json", text);
+        }
+        fs::create_dir(dir.path().join("dashboard")).expect("create the target");
+        dir.write("dashboard/dashboard.md", DASHBOARD);
+        let applier = match applier {
+            Some(text) => {
+                dir.write("made-apply.sh", text);
+                "made-apply.sh"
+            }
+            None => "apply.sh",
+        };
+        let id = Request::read(&dir.path().join("request.json"))
+            .expect("the case's request reads")
+            .id()
+            .to_owned();
+        let namespace = support::namespace(&id);
+        let client = support::client(&namespace).await;
+        Case {
+            worker: None,
+            dir,
+            namespace,
+            client,
+            applier,
+        }
+    }
+
+    /// The worker runs in the case's directory, where the scripts' relative paths resolve.
+    fn start_worker(&mut self) {
+        let apply = format!("sh {}", self.applier);
+        let args = ["worker", "--apply", &apply, "--verify", "sh verify.sh"];
+        self.worker = Some(self.start("worker", &args));
+    }
+
+    fn start(&self, name: &str, args: &[&str]) -> Process {
+        Process::start(name, self.dir.path(), &self.namespace, args)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// Starts `request` on the case's request file, and returns it with the moment of its start.
+    fn request(&self) -> (Process, Instant, SystemTime) {
+        let file = self.path("request.json");
+        let file = file.to_str().expect("a UTF-8 path");
+        let started = (Instant::now(), SystemTime::now());
+        let process = self.start("request", &["request", file]);
+        (process, started.0, started.1)
+    }
+
+    /// Runs `answer` once in the name `name`, and returns how it ended. Its output goes to
+    /// `answer-<name>.log`.
+    async fn answer(&self, id: &str, name: &str, until: Instant) -> ExitStatus {
+        let args = ["answer", "--request", id, "--as", name];
+        self.start(&format!("answer-{name}"), &args)
+            .wait(until)
+            .await
+    }
+
+    /// The wait ends when history shows a workflow task completion after the `signals`-th signal,
+    /// or panics if the wait times out at `until`. The result is `true` if any event in that
+    /// history schedules `Activities::apply`.
+    async fn applied_by_signal(&self, id: &str, signals: usize, until: Instant) -> bool {
+        let handle = self.client.get_workflow_handle::<DashboardUpdate>(id);
+        let apply = ActivityDefinition::name(&Activities::apply).to_owned();
+        loop {
+            let history = handle
+                .fetch_history(WorkflowFetchHistoryOptions::default())
+                .into_events();
+            let events = tokio::time::timeout_at(until.into(), history)
+                .await
+                .unwrap_or_else(|_| {
+                    panic!("the workflow took no task behind signal {signals} in time")
+                })
+                .expect("read the workflow's history");
+            let behind = events
+                .iter()
+                .enumerate()
+                .filter(|(_, event)| event.event_type() == EventType::WorkflowExecutionSignaled)
+                .nth(signals - 1)
+                .map_or(&[][..], |(at, _)| &events[at..]);
+            if behind
+                .iter()
+                .any(|event| event.event_type() == EventType::WorkflowTaskCompleted)
+            {
+                return events.iter().any(|event| schedules(event, &apply));
+            }
+            assert!(
+                Instant::now() < until,
+                "the workflow took no task behind signal {signals} in time"
+            );
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// Waits for the file `name` of the case's directory, and fails the case where it is not
+    /// there at `until`.
+    async fn wait_for(&self, name: &str, until: Instant) {
+        let path = self.path(name);
+        while !path.is_file() {
+            assert!(Instant::now() < until, "{name} is not there in time");
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    fn dashboard(&self) -> String {
+        fs::read_to_string(self.path("dashboard/dashboard.md")).expect("read the target")
+    }
+
+    fn written(&self) -> SystemTime {
+        fs::metadata(self.path("result.json"))
+            .and_then(|metadata| metadata.modified())
+            .expect("the result's time")
+    }
+
+    /// The instruction files laid, as `<name>/<file>` in order.
+    fn assignments(&self) -> Vec<String> {
+        let mut laid = Vec::new();
+        for owner in fs::read_dir(self.path("assignments")).expect("list the assignments") {
+            let owner = owner.expect("an entry").path();
+            for file in fs::read_dir(&owner).expect("list an owner's assignments") {
+                let file = file.expect("an entry").path();
+                let relative = file.strip_prefix(self.path("assignments")).expect("inside");
+                laid.push(relative.to_string_lossy().into_owned());
+            }
+        }
+        laid.sort();
+        laid
+    }
+
+    fn result(&self, id: &str) -> UpdateResult {
+        let written: Vec<String> = fs::read_dir(self.dir.path())
+            .expect("list the case's directory")
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .filter(|name| name.contains("result"))
+            .collect();
+        assert_eq!(written, ["result.json"]);
+        let path = self.path("result.json");
+        let text = fs::read_to_string(&path).expect("read the result");
+        let value: serde_json::Value =
+            serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
+        assert_eq!(value["live_adoption"], "pending", "{text}");
+        let result = UpdateResult::read(&path).unwrap_or_else(|e| panic!("{e}: {text}"));
+        assert_eq!(result.id, id, "{text}");
+        result
+    }
+
+    /// The workflow's status as the client reads it.
+    async fn status(&self, id: &str) -> WorkflowExecutionStatus {
+        self.client
+            .get_workflow_handle::<DashboardUpdate>(id)
+            .describe(WorkflowDescribeOptions::default())
+            .await
+            .expect("describe the workflow")
+            .status()
+    }
+
+    /// The workflow's start as the server reports it, once the server has accepted the request;
+    /// the case fails where it has not accepted it at `until`.
+    async fn accepted(&self, id: &str, until: Instant) -> SystemTime {
+        let handle = self.client.get_workflow_handle::<DashboardUpdate>(id);
+        loop {
+            let described = handle.describe(WorkflowDescribeOptions::default()).await;
+            if let Some(start) = described.ok().and_then(|described| described.start_time()) {
+                return start;
+            }
+            assert!(Instant::now() < until, "the workflow did not start in time");
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// The sleep target is the server-reported start time for workflow `id` plus `after`.
+    async fn sleep_behind_start(&self, id: &str, after: Duration, until: Instant) {
+        let start = self.accepted(id, until).await;
+        let left = (start + after)
+            .duration_since(SystemTime::now())
+            .unwrap_or_default();
+        tokio::time::sleep(left).await;
+    }
+
+    /// The request's deadlines, read from the case's request file.
+    fn deadlines(&self) -> (Duration, Duration) {
+        let request = Request::read(&self.path("request.json")).expect("the request reads");
+        (
+            Duration::from_secs(request.duty_deadline_seconds()),
+            Duration::from_secs(request.deadline_seconds()),
+        )
+    }
+}
+
+impl Drop for Case {
+    /// Prints the processes' logs where the case fails, ahead of the worker's end.
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let Ok(entries) = fs::read_dir(self.dir.path()) else {
+                return;
+            };
+            for path in entries.filter_map(|entry| Some(entry.ok()?.path())) {
+                if path.extension().is_some_and(|extension| extension == "log") {
+                    let log = fs::read_to_string(&path).unwrap_or_default();
+                    eprintln!("--- {}\n{log}", path.file_name().unwrap().display());
+                }
+            }
+        }
+    }
+}
+
+/// The line the change adds to the target for the request `id`.
+fn line(id: &str) -> String {
+    format!("- {CHANGE} (request {id})")
+}
+
+fn schedules(event: &HistoryEvent, activity: &str) -> bool {
+    matches!(
+        &event.attributes,
+        Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled))
+            if scheduled.activity_type.as_ref().is_some_and(|kind| kind.name == activity)
+    )
+}
+
+/// A request of a case's own, in the shipped request's form with its own id and deadlines.
+fn request(id: &str, duty_deadline_seconds: u64, deadline_seconds: u64) -> String {
+    format!(
+        "{{\"version\": 0, \"id\": \"{id}\", \"target\": \"dashboard\", \"change\": \"{CHANGE}\", \
+         \"owner\": \"ada\", \"successor\": \"lin\", \
+         \"duty_deadline_seconds\": {duty_deadline_seconds}, \
+         \"deadline_seconds\": {deadline_seconds}, \"result\": \"result.json\"}}\n"
+    )
+}
+
+/// Case 1, the whole run: the shipped request, applier and verifier, and a scripted lead that
+/// answers once in the owner's name and is gone. Rejects a stage left out, a target changed other
+/// than once, and a later stage that asks the lead.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn the_whole_run_completes_behind_the_owners_one_answer() {
+    let id = "dashboard-update-1";
+    let case = Case::new(None, None).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.wait_for("assignments/ada/dashboard-update-1.md", until)
+        .await;
+    let instruction = fs::read_to_string(case.path("assignments/ada/dashboard-update-1.md"))
+        .expect("read the owner's instruction");
+    assert!(
+        instruction.contains(&format!("- request: {id}\n")),
+        "{instruction}"
+    );
+    assert!(
+        instruction.contains(&format!("- change: {CHANGE}\n")),
+        "{instruction}"
+    );
+    assert!(
+        instruction.contains("factory-runtime answer --request dashboard-update-1 --as ada"),
+        "{instruction}"
+    );
+    assert_eq!(
+        case.dashboard(),
+        DASHBOARD,
+        "the target changed ahead of the answer"
+    );
+
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = request.wait(until).await;
+
+    assert!(status.success(), "request ended with {status}");
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some("ada"));
+    let evidence = case.path("runs/dashboard-update-1/verify/attempt-1/evidence.md");
+    assert_eq!(result.evidence.as_deref(), Some(evidence.as_path()));
+    let quoted = fs::read_to_string(&evidence).expect("read the verifier's evidence");
+    assert!(quoted.contains(&format!("> {}\n", line(id))), "{quoted}");
+    assert!(case
+        .path("runs/dashboard-update-1/apply/attempt-1/evidence.md")
+        .is_file());
+    assert_eq!(case.assignments(), ["ada/dashboard-update-1.md"]);
+    assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+    assert!(
+        !case.answer(id, "ada", until).await.success(),
+        "an answer to the closed update was taken"
+    );
+}
+
+/// Case 2, the lead stopped ahead of its answer: nobody answers in the owner's name by the
+/// duty's deadline, and the successor's answer ahead of it changes nothing. The successor's
+/// instruction stands behind the duty's deadline, a late answer in the owner's name changes
+/// nothing, and the successor's answer completes the update inside the request's deadline.
+/// Rejects a workflow that waits for the lead with no deadline, which never replies, and one
+/// that takes any answer.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn the_successor_completes_inside_the_deadline_where_the_lead_stopped() {
+    let id = "lead-stopped";
+    let case = Case::new(Some(&request(id, 2, 30)), None).await;
+    let (duty, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.wait_for("assignments/ada/lead-stopped.md", until)
+        .await;
+    assert!(case.answer(id, "lin", until).await.success());
+    assert!(
+        started.elapsed() < duty,
+        "the successor's early answer went out behind the duty's deadline"
+    );
+    assert!(
+        !case.applied_by_signal(id, 1, until).await,
+        "the successor's answer ahead of the handoff started a stage"
+    );
+
+    case.wait_for("assignments/lin/lead-stopped.md", until)
+        .await;
+    assert!(
+        started.elapsed() >= duty,
+        "the successor's instruction stood ahead of the duty's deadline"
+    );
+    let instruction = fs::read_to_string(case.path("assignments/lin/lead-stopped.md"))
+        .expect("read the successor's instruction");
+    assert!(
+        instruction.contains("- request: lead-stopped\n"),
+        "{instruction}"
+    );
+    assert!(
+        instruction.contains("factory-runtime answer --request lead-stopped --as lin"),
+        "{instruction}"
+    );
+    assert_eq!(
+        case.dashboard(),
+        DASHBOARD,
+        "the target changed ahead of an answer"
+    );
+
+    assert!(case.answer(id, "ada", until).await.success());
+    assert!(
+        !case.applied_by_signal(id, 2, until).await,
+        "the owner's answer behind the handoff started a stage"
+    );
+    assert!(case.answer(id, "lin", until).await.success());
+    assert!(
+        case.applied_by_signal(id, 3, until).await,
+        "the successor's answer behind the handoff started no application"
+    );
+    let status = request.wait(until).await;
+
+    assert!(status.success(), "request ended with {status}");
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some("lin"));
+    let evidence = case.path("runs/lead-stopped/verify/attempt-1/evidence.md");
+    assert_eq!(result.evidence.as_deref(), Some(evidence.as_path()));
+    assert_eq!(
+        case.assignments(),
+        ["ada/lead-stopped.md", "lin/lead-stopped.md"]
+    );
+    assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+}
+
+/// A made applier: it writes evidence of a success, ends at status 0 and leaves the target.
+const UNCHANGED_TARGET_APPLIER: &str = "#!/bin/sh
+printf '# Application\\n\\nApplied the change.\\n' >\"$2\"
+";
+
+/// Case 3, an applier that reports success over an unchanged target: the verifier reads the
+/// target itself and the update fails at its verification. Rejects a reply taken from the
+/// applier's report.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_reported_success_over_an_unchanged_target_fails_the_verification() {
+    let id = "unchanged-target";
+    let case = Case::new(Some(&request(id, 20, 120)), Some(UNCHANGED_TARGET_APPLIER)).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.wait_for("assignments/ada/unchanged-target.md", until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = request.wait(until).await;
+
+    assert!(!status.success(), "request ended with {status}");
+    assert_eq!(case.dashboard(), DASHBOARD);
+    assert!(case
+        .path("runs/unchanged-target/apply/attempt-1/evidence.md")
+        .is_file());
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Failed(Stage::Verification));
+    assert_eq!(result.answered_by.as_deref(), Some("ada"));
+    // The verifier fails each of its three attempts, and the result names the last one's file.
+    let evidence = case.path("runs/unchanged-target/verify/attempt-3/evidence.md");
+    assert_eq!(result.evidence.as_deref(), Some(evidence.as_path()));
+    assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+}
+
+const FAILING_APPLIER: &str = "#!/bin/sh
+echo started >> applications.log
+exit 1
+";
+
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_failed_application_fails_the_update_with_one_application_started() {
+    let id = "failed-application";
+    let case = Case::new(Some(&request(id, 20, 120)), Some(FAILING_APPLIER)).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.wait_for("assignments/ada/failed-application.md", until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = request.wait(until).await;
+
+    assert!(!status.success(), "request ended with {status}");
+    assert_eq!(case.dashboard(), DASHBOARD);
+    let started_runs =
+        fs::read_to_string(case.path("applications.log")).expect("read the applier's runs");
+    assert_eq!(
+        started_runs, "started\n",
+        "the applier started more than once"
+    );
+    assert!(!case.path("runs/failed-application/verify").exists());
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Failed(Stage::Application));
+    assert_eq!(result.answered_by.as_deref(), Some("ada"));
+    assert_eq!(result.evidence, None);
+    assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+}
+
+/// Case 4, neither the owner nor the successor answers: the update fails at its assignment,
+/// with its result written no earlier than the request's deadline and earlier than the duty's
+/// deadline added to it. Rejects a handoff that sets the request's deadline again.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn no_answer_fails_the_assignment_at_the_original_deadline() {
+    let id = "nobody-answers";
+    let case = Case::new(Some(&request(id, 4, 6)), None).await;
+    let (duty, deadline) = case.deadlines();
+    let (mut request, started, started_at) = case.request();
+
+    // The instruction is due inside the deadline, and the result no later than a deadline set
+    // again would bring it.
+    case.wait_for("assignments/lin/nobody-answers.md", started + deadline)
+        .await;
+    let status = request.wait(started + deadline + duty).await;
+
+    assert!(!status.success(), "request ended with {status}");
+    assert_eq!(case.dashboard(), DASHBOARD);
+    assert!(
+        !case.path("runs").exists(),
+        "a stage behind the assignment ran"
+    );
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
+    assert_eq!(result.answered_by, None);
+    assert_eq!(result.evidence, None);
+    let written = case.written();
+    assert!(
+        written >= started_at + deadline,
+        "written ahead of the deadline"
+    );
+    assert!(
+        written < started_at + deadline + duty,
+        "written as late as a deadline set again"
+    );
+    assert_eq!(
+        case.assignments(),
+        ["ada/nobody-answers.md", "lin/nobody-answers.md"]
+    );
+    assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+}
+
+/// Case 5's one made delay: its worker starts this long behind its request, behind the duty's
+/// deadline and ahead of the request's.
+const WORKER_DELAY: Duration = Duration::from_secs(4);
+
+/// Case 5, a request that waits for its worker: the owner answers as soon as the server accepts
+/// the request, ahead of the duty's deadline, while no worker of the namespace runs; the worker
+/// starts behind the duty's deadline, and nobody answers again. The task that reads the owner's
+/// answer stands behind the duty's deadline, so it counts for nothing: the successor's
+/// instruction is the one laid, and the update fails at its assignment at the request's deadline
+/// counted from the request's acceptance. Rejects a workflow that counts its deadlines from its
+/// first task, which replies 4 seconds late, and one that takes a queued answer ahead of a
+/// handoff that is due, which completes the update in the owner's name.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_late_worker_finds_the_duty_handed_off_and_the_deadline_from_the_start() {
+    let id = "late-worker";
+    let mut case = Case::without_worker(Some(&request(id, 2, 6)), None).await;
+    let (duty, deadline) = case.deadlines();
+    let (mut request, started, started_at) = case.request();
+    let until = started + deadline;
+
+    case.accepted(id, until).await;
+    assert!(case.answer(id, "ada", until).await.success());
+    assert!(
+        started.elapsed() < duty,
+        "the owner's answer went out behind the duty's deadline"
+    );
+    tokio::time::sleep_until((started + WORKER_DELAY).into()).await;
+    case.start_worker();
+    case.wait_for("assignments/lin/late-worker.md", until).await;
+    assert!(
+        !case.applied_by_signal(id, 1, until).await,
+        "the owner's answer ahead of the duty's deadline, read behind it, started a stage"
+    );
+    let status = request.wait(until + duty).await;
+
+    assert!(!status.success(), "request ended with {status}");
+    assert_eq!(case.dashboard(), DASHBOARD);
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
+    assert_eq!(result.answered_by, None);
+    let written = case.written();
+    assert!(
+        written >= started_at + deadline,
+        "written ahead of the deadline"
+    );
+    assert!(
+        written < started_at + deadline + duty,
+        "written as late as a deadline counted from the first workflow task"
+    );
+    assert_eq!(case.assignments(), ["lin/late-worker.md"]);
+    assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+}
+
+/// The request deadline counts from the moment the server accepts the request.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_behind_the_deadline_fails_the_assignment_with_nothing_laid() {
+    let id = "spent-deadline";
+    let mut case = Case::without_worker(Some(&request(id, 2, 4)), None).await;
+    let (duty, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+
+    case.sleep_behind_start(id, deadline, started + deadline)
+        .await;
+    case.start_worker();
+    let status = request.wait(started + deadline + duty).await;
+
+    assert!(!status.success(), "request ended with {status}");
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
+    assert_eq!(result.answered_by, None);
+    assert!(
+        !case.path("assignments").exists(),
+        "an instruction was laid behind the deadline"
+    );
+    assert!(
+        !case.path("runs").exists(),
+        "a stage ran behind the deadline"
+    );
+    assert_eq!(case.dashboard(), DASHBOARD);
+    assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+}
+
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_linked_assignments_directory_fails_the_assignment_with_nothing_laid_through_it() {
+    let id = "linked-assignments";
+    let case = Case::new(Some(&request(id, 20, 120)), None).await;
+    fs::create_dir(case.path("elsewhere")).expect("lay another directory");
+    std::os::unix::fs::symlink(case.path("elsewhere"), case.path("assignments"))
+        .expect("link the assignments directory");
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+
+    let status = request.wait(started + deadline).await;
+
+    assert!(!status.success(), "request ended with {status}");
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
+    let laid: Vec<_> = fs::read_dir(case.path("elsewhere"))
+        .expect("list the linked directory")
+        .collect();
+    assert!(laid.is_empty(), "an instruction was laid through the link");
+    assert!(!case.path("runs").exists(), "a stage ran");
+    assert_eq!(case.dashboard(), DASHBOARD);
+}
+
+/// A made applier: it records its start, takes a second, and then applies as the shipped applier
+/// does.
+const SLOW_APPLIER: &str = "#!/bin/sh
+echo started >> applications.log
+sleep 1
+exec sh apply.sh \"$1\" \"$2\"
+";
+
+/// Case 9, a worker stopped over an open application: SIGTERM reaches the worker while its
+/// applier runs. The worker ends at status 0 behind the application, with the target changed, and
+/// a second worker carries the update to `completed` on the one application. Rejects a worker
+/// that ends at the signal, which loses the application's outcome: the update then fails at
+/// `application` behind a target that the applier, left running, has changed.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update_completes() {
+    let id = "stopped-worker";
+    let mut case = Case::new(Some(&request(id, 20, 120)), Some(SLOW_APPLIER)).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.wait_for("assignments/ada/stopped-worker.md", until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    case.wait_for("applications.log", until).await;
+    assert_eq!(
+        case.dashboard(),
+        DASHBOARD,
+        "the application ended ahead of the signal"
+    );
+    let mut worker = case.worker.take().expect("the case's worker");
+    worker.terminate();
+    let ended = worker.wait(until).await;
+
+    assert!(
+        ended.success(),
+        "the worker ended with {ended} over an open application"
+    );
+    assert_eq!(
+        case.dashboard(),
+        format!("{DASHBOARD}{}\n", line(id)),
+        "the worker ended ahead of its application"
+    );
+    drop(worker);
+    case.start_worker();
+    let status = request.wait(until).await;
+
+    assert!(status.success(), "request ended with {status}");
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    let started_runs =
+        fs::read_to_string(case.path("applications.log")).expect("read the applier's runs");
+    assert_eq!(
+        started_runs, "started\n",
+        "the applier started more than once"
+    );
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some("ada"));
+    assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+}
