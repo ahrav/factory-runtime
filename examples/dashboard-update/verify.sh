@@ -41,6 +41,9 @@ if [ ! -f "$dashboard" ]; then
     exit 1
 fi
 copy=$(mktemp)
+# A relative TMPDIR gives a relative name, which awk, cmp or rm could read as an option or an
+# assignment.
+case $copy in /*) ;; *) copy=$PWD/$copy ;; esac
 trap 'rm -f "$copy"' EXIT
 cat "$dashboard" >"$copy"
 revision=$(sha256sum <"$copy")

@@ -340,25 +340,37 @@ fn the_verifier_states_the_dashboards_revision_and_what_it_found() {
     }
 }
 
-/// A relative `TMPDIR` that awk reads as an assignment, `x=y`, leaves the verifier's scan on its
-/// copy of the dashboard, which holds the request's line. Rejects a copy handed to awk as an
-/// operand, which awk takes as `x=y/...` and reads nothing, so the verifier states `absent`.
+/// A relative `TMPDIR` that awk reads as an assignment, `x=y`, or that awk, cmp and rm read as
+/// an option, `-scratch`, leaves the verifier's scan and checksum on its copy of the dashboard,
+/// which holds the request's line, and the copy is removed. Rejects a copy handed to awk as an
+/// operand, which awk takes as `x=y/...` and reads nothing, so the verifier states `absent`, and a
+/// relative copy that rm takes as an option and leaves behind.
 #[test]
 fn a_relative_tmpdir_that_reads_as_an_assignment_leaves_the_scan_on_the_copy() {
-    let (dir, request) = shipped_request();
-    dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{LINE}\n"));
-    fs::create_dir(dir.path().join("x=y")).unwrap();
-    let mut words: Vec<OsString> = vec!["env".into(), "-C".into(), dir.path().into()];
-    words.push("TMPDIR=x=y".into());
-    words.extend(script(&example("verify.sh")));
-    let evidence = run(
-        &words,
-        &verifier_instruction(&request),
-        &dir.path().join("verify"),
-    )
-    .expect("the verifier passes");
-    let text = fs::read_to_string(evidence).expect("read the verifier's evidence");
-    assert!(text.contains("\n- found: present\n"), "{text}");
+    for tmp in ["x=y", "-scratch"] {
+        let (dir, request) = shipped_request();
+        let path = dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{LINE}\n"));
+        fs::create_dir(dir.path().join(tmp)).unwrap();
+        let mut words: Vec<OsString> = vec!["env".into(), "-C".into(), dir.path().into()];
+        words.push(format!("TMPDIR={tmp}").into());
+        words.extend(script(&example("verify.sh")));
+        let evidence = run(
+            &words,
+            &verifier_instruction(&request),
+            &dir.path().join("verify"),
+        )
+        .expect("the verifier passes");
+        let text = fs::read_to_string(evidence).expect("read the verifier's evidence");
+        let sum = std::process::Command::new("sha256sum")
+            .arg(&path)
+            .output()
+            .expect("run sha256sum");
+        let sum = String::from_utf8(sum.stdout).expect("a checksum in UTF-8");
+        let items = format!("\n- revision: {}\n- found: present\n", &sum[..64]);
+        assert!(text.ends_with(&items), "{tmp}: {text}");
+        let left = fs::read_dir(dir.path().join(tmp)).unwrap().count();
+        assert_eq!(left, 0, "{tmp}: the copy stays");
+    }
 }
 
 #[test]
