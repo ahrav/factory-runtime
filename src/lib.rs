@@ -1,5 +1,7 @@
 //! factory-runtime: a portable runtime for a software factory.
 //!
-//! The crate holds this documentation alone. README.md states what the runtime owns.
+//! The crate is under construction and holds the parts of the runtime built so far. README.md
+//! states what the runtime owns.
 
+pub mod connection;
 pub mod update;

@@ -1,0 +1,55 @@
+//! The helper that reads the server's address and namespace from the process's environment. It
+//! stands in a test binary of its own, since it changes that environment.
+
+use std::env;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+
+use factory_runtime::connection::{Error, Target};
+
+fn refused(var: &str) {
+    match Target::from_env() {
+        Err(e @ Error::Unset(named)) if named == var => {
+            assert_eq!(
+                e.to_string(),
+                format!("{var} is unset, empty or not Unicode")
+            );
+        }
+        other => panic!("{var} gave {other:?}"),
+    }
+}
+
+#[test]
+fn the_helper_reads_the_server_from_the_environment_alone() {
+    // Distinct profile values make any fallback to the client's configuration file visible.
+    let profile = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("from_env-profile.toml");
+    std::fs::write(
+        &profile,
+        "[profile.default]\naddress = \"127.0.0.1:1\"\nnamespace = \"from-file\"\n",
+    )
+    .expect("the profile is written");
+    env::set_var("TEMPORAL_CONFIG_FILE", &profile);
+
+    env::remove_var("TEMPORAL_ADDRESS");
+    env::set_var("TEMPORAL_NAMESPACE", "ns");
+    refused("TEMPORAL_ADDRESS");
+
+    env::set_var("TEMPORAL_ADDRESS", "127.0.0.1:7233");
+    env::remove_var("TEMPORAL_NAMESPACE");
+    refused("TEMPORAL_NAMESPACE");
+    env::set_var("TEMPORAL_NAMESPACE", "");
+    refused("TEMPORAL_NAMESPACE");
+    env::set_var("TEMPORAL_NAMESPACE", OsStr::from_bytes(b"ns\xff"));
+    refused("TEMPORAL_NAMESPACE");
+
+    env::set_var("TEMPORAL_NAMESPACE", "the-caller-s");
+    let target = Target::from_env();
+    std::fs::remove_file(&profile).expect("the profile is removed");
+    assert_eq!(
+        target.expect("both are set"),
+        Target {
+            address: "127.0.0.1:7233".into(),
+            namespace: "the-caller-s".into(),
+        }
+    );
+}

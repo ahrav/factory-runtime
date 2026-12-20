@@ -1,0 +1,84 @@
+# enable-template
+# `# enable-template` tells temporal-server to render this file as a Go template.
+# The configuration of the Temporal server that ./check.sh starts. It follows the archive's
+# config/development-postgres12.yaml, with every port, the database's user and its password read
+# from the environment that check.sh sets for the run, every listener on the loopback address,
+# and no path: no dynamic configuration file and no archival. check.sh creates the two databases
+# and their schemas in its step 7.
+log:
+  stdout: true
+  level: info
+
+persistence:
+  defaultStore: postgres-default
+  visibilityStore: postgres-visibility
+  numHistoryShards: 4
+  datastores:
+    postgres-default:
+      sql:
+        pluginName: "postgres12"
+        databaseName: "temporal"
+        connectAddr: "127.0.0.1:{{ env "STACK_POSTGRES_PORT" }}"
+        connectProtocol: "tcp"
+        user: "{{ env "STACK_POSTGRES_USER" }}"
+        password: "{{ env "STACK_POSTGRES_PASSWORD" }}"
+        maxConns: 20
+        maxIdleConns: 20
+        maxConnLifetime: "1h"
+    postgres-visibility:
+      sql:
+        pluginName: "postgres12"
+        databaseName: "temporal_visibility"
+        connectAddr: "127.0.0.1:{{ env "STACK_POSTGRES_PORT" }}"
+        connectProtocol: "tcp"
+        user: "{{ env "STACK_POSTGRES_USER" }}"
+        password: "{{ env "STACK_POSTGRES_PASSWORD" }}"
+        maxConns: 2
+        maxIdleConns: 2
+        maxConnLifetime: "1h"
+
+global:
+  membership:
+    maxJoinDuration: 30s
+    broadcastAddress: "127.0.0.1"
+
+services:
+  frontend:
+    rpc:
+      grpcPort: {{ env "STACK_FRONTEND_PORT" }}
+      membershipPort: {{ env "STACK_FRONTEND_MEMBERSHIP_PORT" }}
+      bindOnLocalHost: true
+      httpPort: {{ env "STACK_FRONTEND_HTTP_PORT" }}
+
+  matching:
+    rpc:
+      grpcPort: {{ env "STACK_MATCHING_PORT" }}
+      membershipPort: {{ env "STACK_MATCHING_MEMBERSHIP_PORT" }}
+      bindOnLocalHost: true
+
+  history:
+    rpc:
+      grpcPort: {{ env "STACK_HISTORY_PORT" }}
+      membershipPort: {{ env "STACK_HISTORY_MEMBERSHIP_PORT" }}
+      bindOnLocalHost: true
+
+  worker:
+    rpc:
+      grpcPort: {{ env "STACK_WORKER_PORT" }}
+      membershipPort: {{ env "STACK_WORKER_MEMBERSHIP_PORT" }}
+      bindOnLocalHost: true
+
+clusterMetadata:
+  enableGlobalNamespace: false
+  failoverVersionIncrement: 10
+  masterClusterName: "active"
+  currentClusterName: "active"
+  clusterInformation:
+    active:
+      enabled: true
+      initialFailoverVersion: 1
+      rpcName: "frontend"
+      rpcAddress: "127.0.0.1:{{ env "STACK_FRONTEND_PORT" }}"
+
+dcRedirectionPolicy:
+  policy: "noop"

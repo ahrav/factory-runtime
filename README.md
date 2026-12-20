@@ -2,7 +2,7 @@
 
 factory-runtime is a portable runtime for a software factory. It provides the orchestration, scaling
 and durability that the factory's work runs on. The project is under construction: it has published 0
-releases, and its crate holds 0 runtime code.
+releases, and its crate holds the parts of the runtime built so far.
 
 ## First outcome
 
@@ -45,11 +45,44 @@ small adapter, pinned to a runtime release, connects a factory to the runtime.
 
 ## Checks
 
-Run these from the top directory. They need a Rust toolchain with rustfmt and clippy.
+One command runs the checks and the tests on a local stack, from the top directory:
+
+    ./check.sh
+
+It runs the three plain checks, holds the tree's pins to [docs/VERSIONS.md](docs/VERSIONS.md),
+starts the pinned Temporal server on a PostgreSQL cluster of its own, runs every test marked
+`#[ignore]` on them, and stops and removes what it started. Every listener binds the loopback
+address. What the runtime trusts on its host stands in [docs/TRUST.md](docs/TRUST.md). It ends at
+status 0 where every step passed, and above status 0 with the failed step named. The three plain
+checks run alone with no stack:
 
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
     cargo test --workspace --all-features --locked
+
+Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of the PostgreSQL
+programs and of the server. For these it needs the programs of the last line of the prerequisites
+below, and neither PostgreSQL nor Temporal.
+
+The prerequisites of `./check.sh`:
+
+- The Rust toolchain that `rust-toolchain.toml` names, with rustfmt and clippy; rustup installs
+  it on first use. A C compiler and linker for the build of the dependencies; no `protoc`.
+- The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
+  `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
+  `postgresql17-server` and `postgresql17-contrib`).
+- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`, `sed`, `grep` and `setsid` (util-linux), and
+  network access to crates.io and to the server's release archive on github.com.
+
+It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
+runtime and no system service. It reads `TMPDIR` for its scratch directory, a path of the
+characters `A-Z a-z 0-9 / . _ + -`. Two variables move what it uses:
+
+- `FACTORY_RUNTIME_PORT_BASE`: the first of its 10 ports on 127.0.0.1, default 17230.
+- `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, a directory of the caller's
+  own outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
+
+The platforms: Linux on arm64 or amd64.
 
 ## Public text
 
