@@ -188,18 +188,19 @@ impl UpdateResult {
     /// A path that ends with `/` or `/.`, or a file name with the staging prefix
     /// `.result-staging-`, gets [`FormatError::Io`] and nothing is written.
     ///
-    /// Before `Ok`, the writer syncs the result's file and then its directory, so the result
-    /// stands after a crash. That holds while `path` and the directories on it stay where they
-    /// are from the start of the write to its end: the writer names the staging file, the link
-    /// and the directory by path, so a rename or a replacement of a directory on the path in
-    /// that time can leave the result in another directory than the one synced, or settle on a
-    /// result in the replacement. For an equal result, the
-    /// writer syncs the same open file handle it used to verify equality. The directory must
-    /// exist, and its own name in its parent is the caller's to make durable. A sync error can
-    /// leave the result at `path` with its durability unconfirmed; a later `Ok` for the same
-    /// result rests on that later sync alone. A writer that crashes can leave its staging file
-    /// behind. The writer syncs no file that the result names: the evidence file and its
-    /// directories are the caller's to make durable ahead of the write.
+    /// Before `Ok`, the writer syncs the result's file and then its directory. `Ok` means that
+    /// the result was visible at `path` and that the syncs of its file and of its directory
+    /// succeeded in this call. An equal retry that returns `Ok` behind an earlier sync error
+    /// does not establish that the earlier publication survives a crash. The writer names the
+    /// staging file, the link and the directory by path, so a rename or a replacement of a
+    /// directory on the path from the start of the write to its end can leave the result in
+    /// another directory than the one synced, or settle on a result in the replacement. For an
+    /// equal result, the writer syncs the same open file handle it used to verify equality. The
+    /// directory must exist, and its own name in its parent is the caller's to make durable. A
+    /// sync error can leave the result at `path` with its durability unconfirmed. A writer that
+    /// crashes can leave its staging file behind. The writer syncs no file that the result
+    /// names: the evidence file and its directories are the caller's to make durable ahead of
+    /// the write.
     ///
     /// The check of the entry at `path` and its open are two steps. A party that writes in the
     /// result's directory can swap a regular file there for a FIFO or a symbolic link between
@@ -339,7 +340,7 @@ fn settle(standing: &File, path: &Path) -> Result<(), FormatError> {
     sync_directory(path)
 }
 
-/// Syncs the directory that holds `path`, so that its name stands after a crash.
+/// Syncs the directory that holds `path`.
 fn sync_directory(path: &Path) -> Result<(), FormatError> {
     let mut directory = path.to_path_buf();
     directory.pop();
