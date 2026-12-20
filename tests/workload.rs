@@ -442,6 +442,23 @@ fn a_comparison_reads_a_difference_only_where_the_runs_show_one() {
     assert_eq!(judge(&base, Worse::Greater), Reading::Inconclusive);
 }
 
+/// A script that outlived its worker is stopped with its group only where its id still names the
+/// process of its noted start time: a group led by a process of another start, as one that took
+/// a reaped script's id, runs on. Rejects a stop by the id alone, which kills that group.
+#[test]
+fn a_script_is_stopped_only_where_its_id_still_names_it() {
+    use std::os::unix::process::CommandExt;
+    let mut other = std::process::Command::new("sleep");
+    let mut other = other.arg("30").process_group(0).spawn().expect("a group");
+    let pid = other.id();
+    let started = meter::stat(pid).expect("its stat").1;
+    assert_eq!(drive::stop(pid, started + 1), Ok(()));
+    let alive = other.try_wait().expect("its state").is_none();
+    assert!(alive, "the other group was killed");
+    assert_eq!(drive::stop(pid, started), Ok(()));
+    assert!(meter::stat(pid).is_none(), "the script runs on");
+}
+
 /// An update's request is the example's with its id, its deadlines moved, and its target and
 /// result inside the update's own directory whatever paths the example names. Rejects a
 /// request that keeps the example's paths, which would write outside the run's directory.

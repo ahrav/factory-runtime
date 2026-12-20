@@ -100,6 +100,14 @@ pub fn descendants(root: u32) -> Vec<u32> {
     group
 }
 
+/// The parent's id and the start time, in ticks behind the host's boot, of the process `pid`,
+/// as `/proc` states them; none where it is gone.
+pub fn stat(pid: u32) -> Option<(u32, u64)> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+    Some((fields.get(1)?.parse().ok()?, fields.get(19)?.parse().ok()?))
+}
+
 /// The CPU time of each group, in milliseconds; a fault where a group's root is gone.
 fn cpu_ms(roots: [u32; 3]) -> Result<[f64; 3], Fault> {
     let table = processes();

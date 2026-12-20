@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use factory_runtime::connection::Target;
@@ -28,16 +28,22 @@ use temporalio_common::protos::temporal::api::history::v1::history_event::Attrib
 use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
 use temporalio_common::ActivityDefinition;
 
-use crate::meter::{descendants, Meter, Stack};
+use crate::meter::{descendants, stat, Meter, Stack};
 use crate::record::{line, oracle, Fault, Kind, Run, Times, Update, Window};
 use crate::rules::{late, send_at, GRACE_SECONDS, GROUPS, LATE_MS, LOAD_ANSWER_MS};
 
 /// How often the owner, the waits and the reading of a history look again.
 const POLL: Duration = Duration::from_millis(10);
 
-/// How long a script that a killed worker started may run: an activity's attempt, the
-/// workflow's `ACTIVITY_TIMEOUT`.
-const SCRIPT_SECONDS: u64 = 60;
+/// How long a script that outlived its worker has to end behind its kill.
+const STOP: Duration = Duration::from_secs(5);
+
+/// Why a script of the run outlived it and was not stopped, where one was: a fault of the run.
+static SURVIVOR: OnceLock<String> = OnceLock::new();
+
+pub fn survivor() -> Option<String> {
+    SURVIVOR.get().cloned()
+}
 
 /// A directory of the run's own, removed with what it holds when dropped.
 struct Workdir(PathBuf);
@@ -60,19 +66,19 @@ impl Drop for Workdir {
 }
 
 /// A worker process and the scripts it had started when it was killed. Dropping it ends the
-/// process by its id where nothing did, reaps it, then waits, for up to an activity's attempt,
-/// for those scripts to end, so that no process of the run outlives the run and none writes into
-/// its directory behind the removal.
+/// process by its id where nothing did, reaps it, then stops those scripts, so that no process
+/// of the run outlives the run and none writes into its directory behind the removal.
 struct Worker {
     child: Child,
-    scripts: Option<Vec<u32>>,
+    scripts: Option<Vec<(u32, u64)>>,
 }
 
 impl Worker {
     /// Ends the process by its id. Its scripts are noted first, since its end hands them to
     /// another parent.
     fn kill(&mut self) {
-        self.scripts = Some(descendants(self.child.id()));
+        let noted = descendants(self.child.id()).into_iter();
+        self.scripts = Some(noted.filter_map(|pid| Some((pid, stat(pid)?.1))).collect());
         let _ = self.child.kill();
     }
 }
@@ -83,28 +89,38 @@ impl Drop for Worker {
             self.kill();
         }
         let _ = self.child.wait();
-        let scripts = self.scripts.take().unwrap_or_default();
-        let until = Instant::now() + Duration::from_secs(SCRIPT_SECONDS);
-        let running = || {
-            let alive = scripts
-                .iter()
-                .filter(|pid| Path::new(&format!("/proc/{pid}")).exists());
-            alive.copied().collect::<Vec<u32>>()
-        };
-        while !running().is_empty() && Instant::now() < until {
-            std::thread::sleep(POLL);
-        }
-        // Each script leads a process group of its own, and its timer went with the worker.
-        for pid in running() {
-            let group = i32::try_from(pid)
-                .ok()
-                .and_then(rustix::process::Pid::from_raw);
-            if let Some(group) = group {
-                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        // The killed worker's timer no longer bounds its scripts, and each leads a group of its
+        // own; the run reaps its orphans, so each that outlived the worker is its child now.
+        for (pid, started) in self.scripts.take().unwrap_or_default() {
+            if let Err(why) = stop(pid, started) {
+                let _ = SURVIVOR.set(why);
             }
-            eprintln!("workload: the killed worker's script {pid} outlived its attempt");
         }
     }
+}
+
+/// Stops the script `pid` that started at `started`, with the group it leads, where that
+/// process is this process's child and not reaped, so that neither id can name another process
+/// when the signal goes; nothing where the id is gone or names a process of another start.
+pub fn stop(pid: u32, started: u64) -> Result<(), String> {
+    use rustix::process::{kill_process, kill_process_group, waitpid, Pid, Signal, WaitOptions};
+    let held = stat(pid).filter(|(_, at)| *at == started);
+    let (Some(id), Some((parent, _))) = (Pid::from_raw(pid as i32), held) else {
+        return Ok(());
+    };
+    if parent != std::process::id() {
+        return Err(format!("the script {pid} is out of the run's hold"));
+    }
+    let _ = kill_process_group(id, Signal::KILL);
+    let _ = kill_process(id, Signal::KILL);
+    let until = Instant::now() + STOP;
+    while let Ok(None) = waitpid(Some(id), WaitOptions::NOHANG) {
+        if Instant::now() >= until {
+            return Err(format!("the script {pid} did not end behind its kill"));
+        }
+        std::thread::sleep(POLL);
+    }
+    Ok(())
 }
 
 /// One answer the owner owes: the update, the name it answers in, the instruction of that name,
@@ -250,6 +266,9 @@ impl Driver {
             namespace: namespace.clone(),
         };
         let client = target.connect().await.map_err(|e| Fault(e.to_string()))?;
+        // The run reaps the orphans of its processes, so a killed worker's scripts stay its own.
+        rustix::process::set_child_subreaper(Some(rustix::process::getpid()))
+            .map_err(|e| Fault(format!("the run does not reap its orphans: {e}")))?;
         let options = RegisterNamespaceOptions::builder()
             .namespace(namespace.clone())
             .description("a run of the workload of ./bench.sh")

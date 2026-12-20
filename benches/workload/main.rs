@@ -194,6 +194,8 @@ fn run(options: &Options) -> ExitCode {
         Ok(runtime) => runtime.block_on(ran),
         Err(e) => Err(Fault(format!("no runtime: {e}"))),
     };
+    // A script that outlived its worker and could not be stopped leaves the run with no figure.
+    let ran = ran.and_then(|line| drive::survivor().map_or(Ok(line), |why| Err(Fault(why))));
     match ran {
         Ok(line) => {
             println!("{line}");
