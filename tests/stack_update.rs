@@ -606,3 +606,32 @@ async fn a_late_worker_finds_the_duty_handed_off_and_the_deadline_from_the_start
     assert_eq!(case.assignments(), ["lin/late-worker.md"]);
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
 }
+
+/// The request deadline counts from the moment the server accepts the request.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_behind_the_deadline_fails_the_assignment_with_nothing_laid() {
+    let id = "spent-deadline";
+    let mut case = Case::without_worker(Some(&request(id, 2, 4)), None).await;
+    let (duty, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+
+    tokio::time::sleep_until((started + deadline).into()).await;
+    case.start_worker();
+    let status = request.wait(started + deadline + duty).await;
+
+    assert!(!status.success(), "request ended with {status}");
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
+    assert_eq!(result.answered_by, None);
+    assert!(
+        !case.path("assignments").exists(),
+        "an instruction was laid behind the deadline"
+    );
+    assert!(
+        !case.path("runs").exists(),
+        "a stage ran behind the deadline"
+    );
+    assert_eq!(case.dashboard(), DASHBOARD);
+    assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+}
