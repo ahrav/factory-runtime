@@ -667,6 +667,153 @@ fn status_0_with_no_evidence_is_a_failure() {
     assert_eq!(fs::read_to_string(evidence).unwrap(), "\u{200b}\u{e9}\n");
 }
 
+/// Writes `count` times the bytes of `piece`, an awk string, behind `lead` spaces.
+fn repeated(lead: usize, count: usize, piece: &str) -> String {
+    format!(
+        "awk -v lead={lead} -v count={count} -v piece='{piece}' \
+         'BEGIN {{ while (lead-- > 0) printf \" \"; while (count-- > 0) printf piece }}'"
+    )
+}
+
+/// Evidence is judged to its end, however long. Text counts where its first visible character
+/// stands far into the file, and where characters of 2, 3 and 4 bytes fall across the ends of
+/// whatever parts a runner reads the file in: the leading spaces move the characters over each
+/// place a part can end at. Bytes outside UTF-8 and a character cut short, far behind the
+/// first visible character or about 64 KiB into the file, leave the file no evidence, as do
+/// wide spaces alone.
+#[test]
+fn long_evidence_is_judged_to_its_end() {
+    let dir = TempDir::new();
+    let mut texts = vec![
+        (
+            format!(
+                r#"{{ {}; printf 'Done.\n'; }} >"$1""#,
+                repeated(100_000, 0, "")
+            ),
+            format!("{}Done.\n", " ".repeat(100_000)),
+        ),
+        (
+            format!(
+                r#"{{ {}; printf '\303\251\n'; }} >"$1""#,
+                repeated(0, 70_000, r"\343\200\200")
+            ),
+            format!("{}\u{e9}\n", "\u{3000}".repeat(70_000)),
+        ),
+    ];
+    let characters = [
+        (r"\303\251", "\u{e9}"),
+        (r"\343\200\201", "\u{3001}"),
+        (r"\360\237\230\200", "\u{1f600}"),
+    ];
+    for (piece, character) in characters {
+        for lead in 0..4 {
+            texts.push((
+                format!(r#"{} >"$1""#, repeated(lead, 40_000, piece)),
+                format!("{}{}", " ".repeat(lead), character.repeat(40_000)),
+            ));
+        }
+    }
+    for (script, text) in texts {
+        let evidence = run(&words(&script), "# Write at length\n", dir.path()).expect(&script);
+        assert!(
+            fs::read_to_string(evidence).unwrap() == text,
+            "the evidence is the text of {script}"
+        );
+    }
+    let letters = "a".repeat(100_000).into_bytes();
+    let mut none = vec![
+        (
+            format!(
+                r#"{{ {}; printf '\377\n'; }} >"$1""#,
+                repeated(0, 100_000, "a")
+            ),
+            [letters.as_slice(), b"\xff\n"].concat(),
+        ),
+        (
+            format!(
+                r#"{{ {}; printf '\342\202'; }} >"$1""#,
+                repeated(0, 100_000, "a")
+            ),
+            [letters.as_slice(), b"\xe2\x82"].concat(),
+        ),
+        (
+            format!(r#"{} >"$1""#, repeated(0, 70_000, r"\343\200\200")),
+            "\u{3000}".repeat(70_000).into_bytes(),
+        ),
+    ];
+    for ahead in 65_533..65_537 {
+        none.push((
+            format!(
+                r#"{{ {}; printf '\342\202'; {}; }} >"$1""#,
+                repeated(0, ahead, "a"),
+                repeated(0, 100_000, "a")
+            ),
+            [&letters[..ahead], b"\xe2\x82", letters.as_slice()].concat(),
+        ));
+    }
+    for (script, bytes) in none {
+        let failure = failure(run(&words(&script), "# Write at length\n", dir.path()));
+        assert!(failure.status.success(), "{script}");
+        assert!(!failure.evidence_written, "{script} writes no text");
+        assert!(
+            fs::read(&failure.evidence).unwrap() == bytes,
+            "the file holds the bytes of {script}"
+        );
+    }
+}
+
+/// Tells this test binary, run again as a child under a limit on its memory, where to run.
+#[cfg(target_os = "linux")]
+const LIMITED_MEMORY: &str = "FACTORY_RUNTIME_TEST_LIMITED_MEMORY";
+
+/// The size of the long evidence, twice the memory the child may map.
+#[cfg(target_os = "linux")]
+const LONG_EVIDENCE: u64 = 1 << 30;
+
+/// The evidence's size is no bound on the runner's memory. The test runs itself again as a
+/// child that may map 512 MiB in all (`ulimit -v`), and the child's command writes evidence of
+/// 1 GiB: a line of text with a hole behind it, which reads as NUL bytes. A runner that read
+/// the file whole could not hold it and would find no evidence; this one reads it in parts.
+#[cfg(target_os = "linux")]
+#[test]
+fn evidence_longer_than_the_memory_at_hand_is_evidence() {
+    if let Some(dir) = std::env::var_os(LIMITED_MEMORY) {
+        let script = r#"printf 'Passed.\n' >"$1" && dd if=/dev/null of="$1" bs=1048576 seek=1024"#;
+        let code = match run(&words(script), "# Write at length\n", Path::new(&dir)) {
+            Ok(_) => 3,
+            Err(error) => {
+                eprintln!("{error}");
+                4
+            }
+        };
+        std::process::exit(code);
+    }
+    let dir = TempDir::new();
+    let child = std::process::Command::new("sh")
+        .args(["-c", r#"ulimit -v 524288 && exec "$@""#, "sh"])
+        .arg(std::env::current_exe().expect("the path of this test binary"))
+        .args([
+            "--exact",
+            "evidence_longer_than_the_memory_at_hand_is_evidence",
+            "--nocapture",
+        ])
+        .env(LIMITED_MEMORY, dir.path())
+        .output()
+        .expect("run this test again as a child");
+    assert_eq!(
+        fs::metadata(dir.path().join("attempt-1/evidence.md"))
+            .expect("the child's command wrote its evidence")
+            .len(),
+        LONG_EVIDENCE,
+        "{child:?}"
+    );
+    assert_eq!(
+        child.status.code(),
+        Some(3),
+        "the child's run passed: {child:?}"
+    );
+}
+
 #[test]
 fn the_runner_passes_each_word_as_it_is_with_no_shell() {
     let dir = TempDir::new();

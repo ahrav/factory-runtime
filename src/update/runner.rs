@@ -18,6 +18,8 @@ const OUTPUT_LINES: usize = 20;
 /// `OUTPUT_BYTES` limits how far back from the end of `output.log` the runner reads to populate
 /// [`Failure::output`].
 const OUTPUT_BYTES: u64 = 16 * 1024;
+/// How many bytes of the evidence file the runner holds at a time while it judges the file.
+const EVIDENCE_BYTES: usize = 64 * 1024;
 
 /// Why a run did not pass.
 #[derive(Debug)]
@@ -89,7 +91,9 @@ impl std::error::Error for RunError {}
 /// directories stay after the run: bounding and removing them are the caller's. The runner
 /// syncs none of the attempt's files or directories; making the evidence durable ahead of a
 /// result that names it is the caller's as well. The run
-/// passes where the process ends at status 0 and the evidence file holds text. On success,
+/// passes where the process ends at status 0 and the evidence file holds text. The runner reads
+/// the evidence file to its end to judge that, 64 KiB at a time, so the file's size bounds
+/// the time of the check and not the runner's memory. On success,
 /// `run` returns the evidence path. `run` resolves a relative `dir` against the working
 /// directory. Both paths appended to `command`, the path `run` returns, and
 /// [`Failure::evidence`] are absolute.
@@ -189,11 +193,63 @@ fn highest_attempt(dir: &Path) -> io::Result<u64> {
 /// a control character or a default ignorable code point. The regular-file check precedes the
 /// open, so evidence validation skips pipes and devices before opening them.
 fn holds_text(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|entry| entry.is_file())
-        && fs::read_to_string(path).is_ok_and(|text| {
-            text.chars()
-                .any(|c| !c.is_whitespace() && !c.is_control() && !default_ignorable(c))
-        })
+    fs::metadata(path).is_ok_and(|entry| {
+        entry.is_file() && File::open(path).is_ok_and(|file| reads_as_text(file, entry.len()))
+    })
+}
+
+/// Whether `file`, of `length` bytes when the runner looked, is UTF-8 text to its end and
+/// holds a visible character. The file is read through one buffer of at most `EVIDENCE_BYTES`,
+/// so its size is no bound on the runner's memory, and each part is judged once: the bytes of
+/// a character that the end of a part cuts wait for the next part.
+fn reads_as_text(mut file: File, length: u64) -> bool {
+    let size = usize::try_from(length).unwrap_or(EVIDENCE_BYTES);
+    let mut buffer = vec![0; size.clamp(EVIDENCE_BYTES / 16, EVIDENCE_BYTES)];
+    // How many bytes at the buffer's start wait for the rest of their character.
+    let mut held = 0;
+    let mut seen = false;
+    loop {
+        let filled = match file.read(&mut buffer[held..]) {
+            Ok(0) => return seen && held == 0,
+            Ok(read) => held + read,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        };
+        let whole = whole_characters(&buffer[..filled]);
+        let Ok(text) = std::str::from_utf8(&buffer[..whole]) else {
+            return false;
+        };
+        seen = seen || text.chars().any(visible);
+        buffer.copy_within(whole..filled, 0);
+        held = filled - whole;
+    }
+}
+
+/// The length of `bytes` without the bytes at its end that open a character of UTF-8 and stop
+/// short of its end, at most 3, so that text cut at any byte splits behind a whole character.
+/// The check of the text is `from_utf8`'s: bytes that are no text fail there, or wait for a
+/// next part and fail with it or at the end of the file.
+fn whole_characters(bytes: &[u8]) -> usize {
+    for (back, byte) in bytes.iter().rev().take(3).enumerate() {
+        let width = match byte {
+            0x80..=0xBF => continue,
+            0xC0..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF7 => 4,
+            _ => 1,
+        };
+        return if width > back + 1 {
+            bytes.len() - back - 1
+        } else {
+            bytes.len()
+        };
+    }
+    bytes.len()
+}
+
+/// Whether a reader of the evidence sees `c`.
+fn visible(c: char) -> bool {
+    !c.is_whitespace() && !c.is_control() && !default_ignorable(c)
 }
 
 /// Unicode's default ignorable code points (`Default_Ignorable_Code_Point` of Unicode 16), which
