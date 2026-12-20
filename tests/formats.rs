@@ -775,6 +775,25 @@ fn an_entry_other_than_a_regular_file_stays_in_place() {
     assert_eq!(names(dir.path()), ["equal.json", "result.json"]);
 }
 
+/// A result whose directory does not exist is an error, and the writer makes no directory. A
+/// writer that tried its staging name again behind any error would never return.
+#[test]
+fn a_result_in_a_missing_directory_is_an_error_and_makes_none() {
+    let dir = TempDir::new();
+    let path = dir.path().join("missing/result.json");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(completed().write(&path)));
+    let error = receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the writer returns")
+        .expect_err("no directory");
+    assert!(
+        matches!(&error, FormatError::Io { source, .. } if source.kind() == ErrorKind::NotFound),
+        "{error}"
+    );
+    assert_eq!(names(dir.path()), Vec::<String>::new(), "nothing is made");
+}
+
 #[test]
 fn a_path_with_the_staging_prefix_is_written_not_at_all() {
     let dir = TempDir::new();

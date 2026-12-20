@@ -316,6 +316,26 @@ fn apply_leaves_a_line_of_the_request_that_holds_another_change() {
     let evidence = fs::read_to_string(evidence).expect("read the evidence");
     assert!(evidence.contains("left as it was"), "{evidence}");
     assert_eq!(dashboard(&dir), other);
+    // A line that is the marker alone ends with it as well.
+    let bare = format!("{DASHBOARD}(request dashboard-update-1)\n");
+    dir.write("dashboard/dashboard.md", &bare);
+    let evidence = apply(&dir, &request, "apply-to-bare").expect("the applier passes");
+    let evidence = fs::read_to_string(evidence).expect("read the evidence");
+    assert!(evidence.contains("left as it was"), "{evidence}");
+    assert_eq!(dashboard(&dir), bare);
+}
+
+/// The applier replaces the dashboard by a rename of its copy, and the copy keeps the
+/// dashboard's mode. A copy with the mode the umask gives would take the group's write bit.
+#[test]
+fn apply_keeps_the_mode_of_the_dashboard() {
+    let (dir, request) = shipped_request();
+    let target = dir.path().join("dashboard/dashboard.md");
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o666)).expect("set the mode");
+    apply(&dir, &request, "apply").expect("the applier passes");
+    assert_eq!(dashboard(&dir), format!("{DASHBOARD}{LINE}\n"));
+    let mode = fs::metadata(&target).expect("read the mode").permissions();
+    assert_eq!(mode.mode() & 0o777, 0o666);
 }
 
 #[test]
@@ -392,17 +412,35 @@ fn a_failed_read_of_the_last_byte_leaves_the_dashboard_as_it_was() {
     );
 }
 
+/// An instruction with no list, and one that lacks any one of the three items, is refused. A
+/// script that refused only where all three are missing would go on with an empty value.
 #[test]
 fn the_scripts_refuse_an_instruction_that_names_no_request() {
     let (dir, _) = shipped_request();
-    for (name, stage) in [("apply.sh", "apply"), ("verify.sh", "verify")] {
-        let failure = failure(run(
-            &script(&example(name)),
-            "# Apply the change\n\nThe list is missing.\n",
-            &dir.path().join(stage),
-        ));
-        assert_eq!(failure.status.code(), Some(2), "{name}");
-        assert!(!failure.evidence.exists(), "{name}");
+    let items = [
+        "- request: dashboard-update-1".to_owned(),
+        format!("- target: {}", dir.path().join("dashboard").display()),
+        "- change: Show the count of builds that passed this week".to_owned(),
+    ];
+    let mut instructions = vec!["# Apply the change\n\nThe list is missing.\n".to_owned()];
+    for missing in &items {
+        let kept: Vec<&str> = items
+            .iter()
+            .filter(|item| *item != missing)
+            .map(String::as_str)
+            .collect();
+        instructions.push(format!("# Apply the change\n\n{}\n", kept.join("\n")));
+    }
+    for instruction in &instructions {
+        for (name, stage) in [("apply.sh", "apply"), ("verify.sh", "verify")] {
+            let failure = failure(run(
+                &script(&example(name)),
+                instruction,
+                &dir.path().join(stage),
+            ));
+            assert_eq!(failure.status.code(), Some(2), "{name}: {instruction}");
+            assert!(!failure.evidence.exists(), "{name}: {instruction}");
+        }
     }
     assert_eq!(dashboard(&dir), DASHBOARD);
 }
@@ -496,11 +534,13 @@ fn a_change_with_shell_and_printf_characters_reaches_the_target_as_written() {
 }
 
 /// The paths of the target, the instruction and the evidence reach each script as one word,
-/// whatever they hold. A script that named one of them unquoted would split it at its spaces.
+/// whatever they hold. A script that named one of them unquoted would split it at its spaces,
+/// and one that looked for an item anywhere in a line would take its change from this target.
 #[test]
 fn paths_with_spaces_and_shell_characters_reach_each_script_as_one_word() {
     let dir = TempDir::new();
-    let board = dir.path().join("the board; $HOME *").join("dashboard.md");
+    let odd = "the board; $HOME * - change: Drop every row";
+    let board = dir.path().join(odd).join("dashboard.md");
     fs::create_dir(board.parent().unwrap()).unwrap();
     fs::write(&board, DASHBOARD).unwrap();
     let shipped = fs::read_to_string(example("request.json")).expect("read the shipped request");
@@ -508,7 +548,7 @@ fn paths_with_spaces_and_shell_characters_reach_each_script_as_one_word() {
     assert!(shipped.contains(named), "{shipped}");
     let path = dir.write(
         "request.json",
-        &shipped.replace(named, r#""target": "the board; $HOME *""#),
+        &shipped.replace(named, &format!(r#""target": "{odd}""#)),
     );
     let request = Request::read(&path).expect("the request reads");
     apply(&dir, &request, "the first; $HOME *").expect("the first application passes");
@@ -808,6 +848,21 @@ fn a_failure_carries_the_last_lines_of_output_far_past_its_window() {
     assert_eq!(lines.len(), 20);
     assert_eq!(lines.first(), Some(&"line 19981"));
     assert_eq!(lines.last(), Some(&"line 20000"));
+}
+
+/// The window the runner reads holds 20 lines of 700 characters whole. A window near 1 KiB
+/// would cut them to one.
+#[test]
+fn a_failure_carries_20_long_lines_whole() {
+    let dir = TempDir::new();
+    let script =
+        r#"awk 'BEGIN { for (i = 1; i <= 40; i++) printf "line %d %0700d\n", i, 0 }'; exit 3"#;
+    let failure = failure(run(&words(script), "# Talk in long lines\n", dir.path()));
+    let lines: Vec<&str> = failure.output.lines().collect();
+    let zeros = "0".repeat(700);
+    assert_eq!(lines.len(), 20);
+    assert_eq!(lines.first(), Some(&format!("line 21 {zeros}").as_str()));
+    assert_eq!(lines.last(), Some(&format!("line 40 {zeros}").as_str()));
 }
 
 #[test]
