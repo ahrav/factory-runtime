@@ -486,6 +486,15 @@ fn status_0_with_no_evidence_is_a_failure() {
         ("NUL bytes", r#"printf '\000\000' >"$1""#),
         ("a byte order mark alone", r#"printf '\357\273\277' >"$1""#),
         ("bytes outside UTF-8", r#"printf '\377\376Done.\n' >"$1""#),
+        ("ESC and DEL", r#"printf '\033\177' >"$1""#),
+        (
+            "a zero-width space and a word joiner",
+            r#"printf '\342\200\213\342\201\240' >"$1""#,
+        ),
+        (
+            "a soft hyphen and a variation selector",
+            r#"printf '\302\255\357\270\217' >"$1""#,
+        ),
     ];
     for (case, script) in blanks {
         let script = format!("{script}; printf 'Done.\\n'");
@@ -493,6 +502,10 @@ fn status_0_with_no_evidence_is_a_failure() {
         assert!(blank.status.success(), "{case}");
         assert!(!blank.evidence_written, "{case} holds no text");
     }
+    let seen = r#"printf '\342\200\213\303\251\n' >"$1""#;
+    let evidence = run(&words(seen), "# Write a letter\n", dir.path())
+        .expect("a letter beside a zero-width space is text");
+    assert_eq!(fs::read_to_string(evidence).unwrap(), "\u{200b}\u{e9}\n");
 }
 
 #[test]

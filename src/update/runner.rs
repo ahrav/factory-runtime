@@ -40,9 +40,10 @@ pub struct Failure {
     pub status: ExitStatus,
     /// The absolute path where the evidence was to be written. A file may stand there.
     pub evidence: PathBuf,
-    /// `evidence_written` is true if, when the process ended, the evidence path named a regular
-    /// UTF-8 file holding at least one character other than white space, a control character
-    /// or a byte order mark.
+    /// `evidence_written` is true if the runner's check of the evidence path, made after the
+    /// process exited, found a regular UTF-8 file (a symbolic link to one counts) that holds at
+    /// least one character other than white space, a control character or a default ignorable
+    /// code point, such as a zero-width space or a byte order mark.
     pub evidence_written: bool,
     /// `output` contains up to the last 20 lines of combined standard output and standard
     /// error in log order, from the last 16 KiB of `output.log` in the attempt's directory. The
@@ -73,29 +74,36 @@ impl fmt::Display for RunError {
 impl std::error::Error for RunError {}
 
 /// Runs `command`, a list of words with no shell, on `instruction`. The runner creates `dir`
-/// where it is missing and, under it, `attempt-<n>` with `n` one past the highest that stands
-/// in `dir` (1 where none stands), so each run's files stand apart from those of every earlier
-/// or overlapping run in `dir`, also where an attempt below the highest was removed. Where the
-/// highest attempt's directory was removed, the next run takes its number again. The runner
-/// reads `dir` for the numbers, so `dir` must be readable. It writes
-/// `instruction.md` there and appends two words to the command: the paths of `instruction.md`
-/// and `evidence.md`, both in the attempt directory. Standard output and standard error go to
-/// `output.log` there. The run passes where the process ends at status 0 and the evidence file
-/// holds text. On success, `run` returns the evidence path. `run` resolves a relative `dir`
-/// against the working directory. Both paths appended to `command`, the path `run` returns,
-/// and [`Failure::evidence`] are absolute.
+/// where it is missing and, under it, the attempt directory `attempt-<n>`, with `n` one past
+/// the highest that stands in `dir` (1 where none stands), so each run's files stand apart from
+/// those of every earlier or overlapping run in `dir`, also where an attempt below the highest
+/// was removed ahead of the run. Where the highest attempt's directory was removed, or one is
+/// removed while the runner reads `dir`, the next run can take its number again. The runner
+/// reads `dir` for the numbers, so `dir` must be readable. It writes `instruction.md` in the
+/// attempt directory and appends two words to the command: the paths of `instruction.md` and
+/// `evidence.md`, both in the attempt directory. Standard output and standard error go to
+/// `output.log` in the attempt directory; it keeps the whole output, and the attempt
+/// directories stay after the run: bounding and removing them are the caller's. The run
+/// passes where the process ends at status 0 and the evidence file holds text. On success,
+/// `run` returns the evidence path. `run` resolves a relative `dir` against the working
+/// directory. Both paths appended to `command`, the path `run` returns, and
+/// [`Failure::evidence`] are absolute.
 ///
-/// The runner waits for the command process alone. Descendants that inherit its output handles
-/// can write to `output.log` after `run` returns, and stopping them is the caller's. A
-/// descendant that is still running when the command exits can also change `evidence.md` or
-/// `output.log` between that exit and the runner's read of them.
+/// `run` blocks until the command exits, with no bound, and returns no handle to the process:
+/// a caller that stops waiting does not stop the command. The runner waits for the command
+/// process alone. Descendants that inherit its output handles can write to `output.log` after
+/// `run` returns, and stopping them is the caller's. A descendant that is still running when
+/// the command exits can also change `evidence.md` or `output.log` between that exit and the
+/// runner's read of them.
 ///
-/// The runner checks that `evidence.md` is a regular file ahead of opening it, and opens
-/// `output.log` for reading only on a failure. A party that writes in the attempt directory
-/// can put a FIFO
-/// at either name between the check and the open, or ahead of the read of `output.log`, and the
-/// open then blocks until a writer opens the FIFO. The attempt directory is the caller's, and
-/// the runner does not defend it against such a party.
+/// The runner and the command name every file of the attempt by its path, so the run holds
+/// while `dir` and the attempt directory stay where they are from the start of the run to its
+/// end. The runner checks that `evidence.md` is a regular file, following a symbolic link,
+/// ahead of opening it, and opens `output.log` for reading only on a failure. A party that
+/// writes in the attempt directory can put a FIFO at either name between the check and the
+/// open, or ahead of the read of `output.log`, and the open then blocks until a writer opens
+/// the FIFO. The attempt directory is the caller's, and the runner does not defend it against
+/// such a party.
 pub fn run<S: AsRef<OsStr>>(
     command: &[S],
     instruction: &str,
@@ -173,19 +181,42 @@ fn highest_attempt(dir: &Path) -> io::Result<u64> {
 }
 
 /// Whether `path` names a regular file of UTF-8 text with a character other than white space,
-/// a control character or a byte order mark. The regular-file check precedes the open, so
-/// evidence validation skips pipes and devices before opening them.
+/// a control character or a default ignorable code point. The regular-file check precedes the
+/// open, so evidence validation skips pipes and devices before opening them.
 fn holds_text(path: &Path) -> bool {
-    if !fs::metadata(path).is_ok_and(|entry| entry.is_file()) {
-        return false;
-    }
-    let mut text = String::new();
-    File::open(path)
-        .and_then(|mut file| file.read_to_string(&mut text))
-        .is_ok()
-        && text
-            .chars()
-            .any(|c| !c.is_whitespace() && !c.is_control() && c != '\u{feff}')
+    fs::metadata(path).is_ok_and(|entry| entry.is_file())
+        && fs::read_to_string(path).is_ok_and(|text| {
+            text.chars()
+                .any(|c| !c.is_whitespace() && !c.is_control() && !default_ignorable(c))
+        })
+}
+
+/// Unicode's default ignorable code points (`Default_Ignorable_Code_Point` of Unicode 16), which
+/// a reader of the evidence does not see: zero-width characters, joiners, variation selectors,
+/// the byte order mark and the like.
+fn default_ignorable(c: char) -> bool {
+    const RANGES: [(u32, u32); 17] = [
+        (0x00AD, 0x00AD),
+        (0x034F, 0x034F),
+        (0x061C, 0x061C),
+        (0x115F, 0x1160),
+        (0x17B4, 0x17B5),
+        (0x180B, 0x180F),
+        (0x200B, 0x200F),
+        (0x202A, 0x202E),
+        (0x2060, 0x206F),
+        (0x3164, 0x3164),
+        (0xFE00, 0xFE0F),
+        (0xFEFF, 0xFEFF),
+        (0xFFA0, 0xFFA0),
+        (0xFFF0, 0xFFF8),
+        (0x1BCA0, 0x1BCA3),
+        (0x1D173, 0x1D17A),
+        (0xE0000, 0xE0FFF),
+    ];
+    RANGES
+        .iter()
+        .any(|&(low, high)| (low..=high).contains(&u32::from(c)))
 }
 
 fn tail(path: &Path) -> String {
