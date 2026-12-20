@@ -13,7 +13,8 @@ responding.
 The binary `factory-runtime` runs it by three commands on a Temporal server that serves the
 namespace, here on a copy of the shipped example in a fresh directory, whose dashboard target is
 the file `dashboard/dashboard.md` beside its request. Saved as a script and run by `sh` from the
-repository's root, the commands stop at the first one that fails and stop the worker on exit:
+repository's root, the commands stop at the first one that fails and stop the worker and
+`request` on exit:
 
     set -e
     cargo build
@@ -25,23 +26,23 @@ repository's root, the commands stop at the first one that fails and stop the wo
     printf '# Dashboard\n' > dashboard/dashboard.md
     export TEMPORAL_ADDRESS=127.0.0.1:7233 TEMPORAL_NAMESPACE=default
     factory-runtime worker --apply "sh apply.sh" --verify "sh verify.sh" & worker=$!
-    trap 'kill $worker' EXIT
     factory-runtime request request.json & request=$!
-    until [ -f assignments/ada/dashboard-update-1.md ]; do kill -0 $request; sleep 1; done
+    trap 'kill $worker $request 2>/dev/null || true' EXIT
+    until [ -f assignments/ada/dashboard-update-1.md ]; do kill -0 $worker $request; sleep 1; done
     factory-runtime answer --request dashboard-update-1 --as ada
     wait $request
 
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
 it starts the scripts in its own working directory. `request` starts the update and waits for its
 reply. The owner `ada` finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
-with the third command once it stands; the wait ends the script where `request` ends first. Where
-no answer in the owner's name comes by the duty's deadline, the instruction goes to the successor
-`lin`. Both deadlines count from the moment the server accepts the request. One process applies
-the change, another reads the target and verifies it, and `request` ends at status 0 once
-`result.json` reads `completed` with the verifier's evidence, and above status 0 with the failed
-stage otherwise. `./check.sh` runs these commands as its whole-run case, beside cases of a
-stopped lead, of a reported success over an unchanged target, of no answer at all, of a failed
-application and of a worker that starts late.
+with the third command once it stands; the wait ends the script where the worker or `request`
+ends first. Where no answer in the owner's name comes by the duty's deadline, the instruction goes
+to the successor `lin`. Both deadlines count from the moment the server accepts the request. One
+process applies the change, another reads the target and verifies it, and `request` ends at
+status 0 once `result.json` reads `completed` with the verifier's evidence, and above status 0
+with the failed stage otherwise. `./check.sh` runs these commands as its whole-run case, beside
+cases of a stopped lead, of a reported success over an unchanged target, of no answer at all, of
+a failed application and of a worker that starts late.
 
 The applier runs once for a request: where it fails, or runs past its 60 seconds, the update
 fails at `application`. Laying an instruction and verifying each have up to 3 attempts of 60
