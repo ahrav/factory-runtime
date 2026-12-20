@@ -1,8 +1,10 @@
 #!/bin/sh
 # The example's verifier. It reads dashboard.md in the target directory itself and takes nothing
-# from the applier. It passes where exactly one line ends with "(request <id>)" and that line
-# holds the change, and quotes that line in its evidence, Markdown, written to the second word;
-# otherwise it ends at status 1. It calls no model and reaches no network.
+# from the applier. It passes where exactly one line ends with "(request <id>)" and that line is
+# "- <change> (request <id>)", and quotes that line in its evidence, Markdown, written to the
+# second word. Otherwise it writes what it read and ends at status 1; an instruction that names
+# no request, target or change ends it at status 2 with no evidence. It calls no model and
+# reaches no network.
 set -eu
 
 instruction=$1
@@ -28,7 +30,7 @@ fi
 
 marker="(request $id)"
 lines=$(MARKER=$marker awk '
-    { n = length(ENVIRON["MARKER"]) }
+    BEGIN { n = length(ENVIRON["MARKER"]) }
     length($0) >= n && substr($0, length($0) - n + 1) == ENVIRON["MARKER"]
 ' "$dashboard")
 count=$(printf '%s' "$lines" | awk 'END { print NR }')
@@ -38,13 +40,10 @@ if [ "$count" -ne 1 ]; then
         "$count" "$dashboard" "$marker" >"$evidence"
     exit 1
 fi
-case $lines in
-*"$change"*) ;;
-*)
+if [ "$lines" != "- $change $marker" ]; then
     printf '# Verification\n\nFailed: the line for request %s does not hold the change:\n\n> %s\n' \
         "$id" "$lines" >"$evidence"
     exit 1
-    ;;
-esac
+fi
 printf '# Verification\n\nPassed: one line of the dashboard at `%s` ends with `%s` and holds the change:\n\n> %s\n' \
     "$dashboard" "$marker" "$lines" >"$evidence"

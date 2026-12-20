@@ -2,7 +2,7 @@
 
 use super::format::{check_id, refuse, Fields, FormatError, VERSION};
 use serde::Serialize;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,7 +35,8 @@ pub enum Outcome {
 }
 
 /// The reply to one request. The file's `live_adoption` is no field of this type: every result
-/// file reads `pending`, so no file grants a use of the runtime.
+/// file reads `pending`, so no file grants a use of the runtime. A completed result needs an
+/// answer and evidence; [`UpdateResult::write`] refuses what [`UpdateResult::read`] would refuse.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateResult {
     /// The request's id.
@@ -43,7 +44,8 @@ pub struct UpdateResult {
     pub outcome: Outcome,
     /// The name whose answer was accepted; `None` where nobody answered.
     pub answered_by: Option<String>,
-    /// The path of the verifier's evidence; `None` where no verification ran.
+    /// The path of the verifier's evidence; `None` where no verification ran, and possibly where
+    /// the verification failed.
     pub evidence: Option<PathBuf>,
 }
 
@@ -66,8 +68,9 @@ struct Repr<'a> {
 static TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
 impl UpdateResult {
-    /// Reads the result file at `path` by the request's rules, and also refuses a `failed`
-    /// outcome with no `failed_stage` and a `completed` one with no answer or no evidence.
+    /// Reads the result file at `path` by the request's rules. It also refuses a `failed` outcome
+    /// with no `failed_stage`, a `completed` one with a `failed_stage` or with no answer or no
+    /// evidence, and evidence where the update failed ahead of its verification.
     pub fn read(path: &Path) -> Result<Self, FormatError> {
         let text = fs::read_to_string(path).map_err(|source| FormatError::io(path, source))?;
         Self::parse(&text)
@@ -110,6 +113,13 @@ impl UpdateResult {
         if outcome == Outcome::Completed && evidence.is_none() {
             return Err(refuse("evidence", "missing where the outcome is completed"));
         }
+        if matches!(
+            outcome,
+            Outcome::Failed(Stage::Assignment | Stage::Application)
+        ) && evidence.is_some()
+        {
+            return Err(refuse("evidence", "present where no verification ran"));
+        }
         match fields.string("live_adoption")?.as_str() {
             "pending" => {}
             other => {
@@ -128,67 +138,59 @@ impl UpdateResult {
         })
     }
 
-    /// Writes the result to `path` once. The text is laid under a temporary name beside `path`
-    /// and linked to `path`, which fails where a file stands there, so a reader sees a whole
-    /// file or none and a later writer never replaces it. Where a result stands at `path`
-    /// already, an equal one counts as written and a different one is refused.
+    /// Writes the result to `path` once, or refuses it by the reader's rules. The text is laid
+    /// under a temporary name beside `path`, synced, and linked to `path`. The link fails where a
+    /// file stands there, so a reader sees a whole file or none and a later writer never replaces
+    /// it. Where a result stands at `path` already, an equal one counts as written and a
+    /// different one, or a file that does not read as a result, is refused with
+    /// [`FormatError::Stands`]. Before it returns `Ok`, the writer syncs the directory, so the
+    /// name stands after a crash too. A writer that crashes can leave its temporary file behind.
     pub fn write(&self, path: &Path) -> Result<(), FormatError> {
         let text = self.render()?;
         // The reader's rules bind the writer: a result the reader would refuse is never written.
         Self::parse(&text)?;
-        if let Some(equal) = self.standing(path)? {
-            return if equal {
-                Ok(())
-            } else {
-                Err(FormatError::Stands {
-                    path: path.to_path_buf(),
-                })
-            };
+        match self.standing(path)? {
+            Standing::Equal => return sync_directory(path),
+            Standing::Different => return Err(FormatError::stands(path)),
+            Standing::Absent => {}
         }
-        let name = path
-            .file_name()
-            .ok_or_else(|| FormatError::io(path, ErrorKind::InvalidInput.into()))?;
-        let temporary = path.with_file_name(format!(
-            ".{}.{}-{}.tmp",
-            name.to_string_lossy(),
-            std::process::id(),
-            TEMPORARY.fetch_add(1, Ordering::Relaxed)
-        ));
-        let linked = write_synced(&temporary, &text).and_then(|()| fs::hard_link(&temporary, path));
-        // The link holds the text now, or the write failed; the temporary name goes either way.
+        let temporary = create_temporary(path, &text)?;
+        let linked = fs::hard_link(&temporary, path);
+        // The link holds the text now, or it failed; the temporary name goes either way.
         let _ = fs::remove_file(&temporary);
         match linked {
-            Ok(()) => Ok(()),
+            Ok(()) => sync_directory(path),
             // Another writer linked its result between the check above and the link.
             Err(error) if error.kind() == ErrorKind::AlreadyExists => match self.standing(path)? {
-                Some(true) => Ok(()),
-                _ => Err(FormatError::Stands {
-                    path: path.to_path_buf(),
-                }),
+                Standing::Equal => sync_directory(path),
+                Standing::Different => Err(FormatError::stands(path)),
+                Standing::Absent => Err(FormatError::io(path, error)),
             },
             Err(error) => Err(FormatError::io(path, error)),
         }
     }
 
-    /// What stands at `path`: `None` for no file, otherwise whether it reads equal to this result.
-    fn standing(&self, path: &Path) -> Result<Option<bool>, FormatError> {
+    /// What stands at `path`.
+    fn standing(&self, path: &Path) -> Result<Standing, FormatError> {
         match fs::read_to_string(path) {
-            Ok(text) => Ok(Some(
-                Self::parse(&text).is_ok_and(|standing| standing == *self),
-            )),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Ok(text) if Self::parse(&text).is_ok_and(|standing| standing == *self) => {
+                Ok(Standing::Equal)
+            }
+            Ok(_) => Ok(Standing::Different),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Standing::Absent),
             Err(error) => Err(FormatError::io(path, error)),
         }
     }
 
     fn render(&self) -> Result<String, FormatError> {
-        let evidence =
-            match &self.evidence {
-                None => None,
-                Some(path) => Some(path.to_str().ok_or_else(|| {
-                    refuse("evidence", "expected a path that reads as UTF-8 text")
-                })?),
-            };
+        let evidence = self
+            .evidence
+            .as_deref()
+            .map(|path| {
+                path.to_str()
+                    .ok_or_else(|| refuse("evidence", "expected a path that reads as UTF-8 text"))
+            })
+            .transpose()?;
         let (outcome, failed_stage) = match self.outcome {
             Outcome::Completed => ("completed", None),
             Outcome::Failed(stage) => ("failed", Some(stage.name())),
@@ -202,16 +204,62 @@ impl UpdateResult {
             evidence,
             live_adoption: "pending",
         };
-        let mut text = serde_json::to_string_pretty(&repr).map_err(FormatError::Json)?;
+        let mut text = serde_json::to_string_pretty(&repr).expect("strings and a number serialize");
         text.push('\n');
         Ok(text)
     }
 }
 
-/// Writes `text` to a new file at `path` and syncs it, so that the file is whole before it is
-/// linked.
-fn write_synced(path: &Path, text: &str) -> std::io::Result<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()
+/// What stands at a result's path.
+enum Standing {
+    Absent,
+    Equal,
+    Different,
+}
+
+/// Lays `text` into a new file beside `path`, syncs it so it is whole before it is linked, and
+/// returns its path. A name that stands already, left by a writer that crashed or held by
+/// another, is passed over for the next.
+fn create_temporary(path: &Path, text: &str) -> Result<PathBuf, FormatError> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| FormatError::io(path, ErrorKind::InvalidInput.into()))?;
+    loop {
+        let temporary = path.with_file_name(format!(
+            ".{}.{}-{}.tmp",
+            name.to_string_lossy(),
+            std::process::id(),
+            TEMPORARY.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut file = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(FormatError::io(&temporary, error)),
+        };
+        return match file
+            .write_all(text.as_bytes())
+            .and_then(|()| file.sync_all())
+        {
+            Ok(()) => Ok(temporary),
+            Err(error) => {
+                let _ = fs::remove_file(&temporary);
+                Err(FormatError::io(&temporary, error))
+            }
+        };
+    }
+}
+
+/// Syncs the directory that holds `path`, so that its name stands after a crash.
+fn sync_directory(path: &Path) -> Result<(), FormatError> {
+    let directory = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    File::open(directory)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| FormatError::io(directory, error))
 }

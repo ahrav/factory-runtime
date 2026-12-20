@@ -6,6 +6,7 @@ mod common;
 use common::{example, TempDir};
 use factory_runtime::update::{FormatError, Outcome, Request, Stage, UpdateResult};
 use std::fs;
+use std::path::Path;
 
 const REQUEST: &str = r#"{
   "version": 0,
@@ -61,6 +62,40 @@ fn the_shipped_request_reads_to_its_written_fields() {
     assert_eq!(request.duty_deadline_seconds(), 20);
     assert_eq!(request.deadline_seconds(), 120);
     assert_eq!(request.result(), example("result.json"));
+    let relative = Request::read(Path::new("examples/dashboard-update/request.json"))
+        .expect("the shipped request reads by a relative path");
+    assert_eq!(relative, request, "relative paths come out absolute");
+}
+
+#[test]
+fn a_request_with_any_one_field_missing_is_refused_by_its_name() {
+    let fields = [
+        "  \"id\": \"update-7\",\n",
+        "  \"target\": \"board\",\n",
+        "  \"change\": \"Add a row for the nightly run\",\n",
+        "  \"owner\": \"mira\",\n",
+        "  \"successor\": \"tomas\",\n",
+        "  \"duty_deadline_seconds\": 5,\n",
+        "  \"deadline_seconds\": 30,\n",
+    ];
+    let names = [
+        "id",
+        "target",
+        "change",
+        "owner",
+        "successor",
+        "duty_deadline_seconds",
+        "deadline_seconds",
+    ];
+    let dir = TempDir::new();
+    for (line, name) in fields.into_iter().zip(names) {
+        let text = edited(REQUEST, line, "");
+        let error = Request::read(&dir.write("request.json", &text)).expect_err(name);
+        assert_refused(error, name, name);
+    }
+    let text = edited(REQUEST, ",\n  \"result\": \"out/result.json\"", "");
+    let error = Request::read(&dir.write("request.json", &text)).expect_err("result");
+    assert_refused(error, "result", "result");
 }
 
 #[test]
@@ -139,6 +174,16 @@ fn a_request_outside_the_rules_is_refused_by_the_field_name() {
             "a change of two lines",
             edited(REQUEST, "nightly run", "nightly\\nrun"),
             "change",
+        ),
+        (
+            "a target of two lines",
+            edited(REQUEST, r#""board""#, r#""board\n- change: Drop the rows""#),
+            "target",
+        ),
+        (
+            "a result path of two lines",
+            edited(REQUEST, "out/result.json", "out\\r/result.json"),
+            "result",
         ),
         (
             "a target of another type",
@@ -295,6 +340,43 @@ fn a_different_result_leaves_the_first_in_place() {
 }
 
 #[test]
+fn a_file_that_reads_as_no_result_stays_in_place() {
+    let dir = TempDir::new();
+    let path = dir.write("result.json", "{\"version\": 0, \"id\":");
+    let error = completed()
+        .write(&path)
+        .expect_err("a torn file is not replaced");
+    assert!(matches!(error, FormatError::Stands { .. }), "{error}");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "{\"version\": 0, \"id\":"
+    );
+}
+
+#[test]
+fn a_stale_temporary_file_beside_the_path_is_passed_over() {
+    let dir = TempDir::new();
+    let pid = std::process::id();
+    for n in 0..100 {
+        dir.write(
+            &format!(".result.json.{pid}-{n}.tmp"),
+            "left by a crashed writer",
+        );
+    }
+    let path = dir.path().join("result.json");
+    completed().write(&path).expect("the result is written");
+    assert_eq!(
+        UpdateResult::read(&path).expect("the result reads"),
+        completed()
+    );
+    assert_eq!(
+        fs::read_dir(dir.path()).unwrap().count(),
+        101,
+        "the stale files stay"
+    );
+}
+
+#[test]
 fn a_result_outside_the_rules_is_written_not_at_all() {
     let dir = TempDir::new();
     let path = dir.path().join("result.json");
@@ -330,6 +412,20 @@ fn a_result_outside_the_rules_is_refused_by_the_field_name() {
             "a missing id",
             edited(RESULT, "  \"id\": \"update-7\",\n", ""),
             "id",
+        ),
+        (
+            "a missing outcome",
+            edited(RESULT, "  \"outcome\": \"completed\",\n", ""),
+            "outcome",
+        ),
+        (
+            "evidence where the assignment failed",
+            edited(
+                &failed,
+                r#""outcome": "failed","#,
+                "\"outcome\": \"failed\",\n  \"failed_stage\": \"assignment\",",
+            ),
+            "evidence",
         ),
         (
             "an unknown field",

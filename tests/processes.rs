@@ -98,6 +98,7 @@ fn verify_with_no_apply_fails() {
     let failure = failure(verify(&dir, &request));
     assert_eq!(failure.status.code(), Some(1));
     assert!(failure.evidence_written);
+    assert_eq!(failure.evidence, dir.path().join("verify/evidence.md"));
     assert_eq!(dashboard(&dir), DASHBOARD);
 }
 
@@ -137,7 +138,11 @@ fn verify_fails_over_a_target_that_holds_the_line_twice_or_without_the_change() 
             "another change",
             format!("{DASHBOARD}- Hide the builds (request dashboard-update-1)\n"),
         ),
-        ("a line of another request", format!("{DASHBOARD}{LINE}0\n")),
+        ("a line that runs past the marker", format!("{DASHBOARD}{LINE}0\n")),
+        (
+            "the change inside a longer one",
+            format!("{DASHBOARD}- Show the count of builds that passed this week and last (request dashboard-update-1)\n"),
+        ),
     ];
     for (case, target) in targets {
         let (dir, request) = shipped_request();
@@ -154,6 +159,16 @@ fn apply_puts_the_line_on_a_line_of_its_own() {
     dir.write("dashboard/dashboard.md", "# Dashboard");
     apply(&dir, &request, "apply").expect("the applier passes");
     assert_eq!(dashboard(&dir), format!("# Dashboard\n{LINE}\n"));
+    verify(&dir, &request).expect("the verifier passes");
+}
+
+#[test]
+fn apply_and_verify_tell_a_lookalike_id_apart() {
+    let (dir, request) = shipped_request();
+    let lookalike = format!("{DASHBOARD}- Show the open builds (request dashboard-update-10)\n");
+    dir.write("dashboard/dashboard.md", &lookalike);
+    apply(&dir, &request, "apply").expect("the applier passes");
+    assert_eq!(dashboard(&dir), format!("{lookalike}{LINE}\n"));
     verify(&dir, &request).expect("the verifier passes");
 }
 
@@ -182,11 +197,27 @@ fn the_runner_passes_the_instruction_and_returns_the_evidence() {
 #[test]
 fn status_0_with_no_evidence_is_a_failure() {
     let dir = TempDir::new();
-    let failure = failure(run(&words("exit 0"), "# Do nothing\n", dir.path()));
-    assert!(failure.status.success());
-    assert!(!failure.evidence_written);
-    let shown = RunError::Failed(failure).to_string();
+    let nothing = failure(run(&words("exit 0"), "# Do nothing\n", dir.path()));
+    assert!(nothing.status.success());
+    assert!(!nothing.evidence_written);
+    let shown = RunError::Failed(nothing).to_string();
     assert!(shown.contains("wrote no evidence"), "{shown}");
+    for script in [r#": >"$1""#, r#"printf ' \n\t\n' >"$1""#] {
+        let blank = failure(run(&words(script), "# Write nothing\n", dir.path()));
+        assert!(blank.status.success(), "{script}");
+        assert!(
+            !blank.evidence_written,
+            "an empty or blank file holds no text: {script}"
+        );
+    }
+}
+
+#[test]
+fn the_runner_passes_each_word_as_it_is_with_no_shell() {
+    let dir = TempDir::new();
+    let command = ["sh", "-c", r#"printf '%s' "$1" >"$3""#, "sh", "a b;c $HOME"];
+    let evidence = run(&command, "# Echo a word\n", dir.path()).expect("the run passes");
+    assert_eq!(fs::read_to_string(evidence).unwrap(), "a b;c $HOME");
 }
 
 #[test]

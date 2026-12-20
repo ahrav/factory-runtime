@@ -3,7 +3,8 @@
 
 use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::{Map, Value};
-use std::{error, fmt, io, path::PathBuf};
+use std::path::{Path, PathBuf};
+use std::{error, fmt, io};
 
 /// The one version of both formats. The value 0 marks them as unstable until the first release.
 pub(crate) const VERSION: u64 = 0;
@@ -30,10 +31,16 @@ impl FormatError {
         }
     }
 
-    pub(crate) fn io(path: &std::path::Path, source: io::Error) -> Self {
+    pub(crate) fn io(path: &Path, source: io::Error) -> Self {
         FormatError::Io {
             path: path.to_path_buf(),
             source,
+        }
+    }
+
+    pub(crate) fn stands(path: &Path) -> Self {
+        FormatError::Stands {
+            path: path.to_path_buf(),
         }
     }
 }
@@ -122,7 +129,8 @@ impl Fields {
         }
     }
 
-    /// Refuses the first field that no rule took.
+    /// Refuses a field that no rule took. The fields are held in the order of their names, so
+    /// this names the first unknown field in that order.
     pub(crate) fn finish(self) -> Result<(), FormatError> {
         match self.0.keys().next() {
             Some(name) => Err(refuse(name, "unknown field")),
@@ -131,7 +139,8 @@ impl Fields {
     }
 }
 
-/// Checks an id: letters, digits, `-` and `_` alone, since an id names files.
+/// Checks an id: ASCII letters, digits, `-` and `_` alone, since an id names files. The caller
+/// has refused an empty id already.
 pub(crate) fn check_id(id: &str) -> Result<(), FormatError> {
     if id
         .chars()

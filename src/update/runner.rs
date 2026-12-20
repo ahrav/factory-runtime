@@ -8,19 +8,21 @@ use std::io::{self, ErrorKind, PipeReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
-/// The file names the runner uses in the caller's directory.
+/// The name of the instruction's file in the caller's directory.
 const INSTRUCTION: &str = "instruction.md";
+/// The name of the evidence's file in the caller's directory.
 const EVIDENCE: &str = "evidence.md";
 
-/// How much of the process's output a failure carries.
+/// How many of the process's last lines of output a failure carries.
 const OUTPUT_LINES: usize = 20;
+/// How many of the process's last bytes of output the runner keeps while it reads.
 const OUTPUT_BYTES: usize = 16 * 1024;
 
 /// Why a run did not pass.
 #[derive(Debug)]
 pub enum RunError {
-    /// The command held no word, the instruction could not be written, or the process could not
-    /// be started or waited for.
+    /// The command held no word, or the directory, the instruction, the pipe, the start of the
+    /// process or the wait for it failed.
     Io(io::Error),
     /// The process ended without a passed run.
     Failed(Failure),
@@ -31,7 +33,9 @@ pub enum RunError {
 pub struct Failure {
     /// How the process ended.
     pub status: ExitStatus,
-    /// Whether the evidence file held text when the process ended.
+    /// The path where the evidence was to be written. A file may stand there.
+    pub evidence: PathBuf,
+    /// Whether the evidence file held UTF-8 text other than white space when the process ended.
     pub evidence_written: bool,
     /// The last lines of the process's standard output and standard error, as it wrote them.
     pub output: String,
@@ -40,7 +44,7 @@ pub struct Failure {
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RunError::Io(error) => write!(f, "the run did not start: {error}"),
+            RunError::Io(error) => write!(f, "the run failed: {error}"),
             RunError::Failed(failure) => {
                 write!(f, "the process ended with {}", failure.status)?;
                 if !failure.evidence_written {
@@ -55,13 +59,27 @@ impl fmt::Display for RunError {
     }
 }
 
-impl std::error::Error for RunError {}
+impl std::error::Error for RunError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            RunError::Io(error) => Some(error),
+            RunError::Failed(_) => None,
+        }
+    }
+}
 
-/// Runs `command`, a list of words with no shell, on `instruction`. The instruction is written to
-/// `instruction.md` in `dir`, and the command is started with two more words: that file's path
-/// and the path of `evidence.md` in `dir`, where its evidence is to be written. The run passes
-/// where the process ends at status 0 and the evidence file holds text; it returns the
-/// evidence's path. Delivery alone completes nothing: status 0 with no evidence is a failure.
+/// Runs `command`, a list of words with no shell, on `instruction`. The runner creates `dir`
+/// where it is missing, writes the instruction to `instruction.md` there, and removes an
+/// `evidence.md` an earlier run left there. It starts the command with two more words: the
+/// instruction's path and the path of `evidence.md` in `dir`, where the evidence is to be
+/// written. The run passes where the process ends at status 0 and the evidence file holds text;
+/// it returns the evidence's path. Delivery alone completes nothing: status 0 with no evidence is
+/// a failure.
+///
+/// The call returns once the process has ended and every process that holds its output has
+/// closed it, so a process it left running holds the call. The runner keeps no handle a caller
+/// could stop; a caller that bounds a run gives each attempt a directory of its own, so that a
+/// late attempt cannot write the evidence of the next.
 pub fn run<S: AsRef<OsStr>>(
     command: &[S],
     instruction: &str,
@@ -105,6 +123,7 @@ pub fn run<S: AsRef<OsStr>>(
     } else {
         Err(RunError::Failed(Failure {
             status,
+            evidence,
             evidence_written,
             output,
         }))
@@ -121,6 +140,8 @@ fn tail(mut reader: PipeReader) -> String {
             Ok(0) => break,
             Ok(read) => {
                 kept.extend_from_slice(&chunk[..read]);
+                // Trim in steps of `OUTPUT_BYTES` rather than on each read, so that the bytes
+                // move once per step.
                 if kept.len() > 2 * OUTPUT_BYTES {
                     kept.drain(..kept.len() - OUTPUT_BYTES);
                 }

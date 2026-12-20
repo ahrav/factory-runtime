@@ -2,7 +2,9 @@
 # The example's applier. It reads its instruction, the first word, and appends the line
 # "- <change> (request <id>)" to dashboard.md in the target directory unless a line that ends
 # with "(request <id>)" stands there already, so applying twice changes the target once. It
-# writes its evidence, Markdown, to the second word. It calls no model and reaches no network.
+# writes its evidence, Markdown, to the second word, and ends at status 0. An instruction that
+# names no request, target or change, or a target with no dashboard.md, ends it at status 2 with
+# no evidence. It calls no model and reaches no network.
 set -eu
 
 instruction=$1
@@ -28,7 +30,7 @@ fi
 
 marker="(request $id)"
 held=$(MARKER=$marker awk '
-    { n = length(ENVIRON["MARKER"]) }
+    BEGIN { n = length(ENVIRON["MARKER"]) }
     length($0) >= n && substr($0, length($0) - n + 1) == ENVIRON["MARKER"] { count++ }
     END { print count + 0 }
 ' "$dashboard")

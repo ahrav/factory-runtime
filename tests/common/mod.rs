@@ -1,7 +1,5 @@
 //! Support for the tests: temporary directories and the shipped example's files.
 
-#![allow(dead_code)]
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

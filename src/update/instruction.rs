@@ -7,8 +7,8 @@ use super::request::Request;
 pub fn applier_instruction(request: &Request) -> String {
     render(
         request,
-        "# Apply the change\n\nApply the change to the dashboard target once. Write as evidence what \
-         you changed, or that the target held the change already.",
+        "# Apply the change\n\nApply the change to the dashboard target once. Write as \
+         evidence what you changed, or that the target held the change already.",
     )
 }
 
@@ -17,8 +17,9 @@ pub fn applier_instruction(request: &Request) -> String {
 pub fn verifier_instruction(request: &Request) -> String {
     render(
         request,
-        "# Verify the change\n\nRead the dashboard target yourself and check that it holds the change \
-         once. Write as evidence the line you read, and end above status 0 where the check fails.",
+        "# Verify the change\n\nRead the dashboard target yourself and check that it holds the \
+         change once. Write as evidence the line you read, and end above status 0 where the \
+         check fails.",
     )
 }
 
