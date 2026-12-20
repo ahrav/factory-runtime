@@ -30,6 +30,12 @@ if [ -z "$id" ] || [ -z "$target" ] || [ -z "$change" ]; then
     exit 2
 fi
 dashboard=$target/dashboard.md
+# The dashboard is a regular file of the target: one that is a symbolic link is refused, so
+# the append reaches no file that a link names.
+if [ -L "$dashboard" ]; then
+    echo "apply.sh: the dashboard at $dashboard is a symbolic link" >&2
+    exit 2
+fi
 if [ ! -f "$dashboard" ]; then
     echo "apply.sh: no dashboard at $dashboard" >&2
     exit 2
