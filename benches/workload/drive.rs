@@ -596,6 +596,21 @@ fn completed(events: &[HistoryEvent], activity: &str) -> Option<SystemTime> {
         .next_back()
 }
 
+/// Whether an activity of the history stood open at `when`: scheduled by then and not completed
+/// by then.
+pub fn open_at(events: &[HistoryEvent], when: SystemTime) -> bool {
+    let by: Vec<_> = (events.iter())
+        .filter(|e| at(e).is_some_and(|t| t <= when))
+        .collect();
+    let done = |id| {
+        by.iter().any(|e| {
+            matches!(&e.attributes,
+            Some(Attributes::ActivityTaskCompletedEventAttributes(d)) if d.scheduled_event_id == id)
+        })
+    };
+    (by.iter()).any(|e| e.event_type() == EventType::ActivityTaskScheduled && !done(e.event_id))
+}
+
 /// An update's times from its history: its acceptance, its workflow tasks and its reply.
 fn times(events: &[HistoryEvent]) -> Option<Times> {
     let of = |kind| {
@@ -731,7 +746,7 @@ pub async fn idle(
 /// that lays its instruction with no answer sent, so every update open at the kill is open in
 /// its assignment and no activity is open on the worker. Then the worker is killed by its
 /// process id, the next one starts at once, and the owner answers again. It returns the run's
-/// line.
+/// line, none where a history shows an activity open at the kill.
 pub async fn recovery(
     namespace: &str,
     example: &Path,
@@ -755,34 +770,30 @@ pub async fn recovery(
         .map_err(|e| Fault(format!("the owner's hold: {e}")))?;
     let reply = ActivityDefinition::name(&Activities::reply);
     let assign = ActivityDefinition::name(&Activities::assign);
-    let mut unsettled: Vec<(&Prepared, String)> = prepared
-        .iter()
-        .map(|p| (p, "not read".to_owned()))
-        .collect();
-    while !unsettled.is_empty() {
-        if Instant::now() >= until {
-            let (prepared, why) = &unsettled[0];
-            let id = &prepared.update.id;
-            return Err(Fault(format!(
-                "update {id}: it did not settle ahead of the kill: {why}"
-            )));
-        }
-        let mut left = Vec::new();
-        for (prepared, _) in unsettled {
+    // The kill waits for one pass that reads every update settled at its reading: its reply
+    // completed, or an instruction laid, no activity open and no answer sent.
+    loop {
+        let mut unsettled = None;
+        for prepared in &prepared {
             let id = &prepared.update.id;
             let why = match driver.history(id).await {
                 Ok(events) if completed(&events, reply).is_some() => continue,
                 Ok(events)
-                    if completed(&events, assign).is_some() && !driver.owner.answered(id) =>
+                    if completed(&events, assign).is_some()
+                        && !open_at(&events, SystemTime::now())
+                        && !driver.owner.answered(id) =>
                 {
                     continue
                 }
-                Ok(_) => "its history records no reply and no instruction unanswered".into(),
+                Ok(_) => "an activity is open, or an answer went with no reply".into(),
                 Err(e) => format!("its history does not read: {e}"),
             };
-            left.push((prepared, why));
+            unsettled.get_or_insert(format!("update {id}: {why}"));
         }
-        unsettled = left;
+        let Some(why) = unsettled else { break };
+        if Instant::now() >= until {
+            return Err(Fault(format!("{why}, at the limit of the settle")));
+        }
         tokio::time::sleep(POLL).await;
     }
     let mut old = driver.worker.take().expect("the run's worker");
@@ -796,6 +807,18 @@ pub async fn recovery(
     drop(old);
     let mut updates: Vec<Update> = prepared.into_iter().map(|p| p.update).collect();
     driver.wait(&updates, until).await?;
+    // A timer can schedule an activity behind the last pass, which the histories tell.
+    for id in open.iter().map(|&at| &updates[at].id) {
+        let events = driver
+            .history(id)
+            .await
+            .map_err(|e| Fault(format!("update {id}: {e}")))?;
+        if open_at(&events, kill) {
+            return Err(Fault(format!(
+                "update {id}: an activity stood open at the kill"
+            )));
+        }
+    }
     driver.histories(&mut updates, until).await?;
     line(&Run {
         parameters,

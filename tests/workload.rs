@@ -476,6 +476,40 @@ fn a_script_is_stopped_only_where_its_id_still_names_it() {
     assert!(meter::stat(pid).is_none(), "the script runs on");
 }
 
+/// An activity stands open at a moment where the history schedules it by then and completes it
+/// behind it, as the successor's assignment behind a handoff does while the owner's stands
+/// completed. Rejects a reading that takes any completed assignment as no activity open.
+#[test]
+fn an_activity_scheduled_and_not_completed_by_a_moment_stands_open_at_it() {
+    use temporalio_common::protos::temporal::api::enums::v1::EventType;
+    use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
+    use temporalio_common::protos::temporal::api::history::v1::*;
+    let t = |s: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 + s);
+    // An event at `s` that schedules the activity `id`, or that completes the one `done` names.
+    let event = |event_id, s, done: Option<i64>| HistoryEvent {
+        event_id,
+        event_time: Some(t(s).into()),
+        event_type: done.map_or(EventType::ActivityTaskScheduled, |_| EventType::Unspecified)
+            as i32,
+        attributes: done.map(|scheduled_event_id| {
+            let done = ActivityTaskCompletedEventAttributes {
+                scheduled_event_id,
+                ..Default::default()
+            };
+            Attributes::ActivityTaskCompletedEventAttributes(done)
+        }),
+        ..Default::default()
+    };
+    let events = [
+        event(5, 0, None),
+        event(7, 1, Some(5)),
+        event(9, 3, None),
+        event(11, 5, Some(9)),
+    ];
+    let open: Vec<bool> = [0, 2, 4, 6].map(|s| drive::open_at(&events, t(s))).into();
+    assert_eq!(open, [true, false, true, false]);
+}
+
 /// An update's request is the example's with its id, its deadlines moved, and its target and
 /// result inside the update's own directory whatever paths the example names. Rejects a
 /// request that keeps the example's paths, which would write outside the run's directory.
