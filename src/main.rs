@@ -102,6 +102,15 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         Err(e) => return Err(format!("{}: {e}", path.display())),
     }
     let runs = request.runs();
+    // The runtime's directory `runs` is read without following a link ahead of its first use.
+    if let Some(tree) = runs.parent() {
+        if tree
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return Err(format!("{}: the runs directory is a link", tree.display()));
+        }
+    }
     if runs.symlink_metadata().is_ok() {
         return Err(format!(
             "{}: the runs of this id stand beside the result",

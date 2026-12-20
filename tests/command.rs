@@ -63,6 +63,20 @@ fn request_refuses_an_id_whose_runs_stand_beside_the_result() {
 }
 
 #[test]
+fn request_refuses_a_runs_directory_that_is_a_link() {
+    let (dir, file) = request(r#""ada""#, r#""ada""#);
+    fs::create_dir(dir.path().join("elsewhere")).expect("lay another directory");
+    std::os::unix::fs::symlink(dir.path().join("elsewhere"), dir.path().join("runs"))
+        .expect("lay runs as a link");
+    let output = run(&["request", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let runs = dir.path().join("runs");
+    let named = format!("{}: the runs directory is a link", runs.display());
+    assert!(stderr.contains(&named), "{stderr}");
+}
+
+#[test]
 fn a_missing_request_file_is_named_once() {
     let dir = TempDir::new();
     let file = dir.path().join("missing.json");

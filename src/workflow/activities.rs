@@ -74,7 +74,7 @@ impl Activities {
         request: Request,
     ) -> Result<PathBuf, ActivityError> {
         admit(&request)?;
-        let dir = stage_directory(&request, APPLY);
+        let dir = stage_directory(&request, APPLY)?;
         run_stage(&self.apply, &applier_instruction(&request), &dir)
     }
 
@@ -85,7 +85,7 @@ impl Activities {
         request: Request,
     ) -> Result<PathBuf, ActivityError> {
         admit(&request)?;
-        let dir = stage_directory(&request, VERIFY);
+        let dir = stage_directory(&request, VERIFY)?;
         run_stage(&self.verify, &verifier_instruction(&request), &dir)
     }
 
@@ -149,18 +149,28 @@ fn owner_directory(beside: &Path, name: &str) -> Result<PathBuf, ActivityError> 
     let assignments = beside.join(ASSIGNMENTS);
     let owner = assignments.join(name);
     for dir in [&assignments, &owner] {
-        if fs::symlink_metadata(dir).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-            let refused = format!("{} is a link", dir.display());
-            return Err(ActivityError::application(
-                ApplicationFailure::non_retryable(refused),
-            ));
-        }
+        refuse_link(dir)?;
     }
     Ok(owner)
 }
 
-fn stage_directory(request: &Request, stage: &str) -> PathBuf {
-    request.runs().join(stage)
+/// The activity reports a non-retryable failure if `dir`, read without following a link, is a
+/// link.
+fn refuse_link(dir: &Path) -> Result<(), ActivityError> {
+    if fs::symlink_metadata(dir).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        let refused = format!("{} is a link", dir.display());
+        return Err(ActivityError::application(
+            ApplicationFailure::non_retryable(refused),
+        ));
+    }
+    Ok(())
+}
+
+/// The activity reports a non-retryable failure if `runs` beside the result is a link.
+fn stage_directory(request: &Request, stage: &str) -> Result<PathBuf, ActivityError> {
+    let runs = request.runs();
+    refuse_link(runs.parent().unwrap_or(&runs))?;
+    Ok(runs.join(stage))
 }
 
 /// `lay` publishes the instruction once, by the result writer's publication: an existing file at
