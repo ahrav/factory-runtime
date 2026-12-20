@@ -75,10 +75,12 @@ impl Target {
             .parse()
             .map_err(|_| invalid())?;
         let plain = !host.is_empty()
-            // The URL parser drops or rewrites these, so the dialed host could differ from the text.
-            && !self
-                .address
-                .contains(|c: char| matches!(c, '/' | '\\' | '@' | '%') || c.is_whitespace() || c.is_control())
+            // The URL parser drops, decodes or rewrites parts of a host, so the host it parsed must
+            // be the text given; then the dialed host is the one the caller named.
+            && url
+                .host_str()
+                .is_some_and(|parsed| parsed.eq_ignore_ascii_case(host))
+            && !self.address.contains('/')
             && port.parse::<u16>().is_ok()
             && url.username().is_empty()
             && url.password().is_none()
@@ -192,6 +194,9 @@ mod tests {
             "@h.example:7233",
             "h.ex\tample:7233",
             "h%2eexample:7233",
+            "h.ex\r\nample:7233",
+            "127.1:7233",
+            "\u{ff48}.example:7233",
             "h.example:7233/",
             "h.example?q:7233",
         ] {

@@ -130,6 +130,9 @@ on_exit() {
 end_by() {
     trap "" HUP INT TERM
     signal=$1
+    # A signal that on_exit takes before it ignores signals leaves the cleanup to on_exit, since an
+    # exit inside the EXIT trap would skip it.
+    [[ " ${FUNCNAME[*]} " != *" on_exit "* ]] || return 0
     exit $((128 + $(kill -l "$1")))
 }
 
