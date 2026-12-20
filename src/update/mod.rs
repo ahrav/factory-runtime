@@ -1,10 +1,12 @@
 //! The files and the processes of one dashboard update: the versioned request and result files,
-//! the three instructions rendered from a request, and the local process runner. commentlint: allow(JUDGE)
+//! the three instructions rendered from a request, the local process runner, and the record of an commentlint: allow(JUDGE)
+//! update with its two functions.
 //! The directories this module works in are trusted as `docs/TRUST.md` states, and a failure
 //! that needs another party inside them is outside this increment.
 
 mod format;
 mod instruction;
+pub mod record;
 mod request;
 mod result;
 mod runner;
