@@ -326,6 +326,27 @@ fn a_request_the_runtime_cannot_carry_out_is_refused_by_the_field_name() {
 }
 
 #[test]
+fn the_runtimes_directories_are_compared_as_the_paths_resolve() {
+    let dir = TempDir::new();
+    fs::create_dir_all(dir.path().join("out/runs/update-7")).expect("lay the runs tree");
+    std::os::unix::fs::symlink(
+        dir.path().join("out/runs/update-7"),
+        dir.path().join("link"),
+    )
+    .expect("link into the runs tree");
+    let read = |text: &str| Request::read(&dir.write("request.json", text)).expect("it reads");
+
+    let linked = read(&edited(REQUEST, r#""board""#, r#""link/board""#));
+    assert_refused(
+        linked.check().expect_err("a link into runs"),
+        "target",
+        "link",
+    );
+    let folded = read(&edited(REQUEST, r#""board""#, r#""out/runs/../board""#));
+    assert!(folded.check().is_ok(), "out/runs/../board names out/board");
+}
+
+#[test]
 fn a_request_in_its_serde_form_is_held_to_the_readers_rules() {
     let dir = TempDir::new();
     let request = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");

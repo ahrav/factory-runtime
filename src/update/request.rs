@@ -3,7 +3,7 @@
 use super::format::{check_id, refuse, Fields, FormatError};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// The directory of the owners' instructions that the runtime lays beside the result.
 pub(crate) const ASSIGNMENTS: &str = "assignments";
@@ -117,16 +117,17 @@ impl Request {
                 format!("expected at most {MAX_DEADLINE_SECONDS}, 100 years"),
             ));
         }
-        let beside = self.result.parent().unwrap_or(Path::new("/"));
+        let beside = resolved(self.result.parent().unwrap_or(Path::new("/")));
+        let (result, target) = (resolved(&self.result), resolved(&self.target));
         for name in [ASSIGNMENTS, RUNS] {
             let tree = beside.join(name);
-            if self.result == tree {
+            if result == tree {
                 return Err(refuse(
                     "result",
                     format!("expected a name other than {name}, a directory of the runtime"),
                 ));
             }
-            if self.target.starts_with(&tree) {
+            if target.starts_with(&tree) {
                 return Err(refuse(
                     "target",
                     format!("expected a path outside {}", tree.display()),
@@ -176,4 +177,27 @@ impl Request {
     pub fn result(&self) -> &Path {
         &self.result
     }
+}
+
+/// `resolved` canonicalizes the longest prefix for which `canonicalize` succeeds, then appends
+/// the suffix while folding `.` and `..`. If every prefix fails to canonicalize, `resolved`
+/// returns `path` unchanged.
+fn resolved(path: &Path) -> PathBuf {
+    let parts: Vec<Component> = path.components().collect();
+    for cut in (1..=parts.len()).rev() {
+        let head: PathBuf = parts[..cut].iter().collect();
+        if let Ok(mut out) = head.canonicalize() {
+            for part in &parts[cut..] {
+                match part {
+                    Component::ParentDir => {
+                        out.pop();
+                    }
+                    Component::CurDir => {}
+                    other => out.push(other),
+                }
+            }
+            return out;
+        }
+    }
+    path.to_path_buf()
 }
