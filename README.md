@@ -2,7 +2,7 @@
 
 factory-runtime is a portable runtime for a software factory. It provides the orchestration, scaling
 and durability that the factory's work runs on. The project is under construction: it has published 0
-releases, and its crate holds 0 runtime code.
+releases, and its crate holds the parts of the runtime built so far.
 
 ## First outcome
 
@@ -45,11 +45,37 @@ small adapter, pinned to a runtime release, connects a factory to the runtime.
 
 ## Checks
 
-Run these from the top directory. They need a Rust toolchain with rustfmt and clippy.
+One command runs the checks and the tests on a local stack, from the top directory:
+
+    ./check.sh
+
+It runs the three plain checks, holds the tree's pins to [docs/VERSIONS.md](docs/VERSIONS.md),
+starts the pinned Temporal server on a PostgreSQL cluster of its own, runs every test marked
+`#[ignore]` on them, and stops and removes what it started. Every listener binds the loopback
+address. It ends at status 0 where every step passed, and above status 0 with the failed step
+named. The three plain checks run alone with no stack:
 
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
     cargo test --workspace --all-features --locked
+
+The prerequisites of `./check.sh`:
+
+- The Rust toolchain that `rust-toolchain.toml` names, with rustfmt and clippy; rustup installs
+  it on first use. A C compiler and linker for the build of the dependencies; no `protoc`.
+- The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
+  `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
+  `postgresql17-server` and `postgresql17-contrib`).
+- `curl`, `tar` and `sha256sum`, and network access to crates.io and to the server's release
+  archive on github.com.
+
+It needs no root, no container runtime and no system service. Two variables move what it uses:
+
+- `FACTORY_RUNTIME_PORT_BASE`: the first of its 12 ports on 127.0.0.1, default 17230.
+- `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, outside the tree; default
+  `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
+
+The platforms: Linux on arm64 or amd64.
 
 ## Public text
 
