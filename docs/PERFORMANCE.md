@@ -130,7 +130,8 @@ the greater is the worse, and verified completions a second, where the smaller i
 prints the counts for both arms and judges none. Where the arms' ranges of a judged figure do not
 overlap and their medians differ by more than the threshold, the figure reads `slower` if the
 head's median stands on the worse side and `faster` otherwise. Else it reads `inconclusive`, as
-it does with fewer than 5 runs an arm, whatever `--runs` says. The threshold is a tenth of the
+it does with fewer than 5 runs an arm, whatever `--runs` says, or with a run that holds no
+value of the figure. The threshold is a tenth of the
 base arm's median, a working value held against the spread of the head compared with itself:
 the first baseline keeps it where that comparison reads `inconclusive` in every judged figure,
 and sets a greater one where it reads a difference.

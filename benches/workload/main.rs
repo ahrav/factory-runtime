@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 
 use record::Fault;
-use rules::{comparable, judge, spread, worse};
+use rules::{comparable, judge_runs, spread, worse};
 
 const USAGE: &str = "usage: ./bench.sh [--against REVISION] [--scenario load|idle|recovery] \
 [--rate PER_SECOND] [--seconds SECONDS] [--runs RUNS] [--example DIRECTORY]";
@@ -351,14 +351,14 @@ fn table(arms: &[Arm], lines: &[(Arm, Value)]) {
             continue;
         };
         for name in ordered(held.keys()) {
-            let values = |arm: Arm| -> Vec<f64> {
+            let values = |arm: Arm| -> Vec<Option<f64>> {
                 let of = lines.iter().filter(|(of, _)| *of == arm);
-                of.filter_map(|(_, line)| line[section][name].as_f64())
-                    .collect()
+                of.map(|(_, line)| line[section][name].as_f64()).collect()
             };
+            let held = |arm: Arm| values(arm).into_iter().flatten().collect::<Vec<f64>>();
             let cells: Vec<String> = arms
                 .iter()
-                .map(|arm| match spread(&values(*arm)) {
+                .map(|arm| match spread(&held(*arm)) {
                     Some(s) => {
                         let (least, median) = (shown(s.least), shown(s.median));
                         cell(format!("{least} / {median} / {}", shown(s.greatest)))
@@ -370,8 +370,10 @@ fn table(arms: &[Arm], lines: &[(Arm, Value)]) {
                 (false, _) => String::new(),
                 (true, None) => "  not judged".into(),
                 (true, Some(side)) => {
-                    let reading = judge(&values(Arm::Head), &values(Arm::Base), side);
-                    format!("  {}", reading.name())
+                    let (head, base) = (values(Arm::Head), values(Arm::Base));
+                    let short = head.iter().chain(&base).any(Option::is_none);
+                    let why = if short { ", a run holds no value" } else { "" };
+                    format!("  {}{why}", judge_runs(&head, &base, side).name())
                 }
             };
             println!("{name:<34}{}{reading}", cells.join(""));

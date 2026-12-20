@@ -200,3 +200,13 @@ pub fn judge(head: &[f64], base: &[f64], worse: Worse) -> Reading {
         _ => Reading::Faster,
     }
 }
+
+/// [`judge`] over every run of both arms where each holds a value of the figure; else
+/// `inconclusive`, since the runs that hold none would leave a set they chose to be judged.
+pub fn judge_runs(head: &[Option<f64>], base: &[Option<f64>], worse: Worse) -> Reading {
+    let all = |runs: &[Option<f64>]| runs.iter().copied().collect::<Option<Vec<f64>>>();
+    match (all(head), all(base)) {
+        (Some(head), Some(base)) => judge(&head, &base, worse),
+        _ => Reading::Inconclusive,
+    }
+}

@@ -442,6 +442,23 @@ fn a_comparison_reads_a_difference_only_where_the_runs_show_one() {
     assert_eq!(judge(&base, Worse::Greater), Reading::Inconclusive);
 }
 
+/// A figure that a run of either arm holds no value of reads inconclusive over six runs an arm,
+/// where the five other runs' values would read faster. Rejects a rule that judges the runs
+/// holding a value and passes the others by.
+#[test]
+fn a_comparison_judges_no_figure_that_a_run_holds_no_value_of() {
+    let head: Vec<Option<f64>> = (80..86).map(|v| Some(f64::from(v))).collect();
+    let base: Vec<Option<f64>> = (100..106).map(|v| Some(f64::from(v))).collect();
+    let judge =
+        |head: &[Option<f64>], base: &[Option<f64>]| rules::judge_runs(head, base, Worse::Greater);
+    assert_eq!(judge(&head, &base), Reading::Faster);
+    let (mut short_head, mut short_base) = (head.clone(), base.clone());
+    short_head[2] = None;
+    short_base[5] = None;
+    assert_eq!(judge(&short_head, &base), Reading::Inconclusive);
+    assert_eq!(judge(&head, &short_base), Reading::Inconclusive);
+}
+
 /// A script that outlived its worker is stopped with its group only where its id still names the
 /// process of its noted start time: a group led by a process of another start, as one that took
 /// a reaped script's id, runs on. Rejects a stop by the id alone, which kills that group.
