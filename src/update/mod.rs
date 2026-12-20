@@ -1,5 +1,5 @@
 //! The files and the processes of one dashboard update: the versioned request and result files,
-//! the three instructions rendered from a request, and the local process runner. commentlint: allow(JUDGE)
+//! the three instructions rendered from a request, and the local process runner.
 //! The directories this module works in are trusted as `docs/TRUST.md` states, and a failure
 //! that needs another party inside them is outside this increment.
 

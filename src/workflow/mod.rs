@@ -8,13 +8,13 @@
 //! Both deadlines run from the workflow's start. Elapsed time comes from the timestamps of the
 //! workflow's history and includes the wait for a worker to take the first task.
 //!
-//! A completion that reaches the workflow in one task with the deadline's timer counts as behind the deadline. commentlint: allow(JUDGE)
-//! An answer counts by the task that takes it, with a handoff that is due made first. commentlint: allow(JUDGE)
+//! A completion that reaches the workflow in one task with the deadline's timer counts as behind the deadline.
+//! An answer counts by the task that takes it, with a handoff that is due made first.
 //!
 //! The application has one attempt: an applier that failed, or that the worker stopped at its
 //! attempt's timeout, can have changed the target in part, so a timeout or an applier failure
 //! makes `assign_and_apply` return `Err(Stage::Application)`. Laying an instruction, verifying
-//! and replying have three attempts each. commentlint: allow(JUDGE)
+//! and replying have three attempts each.
 //!
 //! The worker kills the process group of an applier or a verifier that runs to its attempt's
 //! timeout, so a command that hangs holds its activity slot no longer than that.
