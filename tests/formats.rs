@@ -302,6 +302,11 @@ fn a_request_the_runtime_cannot_carry_out_is_refused_by_the_field_name() {
         (r#""board""#, r#""out/runs/update-7/apply""#, "target"),
         (
             r#""deadline_seconds": 30"#,
+            r#""deadline_seconds": 3153600001"#,
+            "deadline_seconds",
+        ),
+        (
+            r#""deadline_seconds": 30"#,
             r#""deadline_seconds": 9223372036854775808"#,
             "deadline_seconds",
         ),
@@ -311,11 +316,11 @@ fn a_request_the_runtime_cannot_carry_out_is_refused_by_the_field_name() {
         let error = request.check().expect_err(to);
         assert_refused(error, field, to);
     }
-    // Request::check caps deadline_seconds at i64::MAX.
+    // Request::check caps deadline_seconds at 100 years of 365 days: 3,153,600,000 seconds.
     let largest = edited(
         REQUEST,
         r#""deadline_seconds": 30"#,
-        r#""deadline_seconds": 9223372036854775807"#,
+        r#""deadline_seconds": 3153600000"#,
     );
     assert!(read(&largest).check().is_ok());
 }

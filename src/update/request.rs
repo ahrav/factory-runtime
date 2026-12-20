@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 pub(crate) const ASSIGNMENTS: &str = "assignments";
 /// The directory of the stages' attempts that the runtime lays beside the result.
 pub(crate) const RUNS: &str = "runs";
-/// The largest request deadline in seconds: the range of a timer's duration.
-const MAX_DEADLINE_SECONDS: u64 = i64::MAX as u64;
+/// `Request::check` rejects `deadline_seconds` values above 100 years of 365 days each.
+const MAX_DEADLINE_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
 
 /// A request that the reader accepted. Every field holds a value inside the format's rules, and
 /// a relative path is resolved against the directory that holds the request file. Its serde form
@@ -114,7 +114,7 @@ impl Request {
         if self.deadline_seconds > MAX_DEADLINE_SECONDS {
             return Err(refuse(
                 "deadline_seconds",
-                format!("expected at most {MAX_DEADLINE_SECONDS}, the range of a timer"),
+                format!("expected at most {MAX_DEADLINE_SECONDS}, 100 years"),
             ));
         }
         let beside = self.result.parent().unwrap_or(Path::new("/"));
