@@ -12,6 +12,7 @@ use temporalio_client::{
 };
 use temporalio_common::worker::WorkerDeploymentOptions;
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
+use tokio::signal::unix::{signal, Signal, SignalKind};
 
 const USAGE: &str = "usage:
   factory-runtime worker --apply <command> --verify <command>
@@ -19,8 +20,9 @@ const USAGE: &str = "usage:
   factory-runtime answer --request <id> --as <name>
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names. Each
 command of the worker is split into words at blank space and started with no shell. The applier
-runs once for a request and the verifier up to 3 times, each run for up to 60 seconds; a run
-that outlives its 60 seconds keeps running, and the runtime stops no process.";
+runs once for a request and the verifier up to 3 times, each run for up to 60 seconds; the
+worker kills the process group of a run that reaches its 60 seconds. On SIGTERM or SIGINT the
+worker takes no new task, waits for its running activities and ends at status 0.";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -51,13 +53,23 @@ async fn main() -> ExitCode {
     }
 }
 
-/// Registers the workflow and its activities on the task queue and runs until it is
-/// terminated. Where the namespace is missing it ends with the worker's message: the runtime
-/// creates no namespace.
+/// Registers the workflow and its activities on the task queue and runs until SIGTERM or SIGINT
+/// reaches it. It then polls for no new task, waits for the activities it runs, each of which
+/// ends inside its attempt's timeout, reports them and ends at status 0, so a stopped worker
+/// loses the outcome of no command it started. Where the namespace is missing it ends with the
+/// worker's message: the runtime creates no namespace.
 async fn worker(apply: &str, verify: &str) -> Result<ExitCode, String> {
     let apply = words("--apply", apply)?;
     let verify = words("--verify", verify)?;
     let client = connect().await?;
+    let mut terminate = stop_signal(SignalKind::terminate())?;
+    let mut interrupt = stop_signal(SignalKind::interrupt())?;
+    let stop = async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    };
     let runtime = Runtime::from_current_tokio(Default::default())
         .map_err(|e| format!("no worker runtime: {e}"))?;
     let options = WorkerOptions::new(TASK_QUEUE)
@@ -69,13 +81,17 @@ async fn worker(apply: &str, verify: &str) -> Result<ExitCode, String> {
             env!("CARGO_PKG_VERSION").to_owned(),
         ))
         .build();
-    let mut worker =
-        Worker::new(&runtime, client, options).map_err(|e| format!("no worker: {e}"))?;
-    worker
-        .run()
+    Worker::new(&runtime, client, options)
+        .map_err(|e| format!("no worker: {e}"))?
+        .run_until(stop)
         .await
         .map_err(|e| format!("the worker stopped: {e}"))?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Takes the signal `kind` from its default, which ends the process at once.
+fn stop_signal(kind: SignalKind) -> Result<Signal, String> {
+    signal(kind).map_err(|e| format!("no handler of a stop signal: {e}"))
 }
 
 /// `request` reads the file once, holds its paths to the runtime's directories and rejects an

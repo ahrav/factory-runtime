@@ -10,6 +10,7 @@ use temporalio_macros::activities;
 use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::ApplicationFailure;
 
+use super::ACTIVITY_TIMEOUT;
 use crate::update::{
     applier_instruction, assignment_instruction, publish_once, run, verifier_instruction,
     FormatError, Outcome, Request, RequestFile, RunError, Stage, UpdateResult, ASSIGNMENTS,
@@ -115,9 +116,10 @@ impl Activities {
 }
 
 /// `run_stage` includes the evidence path in application failure details only when
-/// `failure.evidence_written` is true.
+/// `failure.evidence_written` is true. The command runs for `ACTIVITY_TIMEOUT` at most: the
+/// runner stops it there, so the activity returns and frees its slot of the worker.
 fn run_stage(command: &[String], instruction: &str, dir: &Path) -> Result<PathBuf, ActivityError> {
-    match run(command, instruction, dir) {
+    match run(command, instruction, dir, ACTIVITY_TIMEOUT) {
         Ok(evidence) => Ok(evidence),
         Err(RunError::Failed(failure)) => {
             let evidence = failure.evidence_written.then(|| failure.evidence.clone());
@@ -241,14 +243,22 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// An activity reads the text it is handed: beside a valid request file on disk, a handed
-    /// text whose owner is no id is refused by `owner`. Rejects an `admit` that reads the file
-    /// at the handed path again.
+    /// An activity reads the text it is handed, then holds its paths by `check_paths`: beside a
+    /// valid request file on disk, a handed text whose owner is no id is refused by `owner`, and
+    /// one whose result takes the name of the runtime's directory `runs`, which the reader
+    /// accepts, by `result`. Rejects an `admit` that reads the file at the handed path again, and
+    /// one that leaves `check_paths` out.
     #[test]
     fn an_activity_reads_the_text_it_is_handed() {
-        let dir =
-            std::env::temp_dir().join(format!("factory-runtime-admit-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = (0..)
+            .map(|n| base.join(format!("factory-runtime-admit-{}-{n}", std::process::id())))
+            .find(|dir| match fs::create_dir(dir) {
+                Ok(()) => true,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+                Err(error) => panic!("create {}: {error}", dir.display()),
+            })
+            .unwrap();
         let path = dir.join("request.json");
         let text = r#"{"version": 0, "id": "update-7", "target": "board", "change": "Add a row",
             "owner": "mira", "successor": "tomas", "duty_deadline_seconds": 5,
@@ -259,11 +269,17 @@ mod tests {
             serde_json::from_value(carried).unwrap()
         };
         let read = admit(handed(text)).map(|request| request.owner().to_owned());
-        let refused = admit(handed(&text.replace(r#""mira""#, r#""../mira""#)));
+        let owner = admit(handed(&text.replace(r#""mira""#, r#""../mira""#)));
+        let runs = text.replace(r#""result.json""#, r#""runs""#);
+        let named = Request::parse(handed(&runs)).map(|_| ());
+        let result = admit(handed(&runs));
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(read.unwrap(), "mira");
-        let refused = refused.expect_err("an owner that is no id");
-        assert_eq!(refused.field(), Some("owner"), "{refused}");
+        for (refused, field) in [(owner, "owner"), (result, "result")] {
+            let refused = refused.expect_err(field);
+            assert_eq!(refused.field(), Some(field), "{refused}");
+        }
+        assert!(named.is_ok(), "the reader accepts a result named runs");
     }
 
     /// A regular file standing at the name that cannot be read is reported by the read's error,
