@@ -45,8 +45,10 @@ with the failed stage otherwise. `./check.sh` runs these commands as its whole-r
 cases of a stopped lead, of a reported success over an unchanged target, of no answer at all, of
 a failed application, of a request that waits for its worker, of a worker that starts behind the
 request's deadline, of a linked `assignments` directory, of a worker stopped over an open
-application and of a request file that the reader refuses, which fails the update ahead of every
-activity; each case runs in a namespace of its own, and the cases run side by side.
+application, of a request file that the reader refuses, which fails the update ahead of every
+activity, of a result named as the runtime's directory `runs`, which the activities refuse, and
+of an answer that waits with the start; each case runs in a namespace of its own, and the cases
+run side by side.
 
 The applier runs once for a request: where it fails, or runs to its 60 seconds, the update
 fails at `application`. Laying an instruction and verifying each have up to 3 attempts of 60
