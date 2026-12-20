@@ -389,16 +389,16 @@ done
 # interrupt.
 if [ $# -eq 0 ]; then
     set -- cargo test --workspace --all-features --locked -- --ignored --show-output
-    what="the ignored tests"
+    what="the ignored tests" during="the tests"
 else
     # setsid would read a first word that starts with - as an option of its own.
     case $1 in -*) fail "the command $1 starts with -, which no command's name does" ;; esac
-    what="the command $1${2:+ $2}"
+    what="the command $1${2:+ $2}" during="the command $1${2:+ $2}"
     export TMPDIR=$scratch
 fi
 step "$what on 127.0.0.1:$STACK_FRONTEND_PORT, namespace $NAMESPACE"
 TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE \
     FACTORY_RUNTIME_SERVER_PID=$server_pid FACTORY_RUNTIME_CLUSTER=$cluster \
     run "$@" || fail_log $? "$scratch/server.log" "$what failed"
-running "$server_pid" || fail_log 1 "$scratch/server.log" "the server ended during $what"
+running "$server_pid" || fail_log 1 "$scratch/server.log" "the server ended during $during"
 step "passed"
