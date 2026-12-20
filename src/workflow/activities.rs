@@ -54,10 +54,15 @@ impl Activities {
     #[activity]
     pub fn assign(_ctx: ActivityContext, input: Assignment) -> Result<(), ActivityError> {
         let request = &input.request;
-        let path = directory(request)
-            .join(ASSIGNMENTS)
-            .join(&input.name)
-            .join(format!("{}.md", request.id()));
+        request.check()?;
+        if input.name != request.owner() && input.name != request.successor() {
+            let refused = format!("{} is neither the owner nor the successor", input.name);
+            return Err(ActivityError::application(
+                ApplicationFailure::non_retryable(refused),
+            ));
+        }
+        let path =
+            owner_directory(directory(request), &input.name)?.join(format!("{}.md", request.id()));
         Ok(lay(&path, &assignment_instruction(request, &input.name))?)
     }
 
@@ -67,6 +72,7 @@ impl Activities {
         ctx: ActivityContext,
         request: Request,
     ) -> Result<PathBuf, ActivityError> {
+        request.check()?;
         let dir = stage_directory(&request, APPLY).join(ctx.info().attempt.to_string());
         run_stage(&self.apply, &applier_instruction(&request), &dir)
     }
@@ -77,6 +83,7 @@ impl Activities {
         ctx: ActivityContext,
         request: Request,
     ) -> Result<PathBuf, ActivityError> {
+        request.check()?;
         let dir = stage_directory(&request, VERIFY).join(ctx.info().attempt.to_string());
         run_stage(&self.verify, &verifier_instruction(&request), &dir)
     }
@@ -85,6 +92,7 @@ impl Activities {
     #[activity]
     pub fn reply(_ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
         let request = &reply.request;
+        request.check()?;
         let (outcome, evidence) = match reply.ended {
             Ok(evidence) => (Outcome::Completed, Some(evidence)),
             Err((stage, evidence)) => (Outcome::Failed(stage), evidence),
@@ -126,6 +134,22 @@ fn directory(request: &Request) -> &Path {
     request.result().parent().unwrap_or(Path::new("/"))
 }
 
+/// The activity reports a non-retryable failure if `beside/assignments` or
+/// `beside/assignments/<name>` is a link.
+fn owner_directory(beside: &Path, name: &str) -> Result<PathBuf, ActivityError> {
+    let assignments = beside.join(ASSIGNMENTS);
+    let owner = assignments.join(name);
+    for dir in [&assignments, &owner] {
+        if fs::symlink_metadata(dir).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+            let refused = format!("{} is a link", dir.display());
+            return Err(ActivityError::application(
+                ApplicationFailure::non_retryable(refused),
+            ));
+        }
+    }
+    Ok(owner)
+}
+
 fn stage_directory(request: &Request, stage: &str) -> PathBuf {
     directory(request).join(RUNS).join(request.id()).join(stage)
 }
@@ -145,6 +169,21 @@ fn lay(path: &Path, text: &str) -> Result<(), FormatError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_assignments_directory_that_is_a_link_fails_the_instruction() {
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-owner-{}", std::process::id()));
+        fs::create_dir_all(dir.join("elsewhere")).unwrap();
+        assert_eq!(
+            owner_directory(&dir, "ada").unwrap(),
+            dir.join("assignments").join("ada")
+        );
+        std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("assignments")).unwrap();
+        let refused = owner_directory(&dir, "ada").expect_err("a link at assignments");
+        assert!(format!("{refused:?}").contains("is a link"), "{refused:?}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// When `<id>.md.tmp` is a symlink, `lay` preserves the target's contents.
     #[test]
