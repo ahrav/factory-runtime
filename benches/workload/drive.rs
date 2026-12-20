@@ -156,12 +156,13 @@ impl Owner {
                         due.answered = true;
                         let handle = client.get_workflow_handle::<DashboardUpdate>(&due.id);
                         let (id, name) = (due.id.clone(), due.name.clone());
-                        let failing = failing.clone();
+                        let (failing, result) = (failing.clone(), due.result.clone());
                         tokio::spawn(async move {
                             let options = WorkflowSignalOptions::default();
                             let sent =
                                 handle.signal(DashboardUpdate::answer, name.clone(), options);
-                            if let Err(e) = sent.await {
+                            // An update that closed with its result ahead of the answer owes none.
+                            if let (Err(e), false) = (sent.await, result.exists()) {
                                 let mut failed = failing.lock().expect("the owner's failure");
                                 let why =
                                     format!("update {id}: the answer of {name} did not go: {e}");
