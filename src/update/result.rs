@@ -5,6 +5,7 @@ use serde::Serialize;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The stage at which an update failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,28 +69,40 @@ struct Repr<'a> {
 /// The writer reserves this prefix for staging files in the result's directory.
 const STAGING: &str = ".result-staging-";
 
+/// The writer's staging names count up across every write of the process, so no two writes of
+/// one process stage under one name, also in two directories that stood at one path in turn.
+static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
+
+/// Whether `path`, as spelled, ends with a file name outside the writer's staging names. A
+/// spelling that ends with `/` or `/.` names a directory and holds no result, though
+/// [`Path::file_name`] reads a name there.
 pub(crate) fn holds_result(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|name| !name.as_encoded_bytes().starts_with(STAGING.as_bytes()))
+    path.file_name().is_some_and(|name| {
+        let name = name.as_encoded_bytes();
+        !name.starts_with(STAGING.as_bytes()) && path.as_os_str().as_encoded_bytes().ends_with(name)
+    })
+}
+
+/// The refusal of a path that [`holds_result`] refuses.
+fn no_result_name(path: &Path) -> FormatError {
+    let problem = "expected a path that ends with a file name outside the writer's staging prefix";
+    FormatError::io(path, io::Error::new(ErrorKind::InvalidInput, problem))
 }
 
 impl UpdateResult {
     /// Reads the result file at `path` by the request's rules. It also refuses a `failed` outcome
     /// with no `failed_stage` and a `completed` one with one; a `completed` one with no evidence;
     /// an answer where the assignment failed and none where it passed; evidence where the update
-    /// failed ahead of its verification; and an evidence path that is not absolute. A file name
-    /// with the writer's staging prefix gets [`FormatError::Io`]: a staging file is no result.
+    /// failed ahead of its verification; and an evidence path that is not absolute. A path that
+    /// ends with `/` or `/.`, or whose file name has the writer's staging prefix, gets
+    /// [`FormatError::Io`]: a staging file is no result.
     ///
     /// The reader opens `path` as the caller names it and reads it whole, with no bound on its
     /// size and no check of its type: a FIFO there blocks the read until a writer opens it, and
     /// a symbolic link is followed. The file is the caller's to name.
     pub fn read(path: &Path) -> Result<Self, FormatError> {
         if !holds_result(path) {
-            let problem = "expected a file name outside the writer's staging prefix";
-            return Err(FormatError::io(
-                path,
-                io::Error::new(ErrorKind::InvalidInput, problem),
-            ));
+            return Err(no_result_name(path));
         }
         let bytes = fs::read(path).map_err(|source| FormatError::io(path, source))?;
         Self::parse(&bytes)
@@ -170,18 +183,21 @@ impl UpdateResult {
     ///
     /// An equal result at `path` counts as written. A different result, a file that fails to
     /// parse as a result, and an entry other than a regular file get [`FormatError::Stands`].
-    /// A file name with the staging prefix `.result-staging-` gets [`FormatError::Io`].
+    /// A path that ends with `/` or `/.`, or a file name with the staging prefix
+    /// `.result-staging-`, gets [`FormatError::Io`] and nothing is written.
     ///
     /// Before `Ok`, the writer syncs the result's file and then its directory, so the result
     /// stands after a crash. That holds while `path` and the directories on it stay where they
-    /// are from the start of the write to its end: the writer names the directory by path for
-    /// its sync, and a rename or a replacement of a directory on the path in that time can leave
-    /// the synced directory another than the one that holds the result. For an equal result, the
+    /// are from the start of the write to its end: the writer names the staging file, the link
+    /// and the directory by path, so a rename or a replacement of a directory on the path in
+    /// that time can leave the result in another directory than the one synced, or settle on a
+    /// result in the replacement. For an equal result, the
     /// writer syncs the same open file handle it used to verify equality. The directory must
     /// exist, and its own name in its parent is the caller's to make durable. A sync error can
     /// leave the result at `path` with its durability unconfirmed; a later `Ok` for the same
     /// result rests on that later sync alone. A writer that crashes can leave its staging file
-    /// behind.
+    /// behind. The writer syncs no file that the result names: the evidence file and its
+    /// directories are the caller's to make durable ahead of the write.
     ///
     /// The check of the entry at `path` and its open are two steps. A party that writes in the
     /// result's directory can swap a regular file there for a FIFO or a symbolic link between
@@ -189,14 +205,10 @@ impl UpdateResult {
     /// file whole, with no bound on its size. The directory is the caller's, and the writer does
     /// not defend it against such a party.
     pub fn write(&self, path: &Path) -> Result<(), FormatError> {
-        let path = &std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
         if !holds_result(path) {
-            let problem = "expected a file name outside the writer's staging prefix";
-            return Err(FormatError::io(
-                path,
-                io::Error::new(ErrorKind::InvalidInput, problem),
-            ));
+            return Err(no_result_name(path));
         }
+        let path = &std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
         let text = self.render()?;
         // The writer publishes only text that `Self::parse` accepts.
         Self::parse(text.as_bytes())?;
@@ -295,12 +307,12 @@ impl UpdateResult {
 /// Writes `text` to a new file beside `path` and returns its path only after `sync_all`
 /// succeeds, so the caller links a complete file.
 fn stage(path: &Path, text: &str) -> Result<PathBuf, FormatError> {
-    let mut n: u64 = 0;
     let (staged, mut file) = loop {
+        let n = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
         let staged = path.with_file_name(format!("{STAGING}{}-{n}", std::process::id()));
         match File::create_new(&staged) {
             Ok(file) => break (staged, file),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => n += 1,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(FormatError::io(&staged, error)),
         }
     };
@@ -350,26 +362,31 @@ mod tests {
         }
     }
 
-    /// `publish_behind` simulates a competing writer creating `result.json` between `stage` and
-    /// `publish`. It works in a new directory of its own, passing over one that an earlier,
-    /// interrupted run left under the same name.
-    fn publish_behind(
-        name: &str,
-        result: &UpdateResult,
-        standing: &str,
-    ) -> (Result<(), FormatError>, String, usize) {
+    /// A new directory of its own under the system's temporary directory, passing over one
+    /// that an earlier, interrupted run left under the same name.
+    fn unit_dir(name: &str) -> PathBuf {
         let mut n: u64 = 0;
-        let dir = loop {
+        loop {
             let dir = std::env::temp_dir().join(format!(
                 "factory-runtime-unit-{}-{name}-{n}",
                 std::process::id()
             ));
             match fs::create_dir(&dir) {
-                Ok(()) => break dir,
+                Ok(()) => return dir,
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => n += 1,
                 Err(error) => panic!("create {}: {error}", dir.display()),
             }
-        };
+        }
+    }
+
+    /// `publish_behind` simulates a competing writer creating `result.json` between `stage` and
+    /// `publish`.
+    fn publish_behind(
+        name: &str,
+        result: &UpdateResult,
+        standing: &str,
+    ) -> (Result<(), FormatError>, String, usize) {
+        let dir = unit_dir(name);
         let path = dir.join("result.json");
         let staged = stage(&path, &result.render().unwrap()).unwrap();
         fs::write(&path, standing).unwrap();
@@ -401,5 +418,62 @@ mod tests {
         assert!(outcome.is_ok(), "{outcome:?}");
         assert_eq!(text, STANDING);
         assert_eq!(count, 1, "the staging name is gone");
+    }
+
+    /// A writer whose directory was replaced between its stage and its link must not publish
+    /// the stage of a later write that the same process made in the replacement. With a
+    /// counter that starts again at 0 on each write, both stages share one name, and the first
+    /// writer links the second one's file as its own result.
+    #[test]
+    fn a_stage_made_in_a_replaced_directory_is_not_linked_by_the_first_writer() {
+        let dir = unit_dir("replaced");
+        let first_dir = dir.join("out");
+        fs::create_dir(&first_dir).unwrap();
+        let path = first_dir.join("result.json");
+        let first = stage(&path, &completed().render().unwrap()).unwrap();
+        fs::rename(&first_dir, dir.join("out-moved")).unwrap();
+        fs::create_dir(&first_dir).unwrap();
+        let other = UpdateResult {
+            outcome: Outcome::Failed(Stage::Verification),
+            ..completed()
+        };
+        let second = stage(&path, &other.render().unwrap()).unwrap();
+        let outcome = completed().publish(&first, &path);
+        let linked = path.exists();
+        let second_stands = second.exists();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(outcome.is_err(), "{outcome:?}");
+        assert!(!linked, "no result stands in the replacement");
+        assert!(second_stands, "the second stage stays its own writer's");
+    }
+
+    /// Staging names left by a crashed writer of this process, at the next numbers the counter
+    /// gives, are passed over and left in place.
+    #[test]
+    fn a_stale_staging_file_beside_the_path_is_passed_over() {
+        let dir = unit_dir("stale");
+        let next = NEXT_STAGE.load(Ordering::Relaxed);
+        let stale: Vec<PathBuf> = (next..next + 64)
+            .map(|n| dir.join(format!("{STAGING}{}-{n}", std::process::id())))
+            .collect();
+        for name in &stale {
+            fs::write(name, "left by a crashed writer").unwrap();
+        }
+        let path = dir.join("result.json");
+        let written = completed().write(&path);
+        let read = UpdateResult::read(&path);
+        let kept = stale
+            .iter()
+            .all(|name| fs::read_to_string(name).unwrap() == "left by a crashed writer");
+        let count = fs::read_dir(&dir).unwrap().count();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(written.is_ok(), "{written:?}");
+        assert_eq!(read.unwrap(), completed());
+        assert!(kept, "the stale files stay as they were");
+        assert_eq!(
+            count,
+            stale.len() + 1,
+            "the writer's own staging name is gone"
+        );
     }
 }

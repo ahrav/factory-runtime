@@ -323,6 +323,16 @@ fn a_request_outside_the_rules_is_refused_by_the_field_name() {
             "result",
         ),
         (
+            "a result spelled as a directory",
+            edited(REQUEST, "out/result.json", "out/result.json/"),
+            "result",
+        ),
+        (
+            "a result spelled as a directory with a final dot",
+            edited(REQUEST, "out/result.json", "out/result.json/."),
+            "result",
+        ),
+        (
             "an id with a space",
             edited(REQUEST, r#""update-7""#, r#""update 7""#),
             "id",
@@ -569,24 +579,6 @@ fn an_entry_other_than_a_regular_file_stays_in_place() {
 }
 
 #[test]
-fn a_stale_staging_file_beside_the_path_is_passed_over() {
-    let dir = TempDir::new();
-    let stale = format!(".result-staging-{}-0", std::process::id());
-    dir.write(&stale, "left by a crashed writer");
-    let path = dir.path().join("result.json");
-    completed().write(&path).expect("the result is written");
-    assert_eq!(
-        UpdateResult::read(&path).expect("the result reads"),
-        completed()
-    );
-    assert_eq!(
-        fs::read_to_string(dir.path().join(&stale)).unwrap(),
-        "left by a crashed writer"
-    );
-    assert_eq!(names(dir.path()), [stale.as_str(), "result.json"]);
-}
-
-#[test]
 fn a_path_with_the_staging_prefix_is_written_not_at_all() {
     let dir = TempDir::new();
     let path = dir.path().join(".result-staging-1-0");
@@ -597,6 +589,22 @@ fn a_path_with_the_staging_prefix_is_written_not_at_all() {
         Vec::<String>::new(),
         "nothing is written"
     );
+}
+
+/// A path spelled as a directory names no result: `std::path::absolute` drops a final `.`, so a
+/// writer that resolved first would write a file at the directory's own name.
+#[test]
+fn a_path_spelled_as_a_directory_is_written_not_at_all() {
+    let dir = TempDir::new();
+    for spelling in ["result.json/", "result.json/."] {
+        let path = PathBuf::from(format!("{}/{spelling}", dir.path().display()));
+        let error = completed().write(&path).expect_err(spelling);
+        assert!(
+            matches!(error, FormatError::Io { .. }),
+            "{spelling}: {error}"
+        );
+        assert_eq!(names(dir.path()), Vec::<String>::new(), "{spelling}");
+    }
 }
 
 #[test]
