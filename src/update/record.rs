@@ -1,8 +1,7 @@
 //! The record of one dashboard update, and the two functions over it: [`transition`] gives the
 //! record behind one event at the task's time, and [`open`] names what a record keeps open.
-//! Neither reads a clock, a file or an engine: the task's time is an argument, and the
-//! workflow is the driver that starts what [`open`] names and hands each answer and each end to
-//! [`transition`]. [`task`] applies the events of one workflow task in their one written order.
+//! Neither reads a clock, a file or an engine: the task's time is an argument. [`task`] applies
+//! the events of one workflow task in their one written order.
 //!
 //! The rules are the first increment's: the first answer in the holder's name counts, and the
 //! holder is the owner ahead of the duty's deadline and the successor from then on, by the
@@ -167,6 +166,11 @@ impl Record {
         self.opened.as_ref().map(Opened::stage)
     }
 
+    /// Each stage that ended, with the moment of the task that ended it.
+    pub fn ends(&self) -> &[(Stage, SystemTime)] {
+        &self.ends
+    }
+
     pub fn result(&self) -> Option<&Ended> {
         self.result.as_ref()
     }
@@ -177,7 +181,7 @@ impl Record {
     }
 
     /// The due moment of `deadline`: the acceptance plus the request's whole seconds.
-    pub fn due(&self, deadline: Deadline) -> SystemTime {
+    fn due(&self, deadline: Deadline) -> SystemTime {
         let seconds = match deadline {
             Deadline::Duty => self.request.duty_deadline_seconds(),
             Deadline::Request => self.request.deadline_seconds(),
@@ -187,7 +191,7 @@ impl Record {
 
     /// The duty's holder at the task's time `at`: the owner ahead of the duty's deadline, the
     /// successor from then on.
-    pub fn holder(&self, at: SystemTime) -> &str {
+    fn holder(&self, at: SystemTime) -> &str {
         if at < self.due(Deadline::Duty) {
             self.request.owner()
         } else {
@@ -202,18 +206,13 @@ impl Record {
         }
     }
 
-    /// Ends the open stage at `at` and fixes the result `ended`.
-    fn close(&mut self, ended: Ended, at: SystemTime) {
+    /// Ends the open stage at `at` and fixes the result: the verifier's evidence, or the stage's
+    /// failure with the evidence the verifier reported where it reported one.
+    fn close(&mut self, ended: Result<PathBuf, Option<PathBuf>>, at: SystemTime) {
         if let Some(opened) = self.opened.take() {
-            self.ends.push((opened.stage(), at));
-            self.result = Some(ended);
-        }
-    }
-
-    /// Fails the open stage at `at`, with the verifier's `evidence` where it reported one.
-    fn fail(&mut self, evidence: Option<PathBuf>, at: SystemTime) {
-        if let Some(stage) = self.stage() {
-            self.close(Err((stage, evidence)), at);
+            let stage = opened.stage();
+            self.ends.push((stage, at));
+            self.result = Some(ended.map_err(|evidence| (stage, evidence)));
         }
     }
 }
@@ -233,11 +232,11 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
             if *ok {
                 record.opened = Some(Opened::Assignment { to, laid: true });
             } else {
-                record.fail(None, at);
+                record.close(Err(None), at);
             }
         }
         (Some(Opened::Assignment { to, .. }), Event::Due(Deadline::Duty))
-            if to != record.successor =>
+            if to == record.request.owner() =>
         {
             let to = record.successor.clone();
             record.opened = Some(Opened::Assignment { to, laid: false });
@@ -245,14 +244,9 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
         (Some(Opened::Application), Event::Applied { ok: true }) => {
             record.pass(Opened::Verification, at);
         }
-        (Some(Opened::Application), Event::Applied { ok: false }) => record.fail(None, at),
-        (Some(Opened::Verification), Event::Verified(Ok(evidence))) => {
-            record.close(Ok(evidence.clone()), at);
-        }
-        (Some(Opened::Verification), Event::Verified(Err(evidence))) => {
-            record.fail(evidence.clone(), at);
-        }
-        (Some(_), Event::Due(Deadline::Request)) => record.fail(None, at),
+        (Some(Opened::Application), Event::Applied { ok: false }) => record.close(Err(None), at),
+        (Some(Opened::Verification), Event::Verified(ended)) => record.close(ended.clone(), at),
+        (Some(_), Event::Due(Deadline::Request)) => record.close(Err(None), at),
         (None, Event::Replied { ok }) if record.result.is_some() && record.replied.is_none() => {
             record.replied = Some(*ok);
         }
@@ -282,7 +276,7 @@ pub fn open(record: &Record) -> Vec<Open> {
     let mut open = vec![timer(Deadline::Request)];
     match opened {
         Opened::Assignment { to, laid } => {
-            if *to != record.successor {
+            if to == record.request.owner() {
                 open.push(timer(Deadline::Duty));
             }
             if !laid {

@@ -1,11 +1,11 @@
 //! The dashboard update as one Temporal workflow: the assignment with its handoff, the
 //! application, the verification and the reply.
 //!
-//! The workflow is the driver of the update's record ([`crate::update::record`]): its state is
-//! the record, which the transition function alone changes. It starts what the record keeps
-//! open, hands each answer and each end to the record with the task's time, and waits for
-//! nothing else. Every wait, retry and timeout is Temporal's: each wait is a timer or an
-//! activity that the record names, and only the methods of [`Activities`] touch files and
+//! The workflow is the driver of the update's record ([`crate::update::record`]): between its
+//! tasks its state is the record, which the transition function alone changes. It starts what
+//! the record keeps open, hands each answer and each end to the record with the task's time,
+//! and waits for nothing else. Every wait, retry and timeout is Temporal's: each wait is a timer
+//! or an activity that the record names, and only the methods of [`Activities`] touch files and
 //! processes.
 //!
 //! Both deadlines run from the workflow's start as the engine recorded it, so they include the
@@ -34,7 +34,8 @@ use temporalio_common::RetryPolicy;
 use temporalio_macros::{workflow, workflow_methods};
 use temporalio_sdk::{
     ActivityExecutionError, ActivityOptions, ApplicationFailure, SyncWorkflowContext,
-    WorkflowContext, WorkflowContextView, WorkflowResult, WorkflowTermination,
+    WaitConditionOptions, WorkflowCancellationToken, WorkflowContext, WorkflowContextView,
+    WorkflowResult,
 };
 
 use crate::update::record::{self, Event, Open, Record};
@@ -98,7 +99,7 @@ impl DashboardUpdate {
             if !start(ctx, &mut started, &mut waiting)? {
                 return Ok(());
             }
-            let ends = next_task(ctx, &mut waiting).await?;
+            let ends = next_task(ctx, &mut waiting).await;
             let mut events = Vec::with_capacity(ends.len());
             let mut unreplied = None;
             for end in ends {
@@ -149,11 +150,10 @@ fn start<'a>(
 ) -> WorkflowResult<bool> {
     let at = now(ctx)?;
     'named: loop {
-        let (named, file) = ctx.state(|s| match &s.record {
-            Ok(record) => (record::open(record), Some(record.request().file().clone())),
-            Err(_) => (Vec::new(), None),
-        });
-        let Some(file) = file else {
+        let Some((named, file)) = ctx.state(|s| {
+            let record = s.record.as_ref().ok()?;
+            Some((record::open(record), record.request().file().clone()))
+        }) else {
             return Ok(false);
         };
         for action in &named {
@@ -177,22 +177,22 @@ fn start<'a>(
 }
 
 /// Waits for the next task's events: the answers that reached it and every end that is ready.
+/// The wait for answers takes a token of its own, so a cancel request reaches the record as the
+/// cancelled timers' and activities' ends, as it reached the first increment's workflow.
 async fn next_task(
     ctx: &WorkflowContext<DashboardUpdate>,
     waiting: &mut Vec<(Open, Pending<'_>)>,
-) -> WorkflowResult<Vec<WorkflowResult<Event>>> {
-    let mut answered = pin!(ctx.wait_condition(|s| !s.answers.is_empty()));
+) -> Vec<WorkflowResult<Event>> {
+    let detached = WorkflowCancellationToken::new();
+    let options = WaitConditionOptions::builder()
+        .cancellation_token(detached)
+        .build();
+    let mut answered = pin!(ctx.wait_condition_with_options(|s| !s.answers.is_empty(), options));
     poll_fn(|cx| {
         let mut ends = Vec::new();
-        match answered.as_mut().poll(cx) {
-            Poll::Ready(Ok(())) => {
-                let names = ctx.state_mut(|s| std::mem::take(&mut s.answers));
-                ends.extend(names.into_iter().map(|name| Ok(Event::Answer(name))));
-            }
-            Poll::Ready(Err(cancelled)) => {
-                return Poll::Ready(Err(WorkflowTermination::from(cancelled)));
-            }
-            Poll::Pending => {}
+        if answered.as_mut().poll(cx).is_ready() {
+            let names = ctx.state_mut(|s| std::mem::take(&mut s.answers));
+            ends.extend(names.into_iter().map(|name| Ok(Event::Answer(name))));
         }
         waiting.retain_mut(|(_, end)| match end.as_mut().poll(cx) {
             Poll::Ready(end) => {
@@ -204,7 +204,7 @@ async fn next_task(
         if ends.is_empty() {
             Poll::Pending
         } else {
-            Poll::Ready(Ok(ends))
+            Poll::Ready(ends)
         }
     })
     .await

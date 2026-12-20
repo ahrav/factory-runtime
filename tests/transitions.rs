@@ -33,10 +33,17 @@ fn at(seconds: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(1_000_000 + seconds)
 }
 
-/// The moments an event can reach the update at: the acceptance and the two due moments. Every
-/// rule turns on which of the three a moment has reached.
-fn moments() -> [SystemTime; 3] {
-    [at(0), at(DUTY_SECONDS), at(DEADLINE_SECONDS)]
+/// The moments an event can reach the update at: the acceptance, the two due moments and the
+/// last second ahead of each. Every rule turns on which side of a due moment a task stands.
+fn moments() -> [SystemTime; 5] {
+    [
+        0,
+        DUTY_SECONDS - 1,
+        DUTY_SECONDS,
+        DEADLINE_SECONDS - 1,
+        DEADLINE_SECONDS,
+    ]
+    .map(at)
 }
 
 /// The evidence a passed verification returns, and the one a failed last attempt reports.
@@ -71,24 +78,46 @@ fn laid(name: &str, ok: bool) -> Event {
     }
 }
 
-/// Every event of the walk.
-fn alphabet() -> Vec<Event> {
-    let mut events = vec![answer(OWNER), answer(SUCCESSOR), answer(STRANGER)];
-    for name in [OWNER, SUCCESSOR] {
-        events.extend([laid(name, true), laid(name, false)]);
+/// The ends an engine can deliver for `action`; an awaited answer has none of its own.
+fn ends_of(action: &Open) -> Vec<Event> {
+    match action {
+        Open::Timer { deadline, .. } => vec![Event::Due(*deadline)],
+        Open::Lay(name) => vec![laid(name, true), laid(name, false)],
+        Open::Apply => [true, false].map(|ok| Event::Applied { ok }).to_vec(),
+        Open::Verify => vec![
+            Event::Verified(Ok(evidence("passed"))),
+            Event::Verified(Err(Some(evidence("failed")))),
+            Event::Verified(Err(None)),
+        ],
+        Open::Reply { .. } => [true, false].map(|ok| Event::Replied { ok }).to_vec(),
+        Open::Answer => Vec::new(),
     }
-    events.extend([
-        Event::Applied { ok: true },
-        Event::Applied { ok: false },
-        Event::Verified(Ok(evidence("passed"))),
-        Event::Verified(Err(Some(evidence("failed")))),
-        Event::Verified(Err(None)),
-        Event::Replied { ok: true },
-        Event::Replied { ok: false },
-        Event::Due(Deadline::Duty),
-        Event::Due(Deadline::Request),
-    ]);
-    events
+}
+
+fn answers() -> Vec<Event> {
+    [OWNER, SUCCESSOR, STRANGER].map(answer).to_vec()
+}
+
+/// Every event of the walk: the answers and the ends of every action a record can name.
+fn alphabet() -> Vec<Event> {
+    let reply = Open::Reply {
+        answered_by: None,
+        ended: Err((Stage::Assignment, None)),
+    };
+    let lay = |name: &str| Open::Lay(name.to_owned());
+    let actions = [
+        timer(Deadline::Duty),
+        timer(Deadline::Request),
+        lay(OWNER),
+        lay(SUCCESSOR),
+    ];
+    let actions = actions
+        .into_iter()
+        .chain([Open::Apply, Open::Verify, reply]);
+    answers()
+        .into_iter()
+        .chain(actions.flat_map(|action| ends_of(&action)))
+        .collect()
 }
 
 /// Each event that `record` lets an engine deliver at the walk's moment `now` or behind it, with
@@ -96,28 +125,18 @@ fn alphabet() -> Vec<Event> {
 /// open timer at its due moment or behind it.
 fn deliveries_of(record: &Record, now: SystemTime) -> Vec<(Event, SystemTime)> {
     let from = |start: SystemTime| moments().into_iter().filter(move |t| *t >= start);
-    let open = record::open(record);
-    let mut ends = vec![answer(OWNER), answer(SUCCESSOR), answer(STRANGER)];
-    let mut delivered = Vec::new();
-    for action in &open {
-        match action {
-            Open::Lay(name) => ends.extend([laid(name, true), laid(name, false)]),
-            Open::Apply => ends.extend([true, false].map(|ok| Event::Applied { ok })),
-            Open::Verify => ends.extend([
-                Event::Verified(Ok(evidence("passed"))),
-                Event::Verified(Err(Some(evidence("failed")))),
-                Event::Verified(Err(None)),
-            ]),
-            Open::Reply { .. } => ends.extend([true, false].map(|ok| Event::Replied { ok })),
-            Open::Timer { deadline, due } => {
-                let event = Event::Due(*deadline);
-                delivered.extend(from(now.max(*due)).map(|t| (event.clone(), t)));
-            }
-            Open::Answer => {}
-        }
-    }
-    for event in ends {
+    let mut delivered: Vec<(Event, SystemTime)> = Vec::new();
+    for event in answers() {
         delivered.extend(from(now).map(|t| (event.clone(), t)));
+    }
+    for action in record::open(record) {
+        let start = match action {
+            Open::Timer { due, .. } => now.max(due),
+            _ => now,
+        };
+        for event in ends_of(&action) {
+            delivered.extend(from(start).map(|t| (event.clone(), t)));
+        }
     }
     delivered
 }
@@ -136,9 +155,10 @@ struct Rules {
     /// The result, once a stage failed, the request's timer fired over a stage, or the
     /// verification ended.
     ended: Option<Ended>,
-    /// How often a reply was opened, and whether one ended.
-    replies: u8,
-    replied: bool,
+    /// Each stage that ended, with the moment of its task.
+    ends: Vec<(Stage, SystemTime)>,
+    /// How the reply ended: whether the result is written.
+    replied: Option<bool>,
 }
 
 impl Rules {
@@ -178,7 +198,9 @@ impl Rules {
     /// Reads one event that reached the update in a task at `t`.
     fn read(&mut self, event: &Event, t: SystemTime) {
         let Some(stage) = self.stage() else {
-            self.replied |= self.ended.is_some() && matches!(event, Event::Replied { .. });
+            if let (None, Event::Replied { ok }) = (self.replied, event) {
+                self.replied = Some(*ok);
+            }
             return;
         };
         let fail = |evidence| Some(Err((stage, evidence)));
@@ -203,18 +225,9 @@ impl Rules {
             }
             _ => {}
         }
-    }
-}
-
-/// Whether `event` is the end of `action`.
-fn ends(event: &Event, action: &Open) -> bool {
-    match (event, action) {
-        (Event::Laid { name, .. }, Open::Lay(to)) => name == to,
-        (Event::Due(fired), Open::Timer { deadline, .. }) => fired == deadline,
-        (Event::Applied { .. }, Open::Apply)
-        | (Event::Verified(_), Open::Verify)
-        | (Event::Replied { .. }, Open::Reply { .. }) => true,
-        _ => false,
+        if self.stage() != Some(stage) {
+            self.ends.push((stage, t));
+        }
     }
 }
 
@@ -270,7 +283,7 @@ fn hold(
     if after != before && rank(after) <= rank(before) {
         return Err("an event moved the update backwards");
     }
-    let ended = |open: &[Open]| open.iter().any(|action| ends(event, action));
+    let ended = |open: &[Open]| open.iter().any(|action| ends_of(action).contains(event));
     if ended(&record::open(before)) && ended(&open) {
         return Err("the end of an action left the action open");
     }
@@ -279,6 +292,9 @@ fn hold(
     }
     if after.accepted_at() != at(0) || after.request() != before.request() {
         return Err("P9: an event moved the acceptance or the request");
+    }
+    if after.ends() != rules.ends || after.replied() != rules.replied {
+        return Err("a stage's or the reply's end is not the one of the task that ended it");
     }
     for action in &open {
         if let Open::Timer { deadline, .. } = action {
@@ -309,9 +325,9 @@ fn hold(
     let reply = open
         .iter()
         .find(|action| matches!(action, Open::Reply { .. }));
-    let replying = rules.ended.is_some() && !rules.replied;
-    if rules.replies > 1 || reply.is_some() != replying || open.len() > 1 && replying {
-        return Err("P6: no reply alone, or a second one, is open over the fixed result");
+    let replying = rules.ended.is_some() && rules.replied.is_none();
+    if reply.is_some() != replying || open.len() > 1 && replying {
+        return Err("P6: no reply alone is open over the fixed result");
     }
     if let Some(Open::Reply { answered_by, ended }) = reply {
         if answered_by.as_deref() != rules.counted.as_deref() || Some(ended) != rules.ended.as_ref()
@@ -319,11 +335,22 @@ fn hold(
             return Err("P6: the reply carries another result than the one fixed");
         }
     }
+    let place = |action: &Open| open.iter().position(|named| named == action);
+    let lay = place(&Open::Lay(rules.turn().to_owned()));
+    if rules.stage().is_some() && place(&timer(Deadline::Request)) != Some(0)
+        || place(&timer(Deadline::Duty))
+            .zip(lay)
+            .is_some_and(|(duty, lay)| duty > lay)
+    {
+        return Err("the request's timer is not named first, or the laying ahead of the duty's");
+    }
+    if opens(&Open::Answer) != (rules.stage() == Some(Stage::Assignment)) {
+        return Err("P8: an answer is awaited outside the assignment, or none in it");
+    }
     match rules.stage() {
         Some(Stage::Assignment) => {
-            let lay = Open::Lay(rules.turn().to_owned());
-            if !opens(&Open::Answer) || opens(&lay) == rules.laid {
-                return Err("P7: the turn's answer or instruction is not open");
+            if lay.is_some() == rules.laid {
+                return Err("P7: the turn's instruction is open while it stands, or not while not");
             }
             if opens(&timer(Deadline::Duty)) == rules.handed {
                 return Err("P7: the duty's timer is open exactly while the owner's turn is not");
@@ -352,23 +379,20 @@ type Node = (
     Option<(usize, Event, SystemTime)>,
 );
 
-/// What a walk that held every rule covered.
+/// What a walk that held every rule covered: its nodes, its deliveries and each result it fixed.
 struct Report {
     nodes: usize,
     deliveries: usize,
-    /// The orders of deliveries from the accepted request to a node that takes no further step.
-    orders: u128,
-    /// Each result the walk fixed.
     results: Vec<Ended>,
 }
 
-/// The deliveries from the accepted request to the node `at`, then `last`.
-fn trace(nodes: &[Node], mut at: usize, last: String) -> String {
+/// The deliveries from the accepted request to the node `node`, then `last`.
+fn trace(nodes: &[Node], mut node: usize, last: String) -> String {
     let mut steps = vec![last];
-    while let Some((from, event, t)) = &nodes[at].3 {
-        let seconds = t.duration_since(self::at(0)).unwrap_or_default().as_secs();
+    while let Some((from, event, t)) = &nodes[node].3 {
+        let seconds = t.duration_since(at(0)).unwrap_or_default().as_secs();
         steps.push(format!("{event:?} at {seconds} s"));
-        at = *from;
+        node = *from;
     }
     steps.reverse();
     steps.join(", ")
@@ -377,7 +401,6 @@ fn trace(nodes: &[Node], mut at: usize, last: String) -> String {
 /// Walks every order of deliveries from the accepted request and holds the rules at each one.
 fn walk() -> Result<Report, String> {
     let mut nodes: Vec<Node> = vec![(accepted(), at(0), Rules::default(), None)];
-    let mut onward: Vec<Vec<usize>> = vec![Vec::new()];
     let (mut deliveries, mut next) = (0, 0);
     while next < nodes.len() {
         let (record, now, was, _) = nodes[next].clone();
@@ -394,32 +417,15 @@ fn walk() -> Result<Report, String> {
             let after = record::transition(record.clone(), &event, t);
             let mut rules = was.clone();
             rules.read(&event, t);
-            let replies = |record: &Record| {
-                let open = record::open(record);
-                open.iter()
-                    .any(|action| matches!(action, Open::Reply { .. }))
-            };
-            rules.replies += u8::from(!replies(&record) && replies(&after));
             if let Err(rule) = hold(&record, &was, (&event, t), &after, &rules) {
                 let seconds = t.duration_since(at(0)).unwrap_or_default().as_secs();
-                return Err(trace(
-                    &nodes,
-                    next,
-                    format!("{event:?} at {seconds} s: {rule}"),
-                ));
+                let last = format!("{event:?} at {seconds} s: {rule}");
+                return Err(trace(&nodes, next, last));
             }
-            if after == record && rules == was && t == now {
-                continue;
-            }
-            let known = nodes
-                .iter()
-                .position(|(r, m, s, _)| *r == after && *m == t && *s == rules);
-            let to = known.unwrap_or_else(|| {
+            let known = |(r, m, s, _): &Node| *r == after && *m == t && *s == rules;
+            if !nodes.iter().any(known) {
                 nodes.push((after, t, rules, Some((next, event, t))));
-                onward.push(Vec::new());
-                nodes.len() - 1
-            });
-            onward[next].push(to);
+            }
         }
         next += 1;
     }
@@ -429,28 +435,11 @@ fn walk() -> Result<Report, String> {
             results.push(ended.clone());
         }
     }
-    let mut counted = vec![None; nodes.len()];
     Ok(Report {
         nodes: nodes.len(),
         deliveries,
-        orders: orders(&onward, 0, &mut counted),
         results,
     })
-}
-
-/// The orders from the node `at` to a node that takes no further step. Every step raises a
-/// record's rank, the rules or the moment, so the steps form no cycle.
-fn orders(onward: &[Vec<usize>], at: usize, counted: &mut Vec<Option<u128>>) -> u128 {
-    if let Some(known) = counted[at] {
-        return known;
-    }
-    let mut total = 0;
-    for &next in &onward[at] {
-        total += orders(onward, next, counted);
-    }
-    let total = total.max(1);
-    counted[at] = Some(total);
-    total
 }
 
 /// Group 1: every order of deliveries holds the rules, and the walk reaches each end the rules
@@ -459,8 +448,8 @@ fn orders(onward: &[Vec<usize>], at: usize, counted: &mut Vec<Option<u128>>) -> 
 fn every_order_of_events_holds_the_rules() {
     let report = walk().unwrap_or_else(|broken| panic!("{broken}"));
     eprintln!(
-        "the walk: {} nodes, {} deliveries, {} orders",
-        report.nodes, report.deliveries, report.orders
+        "the walk: {} nodes, {} deliveries",
+        report.nodes, report.deliveries
     );
     let mut ends: Vec<Ended> = vec![
         Ok(evidence("passed")),
@@ -477,7 +466,9 @@ fn every_order_of_events_holds_the_rules() {
 }
 
 /// Group 2: the owner's answer in the task of the duty's timer counts for nothing, and the
-/// successor's in that task counts. Rejects an answer taken ahead of a due handoff.
+/// successor's in that task counts; the failed end of the owner's laying in that task fails the
+/// assignment. Rejects an answer taken ahead of a due handoff, and a handoff taken ahead of the
+/// laying's end.
 #[test]
 fn the_owners_answer_in_the_task_of_the_duty_timer_counts_for_nothing() {
     let task = |events| record::task(accepted(), events, at(DUTY_SECONDS));
@@ -488,11 +479,13 @@ fn the_owners_answer_in_the_task_of_the_duty_timer_counts_for_nothing() {
     let successor = task(vec![Event::Due(Deadline::Duty), answer(SUCCESSOR)]);
     assert_eq!(successor.answered_by(), Some(SUCCESSOR));
     assert!(record::open(&successor).contains(&Open::Apply));
+    let unlaid = task(vec![Event::Due(Deadline::Duty), laid(OWNER, false)]);
+    assert_eq!(unlaid.result(), Some(&Err((Stage::Assignment, None))));
 }
 
 /// Group 2: a stage's end, or the holder's answer, in the task of the request's timer fails the
-/// stage that was open; an answer comes ahead of the end of its instruction's laying. Rejects an
-/// end counted in the deadline's task.
+/// stage that was open; an answer comes ahead of the end of its instruction's laying, and the
+/// answers of one task keep their order. Rejects an end counted in the deadline's task.
 #[test]
 fn a_stages_end_in_the_task_of_the_request_timer_fails_that_stage() {
     let due = Event::Due(Deadline::Request);
@@ -512,4 +505,9 @@ fn a_stages_end_in_the_task_of_the_request_timer_fails_that_stage() {
     let answered = record::task(accepted(), vec![laid(OWNER, false), answer(OWNER)], at(0));
     assert_eq!(answered.answered_by(), Some(OWNER));
     assert_eq!(answered.result(), None);
+    let answers = vec![answer(STRANGER), answer(SUCCESSOR), answer(OWNER)];
+    assert_eq!(
+        record::task(accepted(), answers, at(0)).answered_by(),
+        Some(OWNER)
+    );
 }
