@@ -65,7 +65,10 @@ namespace of its own, and the cases run side by side.
 The example's verifier reads the dashboard once and ends its evidence with the list item
 `- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with
 `- found: present` where it passes or `- found: absent` where no line of the dashboard ends with
-`(request <id>)`; it states no finding for any other reading.
+`(request <id>)`; it states no finding for any other reading. The worker's instruction to the
+verifier asks any `--verify` command for the same two items: a pass that states
+`- found: present` and a failure that states `- found: absent` are the reads that count, and the
+first line that begins with each item's name, up to 256 bytes, states it.
 
 Each run of the applier or the verifier is one attempt of up to 60 seconds, with a heartbeat
 each second and a heartbeat timeout of 3 seconds, and the engine retries none of them: the
