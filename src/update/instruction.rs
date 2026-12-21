@@ -1,35 +1,55 @@
-//! The instructions rendered from a request: the present owner's assignment, and the applier's
-//! and the verifier's, Markdown with one list whose items give the request, the target and the
-//! change.
+//! The instructions rendered from a request: the holder's assignment, and the applier's and the
+//! verifier's, Markdown with one list whose items give the request, the target and the change.
 
 use super::request::Request;
 
-/// The instruction of `name`, the duty's present owner: the request, the change and the command
-/// that answers in that name.
-pub fn assignment_instruction(request: &Request, name: &str) -> String {
+/// The version an instruction's text states in its first list item `- authority: <n>`, where it
+/// states a whole number there.
+pub(crate) fn stated_authority(text: &str) -> Option<u64> {
+    let item = text
+        .lines()
+        .find_map(|line| line.strip_prefix("- authority: "));
+    item.and_then(|n| n.parse().ok())
+}
+
+/// The instruction of `name`, the duty's holder under the authority version `version`: the
+/// request, the change, the version in the list item `- authority: <n>`, and the command that
+/// answers in that name under that version.
+pub fn assignment_instruction(request: &Request, name: &str, version: u64) -> String {
     format!(
         "# Assignment\n\nYou own the dashboard update of request {id}. Answer once you take the \
-         duty; the update goes on behind your answer.\n\n- request: {id}\n- change: {change}\n\n\
-         The answer:\n\n    factory-runtime answer --request {id} --as {name}\n",
+         duty; the update goes on behind your answer.\n\n- request: {id}\n- change: {change}\n\
+         - authority: {version}\n\nThe answer:\n\n    factory-runtime answer --request {id} --as \
+         {name} --authority {version}\n",
         id = request.id(),
         change = request.change(),
     )
 }
 
-/// The applier's instruction: a heading, a paragraph of two sentences, and the list
-/// `- request: <id>`, `- target: <absolute target directory>`, `- change: <change>`, in that
-/// order, each value written verbatim from the request. A command reads each value as the text
-/// after its prefix.
-pub fn applier_instruction(request: &Request) -> String {
-    render(
-        request,
-        "# Apply the change\n\nApply the change to the dashboard target once. Write as \
-         evidence what you changed, or that the target held the change already.",
+/// The applier's instruction under the authority version `version`: a heading, a paragraph of
+/// two sentences, and the list `- request: <id>`, `- target: <absolute target directory>`,
+/// `- change: <change>`, `- authority: <n>`, in that order, each value written verbatim from the
+/// request. A command reads each value as the text after its prefix.
+pub fn applier_instruction(request: &Request, version: u64) -> String {
+    let opening = "# Apply the change\n\nApply the change to the dashboard target once. Write as \
+         evidence what you changed, or that the target held the change already.";
+    format!("{}- authority: {version}\n", render(request, opening))
+}
+
+/// The install of the authority version `version` at the target: the list of
+/// [`applier_instruction`] with no change, which the applier takes as an install.
+pub fn install_instruction(request: &Request, version: u64) -> String {
+    format!(
+        "# Install the version\n\nStore the authority version for the request at the target, \
+         and change nothing else. Write as evidence the version stored.\n\n- request: {}\n\
+         - target: {}\n- authority: {version}\n",
+        request.id(),
+        request.target().display(),
     )
 }
 
-/// The verifier's instruction, with the list of [`applier_instruction`]. It is rendered from the
-/// request alone. The verifier reads the target directly.
+/// The verifier's instruction, with the list of [`applier_instruction`] and no version. It is
+/// rendered from the request alone. The verifier reads the target directly.
 pub fn verifier_instruction(request: &Request) -> String {
     render(
         request,

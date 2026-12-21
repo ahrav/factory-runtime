@@ -1,5 +1,6 @@
-//! The reading rules that the request and the result share: one JSON object whose `version` is 0,
-//! read field by field so that every refusal names its field; and the RFC 3339 form of a moment.
+//! The reading rules that the request, the holders file and the result share: one JSON object
+//! whose `version` is 0, read field by field so that every refusal names its field; and the
+//! RFC 3339 form of a moment.
 
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
@@ -8,11 +9,13 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{error, fmt, io};
 
-/// The one version of the request, the result and the record. The value 0 marks them as
-/// unstable until the first release.
+/// The one version of the request, the holders file, the result and the record. The value 0 commentlint: allow(JUDGE)
+/// names what a release states in `docs/contract/v0.md` for the request and the result; the commentlint: allow(JUDGE)
+/// holders file and the record's read-out stand outside that contract. The value promises commentlint: allow(JUDGE)
+/// nothing from one release to the next. commentlint: allow(JUDGE)
 pub(crate) const VERSION: u64 = 0;
 
-/// Why a request or result file was refused, or could not be read or written.
+/// Why a request, holders or result file was refused, or could not be read or written.
 #[derive(Debug)]
 pub enum FormatError {
     /// The file could not be read or written, or its path names no result: a path that ends
@@ -50,6 +53,17 @@ impl FormatError {
     pub(crate) fn stands(path: &Path) -> Self {
         FormatError::Stands {
             path: path.to_path_buf(),
+        }
+    }
+
+    /// The refusal of a field of the entry `place` of a list, named as `<place>.<field>`.
+    pub(crate) fn within(self, place: &str) -> Self {
+        match self {
+            FormatError::Field { field, problem } => FormatError::Field {
+                field: format!("{place}.{field}"),
+                problem,
+            },
+            other => other,
         }
     }
 }
@@ -152,6 +166,31 @@ impl Fields {
         })
     }
 
+    /// Takes a field that must hold a list of JSON objects, each read as the file is, with no
+    /// version of its own, and returns each with its place, `<name>[<n>]`, where the first
+    /// entry's `n` is 0: a repeated field of an entry is refused here, and an entry that is no
+    /// object as well, each by its place.
+    pub(crate) fn entries(&mut self, name: &str) -> Result<Vec<(String, Fields)>, FormatError> {
+        let found = self.0.remove(name).ok_or_else(|| refuse(name, "missing"))?;
+        let items: Vec<Box<RawValue>> = serde_json::from_str(found.get()).map_err(|_| {
+            refuse(
+                name,
+                format!("expected a list of objects, found {}", found.get()),
+            )
+        })?;
+        let entry = |(n, item): (usize, Box<RawValue>)| {
+            let place = format!("{name}[{n}]");
+            match serde_json::from_str::<Distinct>(item.get()) {
+                Err(_) => Err(refuse(&place, "expected an object")),
+                Ok(Distinct { repeated, .. }) if !repeated.is_empty() => {
+                    Err(refuse(&format!("{place}.{}", repeated[0]), "repeated"))
+                }
+                Ok(Distinct { fields, .. }) => Ok((place, Fields(fields))),
+            }
+        };
+        items.into_iter().enumerate().map(entry).collect()
+    }
+
     /// Refuses a field that no rule took, naming one of them.
     pub(crate) fn finish(self) -> Result<(), FormatError> {
         match self.0.keys().next() {
@@ -209,9 +248,9 @@ pub(crate) fn check_id(field: &str, value: &str) -> Result<(), FormatError> {
     }
 }
 
-/// The rule of every string of both formats: not empty, and free of NUL, which no path or
-/// process argument can carry. The readers hold a file's strings to it, and the request's reader
-/// holds the path it is handed to it as well.
+/// The rule of every string of the request, the holders file and the result: not empty, and free commentlint: allow(JUDGE)
+/// of NUL, which no path or process argument can carry. The readers hold a file's strings to it, commentlint: allow(JUDGE)
+/// and the request's reader holds the path it is handed to it as well. commentlint: allow(JUDGE)
 pub(crate) fn holds_string(text: &str) -> bool {
     !text.is_empty() && !text.contains('\0')
 }

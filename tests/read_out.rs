@@ -9,14 +9,21 @@
 //! Group 2, the times: the formatter against instants worked by hand, leap days, a century that
 //! is no leap year, the first and the last day of each month, the last millisecond of a year and
 //! a moment ahead of 1970 among them. Rejects wrong calendar arithmetic.
+//!
+//! Group 3, the cap on the query's answer, counted in the bytes of the read-out as it travels.
+//!
+//! Group 4, the sizes: one quote-dense request at the reader's bound on its text, with fixed
+//! paths, names and record state, against ceilings on its carried form and on its read-out at the
+//! acceptance as a query's encoded answer. Rejects a format that grows either.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use factory_runtime::update::record::{self, Event, Reading, Record};
+use factory_runtime::update::record::{self, Acted, Event, Reading, Record};
 use factory_runtime::update::{rfc3339, Request, RequestFile};
+use factory_runtime::workflow::capped;
 
 /// The request's text, one line, as its file holds it.
-const TEXT: &str = r#"{"version": 0, "id": "form-1", "target": "board", "change": "Add a row", "owner": "ada", "successor": "lin", "duty_deadline_seconds": 20, "deadline_seconds": 120, "result": "result.json"}"#;
+const TEXT: &str = r#"{"version": 0, "id": "form-1", "scope": "reports", "responsibility": "board", "target": "board", "change": "Add a row", "owner": "ada", "successor": "lin", "duty_deadline_seconds": 20, "deadline_seconds": 120, "result": "result.json"}"#;
 
 /// The read-out with the application open: the owner's instruction laid at 1 s, a stranger's
 /// answer refused at 1.5 s, the owner's counted at 2 s.
@@ -24,7 +31,7 @@ const APPLYING: &str = r#"{
   "version": 0,
   "request": {
     "path": "/updates/request.json",
-    "text": "{\"version\": 0, \"id\": \"form-1\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 20, \"deadline_seconds\": 120, \"result\": \"result.json\"}"
+    "text": "{\"version\": 0, \"id\": \"form-1\", \"scope\": \"reports\", \"responsibility\": \"board\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 20, \"deadline_seconds\": 120, \"result\": \"result.json\"}"
   },
   "accepted_at": "2027-01-01T00:00:00.000Z",
   "state": "held",
@@ -89,7 +96,7 @@ const CLOSED: &str = r#"{
   "version": 0,
   "request": {
     "path": "/updates/request.json",
-    "text": "{\"version\": 0, \"id\": \"form-1\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 20, \"deadline_seconds\": 120, \"result\": \"result.json\"}"
+    "text": "{\"version\": 0, \"id\": \"form-1\", \"scope\": \"reports\", \"responsibility\": \"board\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 20, \"deadline_seconds\": 120, \"result\": \"result.json\"}"
   },
   "accepted_at": "2027-01-01T00:00:00.000Z",
   "state": "closed",
@@ -210,13 +217,14 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
     let request = Request::parse(file).expect("the request reads");
     let laid = Event::Laid {
         name: "ada".to_owned(),
+        version: 1,
         ok: true,
     };
-    let course = [
-        (laid, 1000),
-        (Event::Answer("noor".to_owned()), 1500),
-        (Event::Answer("ada".to_owned()), 2000),
-    ];
+    let answer = |name: &str| Event::Answer {
+        name: Some(name.to_owned()),
+        authority: None,
+    };
+    let course = [(laid, 1000), (answer("noor"), 1500), (answer("ada"), 2000)];
     let step =
         |record, (event, millis): &(Event, u64)| record::transition(record, event, at(*millis));
     let accepted = Record::accept(request, at(0));
@@ -234,10 +242,19 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
     };
     let course = [
         (
-            Event::Applied(Ok("/updates/runs/form-1/apply/attempt-1/evidence.md".into())),
+            Event::Applied {
+                version: 1,
+                ended: Acted::Completed("/updates/runs/form-1/apply/attempt-1/evidence.md".into()),
+            },
             3000,
         ),
-        (Event::Verified(Ok(read)), 4250),
+        (
+            Event::Verified {
+                version: 1,
+                ended: Ok(read),
+            },
+            4250,
+        ),
         (Event::Replied { ok: true }, 5000),
     ];
     // While the reply is open the read-out is CLOSED with no result, and with the open reply
@@ -250,6 +267,30 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
     assert_eq!(replying.read_out(), format!("{head}\n}}\n"));
     let closed = step(replying, &course[2]);
     assert_eq!(closed.read_out(), CLOSED);
+}
+
+/// Group 4: the request of [`TEXT`] with a change of one `x` and 98,191 quote characters, each
+/// spelled `\"` in the file, is a text of 196,608 bytes, the reader's bound. Each form that carries
+/// the text escapes it again: the serialized `RequestFile` spells each of those quotes in four
+/// bytes, and the read-out as a query's answer, a string as JSON, in eight. The ceilings are the
+/// sizes measured at the bound, 393,070 and 786,757 bytes; the second is 261,819 bytes under
+/// 1 MiB, the cap on that answer. They are this fixture's sizes, no maxima of requests.
+#[test]
+fn a_quote_dense_request_at_the_bound_stays_inside_its_measured_ceilings() {
+    let text = TEXT.replace("Add a row", &format!("x{}", r#"\""#.repeat(98_191)));
+    let carried = serde_json::json!({ "path": "/updates/request.json", "text": text });
+    let file: RequestFile = serde_json::from_value(carried).expect("the carried form decodes");
+    let input = serde_json::to_vec(&file).expect("the carried form encodes");
+    let request = Request::parse(file).expect("the reader accepts a text at its bound");
+    let read_out = Record::accept(request, at(0)).read_out();
+    let answer = serde_json::to_vec(&read_out).expect("a string encodes");
+    assert_eq!(text.len(), 196_608);
+    assert!(
+        input.len() <= 393_070 && answer.len() <= 786_757,
+        "the serialized RequestFile is {} bytes and the encoded answer {} bytes",
+        input.len(),
+        answer.len()
+    );
 }
 
 #[test]
@@ -306,5 +347,30 @@ fn a_moment_reads_as_rfc_3339_in_utc_to_the_millisecond() {
             rfc3339(last),
             format!("2027-{month:02}-{length}T23:59:59.000Z")
         );
+    }
+}
+
+/// Group 3, the answer's cap of 1,048,576 bytes, each size worked by hand: a text travels as a
+/// JSON string, between two quotes, a quote character and an `é` as two bytes each. At the cap
+/// the answer is the text; one byte above, the query's refusal with both figures. Rejects no cap
+/// and a cap on the text's bytes or characters: quotes and `é` hold half the cap of those.
+#[test]
+fn an_answer_at_the_cap_is_given_and_one_encoded_byte_above_it_is_refused() {
+    const CAP: usize = 1_048_576;
+    let texts = [
+        ("x".repeat(CAP - 2), CAP),
+        ("x".repeat(CAP - 1), CAP + 1),
+        ("\"".repeat(CAP / 2 - 1), CAP),
+        ("\"".repeat(CAP / 2 - 1) + "x", CAP + 1),
+        ("é".repeat(CAP / 2 - 1), CAP),
+        ("é".repeat(CAP / 2 - 1) + "x", CAP + 1),
+    ];
+    for (text, bytes) in texts {
+        let refusal = format!(
+            "the record's encoded answer holds {bytes} bytes, above the cap of {CAP} bytes"
+        );
+        let (given, refused) = (capped(text.clone()), bytes > CAP);
+        let expected = if refused { Err(refusal) } else { Ok(text) };
+        assert!(given == expected, "at {bytes} bytes: {:?}", given.err());
     }
 }

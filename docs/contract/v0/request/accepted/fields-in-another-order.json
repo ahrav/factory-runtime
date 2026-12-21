@@ -1,0 +1,13 @@
+{
+  "result": "result.json",
+  "deadline_seconds": 120,
+  "duty_deadline_seconds": 20,
+  "successor": "lin",
+  "owner": "ada",
+  "change": "Show the count of builds that passed this week",
+  "target": "dashboard",
+  "responsibility": "build-report",
+  "scope": "dashboards",
+  "id": "dashboard-update-1",
+  "version": 0
+}

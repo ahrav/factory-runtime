@@ -44,7 +44,8 @@ impl Fixture {
     fn request(&self, result: &str) -> Request {
         let path = self.0.join("request.json");
         let text = format!(
-            r#"{{"version": 0, "id": "update-7", "target": "board", "change": "Add a row",
+            r#"{{"version": 0, "id": "update-7", "scope": "reports", "responsibility": "board",
+            "target": "board", "change": "Add a row",
             "owner": "ada", "successor": "lin", "duty_deadline_seconds": 5,
             "deadline_seconds": 30, "result": "{result}"}}"#
         );
@@ -354,6 +355,44 @@ fn a_failed_sync_fails_the_stage_and_its_next_attempt_syncs_every_level_again() 
     }
 }
 
+/// An install or an application whose evidence or its directory fails its sync: a refusal, status
+/// 3, is not run again, and a failure at 0 is (the second review round, C12). Rejects a retry.
+#[test]
+fn a_refusal_whose_evidence_fails_its_sync_is_still_a_refusal() {
+    let cases = [INSTALL, APPLY].map(|n| [(n, 0, 0), (n, 0, 1), (n, 3, 0), (n, 3, 1)]);
+    for (name, status, k) in cases.concat() {
+        let (fixture, case) = (Fixture::new("refusal"), format!("{name}, {status}, {k}"));
+        let (command, request) = (writes_evidence(status), fixture.request("result.json"));
+        recorder::start(Some(k), None);
+        let ended = run_applier(&command, &request, name, "");
+        recorder::take();
+        let Err(ActivityError::Application(failed)) = ended else {
+            panic!("{case}")
+        };
+        assert_eq!(failed.is_non_retryable(), status == 3, "{case}");
+        assert_eq!(failed.details::<Acted>().is_err(), status == 3, "{case}");
+    }
+}
+
+/// A refusal at the target is status 3 with evidence (the parent's D4): an install or an
+/// application that ends at 3 and wrote evidence is not run again, and one that ends at 3 and
+/// wrote none is an ordinary failure, which the engine may run again. Rejects a refusal read
+/// from the status alone.
+#[test]
+fn status_3_is_a_refusal_only_with_evidence() {
+    for (name, written) in [INSTALL, APPLY].map(|n| [(n, true), (n, false)]).concat() {
+        let (fixture, case) = (Fixture::new("status-3"), format!("{name}, {written}"));
+        let request = fixture.request("result.json");
+        let silent = vec!["sh".into(), "-c".into(), "exit 3".into()];
+        let command = if written { writes_evidence(3) } else { silent };
+        let Err(ActivityError::Application(failed)) = run_applier(&command, &request, name, "")
+        else {
+            panic!("{case}")
+        };
+        assert_eq!(failed.is_non_retryable(), written, "{case}");
+    }
+}
+
 /// A result of `update-7` with evidence; the reply does not read the evidence.
 fn completed() -> UpdateResult {
     UpdateResult {
@@ -383,7 +422,7 @@ struct Sequence {
 }
 
 fn assign(request: &Request) -> Result<(), FormatError> {
-    lay_instruction(request, "ada")
+    lay_instruction(request, "ada", 1)
 }
 
 fn instruction_path(request: &Request) -> PathBuf {
