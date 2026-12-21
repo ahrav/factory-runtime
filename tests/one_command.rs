@@ -17,6 +17,9 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
+#[allow(dead_code)]
+mod common;
+
 const FILES: [&str; 5] = [
     "check.sh",
     "rust-toolchain.toml",
@@ -712,4 +715,25 @@ fn a_scratch_directory_with_a_mount_below_it_is_left_and_named() {
     assert!(last_line(&run).ends_with(named), "{}", run.output);
     let stands = run.output.contains("the file under the mount stands");
     assert!(stands, "{}", run.output);
+}
+
+/// The teardown's reading of the list of mounts, the function `unmounted` as it stands in the
+/// script, over the lists of `common::mount_lists` on its input, for directories it makes; on
+/// every host. Rejects the readings that the drop's case of `tests/workload.rs` names.
+#[test]
+fn the_teardown_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_it() {
+    let script = fs::read_to_string("check.sh").expect("the script");
+    let start = script.find("\nunmounted() {\n").expect("the function");
+    let end = start + script[start..].find("\n}\n").expect("its end") + 3;
+    let dir = common::TempDir::new();
+    let base = fs::canonicalize(dir.path()).expect("the case's directory");
+    for (at, list, named) in common::mount_lists(base.to_str().expect("a path in UTF-8")) {
+        fs::create_dir_all(&at).expect("the directory");
+        let list_file = File::open(dir.write("list", &list)).expect("the list");
+        let read = format!("{}unmounted \"$1\"", &script[start..end]);
+        let mut shell = Command::new("bash");
+        shell.args(["-c", &read, "bash", &at]).stdin(list_file);
+        let named_as = shell.status().expect("bash runs").code();
+        assert_eq!(named_as, Some(named as i32), "{at} in\n{list}");
+    }
 }

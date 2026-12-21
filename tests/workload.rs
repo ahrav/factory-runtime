@@ -1431,3 +1431,14 @@ fn a_work_directory_with_a_mount_below_it_stays_and_is_a_fault_of_the_run() {
     let fault = drive::survivor().unwrap_or_default();
     assert!(fault.contains("stays, since a file system"), "{fault:?}");
 }
+
+/// The drop's reading of the list of mounts, over the lists of `common::mount_lists`, which run
+/// on every host. Rejects a reading that takes every list as naming none, one that takes a sibling
+/// whose name starts with the directory's as below it, and one that compares the path unescaped.
+#[test]
+fn the_drop_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_it() {
+    for (dir, list, named) in common::mount_lists("/run/work") {
+        let read = drive::names_a_mount(Path::new(&dir), &list);
+        assert_eq!(read, named, "{dir} in\n{list}");
+    }
+}

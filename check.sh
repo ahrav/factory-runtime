@@ -87,13 +87,21 @@ postmaster_running() {
         [ "$(readlink "/proc/$pid/cwd" 2>/dev/null)" = "$cluster" ]
 }
 
-# unmounted holds where the kernel's list of this process's mounts reads and names no mount point
-# at the directory $1 or below it. It reads the mounts once, so it covers those that stand.
+# unmounted holds where the list of mounts on its input, in the form of the kernel's list of this
+# process's mounts, names no mount point at the directory $1 or below it. The list writes a blank,
+# a tab, a line's end and a backslash as a backslash and three octal digits.
 unmounted() {
     local root
     root=$(cd -P -- "$1" && pwd) || return 1
-    awk -v root="$root" '$5 == root || index($5, root "/") == 1 { found = 1 } END { exit found }' \
-        /proc/self/mountinfo
+    root=$root awk 'BEGIN {
+        r = ENVIRON["root"]
+        for (i = 1; i <= length(r); i++) {
+            c = substr(r, i, 1)
+            e = index(" \t\n\\", c)
+            w = w (e ? "\\" substr("040011012134", 3 * e - 2, 3) : c)
+        }
+    }
+    $5 == w || index($5, w "/") == 1 { found = 1 } END { exit found }'
 }
 
 cleanup() {
@@ -114,7 +122,7 @@ cleanup() {
         fi
     fi
     rm -f -- "$partial" || removed=$partial
-    if [ -n "$scratch" ] && ! unmounted "$scratch"; then
+    if [ -n "$scratch" ] && ! unmounted "$scratch" </proc/self/mountinfo; then
         echo "check.sh: $scratch was not removed, since a file system is mounted at it or below it" >&2
         [ "$status" -ne 0 ] || status=1
     else

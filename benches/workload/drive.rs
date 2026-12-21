@@ -70,19 +70,25 @@ impl Drop for Workdir {
 }
 
 /// Whether the kernel's list of this process's mounts, as it stands when read, names a mount
-/// point at `path` or below it. The list writes a blank, a tab, a line's end and a backslash as
-/// a backslash and three octal digits, and other bytes as they are, so one not UTF-8 errs.
+/// point at `path` or below it; a list not UTF-8 errs.
 fn mounted(path: &Path) -> std::io::Result<bool> {
+    let list = fs::read_to_string("/proc/self/mountinfo")?;
+    Ok(names_a_mount(&fs::canonicalize(path)?, &list))
+}
+
+/// Whether `list`, in the form of the kernel's list of mounts, names a mount point at the
+/// resolved path `path` or below it. The list writes a blank, a tab, a line's end and a backslash
+/// as a backslash and three octal digits, and other bytes as they are.
+pub fn names_a_mount(path: &Path, list: &str) -> bool {
     let mut root = String::new();
-    for c in fs::canonicalize(path)?.to_string_lossy().chars() {
+    for c in path.to_string_lossy().chars() {
         match c {
             ' ' | '\t' | '\n' | '\\' => root += &format!("\\{:03o}", c as u32),
             c => root.push(c),
         }
     }
-    let list = fs::read_to_string("/proc/self/mountinfo")?;
     let mut points = list.lines().filter_map(|line| line.split(' ').nth(4));
-    Ok(points.any(|point| point == root || point.starts_with(&format!("{root}/"))))
+    points.any(|point| point == root || point.starts_with(&format!("{root}/")))
 }
 
 /// A worker process and the scripts it had started when it was killed. Dropping it ends the
