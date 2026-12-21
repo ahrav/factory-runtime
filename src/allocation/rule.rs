@@ -15,7 +15,7 @@
 //! the move counts no more. As a move's target a lead's room still counts a duty that a move
 //! takes off it, and the ask credits that place as it credits an asked lead's room.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
 use super::Limit;
@@ -168,12 +168,16 @@ pub fn rule(
         };
     };
     let (h, bound) = (limit.held_at_most, limit.leads_at_most);
-    let unsettled = |d: &Summary| moves.iter().any(|m| m.request == d.request);
+    let mut by_request: BTreeMap<&str, Vec<&Move>> = BTreeMap::new();
+    for m in moves {
+        by_request.entry(m.request.as_str()).or_default().push(m);
+    }
+    let unsettled = |d: &Summary| by_request.contains_key(d.request.as_str());
     // The target of the move that carries the duty, while its summary names the move's source at
     // the version the move expects.
     let flight = |d: &Summary| {
-        let carries = |m: &&Move| holds(d, &m.from) && m.expect == d.authority_version;
-        let mine = moves.iter().filter(|m| m.request == d.request);
+        let carries = |m: &&&Move| holds(d, &m.from) && m.expect == d.authority_version;
+        let mine = by_request.get(d.request.as_str())?.iter();
         mine.filter(carries).map(|m| m.to.as_str()).min()
     };
     let count = |test: &dyn Fn(&Summary) -> bool| duties.iter().filter(|d| test(d)).count() as u64;
@@ -254,20 +258,23 @@ pub fn rule(
         .filter_map(|l| l.name())
         .filter(|name| target_refusal(name).is_none())
         .collect();
+    // Each target's room, counted once; placement sets the transfers sent to it against it.
+    let rooms: BTreeMap<&str, u64> = targets.iter().map(|&to| (to, room(to))).collect();
+    let mut sent: BTreeMap<&str, u64> = BTreeMap::new();
     let mut transfers: Vec<Move> = Vec::new();
     let mut unplaced: u64 = 0;
     for (from, duty) in to_place {
-        let sent = |to: &str| transfers.iter().filter(|m| m.to == to).count() as u64;
-        match targets
-            .iter()
-            .find(|&&to| to != from && room(to) > sent(to))
-        {
-            Some(to) => transfers.push(Move {
-                request: duty.request.clone(),
-                from: from.to_owned(),
-                to: (*to).to_owned(),
-                expect: duty.authority_version,
-            }),
+        let fits = |to: &str| rooms[to] > sent.get(to).copied().unwrap_or(0);
+        match targets.iter().find(|&&to| to != from && fits(to)) {
+            Some(&to) => {
+                *sent.entry(to).or_default() += 1;
+                transfers.push(Move {
+                    request: duty.request.clone(),
+                    from: from.to_owned(),
+                    to: to.to_owned(),
+                    expect: duty.authority_version,
+                });
+            }
             None => unplaced += 1,
         }
     }
@@ -278,7 +285,7 @@ pub fn rule(
     // The room a target gains once the moves off it land, which still counts against it as a
     // target: the ask credits it as it credits the room of an asked lead that has not answered.
     let freed = (targets.iter())
-        .map(|&name| h.saturating_sub(load(name)).saturating_sub(room(name)))
+        .map(|&name| h.saturating_sub(load(name)).saturating_sub(rooms[name]))
         .fold(0, u64::saturating_add);
     let credit = (pending.count() as u64)
         .saturating_mul(h)
