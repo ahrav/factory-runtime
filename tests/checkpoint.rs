@@ -525,8 +525,9 @@ fn the_documents_hand_check_passes_a_whole_set_and_fails_a_changed_copy() {
     let dir = checkpoint(&verified(), &[ADA_MD, APPLIED_MD, VERIFIED_MD]);
     let by_hand = || {
         let mut command = Command::new("sh");
-        command.args(["-c", BY_HAND]).current_dir(dir.path());
-        command.output().expect("run sh")
+        // `sha256sum -c` translates its `OK`, so the child runs in the C locale on every host.
+        let command = command.args(["-c", BY_HAND]).current_dir(dir.path());
+        command.env("LC_ALL", "C").output().expect("run sh")
     };
     let whole = by_hand();
     assert_eq!(whole.status.code(), Some(0));
