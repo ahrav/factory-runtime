@@ -879,7 +879,9 @@ impl Record {
         // handoff, and a stage that a later version gave back to the assignment may have read it
         // so; the handoff's version tells the rest. A task that states an entry behind the
         // deadline has read it, and a duty that no version by the deadline handed over was the
-        // successor's at the deadline where that deadline was read.
+        // successor's at the deadline where that deadline was read, or a counted answer's stage
+        // ran to it: a later version gave that stage back at or behind the deadline, and its task
+        // read the deadline over the stage.
         let handed = record
             .versions
             .iter()
@@ -887,7 +889,10 @@ impl Record {
         let timed = open.iter().any(|item| item["deadline"] == "duty");
         let succeeds = |entry: &Version| Some(&entry.holder) == record.successor.as_ref();
         let passed = stood(&record.versions, duty).any(succeeds);
-        let returned = !counted.is_empty();
+        let returned = counted.iter().any(|a| {
+            let next = effective(a).and_then(|v| v.checked_add(1));
+            next.and_then(version_of).is_some_and(|v| duty <= v.at.0)
+        });
         let acted = actions
             .iter()
             .flat_map(|a| [Some(a.started_at), a.ended_at]);

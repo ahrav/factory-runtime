@@ -111,10 +111,11 @@ holds each entry to the others, and refuses a text by the field where one does n
   deadline, which leaves the duty with the successor or a later holder: the timer stands beside
   no version by the deadline and no entry behind the deadline, and it is gone only beside a
   version by the deadline, where the successor held the duty at the deadline, or behind a
-  counted answer whose stage a later version gave back to the assignment, since a task reads
-  that deadline over an application with no handoff
+  counted answer whose stage a later version gave back to the assignment at or behind that
+  deadline, since that version's task reads the deadline over the stage with no handoff
   (`a_text_that_no_record_reads_out_as_is_refused`,
-  `a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`).
+  `a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`,
+  `a_counted_answer_excuses_a_missing_duty_timer_only_where_its_stage_ran_to_the_deadline`).
 
 The walk holds the comparison at every record the transitions reach, a duty that a transfer
 gave to another name among them (in `tests/transitions.rs`,

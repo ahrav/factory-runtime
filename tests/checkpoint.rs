@@ -2457,3 +2457,69 @@ fn an_answer_and_its_reset_inside_the_duty_deadlines_millisecond_read_in() {
     assert_eq!((read.holder(), read.version()), (Some("lin"), 3));
     assert_eq!(read.stage(), Some(Stage::Assignment));
 }
+
+/// The read of the last merge, finding 2: a counted answer excuses a held assignment's missing
+/// duty timer only where a later version gave its stage back at or behind the duty's deadline,
+/// since that version's task read the deadline over the application with no handoff. The owner's
+/// answer counts at 2 s, a transfer to `kai` gives the stage back, `kai`'s install returns a
+/// quarter second later and `kai`'s instruction stands a second behind the transfer. With the
+/// transfer at 5 s the duty's timer stays open, and that text with its timer taken out is
+/// refused at `open`; with the transfer at 25 s the text keeps no duty timer and reads in,
+/// `kai`'s under version 2. Rejects a read-in that takes any counted answer for a read of the
+/// deadline.
+#[test]
+fn a_counted_answer_excuses_a_missing_duty_timer_only_where_its_stage_ran_to_the_deadline() {
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let build = |transfer: &str, installed: &str, laid: &str| {
+        let history = [
+            (
+                Event::answer_of(br#"{"name": "ada"}"#),
+                "2026-01-01T00:00:02.000Z",
+            ),
+            (
+                Event::Transfer {
+                    to: "kai".to_owned(),
+                    expect: 1,
+                },
+                transfer,
+            ),
+            (
+                Event::Installed {
+                    version: 2,
+                    ended: Acted::Completed(INSTALLED_MD.0.into()),
+                },
+                installed,
+            ),
+            (
+                Event::Laid {
+                    name: "kai".to_owned(),
+                    version: 2,
+                    ok: true,
+                },
+                laid,
+            ),
+        ];
+        let built = history.iter().fold(start.clone(), |r, (event, at)| {
+            record::transition(r, event, moment(at))
+        });
+        built.read_out()
+    };
+    let early = build(
+        "2026-01-01T00:00:05.000Z",
+        "2026-01-01T00:00:05.250Z",
+        "2026-01-01T00:00:06.000Z",
+    );
+    let untimed = edited(&early, &format!(",\n{DUTY_TIMER}"), "");
+    let refusal = Record::read_in(&untimed).expect_err(&untimed);
+    assert_eq!(refusal.field(), Some("open"), "{refusal}\n{untimed}");
+    let late = build(
+        "2026-01-01T00:00:25.000Z",
+        "2026-01-01T00:00:25.250Z",
+        "2026-01-01T00:00:26.000Z",
+    );
+    assert!(!late.contains("\"deadline\": \"duty\""), "{late}");
+    let read = Record::read_in(&late).unwrap_or_else(|e| panic!("{e}\n{late}"));
+    assert_eq!(read.read_out(), late);
+    assert_eq!((read.holder(), read.version()), (Some("kai"), 2));
+    assert_eq!(read.stage(), Some(Stage::Assignment));
+}
