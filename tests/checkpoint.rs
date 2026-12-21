@@ -45,7 +45,7 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use common::TempDir;
@@ -852,7 +852,21 @@ async fn an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was() {
     assert_eq!(refusal, Err(line));
     let link = fs::read_link(&to).expect("the link stands");
     assert_eq!(link, work.path().join("nowhere"));
+    // `--to` spelled with a trailing `/` or `/.` ends in no name, so `staging` refuses it.
+    let no_name = |to: &Path| {
+        Err(format!(
+            "{}: the path ends in no name the export can create",
+            to.display()
+        ))
+    };
+    let slash = PathBuf::from(format!("{}/", to.display()));
+    assert_eq!(checkpoint::staging(&slash), no_name(&slash));
+    assert_eq!(fs::read_link(&to).expect("the link stands"), link);
     fs::remove_file(&to).expect("remove the link");
+    let before = contents(work.path());
+    let dot = PathBuf::from(format!("{}/.", to.display()));
+    assert_eq!(checkpoint::staging(&dot), no_name(&dot));
+    assert_eq!(contents(work.path()), before);
 
     fs::create_dir(&staging).expect("lay the staging name");
     fs::write(staging.join("kept.md"), "Another export's.\n").expect("lay a file");

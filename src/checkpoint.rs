@@ -254,8 +254,14 @@ static EXPORTS: AtomicU64 = AtomicU64::new(0);
 /// A staging name beside `to`, new for each call: `.<name>.export-<pid>-<nanoseconds>-<n>`, the
 /// process's id, the moment of the call and the count of calls of the process before it.
 pub fn staging(to: &Path) -> Result<PathBuf, String> {
+    // `to` must end in its literal file name: `file_name` reads `foo` from `foo/` and `foo/.`.
+    let spelled = |name: &&OsStr| {
+        let name = name.as_encoded_bytes();
+        to.as_os_str().as_encoded_bytes().ends_with(name)
+    };
     let name = to
         .file_name()
+        .filter(spelled)
         .ok_or_else(|| fault(to, "the path ends in no name the export can create"))?;
     let moment = SystemTime::now().duration_since(UNIX_EPOCH);
     let nanoseconds = moment.map_or(0, |since| since.as_nanos());
