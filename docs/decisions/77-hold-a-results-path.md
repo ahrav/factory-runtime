@@ -19,8 +19,9 @@ engine does not know its id or the file reads as no hold, or says that the engin
 It also refuses an id whose instruction stands beside the result. `holds` joins `assignments`
 and `runs` as a name a request's result may not take, and a result in a directory named `holds`,
 whose path is the hold of a result in the directory above, is refused. No format's version and no
-field of the record changes; a portable checkpoint passes holds over, and a resumed duty takes
-its hold where it next lays, applies or replies.
+field of the record changes; the instruction gains its result's item, so one that an earlier
+build laid is no request's own and fails a later laying at its name; a portable checkpoint passes
+holds over, and a resumed duty takes its hold where it next lays, applies or replies.
 
 **Reason:** a second request on the path of an open update was started and its instruction laid,
 and with both answered ahead of the first's reply both changes were applied (issue #33's round 2,

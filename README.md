@@ -217,7 +217,9 @@ that reply, once the result was moved away, it takes the freed hold, lays its in
 ends at its applier's log, and leaves that hold, or ends at once under the hold of an id that
 `request` has since admitted. An update that this build did not
 start, open across the change of build, and a duty resumed past its application hold nothing
-until their next laying, application or reply, so a second request can be admitted beside them.
+until their next laying, application or reply, so a second request can be admitted beside them;
+where an earlier build laid its instruction, which names no result, that next laying reads it as
+another entry and fails the update at `assignment`.
 
 The worker runs every update that a client of its namespace starts, with the worker's own
 permissions and at the paths the request names, so its Temporal server admits trusted clients
