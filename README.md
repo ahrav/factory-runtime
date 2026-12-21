@@ -58,7 +58,8 @@ former holder's late application, which the target refuses behind a transfer; th
 stopped lead also runs the shipped applier under the former version behind the handoff, which
 the target refuses; and beside the cases of the uncertain effect: a reply that comes late
 behind a missed heartbeat, a worker killed behind the effect and ahead of its acknowledgement,
-and the request's deadline over an applier that writes behind it. Each case runs in a
+the request's deadline over an applier that writes behind it, an application that runs past the
+heartbeat timeout, and a transfer taken while the verifier runs. Each case runs in a
 namespace of its own, and the cases run side by side.
 
 The example's verifier reads the dashboard once and ends its evidence with the list item
