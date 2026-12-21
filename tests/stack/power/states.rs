@@ -56,7 +56,8 @@ enum Op {
     Append(String, Vec<u8>),
     Link(String, String),
     /// A rename of the first name onto the second, which it may replace where `replace` holds:
-    /// two changes, the second name's and the first's.
+    /// two changes, the second name's and the first's, which are one choice where one
+    /// directory holds both names.
     Rename {
         from: String,
         to: String,
@@ -279,12 +280,13 @@ fn inside(root: &str, path: &str) -> Option<String> {
 
 /// The op of one call on the update's directory at `root`: none for a failed call. A call whose
 /// return the record does not show, as of a process that ended inside it, may have run: it is
-/// refused where it would be an op of the directory or cannot be placed. A sync that returned
-/// other than 0 or a failure is refused wherever it lies: no such return is a sync's.
+/// refused where it would be an op of the directory or cannot be placed. A sync or a rename that
+/// returned other than 0 or a failure is refused wherever it lies: no such return is theirs.
 fn op(call: &Call, root: &str) -> Result<Option<Op>, String> {
     let ret = call.ret.split(['<', ' ']).next().unwrap_or_default();
+    let zero = ["fsync", "fdatasync", "rename", "renameat", "renameat2"];
     match ret.parse::<usize>() {
-        Ok(count) if count > 0 && matches!(call.name.as_str(), "fsync" | "fdatasync") => {
+        Ok(count) if count > 0 && zero.contains(&call.name.as_str()) => {
             Err(format!("a call {} that returned {count}", call.name))
         }
         Ok(count) => placed(call, root, count),
@@ -490,12 +492,15 @@ struct Node {
 }
 
 /// A change of an entry: the name `name` in the directory `dir` comes to name the node `to`, or
-/// goes where `to` is none. It is open until a sync of its directory.
+/// goes where `to` is none. It is open until a sync of its directory. `choice` is the change
+/// whose choice it follows: itself, or the first of the two changes of a rename inside one
+/// directory.
 struct Change {
     dir: usize,
     name: String,
     to: Option<usize>,
     open: bool,
+    choice: usize,
 }
 
 /// A crash point: how many changes were made ahead of it, the open ones, and each node's contents
@@ -573,6 +578,7 @@ impl Model {
             name,
             to,
             open: true,
+            choice: self.changes.len(),
         });
     }
 
@@ -634,16 +640,22 @@ impl Model {
                 let node = self.file(from)?;
                 let (dir, name, old) = self.entry(to)?;
                 match old {
-                    // A rename between two names of one file changes nothing.
-                    Some(old) if old == node => return Ok(None),
+                    // The kernel fails a rename that keeps a name that stands ahead of reading
+                    // which file it names.
                     Some(old) if !*replace || self.nodes[old].dir => {
                         return Err(format!("a rename over {}", public(to)));
                     }
+                    // A rename between two names of one file changes nothing.
+                    Some(old) if old == node => return Ok(None),
                     _ => {}
                 }
                 let (from_dir, from_name, _) = self.entry(from)?;
                 self.change(dir, name, Some(node));
                 self.change(from_dir, from_name, None);
+                if from_dir == dir {
+                    let last = self.changes.len() - 1;
+                    self.changes[last].choice = last - 1;
+                }
                 format!("rename {} {}", public(from), public(to))
             }
             Op::Remove(path) => {
@@ -711,9 +723,9 @@ impl Model {
         }
     }
 
-    /// The tree at `point` with each closed change and each open one that `with` takes, and each
-    /// file with its content at the place `version` gives among its contents there, the last
-    /// beyond them.
+    /// The tree at `point` with each closed change and each open one whose choice `with` takes,
+    /// and each file with its content at the place `version` gives among its contents there, the
+    /// last beyond them.
     fn tree(
         &self,
         point: &Point,
@@ -722,7 +734,7 @@ impl Model {
     ) -> Tree {
         let mut names = self.base.clone();
         for (at, change) in self.changes[..point.made].iter().enumerate() {
-            if point.open.contains(&at) && !with(at) {
+            if point.open.contains(&at) && !with(change.choice) {
                 continue;
             }
             let key = (change.dir, change.name.clone());
@@ -765,10 +777,21 @@ impl Model {
             self.tree(point, &all, &synced),
             self.tree(point, &all, &whole),
         ];
-        for &open in &point.open {
+        for &open in point.open.iter().filter(|&&c| self.changes[c].choice == c) {
             let with = self.makers(point, open);
             states.push(self.tree(point, &|c| with.contains(&c), &synced));
             states.push(self.tree(point, &|c| c != open, &whole));
+            // Less a rename inside one directory, and less its source's create where it is open.
+            let source = self.changes[..point.made].get(open + 1);
+            if let Some(s) = source.filter(|s| s.choice == open) {
+                let key = |c: &Change| (c.dir, &c.name) == (s.dir, &s.name);
+                let made = self.changes[..open].iter().rposition(key);
+                let made = made.filter(|&m| self.changes[m].to.is_some());
+                if let Some(m) = made.filter(|m| point.open.contains(m)) {
+                    let choice = self.changes[m].choice;
+                    states.push(self.tree(point, &|c| c != open && c != choice, &whole));
+                }
+            }
         }
         // Each content held since the last sync, on the least end and on the most end.
         for (node, contents) in point.contents.iter().enumerate() {
@@ -784,7 +807,7 @@ impl Model {
         states
     }
 
-    /// The open change `open` with the open changes at `point` that made the directories on its
+    /// The open choice `open` with the open changes at `point` that made the directories on its
     /// path.
     fn makers(&self, point: &Point, open: usize) -> BTreeSet<usize> {
         let (mut with, mut dir) = (BTreeSet::from([open]), self.changes[open].dir);
@@ -974,13 +997,21 @@ mod tests {
 
     const ROOT: &str = "/u";
 
-    /// The states at crash point `point` of `hand`, the last where it is `None`; `hand` replays to
-    /// `after` from nothing.
-    fn states_at(hand: &Hand, after: &Tree, point: Option<usize>) -> Vec<Tree> {
-        let replay = replay(&hand.text, ROOT, &Tree::new(), after, &[]).expect("it replays");
+    /// The distinct states at crash point `point` of `hand`, the last where it is `None`, on a
+    /// directory that stood as `before` ahead of it; `hand` replays to `after`.
+    fn trees(hand: &Hand, before: &Tree, after: &Tree, point: Option<usize>) -> BTreeSet<Tree> {
+        let replay = replay(&hand.text, ROOT, before, after, &[]).expect("it replays");
         let point = point.unwrap_or(replay.points.len() - 1);
         let states = replay.points[point].iter();
         states.map(|&state| replay.states[state].clone()).collect()
+    }
+
+    /// The states at crash point `point` of `hand`, the last where it is `None`; `hand` replays to
+    /// `after` from nothing.
+    fn states_at(hand: &Hand, after: &Tree, point: Option<usize>) -> Vec<Tree> {
+        trees(hand, &Tree::new(), after, point)
+            .into_iter()
+            .collect()
     }
 
     /// A file's sync leaves its name open, and a directory's sync leaves the content open, closes
@@ -1139,32 +1170,87 @@ mod tests {
     }
 
     /// A staged file renamed onto a durable name, as the example's applier replaces its
-    /// dashboard: behind the rename and ahead of its directory's sync the name holds the old
-    /// file or the new one, and never none; behind the sync, the new one alone, and the staging
-    /// name is gone. Rejects a rename taken as a removal of the old name and a link, which loses
-    /// the name, and one that keeps the staging name or the old file behind the sync.
+    /// dashboard: behind the rename and ahead of its directory's sync the tree is the old target
+    /// alone, the staged file beside it, or the target with the new bytes, and behind the sync
+    /// the last alone; where the staged name was durable, the old target alone is no state.
+    /// Rejects a rename taken as a removal of the old name and a link, which loses the name, one
+    /// that lays both names on the new file or loses the source alone, and one that keeps the
+    /// staging name or the old file behind the sync.
     #[test]
     fn a_rename_leaves_the_name_it_replaces_as_it_was_or_as_renamed() {
-        let before = tree_of(&[("d", Some("old"))]);
-        let after = tree_of(&[("d", Some("new"))]);
+        let (old, new) = (
+            tree_of(&[("d", Some("old"))]),
+            tree_of(&[("d", Some("new"))]),
+        );
+        let beside = tree_of(&[(".s", Some("new")), ("d", Some("old"))]);
         let staged = Hand::new(ROOT).make(".s").write(".s", "new").sync(".s");
         let hand = staged.rename(".s", "d", "0").sync("");
-        let replayed = replay(&hand.text, ROOT, &before, &after, &[]).expect("it replays");
+        let replayed = replay(&hand.text, ROOT, &old, &new, &[]).expect("it replays");
         assert_eq!(replayed.steps[3], "rename .s d");
-        let states = |point: usize| -> BTreeSet<Option<Vec<u8>>> {
-            let states = replayed.points[point].iter();
-            let d = |&state: &usize| replayed.states[state].get("d").cloned().flatten();
-            states.map(d).collect()
-        };
-        let held = |text: &str| Some(text.as_bytes().to_vec());
-        let renamed = BTreeSet::from([held("old"), held("new")]);
-        assert_eq!(states(4), renamed);
-        let last = replayed.points[5].iter().map(|&s| &replayed.states[s]);
-        assert!(
-            last.clone().all(|state| *state == after),
-            "{:?}",
-            last.collect::<Vec<_>>()
+        let ahead = BTreeSet::from([old.clone(), beside.clone(), new.clone()]);
+        assert_eq!(trees(&hand, &old, &new, Some(4)), ahead);
+        assert_eq!(
+            trees(&hand, &old, &new, None),
+            BTreeSet::from([new.clone()])
         );
+        let durable = Hand::new(ROOT).rename(".s", "d", "0").sync("");
+        let ahead = BTreeSet::from([beside.clone(), new.clone()]);
+        assert_eq!(trees(&durable, &beside, &new, Some(1)), ahead);
+    }
+
+    /// A rename inside one directory is one change of it. Ahead of the directory's sync, a
+    /// durable staged file renamed onto a durable target leaves the starting tree or the target
+    /// with the new bytes alone, and behind two creates each subset of the creates with either
+    /// tree. Rejects a rename replayed as two choices, which lays both names on the new file and
+    /// the old target alone, and omits the tree that keeps both creates and loses the rename.
+    #[test]
+    fn a_rename_inside_one_directory_is_one_change() {
+        let (start, renamed) = (
+            [("d", Some("old")), ("s", Some("new"))],
+            [("d", Some("new"))],
+        );
+        let hand = Hand::new(ROOT).rename("s", "d", "0");
+        let states = trees(&hand, &tree_of(&start), &tree_of(&renamed), None);
+        assert_eq!(states, BTreeSet::from([tree_of(&start), tree_of(&renamed)]));
+        // The creates kept by the bits 1 and 2, with the rename's tree where the bit 4 stands.
+        let subset = |bits: usize| {
+            let mut entries = if bits & 4 == 0 {
+                start.to_vec()
+            } else {
+                renamed.to_vec()
+            };
+            let made = [("a", Some("")), ("b", Some(""))].into_iter().enumerate();
+            entries.extend(
+                made.filter(|(i, _)| bits >> i & 1 == 1)
+                    .map(|(_, entry)| entry),
+            );
+            tree_of(&entries)
+        };
+        let hand = Hand::new(ROOT).make("a").make("b").rename("s", "d", "0");
+        let states = trees(&hand, &tree_of(&start), &subset(7), None);
+        assert_eq!(states, (0..8).map(subset).collect());
+    }
+
+    /// Two creates and a staged file made and renamed onto a durable target, with no sync of the
+    /// directory: behind the rename, the tree that keeps both creates and the old target and has
+    /// no staged name stands, while no tree lays both names on the new file; where the staged
+    /// name was durable, no tree loses it alone. Rejects a sampler that turns one choice from
+    /// each end alone, which omits that tree, and one that drops a durable source's name.
+    #[test]
+    fn a_rename_of_an_open_name_leaves_the_tree_without_both() {
+        let (old, made) = ([("d", Some("old"))], [("x", Some("")), ("y", Some(""))]);
+        let after = tree_of(&[("d", Some("new")), made[0], made[1]]);
+        let hand = Hand::new(ROOT).make("x").make("y").make(".s");
+        let hand = hand.write(".s", "new").rename(".s", "d", "0");
+        let states = trees(&hand, &tree_of(&old), &after, None);
+        assert!(states.contains(&tree_of(&[old[0], made[0], made[1]])));
+        let old = Some(b"old".to_vec());
+        assert!(!states.iter().any(|s| s.contains_key(".s") && s["d"] != old));
+        let durable = tree_of(&[("d", Some("old")), (".s", Some("new"))]);
+        let hand = Hand::new(ROOT).make("x").make("y").rename(".s", "d", "0");
+        let states = trees(&hand, &durable, &after, None);
+        let lost = |s: &Tree| !s.contains_key(".s") && s["d"] == old;
+        assert!(!states.iter().any(lost));
     }
 
     /// A write that another process's lines split is joined and placed where it returned; a
@@ -1258,7 +1344,8 @@ mod tests {
     /// would have failed it there, so the record lacks a call ahead of it. Each record below
     /// replays to the directory beside it where the model takes the call as it comes. Rejects a
     /// model that makes or links over a name that stands, or renames over one where the call
-    /// keeps it, or removes, cuts, writes or syncs what does not stand.
+    /// keeps it, a name of the same file among them, or removes, cuts, writes or syncs what does
+    /// not stand.
     #[test]
     fn the_replay_refuses_a_call_that_the_directory_cannot_take() {
         let d = [("d", None)];
@@ -1268,6 +1355,17 @@ mod tests {
         assert!(refusal(&hand().link("f", "g").text, &both, &both).contains("a link over g"));
         let kept = hand().rename("f", "g", "RENAME_NOREPLACE").text;
         assert!(refusal(&kept, &both, &[("g", Some(""))]).contains("a rename over g"));
+        // Onto a name of the same file: refused as well, while a rename onto itself replays.
+        let f = [("f", Some(""))];
+        let same = hand()
+            .link("f", "g")
+            .rename("f", "g", "RENAME_NOREPLACE")
+            .text;
+        assert!(refusal(&same, &f, &both).contains("a rename over g"));
+        assert_eq!(
+            refusal(&hand().rename("f", "f", "0").text, &f, &f),
+            "replayed"
+        );
         assert!(refusal(&hand().remove("f").text, &[], &[]).contains("a removal of nothing at f"));
         let cut = "1 openat(AT_FDCWD</u>, \"f\", O_WRONLY|O_TRUNC) = 3</u/f>\n";
         assert!(refusal(cut, &[], &[]).contains("an open of no file at f"));
@@ -1398,11 +1496,11 @@ mod tests {
         assert_eq!(refusal(unseen, &[], &[]), "replayed");
     }
 
-    /// A sync that returned above 0, which no sync returns, is refused by its line, in the
-    /// directory and outside it. Rejects a replay that takes any return of 0 or above for a
-    /// sync, by which the first record would close the content of `f`.
+    /// A sync or a rename that returned above 0, which neither returns, is refused by its line, in
+    /// the directory and outside it. Rejects a replay that takes any return of 0 or above for a
+    /// sync or a rename, by which the first record would close the content of `f`.
     #[test]
-    fn a_sync_that_returned_above_0_is_refused() {
+    fn a_sync_or_a_rename_that_returned_above_0_is_refused() {
         let f = [("f", Some(""))];
         let synced = "1 fsync(3</u/f>) = 1\n";
         let refused = "line 1: a call fsync that returned 1";
@@ -1410,5 +1508,11 @@ mod tests {
         let data = "1 write(1</v/log>, \"\\x61\", 1) = 1\n1 fdatasync(4</v/x>) = 2\n";
         let refused = "line 2: a call fdatasync that returned 2";
         assert_eq!(refusal(data, &[], &[]), refused);
+        let renamed = "1 renameat2(AT_FDCWD</u>, \"a\", AT_FDCWD</u>, \"b\", 0) = 1\n";
+        let refused = "line 1: a call renameat2 that returned 1";
+        assert_eq!(
+            refusal(renamed, &[("a", Some(""))], &[("b", Some(""))]),
+            refused
+        );
     }
 }
