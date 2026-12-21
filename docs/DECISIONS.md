@@ -266,8 +266,9 @@ at each step.
 **Reason:** what an update keeps open has one owner, a function of its
 record, so the checkpoint (M3) is a reading of the record, and the model of
 the transitions (M5) and the walk read the same two functions the workflow
-runs. The price: 659 changed production lines under `src/` and 513 test
-lines, against the milestone's bound of 650 and 500.
+runs. The price: 659 changed production lines under `src/` and 745 test
+lines (510 of the walk, 235 of the driver's own stack cases), against the
+milestone's bound of 650 and 500.
 
 **What would change it:** an engine whose histories, read as the kinds of
 their events and what names each command, a driver of the two functions

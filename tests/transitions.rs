@@ -33,22 +33,18 @@ const STRANGER: &str = "noor";
 const DUTY_SECONDS: u64 = 20;
 const DEADLINE_SECONDS: u64 = 120;
 
-/// The moment `seconds` behind the walk's acceptance.
+/// The moment `seconds` behind the walk's acceptance, which stands off a whole second, as an
+/// engine records a start.
 fn at(seconds: u64) -> SystemTime {
-    UNIX_EPOCH + Duration::from_secs(1_000_000 + seconds)
+    UNIX_EPOCH + Duration::new(1_000_000 + seconds, 250_000_000)
 }
 
 /// The moments an event can reach the update at: the acceptance, the two due moments and the
-/// last second ahead of each. Every rule turns on which side of a due moment a task stands.
+/// last nanosecond ahead of each. Every rule turns on which side of a due moment a task stands.
 fn moments() -> [SystemTime; 5] {
-    [
-        0,
-        DUTY_SECONDS - 1,
-        DUTY_SECONDS,
-        DEADLINE_SECONDS - 1,
-        DEADLINE_SECONDS,
-    ]
-    .map(at)
+    let (duty, deadline) = (at(DUTY_SECONDS), at(DEADLINE_SECONDS));
+    let last = Duration::from_nanos(1);
+    [at(0), duty - last, duty, deadline - last, deadline]
 }
 
 /// The evidence a passed verification returns, and the one a failed last attempt reports.
@@ -482,8 +478,8 @@ struct Report {
 fn trace(nodes: &[Node], mut node: usize, last: String) -> String {
     let mut steps = vec![last];
     while let Some((from, event, t)) = &nodes[node].3 {
-        let seconds = t.duration_since(at(0)).unwrap_or_default().as_secs();
-        steps.push(format!("{event:?} at {seconds} s"));
+        let behind = t.duration_since(at(0)).unwrap_or_default();
+        steps.push(format!("{event:?} at {behind:?}"));
         node = *from;
     }
     steps.reverse();
@@ -525,8 +521,8 @@ fn walk() -> Result<Report, String> {
                 (&after, &out_after),
                 &rules,
             ) {
-                let seconds = t.duration_since(at(0)).unwrap_or_default().as_secs();
-                let last = format!("{event:?} at {seconds} s: {rule}");
+                let behind = t.duration_since(at(0)).unwrap_or_default();
+                let last = format!("{event:?} at {behind:?}: {rule}");
                 return Err(trace(&nodes, next, last));
             }
             if seen.insert(key(&out_after, t, &rules)) {
@@ -592,9 +588,9 @@ fn the_owners_answer_in_the_task_of_the_duty_timer_counts_for_nothing() {
 /// Group 2: a stage's end, or the holder's answer, in the task of the request's timer fails the
 /// stage that was open; an answer comes ahead of the end of its instruction's laying that
 /// failed and behind one that stands, which the record then lists also in the task of the
-/// request's timer, and the answers of one task
-/// keep their order. Rejects an end counted in the deadline's task, and a laying that stands
-/// dropped from `instructions` behind the answer of its task (panel finding C15).
+/// request's timer, and each answer of one task is read. Rejects an end counted in the
+/// deadline's task, a task that reads the first or the last of its answers alone, and a laying
+/// that stands dropped from `instructions` behind the answer of its task (panel finding C15).
 #[test]
 fn a_stages_end_in_the_task_of_the_request_timer_fails_that_stage() {
     let due = Event::Due(Deadline::Request);
@@ -614,7 +610,7 @@ fn a_stages_end_in_the_task_of_the_request_timer_fails_that_stage() {
     let answered = record::task(accepted(), vec![laid(OWNER, false), answer(OWNER)], at(0));
     assert_eq!(answered.answered_by(), Some(OWNER));
     assert_eq!(answered.result(), None);
-    let answers = vec![answer(STRANGER), answer(SUCCESSOR), answer(OWNER)];
+    let answers = vec![answer(STRANGER), answer(OWNER), answer(SUCCESSOR)];
     assert_eq!(
         record::task(accepted(), answers, at(0)).answered_by(),
         Some(OWNER)

@@ -15,6 +15,8 @@
 mod common;
 mod support;
 
+#[path = "stack/driver.rs"]
+mod driver;
 #[path = "stack/record.rs"]
 mod record;
 
