@@ -12,9 +12,12 @@ clock, a file or an engine.
 A change carries a limits' file as its path and its text, and the version it
 expects. Where that is the standing version and the limits' reader takes the
 text, the record takes the next version with the file's limits in one step
-that touches no duty; any other change leaves the record equal, so a version
-never falls and a rollback takes a higher one. `versions` keeps numbers and
-moments and no earlier limits.
+that touches no duty; any other change changes nothing, so a version never
+falls and a rollback takes a higher one. `versions` keeps numbers and moments
+and no earlier limits, and the standing version is its last number. The
+record keeps the limits as the reader gives them and not the file's path and
+text: the ticket that carries the record in a workflow adds its carried form,
+which for the limits is that path and text.
 
 A tell carries a duty's summary. The record keeps, for each open duty, the
 summary of the greatest `authority_version`, then of the greatest `number`;
@@ -22,7 +25,8 @@ an equal or lower one leaves the record equal. A summary with no work state,
 which a closed record alone tells, drops its duty and keeps no numbers, so an
 earlier open tell read behind it stands until the first task at or behind its
 `closes_by`. The record holds no summary at or past that moment, also one
-told in that task.
+told in that task: each transition, a change's among them, drops the duties
+whose `closes_by` its task's time reaches.
 
 The read-out is one pretty JSON object of `version` 0 with a line's end
 behind it: `version`, `allocation_version`, `versions` (each entry's `version`

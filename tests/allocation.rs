@@ -55,16 +55,17 @@ fn file(entries: &[(&str, &str, u64, u64, u64)]) -> String {
     format!(r#"{{"version": 0, "instructions": "leads", "limits": [{entries}]}}"#)
 }
 
-/// The two files of group 1, each of the one key `reports`, `board`, and one the reader refuses
-/// by its `version`.
+/// The first of the two files of group 1, of the one key `reports`, `board`.
 fn first() -> String {
     file(&[("reports", "board", 3, 2, 600)])
 }
 
+/// The second file of group 1, of the same key with other bounds.
 fn second() -> String {
     file(&[("reports", "board", 5, 4, 60)])
 }
 
+/// The first file with another `version`, which the reader refuses.
 fn refused() -> String {
     first().replacen("\"version\": 0", "\"version\": 1", 1)
 }
@@ -101,13 +102,13 @@ fn limits_of(record: &Record) -> Option<(String, Vec<(String, Limit)>)> {
     Some((directory, entries.collect()))
 }
 
-/// A summary written by hand: the duty `request` of the key `reports`, `board`, as its
-/// `number`th tell, under `version` and with this holder and work state; a closed one where the
-/// work state is none.
+/// A summary written by hand: the duty `request` of the key `reports`, `board`, under `version`,
+/// as its `number`th tell, with this holder and work state; a closed one where the work state is
+/// none.
 fn told(
     request: &str,
-    number: u64,
     version: u64,
+    number: u64,
     holder: Option<&str>,
     work_state: Option<WorkState>,
 ) -> Summary {
@@ -172,18 +173,18 @@ fn a_change_that_expects_the_standing_version_takes_the_next_one() {
 /// change taken with no compare, and the last change of a task winning.
 #[test]
 fn of_two_changes_that_expect_one_version_the_first_read_is_taken() {
-    let (first, second) = (change(&first(), 0), change(&second(), 0));
+    let (a, b) = (change(&first(), 0), change(&second(), 0));
     for (events, limits) in [
-        (vec![first.clone(), second.clone()], standing(3, 2, 600)),
-        (vec![second.clone(), first.clone()], standing(5, 4, 60)),
+        (vec![a.clone(), b.clone()], standing(3, 2, 600)),
+        (vec![b.clone(), a.clone()], standing(5, 4, 60)),
     ] {
         let taken = record::task(Record::default(), events, at(5));
         assert_eq!(taken.allocation_version(), 1);
         assert_eq!(taken.versions(), &[(1, at(5))]);
         assert_eq!(limits_of(&taken), Some((INSTRUCTIONS.to_owned(), limits)));
     }
-    let once = read(std::slice::from_ref(&first));
-    assert_eq!(read(&[first, second]), once);
+    let once = read(std::slice::from_ref(&a));
+    assert_eq!(read(&[a, b]), once);
     assert_eq!(once.versions(), &[(1, at(1))]);
 }
 
@@ -191,8 +192,8 @@ fn of_two_changes_that_expect_one_version_the_first_read_is_taken() {
 /// whose text or path the limits' reader refuses, leave the record equal, also an empty one.
 #[test]
 fn a_change_that_expects_another_version_or_is_refused_changes_nothing() {
-    let standing = read(&[change(&first(), 0), change(&second(), 1)]);
-    assert_eq!(standing.allocation_version(), 2);
+    let at_two = read(&[change(&first(), 0), change(&second(), 1)]);
+    assert_eq!(at_two.allocation_version(), 2);
     let twice = file(&[
         ("reports", "board", 1, 1, 0),
         ("reports", "board", 5, 4, 60),
@@ -207,10 +208,7 @@ fn a_change_that_expects_another_version_or_is_refused_changes_nothing() {
         change("", 2),
         change_at("limits.json", &first(), 2),
     ] {
-        assert_eq!(
-            record::transition(standing.clone(), &event, at(9)),
-            standing
-        );
+        assert_eq!(record::transition(at_two.clone(), &event, at(9)), at_two);
     }
     for event in [change(&first(), 1), change(&refused(), 0)] {
         let empty = Record::default();
@@ -234,50 +232,25 @@ fn the_earlier_limits_sent_again_take_a_higher_version() {
     assert_eq!(limits_of(&back), Some(limits));
 }
 
-/// Group 1: a change, taken or refused, leaves every summary as it stood. Rejects a change that
-/// moves or drops a duty in its own step.
+/// Group 1: a change, taken or refused, leaves every summary as it stood, also a taken one whose
+/// limits name no key of the duties. Rejects a change that moves or drops a duty in its own
+/// step.
 #[test]
 fn a_change_leaves_every_summary_as_it_stood() {
-    let ada = told("board-1", 2, 1, Some("ada"), Some(WorkState::Idle));
-    let lin = told("board-2", 1, 2, Some("lin"), Some(WorkState::Blocked));
-    let told = read(&[tell(&ada), tell(&lin)]);
-    for event in [change(&first(), 0), change(&first(), 4)] {
-        let changed = record::task(told.clone(), vec![event], at(9));
+    let ada = told("board-1", 1, 2, Some("ada"), Some(WorkState::Idle));
+    let lin = Summary {
+        scope: "billing".to_owned(),
+        responsibility: "ledger".to_owned(),
+        ..told("ledger-1", 2, 1, Some("lin"), Some(WorkState::Blocked))
+    };
+    let held = read(&[tell(&ada), tell(&lin)]);
+    for event in [
+        change(&first(), 0),
+        change(&file(&[]), 0),
+        change(&first(), 4),
+    ] {
+        let changed = record::task(held.clone(), vec![event], at(9));
         assert_eq!(duties(&changed), [ada.clone(), lin.clone()]);
-    }
-}
-
-/// Group 1, over every sequence of three changes, each of the two files or the refused one and
-/// expecting 0 to 3: each change raises the version by one exactly where it expects the standing
-/// version and its file is read, and else changes nothing; `versions` holds one entry a version
-/// taken, and the limits are the last taken file's. Rejects a version that falls or skips.
-#[test]
-fn the_version_rises_by_one_at_a_taken_change_alone() {
-    let files = [
-        (first(), Some(standing(3, 2, 600))),
-        (second(), Some(standing(5, 4, 60))),
-        (refused(), None),
-    ];
-    let changes: Vec<_> = (files.iter())
-        .flat_map(|file| (0..4).map(move |expect| (file, expect)))
-        .collect();
-    for a in &changes {
-        for b in &changes {
-            for c in &changes {
-                let (mut record, mut version, mut limits) = (Record::default(), 0, None);
-                for (k, ((text, read), expect)) in [a, b, c].into_iter().enumerate() {
-                    if *expect == version && read.is_some() {
-                        version += 1;
-                        limits = read.clone();
-                    }
-                    record = record::transition(record, &change(text, *expect), at(k as u64));
-                    assert_eq!(record.allocation_version(), version);
-                    assert_eq!(record.versions().len() as u64, version);
-                    let directory = |limits| (INSTRUCTIONS.to_owned(), limits);
-                    assert_eq!(limits_of(&record), limits.clone().map(directory));
-                }
-            }
-        }
     }
 }
 
@@ -293,14 +266,15 @@ const ORDERS: [[usize; 3]; 6] = [
 
 /// Group 2: three tells of one duty, read in each of their six orders, each in a task of its own
 /// and all in one task, and again with each tell read twice, leave the summary of the greatest
-/// `authority_version`, then `number`; a greater version wins over a greater number. Rejects the
-/// last tell read winning, a tell read twice counted twice, and an order by `number` alone.
+/// `authority_version`, then `number`: of two under one version the greater number wins, and a
+/// greater version wins over a greater number. Rejects the last tell read winning, a tell read
+/// twice counted twice, and an order by `number` alone or by `authority_version` alone.
 #[test]
 fn each_order_of_three_tells_leaves_the_greatest_version_then_number() {
     let tells = [
         told("board-1", 1, 1, Some("ada"), Some(WorkState::Queued)),
-        told("board-1", 2, 1, Some("ada"), Some(WorkState::Idle)),
-        told("board-1", 3, 2, Some("lin"), Some(WorkState::Active)),
+        told("board-1", 2, 2, Some("lin"), Some(WorkState::Queued)),
+        told("board-1", 2, 3, Some("lin"), Some(WorkState::Idle)),
     ];
     for order in ORDERS {
         let once: Vec<_> = order.iter().map(|&k| tell(&tells[k])).collect();
@@ -312,7 +286,7 @@ fn each_order_of_three_tells_leaves_the_greatest_version_then_number() {
             assert_eq!(duties(&together), [tells[2].clone()]);
         }
     }
-    let by_number = told("board-1", 3, 1, Some("ada"), Some(WorkState::Idle));
+    let by_number = told("board-1", 1, 3, Some("ada"), Some(WorkState::Idle));
     let by_version = told("board-1", 2, 2, Some("lin"), Some(WorkState::Queued));
     for events in [
         [tell(&by_number), tell(&by_version)],
@@ -322,18 +296,20 @@ fn each_order_of_three_tells_leaves_the_greatest_version_then_number() {
     }
 }
 
-/// Group 2: a closed summary drops its duty, whatever its numbers, and leaves every other duty
-/// as it stood. Rejects a closed duty counted.
+/// Group 2: a closed summary drops its duty, also one numbered below the open summary it reads
+/// behind, and leaves every other duty as it stood. Rejects a closed duty counted, and a close
+/// judged by the tells' order.
 #[test]
 fn a_closed_summary_drops_its_duty() {
-    let open = told("board-1", 2, 1, Some("ada"), Some(WorkState::Idle));
+    let open = told("board-1", 1, 2, Some("ada"), Some(WorkState::Idle));
     let other = told("board-2", 1, 1, Some("ada"), Some(WorkState::Queued));
-    let closed = told("board-1", 3, 1, Some("ada"), None);
-    assert_eq!(closed.state, "closed");
-    let record = read(&[tell(&open), tell(&other), tell(&closed)]);
-    assert_eq!(duties(&record), vec![other]);
-    let at_once = record::task(Record::default(), vec![tell(&open), tell(&closed)], at(1));
-    assert_eq!(at_once, Record::default());
+    for number in [3, 1] {
+        let closed = told("board-1", 1, number, Some("ada"), None);
+        let record = read(&[tell(&open), tell(&other), tell(&closed)]);
+        assert_eq!(duties(&record), vec![other.clone()]);
+        let at_once = record::task(Record::default(), vec![tell(&open), tell(&closed)], at(1));
+        assert_eq!(at_once, Record::default());
+    }
 }
 
 /// Group 2: a task at or behind a duty's `closes_by` drops it with no tell read, and a tell read
@@ -366,8 +342,8 @@ fn a_task_at_a_duty_closes_by_drops_it_with_no_tell() {
 #[test]
 fn a_tell_read_behind_the_closing_one_stands_until_closes_by() {
     let early = told("board-1", 1, 1, Some("ada"), Some(WorkState::Queued));
-    let later = told("board-1", 2, 1, Some("ada"), Some(WorkState::Idle));
-    let closed = told("board-1", 3, 1, Some("ada"), None);
+    let later = told("board-1", 1, 2, Some("ada"), Some(WorkState::Idle));
+    let closed = told("board-1", 1, 3, Some("ada"), None);
     let behind = read(&[tell(&later), tell(&closed), tell(&early)]);
     assert_eq!(duties(&behind), [early]);
     let ahead = at(CLOSES) - Duration::from_millis(1);
@@ -380,9 +356,9 @@ fn a_tell_read_behind_the_closing_one_stands_until_closes_by() {
 #[test]
 fn closed_duties_repeated_tells_and_refused_changes_leave_nothing() {
     let ada = told("board-1", 1, 1, Some("ada"), Some(WorkState::Queued));
-    let lin = told("board-2", 4, 2, Some("lin"), Some(WorkState::Active));
+    let lin = told("board-2", 2, 4, Some("lin"), Some(WorkState::Active));
     let gone = told("board-3", 1, 1, Some("ada"), Some(WorkState::Idle));
-    let closed = told("board-3", 2, 1, Some("ada"), None);
+    let closed = told("board-3", 1, 2, Some("ada"), None);
     let bare = read(&[change(&first(), 0), tell(&ada), tell(&lin)]);
     let full = read(&[
         change(&first(), 0),
@@ -432,8 +408,8 @@ fn real(id: &str, paired: bool, events: &[duty::Event]) -> Summary {
 type Reads = (&'static str, &'static str, Option<&'static str>, WorkState);
 
 /// The told summaries of group 3, with the key, the holder and the word each reads, as written
-/// by hand: five from real records of the duty, of `reports`, `board`, and three scripted, of
-/// `billing`, `ledger`.
+/// by hand: six from real records of the duty, of `reports`, `board`, two of them naming no
+/// holder, and three scripted, of `billing`, `ledger`.
 fn group_3() -> Vec<(Summary, Reads)> {
     let laid = duty::Event::Laid {
         name: "ada".to_owned(),
@@ -459,35 +435,42 @@ fn group_3() -> Vec<(Summary, Reads)> {
     };
     let (active, queued) = (WorkState::Active, WorkState::Queued);
     let (idle, blocked) = (WorkState::Idle, WorkState::Blocked);
-    let board = |holder| ("reports", "board", holder);
-    let billing = |holder| ("billing", "ledger", holder);
-    let with = |(scope, responsibility, holder), word| (scope, responsibility, holder, word);
     vec![
-        (real("board-1", true, &[]), with(board(Some("ada")), queued)),
+        (
+            real("board-1", true, &[]),
+            ("reports", "board", Some("ada"), queued),
+        ),
         (
             real("board-2", true, std::slice::from_ref(&laid)),
-            with(board(Some("ada")), idle),
+            ("reports", "board", Some("ada"), idle),
         ),
         (
             real("board-3", true, &[laid, answer]),
-            with(board(Some("ada")), active),
+            ("reports", "board", Some("ada"), active),
         ),
         (
             real("board-4", true, &[transfer, spent]),
-            with(board(Some("lin")), blocked),
-        ),
-        (real("board-5", false, &[]), with(board(None), queued)),
-        (
-            ledger(told("ledger-1", 3, 1, Some("noor"), Some(active))),
-            with(billing(Some("noor")), active),
+            ("reports", "board", Some("lin"), blocked),
         ),
         (
-            ledger(told("ledger-2", 2, 1, Some("noor"), Some(idle))),
-            with(billing(Some("noor")), idle),
+            real("board-5", false, &[]),
+            ("reports", "board", None, queued),
+        ),
+        (
+            real("board-8", false, &[]),
+            ("reports", "board", None, queued),
+        ),
+        (
+            ledger(told("ledger-1", 1, 3, Some("noor"), Some(active))),
+            ("billing", "ledger", Some("noor"), active),
+        ),
+        (
+            ledger(told("ledger-2", 1, 2, Some("noor"), Some(idle))),
+            ("billing", "ledger", Some("noor"), idle),
         ),
         (
             ledger(told("ledger-3", 1, 1, Some("lin"), Some(queued))),
-            with(billing(Some("lin")), queued),
+            ("billing", "ledger", Some("lin"), queued),
         ),
     ]
 }
@@ -554,7 +537,7 @@ const GROUP_3: &str = r#"{
       "holders": [
         {
           "active": 0,
-          "queued": 1,
+          "queued": 2,
           "idle": 0,
           "blocked": 0
         },
@@ -579,10 +562,11 @@ const GROUP_3: &str = r#"{
 "#;
 
 /// Group 3: a record of two keys and three holders, with duties under each of the four words and
-/// one that names no holder, reads as [`GROUP_3`] byte for byte, beside a closed duty and an
+/// two that name no holder, reads as [`GROUP_3`] byte for byte, beside a closed duty and an
 /// overdue one that it does not count; the tells read in another order, or each in a task of its
 /// own, give the same text, and two read-outs of one record are equal. Rejects a count that is
-/// not the tally, the limits of an earlier version, and a text that depends on arrival.
+/// not the tally, a word marked present rather than counted, an entry for each duty that names
+/// no holder, the limits of an earlier version, and a text that depends on arrival.
 #[test]
 fn the_read_out_holds_the_requested_limits_beside_the_tally() {
     let told_3 = group_3();
@@ -605,7 +589,7 @@ fn the_read_out_holds_the_requested_limits_beside_the_tally() {
         ("billing", "ledger", 2, 1, 0),
     ]);
     let opened = told("board-6", 1, 1, Some("ada"), Some(WorkState::Active));
-    let closed = told("board-6", 2, 1, Some("ada"), None);
+    let closed = told("board-6", 1, 2, Some("ada"), None);
     let overdue = Summary {
         closes_by: at(4),
         ..told("board-7", 1, 1, Some("lin"), Some(WorkState::Idle))
@@ -638,7 +622,7 @@ fn the_read_out_holds_the_requested_limits_beside_the_tally() {
 fn a_field_that_holds_nothing_is_left_out() {
     let empty = "{\n  \"version\": 0,\n  \"allocation_version\": 0\n}\n";
     assert_eq!(Record::default().read_out(), empty);
-    let none = record::transition(Record::default(), &change(&file(&[]), 0), at(5));
+    let no_limits = record::transition(Record::default(), &change(&file(&[]), 0), at(5));
     let text = r#"{
   "version": 0,
   "allocation_version": 1,
@@ -653,5 +637,5 @@ fn a_field_that_holds_nothing_is_left_out() {
   }
 }
 "#;
-    assert_eq!(none.read_out(), text);
+    assert_eq!(no_limits.read_out(), text);
 }

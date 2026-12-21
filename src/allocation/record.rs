@@ -29,8 +29,8 @@ const VERSION: u64 = 0;
 /// What reaches the allocation's record: a change of the limits or a duty's tell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// A change to the limits' file of this absolute path and this text, which expects the
-    /// record to stand at the version `expect`.
+    /// A change to the limits' file of this path and this text, which expects the record to
+    /// stand at the version `expect`; the limits' reader refuses a path that is not absolute.
     Change {
         path: String,
         text: String,
@@ -57,10 +57,8 @@ impl Event {
 /// alone. Each moment in it is the time of the task that took its change.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Record {
-    /// The standing version: 0 until a change is taken.
-    allocation_version: u64,
-    /// Each version the record took, with the moment of its task, in order. It keeps no earlier
-    /// limits.
+    /// Each version the record took, with the moment of its task, in order; the last one
+    /// stands. It keeps no earlier limits.
     versions: Vec<(u64, SystemTime)>,
     /// The limits that stand; none at version 0.
     requested: Option<Limits>,
@@ -69,9 +67,9 @@ pub struct Record {
 }
 
 impl Record {
-    /// The standing version: 0 until a change is taken.
+    /// The standing version: the last one the record took, and 0 until a change is taken.
     pub fn allocation_version(&self) -> u64 {
-        self.allocation_version
+        self.versions.last().map_or(0, |&(version, _)| version)
     }
 
     /// Each version the record took, its number with the moment of its task, in order.
@@ -98,11 +96,12 @@ impl Record {
     /// entry that names none; so the text is a function of the record alone, and two read-outs of
     /// one record are equal byte for byte. It lists no single duty.
     pub fn read_out(&self) -> String {
+        // A duty that names no holder is keyed by `None`, which orders ahead of every name.
         let mut actual: BTreeMap<(&str, &str), BTreeMap<Option<&str>, Counts>> = BTreeMap::new();
         for duty in self.duties.values() {
             let key = (duty.scope.as_str(), duty.responsibility.as_str());
-            let holder = actual.entry(key).or_default();
-            let counts = holder.entry(duty.holder.as_deref()).or_default();
+            let holders = actual.entry(key).or_default();
+            let counts = holders.entry(duty.holder.as_deref()).or_default();
             match duty.work_state {
                 Some(WorkState::Active) => counts.active += 1,
                 Some(WorkState::Queued) => counts.queued += 1,
@@ -114,7 +113,7 @@ impl Record {
         }
         let out = ReadOut {
             version: VERSION,
-            allocation_version: self.allocation_version,
+            allocation_version: self.allocation_version(),
             versions: (self.versions.iter())
                 .map(|&(version, at)| Taken {
                     version,
@@ -156,18 +155,18 @@ impl Record {
 }
 
 /// The record behind `event`, which reached it in a task at the workflow's time `at`, and behind
-/// the duties' deadlines that `at` reaches. A change that expects the standing version and whose
-/// text the limits' reader takes sets the next version, at `at`, with the file's limits, and
-/// touches no duty; another change leaves the record equal. A tell whose summary is closed (it
-/// names no work state, as a closed record's alone does) drops its duty; another one stands where
-/// the record holds no summary of its duty or one of a lower `authority_version`, or of the same
-/// and a lower `number`, and else leaves the record equal. So a tell read twice, or behind a later
-/// one, changes nothing.
+/// the duties' deadlines that `at` reaches, which drop each duty whose `closes_by` it reaches
+/// whatever the event. A change that expects the standing version and whose text the limits'
+/// reader takes sets the next version, at `at`, with the file's limits, and touches no duty;
+/// another change changes nothing. A tell whose summary is closed (it names no work state, as a
+/// closed record's alone does) drops its duty; another one stands where the record holds no
+/// summary of its duty or one of a lower `authority_version`, or of the same and a lower
+/// `number`, and else changes nothing. So a tell read twice, or behind a later one, changes
+/// nothing.
 pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
     match event {
-        Event::Change { path, text, expect } if *expect == record.allocation_version => {
+        Event::Change { path, text, expect } if *expect == record.allocation_version() => {
             if let (Some(next), Ok(limits)) = (expect.checked_add(1), Limits::parse(path, text)) {
-                record.allocation_version = next;
                 record.versions.push((next, at));
                 record.requested = Some(limits);
             }
@@ -180,7 +179,9 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
             let order = |s: &Summary| (s.authority_version, s.number);
             let held = record.duties.get(&summary.request);
             if held.is_none_or(|held| order(held) < order(summary)) {
-                (record.duties).insert(summary.request.clone(), summary.clone());
+                record
+                    .duties
+                    .insert(summary.request.clone(), summary.clone());
             }
         }
     }
