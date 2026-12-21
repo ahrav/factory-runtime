@@ -166,5 +166,6 @@ completions a second fall under 0.9 of the rate or the queue delay's p95 passes 
   its own.
 - A change of what the harness calls or reads changes the harness in the same pull request.
 - `./check.sh` with no argument runs the short form among the ignored tests: 5 updates at once
-  on one worker through the harness's code, read for correctness alone. It holds each
-  revision's harness to its own runtime, which a comparison rests on.
+  on one worker through the harness's code, read for correctness and for what the run leaves
+  behind, and for no figure. It holds each revision's harness to its own runtime, which a
+  comparison rests on.
