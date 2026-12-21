@@ -16,22 +16,26 @@ use temporalio_sdk::ApplicationFailure;
 use super::ACTIVITY_TIMEOUT;
 use crate::update::record::Reading;
 use crate::update::{
-    applier_instruction, assignment_instruction, deepest_standing, publish_once, run, sync,
-    verifier_instruction, Durable, FormatError, Request, RequestFile, RunError, Stage,
-    UpdateResult, APPLY, VERIFY,
+    applier_instruction, assignment_instruction, deepest_standing, publish_once, replace, run,
+    stated_authority, sync, verifier_instruction, Durable, FormatError, Holders, Holding, Request,
+    RequestFile, RunError, Stage, UpdateResult, APPLY, VERIFY,
 };
 
-/// The activities, with the two commands the worker runs them on.
+/// The activities, with the two commands the worker runs them on and the holders file it read
+/// at its start, the default where it was given none.
 pub struct Activities {
     apply: Vec<String>,
     verify: Vec<String>,
+    holders: Holders,
 }
 
-/// The input of [`Activities::assign`]: the request's file and the name of its present owner.
+/// The input of [`Activities::assign`]: the request's file, and the name of the duty's holder
+/// with the authority version it holds.
 #[derive(Serialize, Deserialize)]
 pub struct Assignment {
     pub(super) file: RequestFile,
     pub(super) name: String,
+    pub(super) version: u64,
 }
 
 /// The input of [`Activities::reply`]: how the update ended.
@@ -44,26 +48,49 @@ pub struct Reply {
 }
 
 impl Activities {
-    /// The worker takes `apply` and `verify` as command argument vectors.
-    pub fn new(apply: Vec<String>, verify: Vec<String>) -> Self {
-        Activities { apply, verify }
+    /// The worker takes `apply` and `verify` as command argument vectors, and the holders file
+    /// it read.
+    pub fn new(apply: Vec<String>, verify: Vec<String>, holders: Holders) -> Self {
+        Activities {
+            apply,
+            verify,
+            holders,
+        }
     }
 }
 
 #[activities]
 impl Activities {
+    /// Resolves the request's address to the holding that the worker's holders file names for
+    /// it. Where the file names none, a worker given no file among them, it fails with no
+    /// further attempt: no holder can answer, and waiting changes nothing. It reads the request
+    /// by the one reader and touches no file.
+    #[activity]
+    pub fn resolve(
+        self: Arc<Self>,
+        _ctx: ActivityContext,
+        file: RequestFile,
+    ) -> Result<Holding, ActivityError> {
+        let request = Request::parse(file)?;
+        let (scope, responsibility) = (request.scope(), request.responsibility());
+        let found = self.holders.holding(scope, responsibility).cloned();
+        found.ok_or_else(|| {
+            let missing = format!(
+                "the worker's holders file names no holder of scope {scope} and responsibility \
+                 {responsibility}"
+            );
+            ActivityError::application(ApplicationFailure::non_retryable(missing))
+        })
+    }
+
+    /// Lays the instruction of the holder the record names: the owner, the successor, or another
+    /// name a transfer took.
     #[activity]
     pub fn assign(_ctx: ActivityContext, input: Assignment) -> Result<(), ActivityError> {
         let request = &admit(input.file)?;
-        if input.name != request.owner() && input.name != request.successor() {
-            let refused = format!("{} is neither the owner nor the successor", input.name);
-            return Err(ActivityError::application(
-                ApplicationFailure::non_retryable(refused),
-            ));
-        }
         let path = request.instruction(&input.name);
-        owner_directory(&path)?;
-        Ok(lay_instruction(request, &input.name)?)
+        holder_directory(&path)?;
+        Ok(lay_instruction(request, &input.name, input.version)?)
     }
 
     #[activity]
@@ -104,10 +131,11 @@ impl Activities {
 /// it; where the result's directory did not stand at the start, it syncs on up to the deepest
 /// directory that did. The publication then syncs the instruction's content and its directory.
 /// `Ok` means that the instruction was visible and that each of those syncs returned 0 in this
-/// call. The directories it creates take the request's directory mode as one lookup ahead of
-/// their create call reads it, and the instruction its file mode as a lookup behind the syncs,
-/// ahead of the publication, reads it.
-fn lay_instruction(request: &Request, name: &str) -> Result<(), FormatError> {
+/// call. The instruction states `version`, the authority version that `name` holds. The
+/// directories it creates take the request's directory mode as one lookup ahead of their create
+/// call reads it, and the instruction its file mode as a lookup behind the syncs, ahead of the
+/// publication, reads it.
+fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), FormatError> {
     let stood = deepest_standing(request.beside());
     let path = request.instruction(name);
     let owner = path.parent().unwrap_or(Path::new("/"));
@@ -120,7 +148,8 @@ fn lay_instruction(request: &Request, name: &str) -> Result<(), FormatError> {
         upto: &stood,
     })?;
     let (files, _) = request.modes();
-    lay(&path, &assignment_instruction(request, name), files)
+    let own = |version| assignment_instruction(request, name, version);
+    lay(&path, &own, version, files)
 }
 
 /// Writes `result` for `request`. Where the result's directory did not stand at the start, it
@@ -281,7 +310,7 @@ fn admit(file: RequestFile) -> Result<Request, FormatError> {
 
 /// The activity reports a non-retryable failure if the directory of the instruction file
 /// `instruction`, `assignments/<name>`, or the `assignments` directory above it is a link.
-fn owner_directory(instruction: &Path) -> Result<(), ActivityError> {
+fn holder_directory(instruction: &Path) -> Result<(), ActivityError> {
     let owner = instruction.parent().unwrap_or(Path::new("/"));
     for dir in [owner.parent().unwrap_or(owner), owner] {
         refuse_link(dir)?;
@@ -308,12 +337,40 @@ fn stage_directory(request: &Request, stage: &str) -> Result<PathBuf, ActivityEr
     Ok(runs.join(stage))
 }
 
-/// `lay` publishes the instruction once, by the result writer's publication: an existing file at
-/// `path` whose bytes match `text.as_bytes()` counts as laid, another entry stays and is refused,
-/// a failed read of a file that stands there is reported by the read's error, and the file and
-/// its directory are synced before `Ok(())`. The directory of `path` must stand.
-fn lay(path: &Path, text: &str, mode: u32) -> Result<(), FormatError> {
-    publish_once(path, text, mode, &|bytes| bytes == text.as_bytes())
+/// `lay` publishes `own(version)`, this request's instruction for this holder, once, by the
+/// result writer's publication: an existing file at `path` with its bytes counts as laid and
+/// stays; a regular file whose bytes are exactly `own(n)` for the lower version `n` it states is
+/// replaced; every other entry, a file that states a higher version among them, stays and is
+/// refused; a failed read of a file that stands there is reported by the read's error, and the
+/// file and its directory are synced before `Ok(())`. The layings of one name take turns under a
+/// lock of its directory, so a late laying of a lower version that read a lower one cannot
+/// rename its file over a later version's. The directory of `path` must stand. The file this
+/// call creates, at `path` or in the place of a lower version's, is created at `mode`.
+fn lay(
+    path: &Path,
+    own: &dyn Fn(u64) -> String,
+    version: u64,
+    mode: u32,
+) -> Result<(), FormatError> {
+    let parent = path.parent().unwrap_or(Path::new("/"));
+    let turn = fs::File::open(parent).and_then(|dir| dir.lock().map(|()| dir));
+    let _turn = turn.map_err(|e| FormatError::io(parent, e))?;
+    let text = own(version);
+    // The earlier instruction of this request for this holder: its exact bytes at the version it
+    // states, a lower one. Another request's file of the same id, or any other file, is not.
+    let earlier = |bytes: &[u8]| {
+        let stated = stated_authority(&String::from_utf8_lossy(bytes));
+        stated.is_some_and(|n| n < version && bytes == own(n).as_bytes())
+    };
+    match publish_once(path, &text, mode, &|bytes| bytes == text.as_bytes()) {
+        Err(FormatError::Stands { .. })
+            if fs::symlink_metadata(path).is_ok_and(|entry| entry.is_file())
+                && fs::read(path).is_ok_and(|bytes| earlier(&bytes)) =>
+        {
+            replace(path, &text, mode)
+        }
+        laid => laid,
+    }
 }
 
 #[cfg(test)]
@@ -324,8 +381,8 @@ mod tests {
     use super::*;
 
     /// [`super::lay`] at the mode of a file for no request.
-    fn lay(path: &Path, text: &str) -> Result<(), FormatError> {
-        super::lay(path, text, 0o600)
+    fn lay(path: &Path, own: &dyn Fn(u64) -> String, version: u64) -> Result<(), FormatError> {
+        super::lay(path, own, version, 0o600)
     }
 
     #[test]
@@ -335,9 +392,9 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         fs::create_dir(dir.join("elsewhere")).unwrap();
         let instruction = dir.join("assignments").join("ada").join("update-7.md");
-        owner_directory(&instruction).unwrap();
+        holder_directory(&instruction).unwrap();
         std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("assignments")).unwrap();
-        let refused = owner_directory(&instruction).expect_err("a link at assignments");
+        let refused = holder_directory(&instruction).expect_err("a link at assignments");
         assert!(format!("{refused:?}").contains("is a link"), "{refused:?}");
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -387,7 +444,8 @@ mod tests {
     fn request_in(dir: &Path, result: &str) -> Request {
         let file = dir.join("request.json");
         let text = format!(
-            r#"{{"version": 0, "id": "update-7", "target": "board", "change": "Add a row",
+            r#"{{"version": 0, "id": "update-7", "scope": "reports", "responsibility": "board",
+            "target": "board", "change": "Add a row",
             "owner": "ada", "successor": "lin", "duty_deadline_seconds": 5,
             "deadline_seconds": 30, "result": "{result}"}}"#
         );
@@ -457,9 +515,12 @@ mod tests {
     /// under 700, and one that is gone at the creation, or whose path names a directory by then,
     /// gives 600 and 700; each less the bits the umask masks, which a directory made at 777
     /// shows, and the modes handed to the create calls hold no masked bit either. The evidence is
-    /// the command's. Rejects a writer left at the umask's mode, 644 and 755 at umask 022, a
-    /// directory with no owner write for a request at 400, a mode that leaves the umask to the
-    /// kernel, and the bits of an entry that is no regular file (issue #83).
+    /// the command's. The instruction is laid at version 1 and read, then laid at version 2, so
+    /// the file the walk reads is the one created in the first's place. Rejects a writer left at
+    /// the umask's mode, 644 and 755 at umask 022, the replacement of a lower version's
+    /// instruction among them, a directory with no owner write for a request at 400, a mode that
+    /// leaves the umask to the kernel, and the bits of an entry that is no regular file (issue
+    /// #83).
     #[test]
     fn each_entry_made_for_a_request_takes_the_request_files_access_bits() {
         use std::os::unix::fs::PermissionsExt;
@@ -491,7 +552,11 @@ mod tests {
             // The reply comes first here, so that each of the three creates its own directories.
             let result = UpdateResult::of("update-7", Some("ada".into()), Ok("/e.md".into()));
             write_result(&request, &result).unwrap();
-            lay_instruction(&request, "ada").unwrap();
+            lay_instruction(&request, "ada", 1).unwrap();
+            let first = fs::metadata(request.instruction("ada")).unwrap();
+            let first = first.permissions().mode() & 0o7777;
+            lay_instruction(&request, "ada", 2).unwrap();
+            let second = fs::read_to_string(request.instruction("ada")).unwrap();
             run_stage(&command, &request, APPLY, "# Stage\n", identity).unwrap();
             let (mut made, mut left) = ([Vec::new(), Vec::new()], vec![dir.join("x")]);
             while let Some(path) = left.pop() {
@@ -512,6 +577,12 @@ mod tests {
                 "{bits:o}: the modes handed"
             );
             assert_eq!(made[0], [files & kept; 4], "{bits:o}: the files");
+            assert_eq!(
+                first,
+                files & kept,
+                "{bits:o}: the instruction at version 1"
+            );
+            assert!(second.contains("- authority: 2\n"), "{bits:o}: {second}");
             assert_eq!(made[1], [dirs & kept; 8], "{bits:o}: the directories");
             let (file, made, umask) = (made[0][0], made[1][0], !kept & 0o777);
             println!("a request at {bits:o}, umask {umask:03o}: {file:o} and {made:o}");
@@ -534,7 +605,7 @@ mod tests {
         let result = UpdateResult::of("update-7", Some("ada".into()), Ok("/e.md".into()));
         let writes: [&dyn Fn() -> Result<(), FormatError>; 2] =
             [&|| write_result(&request, &result), &|| {
-                lay_instruction(&request, "ada")
+                lay_instruction(&request, "ada", 1)
             }];
         let made = [request.result().to_path_buf(), request.instruction("ada")];
         let modes = [0, 1].map(|n| {
@@ -566,8 +637,8 @@ mod tests {
             .map_err(ActivityError::from)
             .and_then(|_| {
                 let path = request.instruction("ada");
-                owner_directory(&path)?;
-                Ok(lay_instruction(&request, "ada")?)
+                holder_directory(&path)?;
+                Ok(lay_instruction(&request, "ada", 1)?)
             });
         let through = dir.join("elsewhere").join("ada").exists();
         let made = dir.join("sub").exists();
@@ -612,9 +683,10 @@ mod tests {
         std::os::unix::fs::symlink(&sentinel, owner.join("update-7.md.tmp")).unwrap();
         let path = owner.join("update-7.md");
 
-        lay(&path, "# Assignment\n").unwrap();
-        lay(&path, "# Assignment\n").unwrap();
-        lay(&path, "# Another assignment\n").expect_err("other bytes stand at the name");
+        lay(&path, &|_| "# Assignment\n".into(), 1).unwrap();
+        lay(&path, &|_| "# Assignment\n".into(), 1).unwrap();
+        lay(&path, &|_| "# Another assignment\n".into(), 1)
+            .expect_err("other bytes stand at the name");
 
         assert_eq!(fs::read_to_string(&sentinel).unwrap(), "another file\n");
         assert!(path.symlink_metadata().unwrap().file_type().is_file());
@@ -630,7 +702,7 @@ mod tests {
         // it holds the instruction's bytes: the publication lays regular files alone.
         let linked = owner.join("update-8.md");
         std::os::unix::fs::symlink(&sentinel, &linked).unwrap();
-        lay(&linked, "another file\n").expect_err("a link stands at the name");
+        lay(&linked, &|_| "another file\n".into(), 1).expect_err("a link stands at the name");
         assert!(linked.symlink_metadata().unwrap().file_type().is_symlink());
         assert_eq!(fs::read_to_string(&sentinel).unwrap(), "another file\n");
         fs::remove_dir_all(&dir).unwrap();
@@ -653,7 +725,8 @@ mod tests {
             })
             .unwrap();
         let path = dir.join("request.json");
-        let text = r#"{"version": 0, "id": "update-7", "target": "board", "change": "Add a row",
+        let text = r#"{"version": 0, "id": "update-7", "scope": "reports", "responsibility": "board",
+            "target": "board", "change": "Add a row",
             "owner": "mira", "successor": "tomas", "duty_deadline_seconds": 5,
             "deadline_seconds": 30, "result": "result.json"}"#;
         fs::write(&path, text).unwrap();
@@ -661,18 +734,79 @@ mod tests {
             let carried = serde_json::json!({ "path": path.to_str().unwrap(), "text": text });
             serde_json::from_value(carried).unwrap()
         };
-        let read = admit(handed(text)).map(|request| request.owner().to_owned());
+        let read = admit(handed(text)).map(|request| request.pair().map(|p| p.owner.clone()));
         let owner = admit(handed(&text.replace(r#""mira""#, r#""../mira""#)));
         let runs = text.replace(r#""result.json""#, r#""runs""#);
         let named = Request::parse(handed(&runs)).map(|_| ());
         let result = admit(handed(&runs));
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(read.unwrap(), "mira");
+        assert_eq!(read.unwrap().as_deref(), Some("mira"));
         for (refused, field) in [(owner, "owner"), (result, "result")] {
             let refused = refused.expect_err(field);
             assert_eq!(refused.field(), Some(field), "{refused}");
         }
         assert!(named.is_ok(), "the reader accepts a result named runs");
+    }
+
+    /// A standing instruction is replaced only where its bytes are this request's own for this
+    /// holder at the lower version they state: the owner's own, laid before the duty went to
+    /// another holder and back, is replaced; another request's of the same id that states a
+    /// lower version, a file that states a higher one, and the request's own of a higher version,
+    /// which a late laying of a lower one meets, stay and the laying is refused (panel
+    /// finding C22), which fails the assignment where the record is still at this version, as
+    /// `tests/transitions.rs` holds for a laying that fails. Rejects the base's laying, which
+    /// judged a standing file by its stated version alone, one that keeps every lower file, and
+    /// one that replaces its own instruction of any other version.
+    #[test]
+    fn lay_replaces_its_own_earlier_instruction_alone() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-ver-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let request = request_in(&dir, "result.json");
+        let path = request.instruction("ada");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let own = |version| assignment_instruction(&request, "ada", version);
+        let other = |version| own(version).replace("Add a row", "Remove a row");
+        lay(&path, &own, 1).unwrap();
+        let back = lay(&path, &own, 3).map(|()| fs::read_to_string(&path).unwrap());
+        fs::write(&path, other(1)).unwrap();
+        let lower = lay(&path, &own, 3).map_err(|e| (e, fs::read_to_string(&path).unwrap()));
+        fs::write(&path, other(5)).unwrap();
+        let higher = lay(&path, &own, 3).map_err(|e| (e, fs::read_to_string(&path).unwrap()));
+        fs::write(&path, own(5)).unwrap();
+        let later = lay(&path, &own, 3).map_err(|e| (e, fs::read_to_string(&path).unwrap()));
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(back.unwrap(), own(3), "the owner's own earlier instruction");
+        for (laid, kept) in [(lower, other(1)), (higher, other(5)), (later, own(5))] {
+            let (refused, standing) = laid.expect_err("no earlier instruction of its own stands");
+            assert!(matches!(refused, FormatError::Stands { .. }), "{refused:?}");
+            assert_eq!(standing, kept);
+        }
+    }
+
+    /// The layings of one name take turns: while another holds the lock of the instruction's
+    /// directory a laying waits and lays nothing, and it lays once that lock is released. Rejects
+    /// a laying with no turn, whose late lower version can rename its file over a higher one
+    /// that came to stand between its read and its publication.
+    #[test]
+    fn lay_waits_its_turn_under_the_lock_of_its_directory() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-turn-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("update-7.md");
+        let turn = fs::File::open(&dir).unwrap();
+        turn.lock().unwrap();
+        let laying = std::thread::spawn({
+            let path = path.clone();
+            move || lay(&path, &|_| "# Assignment\n".into(), 1)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let early = path.exists();
+        turn.unlock().unwrap();
+        let laid = laying.join().unwrap();
+        let stands = fs::read_to_string(&path);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(!early, "the laying did not wait for its turn");
+        laid.unwrap();
+        assert_eq!(stands.unwrap(), "# Assignment\n");
     }
 
     /// A regular file standing at the name that cannot be read is reported by the read's error,
@@ -685,14 +819,15 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let held = dir.join("update-9.md");
         fs::create_dir(&held).unwrap();
-        let stands = lay(&held, "# Assignment\n").expect_err("a directory at the name");
+        let stands =
+            lay(&held, &|_| "# Assignment\n".into(), 1).expect_err("a directory at the name");
         assert!(matches!(&stands, FormatError::Stands { .. }), "{stands:?}");
 
         let path = dir.join("update-8.md");
         fs::write(&path, "# Assignment\n").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
         let readable = fs::read(&path).is_ok();
-        let refused = lay(&path, "# Assignment\n");
+        let refused = lay(&path, &|_| "# Assignment\n".into(), 1);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         fs::remove_dir_all(&dir).unwrap();
         if readable {

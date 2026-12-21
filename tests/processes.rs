@@ -226,22 +226,27 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
 }
 
 #[test]
-fn the_assignment_gives_the_request_the_change_and_the_answer_in_its_own_name() {
+fn the_assignment_gives_the_request_the_change_the_version_and_the_answer_in_its_own_name() {
     let request = Request::read(&example("request.json")).expect("the shipped request reads");
-    for name in ["ada", "lin"] {
-        let instruction = assignment_instruction(&request, name);
+    for (name, version) in [("ada", 1), ("lin", 2), ("kai", 3)] {
+        let instruction = assignment_instruction(&request, name, version);
         let items: Vec<&str> = instruction
             .lines()
             .filter(|line| line.starts_with("- "))
             .collect();
+        let authority = format!("- authority: {version}");
         assert_eq!(
             items,
             [
                 "- request: dashboard-update-1",
                 "- change: Show the count of builds that passed this week",
+                &authority,
             ]
         );
-        let answer = format!("    factory-runtime answer --request dashboard-update-1 --as {name}");
+        let answer = format!(
+            "    factory-runtime answer --request dashboard-update-1 --as {name} --authority \
+             {version}"
+        );
         assert!(
             instruction.lines().any(|line| line == answer),
             "{instruction}"
@@ -715,6 +720,8 @@ fn a_change_with_shell_and_printf_characters_reaches_the_target_as_written() {
         r#"{
   "version": 0,
   "id": "special-1",
+  "scope": "reports",
+  "responsibility": "board",
   "target": "dashboard",
   "change": "  Count 100%s of \"builds\" & a \\n $HOME *  twice ",
   "owner": "ada",
