@@ -681,6 +681,40 @@ impl Record {
             }
             ends.extend(action.ended_at.map(|Moment(at)| (stage, at)));
         }
+        // The actions follow the counted answer and each other (the second round's C9 and C10):
+        // the application opens at the counted answer's moment in its name, a verification at
+        // the passed application's end, each under a version that stood at its start, and a
+        // revision stands on a verification beside the evidence that gives it. A deadline closes a
+        // duty over an open action and ends none.
+        let follows = |(n, action): (usize, &Action)| {
+            let start = action.started_at.0;
+            let placed = match (n, action.kind, counted) {
+                (0, "apply", Some(answer)) => start == answer.at.0 && action.holder == answer.name,
+                (1, "verify", _) => {
+                    actions[0].outcome == "completed"
+                        && actions[0].ended_at == Some(action.started_at)
+                }
+                _ => false,
+            };
+            let under = |v: &Version| {
+                action.holder.as_ref() == Some(&v.holder) && action.version == v.version
+            };
+            let read =
+                action.revision.is_none() || action.kind == "verify" && action.evidence.is_some();
+            placed && read && stood(&record.versions, start).any(under)
+        };
+        let verified = actions
+            .first()
+            .is_none_or(|a| (a.outcome == "completed") == (actions.len() == 2));
+        if counted.is_some() == actions.is_empty()
+            || !verified
+            || !actions.iter().enumerate().all(follows)
+        {
+            let problem = "expected an application in the counted answer's name at its moment, \
+                and behind its passed end alone a verification, each under a version that stood \
+                at its start, with a revision on a verification's evidence alone";
+            return Err(refuse("actions", problem));
+        }
         let ended = match (counted, verification(&actions)) {
             (None, _) => Err((Stage::Assignment, None)),
             (Some(_), None) => Err((Stage::Application, None)),

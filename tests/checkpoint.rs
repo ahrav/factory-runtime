@@ -18,7 +18,7 @@
 //! and end moment disagree, and an action that reads `unknown`. Rejects a read-in that takes a
 //! derived field on trust, and a comparison that is not byte for byte. A duty that a transfer gave
 //! to another name reads out as its history writes it and reads in as itself, and each refusal
-//! holds in the form that the transfer's record gives it. Thirteen kinds of text that
+//! holds in the form that the transfer's record gives it. Two kinds of text that
 //! no history writes are read in today, and the case lists them. The walk of
 //! `tests/transitions.rs` holds the round trip at every record it reaches.
 //!
@@ -1201,8 +1201,8 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
             "actions",
         ),
         (unlaid_awaited, "open"),
-        (counted_awaited, "open"),
-        (applied_awaited, "open"),
+        (counted_awaited, "actions"),
+        (applied_awaited, "actions"),
         (second, "versions"),
         (skipped, "versions"),
         (
@@ -1465,13 +1465,20 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
     }
 }
 
-/// Group 1, the limit of the read-in: thirteen kinds of text that no history of the transition
-/// function writes are read in today, since the read-out writes each back as read and the one
-/// comparison holds it to nothing; what holds a record against such an edit is the manifest's
-/// digest. The three that keep the application open are outside a safe pause, and `next`
-/// refuses them. A change that refuses one of these kinds takes it out of this list on purpose.
+/// Group 1: a record's actions are held to the counted answer and to each other (the second
+/// round's C9 and C10, and the further run's C15 with its four texts). Refused at `actions`,
+/// each: an open application with no action entry, one with no counted answer, and one whose entry
+/// ended; a duty closed at assignment with an ended application, and one with an ended
+/// verification, which printed its revision; a closed duty with a counted answer, a passed
+/// application and no verification; two verifications and no application; an application that
+/// states a revision; an action in another name than its version's, in none, and under a version
+/// that `versions` does not give. Each of the eleven read in ahead of the rule, and the list of
+/// the kinds of text that no history writes named it. Read in, each as itself: a duty that the
+/// request's deadline closed over an open application, and one closed over an open verification,
+/// with the passed and the failed verification, the open application and the transferred duty's
+/// close. Rejects a read-in that takes an action by its own fields alone.
 #[test]
-fn the_read_in_takes_thirteen_kinds_of_text_that_no_history_writes() {
+fn a_records_actions_are_held_to_the_counted_answer_and_to_each_other() {
     let open = list("open", &[REQUEST_TIMER, APPLY]);
     let laid = list("instructions", &[ADA_LAID]);
     let actions = |entries: &[&str]| list("actions", entries);
@@ -1486,60 +1493,63 @@ fn the_read_in_takes_thirteen_kinds_of_text_that_no_history_writes() {
     let verified = verified();
     let acting = "\"holder\": \"ada\",\n      \"version\": 1,\n      \"started_at\"";
     let evidence = "apply/attempt-1/evidence.md\"\n";
+    let refused = [
+        held(&[ADA_COUNTED.into()]),
+        held(&[actions(&[APPLY_OPEN])]),
+        held(&[ADA_COUNTED.into(), actions(&[APPLIED])]),
+        text("closed", "ada", &closed),
+        edited(&verified, &format!(",\n{ADA_COUNTED}"), "").replace(COMPLETED, FAILED_ASSIGNMENT),
+        closed_over_the_application().replace(APPLY_OPEN, APPLIED),
+        edited(&verified, "\"kind\": \"apply\"", "\"kind\": \"verify\""),
+        edited(
+            &verified,
+            evidence,
+            "apply/attempt-1/evidence.md\",\n      \"revision\": \"77\"\n",
+        ),
+        edited(&verified, acting, &acting.replace("ada", "zed")),
+        edited(&verified, acting, "\"version\": 1,\n      \"started_at\""),
+        edited(&verified, acting, &acting.replace('1', "9")),
+    ];
+    for text in refused {
+        let refusal = Record::read_in(&text).expect_err(&text);
+        assert_eq!(refusal.field(), Some("actions"), "{refusal}\n{text}");
+    }
+    let verify_open = "    {\n      \"number\": 2,\n      \"kind\": \"verify\",\n      \
+        \"holder\": \"ada\",\n      \"version\": 1,\n      \
+        \"started_at\": \"2026-01-01T00:00:03.000Z\",\n      \"outcome\": \"open\"\n    }";
+    let over_the_verification = [
+        laid,
+        ADA_COUNTED.into(),
+        actions(&[APPLIED, verify_open]),
+        FAILED_APPLICATION.replace("\"application\"", "\"verification\""),
+    ];
+    for text in [
+        closed_over_the_application(),
+        self::text("closed", "ada", &over_the_verification),
+        verified,
+        failed_verification(),
+        applying(),
+        transferred_verified(),
+    ] {
+        let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(read.read_out(), text);
+    }
+}
+
+/// Group 1, the limit of the read-in: two kinds of text that no history of the transition
+/// function writes are read in today, since the read-out writes each back as read and the one
+/// comparison holds it to nothing; what holds a record against such an edit is the manifest's
+/// digest. Neither changes a line that `next` prints. A change that refuses one of these kinds
+/// takes it out of this list on purpose; the seventeen that the earlier list named and the
+/// read-in refuses now stand, each with its field, in the cases of the transfer's record, of the
+/// instruction's file and of the actions.
+#[test]
+fn the_read_in_takes_two_kinds_of_text_that_no_history_writes() {
+    let verified = verified();
     let kinds = [
-        (
-            "an open application with no action entry",
-            held(&[ADA_COUNTED.into()]),
-            false,
-        ),
-        (
-            "an open application with no counted answer",
-            held(&[actions(&[APPLY_OPEN])]),
-            false,
-        ),
-        (
-            "an open application whose entry ended",
-            held(&[ADA_COUNTED.into(), actions(&[APPLIED])]),
-            false,
-        ),
-        (
-            "a duty closed at assignment with an ended application",
-            text("closed", "ada", &closed),
-            true,
-        ),
         (
             "an action's number other than its place",
             edited(&verified, "\"number\": 1", "\"number\": 5"),
-            true,
-        ),
-        (
-            "an action's holder other than its version's",
-            edited(&verified, acting, &acting.replace("ada", "zed")),
-            true,
-        ),
-        (
-            "an action that states no holder",
-            edited(&verified, acting, "\"version\": 1,\n      \"started_at\""),
-            true,
-        ),
-        (
-            "an action's version that versions does not give",
-            edited(&verified, acting, &acting.replace("1", "9")),
-            true,
-        ),
-        (
-            "an application that states a revision",
-            edited(
-                &verified,
-                evidence,
-                "apply/attempt-1/evidence.md\",\n      \"revision\": \"77\"\n",
-            ),
-            true,
-        ),
-        (
-            "two verifications and no application",
-            edited(&verified, "\"kind\": \"apply\"", "\"kind\": \"verify\""),
-            true,
         ),
         (
             "a counted answer that states a reason",
@@ -1548,22 +1558,10 @@ fn the_read_in_takes_thirteen_kinds_of_text_that_no_history_writes() {
                 "\"verdict\": \"counted\"",
                 "\"verdict\": \"counted\",\n      \"reason\": \"why\"",
             ),
-            true,
-        ),
-        (
-            "a closed duty with a counted answer, an ended application and no verification",
-            closed_over_the_application().replace(APPLY_OPEN, APPLIED),
-            true,
-        ),
-        (
-            "a duty closed at assignment with an ended verification, which prints its revision",
-            edited(&verified, &format!(",\n{ADA_COUNTED}"), "")
-                .replace(COMPLETED, FAILED_ASSIGNMENT),
-            true,
         ),
     ];
-    for (kind, text, paused) in kinds {
+    for (kind, text) in kinds {
         let read = Record::read_in(&text).unwrap_or_else(|e| panic!("read in today: {kind}: {e}"));
-        assert_eq!(record::safe_pause(&read).is_ok(), paused, "{kind}");
+        assert!(record::safe_pause(&read).is_ok(), "{kind}");
     }
 }
