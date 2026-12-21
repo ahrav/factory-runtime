@@ -311,8 +311,9 @@ fn sync_evidence(evidence: &Path, stood: &Path) -> Result<(), FormatError> {
 /// with a retryable failure whose message names the path and that carries no evidence. A run
 /// that wrote no evidence, ran to its limit or failed to run syncs nothing. The command runs in
 /// the worker's working directory, and the stage's directory holds the attempt's files. The
-/// limit `limit`, which the activities give as `ACTIVITY_TIMEOUT`, bounds the command alone: the
-/// runner stops it there. The syncs behind the command have no bound of their own. `bound` is
+/// limit `limit`, which the activities give as `ACTIVITY_TIMEOUT`, less the time that [`ridden`]
+/// rode out ahead of the start, bounds the command alone: the runner stops it there. The syncs
+/// behind the command have no bound of their own. `bound` is
 /// the attempt's, which the activities take from the engine's context of the attempt.
 ///
 /// The engine keeps a failure's message in the update's history, which every client of the
@@ -406,7 +407,7 @@ fn staged(
 ) -> Result<Result<PathBuf, RunError>, ActivityError> {
     let dir = stage_directory(request, stage)?;
     let stood = deepest_standing(request.beside());
-    match ridden(bound, || run(command, instruction, &dir, limit)) {
+    match ridden(bound, limit, |left| run(command, instruction, &dir, left)) {
         Ok(evidence) => {
             sync_evidence(&evidence, &stood)?;
             Ok(Ok(evidence))
@@ -453,13 +454,17 @@ struct Bound<'a> {
 /// started, so nothing is repeated, the attempt's heartbeat goes on meanwhile, and no command
 /// starts behind an attempt that the engine let go. Any other end, and the last such refusal, are
 /// the stage's: an error that no further try changes, as a name too long for the file system or
-/// a command that cannot start, ends the attempt at once with the runner's report.
+/// a command that cannot start, ends the attempt at once with the runner's report. `run` takes
+/// the command's limit, `limit` less the time ridden out, so a command that starts behind a
+/// riding-out is stopped where the attempt's own 60 seconds end.
 fn ridden(
     bound: Option<Bound<'_>>,
-    mut run: impl FnMut() -> Result<PathBuf, RunError>,
+    limit: Duration,
+    mut run: impl FnMut(Duration) -> Result<PathBuf, RunError>,
 ) -> Result<PathBuf, RunError> {
+    let begun = std::time::Instant::now();
     loop {
-        let ended = run();
+        let ended = run(limit.saturating_sub(begun.elapsed()));
         let unstarted = match &ended {
             Err(RunError::Io(error)) => curable(error),
             Err(RunError::Unavailable(_)) => true,
@@ -843,6 +848,8 @@ mod tests {
     /// 2.5 seconds on: tried twice. Rejects such a refusal that ends the attempt at once, and one
     /// made in the last second ahead of the attempt's bound, whose report can reach the engine
     /// behind it, which then ends the attempt with no report (the lane's review, finding 2). The
+    /// command behind the two refusals has its limit less the 2 seconds ridden out; rejects a
+    /// command that keeps its whole 60 seconds behind them, past its attempt's (finding 3). The
     /// refusals are made here; `tests/start_refused.rs` holds the runner's.
     #[test]
     fn a_start_refused_for_want_of_a_resource_is_tried_again() {
@@ -853,17 +860,19 @@ mod tests {
         let command = noted(&dir, 0);
         let wanting = || RunError::Unavailable(std::io::Error::from_raw_os_error(11));
         let mut refusals = 2;
-        let ran = ridden(held(10_000), || {
+        let mut given = ACTIVITY_TIMEOUT;
+        let ran = ridden(held(10_000), ACTIVITY_TIMEOUT, |left| {
             if refusals > 0 {
                 refusals -= 1;
                 return Err(wanting());
             }
-            run(&command, "", &stage, ACTIVITY_TIMEOUT)
+            given = left;
+            run(&command, "", &stage, left)
         });
         let started = starts(&dir);
         let mut tries = 0;
         let bound = held(2500);
-        let spent = ridden(bound, || {
+        let spent = ridden(bound, ACTIVITY_TIMEOUT, |_| {
             tries += 1;
             Err(wanting())
         });
@@ -872,7 +881,11 @@ mod tests {
         assert_eq!((ran.is_ok(), refusals, started), (true, 0, 1));
         assert!(matches!(spent, Err(RunError::Unavailable(_))), "{spent:?}");
         assert_eq!(tries, 2, "the tries ahead of the bound");
-        assert!(ahead.as_ref().is_ok_and(|a| *a >= MAKING_AGAIN), "{ahead:?}");
+        assert!(
+            ahead.as_ref().is_ok_and(|a| *a >= MAKING_AGAIN),
+            "{ahead:?}"
+        );
+        assert!(given <= ACTIVITY_TIMEOUT - 2 * MAKING_AGAIN, "{given:?}");
     }
 
     /// The bound of an attempt `millis` milliseconds on, which the engine holds throughout.
@@ -902,7 +915,7 @@ mod tests {
             gone: &let_go,
         });
         let mut tries = 0;
-        let ended = ridden(bound, || {
+        let ended = ridden(bound, ACTIVITY_TIMEOUT, |_| {
             tries += 1;
             gone.set(true);
             Err(RunError::Unavailable(std::io::Error::from_raw_os_error(11)))
