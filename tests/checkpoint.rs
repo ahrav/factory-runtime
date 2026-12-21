@@ -2650,3 +2650,55 @@ fn an_action_under_the_greatest_version_is_refused_by_its_field() {
     let refusal = Record::read_in(&text).expect_err(&text);
     assert_eq!(refusal.field(), Some("actions"), "{refusal}\n{text}");
 }
+
+/// The read of the last merge, finding 4: each counted answer has its own application, in its
+/// name, under its version and at its moment. Built by the transition function in three tasks of
+/// the millisecond at 2 s: the owner's answer under version 1 and a transfer to `kai`, `kai`'s
+/// install's return, and `kai`'s answer under version 2. The owner's application ends
+/// `unknown`, the install completes and `kai`'s application stays open, each at 2 s. The text
+/// with the owner's application taken out and a second open application of `kai`'s behind his
+/// first, numbered in their places, is refused at `actions`. Rejects a read-in that pairs the
+/// applications with the counted answers by their moments alone.
+#[test]
+fn each_counted_answer_has_an_application_of_its_own() {
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let base = moment("2026-01-01T00:00:02.000Z");
+    let micros = |n: u64| base + std::time::Duration::from_micros(n);
+    let answered = vec![
+        Event::answer_of(br#"{"name": "ada"}"#),
+        Event::Transfer {
+            to: "kai".to_owned(),
+            expect: 1,
+        },
+    ];
+    let installed = vec![Event::Installed {
+        version: 2,
+        ended: Acted::Completed(INSTALLED_MD.0.into()),
+    }];
+    let record = record::task(start, answered, micros(100));
+    let record = record::task(record, installed, micros(200));
+    let kai = vec![Event::answer_of(br#"{"name": "kai"}"#)];
+    let genuine = record::task(record, kai, micros(300)).read_out();
+    let owners = "    {\n      \"number\": 1,\n      \"kind\": \"apply\",\n      \
+        \"holder\": \"ada\",\n      \"version\": 1,\n      \
+        \"started_at\": \"2026-01-01T00:00:02.000Z\",\n      \
+        \"ended_at\": \"2026-01-01T00:00:02.000Z\",\n      \"outcome\": \"unknown\"\n    },\n";
+    let kais = |n: u64| {
+        format!(
+            "    {{\n      \"number\": {n},\n      \"kind\": \"apply\",\n      \
+            \"holder\": \"kai\",\n      \"version\": 2,\n      \
+            \"started_at\": \"2026-01-01T00:00:02.000Z\",\n      \"outcome\": \"open\"\n    }}"
+        )
+    };
+    let read = Record::read_in(&genuine).unwrap_or_else(|e| panic!("{e}\n{genuine}"));
+    assert_eq!(read.read_out(), genuine);
+    let borrowed = edited(&genuine, owners, "")
+        .replacen("\"number\": 2", "\"number\": 1", 1)
+        .replacen(&kais(3), &format!("{},\n{}", kais(2), kais(3)), 1);
+    assert!(
+        borrowed.contains(&format!("{},\n{}\n  ]", kais(2), kais(3))),
+        "{borrowed}"
+    );
+    let refusal = Record::read_in(&borrowed).expect_err(&borrowed);
+    assert_eq!(refusal.field(), Some("actions"), "{refusal}\n{borrowed}");
+}

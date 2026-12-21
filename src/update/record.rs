@@ -882,8 +882,14 @@ impl Record {
         let of = |kind: &'static str| actions.iter().filter(move |a| a.kind == kind);
         let installs: Vec<u64> = of("install").map(|a| a.version).collect();
         let raises: Vec<u64> = record.versions.iter().skip(1).map(|v| v.version).collect();
-        let applied: Vec<Moment> = of("apply").map(|a| a.started_at).collect();
-        let answered: Vec<Moment> = counted.iter().map(|a| a.at).collect();
+        // Each counted answer has its own application, the two keyed alike: the version, the
+        // name and the moment.
+        let applied: Vec<_> = (of("apply"))
+            .map(|a| (Some(a.version), a.holder.as_ref(), a.started_at))
+            .collect();
+        let answered: Vec<_> = (counted.iter())
+            .map(|a| (effective(a), a.name.as_ref(), a.at))
+            .collect();
         let passes = of("apply").filter(|a| a.outcome == "completed").count();
         let paired = installs == raises && applied == answered && of("verify").count() == passes;
         let ordered = actions
