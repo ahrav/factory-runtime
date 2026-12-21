@@ -30,7 +30,11 @@
 //! nothing. Behind an application that ended `failed` or `unknown`, the next action on the
 //! target, once no install is due, is a read: one that states the change present completes the
 //! update, one that states it absent alone lets a further application start, and an
-//! inconclusive one is read again. An application of unknown end that no later version's
+//! inconclusive one is read again. Behind an install, an application or a read that ended
+//! `failed`, the next entry of its kind opens at a due moment, [`WAITS`] behind that end, which
+//! [`open`] names as a timer while no action is open; behind any other end it opens at once, and
+//! so does the read behind a failed application. A further version or the result drops the
+//! wait. An application of unknown end that no later version's
 //! install fences can still write, so no further application starts behind it. A duty that
 //! ends behind such an application, over an action that is open, or over an action of unknown
 //! end with no read behind it that stated the change, is closing: the
@@ -64,6 +68,10 @@ const FIRST: u64 = 1;
 /// A working value: how many attempts an install, an application and a read each take under
 /// one version; a read counts behind the latest application.
 pub const ATTEMPTS: usize = 3;
+
+/// Working values: how long the next attempt of a kind waits behind the first of its kind that
+/// ended `failed` by the runner's report, and behind the second, counted from that end.
+pub const WAITS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
 
 /// What a failed result states of the target: the change applied or absent, with the evidence
 /// of the read that stated it, or unread.
@@ -151,6 +159,8 @@ pub enum Deadline {
     Duty,
     /// The request's: every stage ends there.
     Request,
+    /// The next attempt's on the target, behind one of its kind that ended `failed`.
+    Attempt,
 }
 
 /// What reaches a record: an answer, a transfer, or the end of something it keeps open.
@@ -623,13 +633,35 @@ impl Record {
     /// How many entries of `kind` the present version opened, a read counted behind the latest
     /// application.
     fn count(&self, kind: &str) -> usize {
+        self.counted(kind).count()
+    }
+
+    /// The entries of `kind` that the present version opened, in order, a read's behind the
+    /// latest application.
+    fn counted<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = &'a Action> + 'a {
         let version = self.version();
         let behind = match kind {
             "verify" => self.latest_apply().map_or(0, |a| a.number),
             _ => 0,
         };
-        let counted = |a: &&Action| a.kind == kind && a.version == version && a.number > behind;
-        self.actions.iter().filter(counted).count()
+        let ours = move |a: &&Action| a.kind == kind && a.version == version && a.number > behind;
+        self.actions.iter().filter(ours)
+    }
+
+    /// The due moment of the next entry of `kind`, [`WAITS`] behind the latest one that counts
+    /// where it ended `failed`, by the count of such ends; none where it opens at once.
+    fn resume(&self, kind: &str) -> Option<SystemTime> {
+        let failed = |a: &&Action| a.outcome == "failed";
+        let last = self.counted(kind).last().filter(failed)?;
+        let wait = WAITS[self.counted(kind).filter(failed).count().min(WAITS.len()) - 1];
+        Some(last.ended_at?.0 + wait)
+    }
+
+    /// The due moment of the next action on the target, while its attempts allow one.
+    fn wait(&self) -> Option<SystemTime> {
+        let kind = self.next().filter(|kind| self.count(kind) < ATTEMPTS)?;
+        self.resume(kind)
+            .filter(|_| !(kind == "apply" && self.unfenced()))
     }
 
     /// What the result states of the target: the effect that the read behind the latest
@@ -643,11 +675,13 @@ impl Record {
         }
     }
 
-    /// The due moment of `deadline`: the acceptance plus the request's whole seconds.
+    /// The due moment of `deadline`: the acceptance plus the request's whole seconds; the next
+    /// attempt's is that of its wait, or the acceptance where it waits for nothing.
     fn due(&self, deadline: Deadline) -> SystemTime {
         let seconds = match deadline {
             Deadline::Duty => self.request.duty_deadline_seconds(),
             Deadline::Request => self.request.deadline_seconds(),
+            Deadline::Attempt => return self.wait().unwrap_or(self.accepted_at),
         };
         self.accepted_at + Duration::from_secs(seconds)
     }
@@ -779,6 +813,14 @@ impl Record {
             (Some(Opened::Assignment { .. }), None, ..) => {
                 Some("the duty is unassigned".to_owned())
             }
+            (Some(Opened::Assignment { .. }), _, Some(_), _)
+                if self.next().is_some() && self.moving() && self.count("install") >= ATTEMPTS =>
+            {
+                Some(format!(
+                    "the install of version {version} failed; a transfer, the handoff or the \
+                     request's deadline moves the duty on"
+                ))
+            }
             (Some(Opened::Assignment { .. }), _, Some(_), _) if self.moving() => Some(format!(
                 "the duty moves to version {version}, whose install has not returned"
             )),
@@ -892,21 +934,29 @@ impl Record {
     /// latest application; else in the application an application, and in the verification a
     /// read. An action whose attempts under the version are spent opens no more: a spent install
     /// leaves the duty moving to the request's deadline (D4), and a spent application or read
-    /// ends the duty.
+    /// ends the duty; behind a failed one of its kind an action opens at [`Record::resume`].
     fn advance(&mut self, at: SystemTime) {
-        let kind = match &self.opened {
-            _ if !self.running() || self.open_entry().is_some() => return,
-            _ if self.moving() => "install",
-            _ if self.read_due() => "verify",
-            Some(Opened::Application) if self.unfenced() => return self.fail(at),
-            Some(Opened::Application) => "apply",
-            Some(Opened::Verification) => "verify",
-            _ => return,
+        let Some(kind) = self.next() else {
+            return;
         };
-        if self.count(kind) < ATTEMPTS {
-            self.open_action(kind, at);
-        } else if kind != "install" {
+        let spent = self.count(kind) >= ATTEMPTS;
+        if kind == "apply" && self.unfenced() || spent && kind != "install" {
             self.fail(at);
+        } else if !spent && self.resume(kind).is_none_or(|due| due <= at) {
+            self.open_action(kind, at);
+        }
+    }
+
+    /// The kind of the next action on the target where none is open and the duty runs, as
+    /// [`Record::advance`] orders them.
+    fn next(&self) -> Option<&'static str> {
+        match &self.opened {
+            _ if !self.running() || self.open_entry().is_some() => None,
+            _ if self.moving() => Some("install"),
+            _ if self.read_due() => Some("verify"),
+            Some(Opened::Application) => Some("apply"),
+            Some(Opened::Verification) => Some("verify"),
+            _ => None,
         }
     }
 
@@ -1187,7 +1237,8 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
 /// What `record` keeps open, in the order a driver starts it: while a stage is open and the
 /// duty does not close, the request's timer; in the assignment of an unassigned duty, the
 /// resolution alone; in any other assignment, the duty's timer until a
-/// task reads the duty's deadline; the open install, application or read; in the assignment of
+/// task reads the duty's deadline; the open install, application or read, or the timer of the
+/// next attempt where it waits behind a failed one; in the assignment of
 /// a duty that is held, the holder's laying under the present version while its instruction
 /// does not stand, and the awaited answer. A closing duty keeps its install or its read open
 /// alone; once the result is fixed, the reply alone until it ends; then nothing. A timer names
@@ -1233,7 +1284,7 @@ pub fn open(record: &Record) -> Vec<Open> {
     if matches!(opened, Opened::Assignment { .. }) && record.holder.is_none() {
         open.push(Open::Resolve);
     }
-    open.extend(action);
+    open.extend(action.or(record.wait().map(|_| timer(Deadline::Attempt))));
     if let (Opened::Assignment { laid }, false, Some(name)) =
         (opened, record.moving(), &record.holder)
     {

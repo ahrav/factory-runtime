@@ -47,7 +47,10 @@ The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPAC
 command of the worker is split into words at blank space and started with no shell. Each run of
 the applier or the verifier is one attempt of up to 60 seconds with a heartbeat each second and
 a heartbeat timeout of 3 seconds, and the update counts up to 3 runs of each under an authority
-version; the worker kills the process group of a run that reaches its 60 seconds. Behind an
+version; the worker kills the process group of a run that reaches its 60 seconds. Behind a run
+that failed, the next of its kind starts 1 second later, and 2 seconds behind the second such
+failure; a verifier whose target shows a change later than that waits inside its own 60
+seconds. Behind an
 application that failed or whose end the update did not see, the verifier reads the target once
 any install that is due has run and ahead of any further application, which runs only behind a
 read that found the change absent, and not at all behind an application of unknown end that no

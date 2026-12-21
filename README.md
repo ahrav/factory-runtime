@@ -158,7 +158,12 @@ line takes its place.
 Each run of the applier or the verifier is one attempt of up to 60 seconds, with a heartbeat
 each second and a heartbeat timeout of 3 seconds, and the engine retries none of them: the
 update counts up to 3 attempts of an install, of an application and of a read under each
-authority version, a read's behind the latest application; these are working values. Inside its
+authority version, a read's behind the latest application; these are working values. Behind an
+install, an application or a read that ended `failed` by the runner's report, the next attempt
+of its kind starts 1 second behind that end, and 2 seconds behind the second such end, working
+values, at a timer the record names, `attempt` in its `open`; an attempt that ended `unknown` is
+followed at once, and so is the read behind a failed application. A verifier whose target shows
+a change later than those 3 seconds cover waits inside its own 60 seconds. Inside its
 attempt, a making of the attempt's directory or files that the file system refuses for a while,
 as a directory under `runs` that takes no name, or a start that the system refuses for want of a
 resource, is made again 1 second later, a working value, while the attempt's bound stands and the
@@ -518,7 +523,8 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
   returned.
 - `successor`: whom the duty's deadline hands the duty to.
 - `target_revision`: the target's revision as the latest verification read it.
-- `open`: what the update waits for: its timers with their due moments, the resolution of the
+- `open`: what the update waits for: its timers with their due moments, `request`, `duty`, and
+  `attempt` while the next attempt on the target waits behind a failed one, the resolution of the
   address, the laying of an instruction with its file, the answer with the holder's name, the
   install, the application or the verification with the directory of its evidence, and the reply
   with the result's file.
