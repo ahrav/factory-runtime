@@ -58,6 +58,19 @@ pub fn late(scheduled: Duration, sent: Duration, bound: Duration) -> bool {
     sent.saturating_sub(scheduled) > bound
 }
 
+/// The first late send of a run, by its place in the schedule, with how far it stands behind its
+/// moment: `sent` holds each send's moment behind the run's start, the k-th at its place.
+pub fn first_late(
+    sent: &[Duration],
+    interval: Duration,
+    bound: Duration,
+) -> Option<(usize, Duration)> {
+    let found = (0u64..)
+        .zip(sent)
+        .position(|(k, at)| late(send_at(k, interval), *at, bound))?;
+    Some((found, sent[found] - send_at(found as u64, interval)))
+}
+
 /// How an update ended, as a report counts it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ended {

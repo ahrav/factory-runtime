@@ -30,7 +30,7 @@ use temporalio_common::ActivityDefinition;
 
 use crate::meter::{descendants, stat, Meter, Stack};
 use crate::record::{line, oracle, Fault, Kind, Run, Times, Update, Window};
-use crate::rules::{late, send_at, GRACE_SECONDS, GROUPS, LATE_MS, LOAD_ANSWER_MS};
+use crate::rules::{first_late, send_at, GRACE_SECONDS, GROUPS, LATE_MS, LOAD_ANSWER_MS};
 
 /// How often the owner, the waits and the reading of a history look again.
 const POLL: Duration = Duration::from_millis(10);
@@ -413,21 +413,19 @@ impl Driver {
                 start_one(client, request).await.map(|()| issued)
             }));
         }
-        let mut late_send = None;
+        let mut issued_at = Vec::new();
         let mut cutoff = start;
-        for (k, (update, send)) in (0u64..).zip(prepared.iter().zip(sends)) {
+        for (update, send) in prepared.iter().zip(sends) {
             let id = &update.update.id;
             let joined = send
                 .await
                 .map_err(|e| Fault(format!("update {id}: its send: {e}")))?;
             let issued = joined?;
-            let (scheduled, sent) = (send_at(k, interval), issued.duration_since(start));
-            if late_send.is_none() && late(scheduled, sent, bound) {
-                late_send = Some((id, sent - scheduled));
-            }
+            issued_at.push(issued.duration_since(start));
             cutoff = cutoff.max(issued + update.update.deadline);
         }
-        if let Some((id, by)) = late_send {
+        if let Some((k, by)) = first_late(&issued_at, interval, bound) {
+            let id = &prepared[k].update.id;
             return Err(Fault(format!(
                 "update {id}: sent {} ms behind its moment, past the bound of {} ms; the run is \
                  invalid",
@@ -612,7 +610,7 @@ pub fn open_at(events: &[HistoryEvent], when: SystemTime) -> bool {
 }
 
 /// An update's times from its history: its acceptance, its workflow tasks and its reply.
-fn times(events: &[HistoryEvent]) -> Option<Times> {
+pub fn times(events: &[HistoryEvent]) -> Option<Times> {
     let of = |kind| {
         events
             .iter()

@@ -4,12 +4,15 @@
 //! The program runs each run as a child process, `run`, and reads one line of JSON from it.
 //! With `--base` and `--base-run` it runs the base arm's own `run` by turns with its own, and
 //! compares the two arms; that line is all that passes between them.
+//!
+//! `tests/workload.rs` shares this file by `#[path]`, so the program's parts are public to it.
 
-mod drive;
-mod meter;
-mod record;
-mod rules;
+pub mod drive;
+pub mod meter;
+pub mod record;
+pub mod rules;
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, SystemTime};
@@ -42,7 +45,7 @@ impl Scenario {
 
 /// The program's options. `rate`, `seconds` and `example` stay unset where the caller gave none,
 /// so each arm's `run` takes its own defaults.
-struct Options {
+pub struct Options {
     scenario: Scenario,
     rate: Option<f64>,
     seconds: Option<u64>,
@@ -52,7 +55,7 @@ struct Options {
     base_run: Option<PathBuf>,
 }
 
-fn parse(args: &[String]) -> Result<Options, String> {
+pub fn parse(args: &[String]) -> Result<Options, String> {
     let mut options = Options {
         scenario: Scenario::Load,
         rate: None,
@@ -141,6 +144,33 @@ fn arrivals(rate: f64, seconds: u64, answer_ms: u64) -> Result<drive::Arrivals, 
     })
 }
 
+/// What a run does with the caller's options: its scenario's arrivals, none in `idle`, its window
+/// in seconds and the parameters its line names. A value the caller gave none of is the
+/// scenario's default.
+pub fn plan(options: &Options) -> Result<(Option<drive::Arrivals>, u64, Value), Fault> {
+    let grace = rules::GRACE_SECONDS;
+    let (rate, seconds, answer) = match options.scenario {
+        Scenario::Load => (rules::LOAD_RATE, rules::LOAD_SECONDS, rules::LOAD_ANSWER_MS),
+        Scenario::Recovery => (
+            rules::RECOVERY_RATE,
+            rules::RECOVERY_SECONDS,
+            rules::RECOVERY_ANSWER_MS,
+        ),
+        Scenario::Idle => {
+            let seconds = options.seconds.unwrap_or(rules::IDLE_SECONDS);
+            let parameters = json!({ "seconds": seconds, "grace_s": grace });
+            return Ok((None, seconds, parameters));
+        }
+    };
+    let rate = options.rate.unwrap_or(rate);
+    let seconds = options.seconds.unwrap_or(seconds);
+    let parameters = json!({
+        "rate": rate, "seconds": seconds, "answer_ms": answer,
+        "late_ms": rules::LATE_MS, "grace_s": grace,
+    });
+    Ok((Some(arrivals(rate, seconds, answer)?), seconds, parameters))
+}
+
 /// One run in a namespace of its own: its line of JSON on the output and status 0, or its
 /// fault and status 1.
 fn run(options: &Options) -> ExitCode {
@@ -154,36 +184,19 @@ fn run(options: &Options) -> ExitCode {
         .unwrap_or_default()
         .as_nanos();
     let namespace = format!("factory-runtime-bench-{}-{nanos}", std::process::id());
-    let grace = rules::GRACE_SECONDS;
-    // The arrivals of a scenario of arrivals, with the parameters its line names.
-    let arrive = |rate: f64, seconds: u64, answer: u64| {
-        let parameters = json!({
-            "rate": rate, "seconds": seconds, "answer_ms": answer,
-            "late_ms": rules::LATE_MS, "grace_s": grace,
-        });
-        arrivals(rate, seconds, answer).map(|arrivals| (arrivals, parameters))
-    };
-    let (rate, seconds) = (options.rate, options.seconds);
     let ran = async {
-        match options.scenario {
-            Scenario::Load => {
-                let rate = rate.unwrap_or(rules::LOAD_RATE);
-                let seconds = seconds.unwrap_or(rules::LOAD_SECONDS);
-                let (arrivals, parameters) = arrive(rate, seconds, rules::LOAD_ANSWER_MS)?;
+        let (arrivals, seconds, parameters) = plan(options)?;
+        match (options.scenario, arrivals) {
+            (Scenario::Load, Some(arrivals)) => {
                 let stack = meter::Stack::from_env()?;
                 drive::load(&namespace, &example, &arrivals, Some(&stack), parameters).await
             }
-            Scenario::Idle => {
-                let seconds = seconds.unwrap_or(rules::IDLE_SECONDS);
-                let parameters = json!({ "seconds": seconds, "grace_s": grace });
+            (Scenario::Recovery, Some(arrivals)) => {
+                drive::recovery(&namespace, &example, &arrivals, parameters).await
+            }
+            _ => {
                 let stack = meter::Stack::from_env()?;
                 drive::idle(&namespace, &example, seconds, &stack, parameters).await
-            }
-            Scenario::Recovery => {
-                let rate = rate.unwrap_or(rules::RECOVERY_RATE);
-                let seconds = seconds.unwrap_or(rules::RECOVERY_SECONDS);
-                let (arrivals, parameters) = arrive(rate, seconds, rules::RECOVERY_ANSWER_MS)?;
-                drive::recovery(&namespace, &example, &arrivals, parameters).await
             }
         }
     };
@@ -255,43 +268,52 @@ fn run_arm(program: &Path, options: &Options) -> Result<Value, String> {
     serde_json::from_str(last).map_err(|e| format!("its last line is no line of a run: {e}"))
 }
 
-/// Runs the runs one by one on the one stack and prints the report, or the comparison where a
-/// base arm is given. A run with no line ends the command above status 0 with no figure, and so
-/// do two arms whose workloads differ.
+/// Prints the report of the program's own runs, or the comparison where a base arm is given;
+/// behind a run with no line, or arms whose workloads differ, it prints why and no figure, and
+/// ends the command above status 0.
 fn report(options: &Options) -> ExitCode {
-    let head = match std::env::current_exe() {
-        Ok(program) => program,
-        Err(e) => {
-            eprintln!("workload: the program's own path does not read: {e}");
-            return ExitCode::FAILURE;
+    let reported = std::env::current_exe()
+        .map_err(|e| format!("the program's own path does not read: {e}"))
+        .and_then(|head| reported(&head, options));
+    match reported {
+        Ok(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
         }
-    };
+        Err(why) => {
+            eprintln!("workload: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Runs the runs one by one on the one stack, the head arm's by the program `head`, and gives
+/// the report's text, or the comparison's where a base arm is given. A run with no line leaves
+/// no text, and so do two arms whose workloads differ.
+pub fn reported(head: &Path, options: &Options) -> Result<String, String> {
     // The arm that goes first changes from pair to pair.
     let order: Vec<(Arm, &Path)> = match &options.base_run {
         Some(base) => (0..options.runs)
             .flat_map(|pair| match pair % 2 {
-                0 => [(Arm::Head, head.as_path()), (Arm::Base, base.as_path())],
-                _ => [(Arm::Base, base.as_path()), (Arm::Head, head.as_path())],
+                0 => [(Arm::Head, head), (Arm::Base, base.as_path())],
+                _ => [(Arm::Base, base.as_path()), (Arm::Head, head)],
             })
             .collect(),
-        None => vec![(Arm::Head, head.as_path()); options.runs],
+        None => vec![(Arm::Head, head); options.runs],
     };
     let mut lines: Vec<(Arm, Value)> = Vec::new();
     for (at, (arm, program)) in order.iter().enumerate() {
         let (number, of, name) = (at + 1, order.len(), arm.name());
         eprintln!("workload: run {number} of {of}, {name}");
-        match run_arm(program, options) {
-            Ok(line) => lines.push((*arm, line)),
-            Err(why) => {
-                eprintln!("workload: run {number} of {of} ({name}) gave no line: {why}; no figure is printed");
-                return ExitCode::FAILURE;
-            }
-        }
+        let line = run_arm(program, options).map_err(|why| {
+            format!("run {number} of {of} ({name}) gave no line: {why}; no figure is printed")
+        })?;
+        lines.push((*arm, line));
     }
     let first = &lines[0].1;
     if let Some((arm, differs)) = lines.iter().find(|(_, line)| !comparable(line, first)) {
-        eprintln!(
-            "workload: the arms' workloads differ ({} runs {} {} with {}, against {} {} with {}); \
+        return Err(format!(
+            "the arms' workloads differ ({} runs {} {} with {}, against {} {} with {}); \
              no figure is compared",
             arm.name(),
             differs["workload"],
@@ -300,19 +322,19 @@ fn report(options: &Options) -> ExitCode {
             first["workload"],
             first["scenario"],
             first["parameters"]
-        );
-        return ExitCode::FAILURE;
+        ));
     }
-    println!(
-        "The workload {}, scenario {}, parameters {}.",
+    let mut text = format!(
+        "The workload {}, scenario {}, parameters {}.\n",
         first["workload"].as_str().unwrap_or(""),
         first["scenario"].as_str().unwrap_or(""),
         first["parameters"]
     );
-    println!("{}, on {}.", commits(options), host());
+    let _ = writeln!(text, "{}, on {}.", commits(options), host());
     let arms = match options.base {
         Some(_) => {
-            println!(
+            let _ = writeln!(
+                text,
                 "{} runs an arm by turns on one stack: the head first in the odd pairs, the base \
                  first in the even ones. A judged figure reads slower or faster where each arm \
                  has {} runs or more, the arms' ranges do not overlap and the medians differ by \
@@ -325,18 +347,21 @@ fn report(options: &Options) -> ExitCode {
         }
         None => {
             let runs = options.runs;
-            println!("{runs} runs one by one on one stack, in the order of their numbers.");
+            let _ = writeln!(
+                text,
+                "{runs} runs one by one on one stack, in the order of their numbers."
+            );
             vec![Arm::Head]
         }
     };
-    println!();
-    table(&arms, &lines);
-    ExitCode::SUCCESS
+    text.push('\n');
+    table(&mut text, &arms, &lines);
+    Ok(text)
 }
 
-/// Prints each count and figure of the lines with its least, median and greatest for each arm,
+/// Writes each count and figure of the lines with its least, median and greatest for each arm,
 /// and, behind two arms, its reading.
-fn table(arms: &[Arm], lines: &[(Arm, Value)]) {
+fn table(text: &mut String, arms: &[Arm], lines: &[(Arm, Value)]) {
     let cell = |text: String| format!("{text:>32}");
     let heads: Vec<String> = arms
         .iter()
@@ -344,7 +369,7 @@ fn table(arms: &[Arm], lines: &[(Arm, Value)]) {
         .collect();
     let compared = arms.len() > 1;
     let reading = if compared { "  reading" } else { "" };
-    println!("{:<34}{}{reading}", "figure", heads.join(""));
+    let _ = writeln!(text, "{:<34}{}{reading}", "figure", heads.join(""));
     let first = &lines[0].1;
     for section in ["counts", "figures"] {
         let Some(held) = first[section].as_object() else {
@@ -376,7 +401,7 @@ fn table(arms: &[Arm], lines: &[(Arm, Value)]) {
                     format!("  {}{why}", judge_runs(&head, &base, side).name())
                 }
             };
-            println!("{name:<34}{}{reading}", cells.join(""));
+            let _ = writeln!(text, "{name:<34}{}{reading}", cells.join(""));
         }
     }
 }

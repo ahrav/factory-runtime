@@ -1,25 +1,17 @@
 //! The workload's rules and its line, held to values worked by hand, and its short form on the
-//! stack. The harness's code is shared by `#[path]`, so these tests read the code that
-//! `./bench.sh` runs.
+//! stack. The harness's code is shared by `#[path]`, the program's own file with its modules,
+//! so these tests read the code that `./bench.sh` runs.
 //!
 //! The short form, marked `#[ignore]`, starts 5 updates at once on one worker through the
-//! harness's driver and reads the counts and the files' oracle alone: it holds each revision's
-//! harness to its own runtime, which a comparison of two revisions rests on.
+//! harness's driver and reads the counts, the files' oracle and what the run leaves behind, and
+//! no figure: it holds each revision's harness to its own runtime, which a comparison of two
+//! revisions rests on.
 
 #[allow(dead_code)]
 mod common;
 #[allow(dead_code)]
-#[path = "../benches/workload/drive.rs"]
-mod drive;
-#[allow(dead_code)]
-#[path = "../benches/workload/meter.rs"]
-mod meter;
-#[allow(dead_code)]
-#[path = "../benches/workload/record.rs"]
-mod record;
-#[allow(dead_code)]
-#[path = "../benches/workload/rules.rs"]
-mod rules;
+#[path = "../benches/workload/main.rs"]
+mod program;
 
 use std::fs;
 use std::path::Path;
@@ -28,6 +20,7 @@ use std::time::{Duration, SystemTime};
 use common::TempDir;
 use factory_runtime::connection::Target;
 use factory_runtime::update::{Outcome, Stage};
+use program::{drive, meter, record, rules};
 use record::{line, Fault, Kind, Run, Times, Update, Window};
 use rules::{Ended, Reading, Worse};
 use serde_json::{json, Map, Value};
@@ -163,6 +156,35 @@ fn a_correct_run_makes_its_line_with_the_figures_worked_by_hand() {
     }
 }
 
+/// The line's p95 over twenty updates is the nineteenth smallest value and its median the
+/// tenth: queue delays of 1 to 20 ms and latencies of 10 to 200 ms read 10 and 19 ms, and 100
+/// and 190 ms. Rejects a p95 that is the greatest value, which the four updates of the run
+/// above cannot tell from the p95.
+#[test]
+fn the_p95_of_twenty_updates_is_the_nineteenth_smallest() {
+    let dir = TempDir::new();
+    let mut updates: Vec<Update> = (1..=20)
+        .map(|n| update(&dir, &format!("u-{n}"), Some(Outcome::Completed), 1))
+        .collect();
+    // The slowest update stands first, so no figure rests on the updates' order.
+    for (n, update) in (1..=20).rev().zip(updates.iter_mut()) {
+        update.times = Some(times(update, Duration::from_secs(1), n, 10 * n));
+    }
+    let now = SystemTime::now();
+    let line = line(&load_run(updates, now, now + Duration::from_secs(1)));
+    let line: Value = serde_json::from_str(&line.expect("a line")).expect("the line is JSON");
+    let expected = [
+        ("queue_delay_median_ms", 10.0),
+        ("queue_delay_p95_ms", 19.0),
+        ("latency_median_ms", 100.0),
+        ("latency_p95_ms", 190.0),
+    ];
+    for (name, value) in expected {
+        let read = line["figures"][name].as_f64().expect(name);
+        assert!((read - value).abs() < 1e-6, "{name} reads {read}");
+    }
+}
+
 /// The line's function returns the fault, which names the update, and no line.
 fn faulted(outcome: Option<Outcome>, held: usize) -> Fault {
     let dir = TempDir::new();
@@ -229,6 +251,23 @@ fn a_result_of_another_request_is_a_fault() {
     fs::write(&other.result, result("u-9", Outcome::Completed)).expect("write the result");
     let fault = record::oracle(&[other]).expect_err("another request's result");
     assert_eq!(fault.0, "update u-1: its result names u-9");
+}
+
+/// A line of the target that holds the update's line as a part of it is not the update's line:
+/// a completed update whose target holds its line only with words behind it and ahead of it has
+/// its line 0 times. Rejects an oracle that counts each line holding the update's line.
+#[test]
+fn a_line_that_holds_the_updates_line_as_a_part_is_not_its_line() {
+    let dir = TempDir::new();
+    let completed = update(&dir, "u-1", Some(Outcome::Completed), 0);
+    let line = &completed.line;
+    let text = format!("# Dashboard\n{line} and more\nahead of {line}\n");
+    fs::write(&completed.target, text).expect("write the target");
+    let fault = record::oracle(&[completed]).expect_err("no line of its own");
+    assert_eq!(
+        fault.0,
+        "update u-1: completed with its line 0 times in its target, where once is due"
+    );
 }
 
 /// The oracle asks nothing of a failed update's target: a failed update with no line, or with
@@ -378,6 +417,22 @@ fn a_send_past_the_bound_is_late() {
     assert!(!rules::late(ms(750), ms(700), ms(100)));
 }
 
+/// The first late send of a run at 4 a second, by moments worked by hand: sends at 0, 260, 610
+/// and 1000 ms stand 0, 10, 110 and 250 ms behind their moments of 0, 250, 500 and 750 ms, so
+/// the third is the first late one, by 110 ms, and sends each 100 ms behind its moment, at the
+/// bound, hold none. Sends 290 ms apart fall 40 ms further behind with each, and the fourth
+/// stands 120 ms behind its moment. Rejects a lateness read against the send ahead, which
+/// finds each of those 40 ms late and none past the bound.
+#[test]
+fn the_first_late_send_is_read_against_the_schedule_from_the_runs_start() {
+    let ms = Duration::from_millis;
+    let first = |sent: [u64; 4]| rules::first_late(&sent.map(ms), ms(250), ms(100));
+    assert_eq!(first([0, 260, 610, 1000]), Some((2, ms(110))));
+    assert_eq!(first([100, 350, 600, 850]), None);
+    assert_eq!(first([0, 290, 580, 870]), Some((3, ms(120))));
+    assert_eq!(rules::first_late(&[], ms(250), ms(100)), None);
+}
+
 /// Nearest rank takes the ⌈p·n/100⌉-th smallest value: the p95 of 1 to 20 is 19, of 1 to 10 is
 /// 10, the median of 5 values the third, of 4 values the second; no value gives none.
 #[test]
@@ -411,8 +466,8 @@ fn a_spread_is_the_least_the_median_and_the_greatest() {
 }
 
 /// Each reading of the rule, on arms worked by hand. Rejects a rule that reads two noisy sets
-/// of runs as a difference, one that reads too few runs, and one that takes the threshold from
-/// the head's median.
+/// of runs as a difference, one that reads too few runs, one that takes the threshold from
+/// the head's median, and one that reads a difference at the threshold itself.
 #[test]
 fn a_comparison_reads_a_difference_only_where_the_runs_show_one() {
     let base = [100.0, 101.0, 102.0, 103.0, 104.0];
@@ -440,6 +495,14 @@ fn a_comparison_reads_a_difference_only_where_the_runs_show_one() {
     assert_eq!(short_base, Reading::Inconclusive);
     // The head against itself.
     assert_eq!(judge(&base, Worse::Greater), Reading::Inconclusive);
+    // Ranges apart and medians 8 apart, the threshold itself where the base's median is 80: a
+    // difference is more than the threshold.
+    let (at, eighty) = (
+        [86.0, 87.0, 88.0, 89.0, 90.0],
+        [78.0, 79.0, 80.0, 81.0, 82.0],
+    );
+    let at_the_threshold = rules::judge(&at, &eighty, Worse::Greater);
+    assert_eq!(at_the_threshold, Reading::Inconclusive);
 }
 
 /// A figure that a run of either arm holds no value of reads inconclusive over six runs an arm,
@@ -504,6 +567,53 @@ fn a_script_is_stopped_only_where_its_id_still_names_it() {
     );
 }
 
+/// A group's CPU time over a window holds that of its ended children and of the descendants of
+/// its children, and none from ahead of the window. A shell starts a child that takes 100 ms of
+/// CPU time by its own reading of `/proc` and ends, then a child whose own child takes 100 ms
+/// and stays, so the group took 200 ms or more over a window around both, and next to none over
+/// a window behind them. Rejects a reading that leaves out a process's ended children or a
+/// child's descendants, which reads near 100 ms, and one that reads the time since the
+/// processes started, which reads 200 ms over the second window.
+#[test]
+fn a_groups_cpu_time_holds_its_ended_children_and_its_descendants_over_its_window() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    // Ends once the shell that runs it has 10 clock ticks of user and system time: the
+    // twelfth and the thirteenth field behind the name in its own stat.
+    let burn = "while :; do read -r s </proc/self/stat; set -- ${s##*) }; \
+                [ $((${12} + ${13})) -lt 10 ] || break; done";
+    let script = r#"read -r go; sh -c "$BURN"
+        sh -c 'sh -c "$BURN; echo burned; exec sleep 30" & wait' & wait"#;
+    let mut group = Command::new("sh");
+    let group = group
+        .args(["-c", script])
+        .env("BURN", burn)
+        .process_group(0);
+    let piped = group.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut shell = piped.spawn().expect("a group");
+    let roots = [shell.id(); 3];
+    let around = meter::Meter::start(roots).expect("a meter");
+    let mut go = shell.stdin.take().expect("the shell's input");
+    go.write_all(b"go\n").expect("start the work");
+    let mut burned = String::new();
+    let mut output = BufReader::new(shell.stdout.take().expect("the shell's output"));
+    output.read_line(&mut burned).expect("the work's end");
+    let (cpu, _) = around.finish().expect("the readings around the work");
+    let behind = meter::Meter::start(roots).expect("a second meter");
+    let (idle, _) = behind.finish().expect("the readings behind the work");
+    let pid = rustix::process::Pid::from_raw(shell.id() as i32).expect("the group's id");
+    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    let _ = shell.wait();
+    assert_eq!(burned, "burned\n");
+    assert!(cpu[0] >= 200.0, "the group took {} ms", cpu[0]);
+    assert!(
+        idle[0] < 100.0,
+        "behind the work the group took {} ms",
+        idle[0]
+    );
+}
+
 /// An activity stands open at a moment where the history schedules it by then and completes it
 /// behind it, as the successor's assignment behind a handoff does while the owner's stands
 /// completed. Rejects a reading that takes any completed assignment as no activity open.
@@ -536,6 +646,110 @@ fn an_activity_scheduled_and_not_completed_by_a_moment_stands_open_at_it() {
     ];
     let open: Vec<bool> = [0, 2, 4, 6].map(|s| drive::open_at(&events, t(s))).into();
     assert_eq!(open, [true, false, true, false]);
+}
+
+/// An update's times are read from its history as the stack recorded one of the short form's
+/// updates, its moments rounded to the millisecond: the acceptance is the start event, the
+/// tasks are the workflow tasks started, at 6, 29, 123, 153, 183 and 205 ms, and the reply is
+/// the completion at 200 ms of the activity that writes the result, the last of its four
+/// activities. Rejects tasks read where they are scheduled, the first at 0 ms, an acceptance
+/// read at the first task's start, and a reply read from another activity's completion, as
+/// the assignment's at 24 ms. A history cut ahead of the reply's completion holds no reply, and
+/// one with no start event no times.
+#[test]
+fn an_updates_times_are_read_from_its_history_as_the_stack_records_it() {
+    use temporalio_common::protos::temporal::api::common::v1::ActivityType;
+    use temporalio_common::protos::temporal::api::enums::v1::EventType::{self, *};
+    use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
+    use temporalio_common::protos::temporal::api::history::v1::*;
+    let t = |ms: u64| SystemTime::UNIX_EPOCH + Duration::from_millis(1_000_000 + ms);
+    // An event's attributes where it schedules the activity `name`, or completes the one that
+    // the event `of` scheduled.
+    let scheduled = |name: &str| {
+        let activity_type = Some(ActivityType { name: name.into() });
+        Attributes::ActivityTaskScheduledEventAttributes(ActivityTaskScheduledEventAttributes {
+            activity_type,
+            ..Default::default()
+        })
+    };
+    let completed = |of: i64| {
+        Attributes::ActivityTaskCompletedEventAttributes(ActivityTaskCompletedEventAttributes {
+            scheduled_event_id: of,
+            ..Default::default()
+        })
+    };
+    // The recorded history: each event's type, its moment in ms behind the first, and its
+    // attributes where the reading takes them; an event's id is its place, from 1.
+    let recorded: [(EventType, u64, Option<Attributes>); 35] = [
+        (WorkflowExecutionStarted, 0, None),
+        (WorkflowTaskScheduled, 0, None),
+        (WorkflowTaskStarted, 6, None),
+        (WorkflowTaskCompleted, 15, None),
+        (TimerStarted, 15, None),
+        (TimerStarted, 15, None),
+        (
+            ActivityTaskScheduled,
+            15,
+            Some(scheduled("Activities::assign")),
+        ),
+        (ActivityTaskStarted, 15, None),
+        (ActivityTaskCompleted, 24, Some(completed(7))),
+        (WorkflowTaskScheduled, 24, None),
+        (WorkflowTaskStarted, 29, None),
+        (WorkflowTaskCompleted, 38, None),
+        (WorkflowExecutionSignaled, 119, None),
+        (WorkflowTaskScheduled, 119, None),
+        (WorkflowTaskStarted, 123, None),
+        (WorkflowTaskCompleted, 129, None),
+        (
+            ActivityTaskScheduled,
+            129,
+            Some(scheduled("Activities::apply")),
+        ),
+        (ActivityTaskStarted, 129, None),
+        (ActivityTaskCompleted, 148, Some(completed(17))),
+        (WorkflowTaskScheduled, 148, None),
+        (WorkflowTaskStarted, 153, None),
+        (WorkflowTaskCompleted, 159, None),
+        (
+            ActivityTaskScheduled,
+            159,
+            Some(scheduled("Activities::verify")),
+        ),
+        (ActivityTaskStarted, 159, None),
+        (ActivityTaskCompleted, 176, Some(completed(23))),
+        (WorkflowTaskScheduled, 176, None),
+        (WorkflowTaskStarted, 183, None),
+        (WorkflowTaskCompleted, 189, None),
+        (
+            ActivityTaskScheduled,
+            189,
+            Some(scheduled("Activities::reply")),
+        ),
+        (ActivityTaskStarted, 189, None),
+        (ActivityTaskCompleted, 200, Some(completed(29))),
+        (WorkflowTaskScheduled, 200, None),
+        (WorkflowTaskStarted, 205, None),
+        (WorkflowTaskCompleted, 215, None),
+        (WorkflowExecutionCompleted, 215, None),
+    ];
+    let events: Vec<HistoryEvent> = (1..)
+        .zip(recorded)
+        .map(|(event_id, (kind, ms, attributes))| HistoryEvent {
+            event_id,
+            event_time: Some(t(ms).into()),
+            event_type: kind as i32,
+            attributes,
+            ..Default::default()
+        })
+        .collect();
+    let times = drive::times(&events).expect("the times of a whole history");
+    assert_eq!(times.accepted, t(0));
+    assert_eq!(times.tasks, [6, 29, 123, 153, 183, 205].map(t));
+    assert_eq!(times.replied, Some(t(200)));
+    let cut = drive::times(&events[..30]).expect("the times of a history cut");
+    assert_eq!(cut.replied, None);
+    assert_eq!(drive::times(&events[1..]), None);
 }
 
 /// An update's request is the example's with its id, its deadlines moved, and its target and
@@ -617,6 +831,169 @@ fn a_comparison_compares_no_arms_whose_workloads_differ() {
     ));
 }
 
+/// An arm's stand-in in `dir`: a program that records its words in the file `calls` and prints
+/// the line of its run, the n-th of `lines` at its n-th call; a run that has none ends at
+/// status 1 and prints nothing. The program is copied by a process of its own, so no process
+/// of the tests holds it open when it starts.
+fn arm(dir: &TempDir, name: &str, lines: &[Option<Value>]) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    for (n, line) in (1..).zip(lines) {
+        if let Some(line) = line {
+            dir.write(&format!("{name}.{n}"), &format!("{line}\n"));
+        }
+    }
+    let script = "#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 2\nname=$(basename \"$0\")\n\
+                  echo \"$name $*\" >>calls\n\
+                  exec cat \"$name.$(grep -c \"^$name \" calls)\" 2>/dev/null\n";
+    let (text, program) = (dir.write("arm.sh", script), dir.path().join(name));
+    let copied = std::process::Command::new("cp")
+        .arg(text)
+        .arg(&program)
+        .status();
+    assert!(copied.is_ok_and(|status| status.success()), "copy the arm");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("its mode");
+    program
+}
+
+/// The line of a load run with the figures `figures`.
+fn run_line(rate: f64, figures: Value) -> Option<Value> {
+    Some(json!({
+        "workload": rules::WORKLOAD, "scenario": "load", "parameters": {"rate": rate},
+        "counts": {"started": 5}, "figures": figures,
+    }))
+}
+
+/// The report of the program `head` under the options `args`, or why there is none.
+fn reported(head: &Path, args: &[&str]) -> Result<String, String> {
+    let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    program::reported(head, &program::parse(&args).expect("options"))
+}
+
+/// The words of the report's row of the figure `name`.
+fn row<'a>(report: &'a str, name: &str) -> Vec<&'a str> {
+    let row = report.lines().find(|line| line.starts_with(name));
+    row.expect(name).split_whitespace().collect()
+}
+
+/// A report gives each count and figure with its least, median and greatest over its runs, of
+/// 30, 10 and 20 ms the row `10 / 20 / 30`, and hands each run its scenario and the caller's
+/// values. Of the tree it names a commit and of the host its architecture, cores and memory:
+/// rejects a report that holds a path, as the tree's or a program's, or a host's name.
+#[test]
+fn a_report_gives_each_figure_over_its_runs_and_of_the_host_its_shape_alone() {
+    let dir = TempDir::new();
+    let lines = [30.0, 10.0, 20.0].map(|p95| run_line(2.0, json!({"latency_p95_ms": p95})));
+    let head = arm(&dir, "head", &lines);
+    let report = reported(&head, &["--runs", "3", "--rate", "2"]).expect("a report");
+    assert_eq!(
+        row(&report, "started"),
+        ["started", "5", "/", "5", "/", "5"]
+    );
+    let p95 = ["latency_p95_ms", "10", "/", "20", "/", "30"];
+    assert_eq!(row(&report, "latency_p95_ms"), p95);
+    let calls = fs::read_to_string(dir.path().join("calls")).expect("the calls");
+    assert_eq!(calls, "head run --scenario load --rate 2\n".repeat(3));
+    let named = report
+        .lines()
+        .nth(1)
+        .expect("the line of the commit and the host");
+    let parts = named.strip_prefix("The harness at ");
+    let (commit, host) = parts
+        .and_then(|rest| rest.rsplit_once(", on "))
+        .expect(named);
+    let hex = |text: &str| text.len() == 40 && text.bytes().all(|b| b.is_ascii_hexdigit());
+    let state = |rest: &'static str| commit.strip_prefix("commit ")?.strip_suffix(rest);
+    let committed = state(", clean").or(state(" with changes to its tracked files"));
+    assert!(
+        commit == "an unknown commit" || committed.is_some_and(hex),
+        "{named}"
+    );
+    let words: Vec<&str> = host.split(' ').collect();
+    let count = |at: usize| words.get(at).filter(|word| word.parse::<u32>().is_ok());
+    let (cores, memory) = (count(4).expect(named), count(7).expect(named));
+    let arch = std::env::consts::ARCH;
+    let shape = format!("a host of {arch}, {cores} cores and {memory} GiB of memory.");
+    assert_eq!(host, shape);
+    let path = report
+        .split_whitespace()
+        .find(|word| *word != "/" && word.contains('/'));
+    assert_eq!(path, None, "the report holds a path");
+}
+
+/// A run that gives no line leaves the command with no report and no later run: of three
+/// runs whose second ends at status 1, the report is the reason alone and the third does not
+/// start. Rejects a report over the runs that gave a line.
+#[test]
+fn a_run_with_no_line_leaves_no_report_and_starts_no_later_run() {
+    let dir = TempDir::new();
+    let line = || run_line(1.0, json!({"latency_p95_ms": 10.0}));
+    let head = arm(&dir, "head", &[line(), None, line()]);
+    let why = reported(&head, &["--runs", "3"]).expect_err("no report");
+    let expected = "run 2 of 3 (head) gave no line: it ended, exit status: 1; no figure is printed";
+    assert_eq!(why, expected);
+    let calls = fs::read_to_string(dir.path().join("calls")).expect("the calls");
+    assert_eq!(calls, "head run --scenario load\n".repeat(2));
+}
+
+/// A comparison runs its arms by turns, the head first in the odd pairs and the base first in
+/// the even ones, and reads each judged figure over every run of both arms. Over six runs an
+/// arm, latencies of 120 to 125 ms against 100 to 105 read `slower`, equal queue delays
+/// `inconclusive`, and the count of updates is not judged; verified completions of 80 to 85 a
+/// second against 100 to 105 would read `slower`, and read `inconclusive` where one run of the
+/// head holds none. Over four runs an arm the same latencies read `inconclusive`, and arms whose
+/// rates differ give no report. Rejects a head that goes first in every pair, a table that
+/// judges the runs holding a value, and a report that compares arms whose workloads differ.
+#[test]
+fn a_comparison_runs_its_arms_by_turns_and_reports_no_arms_whose_workloads_differ() {
+    // The lines of an arm's runs; the run `lacks` names holds no verified completions.
+    let lines = |rate: f64, latency: u32, verified: u32, runs: u32, lacks: Option<u32>| {
+        let figures = |n: u32| {
+            let mut figures = json!({"latency_p95_ms": latency + n, "queue_delay_p95_ms": 5});
+            if lacks != Some(n) {
+                figures["verified_per_second"] = json!(verified + n);
+            }
+            figures
+        };
+        let lines = (0..runs).map(|n| run_line(rate, figures(n)));
+        lines.collect::<Vec<Option<Value>>>()
+    };
+    let compared = |runs: u32, base_rate: f64| {
+        let dir = TempDir::new();
+        let head = arm(&dir, "head", &lines(1.0, 120, 80, runs, Some(2)));
+        let base = arm(&dir, "base", &lines(base_rate, 100, 100, runs, None));
+        let (runs, base) = (runs.to_string(), base.to_str().expect("a path").to_owned());
+        let args = ["--runs", &runs, "--base", "0abc", "--base-run", &base];
+        let calls = || fs::read_to_string(dir.path().join("calls")).expect("the calls");
+        (reported(&head, &args), calls())
+    };
+    let (report, calls) = compared(6, 1.0);
+    let report = report.expect("a comparison");
+    let order: Vec<&str> = calls.lines().filter_map(|l| l.split(' ').next()).collect();
+    let (odd, even) = (["head", "base"], ["base", "head"]);
+    assert_eq!(order, [odd, even, odd, even, odd, even].concat());
+    let latency = row(&report, "latency_p95_ms");
+    let spreads = ["120", "/", "122", "/", "125", "100", "/", "102", "/", "105"];
+    assert_eq!(latency[1..], [&spreads[..], &["slower"]].concat());
+    assert_eq!(
+        row(&report, "queue_delay_p95_ms").last(),
+        Some(&"inconclusive")
+    );
+    assert_eq!(row(&report, "started")[11..], ["not", "judged"]);
+    let verified = row(&report, "verified_per_second");
+    let no_value = ["inconclusive,", "a", "run", "holds", "no", "value"];
+    assert_eq!(verified[1..6], ["80", "/", "83", "/", "85"]);
+    assert_eq!(verified[11..], no_value);
+    let (four, _) = compared(4, 1.0);
+    let four = four.expect("a comparison of four runs an arm");
+    assert_eq!(row(&four, "latency_p95_ms").last(), Some(&"inconclusive"));
+    let (differing, _) = compared(6, 4.0);
+    let why = differing.expect_err("arms whose rates differ");
+    assert!(
+        why.starts_with("the arms' workloads differ (base runs "),
+        "{why}"
+    );
+}
+
 /// Each value that `docs/PERFORMANCE.md` states stands on the line that names it, as the
 /// constant the program takes its default from, behind the colon. Rejects a constant changed
 /// alone.
@@ -678,8 +1055,45 @@ fn the_definitions_state_the_programs_defaults() {
     }
 }
 
+/// Where the caller gives no value the program runs the values the definitions state, and its
+/// line names them: `load` 1 update a second over 60 seconds answered at 100 ms, 60 arrivals a
+/// second apart; `recovery` 8 a second over 10 seconds answered at 1000 ms, 80 arrivals 125 ms
+/// apart; `idle` over 60 seconds; each with the bound of 100 ms and the grace of 60 seconds. A
+/// value the caller gives stands in their place. Rejects a scenario that takes another
+/// scenario's default and a value the program holds beside its constant.
+#[test]
+fn the_program_runs_the_definitions_values_where_the_caller_gives_none() {
+    let plan = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        let options = program::parse(&args).expect("options");
+        let (arrivals, seconds, parameters) = program::plan(&options).expect("a plan");
+        let arrivals = arrivals.map(|a| (a.count, a.interval, a.window, a.answer));
+        (arrivals, seconds, parameters)
+    };
+    let (s, ms) = (Duration::from_secs, Duration::from_millis);
+    let named = |rate: f64, seconds: u64, answer_ms: u64| {
+        json!({"rate": rate, "seconds": seconds, "answer_ms": answer_ms,
+               "late_ms": 100, "grace_s": 60})
+    };
+    let load = (Some((60, s(1), s(60), ms(100))), 60, named(1.0, 60, 100));
+    assert_eq!(plan(&[]), load);
+    let recovery = (
+        Some((80, ms(125), s(10), ms(1000))),
+        10,
+        named(8.0, 10, 1000),
+    );
+    assert_eq!(plan(&["--scenario", "recovery"]), recovery);
+    let idle = (None, 60, json!({"seconds": 60, "grace_s": 60}));
+    assert_eq!(plan(&["--scenario", "idle"]), idle);
+    let given = (Some((6, ms(500), s(3), ms(1000))), 3, named(2.0, 3, 1000));
+    let args = ["--scenario", "recovery", "--rate", "2", "--seconds", "3"];
+    assert_eq!(plan(&args), given);
+}
+
 /// The short form: 5 updates at once on one worker, through the harness's driver; every one
-/// completes, with its one result and its line once in its target.
+/// completes, with its one result and its line once in its target, and the run leaves no
+/// process that works in its directory and no directory behind. Rejects a run that leaves its
+/// worker running or its directory standing.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn five_updates_at_once_complete_with_their_lines_once() {
@@ -711,4 +1125,16 @@ async fn five_updates_at_once_complete_with_their_lines_once() {
         line["counts"],
         json!({"started": 5, "completed": 5, "failed": 0, "timed_out": 0})
     );
+    // The kernel names a process's directory by its path without symbolic links, and marks a
+    // removed one behind its path.
+    let temporary = fs::canonicalize(std::env::temp_dir()).expect("the temporary directory");
+    let dir = temporary.join(&namespace);
+    let works_in_it = |pid: &u32| {
+        let cwd = fs::read_link(format!("/proc/{pid}/cwd"));
+        cwd.is_ok_and(|cwd| cwd.to_string_lossy().starts_with(&*dir.to_string_lossy()))
+    };
+    let mut left = meter::descendants(std::process::id());
+    left.retain(works_in_it);
+    assert_eq!(left, [0u32; 0], "processes of the run run on");
+    assert!(!dir.exists(), "the run's directory stands");
 }
