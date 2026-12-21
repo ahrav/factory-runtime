@@ -140,17 +140,31 @@ stands() {
     running "$1" "$3" || { [ "$2" = "-$1" ] && owns "$1" "$3" && kill -0 -- "$2" 2>/dev/null; }
 }
 
-# members_of sets members to the processes of the session $1, from the records that record reads,
-# past each that is gone or holds too few fields and each that has ended: no signal reaches an
-# ended one, and it works in no directory. It tells if any. With $2 2 it reads the group $1.
+# members_of sets members to the processes of the session $1, from each process's record read
+# whole: grep puts the record's path ahead of each of its lines, so a name with a line break cuts
+# none short, and awk takes the fields behind its last ') '. It passes each record that is gone or
+# holds too few fields and each that has ended: no signal reaches an ended one, and it works in no
+# directory. Two processes read the host's records, where a read of each in this shell took over
+# a second at 3,000 processes. It tells if any. With $2 2 it reads the group $1.
 members_of() {
-    local stat fields
-    members=()
-    for stat in /proc/[0-9]*; do
-        record "${stat#/proc/}" 4 || continue
-        read -ra fields <<<"${stat##*) }"
-        [ "${fields[0]}" = Z ] || [ "${fields[${2:-3}]}" != "$1" ] || members+=("${stat%% *}")
-    done
+    local list
+    list=$({ LC_ALL=C grep -aH '' /proc/[0-9]*/stat 2>/dev/null || true; } |
+        LC_ALL=C awk -v id="$1" -v at=$((${2:-3} + 1)) 'function take(record, rest, n, fields) {
+            rest = record
+            while ((n = index(rest, ") ")) > 0) rest = substr(rest, n + 2)
+            if (rest != record && split(rest, fields, " ") >= 4 && fields[1] != "Z" &&
+                fields[at] == id) printf "%s ", pid
+        }
+        {
+            match($0, /^\/proc\/[0-9]+\/stat:/)
+            line = substr($0, RLENGTH + 1)
+            if (substr($0, 7, RLENGTH - 12) == pid) { record = record "\n" line; next }
+            if (pid != "") take(record)
+            pid = substr($0, 7, RLENGTH - 12)
+            record = line
+        }
+        END { if (pid != "") take(record) }') || true
+    read -ra members <<<"$list"
     [ "${#members[@]}" -gt 0 ]
 }
 
