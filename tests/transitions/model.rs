@@ -809,35 +809,55 @@ mod steps {
             ended: Read::Passed(read),
         };
         let mut model = Model::default();
+        // Each step with the counts it raises, its state behind it first.
         let steps = [
-            (held(), (lay, 3), laid),
-            (held(), (transfer(), 5), moving(KAI, "transfer", 5)),
-            (moving(KAI, "transfer", 5), (installed(1), 6), returned()),
+            (held(), (lay, 3), laid, &["held"][..]),
+            (
+                held(),
+                (transfer(), 5),
+                moving(KAI, "transfer", 5),
+                &["moving", "a move by an explicit transfer"],
+            ),
+            (
+                moving(KAI, "transfer", 5),
+                (installed(1), 6),
+                returned(),
+                &["held", "the install's return"],
+            ),
             (
                 held(),
                 (Event::Due(Deadline::Duty), 20),
                 moving(LIN, "deadline", 20),
+                &["moving", "a move by the deadline's handoff"],
             ),
             (
                 applying(),
                 (Event::Due(Deadline::Request), 120),
                 closing("open", None, None),
+                &["closing", "a close"],
             ),
             (
                 closing("open", None, None),
                 (installed(2), 121),
                 closing("completed", Some(121), Some(("open", None))),
+                &["closing"],
             ),
             (
                 closing("completed", Some(121), Some(("open", None))),
                 (read, 122),
                 closing("completed", Some(121), Some(("completed", Some("present")))),
+                &["closed", "a fixed result"],
             ),
         ];
-        for (before, step, after) in steps {
+        for (before, step, after, raises) in steps {
+            let mut expected = model.counts;
+            for name in raises {
+                let at = COUNTED.iter().position(|counted| counted == name);
+                expected[at.expect("a count's name")] += 1;
+            }
             judge(&mut model, &before, step, &after).unwrap_or_else(|broken| panic!("{broken}"));
+            assert_eq!(model.counts, expected, "the step raises {raises:?} alone");
         }
-        model.counted().unwrap_or_else(|zero| panic!("{zero}"));
         // A laying that stands, in the task that fixed the result at the request's deadline,
         // is listed: the walk hands the model the moment of the fix beside the read-out.
         let failed = out(
@@ -856,6 +876,11 @@ mod steps {
         let fixed = Some(at(120));
         let step = model.step((&failed, fixed), (&lay, at(120)), &listed);
         step.unwrap_or_else(|broken| panic!("{broken}"));
+        // The seven steps and this one: two of each state, and one of each kind of step.
+        let counted = "held: 2, moving: 2, closing: 2, closed: 2, \
+            a move by an explicit transfer: 1, a move by the deadline's handoff: 1, \
+            the install's return: 1, a close: 1, a fixed result: 1";
+        assert_eq!(model.counted(), Ok(counted.to_owned()));
     }
 
     /// A step the model refuses: its label, the read-out ahead of it with the moment its result
@@ -2251,7 +2276,7 @@ mod steps {
     }
 
     /// A walk with no explicit transfer, here its one handoff, fails by its count of transfers,
-    /// though the handoff reaches `moving`.
+    /// though the handoff reaches `moving`: the failure names each count of 0 and no other.
     #[test]
     fn a_count_of_0_fails_by_its_name() {
         let mut model = Model::default();
@@ -2262,8 +2287,8 @@ mod steps {
             &moving(LIN, "deadline", 20),
         )
         .expect("the handoff");
-        let zero = model.counted().expect_err("a count of 0");
-        assert!(zero.contains("a move by an explicit transfer"), "{zero}");
-        assert!(!zero.contains("moving"), "{zero}");
+        let zero = "the model counted 0 of: held, closing, closed, \
+            a move by an explicit transfer, the install's return, a close, a fixed result";
+        assert_eq!(model.counted(), Err(zero.to_owned()));
     }
 }
