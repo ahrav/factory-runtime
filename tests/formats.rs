@@ -799,8 +799,9 @@ fn the_results_entry_is_told_in_each_spelling_and_a_sibling_is_not() {
     let same = format!("{base}/out/result.json");
     let of_linked = |spelled: &str| linked.is_result(Path::new(spelled)).unwrap();
     assert!(of_linked(&same) && !of_linked(&format!("{base}/result.json")));
-    // A link to a result that stands is an entry of its own, which a writer of it replaces.
-    let alias = dir.path().join("out/alias.json");
+    // A link to a result that stands, under its name in another directory, is an entry of its
+    // own, which a writer of it replaces.
+    let alias = dir.path().join("result.json");
     std::os::unix::fs::symlink(dir.write("out/result.json", ""), &alias).expect("link it");
     assert!(!request.is_result(&alias).unwrap() && told(&same).unwrap());
     // Behind a removed directory that is held open the kernel still reads `..`; no path names it.
