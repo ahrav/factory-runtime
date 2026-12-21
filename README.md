@@ -60,7 +60,11 @@ the target refuses; and beside the cases of the uncertain effect: a reply that c
 behind a missed heartbeat, a worker killed behind the effect and ahead of its acknowledgement,
 the request's deadline over an applier that writes behind it, an application that runs past the
 heartbeat timeout, and a transfer taken while the verifier runs. Each case runs in a
-namespace of its own, and the cases run side by side.
+namespace of its own, and the cases run side by side. One case more runs alone behind them,
+since it stops the stack's database once a made applier has started and starts it again 18
+seconds later, a working value, while the applier changes the target and ends: the target is
+read, and the update completes with the change once. It shows one outage of the database at one
+moment, on one host, with the server and the worker alive, and no other outage.
 
 The example's verifier reads the dashboard once and ends its evidence with the list item
 `- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with
@@ -333,7 +337,8 @@ One command runs the checks and the tests on a local stack, from the top directo
 
 It runs the three plain checks, holds the tree's pins to [docs/VERSIONS.md](docs/VERSIONS.md),
 starts the pinned Temporal server on a PostgreSQL cluster of its own, runs every test marked
-`#[ignore]` on them, and stops and removes what it started. Every listener binds the loopback
+`#[ignore]` on them and then, in a step of its own, the one case that stops and starts that
+cluster, and stops and removes what it started. Every listener binds the loopback
 address. What the runtime trusts on its host stands in [docs/TRUST.md](docs/TRUST.md). It ends at
 status 0 where every step passed, and above status 0 with the failed step named. The three plain
 checks run alone with no stack:
