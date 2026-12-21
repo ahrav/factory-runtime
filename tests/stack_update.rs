@@ -84,7 +84,10 @@ impl Process {
             .append(true)
             .open(dir.join(format!("{name}.log")))
             .expect("open a log");
-        let child = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+        // Each process starts at umask 022, whatever the caller's.
+        let child = Command::new("sh")
+            .args(["-c", "umask 022; exec \"$0\" \"$@\""])
+            .arg(env!("CARGO_BIN_EXE_factory-runtime"))
             .current_dir(dir)
             .env("TEMPORAL_NAMESPACE", namespace)
             .args(args)
@@ -481,6 +484,30 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
         !case.answer(id, "ada", until).await.success(),
         "an answer to the closed update was taken"
     );
+}
+
+/// A request whose file its owner keeps at mode 600, on a worker and a `record` that both run at
+/// umask 022: the owner's instruction with its two directories, and a record written where none
+/// stood, take the request file's bits, by hand 600 for a file and 700 for a directory. Rejects
+/// an assignment or a new record left at the umask's mode, 644 and 755 there (issue #83).
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_owner_only_request_leaves_an_owner_only_assignment_and_record() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let id = "owner-only";
+    let mut case = Case::without_worker(Some(&request(id, 20, 120)), None).await;
+    let kept = fs::Permissions::from_mode(0o600);
+    fs::set_permissions(case.path("request.json"), kept).expect("keep the request");
+    case.start_worker();
+    let (_request, started, _) = case.request();
+    let until = started + case.deadlines().1;
+    let laid = "assignments/ada/owner-only.md";
+    case.wait_for(laid, until).await;
+    let (status, _) = case.record(id, "record.json", until).await;
+    assert!(status.success(), "record ended with {status}");
+    let mode = |name: &str| fs::metadata(case.path(name)).expect(name).mode() & 0o777;
+    let modes = ["assignments", "assignments/ada", laid, "record.json"].map(mode);
+    assert_eq!(modes, [0o700, 0o700, 0o600, 0o600]);
 }
 
 /// Case 2, the lead stopped ahead of its answer: nobody answers in the owner's name by the

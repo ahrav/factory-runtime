@@ -203,6 +203,15 @@ example's scripts act in the directories a request names with the worker's own p
 those directories are writable by the worker's user and by parties it trusts alone; a
 shared-writable directory is no place for a request, as [docs/TRUST.md](docs/TRUST.md) states.
 
+The mode of the request file decides who else on the host reads what the runtime writes for the
+request, and only while that file holds the accepted request's bytes: a new file takes the
+request file's read and write bits with owner read and no execute bit, and a new directory takes
+its access bits with owner `rwx` and with search where read stands, each less what the creating
+process's umask masks; a file that a command writes keeps the command's mode. Where the request
+file's path names no regular file when an entry is created, or the file there cannot be read or
+holds other bytes than the accepted text, the entry is its owner's alone: 600 or 700, less the
+umask's bits.
+
 An update's files are written to survive a killed process. Behind a loss of power the runtime
 holds to the least that `fsync(2)` promises: a file's content is durable once the file was synced,
 and a name once the directory that holds it was synced behind the name's creation, and a sync that
@@ -477,6 +486,12 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
   run came, its evidence, `found` with what a read found of the change and, on an application,
   what a read behind it found, and, on a read, the revision.
 - `result`: the result as the reply wrote it.
+
+Where nothing stands at `--out`, the file that `record` creates takes the read and write bits
+that the request file named in the record has on the command's host when `record` writes, with
+owner read, no execute bit and less the umask's bits, while that file holds the record's request
+text; where no regular file stands at that path, or `record` cannot read it or reads other bytes
+there, it takes 600 less them.
 
 ## What the runtime owns
 
