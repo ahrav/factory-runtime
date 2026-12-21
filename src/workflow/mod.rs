@@ -271,9 +271,13 @@ impl DashboardUpdate {
             [payload] => json(payload),
             _ => None,
         };
-        if let (Ok(record), Some(at)) = (&self.record, ctx.workflow_time()) {
-            let event = Event::answer_of(&data.unwrap_or_default());
-            self.record = Ok(record::transition(record.clone(), &event, at));
+        if let Some(at) = ctx.workflow_time() {
+            // Judges the record itself, moved as `update` moves it; a refusal stays as it stood.
+            let judged = |record| {
+                let event = Event::answer_of(&data.unwrap_or_default());
+                record::transition(record, &event, at)
+            };
+            self.record = std::mem::replace(&mut self.record, Err(String::new())).map(judged);
         }
     }
 
@@ -338,12 +342,15 @@ fn now(ctx: &WorkflowContext<DashboardUpdate>) -> WorkflowResult<SystemTime> {
         .ok_or_else(|| ApplicationFailure::new("the engine gave the task no time").into())
 }
 
-/// Changes the record by `change`, which the transition function makes.
+/// Changes the record itself by `change`, which the transition function makes: the state holds a
+/// placeholder only while `change` runs, and a refusal stays as it stood. Where `change` panics,
+/// the SDK fails the task and drops the worker's copy of the run, placeholder and all; a query
+/// that drove that replay can still be answered from the same copy ahead of its eviction, and
+/// would get the placeholder's empty refusal and no replayed answer. What keeps the placeholder
+/// from every reader is that no input makes the transition function panic.
 fn update(ctx: &WorkflowContext<DashboardUpdate>, change: impl FnOnce(Record) -> Record) {
     ctx.state_mut(|s| {
-        if let Ok(record) = &s.record {
-            s.record = Ok(change(record.clone()));
-        }
+        s.record = std::mem::replace(&mut s.record, Err(String::new())).map(change);
     });
 }
 
