@@ -44,35 +44,57 @@ pub(super) async fn read_out(
     ready: impl Fn(&Value) -> bool,
     until: Instant,
 ) -> Value {
+    let (out, bytes) = first(case, id, ready, until).await;
+    let text = String::from_utf8_lossy(&bytes);
+    let named = |line: &str| Some(line.strip_prefix("  \"")?.split_once('"')?.0.to_owned());
+    let written: Vec<String> = text.lines().filter_map(named).collect();
+    let held: Vec<&str> = FIELDS
+        .into_iter()
+        .filter(|f| out.get(f).is_some())
+        .collect();
+    assert_eq!(
+        written, held,
+        "the file's fields are not the table's, in its order"
+    );
+    let (status, again) = case.record(id, "again.json", until).await;
+    assert!(status.success(), "record ended with {status}");
+    assert!(
+        Instant::now() < until,
+        "the second read-out came behind {until:?}"
+    );
+    let again = again.expect("the second read-out's file stands");
+    assert_eq!(
+        again, bytes,
+        "two read-outs with no event between them differ"
+    );
+    out
+}
+
+/// The first read-out of `id` of which `ready` holds, read once: for a moment at which an
+/// activity or a timer may still move the update, so a second read could differ (panel finding
+/// C1). The case fails where `ready` does not hold at `until`.
+pub(super) async fn read_live(
+    case: &Case,
+    id: &str,
+    ready: impl Fn(&Value) -> bool,
+    until: Instant,
+) -> Value {
+    first(case, id, ready, until).await.0
+}
+
+async fn first(
+    case: &Case,
+    id: &str,
+    ready: impl Fn(&Value) -> bool,
+    until: Instant,
+) -> (Value, Vec<u8>) {
     loop {
         let (status, bytes) = case.record(id, "record.json", until).await;
         assert!(status.success(), "record ended with {status}");
         let bytes = bytes.expect("the record's file stands");
         let out: Value = serde_json::from_slice(&bytes).expect("the record is one JSON object");
         if ready(&out) {
-            let text = String::from_utf8_lossy(&bytes);
-            let named = |line: &str| Some(line.strip_prefix("  \"")?.split_once('"')?.0.to_owned());
-            let written: Vec<String> = text.lines().filter_map(named).collect();
-            let held: Vec<&str> = FIELDS
-                .into_iter()
-                .filter(|f| out.get(f).is_some())
-                .collect();
-            assert_eq!(
-                written, held,
-                "the file's fields are not the table's, in its order"
-            );
-            let (status, again) = case.record(id, "again.json", until).await;
-            assert!(status.success(), "record ended with {status}");
-            assert!(
-                Instant::now() < until,
-                "the second read-out came behind {until:?}"
-            );
-            let again = again.expect("the second read-out's file stands");
-            assert_eq!(
-                again, bytes,
-                "two read-outs with no event between them differ"
-            );
-            return out;
+            return (out, bytes);
         }
         assert!(
             Instant::now() < until,

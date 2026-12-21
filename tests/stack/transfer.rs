@@ -5,7 +5,7 @@
 //! timer. Each expectation comes from D2 and D3 and from what a case reads in the record, the
 //! instruction files, the target, the command's status and the workflow's history.
 
-use super::record::read_out;
+use super::record::{read_live, read_out};
 use super::*;
 use serde_json::Value;
 use std::time::UNIX_EPOCH;
@@ -219,7 +219,7 @@ async fn the_same_answer_twice_applies_the_change_once() {
     case.answer_as(id, "ada", 1, until).await;
     case.answer_as(id, "ada", 1, until).await;
     let twice = |out: &Value| answers(out).len() == 2;
-    let out = read_out(&case, id, twice, until).await;
+    let out = read_live(&case, id, twice, until).await;
     let read = [("ada", "counted"), ("ada", "refused")].map(|(n, v)| (n.into(), v.into()));
     assert_eq!(answers(&out), read);
     assert_eq!(out["answers"][1]["reason"], "an answer counted already");
@@ -416,7 +416,8 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<(
         return None;
     }
     let settled = |out: &Value| match way {
-        Way::Both => out["state"] == "closed",
+        // Closed, the record moves once more at the reply's end.
+        Way::Both => out["state"] == "closed" && out.get("result").is_some(),
         Way::Behind => laid_for(out, "kai"),
         _ => laid_for(out, "lin"),
     };
@@ -714,7 +715,7 @@ async fn a_message_of_the_earlier_form_is_refused_and_fails_no_task() {
     case.signal_answer_with(id, "json/plain", "\"ada\"").await;
     case.signal_answer_with(id, "binary/plain", "ada").await;
     let read = |out: &Value| answers(out).len() == 2;
-    let out = read_out(&case, id, read, until).await;
+    let out = read_live(&case, id, read, until).await;
     let nobody = ("-".to_owned(), "refused".to_owned());
     assert_eq!(answers(&out), [nobody.clone(), nobody]);
     let reason =
@@ -1032,7 +1033,7 @@ async fn laying_in_one_task_with(id: &str, beside: Beside) -> (Case, Value, Opti
         laid && message,
         "the laying's end and the message took two tasks"
     );
-    let out = read_out(&case, id, |out| out["versions"].is_array(), until).await;
+    let out = read_live(&case, id, |out| out["versions"].is_array(), until).await;
     drop((request, workflows, activities));
     (case, out, transfer)
 }
