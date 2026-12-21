@@ -748,6 +748,23 @@ async fn a_reported_success_over_an_unchanged_target_fails_the_verification() {
     let evidence = case.path("runs/unchanged-target/verify/attempt-3/evidence.md");
     assert_eq!(result.evidence.as_deref(), Some(evidence.as_path()));
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+    // When verification fails, `request` reports on stderr the runs directory of the applier
+    // and the verifier.
+    let outcome = format!(
+        "request {id}: failed at verification; result {}\n",
+        case.path("result.json").display()
+    );
+    assert_eq!(case.out("request"), outcome);
+    let failed = format!(
+        "factory-runtime: the files that the runs of the applier and of the verifier wrote, \
+         their instructions, their output and any evidence, stand under {}\n",
+        case.path("runs/unchanged-target").display()
+    );
+    assert!(
+        case.log("request").ends_with(&failed),
+        "{}",
+        case.log("request")
+    );
 }
 
 const FAILING_APPLIER: &str = "#!/bin/sh
