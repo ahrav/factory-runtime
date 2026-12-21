@@ -35,14 +35,15 @@ repository's root, the commands stop at the first one that fails and stop the wo
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
 it starts the scripts in its own working directory. On SIGTERM or SIGINT it takes no new task,
 waits for the scripts it runs, reports them and ends at status 0. Behind a worker's end, by a stop
-or a kill, the next workflow task of an update that this build started waits at most 1 second
-from its scheduling where it stood on the ended worker's own queue, and at most 2 seconds from
-its start where the ended worker had taken it, before a worker that runs takes it up: the
-worker's options set the first bound and the update's start the second. A worker that holds a
-task longer than 2 seconds sees the task timed out and handed out again, and the replay of a long
-history behind a restart can take that long: the update goes on where a replay fits inside the 2
-seconds, and where every replay outlasts them, every attempt times out and the update stands.
-The engine takes at most 10,000 answers for one update. `request` starts the update and
+or a kill, an update's next workflow task waits at most 1 second from its scheduling where it
+stood on the ended worker's own queue, where that worker was of this build, and at most 2
+seconds from its start where the ended worker had taken it, where this build started the
+update, before a worker that runs takes it up: the worker's options set the first bound and the
+update's start the second. A worker that holds a task longer than 2 seconds sees the task timed
+out and handed out again, and the replay of a long history behind a restart can take that long:
+the update goes on where a replay fits inside the 2 seconds, and where every replay outlasts
+them, every attempt times out and the update stands. The engine takes at most 10,000 answers
+for one update. `request` starts the update and
 waits for its reply. The owner `ada` finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
 with the third command once it stands; the wait ends the script where the worker or `request`
 ends first. Where no answer in the owner's name comes by the duty's deadline, the instruction goes

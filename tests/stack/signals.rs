@@ -32,7 +32,10 @@ async fn stop_over_the_answers_task(case: &mut Case, id: &str, until: Instant) -
     worker.signal(Signal::STOP);
     assert!(case.answer(id, "ada", until).await.success());
     let started = |events: Vec<HistoryEvent>| {
+        // The task timed out in the held worker's hands, at its start-to-close timeout, also
+        // shows that the worker had started it.
         events.last().map(HistoryEvent::event_type) == Some(EventType::WorkflowTaskStarted)
+            || timed_out_in_hand(&events) > 0
     };
     while !started(history(case, id).await) {
         assert!(Instant::now() < until, "the answer's task did not start");
