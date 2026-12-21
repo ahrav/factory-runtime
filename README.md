@@ -1,7 +1,9 @@
 # factory-runtime
 
-factory-runtime is a portable runtime for a software factory. It provides the orchestration, scaling
-and durability that the factory's work runs on. The project is under construction: its crate holds
+factory-runtime is a portable runtime for a software factory. Its aim is the orchestration,
+scaling and durability that the factory's work runs on; the tree holds today one dashboard update
+on a local stack and no scaling, and "What stands today" names what the tree holds.
+The project is under construction: its crate holds
 the parts of the runtime built so far, and each release is cut as
 [docs/RELEASING.md](docs/RELEASING.md) says and recorded under [release/notes/](release/notes/).
 
@@ -16,12 +18,15 @@ and the local stack with its checks. The sections
 ## First outcome
 
 The runtime delivers one dashboard update from request through assignment, application, independent
-verification and a reply to the requester. The update finishes when the lead loses context or stops
-responding.
+verification and a reply to the requester. The update ends with a result also where the duty's
+owner, the lead of this update, loses context or stops responding: the duty's deadline hands the
+duty to the successor, and the request's deadline fails the update, each in a task of a running
+worker.
 
 The binary `factory-runtime` runs it by three commands on a Temporal server that serves the
 namespace, here on a copy of the shipped example in a fresh directory, whose dashboard target is
-the file `dashboard/dashboard.md` beside its request. The commands need a server that listens at
+the file `dashboard/dashboard.md` beside its request, which the request names by its directory
+`dashboard`. The commands need a server that listens at
 the address `TEMPORAL_ADDRESS` names and holds the namespace `TEMPORAL_NAMESPACE` names, and no
 command of the runtime starts a server or registers a namespace. The prerequisites of
 `./check.sh` under "Checks" below are the example's as well. In one shell, from the repository's
@@ -61,8 +66,11 @@ them:
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
 it starts the scripts in its own working directory. It splits each command into words at blank
 space, so a script is named by a path free of blanks. On SIGTERM or SIGINT it takes no new task,
-waits for the scripts it runs, reports them and ends at status 0. `request` starts the update and
-waits for its reply. It refuses, ahead of any start, a request file whose text is larger than
+waits for the scripts it runs, reports them and ends at status 0. A worker that ends by another
+cause than SIGTERM or SIGINT starts nothing again by itself: until a worker of the namespace runs,
+the update stays open. `request` starts the update and
+waits for its reply; an update whose history the engine's limit ended has no reply (issue 127).
+It refuses, ahead of any start, a request file whose text is larger than
 196,608 bytes (192 KiB) of UTF-8, since each carried form escapes the text again and the engine
 refuses a payload above its limit: measured on a quote-dense request, at 256 KiB the record's
 encoded read-out at acceptance already exceeded 1 MiB, the cap on it, and at 192 KiB it
@@ -80,10 +88,13 @@ successor `lin` under the next authority version, with an instruction of its own
 count from the moment the server accepts the request. One process applies the change, another
 reads the target and verifies it, and
 `request` ends at status 0 once `result.json` reads `completed` with the verifier's evidence, and
-above status 0 with the failed stage otherwise. The result names the failed stage, and the stages
+above status 0 with the failed stage otherwise, and a failed result does not say that the target
+is unchanged. The result names the failed stage, and the stages
 leave their files: a failed application or verification leaves each run's instruction and output,
 and the evidence where the run wrote one, under `runs/<id>/` beside the result, and a failed
-assignment leaves the laid instructions under `assignments/` and no `runs/<id>/`.
+assignment leaves the laid instructions under `assignments/` and, where a transfer or the
+handoff took a version, under `runs/<id>/` that version's install and any stage that a transfer
+took back to the assignment.
 
 `./check.sh` runs these commands as its whole-run case, beside cases of a stopped lead, of a
 reported success over an unchanged target, of no answer at all, of a failed application, of a
@@ -124,17 +135,24 @@ holds the command's end and that file's path, and no line of the output.
 The worker kills the process group of an applier or a verifier that reaches its 60
 seconds, so a hung script holds the worker no longer; an applier stopped there can leave the
 target changed in part, and a process that left the script's group runs on. Where the request's
-deadline takes effect over an open application or verification, the reply names that stage, and the
-stage's script runs on until it ends or reaches its 60 seconds, so the target can still change
-behind the reply. A rerun of the example in the same namespace takes a new id in `request.json`,
-in the instruction's path that the script waits for and in the `answer` command. A rerun meets
+deadline takes effect over an open install, application or verification, the reply names that
+stage, `assignment` for an install, and the attempt's script runs on until it ends or reaches its
+60 seconds, so the target can still change behind the reply. A rerun of the example in the same
+namespace takes a new id in `request.json`, in the instruction's path that the script waits for
+and in the `answer` command. A rerun meets
 three refusals: the server refuses an id that the namespace has seen, for as long as the
 namespace keeps the closed update, and `request` refuses a result that stands at the request's
 `result` path and an id whose `runs/<id>` its lookup finds beside the result; a lookup that fails
 other than on a missing entry does not refuse, so `runs` must be searchable by the user that runs
-`request`.
+`request`. So a rerun in the directory of an earlier run takes, beside the new id, another
+`result`, or the earlier result moved away.
 
-The worker runs every update that a client of its namespace starts, with the worker's own
+The example's applier holds an exclusive `flock` of `dashboard.lock` beside the dashboard over
+its check and its write, as "The authority version and the transfer" says, so two updates of one
+dashboard at once each add their line.
+
+Each worker of a namespace runs updates that any client of the namespace starts, with the
+worker's own
 permissions and at the paths the request names, so its Temporal server admits trusted clients
 alone. The local stack that `./check.sh` starts authenticates no client. The worker and the
 example's scripts act in the directories a request names with the worker's own permissions, so
@@ -153,7 +171,10 @@ result's, then the laid instruction and its directory; the result and its direct
 command leaves its evidence as a symbolic link fails its attempt ahead of every sync, since the
 walk reaches the link's name alone. The example's verifier syncs the dashboard's content ahead of
 its one read of it. So where every directory on the result's path stood, durable, ahead of the
-update, each file an end names is reachable behind a loss of power under the model.
+update, each file an end names is reachable behind a loss of power under the model. The update's
+own state, who holds the duty and what is open, is the engine's history, whose durability is the
+Temporal server's and its database's and no promise of the runtime; the stack that `./check.sh`
+starts is removed when the command ends.
 
 What is not held: no test cuts power, so the tests show the order of the calls, and the model is
 taken on trust for the host's file system and disk. A write that a loss of power cuts inside one
@@ -182,7 +203,10 @@ is the caller's.
 
 The live step stays outstanding. A live update needs a dashboard of a running factory as its
 target, an applier and a verifier for that dashboard, and the adopting factory's grant of one live
-target for a pinned release. Until then every result reads `live_adoption` as `pending`.
+target for a pinned release. In this release every result reads `live_adoption` as `pending`,
+whatever its target: the field states that the project's own live step is outstanding, no
+request, option or variable changes it, and it says nothing of the update it stands in, whose
+`outcome` and evidence do.
 
 ## The authority version and the transfer
 
@@ -198,7 +222,12 @@ another version stands, the duty is closed, the duty is unassigned, `--to` holds
 request's form; and at status 3 where no outcome came: no connection to the server was made, its
 call timeout of 15 seconds, a working value, passed, or the call ended with another error. A sent
 update is then taken when a worker returns, unless the server lost it, and the same command
-again or `record` settles it. Status 0
+again or `record` settles it; behind 2,000 transfers of one duty the server refuses each further
+one, and the command still ends at status 3 (issue 127). A read of the record of an open update
+that is under way while no
+worker serves the update can make the next worker judge an answer or a deadline that arrived
+meanwhile at an earlier task's time (issue 122), so a reader starts a worker and lets it take its
+first task before it reads the record of an open update. Status 0
 says nothing of the target. The duty's
 deadline hands the duty to the successor by the same step, once, at the first workflow task at or
 behind that deadline, where the assignment is open, no answer has counted under the present
@@ -220,7 +249,10 @@ under a later version answers with it. Any other answer, a message that is no an
 form among them, changes nothing but its own entry in the record, which states the reason; the
 one input that still fails a workflow task is a payload the SDK takes as a reference to
 external storage, which it refuses ahead of every handler. A
-delivered answer or transfer, or a laid instruction, completes nothing by itself. An
+delivered answer or transfer, or a laid instruction, completes nothing by itself. `answer` checks
+the name and the version alone and holds no credential of a holder: whoever reaches the namespace
+and types the holder's name answers for the holder. Who may call it is the adopting factory's to
+decide, as part 8 of the contract has it for the server. An
 instruction is laid for whoever holds the duty, also a name the request does not hold; a laying
 replaces a standing file only where its bytes are exactly this request's own instruction for that
 holder at a lower version, and is refused by any other, one of a higher version among them; one
@@ -285,9 +317,12 @@ no answer or transfer counts meanwhile, and nothing else starts. The resolution 
 and the successor of version 1, and the instruction is laid for that holder; a resolution that
 returns at or behind the duty's deadline hands the duty to the successor in the same step. Where
 the file names no holder of the address, or the worker was given no file, the update fails at
-once at `assignment`, well inside its deadlines. The resolution tries to the request's deadline in
-attempts of 5 seconds, a working value: one that a lost worker held ends at its 5 seconds, and the
-engine's next attempt goes to the next worker that polls, behind the engine's retry interval.
+once at `assignment`, well inside its deadlines. The resolution tries in attempts of 5 seconds, a
+working value, by the engine's default retry policy: the interval between attempts doubles from 1
+second up to 100, and where the next interval would pass the request's deadline the engine ends
+the resolution ahead of it, so the update fails at `assignment` at the deadline while the record
+names `resolve` open until then (issue 120). An attempt that a lost worker held ends at its 5
+seconds, and the engine's next attempt goes to the next worker that polls, behind that interval.
 
 The holders file is one JSON object of `version` 0, read by the request's rules: the version
 first, and a missing, unknown or repeated field, or a value outside the rules, refused by the
@@ -324,8 +359,10 @@ adapter boundaries.
     factory-runtime record --request dashboard-update-1 --out record.json
 
 `record` writes the update's record whole at the file `--out` names, as one JSON object of
-`version` 0, while the update runs and after it ends. The record is the workflow's own state in
-Temporal, which a query of the workflow returns as it stands: the command keeps no copy, and
+`version` 0, while the update runs and after it ends. How long an ended update can be read is the
+namespace's retention, which the party that makes the namespace sets. The record is the
+workflow's own state in Temporal, which a query of the workflow returns as it stands: the command
+keeps no copy, and
 reading a record changes nothing in the record and grants no use of the runtime. It writes a new
 file beside `--out` and renames it into place, so it replaces a file that stands there and keeps
 that file's access bits and, where the caller may give it, its group; a group it cannot give has
@@ -493,7 +530,8 @@ uses:
 - `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, a directory of the caller's
   own outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
 
-The platforms: Linux on arm64 or amd64.
+The platforms: Linux on arm64 or amd64; no run of the checks stands on amd64, as the notes and
+[docs/VERSIONS.md](docs/VERSIONS.md) have it.
 
 ## Releases
 
@@ -501,11 +539,12 @@ The package's version, `0.1.0`, names the release `v0.1.0`, whose tag a maintain
 its landing and whose notes stand in [release/notes/v0.1.0.md](release/notes/v0.1.0.md);
 [docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked. The request and
 result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
-promises nothing from one release to the next, so a party pins a release. The pinned stack and
-its licenses stand in [docs/VERSIONS.md](docs/VERSIONS.md); the code is under the MIT License, in
-[LICENSE](LICENSE). "First outcome", "The authority version and the transfer", "The address and
-the holders file", "The record", "Checks" and "Public text" state what the tree holds today;
-"What the runtime owns", "What the factory owns" and "Design" state an aim the tree holds in part.
+promises nothing from one release to the next, so a party pins a release. Of the binary's
+commands that contract holds three, `worker`, `request` and `answer`; `transfer`, `record` and
+the worker's holders file stand in this release, and a caller relies on none of their forms,
+statuses or fields until a release of the duty contract states them (part 7 of the contract).
+The pinned stack and its licenses stand in [docs/VERSIONS.md](docs/VERSIONS.md); the code is
+under the MIT License, in [LICENSE](LICENSE). "What stands today" says what the tree holds.
 
 ## Public text
 
