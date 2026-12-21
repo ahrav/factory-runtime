@@ -97,11 +97,13 @@ case "$name $*" in
     [ -e "$target/deps/factory-runtime" ] &&
         [ -z "$(find "$tree" -type f -newer "$target/deps/factory-runtime" | head -n 1)" ] ||
         { mkdir -p "$target/deps" && ls "$tree" >"$target/deps/factory-runtime"; }
-    cp "$target/deps/factory-runtime" "$target/factory-runtime"
+    cp "$target/deps/factory-runtime" "$target/factory-runtime" && chmod +x "$target/factory-runtime"
     ;;
 "cargo "*--ignored*)
     echo "on $TEMPORAL_ADDRESS $TEMPORAL_NAMESPACE" >>"$STAND_IN_WORLD/calls"
     # The program that the command hands the tests: its path, and the words it holds.
+    [ ! -e "${FACTORY_RUNTIME_REPLAY_PROGRAM-}" ] || [ -x "$FACTORY_RUNTIME_REPLAY_PROGRAM" ] ||
+        echo "the earlier program is not executable" >>"$STAND_IN_WORLD/calls"
     [ -z "${FACTORY_RUNTIME_REPLAY_PROGRAM+set}" ] || echo "earlier $FACTORY_RUNTIME_REPLAY_PROGRAM:" \
         $(cat "$FACTORY_RUNTIME_REPLAY_PROGRAM") >>"$STAND_IN_WORLD/calls"
     case $STAND_IN_CASE in
@@ -760,6 +762,7 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         assert_eq!(handed(&calls), words, "{case}: {calls}");
         assert!(!calls.contains("holds the lock"), "{case}: {calls}");
         assert!(!calls.contains("git reads"), "{case}: {calls}");
+        assert!(!calls.contains("not executable"), "{case}: {calls}");
         let id = fs::read_to_string(replay.join("id")).ok();
         assert_eq!(id, kept.map(|commit| record(&world, commit)), "{case}");
         let built = replay.join("factory-runtime").exists();

@@ -443,7 +443,7 @@ if [ -n "$earlier" ]; then
             fail "the earlier build of $earlier failed: its program factory-runtime was not built"
         # The shell copies the program under a temporary name, renames it, and then writes the id.
         partial=$(mktemp "$kept.XXXXXX")
-        cp -- "$program" "$partial"
+        cp --preserve=mode -- "$program" "$partial"
         mv -T -- "$partial" "$kept"
         partial=
         printf '%s\n' "$record" >"$replay/id"
