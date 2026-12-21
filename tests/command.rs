@@ -93,10 +93,9 @@ fn request_refuses_a_file_that_stands_at_the_result_path() {
     );
 }
 
-/// Where the file at the result's path reads as the result of the request's own id, the refusal
-/// says how that update ended; a result of another id, and a link to a result of this id, which
-/// the command reads by no link, get the plain refusal. Rejects a command that tells the caller
-/// of each to move the result away, and one that follows the link.
+/// The refusal reports the update's outcome when the result matches the request's id. A
+/// different id, a symlink to the matching result, or a file over 64 KiB yields the plain
+/// refusal.
 #[test]
 fn request_tells_how_the_update_of_its_id_ended_where_its_result_stands() {
     let completed = r#"{"version": 0, "id": "dashboard-update-1", "outcome": "completed",
@@ -104,11 +103,14 @@ fn request_tells_how_the_update_of_its_id_ended_where_its_result_stands() {
     let failed = r#"{"version": 0, "id": "dashboard-update-1", "outcome": "failed",
         "failed_stage": "application", "answered_by": "ada", "live_adoption": "pending"}"#;
     let other = completed.replace("dashboard-update-1", "another-update");
+    // Trailing spaces keep the JSON valid and push the result past 64 KiB.
+    let padded = format!("{completed}{}", " ".repeat(64 * 1024));
     let cases = [
         (completed, false, Some("completed")),
         (failed, false, Some("failed at application")),
         (other.as_str(), false, None),
         (completed, true, None),
+        (padded.as_str(), false, None),
     ];
     for (standing, linked, ended) in cases {
         let (dir, file) = request(r#""ada""#, r#""ada""#);

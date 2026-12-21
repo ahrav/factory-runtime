@@ -26,6 +26,10 @@ use tokio::signal::unix::{signal, Signal, SignalKind};
 /// A working value: how long `record` waits for a worker to answer its query.
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// `RESULT_BYTES` limits the size of an existing result that `request` reads to report an
+/// earlier outcome; a larger entry gets the plain refusal unread.
+const RESULT_BYTES: u64 = 64 * 1024;
+
 const USAGE: &str = "usage:
   factory-runtime worker --apply <command> --verify <command>
   factory-runtime request <file>
@@ -180,7 +184,10 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
     let path = request.result();
     match path.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Ok(entry) => return Err(standing(path, entry.is_file(), file, request.id())),
+        Ok(entry) => {
+            let readable = entry.is_file() && entry.len() <= RESULT_BYTES;
+            return Err(standing(path, readable, file, request.id()));
+        }
         Err(e) => return Err(format!("{}: {e}", path.display())),
     }
     let runs = request.runs();
@@ -270,12 +277,11 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
     }
 }
 
-/// The refusal of a result's path at which an entry stands. Where a look that follows no link
-/// shows a `regular` file there, and it reads as the result of the request's own id, the refusal
-/// says how that update ended: a second `request` of one file is most often a caller who asks
-/// for the outcome of the first.
-fn standing(path: &Path, regular: bool, file: &Path, id: &str) -> String {
-    let earlier = regular
+/// `standing` formats the refusal for an occupied result path. The caller sets `readable` for a
+/// regular file of at most [`RESULT_BYTES`]; when that file reads as the result of the
+/// request's own id, the refusal says how that update ended.
+fn standing(path: &Path, readable: bool, file: &Path, id: &str) -> String {
+    let earlier = readable
         .then(|| UpdateResult::read(path).ok())
         .flatten()
         .filter(|result| result.id == id);
