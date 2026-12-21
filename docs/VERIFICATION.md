@@ -1,8 +1,8 @@
 # Verification
 
-What each check of the runtime beyond its unit and stack cases shows, under which assumptions and
-bounds, and what it does not establish. A proof about a model alone establishes nothing of the
-runtime, so each model here is tied to the code by a run.
+What each check of the runtime that ties a model to a run of the code shows, under which
+assumptions and bounds, and what it does not establish. A proof about a model alone establishes
+nothing of the runtime, so each model here is tied to the code by a run.
 
 ## A loss of power
 
@@ -17,22 +17,26 @@ ends the worker and the recorder behind the reply, and reads the directory again
 the logs and the judge's own runs stand beside the update's directory, outside it, in the case's
 temporary directory, and reach no log or output: the case prints counts, and for a broken rule
 the call behind its first broken state, by paths relative to the update's directory, with the
-process id in a staging file's name replaced. Where `strace` is absent or cannot trace a child,
-the case says so in one line and is passed over.
+process id in a staging file's name replaced. Where `strace` is absent, cannot trace a child or
+refuses the recorder's options (`--kill-on-exit` asks for strace 6.6 or later), the case says so
+in one line and is passed over.
 
 Test code replays the record on the update's directory, in the record's order: a directory
 made, a file made or cut, a write taken as an append, a link, a removal, a file's sync and a
 directory's sync. It joins a call that another call's line splits, drops failed calls and calls
-outside the directory, and passes an open that changes nothing. It refuses a call it does not
-know that touches the directory, two calls on one entry that overlap, and a record that, replayed
-whole, is not the directory as it stood behind the reply, byte for byte. The recorder's filter
-and its string length are no promise of a whole record; that comparison is.
+outside the directory, and passes an open that changes nothing and a copy out of the directory.
+It refuses a call it does not know that touches the directory or names a path relative to the
+working directory, two calls that overlap on one entry or on a directory and a name in it, and
+a record that, replayed whole, is not the directory as it stood behind the reply, byte for byte.
+The recorder's filter and its string length are no promise of a whole record, so a record that
+fails that comparison is refused ahead of any state.
 
 **The model** is the least that `fsync(2)` promises. A file is one object with its content and
 its content as last synced, whatever names it has. A change of an entry (a name comes to name an
 object, or goes) is open from its call until a sync of its directory behind it; a content is open
-while it differs from its content as last synced; a sync of a content makes no name durable. The
-directory as it stood ahead of the worker is durable. A crash point stands ahead of the first call
+while it differs from its content as last synced; a sync of a content makes no name durable, and
+an `fdatasync` of a directory, which promises no entry, is refused. The
+directory as it stood ahead of the worker is durable. A crash point stands ahead of the first op
 and behind each, and its states are:
 
 - four ends: no open change or every one, each with every content as synced or whole;
@@ -45,8 +49,11 @@ A state is the tree reachable from the update's directory, so a name under a dir
 name is lost falls with it. Each distinct state is laid at the update's own directory in turn and
 judged there by the runtime's own readers. Plain tests hold the model's rules on records written
 by hand: a content's sync makes no name durable, a directory's sync makes its entries durable and
-no content, a name under an open directory falls with it, a staging file with its link and its
-removal leaves one file under one name, and a split call is joined.
+no content, a crash point's states are its ends and the states one choice away from them, a
+name under an open directory falls with it, a staging file with its link and its removal leaves
+one file under one name, and a split call is joined. Plain tests hold each of `whole`,
+`evidence` and `published` on a record that breaks it, at the crash point worked by hand, and
+on one that holds it.
 
 **The four rules**, each judged at every crash point:
 
@@ -65,7 +72,7 @@ The case prints the counts of crash points, states and distinct states, and of t
 which a result stands, in which it reads `completed`, in which it names evidence, and that stand
 behind a publication, and fails where one of the last four is 0, so a rule that no state reaches
 cannot pass for one that holds. The case fails on the tree ahead of the ordered syncs, by
-`evidence` and `target`, and passes on theirs.
+`evidence`, `target` and `published`, and passes on theirs.
 
 **What is not established.**
 

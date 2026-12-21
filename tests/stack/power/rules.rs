@@ -18,47 +18,69 @@ use std::time::Duration;
 
 use factory_runtime::update::{run, verifier_instruction, Outcome, Request, UpdateResult};
 
-use super::states::{Replay, Tree};
+use super::states::{self, Publication, Replay, Tree};
+use crate::common::example;
 
 /// A working value: how long one run of the process runner may take while it judges a state.
 const LIMIT: Duration = Duration::from_secs(60);
 
 /// The runner's command that copies the evidence its first word names to the evidence it is
-/// given.
+/// given, so that the runner's rule judges the copy.
 const COPY: &str = "cat -- \"$0\" >\"$2\"";
 
 /// The judge of one update's states: the update's directory, its request, a directory of the
 /// judge's own outside the update's, and the shipped verifier.
 pub struct Judge {
-    pub root: PathBuf,
-    pub request: Request,
-    pub scratch: PathBuf,
-    pub verifier: PathBuf,
+    root: PathBuf,
+    request: Request,
+    scratch: PathBuf,
+    verifier: PathBuf,
 }
 
-/// The counts of the states, each state counted at each crash point that names it, and each
-/// broken rule with the crash point of its first broken state.
+/// The counts of the states, each state counted at each crash point that names it: those in
+/// which a result stands, reads `completed` and names evidence, and those behind a publication;
+/// and each broken rule with the crash point of its first broken state.
 #[derive(Default)]
 pub struct Judged {
     pub stands: usize,
     pub completed: usize,
-    pub evidence: usize,
-    pub published: usize,
+    pub names_evidence: usize,
+    pub behind_publication: usize,
     pub broken: BTreeMap<&'static str, usize>,
 }
 
-/// What one state, laid, says to the rules that read it.
+/// What one state, laid, says: three facts of its result, then whether each of the rules
+/// `whole`, `evidence` and `target` holds.
 #[derive(Clone, Copy)]
 struct Read {
     stands: bool,
-    whole: bool,
     completed: bool,
     names_evidence: bool,
+    whole: bool,
     evidence: bool,
     target: bool,
 }
 
 impl Judge {
+    /// The judge of the update whose request stands at `root`, with `scratch` its own.
+    pub fn new(root: PathBuf, scratch: PathBuf) -> Judge {
+        let request = Request::read(&root.join("request.json")).expect("the request reads");
+        let verifier = example("verify.sh");
+        Judge {
+            root,
+            request,
+            scratch,
+            verifier,
+        }
+    }
+
+    /// Replays `record` on the update's directory, with the runtime's publications of the
+    /// request's names.
+    pub fn replay(&self, record: &str, before: &Tree, after: &Tree) -> Result<Replay, String> {
+        let root = self.root.to_str().expect("a UTF-8 path");
+        states::replay(record, root, before, after, &self.names())
+    }
+
     /// The names, relative to the update's directory, whose links publish: the result and the
     /// instructions of the owner and the successor.
     pub fn names(&self) -> Vec<String> {
@@ -68,10 +90,10 @@ impl Judge {
             request.instruction(request.owner()),
             request.instruction(request.successor()),
         ];
+        let names = names.iter().map(|path| self.relative(path));
         names
-            .iter()
-            .filter_map(|path| self.relative(path))
-            .collect()
+            .collect::<Option<_>>()
+            .expect("the request's names lie in its directory")
     }
 
     fn relative(&self, path: &Path) -> Option<String> {
@@ -84,28 +106,25 @@ impl Judge {
             for &id in ids {
                 let tree = &replay.states[id];
                 let state: Read = *read[id].get_or_insert_with(|| self.read(tree));
-                let publications = replay
-                    .published
-                    .iter()
-                    .filter(|(_, _, from)| point >= *from);
-                let publications: Vec<_> = publications.collect();
-                let kept = |(name, bytes, _): &&(String, Vec<u8>, usize)| {
-                    tree.get(name)
-                        .is_some_and(|file| file.as_ref() == Some(bytes))
+                let behind = replay.published.iter().filter(|p| point >= p.from);
+                let behind: Vec<_> = behind.collect();
+                let kept = |p: &&Publication| {
+                    tree.get(&p.name)
+                        .is_some_and(|file| file.as_ref() == Some(&p.bytes))
                 };
                 let rules = [
                     ("whole", state.whole),
                     ("evidence", state.evidence),
                     ("target", state.target),
-                    ("published", publications.iter().all(kept)),
+                    ("published", behind.iter().all(kept)),
                 ];
                 for (rule, _) in rules.into_iter().filter(|(_, held)| !held) {
                     judged.broken.entry(rule).or_insert(point);
                 }
                 judged.stands += usize::from(state.stands);
                 judged.completed += usize::from(state.completed);
-                judged.evidence += usize::from(state.names_evidence);
-                judged.published += usize::from(!publications.is_empty());
+                judged.names_evidence += usize::from(state.names_evidence);
+                judged.behind_publication += usize::from(!behind.is_empty());
             }
         }
         judged
@@ -125,10 +144,10 @@ impl Judge {
         let evidence = result.and_then(|result| result.evidence);
         Read {
             stands,
-            whole,
             completed,
             names_evidence: evidence.is_some(),
-            evidence: evidence.is_none_or(|path| self.holds_text(tree, &path)),
+            whole,
+            evidence: evidence.is_none_or(|path| self.holds_text(&path)),
             target: !completed || self.passes(),
         }
     }
@@ -152,19 +171,18 @@ impl Judge {
         }
     }
 
-    /// Whether the evidence at `path` stands in `tree` and a run of a copy of it through the
-    /// process runner passes.
-    fn holds_text(&self, tree: &Tree, path: &Path) -> bool {
-        let Some(Some(bytes)) = self.relative(path).and_then(|path| tree.get(&path)) else {
+    /// Whether the evidence at `path` lies in the update's directory and a run of a copy of it
+    /// from the laid state through the process runner passes: the copy fails where no file
+    /// stands there.
+    fn holds_text(&self, path: &Path) -> bool {
+        if self.relative(path).is_none() {
             return false;
-        };
-        let copy = self.scratch.join("evidence.md");
-        fs::write(&copy, bytes).expect("copy the evidence");
+        }
         let command = [
             OsStr::new("sh"),
             OsStr::new("-c"),
             OsStr::new(COPY),
-            copy.as_os_str(),
+            path.as_os_str(),
         ];
         run(&command, "", &self.scratch.join("runs"), LIMIT).is_ok()
     }
@@ -187,8 +205,8 @@ pub fn report(replay: &Replay, judged: &Judged) -> String {
         replay.states.len(),
         judged.stands,
         judged.completed,
-        judged.evidence,
-        judged.published
+        judged.names_evidence,
+        judged.behind_publication
     );
     for (rule, &point) in &judged.broken {
         let behind = match point {
@@ -200,17 +218,13 @@ pub fn report(replay: &Replay, judged: &Judged) -> String {
     text
 }
 
-/// Group 4 of the ticket: for `whole`, `evidence` and `published`, a record written by hand that
-/// breaks the rule and one that holds it. Rejects a rule that no state can break.
-#[cfg(test)]
+/// For `whole`, `evidence` and `published`, a record written by hand that breaks the rule and
+/// one that holds it, with the crash point of each first broken state worked by hand. Rejects a
+/// rule that no state can break.
 mod tests {
-    use super::super::states::{replay, tree, Hand};
+    use super::super::states::{tree_of, Hand};
     use super::*;
-    use crate::common::{example, TempDir};
-
-    const REQUEST: &str = "{\"version\": 0, \"id\": \"rules\", \"target\": \"dashboard\", \
-        \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \
-        \"duty_deadline_seconds\": 5, \"deadline_seconds\": 30, \"result\": \"result.json\"}\n";
+    use crate::common::TempDir;
 
     /// A result that names no evidence.
     const NOBODY: &str = "{\"version\": 0, \"id\": \"rules\", \"outcome\": \"failed\", \
@@ -221,29 +235,21 @@ mod tests {
     /// The broken rules of the record that `hand` writes on an update's directory that holds the
     /// request alone ahead of it, with the directory behind it that `hand` gives beside the
     /// request.
-    fn broken(hand: impl Fn(&str) -> (Hand, Tree)) -> Vec<&'static str> {
+    fn broken(hand: impl Fn(&str) -> (Hand, Tree)) -> BTreeMap<&'static str, usize> {
         let dir = TempDir::new();
         let out = dir.path().canonicalize().expect("the directory's path");
-        let (root, scratch) = (out.join("update"), out.join("judge"));
-        fs::create_dir(&root)
-            .and_then(|()| fs::create_dir(&scratch))
-            .expect("directories");
-        fs::write(root.join("request.json"), REQUEST).expect("the request");
-        let request = Request::read(&root.join("request.json")).expect("the request reads");
-        let name = root.to_str().expect("a UTF-8 path").to_owned();
-        let verifier = example("verify.sh");
-        let judge = Judge {
-            root,
-            request,
-            scratch,
-            verifier,
-        };
-        let before = tree(&[("request.json", Some(REQUEST))]);
-        let (hand, mut after) = hand(&name);
+        let root = out.join("update");
+        fs::create_dir(&root).expect("the update's directory");
+        let request = crate::request("rules", 5, 30);
+        fs::write(root.join("request.json"), &request).expect("the request");
+        let judge = Judge::new(root, out.join("judge"));
+        let before = tree_of(&[("request.json", Some(&*request))]);
+        let (hand, mut after) = hand(judge.root.to_str().expect("a UTF-8 path"));
         after.extend(before.clone());
-        let replayed = replay(&hand.text, &name, &before, &after, &judge.names());
-        let judged = judge.judge(&replayed.expect("it replays"));
-        judged.broken.into_keys().collect()
+        let replayed = judge
+            .replay(&hand.text, &before, &after)
+            .expect("it replays");
+        judge.judge(&replayed).broken
     }
 
     #[test]
@@ -252,51 +258,52 @@ mod tests {
             let hand = Hand::new(root)
                 .make("result.json")
                 .write("result.json", "{}\n");
-            (
-                hand.sync("result.json").sync(""),
-                tree(&[("result.json", Some("{}\n"))]),
-            )
+            let after = tree_of(&[("result.json", Some("{}\n"))]);
+            (hand.sync("result.json").sync(""), after)
         };
-        assert_eq!(broken(malformed), ["whole"]);
+        assert_eq!(broken(malformed), BTreeMap::from([("whole", 1)]));
         let staged = |root: &str| {
             let hand = Hand::new(root).publish(STAGING, "result.json", NOBODY, true);
-            (hand.sync(""), tree(&[("result.json", Some(NOBODY))]))
+            (hand.sync(""), tree_of(&[("result.json", Some(NOBODY))]))
         };
         assert!(broken(staged).is_empty());
     }
 
+    /// The evidence's name is durable ahead of the result, so the breaking record leaves its
+    /// content alone open.
     #[test]
     fn evidence_breaks_where_the_evidence_a_result_names_has_no_text() {
         let written = |synced: bool| {
             move |root: &str| {
-                let result = NOBODY.replace("assignment", "verification").replace(
-                    ", \"live",
-                    &format!(
-                        ", \"answered_by\": \"ada\", \"evidence\": \"{root}/evidence.md\", \"live"
-                    ),
+                let result = format!(
+                    "{{\"version\": 0, \"id\": \"rules\", \"outcome\": \"failed\", \
+                     \"failed_stage\": \"verification\", \"answered_by\": \"ada\", \
+                     \"evidence\": \"{root}/evidence.md\", \"live_adoption\": \"pending\"}}\n"
                 );
                 let hand = Hand::new(root)
                     .make("evidence.md")
                     .write("evidence.md", "# Evidence\n");
                 let hand = if synced {
-                    hand.sync("evidence.md").sync("")
+                    hand.sync("evidence.md")
                 } else {
                     hand
                 };
-                let hand = hand.publish(STAGING, "result.json", &result, true).sync("");
+                let hand = hand.sync("").publish(STAGING, "result.json", &result, true);
                 let files = [
                     ("evidence.md", Some("# Evidence\n")),
                     ("result.json", Some(&*result)),
                 ];
-                (hand, tree(&files))
+                (hand.sync(""), tree_of(&files))
             }
         };
-        assert_eq!(broken(written(false)), ["evidence"]);
+        // make, write, sync ., make, write, sync, link: the result stands behind op 7.
+        assert_eq!(broken(written(false)), BTreeMap::from([("evidence", 7)]));
         assert!(broken(written(true)).is_empty());
     }
 
-    /// An instruction whose staging file was not synced, and one whose directory's sync is not
-    /// recorded, break `published`, behind that sync and at the record's end.
+    /// An instruction whose staging file was not synced breaks `published` behind its
+    /// directory's sync, op 9, and one whose directory's sync is not recorded at the record's
+    /// end, behind op 10; each record ends with one op more.
     #[test]
     fn published_breaks_where_a_published_name_or_its_bytes_can_be_lost() {
         let laid = |synced: bool, dir_synced: bool| {
@@ -312,16 +319,22 @@ mod tests {
                 } else {
                     hand
                 };
-                let files = [
-                    ("assignments", None),
-                    ("assignments/ada", None),
-                    (name, Some("# Assignment\n")),
-                ];
-                (hand, tree(&files))
+                let dirs = [("assignments", None), ("assignments/ada", None)];
+                let files = [(name, Some("# Assignment\n")), ("later", Some(""))];
+                (
+                    hand.make("later"),
+                    tree_of(&[&dirs[..], &files[..]].concat()),
+                )
             }
         };
-        assert_eq!(broken(laid(false, true)), ["published"]);
-        assert_eq!(broken(laid(true, false)), ["published"]);
+        assert_eq!(
+            broken(laid(false, true)),
+            BTreeMap::from([("published", 9)])
+        );
+        assert_eq!(
+            broken(laid(true, false)),
+            BTreeMap::from([("published", 10)])
+        );
         assert!(broken(laid(true, true)).is_empty());
     }
 }

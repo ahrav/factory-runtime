@@ -205,7 +205,7 @@ below, and neither PostgreSQL nor Temporal.
 
 One stack case checks what a loss of power leaves of an update: it records the file system calls
 of one dashboard update under `strace`, builds the states that the least `fsync(2)` promises
-leaves behind each call, and judges each by the runtime's own readers.
+allow behind each op on the update's directory, and judges each by the runtime's own readers.
 [docs/VERIFICATION.md](docs/VERIFICATION.md) states its model, its rules, its bounds and what it
 does not establish.
 
@@ -216,12 +216,12 @@ The prerequisites of `./check.sh`:
 - The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql17-server` and `postgresql17-contrib`).
+- `strace` 6.6 or later (LGPL-2.1-or-later) on the `PATH`, with a kernel that lets a process
+  trace its children, for the stack case of a loss of power alone: where it is absent, older or
+  cannot trace a child, that case says so in one line and is passed over.
 - `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `sync` (GNU coreutils, which the example's verifier
   runs as `sync FILE`), `awk`, `sed`, `grep` and `setsid` (util-linux), and network access to
   crates.io and to the server's release archive on github.com.
-- `strace` (LGPL-2.1-or-later) on the `PATH`, with a kernel that lets a process trace its
-  children, for the stack case of a loss of power alone: where it is absent or cannot trace a
-  child, that case says so in one line and is passed over.
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
 runtime and no system service. It reads `TMPDIR` for its scratch directory, a path of the

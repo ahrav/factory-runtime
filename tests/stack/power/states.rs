@@ -1,28 +1,31 @@
-//! The replay of a record of file system calls on the update's directory, and the crash states
-//! that the model of the least that `fsync(2)` promises names behind each call.
-//!
-//! The record is `strace`'s, with every fd shown with its path (`-y`). Its calls become ops on
-//! the directory, in the record's order: a directory made, a file made or cut, a write taken as
-//! an append, a link, a removal, a file's sync and a directory's sync. A call that another call's
-//! line splits is joined, a failed call and a call outside the directory are dropped, and an open
-//! that changes nothing is passed. A call that the replay does not know and that touches the
-//! directory is refused, as are two calls on one entry that overlap, and a record that, replayed
-//! whole, is not the directory as it stood behind the reply, byte for byte.
-//!
-//! The model: a file is one object with its content and its content as last synced, whatever
-//! names it has. A change of an entry is open from its call until a sync of its directory behind
-//! it, and a content is open while it differs from its content as last synced. A crash point
-//! stands ahead of the first op and behind each, and its states are four ends (no open change or
-//! every one, each with every content as synced or whole); for each open change the least end
-//! with it and with the open changes that made the directories on its path, and the most end
-//! without it; for each open content the least end with that file whole and the most end with it
-//! as synced. A state is the tree reachable from the update's directory.
+//! The replay of a record of `strace` on the update's directory, and the crash states that the
+//! model of the least that `fsync(2)` promises names behind each op. The section "A loss of
+//! power" of `docs/VERIFICATION.md` states the ops, the refusals and the model as this module
+//! holds them.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+/// The calls that the recorder keeps: each that makes, writes, cuts, links, renames or removes a
+/// file or a directory, or syncs one. [`op`] reads the names it knows and refuses every other
+/// one that touches the update's directory, so each name it can meet stands here. A name marked
+/// `?` is a legacy form that a platform may lack.
+pub const TRACED: &str = "trace=openat,?open,?creat,mkdirat,?mkdir,write,writev,linkat,?link,\
+                          unlinkat,?unlink,?rmdir,fsync,fdatasync,ftruncate,truncate,renameat2,\
+                          ?renameat,?rename,symlinkat,?symlink,mknodat,?mknod,pwrite64,pwritev,\
+                          pwritev2,fallocate,copy_file_range,sendfile,splice,sync_file_range";
 
 /// A tree below the update's directory: each path relative to it, with a file's bytes, or
 /// `None` for a directory.
 pub type Tree = BTreeMap<String, Option<Vec<u8>>>;
+
+/// A link to one of the names the replay was given: the bytes of the file it names at the link,
+/// and the first crash point from which they stand in every state, the one behind the first
+/// sync of its directory that follows the link, or the record's last where none does.
+pub struct Publication {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub from: usize,
+}
 
 /// The crash states of one record.
 pub struct Replay {
@@ -34,15 +37,10 @@ pub struct Replay {
     pub points: Vec<Vec<usize>>,
     /// The distinct states.
     pub states: Vec<Tree>,
-    /// Each publication: a link to one of the names the replay was given, the bytes of the file
-    /// it names at the link, and the first crash point from which they stand in every state:
-    /// the one behind the first sync of its directory that follows the link, or the record's
-    /// last where none does.
-    pub published: Vec<(String, Vec<u8>, usize)>,
+    pub published: Vec<Publication>,
 }
 
 /// One op of the record on the update's directory.
-#[derive(Debug)]
 enum Op {
     MakeDir(String),
     Open {
@@ -51,10 +49,41 @@ enum Op {
         cut: bool,
     },
     Append(String, Vec<u8>),
-    Cut(String, u64),
     Link(String, String),
     Remove(String),
-    Sync(String),
+    /// A sync, by `fdatasync` where `data` holds, which makes no entry durable.
+    Sync {
+        path: String,
+        data: bool,
+    },
+}
+
+impl Op {
+    fn paths(&self) -> Vec<&str> {
+        match self {
+            Op::Link(from, to) => vec![from, to],
+            Op::MakeDir(path)
+            | Op::Open { path, .. }
+            | Op::Append(path, _)
+            | Op::Remove(path)
+            | Op::Sync { path, .. } => vec![path],
+        }
+    }
+
+    /// Whether `self` and `other` touch one entry: a path that both name, or a directory that
+    /// one syncs and in which the other names an entry.
+    fn meets(&self, other: &Op) -> bool {
+        let parent = |path: &str| path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
+        let syncs = |op: &Op, under: &Op| match op {
+            Op::Sync { path, .. } => under
+                .paths()
+                .iter()
+                .any(|p| !p.is_empty() && parent(p) == *path),
+            _ => false,
+        };
+        let shared = self.paths().iter().any(|p| other.paths().contains(p));
+        shared || syncs(self, other) || syncs(other, self)
+    }
 }
 
 /// One whole call of the record: the lines on which it started and ended, its name, its
@@ -112,13 +141,12 @@ fn calls(record: &str) -> Vec<Call> {
 }
 
 /// Splits a call's arguments at each comma outside a string and outside `<>`, `[]` and `{}`.
+/// Under `-xx` a string holds no quote of its own, which `strace` writes as `\x22`.
 fn split(args: &str) -> Vec<String> {
     let (mut parts, mut part) = (Vec::new(), String::new());
-    let (mut depth, mut quoted, mut escaped) = (0i32, false, false);
+    let (mut depth, mut quoted) = (0i32, false);
     for c in args.chars() {
         match c {
-            _ if escaped => escaped = false,
-            '\\' if quoted => escaped = true,
             '"' => quoted = !quoted,
             '<' | '[' | '{' if !quoted => depth += 1,
             '>' | ']' | '}' if !quoted => depth -= 1,
@@ -134,45 +162,34 @@ fn split(args: &str) -> Vec<String> {
     parts
 }
 
-/// The bytes of a string's body as `strace` prints it: `\xHH`, `\n`, `\t`, `\r`, and a backslash
-/// ahead of any other character for that character.
+/// The bytes of a string's body as `strace -xx` prints it, each byte as `\xHH`.
 fn unescape(text: &str) -> Vec<u8> {
-    let (bytes, mut out, mut at) = (text.as_bytes(), Vec::new(), 0);
-    while at < bytes.len() {
-        let (byte, width) = match (bytes[at], bytes.get(at + 1)) {
-            (b'\\', Some(b'x')) => {
-                let hex = text.get(at + 2..at + 4).unwrap_or("");
-                (u8::from_str_radix(hex, 16).unwrap_or(b'?'), 4)
+    let mut bytes = Vec::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let hex = rest.strip_prefix("\\x").and_then(|hex| hex.get(..2));
+        match hex.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
+            Some(byte) => {
+                bytes.push(byte);
+                rest = &rest[4..];
             }
-            (b'\\', Some(b'n')) => (b'\n', 2),
-            (b'\\', Some(b't')) => (b'\t', 2),
-            (b'\\', Some(b'r')) => (b'\r', 2),
-            (b'\\', Some(&other)) => (other, 2),
-            (byte, _) => (byte, 1),
-        };
-        out.push(byte);
-        at += width;
+            None => {
+                bytes.extend(c.to_string().as_bytes());
+                rest = &rest[c.len_utf8()..];
+            }
+        }
     }
-    out
+    bytes
 }
 
 /// The bytes of every string in `arg`, in their order; a string that `strace` cut stands as far
 /// as it printed it.
 fn strings(arg: &str) -> Vec<u8> {
-    let (mut out, mut body) = (Vec::new(), String::new());
-    let (mut quoted, mut escaped) = (false, false);
-    for c in arg.chars() {
-        if quoted && (escaped || c != '"') {
-            escaped = !escaped && c == '\\';
-            body.push(c);
-        } else if c == '"' {
-            if quoted {
-                out.extend(unescape(&std::mem::take(&mut body)));
-            }
-            quoted = !quoted;
-        }
-    }
-    out
+    arg.split('"')
+        .skip(1)
+        .step_by(2)
+        .flat_map(unescape)
+        .collect()
 }
 
 /// The path that `-y` shows for an fd, as in `3</a/b>` or `AT_FDCWD</a>`.
@@ -182,7 +199,7 @@ fn fd_path(arg: &str) -> Option<String> {
 }
 
 /// The path of the string argument `path`, read against the directory of `dirfd` where it is
-/// relative.
+/// relative; `None` for a relative path with no directory shown.
 fn at(dirfd: &str, path: &str) -> Option<String> {
     let path = String::from_utf8(strings(path)).ok()?;
     if path.starts_with('/') {
@@ -191,44 +208,36 @@ fn at(dirfd: &str, path: &str) -> Option<String> {
     Some(format!("{}/{path}", fd_path(dirfd)?))
 }
 
-/// `path` relative to `root`, with empty and `.` components left out: `Some("")` for the root
-/// itself, and `None` outside it or through a `..`.
+/// `path`, read with its `.` and `..` taken as they are spelled, relative to `root`: `Some("")`
+/// for the root itself and `None` outside it.
 fn inside(root: &str, path: &str) -> Option<String> {
-    let rest = path.strip_prefix(root)?;
-    if !rest.is_empty() && !rest.starts_with('/') {
-        return None;
-    }
-    let parts: Vec<&str> = rest
-        .split('/')
-        .filter(|p| !p.is_empty() && *p != ".")
-        .collect();
-    (!parts.contains(&"..")).then(|| parts.join("/"))
-}
-
-impl Op {
-    fn paths(&self) -> Vec<&str> {
-        match self {
-            Op::Link(from, to) => vec![from, to],
-            Op::MakeDir(path)
-            | Op::Open { path, .. }
-            | Op::Append(path, _)
-            | Op::Cut(path, _)
-            | Op::Remove(path)
-            | Op::Sync(path) => vec![path],
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(part),
         }
+    }
+    let path = format!("/{}", parts.join("/"));
+    match path.strip_prefix(root)? {
+        "" => Some(String::new()),
+        rest => rest.strip_prefix('/').map(str::to_owned),
     }
 }
 
 /// The op of one call on the update's directory at `root`: none for a failed call, a call
-/// outside the directory and an open that neither makes nor cuts a file. A call that the replay
-/// does not know and that touches the directory is refused, and so is a known one between the
-/// directory and outside or on a path it cannot place.
+/// outside the directory, a copy out of it and an open that neither makes nor cuts a file. A
+/// call that the replay does not know and that touches the directory is refused, and so is a
+/// known one between the directory and outside or on a path it cannot place.
 fn op(call: &Call, root: &str) -> Result<Option<Op>, String> {
     let count = call
         .ret
         .split(['<', ' '])
         .next()
-        .and_then(|n| n.parse::<u64>().ok());
+        .and_then(|n| n.parse::<usize>().ok());
     let Some(count) = count else {
         return Ok(None);
     };
@@ -240,22 +249,24 @@ fn op(call: &Call, root: &str) -> Result<Option<Op>, String> {
         "mkdir" | "unlink" | "rmdir" => vec![at("", arg(0))],
         "linkat" => vec![at(arg(0), arg(1)), at(arg(2), arg(3))],
         "link" => vec![at("", arg(0)), at("", arg(1))],
-        "write" | "writev" | "fsync" | "fdatasync" | "ftruncate" => vec![fd_path(arg(0))],
+        "write" | "writev" | "fsync" | "fdatasync" => vec![fd_path(arg(0))],
+        "copy_file_range" | "splice" => return copy(call, arg(2), root),
+        "sendfile" => return copy(call, arg(0), root),
         _ => return unknown(call, root),
     };
-    let rel: Vec<Option<String>> = paths.iter().flatten().map(|p| inside(root, p)).collect();
-    if rel.len() < paths.len() {
+    if paths.iter().any(Option::is_none) {
         return Err(format!("a call {name} on a path the replay cannot place"));
     }
+    let rel: Vec<Option<String>> = paths.iter().flatten().map(|p| inside(root, p)).collect();
     if rel.iter().all(Option::is_none) {
         return Ok(None);
     }
-    let Some(rel) = rel.into_iter().collect::<Option<Vec<String>>>() else {
+    let Some(mut rel) = rel.into_iter().collect::<Option<Vec<String>>>() else {
         return Err(format!(
             "a call {name} between the update's directory and outside"
         ));
     };
-    let path = rel[0].clone();
+    let path = rel.remove(0);
     Ok(Some(match name {
         "openat" | "open" | "creat" => {
             let flags = match name {
@@ -271,30 +282,50 @@ fn op(call: &Call, root: &str) -> Result<Option<Op>, String> {
         }
         "mkdirat" | "mkdir" => Op::MakeDir(path),
         "unlinkat" | "unlink" | "rmdir" => Op::Remove(path),
-        "linkat" | "link" => Op::Link(path, rel[1].clone()),
+        "linkat" | "link" => Op::Link(path, rel.remove(0)),
         "write" | "writev" => {
             let mut bytes = strings(arg(1));
-            bytes.truncate(usize::try_from(count).unwrap_or(usize::MAX));
+            bytes.truncate(count);
             Op::Append(path, bytes)
         }
-        "ftruncate" => match arg(1).parse() {
-            Ok(length) => Op::Cut(path, length),
-            Err(_) => return Err(format!("a cut of {} to no length", public(&path))),
+        "fsync" | "fdatasync" => Op::Sync {
+            path,
+            data: name == "fdatasync",
         },
-        _ => Op::Sync(path),
+        _ => unreachable!("the call {name} has paths and no op"),
     }))
+}
+/// A copy between two fds, which changes its destination `to` alone: refused where that lies in
+/// the update's directory, passed where only its source does.
+fn copy(call: &Call, to: &str, root: &str) -> Result<Option<Op>, String> {
+    match fd_path(to).and_then(|to| inside(root, &to)) {
+        Some(to) => Err(format!(
+            "a call {} into {} that the replay does not know",
+            call.name,
+            public(&to)
+        )),
+        None => Ok(None),
+    }
 }
 
 /// Refuses a call that the replay does not know where an fd or a path it names lies in the
-/// update's directory; the working directory alone does not count, since it is that directory.
+/// update's directory, or where it names a relative path with no directory shown, which reads
+/// against the working directory: the worker's is the update's directory. An `AT_FDCWD` alone
+/// does not count, since it is that directory.
 fn unknown(call: &Call, root: &str) -> Result<Option<Op>, String> {
     let touches = call.args.iter().enumerate().any(|(i, arg)| {
         let path = match arg.as_bytes().first() {
-            Some(b'"') => at(i.checked_sub(1).map_or("", |i| &call.args[i]), arg),
-            _ if arg.starts_with("AT_FDCWD") => None,
-            _ => fd_path(arg),
+            Some(b'"') => match at(i.checked_sub(1).map_or("", |i| &call.args[i]), arg) {
+                Some(path) => path,
+                None => return true,
+            },
+            _ if arg.starts_with("AT_FDCWD") => return false,
+            _ => match fd_path(arg) {
+                Some(path) => path,
+                None => return false,
+            },
         };
-        path.is_some_and(|path| inside(root, &path).is_some())
+        inside(root, &path).is_some()
     });
     match touches {
         true => Err(format!(
@@ -305,25 +336,35 @@ fn unknown(call: &Call, root: &str) -> Result<Option<Op>, String> {
     }
 }
 
-/// The record's ops on the update's directory, in their order, with two calls on one entry that
-/// overlap refused.
-fn ops(record: &str, root: &str) -> Result<Vec<Op>, String> {
+/// The record's ops on the update's directory, in their order, each with the record's line on
+/// which it ended, and two calls on one entry that overlap refused.
+fn ops(record: &str, root: &str) -> Result<Vec<(usize, Op)>, String> {
     let mut ops: Vec<((usize, usize), Op)> = Vec::new();
     for call in calls(record) {
-        let Some(op) = op(&call, root)? else {
+        let (from, to) = call.lines;
+        let line = |error: String| format!("line {}: {error}", to + 1);
+        let Some(op) = op(&call, root).map_err(line)? else {
             continue;
         };
-        let (from, to) = call.lines;
-        let overlapping = ops.iter().find_map(|((start, end), other)| {
-            let shared = other.paths().into_iter().find(|p| op.paths().contains(p));
-            shared.filter(|_| *start <= to && from <= *end)
-        });
-        if let Some(path) = overlapping {
-            return Err(format!("two calls on {} overlap", public(path)));
+        let overlaps = |((start, end), other): &((usize, usize), Op)| {
+            *start <= to && from <= *end && other.meets(&op)
+        };
+        if let Some((_, other)) = ops.iter().find(|entry| overlaps(entry)) {
+            let both = [&op, other].map(|op| {
+                op.paths()
+                    .iter()
+                    .map(|p| public(p))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            });
+            return Err(line(format!(
+                "two calls overlap, on {} and on {}",
+                both[0], both[1]
+            )));
         }
         ops.push((call.lines, op));
     }
-    Ok(ops.into_iter().map(|(_, op)| op).collect())
+    Ok(ops.into_iter().map(|((_, to), op)| (to + 1, op)).collect())
 }
 
 /// `path` as the case prints it: `.` for the update's directory, and the process id in a
@@ -333,16 +374,11 @@ fn public(path: &str) -> String {
         return ".".to_owned();
     }
     let staging = ".result-staging-";
-    let parts = path
-        .split('/')
-        .map(|part| match part.strip_prefix(staging) {
-            Some(rest) => match rest.split_once('-') {
-                Some((_, n)) => format!("{staging}<pid>-{n}"),
-                None => part.to_owned(),
-            },
-            None => part.to_owned(),
-        });
-    parts.collect::<Vec<_>>().join("/")
+    let part = |part: &str| match part.strip_prefix(staging).and_then(|r| r.split_once('-')) {
+        Some((_, n)) => format!("{staging}<pid>-{n}"),
+        None => part.to_owned(),
+    };
+    path.split('/').map(part).collect::<Vec<_>>().join("/")
 }
 
 /// A node of the model: a directory, or a file with its content whole and as last synced.
@@ -380,26 +416,20 @@ struct Model {
 
 impl Model {
     fn new(before: &Tree) -> Result<Model, String> {
-        let top = Node {
-            dir: true,
-            whole: Vec::new(),
-            synced: Vec::new(),
-        };
         let mut model = Model {
-            nodes: vec![top],
+            nodes: Vec::new(),
             base: BTreeMap::new(),
             names: BTreeMap::new(),
             changes: Vec::new(),
         };
+        model.add(true);
         for (path, file) in before {
             let (dir, name, _) = model.entry(path)?;
+            let node = model.add(file.is_none());
             let content = file.clone().unwrap_or_default();
-            model.names.insert((dir, name), model.nodes.len());
-            model.nodes.push(Node {
-                dir: file.is_none(),
-                whole: content.clone(),
-                synced: content,
-            });
+            model.nodes[node].whole = content.clone();
+            model.nodes[node].synced = content;
+            model.names.insert((dir, name), node);
         }
         model.base = model.names.clone();
         Ok(model)
@@ -437,12 +467,11 @@ impl Model {
             Some(node) => self.names.insert((dir, name.clone()), node),
             None => self.names.remove(&(dir, name.clone())),
         };
-        let open = true;
         self.changes.push(Change {
             dir,
             name,
             to,
-            open,
+            open: true,
         });
     }
 
@@ -481,12 +510,6 @@ impl Model {
                 self.nodes[node].whole.extend(bytes);
                 format!("write {}", public(path))
             }
-            Op::Cut(path, length) => {
-                let node = self.file(path)?;
-                let length = usize::try_from(*length).map_err(|e| e.to_string())?;
-                self.nodes[node].whole.resize(length, 0);
-                format!("cut {}", public(path))
-            }
             Op::Link(from, to) => {
                 let node = self.file(from)?;
                 let (dir, name, None) = self.entry(to)? else {
@@ -502,9 +525,12 @@ impl Model {
                 self.change(dir, name, None);
                 format!("remove {}", public(path))
             }
-            Op::Sync(path) => {
+            Op::Sync { path, data } => {
                 let node = self.node(path)?;
                 if self.nodes[node].dir {
+                    if *data {
+                        return Err(format!("an fdatasync of the directory {}", public(path)));
+                    }
                     for change in self.changes.iter_mut().filter(|c| c.dir == node) {
                         change.open = false;
                     }
@@ -634,8 +660,8 @@ pub fn replay(
     let mut model = Model::new(before)?;
     let (mut points, mut steps) = (vec![model.point()], Vec::new());
     let (mut links, mut syncs) = (Vec::new(), Vec::new());
-    for op in ops(record, root)? {
-        let Some(step) = model.apply(&op)? else {
+    for (line, op) in ops(record, root)? {
+        let Some(step) = model.apply(&op).map_err(|e| format!("line {line}: {e}"))? else {
             continue;
         };
         match &op {
@@ -643,7 +669,7 @@ pub fn replay(
                 let bytes = model.nodes[model.node(to)?].whole.clone();
                 links.push((to.clone(), bytes, model.entry(to)?.0, steps.len()));
             }
-            Op::Sync(path) => syncs.push((steps.len(), model.node(path)?)),
+            Op::Sync { path, .. } => syncs.push((steps.len(), model.node(path)?)),
             _ => {}
         }
         steps.push(step);
@@ -653,16 +679,19 @@ pub fn replay(
     let replayed = model.tree(&points[last], &|_| true, &|_| true);
     let differs = |path: &&String| replayed.get(*path) != after.get(*path);
     if let Some(path) = replayed.keys().chain(after.keys()).filter(differs).min() {
-        let at = public(path);
+        let path = public(path);
         return Err(format!(
-            "the record does not replay to the directory behind the reply at {at}"
+            "the record does not replay to the directory behind the reply at {path}"
         ));
     }
-    let published = links.into_iter().map(|(name, bytes, dir, at)| {
-        let synced = syncs.iter().find(|(step, node)| *step > at && *node == dir);
-        (name, bytes, synced.map_or(last, |(step, _)| step + 1))
+    let published = links.into_iter().map(|(name, bytes, dir, linked)| {
+        let synced = syncs
+            .iter()
+            .find(|(step, node)| *step > linked && *node == dir);
+        let from = synced.map_or(last, |(step, _)| step + 1);
+        Publication { name, bytes, from }
     });
-    let (mut ids, mut states, mut at) = (HashMap::new(), Vec::new(), Vec::new());
+    let (mut ids, mut states, mut per_point) = (HashMap::new(), Vec::new(), Vec::new());
     for point in &points {
         let here = model.states(point).into_iter().map(|tree: Tree| {
             *ids.entry(tree.clone()).or_insert_with(|| {
@@ -670,30 +699,39 @@ pub fn replay(
                 states.len() - 1
             })
         });
-        at.push(here.collect());
+        per_point.push(here.collect());
     }
     Ok(Replay {
         steps,
-        points: at,
+        points: per_point,
         states,
         published: published.collect(),
     })
 }
 
-/// A record written by hand in the form that `strace -f -y` prints, of one process on the
+/// A record written by hand in the form that `strace -f -y -xx` prints, of one process on the
 /// update's directory `root`: relative paths for the calls with a directory's fd, absolute ones
-/// for `mkdirat`.
+/// for `mkdirat`, and each string's bytes as `\xHH`.
 pub struct Hand {
     root: String,
     pub text: String,
 }
 
+/// The bytes of `text` as `strace -xx` prints a string.
+fn hex(text: &str) -> String {
+    text.bytes().map(|b| format!("\\x{b:02x}")).collect()
+}
+
 impl Hand {
     pub fn new(root: &str) -> Hand {
-        let (root, text) = (root.to_owned(), String::new());
-        Hand { root, text }
+        let text = String::new();
+        Hand {
+            root: root.to_owned(),
+            text,
+        }
     }
 
+    /// Adds `call` as a line of the record's one process.
     fn line(mut self, call: String) -> Hand {
         self.text.push_str(&format!("1 {call}\n"));
         self
@@ -701,53 +739,43 @@ impl Hand {
 
     fn at(&self, path: &str) -> String {
         match path {
-            "" => self.root.clone(),
-            _ => format!("{}/{path}", self.root),
+            "" => hex(&self.root),
+            _ => hex(&format!("{}/{path}", self.root)),
         }
     }
 
     pub fn make(self, path: &str) -> Hand {
-        let (root, at) = (&self.root, self.at(path));
-        let call = format!(
-            "openat(AT_FDCWD<{root}>, \"{path}\", O_WRONLY|O_CREAT|O_EXCL, 0666) = 3<{at}>"
-        );
-        self.line(call)
+        let (root, at, name) = (self.at(""), self.at(path), hex(path));
+        self.line(format!(
+            "openat(AT_FDCWD<{root}>, \"{name}\", O_WRONLY|O_CREAT|O_EXCL, 0666) = 3<{at}>"
+        ))
     }
 
     pub fn mkdir(self, path: &str) -> Hand {
-        let call = format!(
-            "mkdirat(AT_FDCWD<{}>, \"{}\", 0777) = 0",
-            self.root,
-            self.at(path)
-        );
-        self.line(call)
+        let (root, at) = (self.at(""), self.at(path));
+        self.line(format!("mkdirat(AT_FDCWD<{root}>, \"{at}\", 0777) = 0"))
     }
 
     pub fn write(self, path: &str, text: &str) -> Hand {
-        let escaped = text
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('\n', "\\n");
-        let n = text.len();
-        let call = format!("write(3<{}>, \"{escaped}\", {n}) = {n}", self.at(path));
-        self.line(call)
+        let (at, bytes, n) = (self.at(path), hex(text), text.len());
+        self.line(format!("write(3<{at}>, \"{bytes}\", {n}) = {n}"))
     }
 
     pub fn sync(self, path: &str) -> Hand {
-        let call = format!("fsync(3<{}>) = 0", self.at(path));
-        self.line(call)
+        let at = self.at(path);
+        self.line(format!("fsync(3<{at}>) = 0"))
     }
 
     pub fn link(self, from: &str, to: &str) -> Hand {
-        let root = &self.root;
-        let call =
-            format!("linkat(AT_FDCWD<{root}>, \"{from}\", AT_FDCWD<{root}>, \"{to}\", 0) = 0");
-        self.line(call)
+        let (root, from, to) = (self.at(""), hex(from), hex(to));
+        self.line(format!(
+            "linkat(AT_FDCWD<{root}>, \"{from}\", AT_FDCWD<{root}>, \"{to}\", 0) = 0"
+        ))
     }
 
     pub fn remove(self, path: &str) -> Hand {
-        let call = format!("unlinkat(AT_FDCWD<{}>, \"{path}\", 0) = 0", self.root);
-        self.line(call)
+        let (root, name) = (self.at(""), hex(path));
+        self.line(format!("unlinkat(AT_FDCWD<{root}>, \"{name}\", 0) = 0"))
     }
 
     /// The runtime's publication of `text` at `name`, by the staging file `staging`, synced or
@@ -760,7 +788,7 @@ impl Hand {
 }
 
 /// A tree of `entries`, each a path with a file's text, or `None` for a directory.
-pub fn tree(entries: &[(&str, Option<&str>)]) -> Tree {
+pub fn tree_of(entries: &[(&str, Option<&str>)]) -> Tree {
     let entry = |(path, text): &(&str, Option<&str>)| {
         (
             (*path).to_owned(),
@@ -770,33 +798,63 @@ pub fn tree(entries: &[(&str, Option<&str>)]) -> Tree {
     entries.iter().map(entry).collect()
 }
 
-/// Groups 2 and 3 of the ticket: the model's own rules and the replay's refusals, on records
-/// written by hand.
-#[cfg(test)]
+/// The model's own rules, the replay's joins and drops, and its refusals, on records written by
+/// hand.
 mod tests {
     use super::*;
 
     const ROOT: &str = "/u";
 
-    /// The states at the last crash point of `hand`, which replays to `after` from nothing.
-    fn at_end(hand: Hand, after: &Tree) -> Vec<Tree> {
+    /// The states at crash point `point` of `hand`, the last where it is `None`; `hand` replays to
+    /// `after` from nothing.
+    fn states_at(hand: &Hand, after: &Tree, point: Option<usize>) -> Vec<Tree> {
         let replay = replay(&hand.text, ROOT, &Tree::new(), after, &[]).expect("it replays");
-        let last = replay.points.last().expect("a crash point");
-        last.iter()
-            .map(|&state| replay.states[state].clone())
-            .collect()
+        let point = point.unwrap_or(replay.points.len() - 1);
+        let states = replay.points[point].iter();
+        states.map(|&state| replay.states[state].clone()).collect()
     }
 
-    /// A file's sync leaves its name open, and a directory's sync leaves the content open.
-    /// Rejects a model that takes a file's sync for its name's, or a directory's for its files'.
+    /// A file's sync leaves its name open, and a directory's sync leaves the content open and
+    /// closes no name ahead of its own call. Rejects a model that takes a file's sync for its
+    /// name's, a directory's for its files', and a sync for a crash point ahead of it.
     #[test]
     fn a_files_sync_makes_no_name_durable_and_a_directorys_sync_no_content() {
-        let after = tree(&[("f", Some("x"))]);
-        let by_file = at_end(Hand::new(ROOT).make("f").write("f", "x").sync("f"), &after);
-        let by_dir = at_end(Hand::new(ROOT).make("f").write("f", "x").sync(""), &after);
+        let after = tree_of(&[("f", Some("x"))]);
+        let made = || Hand::new(ROOT).make("f").write("f", "x");
+        let by_file = states_at(&made().sync("f"), &after, None);
+        let by_dir = made().sync("");
+        let (ahead, behind) = (
+            states_at(&by_dir, &after, Some(1)),
+            states_at(&by_dir, &after, None),
+        );
         assert!(by_file.iter().any(|state| !state.contains_key("f")));
-        assert!(by_dir.iter().all(|state| state.contains_key("f")));
-        assert!(by_dir.iter().any(|state| state["f"] == Some(Vec::new())));
+        assert!(ahead.iter().any(|state| !state.contains_key("f")));
+        assert!(behind.iter().all(|state| state.contains_key("f")));
+        assert!(behind.iter().any(|state| state["f"] == Some(Vec::new())));
+    }
+
+    /// Two open names give, beside the two ends, each name alone; and a name in a directory
+    /// that is itself open stands in the least end with it, with that directory. Worked by hand.
+    /// Rejects an enumeration of the four ends alone, and a least end without the directories
+    /// on a name's path.
+    #[test]
+    fn a_crash_points_states_are_its_ends_and_one_choice_away_from_them() {
+        let two = Hand::new(ROOT).make("a").write("a", "1").sync("a");
+        let two = two.make("b").write("b", "2").sync("b");
+        let after = tree_of(&[("a", Some("1")), ("b", Some("2"))]);
+        let states: BTreeSet<Tree> = states_at(&two, &after, None).into_iter().collect();
+        let alone = [tree_of(&[("a", Some("1"))]), tree_of(&[("b", Some("2"))])];
+        let expected = BTreeSet::from([Tree::new(), alone[0].clone(), alone[1].clone(), after]);
+        assert_eq!(states, expected);
+        let under = Hand::new(ROOT).mkdir("d").make("d/f").make("g").make("h");
+        let entries = [
+            ("d", None),
+            ("d/f", Some("")),
+            ("g", Some("")),
+            ("h", Some("")),
+        ];
+        let states = states_at(&under, &tree_of(&entries), None);
+        assert!(states.contains(&tree_of(&entries[..2])), "{states:?}");
     }
 
     /// A file synced with its directory falls with that directory's open name, and stands in no
@@ -804,8 +862,8 @@ mod tests {
     #[test]
     fn a_name_under_an_open_directory_falls_with_it() {
         let hand = Hand::new(ROOT).mkdir("d").make("d/f").write("d/f", "x");
-        let after = tree(&[("d", None), ("d/f", Some("x"))]);
-        let states = at_end(hand.sync("d/f").sync("d"), &after);
+        let after = tree_of(&[("d", None), ("d/f", Some("x"))]);
+        let states = states_at(&hand.sync("d/f").sync("d"), &after, None);
         assert!(
             states.iter().any(Tree::is_empty),
             "the directory's name stood in each state"
@@ -821,57 +879,66 @@ mod tests {
     #[test]
     fn a_staging_file_its_link_and_its_removal_leave_one_file_under_one_name() {
         let hand = Hand::new(ROOT).publish(".s", "r", "r", true).sync("");
-        let after = tree(&[("r", Some("r"))]);
-        let states = at_end(hand, &after);
+        let after = tree_of(&[("r", Some("r"))]);
+        let states = states_at(&hand, &after, None);
         assert!(states.iter().all(|state| *state == after), "{states:?}");
     }
 
     /// A write that another process's lines split is joined and placed where it returned; a
-    /// failed call, a call outside the directory and an open that only reads make no op. Rejects
-    /// a parser that drops the split write, which leaves `f` empty.
+    /// failed call, a call outside the directory, an open that only reads and a copy out of the
+    /// directory make no op. Rejects a parser that drops the split write, which leaves `f`
+    /// empty, and one that places it where it started.
     #[test]
     fn a_split_call_is_joined() {
         let record = r#"1 openat(AT_FDCWD</u>, "f", O_WRONLY|O_CREAT|O_TRUNC, 0666) = 3</u/f>
-1 write(3</u/f>, "\x61\"b", 3 <unfinished ...>
+1 write(3</u/f>, "\x61\x22b", 3 <unfinished ...>
 2 openat(AT_FDCWD</u>, "g", O_WRONLY|O_CREAT, 0666) = 4</u/g>
 2 unlinkat(AT_FDCWD</u>, "h", 0) = -1 ENOENT (No such file or directory)
 2 write(1</elsewhere/log>, "x", 1) = 1
 2 openat(AT_FDCWD</u>, "f", O_RDONLY|O_CLOEXEC) = 5</u/f>
+2 copy_file_range(5</u/f>, NULL, 6</elsewhere/copy>, NULL, 3, 0) = 3
 2 --- SIGCHLD {si_signo=SIGCHLD} ---
 1 <... write resumed>)          = 3
 "#;
-        let after = tree(&[("f", Some("a\"b")), ("g", Some(""))]);
+        let after = tree_of(&[("f", Some("a\"b")), ("g", Some(""))]);
         let replayed = replay(record, ROOT, &Tree::new(), &after, &[]).expect("it replays");
         assert_eq!(replayed.steps, ["make f", "make g", "write f"]);
     }
 
-    /// Group 3: an unknown call on the directory, two calls on one entry that overlap, and a
-    /// record that does not replay to the directory behind it are refused; an unknown call
-    /// outside the directory is dropped. Rejects a parser that drops what it does not know.
+    /// Unknown calls on the directory (a rename, a cut by a relative path, a copy into it), two
+    /// calls that overlap on one entry or on a directory and a name in it, and a record that
+    /// does not replay to the directory behind it are refused; a rename outside is dropped.
+    /// Rejects a parser that drops what it does not know.
     #[test]
     fn the_replay_refuses_what_it_cannot_account_for() {
-        let refusal = |record: &str, before: Tree, after: Tree| match replay(
+        let refusal = |record: &str, before: &[(&str, Option<&str>)], after: &[_]| match replay(
             record,
             ROOT,
-            &before,
-            &after,
+            &tree_of(before),
+            &tree_of(after),
             &[],
         ) {
             Ok(_) => String::from("replayed"),
             Err(refused) => refused,
         };
+        let (a, b, f) = ([("a", Some(""))], [("b", Some(""))], [("f", Some(""))]);
         let rename = "1 renameat2(AT_FDCWD</u>, \"a\", AT_FDCWD</u>, \"b\", 0) = 0\n";
-        let (a, b) = (tree(&[("a", Some(""))]), tree(&[("b", Some(""))]));
-        assert!(refusal(rename, a, b).contains("does not know"));
+        assert!(refusal(rename, &a, &b).contains("does not know"));
         let outside = "1 renameat2(AT_FDCWD</u>, \"/v/a\", AT_FDCWD</u>, \"/v/b\", 0) = 0\n";
-        assert_eq!(refusal(outside, Tree::new(), Tree::new()), "replayed");
-        let overlap =
-            "1 write(3</u/f>, \"a\", 1 <unfinished ...>\n2 write(4</u/f>, \"b\", 1) = 1\n\
-                       1 <... write resumed>) = 1\n";
-        let (empty, ba) = (tree(&[("f", Some(""))]), tree(&[("f", Some("ba"))]));
-        assert!(refusal(overlap, empty, ba).contains("overlap"));
+        assert_eq!(refusal(outside, &[], &[]), "replayed");
+        let cut = "1 truncate(\"f\", 0) = 0\n";
+        assert!(refusal(cut, &f, &f).contains("does not know"));
+        let copy = "1 copy_file_range(5</v/x>, NULL, 6</u/f>, NULL, 0, 0) = 0\n";
+        assert!(refusal(copy, &f, &f).contains("does not know"));
+        let writes = "1 write(3</u/f>, \"a\", 1 <unfinished ...>\n2 write(4</u/f>, \"b\", 1) = 1\n\
+                      1 <... write resumed>) = 1\n";
+        assert!(refusal(writes, &f, &[("f", Some("ba"))]).contains("overlap"));
+        let sync = "1 fsync(4</u> <unfinished ...>\n\
+                    2 linkat(AT_FDCWD</u>, \"a\", AT_FDCWD</u>, \"b\", 0) = 0\n\
+                    1 <... fsync resumed>) = 0\n";
+        let linked = [("a", Some("")), ("b", Some(""))];
+        assert!(refusal(sync, &a, &linked).contains("overlap"));
         let written = Hand::new(ROOT).make("f").write("f", "x");
-        let other = tree(&[("f", Some("y"))]);
-        assert!(refusal(&written.text, Tree::new(), other).contains("does not replay"));
+        assert!(refusal(&written.text, &[], &[("f", Some("y"))]).contains("does not replay"));
     }
 }

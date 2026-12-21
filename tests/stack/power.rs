@@ -1,11 +1,12 @@
 //! A loss of power behind one recorded update: the update's worker runs under `strace`, the
 //! record is replayed on the update's directory by [`states`], and each crash state that the
-//! model names behind each call is judged by the four rules of [`rules`]. `docs/VERIFICATION.md`
+//! model names behind each op is judged by the four rules of [`rules`]. `docs/VERIFICATION.md`
 //! states the model, its bounds and what the case does not establish.
 //!
-//! The record stays in the case's temporary directory, beside the update's directory and outside
-//! it, with the logs of the case's processes; the case prints counts and the calls behind broken
-//! rules alone, by paths relative to the update's directory.
+//! The record stands in the case's temporary directory, beside the update's directory and
+//! outside it, with the logs of the case's processes, and goes with that directory; the case
+//! prints counts and the calls behind broken rules alone, by paths relative to the update's
+//! directory.
 
 #[path = "power/rules.rs"]
 mod rules;
@@ -14,10 +15,9 @@ mod states;
 
 use std::fs;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use factory_runtime::update::Request;
 use rustix::process::{kill_process, Pid, Signal};
 
 use super::common::{example, TempDir};
@@ -28,77 +28,74 @@ use states::Tree;
 /// its worker to end behind its signal.
 const WAIT: Duration = Duration::from_secs(60);
 
-/// The calls that `strace` keeps: each that makes, writes, cuts, links, renames or removes a
-/// file or a directory, or syncs one. A name marked `?` may be absent from the platform.
-const TRACED: &str = "trace=openat,?open,?creat,mkdirat,?mkdir,write,writev,linkat,?link,\
-                      unlinkat,?unlink,?rmdir,fsync,fdatasync,ftruncate,?truncate,?renameat,\
-                      ?renameat2,?rename,?symlinkat,?symlink,?mknodat,?mknod,?pwrite64,\
-                      ?pwritev,?pwritev2,?fallocate,?copy_file_range,?sendfile,?sync_file_range";
-
-/// The worker under `strace`, which kills it where it is itself killed.
-struct Traced(Child);
-
-impl Traced {
-    fn start(root: &Path, out: &Path, namespace: &str) -> Traced {
-        let log = fs::File::create(out.join("worker.log")).expect("open the worker's log");
-        let child = Command::new("strace")
-            .args(["-f", "-qq", "--kill-on-exit", "--seccomp-bpf", "-y", "-xx"])
-            .args(["-s", "1048576", "-e", TRACED, "-o"])
-            .arg(out.join("record"))
-            .arg(env!("CARGO_BIN_EXE_factory-runtime"))
-            .args([
-                "worker",
-                "--apply",
-                "sh apply.sh",
-                "--verify",
-                "sh verify.sh",
-            ])
-            .current_dir(root)
-            .env("TEMPORAL_NAMESPACE", namespace)
-            .stdin(Stdio::null())
-            .stdout(log.try_clone().expect("share the log"))
-            .stderr(log)
-            .spawn()
-            .expect("start the worker under strace");
-        Traced(child)
-    }
-
-    /// Sends the worker SIGTERM, and waits for it and the recorder to end.
-    fn end(mut self) {
-        let id = self.0.id();
-        let children = fs::read_to_string(format!("/proc/{id}/task/{id}/children"));
-        let worker = children.expect("read the recorder's children");
-        let worker = worker
-            .split_whitespace()
-            .next()
-            .and_then(|pid| pid.parse().ok());
-        let worker = Pid::from_raw(worker.expect("the worker's process id")).expect("a pid");
-        kill_process(worker, Signal::TERM).expect("signal the worker");
-        let until = Instant::now() + WAIT;
-        while self.0.try_wait().expect("look at the recorder").is_none() {
-            assert!(Instant::now() < until, "the worker did not end in time");
-            std::thread::sleep(POLL);
-        }
-    }
+/// `strace` with the recorder's options: it follows each thread and child, kills them where it
+/// is itself killed, shows each fd with its path and each string's bytes, and keeps the calls
+/// of [`states::TRACED`].
+fn strace() -> Command {
+    let mut strace = Command::new("strace");
+    strace.args(["-f", "-qq", "--kill-on-exit", "--seccomp-bpf", "-y", "-xx"]);
+    strace.args(["-s", "1048576", "-e", states::TRACED]);
+    strace
 }
 
-impl Drop for Traced {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-/// Whether `strace` stands on the `PATH` and traces a child here.
+/// Whether `strace` stands on the `PATH`, takes the recorder's options and traces a child here.
 fn traces() -> bool {
-    let mut probe = Command::new("strace");
-    probe.args(["-f", "-qq", "-o", "/dev/null", "true"]);
+    let mut probe = strace();
+    probe.args(["-o", "/dev/null", "true"]);
     let probe = probe.stdout(Stdio::null()).stderr(Stdio::null()).status();
     probe.is_ok_and(|status| status.success())
 }
 
+/// Starts the worker under the recorder, in the update's directory at `root`, with the record
+/// and the log in `out`.
+fn recorded_worker(root: &Path, out: &Path, namespace: &str) -> Process {
+    let log = fs::File::create(out.join("worker.log")).expect("open the worker's log");
+    let child = strace()
+        .arg("-o")
+        .arg(out.join("record"))
+        .arg(env!("CARGO_BIN_EXE_factory-runtime"))
+        .args([
+            "worker",
+            "--apply",
+            "sh apply.sh",
+            "--verify",
+            "sh verify.sh",
+        ])
+        .current_dir(root)
+        .env("TEMPORAL_NAMESPACE", namespace)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone().expect("share the log"))
+        .stderr(log)
+        .spawn()
+        .expect("start the worker under strace");
+    Process {
+        name: "the recorder".to_owned(),
+        child,
+    }
+}
+
+/// Sends the recorder's one child, the worker, SIGTERM, and waits for both to end.
+async fn end(mut recorder: Process) {
+    let ended = recorder.child.try_wait().expect("look at the recorder");
+    assert!(
+        ended.is_none(),
+        "the recorder ended ahead of its signal: {ended:?}"
+    );
+    let id = recorder.child.id();
+    let children = fs::read_to_string(format!("/proc/{id}/task/{id}/children"));
+    let children = children.expect("read the recorder's children");
+    let worker = children
+        .split_whitespace()
+        .next()
+        .and_then(|pid| pid.parse().ok());
+    let worker = Pid::from_raw(worker.expect("the worker's process id")).expect("a pid");
+    kill_process(worker, Signal::TERM).expect("signal the worker");
+    let status = recorder.wait(Instant::now() + WAIT).await;
+    assert!(status.success(), "the recorder ended with {status}");
+}
+
 /// The tree below `dir`, each path relative to it.
-fn tree(dir: &Path) -> Tree {
+fn read_tree(dir: &Path) -> Tree {
     let mut tree = Tree::new();
     let mut dirs = vec![(dir.to_path_buf(), String::new())];
     while let Some((dir, prefix)) = dirs.pop() {
@@ -127,10 +124,11 @@ fn tree(dir: &Path) -> Tree {
 }
 
 /// The recorded update: the shipped example, the owner's one answer and a result in the update's
-/// own directory, which stands ahead of the worker. 0 crash states break a rule, and each count
-/// of a rule's reach stands above 0. Rejects a stage's end told ahead of the sync of its
-/// evidence, a verifier that reads the target ahead of its sync, a publication with a name above
-/// it left open, and a record that does not replay to the directory behind the reply.
+/// own directory, which stands ahead of the worker. 0 crash states break a rule, the result and
+/// the owner's instruction are among the publications, and each count of a rule's reach stands
+/// above 0. Rejects a stage's end told ahead of the sync of its evidence, a verifier that reads
+/// the target ahead of its sync, a publication with a name above it left open, and a record that
+/// does not replay to the directory behind the reply.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn no_crash_state_of_a_recorded_update_breaks_a_rule() {
@@ -150,10 +148,10 @@ async fn no_crash_state_of_a_recorded_update_breaks_a_rule() {
     }
     fs::write(root.join("request.json"), super::request(id, 20, 60)).expect("the request");
     fs::write(root.join("dashboard/dashboard.md"), DASHBOARD).expect("the target");
-    let before = tree(&root);
+    let before = read_tree(&root);
     let namespace = support::namespace(id);
     let _client = support::client(&namespace).await;
-    let worker = Traced::start(&root, &out, &namespace);
+    let mut recorder = recorded_worker(&root, &out, &namespace);
 
     let started = Instant::now();
     let file = root.join("request.json");
@@ -161,42 +159,46 @@ async fn no_crash_state_of_a_recorded_update_breaks_a_rule() {
     let mut request = Process::start("request", &out, &namespace, &["request", file]);
     let instruction = root.join(format!("assignments/ada/{id}.md"));
     while !instruction.is_file() {
+        let ended = recorder.child.try_wait().expect("look at the recorder");
+        assert!(
+            ended.is_none(),
+            "the recorder ended ahead of the instruction: {ended:?}"
+        );
         assert!(started.elapsed() < WAIT, "no instruction in time");
         tokio::time::sleep(POLL).await;
     }
     let args = ["answer", "--request", id, "--as", "ada"];
-    let mut answered = Process::start("answer", &out, &namespace, &args);
-    assert!(answered.wait(started + WAIT).await.success());
+    let mut answer = Process::start("answer", &out, &namespace, &args);
+    let answered = answer.wait(started + WAIT).await;
+    assert!(answered.success(), "answer ended with {answered}");
     let status = request.wait(started + WAIT).await;
     assert!(status.success(), "request ended with {status}");
-    worker.end();
-    let after = tree(&root);
+    end(recorder).await;
+    let after = read_tree(&root);
 
     let judging = Instant::now();
-    let request = Request::read(&root.join("request.json")).expect("the request reads");
-    fs::create_dir(out.join("judge")).expect("the judge's directory");
-    let judge = rules::Judge {
-        root: root.clone(),
-        request,
-        scratch: out.join("judge"),
-        verifier: example("verify.sh"),
-    };
+    let judge = rules::Judge::new(root, out.join("judge"));
     let record = fs::read_to_string(out.join("record")).expect("read the record");
-    let root_name = root.to_str().expect("a UTF-8 path");
-    let replay = states::replay(&record, root_name, &before, &after, &judge.names());
+    let replay = judge.replay(&record, &before, &after);
     let replay = replay.unwrap_or_else(|refused| panic!("the record is refused: {refused}"));
+    let published: Vec<&str> = replay.published.iter().map(|p| p.name.as_str()).collect();
+    for name in ["result.json".to_owned(), format!("assignments/ada/{id}.md")] {
+        assert!(
+            published.contains(&name.as_str()),
+            "{name} is no publication: {published:?}"
+        );
+    }
     let judged = judge.judge(&replay);
     let report = rules::report(&replay, &judged);
     println!("{report}judged in {:.1} s", judging.elapsed().as_secs_f64());
     assert!(judged.broken.is_empty(), "{report}");
     let reached = [
-        judged.stands,
-        judged.completed,
-        judged.evidence,
-        judged.published,
+        ("in which a result stands", judged.stands),
+        ("in which a result reads completed", judged.completed),
+        ("in which a result names evidence", judged.names_evidence),
+        ("behind a publication", judged.behind_publication),
     ];
-    assert!(
-        reached.iter().all(|&count| count > 0),
-        "a rule is not reached: {report}"
-    );
+    for (states, count) in reached {
+        assert!(count > 0, "no state {states}: {report}");
+    }
 }
