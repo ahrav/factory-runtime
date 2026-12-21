@@ -36,7 +36,12 @@ repository's root, the commands stop at the first one that fails and stop the wo
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
 it starts the scripts in its own working directory. On SIGTERM or SIGINT it takes no new task,
 waits for the scripts it runs, reports them and ends at status 0. `request` starts the update and
-waits for its reply. The owner `ada` finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
+waits for its reply. It refuses, ahead of any start, a request file whose text is larger than
+196,608 bytes (192 KiB) of UTF-8, since each carried form escapes the text again and the engine
+refuses a payload above its limit: measured on a quote-dense request, at 256 KiB the record's
+encoded read-out at acceptance already exceeded 1 MiB, the cap on it, and at 192 KiB it
+was 786,757 bytes, leaving 261,819 bytes of that 1 MiB for other record data. The owner `ada`
+finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
 with the third command once it stands; the wait ends the script where the worker or `request`
 ends first. Where the assignment is still open when the duty's deadline takes effect in a
 worker's task, the deadline hands the duty to the successor `lin` under the next authority
@@ -429,8 +434,14 @@ the commit hook on a scratch repository, so it needs `git`. Enable the commit ho
     git config core.hooksPath hooks
 
 Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of the PostgreSQL
-programs and of the server. For these it needs the programs of the last line of the prerequisites
-below and `mkfifo`, and neither PostgreSQL nor Temporal.
+programs, of `strace` and of the server. For these it needs the programs of the last line of the
+prerequisites below and `mkfifo`, and neither PostgreSQL, Temporal nor `strace`.
+
+One stack case checks what a loss of power leaves of an update: it records the file system calls
+of one dashboard update under `strace`, builds the states that the least `fsync(2)` promises
+allow behind each op on the update's directory, and judges each by the runtime's own readers.
+[docs/VERIFICATION.md](docs/VERIFICATION.md) states its model, its rules, its bounds and what it
+does not establish.
 
 The prerequisites of `./check.sh`:
 
@@ -439,6 +450,10 @@ The prerequisites of `./check.sh`:
 - The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql17-server` and `postgresql17-contrib`).
+- `strace` 6.6 or later (LGPL-2.1-or-later) on the `PATH`, with a kernel that lets a process
+  trace its children, for the stack case of a loss of power: where it is absent, older or cannot
+  trace a child, `./check.sh` fails at its step "the tracer", naming it; where it traces a
+  child and refuses the case's filter of calls alone, the case fails.
 - `git`, for the test that the tree holds no Python and the test of the commit hook.
 - `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `sync` (GNU coreutils 8.24 or later, the first
   release whose `sync FILE` syncs the named file and reports its failure; the example's verifier

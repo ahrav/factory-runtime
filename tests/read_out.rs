@@ -11,6 +11,10 @@
 //! a moment ahead of 1970 among them. Rejects wrong calendar arithmetic.
 //!
 //! Group 3, the cap on the query's answer, counted in the bytes of the read-out as it travels.
+//!
+//! Group 4, the sizes: one quote-dense request at the reader's bound on its text, with fixed
+//! paths, names and record state, against ceilings on its carried form and on its read-out at the
+//! acceptance as a query's encoded answer. Rejects a format that grows either.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -266,6 +270,30 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
     assert_eq!(replying.read_out(), format!("{head}\n}}\n"));
     let closed = step(replying, &course[2]);
     assert_eq!(closed.read_out(), CLOSED);
+}
+
+/// Group 4: the request of [`TEXT`] with a change of one `x` and 98,191 quote characters, each
+/// spelled `\"` in the file, is a text of 196,608 bytes, the reader's bound. Each form that carries
+/// the text escapes it again: the serialized `RequestFile` spells each of those quotes in four
+/// bytes, and the read-out as a query's answer, a string as JSON, in eight. The ceilings are the
+/// sizes measured at the bound, 393,070 and 786,757 bytes; the second is 261,819 bytes under
+/// 1 MiB, the cap on that answer. They are this fixture's sizes, no maxima of requests.
+#[test]
+fn a_quote_dense_request_at_the_bound_stays_inside_its_measured_ceilings() {
+    let text = TEXT.replace("Add a row", &format!("x{}", r#"\""#.repeat(98_191)));
+    let carried = serde_json::json!({ "path": "/updates/request.json", "text": text });
+    let file: RequestFile = serde_json::from_value(carried).expect("the carried form decodes");
+    let input = serde_json::to_vec(&file).expect("the carried form encodes");
+    let request = Request::parse(file).expect("the reader accepts a text at its bound");
+    let read_out = Record::accept(request, at(0)).read_out();
+    let answer = serde_json::to_vec(&read_out).expect("a string encodes");
+    assert_eq!(text.len(), 196_608);
+    assert!(
+        input.len() <= 393_070 && answer.len() <= 786_757,
+        "the serialized RequestFile is {} bytes and the encoded answer {} bytes",
+        input.len(),
+        answer.len()
+    );
 }
 
 #[test]

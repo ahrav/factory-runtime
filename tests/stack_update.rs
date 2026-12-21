@@ -29,6 +29,8 @@ mod effect;
 mod load;
 #[path = "stack/outage.rs"]
 mod outage;
+#[path = "stack/power.rs"]
+mod power;
 #[path = "stack/record.rs"]
 mod record;
 #[path = "stack/refusal.rs"]
@@ -45,6 +47,7 @@ use common::{example, TempDir};
 use factory_runtime::update::{Effect, Outcome, Request, RequestFile, Stage, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
 use rustix::process::{kill_process, Pid, Signal};
+use temporalio_client::errors::WorkflowInteractionError;
 use temporalio_client::{
     Client, WorkflowDescribeOptions, WorkflowExecutionStatus, WorkflowFetchHistoryOptions,
     WorkflowStartOptions,
@@ -1005,6 +1008,105 @@ async fn refused_ahead_of_every_activity(valid: &str, id: &str, text: &str, fiel
         assert!(!case.path(name).exists(), "{name} stands");
     }
     assert_eq!(case.dashboard(), DASHBOARD);
+}
+
+/// The reader's bound on a request's text, in UTF-8 bytes.
+const TEXT_BOUND: usize = 196_608;
+
+/// A request whose text is one byte above the reader's bound, under an id of its own and beside
+/// a worker of its namespace: `request` ends at status 1 with the reader's refusal alone, which
+/// names the field `text`, the text's size and the bound; the server holds no execution of the
+/// id, in its own words for that, which are not its words for a namespace it does not hold;
+/// and no instruction, no run and no result stands, with the target as it stood. Rejects a
+/// command that starts such a request: near the largest that the engine starts, the reply's
+/// input was above the server's limit of one payload, the task that starts the reply failed at
+/// every attempt, and `request` waited behind both deadlines over a changed target.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_request_one_byte_above_the_texts_bound_is_refused_ahead_of_any_start() {
+    let id = "text-above-bound";
+    let short = request(id, 5, 30);
+    let case = Case::new(Some(&short), None).await;
+    let (_, deadline) = case.deadlines();
+    let fill = TEXT_BOUND + 1 - short.replace(CHANGE, "").len();
+    let text = short.replace(CHANGE, &"x".repeat(fill));
+    assert_eq!(text.len(), TEXT_BOUND + 1);
+    // `Case::new` and `deadlines` read the case's file by the reader, so the longer text is laid
+    // behind both.
+    let file = case.dir.write("request.json", &text);
+    let (mut request, started, _) = case.request();
+    let status = request.wait(started + deadline).await;
+
+    assert_eq!(status.code(), Some(1), "request ended with {status}");
+    let log = fs::read_to_string(case.path("request.log")).expect("read the request's log");
+    let refusal = format!(
+        "factory-runtime: {}: field `text`: expected at most {TEXT_BOUND} bytes, found {}\n",
+        file.display(),
+        TEXT_BOUND + 1
+    );
+    assert_eq!(log, refusal);
+    let described = case
+        .client
+        .get_workflow_handle::<DashboardUpdate>(id)
+        .describe(WorkflowDescribeOptions::default())
+        .await;
+    let absent = format!("workflow not found for ID: {id}");
+    assert!(
+        matches!(&described, Err(WorkflowInteractionError::NotFound(told)) if told.message() == absent),
+        "the server holds an execution of {id}, or answered in other words: {:?}",
+        described.map(|execution| execution.status())
+    );
+    for name in ["assignments", "runs", "result.json"] {
+        assert!(!case.path(name).exists(), "{name} stands");
+    }
+    assert_eq!(case.dashboard(), DASHBOARD);
+}
+
+/// A quote-dense request of exactly the text's bound, each quote spelled `\"` in the file, is
+/// held, answered and closed on the stack: the record reads out while it is held and behind its
+/// result, each read-out holding the request's text as filed, `request` gets its reply at status
+/// 0, and the target holds the change once. Rejects a bound at which the reply's input or the
+/// record's read-out is larger than one payload, and a read-out that carries another text.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_quote_dense_request_at_the_texts_bound_gets_its_reply() {
+    let id = "text-at-bound";
+    let short = request(id, 20, 120);
+    let room = TEXT_BOUND - short.replace(CHANGE, "").len();
+    let change = format!("{}{}", "x".repeat(room % 2), r#"\""#.repeat(room / 2));
+    let text = short.replace(CHANGE, &change);
+    assert_eq!(text.len(), TEXT_BOUND);
+    let case = Case::new(Some(&text), None).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    let carries = |out: Option<Vec<u8>>, when: &str| {
+        let out = out.unwrap_or_else(|| panic!("no read-out stands {when}"));
+        let out: serde_json::Value = serde_json::from_slice(&out).expect("one JSON object");
+        let carried = out["request"]["text"].as_str();
+        assert!(
+            carried == Some(text.as_str()),
+            "the read-out {when} holds another text"
+        );
+    };
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    let (held, out) = case.record(id, "held.json", until).await;
+    assert!(held.success(), "record ended with {held} while held");
+    carries(out, "while held");
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = request.wait(until).await;
+    assert!(status.success(), "request ended with {status}");
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some("ada"));
+    let (closed, out) = case.record(id, "closed.json", until).await;
+    assert!(closed.success(), "record ended with {closed} once closed");
+    carries(out, "once closed");
+    let marker = format!(" (request {id})");
+    let board = case.dashboard();
+    let lines = board.lines().filter(|line| line.ends_with(&marker)).count();
+    assert_eq!(lines, 1, "the target holds the change other than once");
 }
 
 /// A request that the reader accepts and `check_paths` refuses fails in its activities with

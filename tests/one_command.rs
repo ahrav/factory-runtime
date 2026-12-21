@@ -2,11 +2,11 @@
 //! what it reports and what it leaves behind: its status and the line that names a failure, the
 //! processes and the files that remain, and the processes it did not start.
 //!
-//! A case's world holds a copy of the tree's files; stand-ins of `cargo`, of the PostgreSQL
-//! programs, of `curl` and of `uname`, ahead on the `PATH`, where the last two pass a call that
-//! no case names to the host's program; for a case each, stand-ins of `setsid`, `mktemp`,
-//! `sha256sum` and `find`; and a cache whose archive holds stand-ins of the server's two programs,
-//! with the archive's sum in the place of the platform's pinned sum in the copy.
+//! A case's world holds a copy of the tree's files; stand-ins of `cargo`, of `strace`, of the
+//! PostgreSQL programs, of `curl` and of `uname`, ahead on the `PATH`, where the last two pass a
+//! call that no case names to the host's program; for a case each, stand-ins of `setsid`,
+//! `mktemp`, `sha256sum` and `find`; and a cache whose archive holds stand-ins of the server's two
+//! programs, with the archive's sum in the place of the platform's pinned sum in the copy.
 
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
@@ -95,6 +95,8 @@ case "$name $*" in
     while [ -d "/proc/$pid/cwd" ]; do sleep 0.05; done
     ;;
 "cargo "*--list*) echo "a_stack_test: test" ;;
+"strace -V") echo "strace -- version 6.$([ "$STAND_IN_CASE" != older ] && echo 12 || echo 5)" ;;
+"strace "*) [ "$STAND_IN_CASE" != refused ] || exit 1 ;;
 "cargo clippy"*) [ "$STAND_IN_CASE" != check ] || exit 101 ;;
 "cargo "*--exact*)
     # The outage's case stops and starts the cluster by what its stage hands it.
@@ -395,7 +397,9 @@ fn world(case: &str) -> World {
     let stand_in = dir.join("bin/stand-in");
     fs::write(&stand_in, STAND_IN).expect("the stand-in");
     fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).expect("its mode");
-    for name in ["cargo", "curl", "initdb", "pg_ctl", "postgres", "uname"] {
+    for name in [
+        "cargo", "curl", "initdb", "pg_ctl", "postgres", "strace", "uname",
+    ] {
         symlink(&stand_in, dir.join("bin").join(name)).expect("a stand-in on the PATH");
     }
     let own: &[&str] = match case {
@@ -518,6 +522,30 @@ fn scratch_entries(dir: &Path, kept: &[PathBuf], left: &mut Vec<String>) {
 }
 
 impl World {
+    /// The host's `PATH`, where `case` is `absent` with each directory that holds a `strace`
+    /// replaced by one of the world's that links every other program of that directory.
+    fn path(&self, case: &str) -> String {
+        let path = std::env::var("PATH").expect("a PATH");
+        if case != "absent" {
+            return path;
+        }
+        let dirs = path.split(':').enumerate().map(|(i, dir)| {
+            if !Path::new(dir).join("strace").exists() {
+                return dir.to_string();
+            }
+            let host = self.dir.join(format!("host/{i}"));
+            fs::create_dir_all(&host).expect("the host's programs");
+            let programs = fs::read_dir(dir).expect("a directory of the PATH");
+            for program in programs.flatten() {
+                if program.file_name() != "strace" {
+                    let _ = symlink(program.path(), host.join(program.file_name()));
+                }
+            }
+            host.display().to_string()
+        });
+        dirs.collect::<Vec<_>>().join(":")
+    }
+
     /// Starts the command where `case` names what goes wrong, with its output in a file, so that
     /// a process it leaves holds no pipe of the test's, and its process id in `command.pid`,
     /// which the command's own shell writes ahead of its exec of bash: the id stands from the
@@ -526,7 +554,7 @@ impl World {
     /// stops this command with its own jobs.
     fn start(&self, case: &str, trace: bool) -> Child {
         let output = File::create(self.dir.join("output")).expect("the output's file");
-        let path = std::env::var("PATH").expect("a PATH");
+        let path = self.path(case);
         let mut command = Command::new("sh");
         let exec = r#"echo $$ >"$STAND_IN_WORLD/command.pid" && exec bash "$@""#;
         command.args(["-c", exec, "sh"]);
@@ -657,6 +685,7 @@ fn lay(world: &mut World, case: &str) {
         "extension" => {
             fs::remove_file(world.dir.join("share/extension/btree_gin.control")).expect("no file");
         }
+        "absent" => fs::remove_file(world.dir.join("bin/strace")).expect("no stand-in"),
         "fetch" | "large" | "mktemp-partial" => {
             fs::rename(&world.archive, &fetched).expect("an empty cache")
         }
@@ -839,6 +868,9 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
     #[rustfmt::skip]
     let cases = [
         ("check", 101, "the three checks", false, 1),
+        ("absent", 1, "the program strace is absent from the PATH", false, 1),
+        ("older", 1, "strace is of version 6.5, older than 6.6", false, 1),
+        ("refused", 1, "strace refused the trace of a child with the recorder's options", false, 1),
         ("test", 101, "the ignored tests failed", true, 1),
         ("server", 1, "the server ended during the tests", true, 1),
         ("outage", 101, "the outage's case failed", true, 1),
@@ -849,7 +881,12 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("archive", 1, "is not at its pinned sha256; it is removed", false, 0),
     ];
     for (case, status, line, started, cached) in cases {
-        ends_on(case, &run(case, false), status, line, started, cached);
+        let run = run(case, false);
+        ends_on(case, &run, status, line, started, cached);
+        // The tracer's step comes ahead of every build.
+        let tracer = ["absent", "older", "refused"].contains(&case);
+        let built = run.calls.contains("cargo ");
+        assert!(!(tracer && built), "{case}: {}", run.calls);
     }
 }
 

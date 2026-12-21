@@ -870,6 +870,61 @@ fn the_reader_reads_the_text_it_is_handed() {
     assert_eq!(linked.target(), link.join("board"));
 }
 
+/// The reader's bound on the text counts UTF-8 bytes: a text of 196,608 bytes, 192 KiB, reads,
+/// and a text of 196,609 bytes is refused by the field `text` with both sizes, as a carried form
+/// and as a file. The longer text is the shorter with one `x` of its change made `é`, two bytes,
+/// so it holds 196,608 characters. Rejects a reader with no bound, one that counts characters,
+/// a read of the file that stops short of a text at the bound, and one that drops a byte of it.
+#[test]
+fn a_text_at_the_bound_reads_and_a_text_one_byte_above_it_is_refused() {
+    let dir = TempDir::new();
+    let path = dir.write("request.json", REQUEST);
+    let file = Request::read(&path).expect("it reads").file().clone();
+    let change = "Add a row for the nightly run";
+    let filled = "x".repeat(196_608 - REQUEST.len() + change.len());
+    let text = edited(REQUEST, change, &filled);
+    let above = edited(&text, "x", "é");
+    let sizes = (text.len(), above.len(), above.chars().count());
+    assert_eq!(sizes, (196_608, 196_609, 196_608));
+    let read = |text: &str, filed: bool| match filed {
+        true => Request::read(&dir.write("sized.json", text)),
+        false => Request::parse(handed(&file, "text", text)),
+    };
+    for filed in [false, true] {
+        let at = read(&text, filed).expect("a text at the bound reads");
+        let carried = serde_json::to_value(at.file()).expect("the carried form encodes");
+        let held = carried["text"].as_str().expect("the carried text");
+        assert!(
+            held.as_bytes() == text.as_bytes(),
+            "{} of the 196608 bytes",
+            held.len()
+        );
+        assert_eq!(at.change().len(), filled.len());
+        let refused = read(&above, filed).map(|_| ());
+        let error = refused.expect_err("a text one byte above the bound reads");
+        assert_eq!(
+            error.to_string(),
+            "field `text`: expected at most 196608 bytes, found 196609"
+        );
+        assert_refused(error, "text", "a text one byte above the bound");
+    }
+}
+
+/// The reader's bound on the carried path: an absolute path of 4,096 bytes reads, and one of
+/// 4,097 bytes is refused by the field `path` with its size and the bound. Rejects a reader that
+/// bounds the text alone, which lets a client that starts the workflow carry a path of any size.
+#[test]
+fn a_carried_path_above_4096_bytes_is_refused_by_path() {
+    let dir = TempDir::new();
+    let file = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
+    let path = |len: usize| format!("/{}", "a".repeat(len - 1));
+    Request::parse(handed(file.file(), "path", &path(4096))).expect("a path at the bound reads");
+    let error = Request::parse(handed(file.file(), "path", &path(4097))).expect_err("it reads");
+    let refusal = "field `path`: expected at most 4096 bytes, found 4097";
+    assert_eq!(error.to_string(), refusal);
+    assert_refused(error, "path", "a path one byte above the bound");
+}
+
 fn completed() -> UpdateResult {
     UpdateResult {
         id: "update-7".into(),
