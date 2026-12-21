@@ -294,7 +294,7 @@ and at a landing the head's pair is the base branch and the combined commit:
 the upgrade one way and the rollback the other. The case reads "replayed"
 from the history, its first task behind the stop on the workflow's own queue
 and no failed task, and not from a passing result. The price: a second build
-in the command's cache, about 1.9 GB, and its first build's time.
+in the command's cache, about 2 GB, and its first build's time.
 
 **What would change it:** a release, whose upgrade and rollback instructions
 name the builds to hold; or a unit that must change the commands of an open

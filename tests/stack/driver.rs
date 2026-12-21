@@ -8,7 +8,7 @@
 use super::*;
 
 /// The update's history as the server holds it.
-async fn history(case: &Case, id: &str) -> Vec<HistoryEvent> {
+pub(super) async fn history(case: &Case, id: &str) -> Vec<HistoryEvent> {
     case.client
         .get_workflow_handle::<DashboardUpdate>(id)
         .fetch_history(WorkflowFetchHistoryOptions::default())

@@ -5,8 +5,12 @@
 //! Where the engine's library replays a timer's start it checks neither the timer's id nor its
 //! duration, so two timers started in the other order replay unseen. A timer is therefore read by
 //! the deadline it serves: its start-to-fire time plus the started time of the workflow task whose
-//! completion wrote it, less the first event's time. Two runs whose tasks start at other moments
-//! read one timer equal, and two timers started in the other order read apart.
+//! completion wrote it, less the first event's time. Two runs whose tasks start at other moments,
+//! and whose start-to-fire times differ by as much, read one timer equal, and two timers started
+//! in the other order read apart.
+//!
+//! The list is the two-build case's measure of equal histories, so a change of [`Entry`] or of
+//! [`list`] changes what that case compares; the plain tests of `rules` hold its rules.
 
 use std::time::Duration;
 
@@ -15,7 +19,7 @@ use temporalio_common::protos::temporal::api::history::v1::history_event::Attrib
 use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
 
 /// One event of a history, as far as its list reads it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Row {
     pub id: i64,
     pub kind: EventType,
@@ -50,35 +54,31 @@ pub fn rows(events: &[HistoryEvent]) -> Vec<Row> {
 }
 
 fn row(event: &HistoryEvent) -> Row {
-    let time = event
-        .event_time
-        .as_ref()
-        .map_or(Duration::ZERO, |t| duration(t.seconds, t.nanos));
+    let time = event.event_time.as_ref().expect("an event's time");
     let mut row = Row {
         id: event.event_id,
         kind: event.event_type(),
-        time,
+        time: duration(time.seconds, time.nanos),
         name: String::new(),
         fire: Duration::ZERO,
         behind: 0,
     };
     match &event.attributes {
         Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled)) => {
-            row.name = scheduled
+            let kind = scheduled
                 .activity_type
                 .as_ref()
-                .map(|kind| kind.name.clone())
-                .unwrap_or_default();
+                .expect("an activity's type");
+            row.name = kind.name.clone();
         }
         Some(Attributes::WorkflowExecutionSignaledEventAttributes(signaled)) => {
             row.name = signaled.signal_name.clone();
         }
         Some(Attributes::TimerStartedEventAttributes(started)) => {
+            let fire = started.start_to_fire_timeout.as_ref();
+            let fire = fire.expect("a timer's start-to-fire time");
             row.name = started.timer_id.clone();
-            row.fire = started
-                .start_to_fire_timeout
-                .as_ref()
-                .map_or(Duration::ZERO, |d| duration(d.seconds, d.nanos));
+            row.fire = duration(fire.seconds, fire.nanos);
             row.behind = started.workflow_task_completed_event_id;
         }
         Some(Attributes::WorkflowTaskCompletedEventAttributes(completed)) => {
@@ -91,14 +91,12 @@ fn row(event: &HistoryEvent) -> Row {
 
 /// A protobuf time or duration, which the engine writes at or above 0.
 fn duration(seconds: i64, nanos: i32) -> Duration {
-    Duration::new(
-        u64::try_from(seconds).unwrap_or_default(),
-        u32::try_from(nanos).unwrap_or_default(),
-    )
+    Duration::new(seconds as u64, nanos as u32)
 }
 
-/// The list of `rows`. A timer whose deadline is no whole number of seconds, to the nanosecond,
-/// or whose task's start the rows do not hold, fails the reading with the timer named.
+/// The list of `rows`, a whole history from its first event. A timer whose task's start the rows
+/// do not hold, or whose deadline is no whole number of seconds to the nanosecond, fails the
+/// reading with the timer named.
 pub fn list(rows: &[Row]) -> Result<Vec<Entry>, String> {
     let first = rows.first().map_or(Duration::ZERO, |row| row.time);
     rows.iter()
@@ -115,21 +113,16 @@ pub fn list(rows: &[Row]) -> Result<Vec<Entry>, String> {
 
 /// The deadline that the started timer `timer` serves, in whole seconds from `first`.
 fn deadline(rows: &[Row], timer: &Row, first: Duration) -> Result<u64, String> {
-    let named = |id, kind| rows.iter().find(|row| row.id == id && row.kind == kind);
-    let task = named(timer.behind, EventType::WorkflowTaskCompleted)
-        .and_then(|completed| named(completed.behind, EventType::WorkflowTaskStarted))
+    let by_id = |id, kind| rows.iter().find(|row| row.id == id && row.kind == kind);
+    let task = by_id(timer.behind, EventType::WorkflowTaskCompleted)
+        .and_then(|completed| by_id(completed.behind, EventType::WorkflowTaskStarted))
         .ok_or_else(|| {
             format!(
                 "the timer {} of event {} stands behind no started workflow task",
                 timer.name, timer.id
             )
         })?;
-    let sum = (timer.fire + task.time).checked_sub(first).ok_or_else(|| {
-        format!(
-            "the timer {} of event {} ends ahead of the first event",
-            timer.name, timer.id
-        )
-    })?;
+    let sum = timer.fire + task.time - first;
     if sum.subsec_nanos() != 0 {
         return Err(format!(
             "the timer {} of event {} serves a deadline of {sum:?}, no whole number of seconds",
@@ -249,6 +242,94 @@ mod rules {
         let assign = history(250, [("1", 119_750), ("2", 19_750)], "assign");
         let apply = history(250, [("1", 119_750), ("2", 19_750)], "apply");
         assert_ne!(read(&assign), read(&apply));
+    }
+
+    /// Rejects a reader that loses an activity's type, a signal's name, a timer's start-to-fire
+    /// time or the task behind it, which the tests on rows alone pass.
+    #[test]
+    fn the_reader_keeps_what_the_list_reads() {
+        use std::time::UNIX_EPOCH;
+        use temporalio_common::protos::temporal::api::common::v1::ActivityType;
+        use temporalio_common::protos::temporal::api::history::v1::{
+            ActivityTaskScheduledEventAttributes, TimerStartedEventAttributes,
+            WorkflowExecutionSignaledEventAttributes, WorkflowTaskCompletedEventAttributes,
+        };
+        let event = |id, kind: EventType, millis, attributes| {
+            let at =
+                UNIX_EPOCH + Duration::from_secs(1_700_000_000) + Duration::from_millis(millis);
+            HistoryEvent {
+                event_id: id,
+                event_type: kind as i32,
+                event_time: Some(at.into()),
+                attributes,
+                ..Default::default()
+            }
+        };
+        let fire = Duration::from_millis(119_750)
+            .try_into()
+            .expect("a duration");
+        let events = [
+            event(1, WorkflowExecutionStarted, 0, None),
+            event(2, WorkflowTaskStarted, 250, None),
+            event(
+                3,
+                WorkflowTaskCompleted,
+                260,
+                Some(Attributes::WorkflowTaskCompletedEventAttributes(
+                    WorkflowTaskCompletedEventAttributes {
+                        started_event_id: 2,
+                        ..Default::default()
+                    },
+                )),
+            ),
+            event(
+                4,
+                TimerStarted,
+                260,
+                Some(Attributes::TimerStartedEventAttributes(
+                    TimerStartedEventAttributes {
+                        timer_id: "1".to_owned(),
+                        start_to_fire_timeout: Some(fire),
+                        workflow_task_completed_event_id: 3,
+                    },
+                )),
+            ),
+            event(
+                5,
+                ActivityTaskScheduled,
+                260,
+                Some(Attributes::ActivityTaskScheduledEventAttributes(
+                    ActivityTaskScheduledEventAttributes {
+                        activity_type: Some(ActivityType {
+                            name: "assign".to_owned(),
+                        }),
+                        ..Default::default()
+                    },
+                )),
+            ),
+            event(
+                6,
+                WorkflowExecutionSignaled,
+                900,
+                Some(Attributes::WorkflowExecutionSignaledEventAttributes(
+                    WorkflowExecutionSignaledEventAttributes {
+                        signal_name: "answer".to_owned(),
+                        ..Default::default()
+                    },
+                )),
+            ),
+        ];
+        assert_eq!(
+            read(&rows(&events)),
+            [
+                Entry::Event(WorkflowExecutionStarted),
+                Entry::Event(WorkflowTaskStarted),
+                Entry::Event(WorkflowTaskCompleted),
+                Entry::Timer(120),
+                Entry::Activity("assign".to_owned()),
+                Entry::Signal("answer".to_owned()),
+            ]
+        );
     }
 
     /// Rejects a list that rounds a deadline to its seconds.

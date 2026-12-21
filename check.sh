@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The one command: runs the README's three checks, holds the tree's pins to docs/VERSIONS.md,
-# starts the pinned Temporal server on a PostgreSQL cluster of its own as processes of the caller,
-# runs every test marked #[ignore] on them, and stops and removes what it started, also behind a
-# failed step or an interrupt. Its status is that of its first failed step.
+# builds the commit the head stands on beside the head, starts the pinned Temporal server on a
+# PostgreSQL cluster of its own as processes of the caller, runs every test marked #[ignore] on
+# them, and stops and removes what it started, also behind a failed step or an interrupt. Its
+# status is that of its first failed step.
 set -euo pipefail
 # Job control would make setsid fork and exit 0, so run would wait on that launcher, not the step.
 set +o monitor
@@ -321,6 +322,8 @@ if [ -n "${FACTORY_RUNTIME_REPLAY_BASE:-}" ]; then
 elif ! command -v git >/dev/null; then
     step "the two-build runs did not run: git is not on the PATH"
 elif ! top=$(git rev-parse --show-toplevel 2>/dev/null) || [ ! "$top" -ef "$repo" ]; then
+    [ ! -e "$repo/.git" ] ||
+        fail "the tree holds .git, and git reads it as the top level of no repository"
     step "the two-build runs did not run: the tree is the top level of no repository"
 elif ! earlier=$(git rev-parse --verify -q 'HEAD^1^{commit}'); then
     step "the two-build runs did not run: HEAD has no first parent in this clone"
@@ -333,7 +336,10 @@ if [ -n "$earlier" ]; then
     # The lock covers the lay, the build and the copy, so that no other command's stage changes
     # the directory between them.
     exec {lock}>>"$replay/lock"
-    run flock "$lock"
+    flock -n "$lock" || {
+        step "the earlier build waits for the lock of $replay"
+        run flock "$lock"
+    }
     built_at=$(now)
     if [ "$(cat -- "$replay/id" 2>/dev/null)" = "$earlier" ]; then
         step "the earlier build of $earlier is kept"
@@ -341,19 +347,20 @@ if [ -n "$earlier" ]; then
         # The id goes first and comes last, so it names a commit only beside a build of that
         # commit's tree that ended whole. The package's own artifacts go too: a tree laid from a
         # commit keeps the commit's times, which can be older than another commit's artifacts,
-        # and cargo would keep those. A crate that the package gains by a local path joins the
-        # package's own in the clean below.
+        # and cargo would keep those. Both cargo calls name the build directory, so that a
+        # caller's build-dir template puts the two in one. Where the package gains a crate by a
+        # local path, name it in the clean below by a second --package.
         rm -f -- "$replay/id"
         rm -rf -- "$replay/tree"
         rm -f -- "$replay/target/debug/factory-runtime"
-        run cargo clean --locked --manifest-path "$repo/Cargo.toml" --target-dir "$replay/target" \
-            --package factory-runtime
+        CARGO_BUILD_BUILD_DIR=$replay/target run cargo clean --locked --manifest-path \
+            "$repo/Cargo.toml" --target-dir "$replay/target" --package factory-runtime
         mkdir -- "$replay/tree"
         run git archive --format=tar --output="$replay/tree.tar" "$earlier"
         run tar -xf "$replay/tree.tar" -C "$replay/tree"
         rm -f -- "$replay/tree.tar"
-        run cargo build --locked --manifest-path "$replay/tree/Cargo.toml" \
-            --target-dir "$replay/target" --bin factory-runtime ||
+        CARGO_BUILD_BUILD_DIR=$replay/target run cargo build --locked --manifest-path \
+            "$replay/tree/Cargo.toml" --target-dir "$replay/target" --bin factory-runtime ||
             fail "the earlier build of $earlier failed: its program factory-runtime was not built"
         printf '%s\n' "$earlier" >"$replay/id"
         step "the earlier build of $earlier took $(($(now) - built_at))s"
@@ -362,7 +369,7 @@ if [ -n "$earlier" ]; then
     exec {lock}>&-
 fi
 
-# 7. A scratch directory, and in it a cluster with a user and a password made for the run.
+# 7. In the scratch directory, a cluster with a user and a password made for the run.
 # Shell tracing would print the password in the lines below.
 set +o xtrace
 STACK_POSTGRES_USER=check

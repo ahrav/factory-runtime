@@ -1,33 +1,21 @@
-//! The two-build case (docs/VERIFICATION.md, "Replay across two builds"): one schedule, run
-//! side by side in runs of their own, each in its own namespace and directory. `./check.sh`
-//! hands the case a copy of the earlier build's program in `FACTORY_RUNTIME_REPLAY_PROGRAM`; with
-//! it the runs are each build alone and the two crossings, in which the first worker, `request`
-//! and the first answer are one build's and the second worker and answer the other's. With none
-//! the head runs alone.
-//!
-//! The schedule: a worker starts, and `request` starts an update of the shipped example. Once
-//! the owner's instruction stands and the workflow has completed the task that took the end of
-//! its laying, the first build's `answer` sends one answer in a third name, which changes no
-//! state and stands in the history. Once the history ends in a task completed behind it, the
-//! worker is killed and the update's sticky task queue is reset, so the next task goes to the
-//! workflow's own queue and its worker replays the whole history. A second worker starts, its
-//! build's `answer` sends the owner's answer, and `request` ends. At each poll of the history a
-//! run fails at its first failed or timed-out workflow task, with the task's cause and message.
+//! The two-build case (docs/VERIFICATION.md, "Replay across two builds", which states the
+//! schedule): one schedule, run side by side, each run in its own namespace and directory.
+//! `./check.sh` hands the case a copy of the earlier build's program in
+//! `FACTORY_RUNTIME_REPLAY_PROGRAM`; with it the runs are each build alone and the two
+//! crossings, in which the first worker, `request` and the first answer are one build's and the
+//! second worker and answer the other's. With none the head runs alone.
 
 use super::*;
+use driver::history;
 use list::{Entry, Row};
 use temporalio_client::grpc::WorkflowService;
 use temporalio_client::tonic;
 use temporalio_common::protos::temporal::api::common::v1::WorkflowExecution;
-use temporalio_common::protos::temporal::api::enums::v1::{TaskQueueKind, WorkflowTaskFailedCause};
+use temporalio_common::protos::temporal::api::enums::v1::TaskQueueKind;
 use temporalio_common::protos::temporal::api::workflowservice::v1::ResetStickyTaskQueueRequest;
 
 /// The variable that names the earlier build's program.
 const EARLIER: &str = "FACTORY_RUNTIME_REPLAY_PROGRAM";
-
-/// A working value: how long a run may take from its request's start to its end. It is the
-/// shipped request's duty deadline, ahead of which the owner answers.
-const RUN_WAIT: Duration = Duration::from_secs(20);
 
 /// The name of the first answer, neither the owner's nor the successor's.
 const STRANGER: &str = "noor";
@@ -43,12 +31,6 @@ const WORKER: [&str; 5] = [
     "sh verify.sh",
 ];
 
-/// A build of the runtime: what the case calls it, and its program.
-struct Build {
-    name: &'static str,
-    program: PathBuf,
-}
-
 /// What a run ended with: its result's text with the run's directory and id taken out, and its
 /// history's rows and list.
 struct Ran {
@@ -58,39 +40,40 @@ struct Ran {
     list: Vec<Entry>,
 }
 
-/// The update's history as the server holds it.
-async fn history(case: &Case, id: &str) -> Vec<HistoryEvent> {
-    case.client
-        .get_workflow_handle::<DashboardUpdate>(id)
-        .fetch_history(WorkflowFetchHistoryOptions::default())
-        .into_events()
-        .await
-        .unwrap_or_else(|e| panic!("{id}: read the workflow's history: {e}"))
-}
-
-/// The first failed or timed-out workflow task of `events`, with its cause and message.
+/// The first failed or timed-out workflow task of `events`, with a failed task's cause and
+/// message, or a timed-out task's kind of timeout.
 fn failed_task(events: &[HistoryEvent]) -> Option<String> {
-    events.iter().find_map(|event| match &event.attributes {
-        Some(Attributes::WorkflowTaskFailedEventAttributes(failed)) => {
-            let cause = WorkflowTaskFailedCause::try_from(failed.cause)
-                .map_or_else(|_| failed.cause.to_string(), |c| c.as_str_name().to_owned());
-            let message = failed.failure.as_ref().map_or("", |f| f.message.as_str());
-            let at = event.event_id;
-            Some(format!(
-                "the workflow task of event {at} failed, {cause}: {message}"
-            ))
+    events.iter().find_map(|event| {
+        let at = event.event_id;
+        match &event.attributes {
+            Some(Attributes::WorkflowTaskFailedEventAttributes(failed)) => {
+                let cause = failed.cause().as_str_name();
+                let message = failed.failure.as_ref().map_or("", |f| f.message.as_str());
+                Some(format!(
+                    "the workflow task of event {at} failed, {cause}: {message}"
+                ))
+            }
+            Some(Attributes::WorkflowTaskTimedOutEventAttributes(timed_out)) => {
+                let kind = timed_out.timeout_type().as_str_name();
+                Some(format!("the workflow task of event {at} timed out, {kind}"))
+            }
+            _ => None,
         }
-        Some(Attributes::WorkflowTaskTimedOutEventAttributes(_)) => Some(format!(
-            "the workflow task of event {} timed out",
-            event.event_id
-        )),
-        _ => None,
     })
 }
 
-/// Reads the update's history until `done` holds of it, and returns it. The run fails at the
-/// history's first failed or timed-out workflow task, and where `done` does not hold at `until`,
-/// with `what` named; either way it prints the history's rows.
+/// Reads the update's history once, and fails the run at its first failed or timed-out workflow
+/// task, with the history's rows.
+async fn checked(case: &Case, id: &str) -> Vec<HistoryEvent> {
+    let events = history(case, id).await;
+    if let Some(failed) = failed_task(&events) {
+        panic!("{id}: {failed}; the rows:\n{:#?}", list::rows(&events));
+    }
+    events
+}
+
+/// Reads the update's history until `done` holds of it, and returns it; the run fails as
+/// [`checked`] says, and where `done` does not hold at `until`, with `what` and the rows named.
 async fn watch(
     case: &Case,
     id: &str,
@@ -99,10 +82,7 @@ async fn watch(
     done: impl Fn(&[HistoryEvent]) -> bool,
 ) -> Vec<HistoryEvent> {
     loop {
-        let events = history(case, id).await;
-        if let Some(failed) = failed_task(&events) {
-            panic!("{id}: {failed}; the rows:\n{:#?}", list::rows(&events));
-        }
+        let events = checked(case, id).await;
         if done(&events) {
             return events;
         }
@@ -115,31 +95,25 @@ async fn watch(
     }
 }
 
-fn kind(event: &HistoryEvent) -> EventType {
-    event.event_type()
-}
-
 /// Whether the workflow has completed the task that took the end of the owner's laying, the
 /// update's first activity.
 fn laid(events: &[HistoryEvent]) -> bool {
-    let laid = events
-        .iter()
-        .position(|event| kind(event) == EventType::ActivityTaskCompleted);
-    laid.is_some_and(|at| {
-        let behind = &events[at..];
-        behind
-            .iter()
-            .any(|event| kind(event) == EventType::WorkflowTaskCompleted)
+    let kind = |at: usize| events[at].event_type();
+    let laid = (0..events.len()).find(|&at| kind(at) == EventType::ActivityTaskCompleted);
+    laid.is_some_and(|laid| {
+        (laid..events.len()).any(|at| kind(at) == EventType::WorkflowTaskCompleted)
     })
 }
 
-/// Whether the history ends in a workflow task completed behind its last signal.
+/// Whether the history holds a signal and ends in a completed workflow task. The server writes a
+/// signal that reaches a running task behind that task's completion, so such a history holds no
+/// signal that a task has not taken, and the worker holds no task.
 fn taken(events: &[HistoryEvent]) -> bool {
-    let signaled = events
-        .iter()
-        .rposition(|event| kind(event) == EventType::WorkflowExecutionSignaled);
-    let ends = events.last().map(kind) == Some(EventType::WorkflowTaskCompleted);
-    ends && signaled.is_some_and(|at| at + 1 < events.len())
+    let signaled =
+        |event: &HistoryEvent| event.event_type() == EventType::WorkflowExecutionSignaled;
+    let ends =
+        events.last().map(HistoryEvent::event_type) == Some(EventType::WorkflowTaskCompleted);
+    ends && events.iter().any(signaled)
 }
 
 /// Resets the update's sticky task queue through the client, so that the server hands the next
@@ -160,18 +134,12 @@ async fn reset(case: &Case, id: &str) {
         .unwrap_or_else(|e| panic!("{id}: reset the sticky task queue: {e}"));
 }
 
-/// Runs `build`'s `answer` once in the name `name`, and fails the run where it does not end at
+/// Runs `program`'s `answer` once in the name `name`, and fails the run where it does not end at
 /// status 0 by `until`.
-async fn answer(case: &Case, build: &Build, id: &str, name: &str, until: Instant) {
+async fn answer(case: &Case, program: &Path, id: &str, name: &str, until: Instant) {
     let args = ["answer", "--request", id, "--as", name];
     let log = format!("answer-{name}");
-    let mut answer = Process::start(
-        &build.program,
-        &log,
-        case.dir.path(),
-        &case.namespace,
-        &args,
-    );
+    let mut answer = Process::start(program, &log, case.dir.path(), &case.namespace, &args);
     let status = answer.wait(until).await;
     assert!(
         status.success(),
@@ -180,23 +148,24 @@ async fn answer(case: &Case, build: &Build, id: &str, name: &str, until: Instant
 }
 
 /// One run of the schedule for the update `id`: `first` carries it to the stranger's answer,
-/// `second` to its result. Each wait ends at the latest at the run's bound from the request's
-/// start.
-async fn run(id: &'static str, first: &Build, second: &Build) -> Ran {
+/// `second` to its result. Each wait ends at the latest at the request's duty deadline from its
+/// start, ahead of which the owner answers.
+async fn run(id: &'static str, first: &Path, second: &Path) -> Ran {
     let shipped = fs::read_to_string(example("request.json")).expect("read the shipped request");
     let text = shipped.replace("\"dashboard-update-1\"", &format!("\"{id}\""));
     assert_ne!(text, shipped, "the shipped request has another id");
     let case = Case::without_worker(Some(&text), None).await;
-    let start = |build: &Build, name: &str, args: &[&str]| {
-        Process::start(&build.program, name, case.dir.path(), &case.namespace, args)
+    let start = |program: &Path, name: &str, args: &[&str]| {
+        Process::start(program, name, case.dir.path(), &case.namespace, args)
     };
     let file = case.path("request.json");
     let file = file.to_str().expect("a UTF-8 path");
+    let (duty, _) = case.deadlines();
 
     let first_worker = start(first, "worker-1", &WORKER);
     let started = Instant::now();
     let mut request = start(first, "request", &["request", file]);
-    let until = started + RUN_WAIT;
+    let until = started + duty;
     case.wait_for(&format!("assignments/{OWNER}/{id}.md"), until)
         .await;
     watch(&case, id, "the task behind the laying's end", until, laid).await;
@@ -209,16 +178,24 @@ async fn run(id: &'static str, first: &Build, second: &Build) -> Ran {
     let _second_worker = start(second, "worker-2", &WORKER);
     answer(&case, second, id, OWNER, until).await;
     let status = loop {
+        let events = checked(&case, id).await;
         if let Some(status) = request.child.try_wait().expect("look at request") {
             break status;
         }
-        watch(&case, id, "the end of request", until, |_| true).await;
-        assert!(Instant::now() < until, "{id}: request did not end in time");
+        let rows = list::rows(&events);
+        assert!(
+            Instant::now() < until,
+            "{id}: request did not end in time; the rows:\n{rows:#?}"
+        );
         tokio::time::sleep(POLL).await;
     };
 
-    assert!(status.success(), "{id}: request ended with {status}");
-    let events = watch(&case, id, "the history", until, |_| true).await;
+    let events = checked(&case, id).await;
+    let rows = list::rows(&events);
+    assert!(
+        status.success(),
+        "{id}: request ended with {status}; the rows:\n{rows:#?}"
+    );
     let behind = events[stopped..]
         .iter()
         .find_map(|event| match &event.attributes {
@@ -226,12 +203,14 @@ async fn run(id: &'static str, first: &Build, second: &Build) -> Ran {
                 scheduled.task_queue.clone()
             }
             _ => None,
-        })
-        .unwrap_or_else(|| panic!("{id}: no workflow task stands behind the stop"));
+        });
+    let behind = behind
+        .as_ref()
+        .map(|queue| (queue.name.as_str(), queue.kind()));
     assert_eq!(
-        (behind.name.as_str(), behind.kind()),
-        (TASK_QUEUE, TaskQueueKind::Normal),
-        "{id}: the first task behind the stop went to another queue"
+        behind,
+        Some((TASK_QUEUE, TaskQueueKind::Normal)),
+        "{id}: the first task behind the stop went to another queue; the rows:\n{rows:#?}"
     );
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
     let result = case.result(id);
@@ -240,7 +219,6 @@ async fn run(id: &'static str, first: &Build, second: &Build) -> Ran {
     let text = fs::read_to_string(case.path("result.json")).expect("read the result");
     let directory = case.dir.path().to_str().expect("a UTF-8 path");
     let result = text.replace(directory, "<directory>").replace(id, "<id>");
-    let rows = list::rows(&events);
     let list = list::list(&rows).unwrap_or_else(|e| panic!("{id}: {e}; the rows:\n{rows:#?}"));
     Ran {
         id,
@@ -259,35 +237,21 @@ async fn run(id: &'static str, first: &Build, second: &Build) -> Ran {
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_update_ends_under_the_other_build_with_its_history_replayed() {
-    let head = Build {
-        name: "the head",
-        program: PathBuf::from(env!("CARGO_BIN_EXE_factory-runtime")),
-    };
-    let earlier = std::env::var_os(EARLIER).map(|program| Build {
-        name: "the earlier build",
-        program: program.into(),
-    });
-    let mut pairs = vec![("head-alone", &head, &head)];
-    if let Some(earlier) = &earlier {
-        let program = earlier.program.display();
-        assert!(
-            earlier.program.is_file(),
-            "{EARLIER} names no file: {program}"
-        );
+    let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+    let earlier = std::env::var_os(EARLIER).map(PathBuf::from);
+    let mut pairs = vec![("head-alone", head, head)];
+    if let Some(earlier) = earlier.as_deref() {
         pairs.extend([
             ("earlier-alone", earlier, earlier),
-            ("earlier-to-head", earlier, &head),
-            ("head-to-earlier", &head, earlier),
+            ("earlier-to-head", earlier, head),
+            ("head-to-earlier", head, earlier),
         ]);
     }
     for (id, first, second) in &pairs {
+        let (first, second) = (first.display(), second.display());
         println!(
-            "{id}: the first worker, request and first answer of {} ({}); the second worker and \
-             answer of {} ({})",
-            first.name,
-            first.program.display(),
-            second.name,
-            second.program.display()
+            "{id}: the first worker, request and first answer of {first}; the second worker and \
+             answer of {second}"
         );
     }
     let runs = pairs

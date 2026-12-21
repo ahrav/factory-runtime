@@ -116,19 +116,19 @@ One command runs the checks and the tests on a local stack, from the top directo
 
 It runs the three plain checks, holds the tree's pins to [docs/VERSIONS.md](docs/VERSIONS.md),
 builds the commit the head stands on beside the head, starts the pinned Temporal server on a
-PostgreSQL cluster of its own, runs every test marked `#[ignore]` on them, among them the case that
-carries an update across the two builds both ways
-([docs/VERIFICATION.md](docs/VERIFICATION.md)), and stops and removes what it started. Every listener binds the loopback
-address. What the runtime trusts on its host stands in [docs/TRUST.md](docs/TRUST.md). It ends at
-status 0 where every step passed, and above status 0 with the failed step named. The three plain
-checks run alone with no stack:
+PostgreSQL cluster of its own, runs every test marked `#[ignore]` on them, among them the case
+that carries an update across the two builds both ways
+([docs/VERIFICATION.md](docs/VERIFICATION.md)), and stops and removes what it started. Every
+listener binds the loopback address. What the runtime trusts on its host stands in
+[docs/TRUST.md](docs/TRUST.md). It ends at status 0 where every step passed, and above status 0
+with the failed step named. The three plain checks run alone with no stack:
 
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
     cargo test --workspace --all-features --locked
 
-Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of the PostgreSQL
-programs and of the server. For these it needs the programs of the last line of the prerequisites
+Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of `git`, of the
+PostgreSQL programs and of the server. For these it needs the programs of the last line of the prerequisites
 below, and neither PostgreSQL nor Temporal.
 
 The prerequisites of `./check.sh`:
@@ -141,21 +141,23 @@ The prerequisites of `./check.sh`:
 - `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`, `sed`, `grep` and `setsid` (util-linux), and
   network access to crates.io and to the server's release archive on github.com.
 - For the two-build runs, `git` and `flock` (util-linux), and the earlier commit in the clone: a
-  clone of depth 1 or a tree with no repository passes over them with one line.
+  clone of depth 1, a tree with no repository or a host with no `git` passes over them with one
+  line.
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
 runtime and no system service. It reads `TMPDIR` for its scratch directory, a path of the
 characters `A-Z a-z 0-9 / . _ + -`. Three variables move what it uses:
 
 - `FACTORY_RUNTIME_PORT_BASE`: the first of its 10 ports on 127.0.0.1, default 17230.
-- `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive and of the earlier build, a
-  directory of the caller's
-  own outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
-  The earlier build takes one directory there, `replay`, of about 1.9 GB: its first build with
-  the dependencies took 64 seconds on an arm64 host, a build behind a changed commit
-  rebuilds the package alone, and a build of the same commit is kept.
-- `FACTORY_RUNTIME_REPLAY_BASE`: the commit of the earlier build, default `HEAD^1`. A value that
-  names no commit fails the command.
+- `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive and of the earlier build,
+  a directory of the caller's own outside the tree; default `factory-runtime` under
+  `$XDG_CACHE_HOME`, else under `~/.cache`. The earlier build takes one directory there,
+  `replay`, of about 2 GB behind its first build, which took 64 seconds with the dependencies on
+  an arm64 host, and more where commits of other dependencies were built there (2.4 GB behind
+  two). A build behind a changed commit rebuilds the package alone (14 seconds), and the
+  dependencies where they changed (56 seconds); a build of the same commit is kept.
+- `FACTORY_RUNTIME_REPLAY_BASE`: the commit of the earlier build, default `HEAD^1`; empty reads
+  as unset. A value that names no commit fails the command.
 
 The platforms: Linux on arm64 or amd64.
 

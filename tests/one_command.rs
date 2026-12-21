@@ -2,8 +2,9 @@
 //! what it reports and what it leaves behind: its status and the line that names a failure, the
 //! processes and the files that remain, and the processes it did not start.
 //!
-//! A case's world holds a copy of the tree's files; stand-ins of `cargo`, of the PostgreSQL
-//! programs and, for a case each, of `curl` and `uname`, ahead on the `PATH`; and a cache whose
+//! A case's world holds a copy of the tree's files; stand-ins of `cargo`, of `git`, which names
+//! no repository, of the PostgreSQL programs and, for a case each, of `curl` and `uname`, ahead on
+//! the `PATH`; and a cache whose
 //! archive holds stand-ins of the server's two programs, with the archive's sum in the place of
 //! the platform's pinned sum in the copy.
 
@@ -200,7 +201,9 @@ fn world(case: &str) -> World {
     let stand_in = dir.join("bin/stand-in");
     fs::write(&stand_in, STAND_IN).expect("the stand-in");
     fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).expect("its mode");
-    for name in ["cargo", "curl", "initdb", "pg_ctl", "postgres", "uname"] {
+    for name in [
+        "cargo", "curl", "git", "initdb", "pg_ctl", "postgres", "uname",
+    ] {
         symlink(&stand_in, dir.join("bin").join(name)).expect("a stand-in on the PATH");
     }
     for name in ["temporal-server", "temporal-sql-tool"] {
@@ -294,7 +297,7 @@ impl World {
             .env("FACTORY_RUNTIME_PORT_BASE", self.base.to_string())
             .env(
                 "FACTORY_RUNTIME_REPLAY_BASE",
-                if case == "base" { "HEAD" } else { "" },
+                if case == "replay-base" { "HEAD" } else { "" },
             )
             .env("STAND_IN_WORLD", &self.dir)
             .env("STAND_IN_CASE", case)
@@ -473,7 +476,7 @@ fn a_passing_run_ends_at_0_with_the_ignored_tests_run_and_leaves_nothing() {
         run.base + 1
     );
     assert!(run.calls.contains(&tests), "{}", run.calls);
-    // The world's tree is the top level of no repository, so the two-build runs are passed over
+    // git's stand-in names no top level of a repository, so the two-build runs are passed over
     // in one line, and no earlier build starts.
     let over: Vec<_> = run
         .output
@@ -516,7 +519,7 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("port", 1, "the port PORT is taken", false, 1),
         ("fetched", 1, "is not at its pinned sha256", false, 0),
         ("archive", 1, "is not at its pinned sha256; it is removed", false, 0),
-        ("base", 1, "FACTORY_RUNTIME_REPLAY_BASE is set, and the tree is the top level of no repository", false, 1),
+        ("replay-base", 1, "FACTORY_RUNTIME_REPLAY_BASE is set, and the tree is the top level of no repository", false, 1),
     ];
     for (case, status, line, started, cached) in cases {
         let run = run(case, false);

@@ -14,11 +14,12 @@ under a lock that covers the lay, the build and the copy. The directory holds th
 a target directory that the stage sets itself, and the id of the commit whose build ended whole
 there. Where that id differs from the commit, the stage removes the id first, then the tree, the
 worker's program and the package's own artifacts; it lays the commit's tree by `git archive`,
-builds `cargo build --locked --bin factory-runtime` by the pinned toolchain, and writes the id
-last. Where the id is the commit's, the build is kept. Either way the stage copies the program
-into the command's scratch directory and hands the copy to the tests in
-`FACTORY_RUNTIME_REPLAY_PROGRAM`, so no test holds a path that a later stage for another commit
-writes again. The stage prints the commit it built and the build's time.
+builds `cargo build --locked --bin factory-runtime` by the head's pinned toolchain, with the
+target and the build directory both set to that directory, and writes the id last. Where the id
+is the commit's, the build is kept. Either way the stage copies the program into the command's
+scratch directory and hands the copy to the tests in `FACTORY_RUNTIME_REPLAY_PROGRAM`, so no
+test holds a path that a later stage for another commit writes again. The stage prints the
+commit, and the build's time or that the build is kept.
 
 The case, `replay::an_update_ends_under_the_other_build_with_its_history_replayed` in
 `tests/stack/replay.rs`, runs one schedule in four runs side by side, each in a namespace and a
@@ -51,17 +52,20 @@ signal's name, and a timer's deadline in whole seconds, which is the timer's sta
 plus the started time of the workflow task whose completion wrote it, less the time of the
 history's first event. A timer whose sum is no whole number of seconds, to the nanosecond, fails
 the reading with the timer named. The list names no timer by its id or its order and compares no
-start-to-fire times: two runs whose tasks start at other moments read one timer equal, and two
-timers started in the other order read apart. Its rules are plain tests on rows written by hand.
+start-to-fire times: two runs whose tasks start at other moments, and whose start-to-fire times
+differ by as much, read one timer equal, and two timers started in the other order read apart.
+Its rules are plain tests on rows written by hand.
 
 ### Why the pair is the upgrade and the rollback
 
 At a landing the check runs on the combined commit, whose first parent is the base branch. Its
 pair is then the build that ran before the landing and the one that runs behind it: an update
 that the base's worker started ends under the landing's worker, which is the upgrade, and one
-that the landing's worker started ends under the base's, which is the rollback. A pull request
-that stands on another unlanded pull request runs on its own branch's `HEAD^1`; the variable
-names the commit a reader wants beside it.
+that the landing's worker started ends under the base's, which is the rollback. At a pull
+request's head the pair is the head and its first parent, which is the base only where the head
+stands on the base directly; on a branch of several commits `HEAD^1` is the branch's own earlier
+commit, and a pull request that stands on another unlanded pull request runs on that commit too.
+The variable names the commit a reader wants beside the head, such as the base.
 
 ### The engine's rule, and what a contributor keeps
 
@@ -81,10 +85,11 @@ What fails the case:
   read as the other's deadline. The list reads them apart.
 - Such a change behind the SDK's patch marker, `patched` on the workflow's context, also fails
   it: the marker lets the later build replay the earlier build's histories, the upgrade, while
-  the earlier build replays the later one's history, which holds the new commands, against its
-  old ones, and the rollback fails. Until a pull request
-  can declare a break of replay (see What waits in the parent specification, issue 37), such a
-  change comes to the maintainer.
+  the earlier build, which has no `patched` call at the marker's place, fails the task where it
+  meets the marker in the later build's history, the rollback; and in any case the later build's
+  list holds the marker and the new commands, which the earlier build's lacks. Until a pull
+  request can declare a break of replay (see What waits in the parent specification, issue 37),
+  such a change comes to the maintainer.
 - A change of a command's attribute that changes a result, by the results, which the case
   compares as well as the lists.
 
@@ -103,12 +108,14 @@ a result, and a change that the schedule does not reach.
 
 ### Where the two-build runs do not run
 
-Where `FACTORY_RUNTIME_REPLAY_BASE` is unset and no commit stands at `HEAD^1` of a repository
-whose top level is the tree, as in a source archive or a clone of depth 1, the command passes
-over the earlier build with one line, and the case runs the head alone:
+Where `FACTORY_RUNTIME_REPLAY_BASE` is unset or empty and no commit stands at `HEAD^1` of a
+repository whose top level is the tree, as in a source archive or a clone of depth 1, the command
+passes over the earlier build with one line, and the case runs the head alone:
 
     check.sh: the two-build runs did not run: <the reason>
 
 The reasons: `git is not on the PATH`, `the tree is the top level of no repository`, and `HEAD
-has no first parent in this clone`. Where the variable names no commit, or where it or `HEAD^1`
-names a commit whose program `factory-runtime` cannot be built, the command fails.
+has no first parent in this clone`. The command fails where the variable names no commit, or is
+set where `git` is missing or the tree is the top level of no repository; where the tree holds
+`.git` and git reads no repository there; where `flock` is missing for a build; and where the
+variable or `HEAD^1` names a commit whose program `factory-runtime` cannot be built.
