@@ -384,8 +384,10 @@ if [ -n "$earlier" ]; then
         fail "$replay stands without the mark of the earlier build's directory; it is left as it" \
             "stands"
     program=$replay/target/debug/factory-runtime
+    # The stage's own copy of the program, which a later run keeps; cargo's output is a cache alone.
+    kept=$replay/factory-runtime
     built_at=$(now)
-    if [ "$(cat -- "$replay/id" 2>/dev/null)" = "$earlier" ] && [ -f "$program" ]; then
+    if [ "$(cat -- "$replay/id" 2>/dev/null)" = "$earlier" ] && [ -f "$kept" ] && [ ! -L "$kept" ]; then
         step "the earlier build of $earlier is kept"
     else
         # The list of mounts is read for the whole of $replay ahead of any removal, so a file
@@ -394,17 +396,16 @@ if [ -n "$earlier" ]; then
             fail "$replay: nothing was removed, since a file system is mounted at it or below it"
         # $replay/id identifies the archived commit after its build succeeds.
         rm -f -- "$replay/id"
-        rm -f -- "$program"
+        rm -f -- "$kept" "$program"
         # {lock}>&- closes the lock's descriptor for each child, so the command's shell alone holds
         # the lock and no process the build leaves behind holds it on. Under tied the kernel kills each
-        # child when that shell ends, by any signal; a compiler that cargo started may end its unit
-        # behind cargo, under deps/, and never writes the kept program, which cargo alone lays there.
+        # child when that shell ends, by any signal; a compiler that cargo started is not tied, and
+        # what it writes under the target reaches no test, which gets a copy of the stage's own copy.
         CARGO_BUILD_BUILD_DIR=$replay/target run "${tied[@]}" cargo clean --locked --manifest-path \
             "$repo/Cargo.toml" --target-dir "$replay/target" --package factory-runtime {lock}>&-
         # The tree and its archive stand in the scratch directory, which the teardown removes, so
         # an archive or an extraction that a killed shell leaves behind writes nothing a later run
-        # reads; cargo's own lock on the build directory orders two builds in $replay/target.
-        # tar -m gives the laid files the extraction time, because archived commit times can
+        # reads. tar -m gives the laid files the extraction time, because archived commit times can
         # predate the target's artifacts.
         tree=$scratch/earlier-tree
         mkdir -- "$tree"
@@ -415,10 +416,15 @@ if [ -n "$earlier" ]; then
             "$tree/Cargo.toml" --target-dir "$replay/target" --bin factory-runtime {lock}>&- &&
             [ -f "$program" ] ||
             fail "the earlier build of $earlier failed: its program factory-runtime was not built"
+        # The shell copies the program under a temporary name, renames it, and then writes the id.
+        partial=$(mktemp "$kept.XXXXXX")
+        cp -- "$program" "$partial"
+        mv -T -- "$partial" "$kept"
+        partial=
         printf '%s\n' "$earlier" >"$replay/id"
         step "the earlier build of $earlier took $(($(now) - built_at))s"
     fi
-    cp -- "$program" "$scratch/earlier-factory-runtime"
+    cp -- "$kept" "$scratch/earlier-factory-runtime"
     exec {lock}>&-
 fi
 

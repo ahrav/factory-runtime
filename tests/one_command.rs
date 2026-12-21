@@ -708,7 +708,7 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         assert!(!calls.contains("holds the lock"), "{case}: {calls}");
         let id = fs::read_to_string(replay.join("id")).ok();
         assert_eq!(id, kept.map(|commit| format!("{commit}\n")), "{case}");
-        let built = replay.join("target/debug/factory-runtime").exists();
+        let built = replay.join("factory-runtime").exists();
         assert_eq!(built, kept.is_some(), "{case}: the cache's program");
         // A rebuild lays its tree in the scratch directory, and `replay` holds no tree.
         for build in calls.lines().filter_map(|l| l.strip_prefix("cargo build ")) {
@@ -720,6 +720,19 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         let laid = ["tree", "tree.tar"].map(|name| replay.join(name).exists());
         assert_eq!(laid, [false; 2], "{case}: replay holds a tree or tree.tar");
     }
+    // The tests get a copy of the stage's own copy: another program at cargo's output path behind
+    // a kept build reaches no test, and a record with no copy is rebuilt.
+    let cargos = replay.join("target/debug/factory-runtime");
+    fs::write(&cargos, "another program").expect("cargo's output");
+    let ours = format!("commit of-{FIRST_PARENT}");
+    let (_, output, calls) = world.next("built");
+    assert_eq!(handed(&calls).as_deref(), Some(ours.as_str()), "{output}");
+    fs::remove_file(replay.join("factory-runtime")).expect("the stage's copy");
+    let (_, output, calls) = world.next("built");
+    let took = format!("the earlier build of {FIRST_PARENT} took ");
+    let rebuilt = line(&output).is_some_and(|l| l.starts_with(&took));
+    assert!(rebuilt, "{output}");
+    assert_eq!(handed(&calls), Some(ours), "{output}");
     // Where refs/remotes/origin/main resolves, the default is HEAD's merge base with it, unless
     // that is HEAD; the stage names a pair of equal source.
     let commits = format!("HEAD^1 {FIRST_PARENT}\nmerge-base {OTHER}\nequal {OTHER}\n");
@@ -813,7 +826,7 @@ fn a_build_ends_with_the_commands_shell_and_the_next_run_keeps_its_own_build() {
     let (status, output, _) = world.next("base-other");
     let replay = world.dir.join("cache/replay");
     let read = |name: &str| fs::read_to_string(replay.join(name)).unwrap_or_default();
-    let kept = (read("id"), read("target/debug/factory-runtime"));
+    let kept = (read("id"), read("factory-runtime"));
     let last = world.start("pass", false);
     let run = world.end(last);
     assert!(
@@ -845,9 +858,9 @@ fn a_rebuild_removes_nothing_where_a_mount_stands_at_the_caches_target() {
     let mount = format!("36 22 0:40 / {}/target rw - tmpfs t rw\n", replay.display());
     fs::write(&list, mount).expect("the list");
     let read = |name: &str| fs::read_to_string(replay.join(name)).unwrap_or_default();
-    let before = (read("id"), read("target/debug/factory-runtime"));
+    let before = (read("id"), read("factory-runtime"));
     let (status, output, _) = world.next("base-other");
-    let after = (read("id"), read("target/debug/factory-runtime"));
+    let after = (read("id"), read("factory-runtime"));
     let last = world.start("pass", false);
     let run = world.end(last);
     let line = format!(
