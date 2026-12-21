@@ -95,7 +95,7 @@ unmounted() {
     local root
     root=$(cd -P -- "$1" && pwd) || return 1
     while [ "${root#//}" != "$root" ]; do root=${root#/}; done
-    root=$root awk 'BEGIN {
+    root=$root LC_ALL=C awk 'BEGIN {
         r = ENVIRON["root"]
         for (i = 1; i <= length(r); i++) {
             c = substr(r, i, 1)

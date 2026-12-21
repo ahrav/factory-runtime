@@ -10,6 +10,7 @@
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -743,4 +744,57 @@ fn the_teardown_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_i
     }
     let (at, list) = (format!("/{}", lists[1].0), &lists[1].1);
     assert_eq!(named_as(&at, list), Some(1), "{at} in\n{list}");
+}
+
+/// The same function under a locale of UTF-8, which the script hands it from its caller, over a
+/// list that names a mount at a directory whose name holds the byte E9, no character of UTF-8,
+/// beside the character `é` of two bytes: it reads the directory as mounted, since the kernel's
+/// list writes those bytes as they stand; passed over where the host holds no locale of UTF-8.
+/// Rejects a reading that builds the kernel's spelling of the name one character of the caller's
+/// locale at a time.
+#[test]
+fn the_teardown_reads_a_name_outside_the_callers_locale_as_mounted() {
+    let locales = Command::new("locale").arg("-a").output();
+    let locales = locales.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+    let utf8 = |name: &&str| {
+        let name = name.to_ascii_lowercase();
+        name.ends_with(".utf8") || name.ends_with(".utf-8")
+    };
+    let Some(locale) = locales
+        .as_deref()
+        .unwrap_or("")
+        .lines()
+        .find(utf8)
+        .map(str::to_owned)
+    else {
+        return eprintln!("passed over, the host holds no locale of UTF-8");
+    };
+    let script = fs::read_to_string("check.sh").expect("the script");
+    let start = script.find("\nunmounted() {\n").expect("the function");
+    let end = start + script[start..].find("\n}\n").expect("its end") + 3;
+    let dir = common::TempDir::new();
+    let base = fs::canonicalize(dir.path()).expect("the case's directory");
+    let at = base.join(std::ffi::OsStr::from_bytes(b"x\xe9\xc3\xa9y"));
+    fs::create_dir(&at).expect("the directory");
+    let mut list =
+        b"22 1 259:1 / / rw,relatime shared:1 - ext4 /dev/root rw\n36 22 0:40 / ".to_vec();
+    list.extend_from_slice(at.as_os_str().as_bytes());
+    list.extend_from_slice(b" rw - tmpfs t rw\n");
+    let list_path = dir.path().join("list");
+    fs::write(&list_path, &list).expect("the list");
+    let read = format!("{}unmounted \"$1\"", &script[start..end]);
+    let mut shell = Command::new("bash");
+    shell
+        .args(["-c", &read, "bash"])
+        .arg(&at)
+        .env("LC_ALL", &locale);
+    let status = shell
+        .stdin(File::open(&list_path).expect("the list"))
+        .status();
+    let shown = String::from_utf8_lossy(&list);
+    assert_eq!(
+        status.expect("bash runs").code(),
+        Some(1),
+        "{locale}: {shown}"
+    );
 }
