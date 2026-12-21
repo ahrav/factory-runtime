@@ -199,8 +199,10 @@ pub fn rule(
     let last = order.iter().rposition(|l| l.number().is_some());
     let spare = last.is_some_and(|last| {
         let ahead = &order[..last];
-        // D5's second condition, as the lead's ruling C014 reads it for now: a lead ahead counts
-        // at most `held_at_most` duties, or every duty it counts stays where it stands.
+        // Point 26 of issue #73's comments states D5's second condition. commentlint: allow(JUDGE)
+        // A lead ahead of the last asked lead satisfies D5's second condition if its D4 count is
+        // at most `held_at_most` or every counted duty is `held` with `may_move` false and no
+        // unsettled move.
         let within = |name: &str| load(name) <= h || load(name) == staying(name);
         let serving = |l: &&&Lead| l.number().is_none_or(|n| !leaving.contains(&n));
         let fit = (ahead.iter().filter(serving).filter_map(|l| l.name()))

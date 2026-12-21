@@ -504,7 +504,7 @@ fn an_independent_duty_beside_answered_work_keeps_the_asked_lead_it_needs() {
     let duties = vec![answered(duty("d1", 1, "ada", 1)), duty("d2", 2, "ada", 1)];
     let leads = vec![named("ada", 1), asked(1, None)];
     let mut world = World::new(Some(limit(2, 1, 0)), leads, duties);
-    // The working condition of spare (the lead's ruling C014): ada counts 2 against 1, and d2
+    // Spare's second condition, point 26 on issue #73: ada counts 2 against 1, and d2 commentlint: allow(JUDGE)
     // may still move, so spare does not hold and lead 1 neither leaves nor retires. d2 waits, and
     // the room of lead 1, which has not answered, is credited: no further ask, at this task or
     // over a stretch with no outside event.
