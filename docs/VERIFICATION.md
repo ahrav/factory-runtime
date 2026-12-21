@@ -25,9 +25,16 @@ Test code replays the record on the update's directory, in the record's order: a
 made, a file made or cut, a write taken as an append, a link, a removal, a file's sync and a
 directory's sync. It joins a call that another call's line splits, drops failed calls and calls
 outside the directory, and passes an open that changes nothing and a copy out of the directory.
-It refuses a call it does not know that touches the directory or names a path relative to the
-working directory, two calls that overlap on one entry or on a directory and a name in it, and
-a record that, replayed whole, is not the directory as it stood behind the reply, byte for byte.
+A record it cannot account for ends the replay, with the record's line. It refuses:
+
+- a line that is no call, signal or exit, a resume of no call or of a call of another name, a
+  second start of one process ahead of its first's end, and a call that never ended;
+- a call it does not know that touches the directory or names a path relative to the working
+  directory;
+- two calls that overlap on one entry or on a directory and a name in it;
+- a record that, replayed whole, is not the directory as it stood behind the reply, byte for
+  byte.
+
 The recorder's filter and its string length are no promise of a whole record, so a record that
 fails that comparison is refused ahead of any state.
 

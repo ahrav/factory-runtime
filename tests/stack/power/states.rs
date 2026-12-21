@@ -101,49 +101,54 @@ struct Call {
     ret: String,
 }
 
-/// Reads the record's calls, each split call joined at the line that ends it.
-fn calls(record: &str) -> Vec<Call> {
+/// Reads the record's calls, each split call joined at the line that ends it. Refuses, with its
+/// line, what is no whole record: a line that is no call, signal or exit, a resume of no call or
+/// of a call of another name, a second start of a process ahead of its first's end, and a call
+/// that never ended.
+fn calls(record: &str) -> Result<Vec<Call>, String> {
     let mut unfinished: HashMap<&str, (usize, String)> = HashMap::new();
     let mut calls = Vec::new();
     for (at, line) in record.lines().enumerate() {
-        let Some((pid, text)) = line.trim_start().split_once(' ') else {
-            continue;
-        };
+        let refused = |what: &str| format!("line {}: {what}", at + 1);
+        let (pid, text) = line.trim_start().split_once(' ').unwrap_or_default();
         let text = text.trim_start();
+        if text.starts_with("--- ") || text.starts_with("+++ ") {
+            continue;
+        }
         let (from, text) = if let Some(rest) = text.strip_prefix("<... ") {
-            let Some((_, rest)) = rest.split_once(" resumed>") else {
-                continue;
-            };
+            let (name, rest) = rest.split_once(" resumed>").unwrap_or_default();
             let Some((from, head)) = unfinished.remove(pid) else {
-                continue;
+                return Err(refused("a resume of no call"));
             };
+            if head.split_once('(').map(|(started, _)| started) != Some(name) {
+                return Err(refused("a resume of another call"));
+            }
             (from, format!("{head}{rest}"))
         } else if let Some(head) = text.strip_suffix(" <unfinished ...>") {
-            unfinished.insert(pid, (at, head.to_owned()));
+            if unfinished.insert(pid, (at, head.to_owned())).is_some() {
+                return Err(refused("a second start of one process"));
+            }
             continue;
         } else {
             (at, text.to_owned())
         };
-        let Some((name, rest)) = text.split_once('(') else {
-            continue;
-        };
-        let Some(equals) = rest.rfind(" = ") else {
-            continue;
-        };
-        let Some(args) = rest[..equals].trim_end().strip_suffix(')') else {
-            continue;
-        };
-        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-            continue;
-        }
-        calls.push(Call {
-            lines: (from, at),
-            name: name.to_owned(),
-            args: split(args),
-            ret: rest[equals + 3..].trim().to_owned(),
+        let call = text.split_once('(').and_then(|(name, rest)| {
+            let equals = rest.rfind(" = ")?;
+            let args = rest[..equals].trim_end().strip_suffix(')')?;
+            let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+            (!name.is_empty() && name.bytes().all(word)).then(|| Call {
+                lines: (from, at),
+                name: name.to_owned(),
+                args: split(args),
+                ret: rest[equals + 3..].trim().to_owned(),
+            })
         });
+        calls.push(call.ok_or_else(|| refused("a line that is no call"))?);
     }
-    calls
+    match unfinished.values().map(|(from, _)| from).min() {
+        Some(from) => Err(format!("line {}: a call that never ended", from + 1)),
+        None => Ok(calls),
+    }
 }
 
 /// Splits a call's arguments at each comma outside a string and outside `<>`, `[]` and `{}`.
@@ -356,7 +361,7 @@ fn unknown(call: &Call, root: &str) -> Result<Option<Op>, String> {
 /// which it ended, and two calls on one entry that overlap refused.
 fn ops(record: &str, root: &str) -> Result<Vec<(usize, Op)>, String> {
     let mut ops: Vec<((usize, usize), Op)> = Vec::new();
-    for call in calls(record) {
+    for call in calls(record)? {
         let (from, to) = call.lines;
         let line = |error: String| format!("line {}: {error}", to + 1);
         let Some(op) = op(&call, root).map_err(line)? else {
@@ -963,6 +968,56 @@ mod tests {
         assert_eq!(replayed.steps, ["make f", "make g", "link g k", "write f"]);
     }
 
+    /// What `record` is refused for on a directory that stands as `before` ahead of it and as
+    /// `after` behind it, or `replayed`.
+    fn refusal(
+        record: &str,
+        before: &[(&str, Option<&str>)],
+        after: &[(&str, Option<&str>)],
+    ) -> String {
+        match replay(record, ROOT, &tree_of(before), &tree_of(after), &[]) {
+            Ok(_) => String::from("replayed"),
+            Err(refused) => refused,
+        }
+    }
+
+    /// A record that is no whole record is refused with its line: each record below replays to
+    /// the directory beside it where the parser passes over the line it cannot read, so each
+    /// rejects a parser that drops a resume of no call, joins a resume to a call of another name,
+    /// lets a process's second start take the place of its first, drops a call that never ended,
+    /// or drops a line that is cut.
+    #[test]
+    fn the_replay_refuses_a_record_it_cannot_read() {
+        let (empty, a, b) = ([("f", Some(""))], [("f", Some("a"))], [("f", Some("b"))]);
+        let start = |byte: &str| format!("1 write(3</u/f>, \"{byte}\", 1 <unfinished ...>\n");
+        let orphan = "1 <... write resumed>) = 1\n";
+        assert_eq!(
+            refusal(orphan, &empty, &empty),
+            "line 1: a resume of no call"
+        );
+        let other = format!("{}1 <... fsync resumed>) = 1\n", start("a"));
+        assert_eq!(
+            refusal(&other, &empty, &a),
+            "line 2: a resume of another call"
+        );
+        let twice = format!("{}{}1 <... write resumed>) = 1\n", start("a"), start("b"));
+        assert_eq!(
+            refusal(&twice, &empty, &b),
+            "line 2: a second start of one process"
+        );
+        let ahead = "2 fsync(4</v/x>) = 0\n";
+        let open = format!("{ahead}{}{ahead}", start("a"));
+        assert_eq!(
+            refusal(&open, &empty, &empty),
+            "line 2: a call that never ended"
+        );
+        let cut = "1 write(3</u/f>, \"a\", 1\n";
+        assert_eq!(
+            refusal(cut, &empty, &empty),
+            "line 1: a line that is no call"
+        );
+    }
+
     /// Unknown calls on the directory (a rename, a cut by a relative path, a copy into it), a
     /// copy whose destination cannot be placed, two
     /// calls that overlap on one entry or on a directory and a name in it, and a record that
@@ -970,16 +1025,6 @@ mod tests {
     /// Rejects a parser that drops what it does not know.
     #[test]
     fn the_replay_refuses_what_it_cannot_account_for() {
-        let refusal = |record: &str, before: &[(&str, Option<&str>)], after: &[_]| match replay(
-            record,
-            ROOT,
-            &tree_of(before),
-            &tree_of(after),
-            &[],
-        ) {
-            Ok(_) => String::from("replayed"),
-            Err(refused) => refused,
-        };
         let (a, b, f) = ([("a", Some(""))], [("b", Some(""))], [("f", Some(""))]);
         let rename = "1 renameat2(AT_FDCWD</u>, \"a\", AT_FDCWD</u>, \"b\", 0) = 0\n";
         assert!(refusal(rename, &a, &b).contains("does not know"));
