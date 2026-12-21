@@ -99,7 +99,9 @@ case "$name $*" in
 "strace "*) [ "$STAND_IN_CASE" != refused ] || exit 1 ;;
 "cargo clippy"*) [ "$STAND_IN_CASE" != check ] || exit 101 ;;
 "cargo "*--exact*)
-    # The outage's case stops and starts the cluster by what its stage hands it.
+    # The outage's case stops and starts the cluster by what its stage hands it, and marks the
+    # TMPDIR it runs in.
+    echo "the outage's TMPDIR $TMPDIR" >>"$STAND_IN_WORLD/calls"
     pg_ctl -D "$STACK_CLUSTER" -m fast -w stop &&
         pg_ctl -D "$STACK_CLUSTER" -l "$STACK_CLUSTER_LOG" -w -t 60 start
     [ "$STAND_IN_CASE" != outage ] || exit 101
@@ -823,8 +825,10 @@ fn a_passing_run_ends_at_0_with_the_ignored_tests_run_and_leaves_nothing() {
 /// its exact name, which a test of `tests/stack/outage.rs` bears, and hands it the cluster's
 /// directory and the log of its start. The case's stand-in stops the cluster and starts it by
 /// them, in the words of the command's own start, and the cleanup stops the cluster that the
-/// case started. Rejects a stage that names no case of the tree, which passes with no test run,
-/// and one that hands on nothing or another cluster.
+/// case started. It runs in the tests' own TMPDIR, the command's `factory-runtime-tests.` entry
+/// under the caller's, which the cleanup removes. Rejects a stage that names no case of the
+/// tree, which passes with no test run, one that hands on nothing or another cluster, and one
+/// that runs in the caller's TMPDIR.
 #[test]
 fn the_outage_stage_runs_its_one_case_behind_the_ignored_tests_on_the_commands_cluster() {
     let run = run("stage", false);
@@ -839,6 +843,15 @@ fn the_outage_stage_runs_its_one_case_behind_the_ignored_tests_on_the_commands_c
         run.base + 1
     );
     assert!(run.calls.contains(&stage), "{}", run.calls);
+    let mark = "the outage's TMPDIR ";
+    let marked = run.calls.lines().find_map(|l| l.strip_prefix(mark));
+    let tmpdir = Path::new(marked.expect("the case marks its TMPDIR"));
+    let world = format!("factory-runtime-one_command-{}-stage", std::process::id());
+    let parent = tmpdir.parent().and_then(Path::file_name);
+    assert_eq!(parent, Some(world.as_ref()), "{}", run.calls);
+    let name = tmpdir.file_name().map(|n| n.to_string_lossy());
+    let ours = name.is_some_and(|n| n.starts_with("factory-runtime-tests."));
+    assert!(ours, "{}", run.calls);
     let ending = |end: &'static str| {
         let ends = move |line: &&str| line.starts_with("pg_ctl -D ") && line.ends_with(end);
         run.calls.lines().filter(ends).collect::<Vec<_>>()
