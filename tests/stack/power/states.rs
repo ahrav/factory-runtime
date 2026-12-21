@@ -1156,32 +1156,32 @@ mod tests {
     }
 
     /// A staged file renamed onto a durable name, as the example's applier replaces its
-    /// dashboard: behind the rename and ahead of its directory's sync the name holds the old
-    /// file or the new one, and never none; behind the sync, the new one alone, and the staging
-    /// name is gone. Rejects a rename taken as a removal of the old name and a link, which loses
-    /// the name, and one that keeps the staging name or the old file behind the sync.
+    /// dashboard: behind the rename and ahead of its directory's sync the tree is the old target
+    /// alone, the staged file beside it, or the target with the new bytes, and behind the sync
+    /// the last alone; where the staged name was durable, the old target alone is no state.
+    /// Rejects a rename taken as a removal of the old name and a link, which loses the name, one
+    /// that lays both names on the new file or loses the source alone, and one that keeps the
+    /// staging name or the old file behind the sync.
     #[test]
     fn a_rename_leaves_the_name_it_replaces_as_it_was_or_as_renamed() {
-        let before = tree_of(&[("d", Some("old"))]);
-        let after = tree_of(&[("d", Some("new"))]);
+        let (old, new) = (
+            tree_of(&[("d", Some("old"))]),
+            tree_of(&[("d", Some("new"))]),
+        );
+        let beside = tree_of(&[(".s", Some("new")), ("d", Some("old"))]);
         let staged = Hand::new(ROOT).make(".s").write(".s", "new").sync(".s");
         let hand = staged.rename(".s", "d", "0").sync("");
-        let replayed = replay(&hand.text, ROOT, &before, &after, &[]).expect("it replays");
+        let replayed = replay(&hand.text, ROOT, &old, &new, &[]).expect("it replays");
         assert_eq!(replayed.steps[3], "rename .s d");
-        let states = |point: usize| -> BTreeSet<Option<Vec<u8>>> {
-            let states = replayed.points[point].iter();
-            let d = |&state: &usize| replayed.states[state].get("d").cloned().flatten();
-            states.map(d).collect()
-        };
-        let held = |text: &str| Some(text.as_bytes().to_vec());
-        let renamed = BTreeSet::from([held("old"), held("new")]);
-        assert_eq!(states(4), renamed);
-        let last = replayed.points[5].iter().map(|&s| &replayed.states[s]);
-        assert!(
-            last.clone().all(|state| *state == after),
-            "{:?}",
-            last.collect::<Vec<_>>()
+        let ahead = BTreeSet::from([old.clone(), beside.clone(), new.clone()]);
+        assert_eq!(trees(&hand, &old, &new, Some(4)), ahead);
+        assert_eq!(
+            trees(&hand, &old, &new, None),
+            BTreeSet::from([new.clone()])
         );
+        let durable = Hand::new(ROOT).rename(".s", "d", "0").sync("");
+        let ahead = BTreeSet::from([beside.clone(), new.clone()]);
+        assert_eq!(trees(&durable, &beside, &new, Some(1)), ahead);
     }
 
     /// A rename inside one directory is one change of it. Ahead of the directory's sync, a
