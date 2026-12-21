@@ -639,11 +639,13 @@ impl Model {
                 let node = self.file(from)?;
                 let (dir, name, old) = self.entry(to)?;
                 match old {
-                    // A rename between two names of one file changes nothing.
-                    Some(old) if old == node => return Ok(None),
+                    // The kernel fails a rename that keeps a name that stands ahead of reading
+                    // which file it names.
                     Some(old) if !*replace || self.nodes[old].dir => {
                         return Err(format!("a rename over {}", public(to)));
                     }
+                    // A rename between two names of one file changes nothing.
+                    Some(old) if old == node => return Ok(None),
                     _ => {}
                 }
                 let (from_dir, from_name, _) = self.entry(from)?;
@@ -1308,7 +1310,8 @@ mod tests {
     /// would have failed it there, so the record lacks a call ahead of it. Each record below
     /// replays to the directory beside it where the model takes the call as it comes. Rejects a
     /// model that makes or links over a name that stands, or renames over one where the call
-    /// keeps it, or removes, cuts, writes or syncs what does not stand.
+    /// keeps it, a name of the same file among them, or removes, cuts, writes or syncs what does
+    /// not stand.
     #[test]
     fn the_replay_refuses_a_call_that_the_directory_cannot_take() {
         let d = [("d", None)];
@@ -1318,6 +1321,17 @@ mod tests {
         assert!(refusal(&hand().link("f", "g").text, &both, &both).contains("a link over g"));
         let kept = hand().rename("f", "g", "RENAME_NOREPLACE").text;
         assert!(refusal(&kept, &both, &[("g", Some(""))]).contains("a rename over g"));
+        // Onto a name of the same file: refused as well, while a rename onto itself replays.
+        let f = [("f", Some(""))];
+        let same = hand()
+            .link("f", "g")
+            .rename("f", "g", "RENAME_NOREPLACE")
+            .text;
+        assert!(refusal(&same, &f, &both).contains("a rename over g"));
+        assert_eq!(
+            refusal(&hand().rename("f", "f", "0").text, &f, &f),
+            "replayed"
+        );
         assert!(refusal(&hand().remove("f").text, &[], &[]).contains("a removal of nothing at f"));
         let cut = "1 openat(AT_FDCWD</u>, \"f\", O_WRONLY|O_TRUNC) = 3</u/f>\n";
         assert!(refusal(cut, &[], &[]).contains("an open of no file at f"));
