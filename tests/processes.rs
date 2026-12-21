@@ -611,6 +611,26 @@ fn a_failed_read_of_the_last_byte_leaves_the_dashboard_as_it_was() {
     assert_eq!(dashboard(&dir), "# Dashboard");
 }
 
+/// A failed look at the stored version fails the applier with nothing written: behind an install
+/// of 2, an application under 1 whose listing of the target fails ends at status 1, not 3, with
+/// no evidence, and the dashboard and `2` stand (panel round 2, C34). Rejects a failed look read
+/// as version 0, which admits the application, stores 1 and appends its line.
+#[test]
+fn a_failed_look_at_the_stored_version_fails_with_nothing_written() {
+    let (dir, request) = shipped_request();
+    act(&dir, &install_instruction(&request, 2), "install").expect("the install passes");
+    let bin = stub(&dir, "ls", "#!/bin/sh\nexit 1\n");
+    let failure = failure(run(
+        &script_with(&bin, &[], &example("apply.sh")),
+        &applier_instruction(&request, 1),
+        &dir.path().join("apply"),
+    ));
+    assert_eq!(failure.status.code(), Some(1));
+    assert!(!failure.evidence.exists());
+    assert_eq!(dashboard(&dir), DASHBOARD);
+    assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
+}
+
 /// An instruction with no list, and one that lacks any one of its script's items, is refused:
 /// the applier's request, target and version, the verifier's request, target and change. A
 /// script that refused only where all of them are missing would go on with an empty value.

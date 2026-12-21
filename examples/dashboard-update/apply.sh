@@ -22,7 +22,8 @@
 # An instruction that names no request, target or version, a request id outside ASCII letters,
 # digits, - and _, a version that is no whole number of at most 18 digits, a target with no
 # dashboard.md, or an application over a dashboard.md that holds a NUL byte ends it at status 2
-# with no evidence, and a stored version that is no whole number ends it at status 1. It calls
+# with no evidence, and a stored version that is no whole number, or a failed listing of the
+# target or read of the stored version, ends it at status 1 with nothing written. It calls
 # no model and reaches no network. A marker immediately before a
 # trailing carriage return matches the "(request <id>)" suffix.
 #
@@ -74,11 +75,20 @@ fi
 exec 9>>"$target/dashboard.lock"
 flock 9
 
+# The stored version is read where a listing of the target names it, and a failed listing or
+# read fails the applier with nothing written: no failed look reads as version 0 (panel round 2,
+# C34).
 store_file=$target/$id.authority
+names=$(ls -A -- "$target")
 stored=0
-if [ -e "$store_file" ]; then
-    stored=$(cat "$store_file")
-fi
+case "
+$names
+" in *"
+$id.authority
+"*)
+    stored=$(cat -- "$store_file")
+    ;;
+esac
 case $stored in '' | *[!0-9]* | ???????????????????*)
     echo "apply.sh: the stored version at $store_file is no whole number: $stored" >&2
     exit 1
