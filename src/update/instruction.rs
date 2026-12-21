@@ -60,10 +60,13 @@ pub fn verifier_instruction(request: &Request) -> String {
          as a list item: `- found: present` where the check passes, or `- found: absent` only \
          where a complete read of the target finds no line that ends with `(request <id>)`, the \
          request's id in it; for every other reading state no finding, and end above status 0. \
-         Behind an application whose end the worker did \
-         not see, a read states the change present only where it passes with `present`, and \
-         absent only where it fails with `absent`; any other such read is inconclusive. The \
-         first line that begins with each item's name counts, up to 256 bytes.",
+         Behind an application that ended `failed` or `unknown`, and in the update's close, a \
+         read states the change present only where it passes with `present`, and \
+         absent only where it fails with `absent`; any other such read is inconclusive, and a \
+         read behind a completed application passes on its status alone. The \
+         first line that begins with each item's name counts, up to 256 bytes with the name and \
+         the line's end; a first line longer than that states nothing, and no later line takes \
+         its place.",
     )
 }
 

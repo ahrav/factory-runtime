@@ -69,9 +69,12 @@ The example's verifier reads the dashboard once and ends its evidence with the l
 verifier asks any `--verify` command for the same two items: `- found: absent` only where a
 complete read of the target finds no line that ends with `(request <id>)`, for every other
 reading no finding at all and a status above 0, and a revision only where the read gave one.
-A pass that states `- found: present` and a failure that states `- found: absent` are the
-reads that count, and the first line that begins with each item's name, up to 256 bytes,
-states it.
+Behind an application that ended `failed` or `unknown`, and in the update's close, a pass that
+states `- found: present` and a failure that states `- found: absent` are the reads that count,
+and any other is inconclusive; a verification behind a completed application completes the
+update on any pass. The first line that begins with each item's name counts, up to 256 bytes
+with the name and the line's end; a first line longer than that states nothing, and no later
+line takes its place.
 
 Each run of the applier or the verifier is one attempt of up to 60 seconds, with a heartbeat
 each second and a heartbeat timeout of 3 seconds, and the engine retries none of them: the
