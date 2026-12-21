@@ -82,10 +82,11 @@ activity's end acknowledged it to the worker; that the engine's history holds th
 the file is reachable behind a loss of power under that model. Each end an activity reports stands
 behind the syncs of what it asserts, ahead of the activity's return: a stage's evidence, then each
 directory from its attempt's up to the result's; each directory from `assignments` up to the
-result's, then the laid instruction and its directory; the result and its directory. The
-example's verifier syncs the dashboard's content ahead of its one read of it. So where every
-directory on the result's path stood, durable, ahead of the update, each file an end names is
-reachable behind a loss of power under the model.
+result's, then the laid instruction and its directory; the result and its directory. A stage whose
+command leaves its evidence as a symbolic link fails its attempt ahead of every sync, since the
+walk reaches the link's name alone. The example's verifier syncs the dashboard's content ahead of
+its one read of it. So where every directory on the result's path stood, durable, ahead of the
+update, each file an end names is reachable behind a loss of power under the model.
 
 What is not held: no test cuts power, so the tests show the order of the calls, and the model is
 taken on trust for the host's file system and disk. A write that a loss of power cuts inside one
@@ -102,7 +103,12 @@ is durable once an attempt that synced its level has ended with success. It stay
 creating attempt failed or was killed ahead of that walk or at a sync in it, and while a stage
 that created it has not reached its walk: a later attempt finds the directory standing and cannot
 tell, so the files below it, the result among them, can be unreachable behind a loss of power. A
-caller that needs the promise makes the result's directory ahead of the request; the name of a
+directory on the result's path that another update of the runtime makes while this one runs, by a
+laying, a stage or a result's writing, is open until that update's walk has ended with success,
+and an update that finds it standing cannot tell; so two requests that share a directory the
+runtime would have to make are covered only where the caller made it ahead of both. A
+caller that needs the promise makes the result's directory ahead of the request, and where it made
+a level of it, syncs that level's parent or lets one update end there first; the name of a
 directory that stood ahead of the update is the caller's.
 
 The live step stays outstanding. A live update needs a dashboard of a running factory as its
@@ -199,6 +205,12 @@ checks run alone with no stack:
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
     cargo test --workspace --all-features --locked
 
+The project holds no Python: `cargo test` fails on a Python file and on a line that calls the
+interpreter (`tests/no_python.rs`). In a checkout it reads the files that git lists, and it runs
+the commit hook on a scratch repository, so it needs `git`. Enable the commit hook once in a clone:
+
+    git config core.hooksPath hooks
+
 Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of the PostgreSQL
 programs and of the server. For these it needs the programs of the last line of the prerequisites
 below, and neither PostgreSQL nor Temporal.
@@ -219,9 +231,14 @@ The prerequisites of `./check.sh`:
 - `strace` 6.6 or later (LGPL-2.1-or-later) on the `PATH`, with a kernel that lets a process
   trace its children, for the stack case of a loss of power alone: where it is absent, older or
   cannot trace a child, that case says so in one line and is passed over.
-- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `sync` (GNU coreutils, which the example's verifier
-  runs as `sync FILE`), `awk`, `sed`, `grep` and `setsid` (util-linux), and network access to
-  crates.io and to the server's release archive on github.com.
+- `git`, for the test that the tree holds no Python and the test of the commit hook.
+- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `sync` (GNU coreutils 8.24 or later, the first
+  release whose `sync FILE` syncs the named file and reports its failure; the example's verifier
+  runs it; an older `sync` ignores its operand: a run of a distribution's build of 8.22 on Linux
+  arm64 printed `ignoring all arguments`, called `sync(2)`, a sync of every file system, and no
+  `fsync(2)`, and ended at status 0 for an operand that does not exist as well), `awk`, `sed`,
+  `grep` and `setsid` (util-linux), and network access to crates.io and to the server's release
+  archive on github.com.
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
 runtime and no system service. It reads `TMPDIR` for its scratch directory, a path of the

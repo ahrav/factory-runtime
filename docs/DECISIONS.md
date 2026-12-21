@@ -266,8 +266,8 @@ at each step.
 **Reason:** what an update keeps open has one owner, a function of its
 record, so the checkpoint (M3) is a reading of the record, and the model of
 the transitions (M5) and the walk read the same two functions the workflow
-runs. The price: 659 changed production lines under `src/` and 745 test
-lines (510 of the walk, 235 of the driver's own stack cases), against the
+runs. The price: 659 changed production lines under `src/` and 746 test
+lines (510 of the walk, 236 of the driver's own stack cases), against the
 milestone's bound of 650 and 500.
 
 **What would change it:** an engine whose histories, read as the kinds of
@@ -333,7 +333,7 @@ instruction's publication; the result's publication; and, where the attempt
 created the result's directory, each level above it up to the deepest that
 stood. One helper holds every sync, and a sync that fails fails its attempt
 with the path named. The example's verifier syncs the dashboard with
-`sync FILE` ahead of its one read.
+`sync FILE` of GNU coreutils 8.24 or later ahead of its one read.
 
 **Reason:** an end reported to the engine is the first durable record that
 names a file, and a worker started again acts on it. A model that takes no

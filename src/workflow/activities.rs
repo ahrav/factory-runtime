@@ -144,6 +144,9 @@ fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatEr
 /// that wrote no evidence, ran to its limit or failed to run syncs nothing. The command runs for
 /// `ACTIVITY_TIMEOUT` at most: the runner stops it there, so the activity returns and frees its
 /// slot of the worker.
+///
+/// When the evidence path is a symbolic link, `sync_evidence` returns a `FormatError::io` that
+/// names the evidence path.
 fn run_stage<T: Serialize + Send + Sync + 'static>(
     command: &[String],
     request: &Request,
@@ -154,6 +157,12 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
     let dir = stage_directory(request, stage)?;
     let stood = deepest_standing(request.beside());
     let sync_evidence = |evidence: &Path| {
+        let entry = fs::symlink_metadata(evidence).map_err(|e| FormatError::io(evidence, e))?;
+        if !entry.is_file() {
+            let problem = "expected a regular file: the syncs reach no name behind a link";
+            let linked = std::io::Error::new(std::io::ErrorKind::InvalidInput, problem);
+            return Err(FormatError::io(evidence, linked));
+        }
         sync(Durable::File {
             path: evidence,
             handle: None,
@@ -312,9 +321,10 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The verifier's items stand behind a line of a mebibyte, and a revision longer than
-    /// `ITEM_BYTES` is not kept. Rejects a reading that copies a revision of any length into the
-    /// activity's value, which can pass the engine's payload limit (panel findings C8, C9).
+    /// The verifier's items stand behind a line of a mebibyte; a revision whose line is
+    /// `ITEM_BYTES` long with its end is kept, and one a byte longer is not. Rejects a reading
+    /// that copies a revision of any length into the activity's value, which can pass the
+    /// engine's payload limit (panel findings C8, C9), and a bound one byte off.
     #[test]
     fn reading_keeps_items_of_a_bounded_length_behind_a_long_line() {
         let dir =
@@ -328,13 +338,13 @@ mod tests {
         )
         .unwrap();
         let read = reading(path.clone());
-        let over = dir.join("over.md");
-        fs::write(
-            &over,
-            format!("- revision: {}\n- found: absent\n", "r".repeat(300)),
-        )
-        .unwrap();
-        let overlong = reading(over);
+        // The item's name is 12 bytes and the line's end one: 243 more make a line of 256.
+        let [exact, over] = [243, 244].map(|length| {
+            let path = dir.join(format!("revision-{length}.md"));
+            let items = format!("- revision: {}\n- found: absent\n", "r".repeat(length));
+            fs::write(&path, items).unwrap();
+            reading(path)
+        });
         let first = dir.join("first.md");
         let items = "- revision: r1\n- found: unknown\n- revision: r2\n- found: present\n";
         fs::write(&first, format!("- revision: {}\n{items}", "r".repeat(300))).unwrap();
@@ -342,13 +352,91 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(read.revision.as_deref(), Some("r1"));
         assert_eq!(read.found.as_deref(), Some("present"));
-        assert_eq!(overlong.revision, None);
-        assert_eq!(overlong.found.as_deref(), Some("absent"));
+        assert_eq!(exact.revision, Some("r".repeat(243)));
+        assert_eq!(over.revision, None);
+        assert_eq!(over.found.as_deref(), Some("absent"));
         assert_eq!(
             (first.revision, first.found),
             (None, None),
             "a later item replaced the first"
         );
+    }
+
+    /// A request read from a file in `dir` whose `result` is spelled `result`.
+    fn request_in(dir: &Path, result: &str) -> Request {
+        let file = dir.join("request.json");
+        let text = format!(
+            r#"{{"version": 0, "id": "update-7", "target": "board", "change": "Add a row",
+            "owner": "ada", "successor": "lin", "duty_deadline_seconds": 5,
+            "deadline_seconds": 30, "result": "{result}"}}"#
+        );
+        fs::write(&file, text).unwrap();
+        Request::read(&file).unwrap()
+    }
+
+    #[test]
+    fn a_runs_directory_that_is_a_link_fails_the_stage() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-runs-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir(dir.join("elsewhere")).unwrap();
+        let request = request_in(&dir, "result.json");
+        assert_eq!(
+            stage_directory(&request, APPLY).unwrap(),
+            dir.join("runs").join("update-7").join(APPLY)
+        );
+        std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("runs")).unwrap();
+        let refused = stage_directory(&request, APPLY).expect_err("a link at runs");
+        assert!(format!("{refused:?}").contains("is a link"), "{refused:?}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The instruction's path read as `<dir>/sub/../assignments` names nothing while `sub` does
+    /// not stand, so its link goes unseen until the instruction's write makes `sub`, and the write
+    /// then goes through the link. The request is refused ahead of the instruction instead.
+    #[test]
+    fn a_result_through_a_directory_that_does_not_stand_lays_no_instruction_through_a_link() {
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-through-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir(dir.join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("assignments")).unwrap();
+        let request = request_in(&dir, "sub/../result.json");
+        let laid = admit(request.file().clone())
+            .map_err(ActivityError::from)
+            .and_then(|_| {
+                let path = request.instruction("ada");
+                owner_directory(&path)?;
+                Ok(lay_instruction(&request, "ada")?)
+            });
+        let through = dir.join("elsewhere").join("ada").exists();
+        let made = dir.join("sub").exists();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            !through,
+            "the instruction was laid through the link: {laid:?}"
+        );
+        assert!(!made, "a directory sub was made");
+        let refused = laid.expect_err("a result through sub/..");
+        assert!(format!("{refused:?}").contains("result"), "{refused:?}");
+    }
+
+    /// The reply makes the result's directory as the path is spelled: through `sub/..` that makes
+    /// `sub`, which no write fills. The request is refused ahead of it, and no `sub` stands.
+    #[test]
+    fn a_result_through_a_directory_that_does_not_stand_leaves_no_directory_behind() {
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-behind-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, "sub/../result.json");
+        let made = admit(request.file().clone()).and_then(|_| {
+            let parent = request.result().parent().unwrap();
+            fs::create_dir_all(parent).map_err(|e| FormatError::io(parent, e))
+        });
+        let left = dir.join("sub").exists();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(!left, "an empty directory sub was left behind: {made:?}");
+        let refused = made.expect_err("a result through sub/..");
+        assert_eq!(refused.field(), Some("result"), "{refused}");
     }
 
     /// When `<id>.md.tmp` is a symlink, `lay` preserves the target's contents.
