@@ -913,10 +913,15 @@ fn a_term_ahead_of_a_job_s_setsid_ends_the_job_ahead_of_its_program() {
 }
 
 /// pg_ctl's stand-in starts a postmaster that lays an empty record and writes its id there
-/// 2 s later, and sends the command a TERM in between.
+/// 2 s later, and sends the command a TERM in between. The run ends well within the 30 s that a
+/// stop would wait for a job which the job table lists after the shell has reaped it, behind
+/// which the late record would stand and be read.
 #[test]
 fn a_postmaster_that_writes_its_record_late_is_stopped() {
+    let start = Instant::now();
     ends_by_term("pidlate", None, 1);
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(20), "the run took {took:?}");
 }
 
 /// mktemp's stand-in creates the entry, sends the TERM to the command's group and then prints

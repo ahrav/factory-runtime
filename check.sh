@@ -34,10 +34,11 @@ NAMESPACE=factory-runtime-check
 # of it, so cd reads no CDPATH and no - as its old directory.
 case $CACHE in /*) ;; *) CACHE=$PWD/$CACHE ;; esac
 case ${TMPDIR:=/tmp} in /*) ;; *) TMPDIR=./$TMPDIR ;; esac
-TMPDIR=$(cd -P -- "$TMPDIR" 2>/dev/null && pwd -P) || {
+resolved=$(cd -P -- "$TMPDIR" 2>/dev/null && pwd -P) || {
     echo "check.sh: TMPDIR names no directory: $TMPDIR" >&2
     exit 1
 }
+TMPDIR=$resolved
 case ${RUSTC:-} in /* | '') ;; */*) RUSTC=$PWD/$RUSTC ;; esac
 # Cargo gives the exported RUSTC precedence over its configured compiler.
 export RUSTC=${RUSTC:-rustc}
@@ -277,6 +278,9 @@ for program in initdb pg_ctl postgres curl tar gzip sha256sum find head readlink
 done
 [ -n "$(find "/proc/$$/fd" -lname '*' -print -quit 2>/dev/null)" ] ||
     fail "find does not take the test -lname and the actions -print and -quit"
+# running reads a job's parent in /proc, which must be of this shell's pid namespace.
+read -r self _ </proc/self/stat && [ "$self" = "$$" ] ||
+    fail "/proc is not of this shell's pid namespace"
 for program in initdb pg_ctl postgres; do
     major=$("$program" --version | sed -n 's/^.* (PostgreSQL) \([0-9]*\).*$/\1/p')
     [ "$major" = "$POSTGRES_MAJOR" ] ||
