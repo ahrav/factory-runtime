@@ -205,14 +205,15 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         ))
         .build();
     let worker = Worker::new(&runtime, client, options).map_err(|e| format!("no worker: {e}"))?;
-    say(
-        io::stderr(),
-        &format!(
-            "factory-runtime: the worker serves the namespace {} of the server at {}; SIGTERM or \
-             SIGINT stops it",
-            target.namespace, target.address
-        ),
+    // The start's line, like the stop's, is written apart; the first poll waits up to a second.
+    let line = format!(
+        "factory-runtime: the worker serves the namespace {} of the server at {}; SIGTERM or \
+         SIGINT stops it",
+        target.namespace, target.address
     );
+    let (served, serving) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || (say(io::stderr(), &line), drop(served)));
+    let _ = serving.recv_timeout(Duration::from_secs(1));
     worker
         .run_until(stop)
         .await

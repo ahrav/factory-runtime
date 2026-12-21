@@ -1151,18 +1151,20 @@ async fn a_worker_stopped_by_sigint_says_that_it_stops_and_ends_at_status_0() {
     assert_eq!(case.out("worker"), "");
 }
 
-/// A worker whose standard error is a full pipe with no reader, signalled with SIGTERM and with
-/// no update open, ends at status 0 inside 30 seconds, a working value. The pipe is filled
-/// behind the line at the worker's start, which a worker that cannot write has taken no task
-/// behind. Rejects a stop that begins behind its line, which blocks on the pipe and runs on.
+/// A worker whose standard error is a full pipe with no reader from its start, signalled with
+/// SIGTERM once it holds both stop signals, with no update open, ends at status 0 inside 30
+/// seconds, a working value. Rejects a stop, or a line at its start (a second reader's finding at
+/// c4481a4), that it waits behind: either blocks on the pipe with both signals taken.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_worker_whose_error_stream_is_a_full_pipe_stops_at_sigterm() {
-    use std::io::{Read, Write};
+    use std::io::Write;
     let case = Case::without_worker(Some(&request("full-pipe-worker", 20, 120)), None).await;
     let until = Instant::now() + Duration::from_secs(30);
-    let (mut reader, mut writer) = std::io::pipe().expect("a pipe");
+    let (reader, mut writer) = std::io::pipe().expect("a pipe");
     let stderr = std::os::fd::OwnedFd::from(writer.try_clone().expect("a copy of its end"));
+    let size = rustix::pipe::fcntl_getpipe_size(&reader).expect("the pipe's size");
+    writer.write_all(&vec![0; size]).expect("fill the pipe");
     let out = fs::File::create(case.path("worker.out.log")).expect("a log");
     let apply = format!("sh {}", case.applier);
     let args = ["worker", "--apply", &apply, "--verify", "sh verify.sh"];
@@ -1173,17 +1175,17 @@ async fn a_worker_whose_error_stream_is_a_full_pipe_stops_at_sigterm() {
         &args,
         [out, stderr.into()],
     );
-    let mut line = vec![0; serves(&case).len()];
-    let read =
-        tokio::task::spawn_blocking(move || reader.read_exact(&mut line).map(|()| (reader, line)));
-    let (reader, line) = tokio::time::timeout(until - Instant::now(), read)
-        .await
-        .expect("the line at the worker's start in time")
-        .expect("the read ended")
-        .expect("the line at the worker's start");
-    assert_eq!(String::from_utf8_lossy(&line), serves(&case));
-    let size = rustix::pipe::fcntl_getpipe_size(&reader).expect("the pipe's size");
-    writer.write_all(&vec![0; size]).expect("fill the pipe");
+    // The worker's mask of caught signals: SIGINT is its bit 1 and SIGTERM its bit 14.
+    let status = format!("/proc/{}/status", worker.child.id());
+    let caught = || {
+        let text = fs::read_to_string(&status).expect("the worker's status");
+        let mask = text.lines().find_map(|line| line.strip_prefix("SigCgt:"));
+        mask.and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+    };
+    while caught().is_none_or(|mask| mask & 0x4002 != 0x4002) {
+        assert!(Instant::now() < until, "no stop signal taken in time");
+        tokio::time::sleep(POLL).await;
+    }
     worker.terminate();
     let ended = worker.wait(until).await;
 
