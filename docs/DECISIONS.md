@@ -460,6 +460,60 @@ its signals, which would read a transfer ahead of an answer of its task; or a
 target that installs the version, which adds the state `moving` between the
 raise and the holder's actions.
 
+## 2026-12-21: A request's address, its pair's precedence, and two adapter boundaries
+
+**Decision:** a request names `scope` and `responsibility`, each an id by the
+request's rules for a name (the parent's D8); `owner` and `successor` are a
+pair it may leave out whole, and one without the other is refused by the
+missing field's name. The request stays at `version` 0. A pair the request
+names stands in the record at the acceptance, whatever a holders file says,
+so the first increment's requests run unchanged but for the two new fields.
+A request with no pair is `unassigned`: the record names one activity,
+`resolve`, beside the request's timer and nothing else, an answer or a
+transfer meanwhile is refused with the reason `the duty is unassigned`, and
+the resolution's return gives the holder and the successor of version 1,
+with the cause `accepted` and the moment of that return, and the holder's
+instruction; a return at or behind the duty's deadline hands the duty to the
+successor in the same step, as a held duty's first task there does. A
+resolution that finds no holder, or a worker given no file, fails the update
+at once at `assignment`, with no second attempt: no holder can answer, and
+waiting changes nothing.
+Any other end of an attempt is tried again to the request's deadline, in
+attempts of 5 seconds and with no count of attempts.
+
+The worker takes an optional `--holders <file>`, read by the request's rules
+as the README states its form. It reads the file once, at its start, ahead of
+its connection: a change of the file takes effect at each worker's next start,
+and a file it cannot read ends the worker above status 0 ahead of its first
+task. Every worker of a namespace takes the same file, since the resolution
+runs on whichever worker takes it: workers of one namespace that loaded
+different contents can assign one request with no pair differently, so an
+operator stops every worker of the namespace ahead of a change of the file.
+The file is the caller's; the runtime
+reads it and grants no use by it, keeps no copy of it in a store, and has no
+second source of who holds a duty: the resolution's result stands in the
+workflow's history and its holder in the record.
+
+The request's id is the workflow's id, and the one name of the engine's that
+a file an update lays or reads out holds. No new trait: the instruction with
+its `answer` command, and the process runner with its two commands, stay the
+two adapter boundaries, and the runtime writes no namespace, task queue's
+name or run id into an instruction, an evidence file, the result or the
+record's read-out. The request's text, a holder's name from the holders file
+and what an adapter's command writes into its evidence are the caller's, and
+the runtime copies them as they stand.
+
+**Reason:** an address resolved at assignment lets a requester name the work
+and leave who does it to the caller's file, and the pair's precedence keeps
+every earlier request's meaning. An answer that counted while nobody held the
+duty would count for a name the file never gave. One activity whose result
+the history keeps is the engine's own record of the resolution, so a replay
+and a restart read the same holder with no store beside it.
+
+**What would change it:** a second kind of work that needs a wider address
+than two ids; a registry service in the place of the file; a factory's
+adapter that needs a third boundary.
+
 ## 2026-12-21: The target admits by version, in one step with the change
 
 **Decision:** the target refuses a former holder's action by the version alone

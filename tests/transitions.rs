@@ -25,6 +25,10 @@
 //! transfers, and last the ends. Rejects an answer taken ahead of a due handoff, an end counted
 //! in a task at or behind the request's deadline, a transfer read ahead of an answer of its task,
 //! and an end read ahead of a transfer.
+//!
+//! Group 3, a request with no pair (the parent's D8): the duty is unassigned until the
+//! resolution of its address returns. Rejects an answer counted while the duty is unassigned,
+//! and an unresolved address that waits for a deadline.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -33,7 +37,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use factory_runtime::update::record::{self, Acted, Deadline, Ended, Event, Open, Reading, Record};
-use factory_runtime::update::{rfc3339, Request, RequestFile, Stage};
+use factory_runtime::update::{rfc3339, Holding, Request, RequestFile, Stage};
 use serde_json::{json, Map, Value};
 
 const OWNER: &str = "ada";
@@ -156,11 +160,16 @@ fn answers_of(out: &Value) -> &[Value] {
 
 /// The walk's request, read by the one reader from a made-up file.
 fn request() -> Request {
-    let text = format!(
-        r#"{{"version": 0, "id": "walk-1", "target": "dashboard", "change": "Add a row",
+    parsed(&format!(
+        r#"{{"version": 0, "id": "walk-1", "scope": "reports", "responsibility": "board",
+        "target": "dashboard", "change": "Add a row",
         "owner": "{OWNER}", "successor": "{SUCCESSOR}", "duty_deadline_seconds": {DUTY_SECONDS},
         "deadline_seconds": {DEADLINE_SECONDS}, "result": "result.json"}}"#
-    );
+    ))
+}
+
+/// The request of `text`, read by the one reader as the walk's file holds it.
+fn parsed(text: &str) -> Request {
     let carried = serde_json::json!({ "path": "/updates/request.json", "text": text });
     let file: RequestFile = serde_json::from_value(carried).expect("the carried form decodes");
     Request::parse(file).expect("the walk's request reads")
@@ -233,6 +242,13 @@ fn ends_of(action: &Open) -> Vec<Event> {
         .to_vec(),
         Open::Reply { .. } => [true, false].map(|ok| Event::Replied { ok }).to_vec(),
         Open::Answer => Vec::new(),
+        Open::Resolve => {
+            let holding = Holding {
+                owner: STRANGER.to_owned(),
+                successor: SUCCESSOR.to_owned(),
+            };
+            vec![Event::Resolved(Some(holding)), Event::Resolved(None)]
+        }
     }
 }
 
@@ -284,6 +300,7 @@ fn alphabet() -> Vec<Event> {
     let actions = [timer(Deadline::Duty), timer(Deadline::Request)]
         .into_iter()
         .chain(lays)
+        .chain([Open::Resolve])
         .chain(acts)
         .chain([reply]);
     answers()
@@ -946,6 +963,7 @@ fn read_out_holds(out: &Value, open: &[Open], rules: &Rules) -> Result<(), &'sta
                 json!({ "kind": "lay", "name": name, "evidence": file })
             }
             Open::Answer => json!({ "kind": "answer", "name": rules.holds() }),
+            Open::Resolve => json!({ "kind": "resolve" }),
             Open::Install { .. } => {
                 json!({ "kind": "install", "evidence": "/updates/runs/walk-1/install" })
             }
@@ -1201,7 +1219,7 @@ fn a_task_at_the_duty_deadline_hands_the_duty_on_ahead_of_its_answers_and_ends()
         task(vec![answer(OWNER)]),
     ] {
         assert_eq!(owner.answered_by(), None);
-        assert_eq!((owner.holder(), owner.version()), (SUCCESSOR, 2));
+        assert_eq!((owner.holder(), owner.version()), (Some(SUCCESSOR), 2));
         assert!(record::open(&owner).contains(&install));
         assert!(!record::open(&owner).contains(&lay(SUCCESSOR, 2)));
         assert_eq!(read_out(&owner)["state"], "moving");
@@ -1328,7 +1346,7 @@ fn a_task_reads_its_answers_then_its_transfers_then_its_ends() {
     let both = task(vec![transfer(SUCCESSOR, 1), answer(OWNER)]);
     assert_eq!(answers_of(&read_out(&both))[0]["verdict"], "counted");
     assert_eq!(both.answered_by(), None);
-    assert_eq!((both.holder(), both.version()), (SUCCESSOR, 2));
+    assert_eq!((both.holder(), both.version()), (Some(SUCCESSOR), 2));
     assert!(record::open(&both).contains(&Open::Install { version: 2 }));
     let late = Event::Applied {
         version: 1,
@@ -1347,7 +1365,7 @@ fn a_task_reads_its_answers_then_its_transfers_then_its_ends() {
     assert!(out.get("instructions").is_none(), "{out}");
 
     let two = task(vec![transfer(STRANGER, 1), transfer(SUCCESSOR, 1)]);
-    assert_eq!((two.holder(), two.version()), (STRANGER, 2));
+    assert_eq!((two.holder(), two.version()), (Some(STRANGER), 2));
     assert_eq!(
         two.refusal(SUCCESSOR, 1).as_deref(),
         Some("expected version 1, the duty stands at version 2")
@@ -1401,7 +1419,7 @@ fn a_transfer_in_one_task_with_the_applications_end_leaves_that_end_unknown() {
     };
     let events = vec![applied, transfer(SUCCESSOR, 1)];
     let moved = record::task(applying, events, at(DUTY_SECONDS));
-    assert_eq!((moved.holder(), moved.version()), (SUCCESSOR, 2));
+    assert_eq!((moved.holder(), moved.version()), (Some(SUCCESSOR), 2));
     assert_eq!(moved.stage(), Some(Stage::Assignment));
     assert_eq!(record::open(&moved)[1..], [Open::Install { version: 2 }]);
     let out = read_out(&moved);
@@ -1482,5 +1500,111 @@ fn an_answer_is_an_object_with_a_name_and_an_optional_whole_number_version() {
     ];
     for (text, event) in cases {
         assert_eq!(read(text), event, "{text}");
+    }
+}
+
+/// The walk's request with its address alone, accepted at the walk's acceptance.
+fn unassigned() -> Record {
+    let text = format!(
+        r#"{{"version": 0, "id": "walk-1", "scope": "reports", "responsibility": "board",
+        "target": "dashboard", "change": "Add a row", "duty_deadline_seconds": {DUTY_SECONDS},
+        "deadline_seconds": {DEADLINE_SECONDS}, "result": "result.json"}}"#
+    );
+    Record::accept(parsed(&text), at(0))
+}
+
+fn resolved(owner: &str, successor: &str) -> Event {
+    Event::Resolved(Some(Holding {
+        owner: owner.to_owned(),
+        successor: successor.to_owned(),
+    }))
+}
+
+/// Group 3, a request that names no pair (the parent's D8): the duty is unassigned, the
+/// resolution alone is open beside the request's timer, and an answer or a transfer counts for
+/// nothing until the resolution returns. The return names the holder and the successor under
+/// version 1, with the duty's timer, the holder's laying and the awaited answer; a return at or
+/// behind the duty's deadline hands the duty to the successor in the same task, and the
+/// successor stays the record's; a return in a task at the request's deadline counts for
+/// nothing, as every other end there; a resolution that finds no holder fails the assignment at
+/// once, and the duty it closes refuses a transfer as closed. Rejects an answer counted while
+/// the duty is unassigned, a holder taken from a default, an unresolved address that waits for
+/// the deadline, a return read ahead of the request's deadline, which names a holder on a duty
+/// that is closed, a closed duty that still reads as unassigned to a transfer, a resolved
+/// holder whose silence wakes nobody at the duty's deadline, and a successor that a version
+/// above 1 takes from the request's pair, which a resolved duty has not.
+#[test]
+fn an_unassigned_duty_waits_for_its_resolution_alone() {
+    let waiting = unassigned();
+    let request_timer = Open::Timer {
+        deadline: Deadline::Request,
+        due: at(DEADLINE_SECONDS),
+    };
+    assert_eq!(record::open(&waiting), [request_timer, Open::Resolve]);
+    let out = read_out(&waiting);
+    assert_eq!(out["state"], "unassigned");
+    assert_eq!(out["authority_version"], 1);
+    for field in ["holder", "versions", "successor", "instructions"] {
+        assert!(out.get(field).is_none(), "{field}: {out}");
+    }
+
+    let early = vec![answer(STRANGER), transfer(OWNER, 1)];
+    let early = record::task(waiting.clone(), early, at(1));
+    assert_eq!(acting(&read_out(&early)), acting(&out));
+    let reasons: Vec<Value> = answers_of(&read_out(&early))
+        .iter()
+        .map(|a| a["reason"].clone())
+        .collect();
+    assert_eq!(reasons, ["the duty is unassigned"]);
+    assert_eq!(
+        waiting.refusal(OWNER, 1).as_deref(),
+        Some("the duty is unassigned")
+    );
+
+    let held = record::transition(early, &resolved(STRANGER, SUCCESSOR), at(2));
+    assert_eq!((held.holder(), held.version()), (Some(STRANGER), 1));
+    let out = read_out(&held);
+    assert_eq!(
+        (&out["state"], &out["successor"]),
+        (&"held".into(), &SUCCESSOR.into())
+    );
+    let first = serde_json::json!([
+        { "version": 1, "holder": STRANGER, "cause": "accepted", "at": rfc3339(at(2)) }
+    ]);
+    assert_eq!(out["versions"], first);
+    let named = [
+        timer(Deadline::Request),
+        timer(Deadline::Duty),
+        lay(STRANGER, 1),
+        Open::Answer,
+    ];
+    assert_eq!(record::open(&held), named);
+    let counted = record::transition(held, &answer(STRANGER), at(3));
+    assert_eq!(counted.answered_by(), Some(STRANGER));
+
+    let late = record::transition(
+        unassigned(),
+        &resolved(STRANGER, SUCCESSOR),
+        at(DUTY_SECONDS),
+    );
+    assert_eq!((late.holder(), late.version()), (Some(SUCCESSOR), 2));
+    assert_eq!(read_out(&late)["successor"], SUCCESSOR);
+
+    let missing = record::transition(unassigned(), &Event::Resolved(None), at(1));
+    assert_eq!(missing.result(), Some(&Err((Stage::Assignment, None))));
+    assert_eq!(missing.ends(), [(Stage::Assignment, at(1))]);
+    assert_eq!(
+        missing.refusal(OWNER, 1).as_deref(),
+        Some("the duty is closed")
+    );
+    let due = vec![Event::Due(Deadline::Request)];
+    let spent = record::task(unassigned(), due, at(DEADLINE_SECONDS));
+    assert_eq!(spent.result(), Some(&Err((Stage::Assignment, None))));
+    let returned = resolved(STRANGER, SUCCESSOR);
+    let over = record::transition(unassigned(), &returned, at(DEADLINE_SECONDS));
+    assert_eq!(over.result(), Some(&Err((Stage::Assignment, None))));
+    let out = read_out(&over);
+    for field in ["holder", "versions", "successor"] {
+        assert!(out.get(field).is_none(), "{field}: {out}");
     }
 }
