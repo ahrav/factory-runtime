@@ -44,8 +44,10 @@ command of the worker is split into words at blank space and started with no she
 the applier or the verifier is one attempt of up to 60 seconds with a heartbeat each second and
 a heartbeat timeout of 3 seconds, and the update counts up to 3 runs of each under an authority
 version; the worker kills the process group of a run that reaches its 60 seconds. Behind an
-application whose end the update did not see, the verifier reads the target before anything
-else runs on it, so the applier runs again only behind a read that found the change absent. On
+application that failed or whose end the update did not see, the verifier reads the target once
+any install that is due has run and ahead of any further application, which runs only behind a
+read that found the change absent, and not at all behind an application of unknown end that no
+install fenced. On
 SIGTERM or SIGINT the worker takes no new task, waits for its running activities and ends at
 status 0. `transfer` ends at 0 where the record took the next version and its holder, at 1
 where the update refused it, and at 3 where no outcome came in 15 seconds. `record` writes the
