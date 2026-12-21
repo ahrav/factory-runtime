@@ -9,9 +9,13 @@ blocking work. The SDK's `#[activities]` macro hands that work to
 block there, `resolve`, `assign`, `install`, `apply`, `verify` and `reply`,
 and any later one in it, with no change of their signatures; a block in
 another module would need that module in scope. A start that the host refuses
-returns its error with nothing queued, and the activity fails with it under
-its stage's retry rule; `apply` keeps its one attempt. A panic of the work
-fails the activity with its message. Every command starts behind one check of
+returns its error with nothing queued, and the activity fails with it: an
+install, an application or a read of the verifier ends `failed`, one of the
+attempts that the update counts by the entry "The update counts its
+attempts, reads before it retries or replies, and closes behind a fence",
+and a resolution, a laying or a reply takes the engine's next attempt. A
+panic of the work fails the activity with its message. Every command starts
+behind one check of
 the attempt's allowance, its deadline less its start as the engine stamped
 both, counted on the worker's monotonic clock from the work's hand-over to its
 thread; an attempt past it fails there, with nothing made, and a worker's wall

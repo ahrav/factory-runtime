@@ -21,12 +21,13 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 mod common;
 
-const FILES: [&str; 5] = [
+const FILES: [&str; 6] = [
     "check.sh",
     "rust-toolchain.toml",
     "Cargo.lock",
     "docs/VERSIONS.md",
     "stack/temporal.yaml",
+    "stack/dynamic.yaml",
 ];
 
 /// The README's count of the command's ports; the frontend's is the second of them.
@@ -147,6 +148,14 @@ case "$name $*" in
 "strace -V") echo "strace -- version 6.$([ "$STAND_IN_CASE" != older ] && echo 12 || echo 5)" ;;
 "strace "*) [ "$STAND_IN_CASE" != refused ] || exit 1 ;;
 "cargo clippy"*) [ "$STAND_IN_CASE" != check ] || exit 101 ;;
+"cargo "*--exact*)
+    # The outage's case stops and starts the cluster by what its stage hands it, and marks the
+    # TMPDIR it runs in.
+    echo "the outage's TMPDIR $TMPDIR" >>"$STAND_IN_WORLD/calls"
+    pg_ctl -D "$STACK_CLUSTER" -m fast -w stop &&
+        pg_ctl -D "$STACK_CLUSTER" -l "$STACK_CLUSTER_LOG" -w -t 60 start
+    [ "$STAND_IN_CASE" != outage ] || exit 101
+    ;;
 "cargo "*--ignored*) on_the_stack ;;
 "cargo bench"*)
     # A command in the place of the ignored tests records what the script handed it, and leaves
@@ -900,6 +909,47 @@ fn a_passing_run_ends_at_0_with_the_ignored_tests_run_and_leaves_nothing() {
     left_nothing("pass", &run, 1);
 }
 
+/// The outage's stage on a passing run: behind the ignored tests the command starts one case by
+/// its exact name, which a test of `tests/stack/outage.rs` bears, and hands it the cluster's
+/// directory and the log of its start. The case's stand-in stops the cluster and starts it by
+/// them, in the words of the command's own start, and the cleanup stops the cluster that the
+/// case started. It runs in the tests' own TMPDIR, the command's `factory-runtime-tests.` entry
+/// under the caller's, which the cleanup removes. Rejects a stage that names no case of the
+/// tree, which passes with no test run, one that hands on nothing or another cluster, and one
+/// that runs in the caller's TMPDIR.
+#[test]
+fn the_outage_stage_runs_its_one_case_behind_the_ignored_tests_on_the_commands_cluster() {
+    let run = run("stage", false);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    let case = "an_outage_of_the_database_over_an_ending_applier_is_read_and_completes_once";
+    let cases = include_str!("stack/outage.rs");
+    assert!(cases.contains(&format!("async fn {case}(")), "no {case}");
+    let stage = format!(
+        "on 127.0.0.1:{} factory-runtime-check\n\
+         cargo test --workspace --all-features --locked --test stack_update -- --ignored --exact \
+         --show-output outage::{case}\n",
+        run.base + 1
+    );
+    assert!(run.calls.contains(&stage), "{}", run.calls);
+    let mark = "the outage's TMPDIR ";
+    let marked = run.calls.lines().find_map(|l| l.strip_prefix(mark));
+    let tmpdir = Path::new(marked.expect("the case marks its TMPDIR"));
+    let world = format!("factory-runtime-one_command-{}-stage", std::process::id());
+    let parent = tmpdir.parent().and_then(Path::file_name);
+    assert_eq!(parent, Some(world.as_ref()), "{}", run.calls);
+    let name = tmpdir.file_name().map(|n| n.to_string_lossy());
+    let ours = name.is_some_and(|n| n.starts_with("factory-runtime-tests."));
+    assert!(ours, "{}", run.calls);
+    let ending = |end: &'static str| {
+        let ends = move |line: &&str| line.starts_with("pg_ctl -D ") && line.ends_with(end);
+        run.calls.lines().filter(ends).collect::<Vec<_>>()
+    };
+    let (starts, stops) = (ending(" start"), ending(" stop"));
+    assert_eq!((starts.len(), stops.len()), (2, 2), "{}", run.calls);
+    assert_eq!(starts[0], starts[1], "the case starts another cluster");
+    left_nothing("stage", &run, 1);
+}
+
 #[test]
 fn a_run_on_an_empty_cache_fetches_the_archive_from_its_release_and_caches_it() {
     let run = run("fetch", false);
@@ -924,6 +974,7 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("refused", 1, "strace refused the trace of a child with the recorder's options", false, 1),
         ("test", 101, "the ignored tests failed", true, 1),
         ("server", 1, "the server ended during the tests", true, 1),
+        ("outage", 101, "the outage's case failed", true, 1),
         ("major", 1, "initdb is of PostgreSQL 16, where the pin is 17", false, 1),
         ("extension", 1, "btree_gin is not installed under SHARE", false, 1),
         ("port", 1, "the port PORT is taken; name the first of 10 free ports in FACTORY_RUNTIME_PORT_BASE", false, 1),
@@ -1743,6 +1794,35 @@ fn a_command_given_runs_on_the_stack_in_the_place_of_the_ignored_tests_and_leave
     let expected = format!("handed {server} {cluster} {scratch}, where the server is {server}");
     assert_eq!(line("handed "), expected);
     left_nothing("a command given", &run, 1);
+}
+
+/// Given a command, the script runs it in the place of the outage's case as well: no call of the
+/// case's exact name stands behind the command, the case's stand-in marks no TMPDIR, and the
+/// cluster is started once. Rejects a seam that runs the outage's step behind a command given,
+/// whose stand-in stops and starts the cluster a second time.
+#[test]
+fn a_command_given_runs_in_the_place_of_the_outage_s_case_as_well() {
+    let world = world("given-outage");
+    let command = world.start("pass", false, &GIVEN);
+    let run = world.end(command);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    assert_eq!(last_line(&run), "check.sh: passed");
+    assert!(
+        !run.calls.contains("--exact --show-output"),
+        "{}",
+        run.calls
+    );
+    assert!(!run.calls.contains("the outage's TMPDIR "), "{}", run.calls);
+    let starts = run
+        .calls
+        .lines()
+        .filter(|l| l.starts_with("pg_ctl -D ") && l.ends_with(" start"));
+    assert_eq!(starts.count(), 1, "{}", run.calls);
+    assert!(
+        !run.output.contains("the outage's case alone"),
+        "{}",
+        run.output
+    );
 }
 
 /// Behind a command given the script ends with the first that failed of the command's status,

@@ -1,8 +1,10 @@
 //! Cases of a worker whose host has no process id left at the moment an activity starts, made
 //! for the case's worker process alone by its soft `RLIMIT_NPROC` and lifted again. Where the
-//! record, the result and the engine's history state that a stage failed with nothing started,
-//! no applier of that stage starts later, and the stage made no directory of its runs under the
-//! fault, so the start refused was the activity's own, not its command's (issue 130). The cases
+//! record and the engine's history state that an attempt failed with nothing started, no applier
+//! of that attempt starts later, and the attempt made no directory of its runs under the fault,
+//! so the start refused was the activity's own, not its command's (issue 130). The update counts
+//! such an attempt as it counts any that failed: behind a failed application it reads the target
+//! ahead of a further one, and it tries an install three times. The cases
 //! reject a worker that runs an activity on its runtime's pool for blocking work, which queues
 //! the work ahead of the thread's start: a start that the host refuses while no thread of the
 //! pool is alive fails the activity, and the work runs once the pool next gets a thread.
@@ -80,12 +82,25 @@ fn absent(case: &Case, name: &str) -> bool {
     }
 }
 
-/// The owner answers while the worker can start no thread: the application's one attempt ends
-/// as failed at once, with nothing started, and the update fails at `application`. The fault is
-/// lifted as soon as the history holds that failure, so the reply is written. The result reads
-/// `failed` at `application`, so the target holds no line of the request. Rejects a worker whose
-/// failed start leaves the application queued: its applier starts with the reply's thread,
-/// behind the failure, and changes the target under a result that reads `failed`.
+/// The outcomes of the record's entries of `kind` under `version`, in their order.
+fn outcomes(out: &Value, kind: &str, version: u64) -> Vec<String> {
+    let actions = out["actions"].as_array().into_iter().flatten();
+    let entries = actions.filter(|a| a["kind"] == kind && a["version"] == version);
+    let outcome = |a: &Value| a["outcome"].as_str().unwrap_or("-").to_owned();
+    entries.map(outcome).collect()
+}
+
+/// The owner answers while the worker can start no thread: the first application ends as failed
+/// at once, with nothing started. The fault is lifted as soon as the history holds that
+/// failure, and the update goes on as it does behind any failed application: it reads the
+/// target, a read that no thread started either states nothing, one that finds the change
+/// absent lets a further application start, and reads that are spent fail the update at
+/// `application` with the target unread. Whichever of these ends the update, the record's first
+/// application reads `failed`, each start of the applier is one application that the record
+/// reads `completed`, and the target holds the request's line where one completed and no line
+/// of it elsewhere. Rejects a worker whose failed start leaves the application queued: its
+/// applier starts with the next activity's thread, a read's or the reply's, behind the failure,
+/// and changes the target under no application that the record reads `completed`.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_application_that_no_thread_started_starts_no_applier_behind_its_failure() {
@@ -105,32 +120,39 @@ async fn an_application_that_no_thread_started_starts_no_applier_behind_its_fail
     case.worker_may_start(None);
 
     let status = request.wait(until + Duration::from_secs(10)).await;
-    let result = case.result(id);
-    match result.outcome {
+    if !bound {
         // The fault did not bind, as for a user the limit does not hold: the update completes.
-        Outcome::Completed if !bound => {
-            eprintln!("the worker's limit bound nothing here: case passed over");
-            assert!(status.success(), "request ended with {status}");
-        }
-        outcome => {
-            assert_eq!(outcome, Outcome::Failed(Stage::Application));
-            assert!(
-                !ran,
-                "the application made its runs' directory under the fault"
-            );
-            let failed = first(&case, id, EventType::ActivityTaskFailed).await;
-            assert_eq!(
-                (case.dashboard().as_str(), case.applier_starts().as_str()),
-                (DASHBOARD, ""),
-                "the result reads failed at application, the engine holds the application's \
-                 failure at {failed}, and an applier started behind it and changed the target"
-            );
-        }
+        eprintln!("the worker's limit bound nothing here: case passed over");
+        assert!(status.success(), "request ended with {status}");
+        return;
     }
+    assert!(
+        !ran,
+        "the application made its runs' directory under the fault"
+    );
+    let failed = first(&case, id, EventType::ActivityTaskFailed).await;
+    let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let applications = outcomes(&closed, "apply", 1);
+    assert_eq!(applications[0], "failed", "{closed}");
+    let completed = applications.iter().filter(|o| *o == "completed").count();
+    let target = match completed {
+        0 => DASHBOARD.to_owned(),
+        _ => format!("{DASHBOARD}{}\n", line(id)),
+    };
+    assert_eq!(
+        (case.dashboard(), case.applier_starts().lines().count()),
+        (target, completed),
+        "the record reads its first application failed, which the engine holds at {failed}, and \
+         {completed} completed; an applier started behind that failure under no application \
+         that completed: {closed}"
+    );
+    // The request's status follows the update's end: 0 where an application completed.
+    assert_eq!(status.success(), completed > 0, "request: {status}");
 }
 
-/// The same fault held for longer: the application fails with nothing started, the reply's
-/// three attempts fail as well, and the update ends with no reply and no result. The fault is
+/// The same fault held for longer: the application fails with nothing started, each read behind
+/// it as well, the reply's three attempts fail too, and the update ends with no reply and no
+/// result. The fault is
 /// lifted, and a second request of another id starts on the same worker. Its instruction
 /// stands; the first update ended with nothing applied, so the target holds no line of the
 /// first request and no result of it stands. Rejects a worker that keeps the ended update's
@@ -196,18 +218,9 @@ async fn an_ended_updates_application_does_not_start_with_the_next_updates_first
     );
 }
 
-/// The outcome of the record's install of `version`, where it ended.
-fn install(out: &Value, version: u64) -> Option<String> {
-    let actions = out["actions"].as_array().into_iter().flatten();
-    let mut installs = actions.filter(|a| a["kind"] == "install" && a["version"] == version);
-    let outcome = installs
-        .next()
-        .map(|a| a["outcome"].as_str().unwrap_or("-"));
-    outcome.filter(|o| *o != "open").map(str::to_owned)
-}
-
-/// A transfer to `kai` while the worker can start no thread: the install of version 2 fails at
-/// each of its three starts, with nothing started, and the record reads it `failed`. The fault
+/// A transfer to `kai` while the worker can start no thread: each of the three installs of
+/// version 2 that the update counts fails at its start, with nothing started, and the record
+/// reads each `failed`. The fault
 /// is lifted and a transfer to `mira` takes version 3, whose install starts the applier and
 /// lays `mira`'s instruction. Every start of the applier states version 3. Rejects a worker
 /// whose three failed starts leave the installs of version 2 queued: they run with the next
@@ -226,14 +239,21 @@ async fn an_install_that_no_thread_started_runs_no_applier_behind_its_failure() 
     case.worker_may_start(Some(1));
     let status = case.transfer(id, "kai", 1).wait(until).await;
     assert!(status.success(), "transfer to kai ended with {status}");
-    let out = read_out(&case, id, |out| install(out, 2).is_some(), until).await;
+    // The installs of version 2 ended: one returned, or the three that the update counts failed.
+    let ended = |out: &Value| {
+        let installs = outcomes(out, "install", 2);
+        let spent = installs.len() == 3 && installs.iter().all(|o| o != "open");
+        spent || installs.iter().any(|o| o == "completed")
+    };
+    let out = read_out(&case, id, ended, until).await;
     let ran = !absent(&case, &format!("runs/{id}/install"));
     case.worker_may_start(None);
-    if install(&out, 2).as_deref() == Some("completed") {
+    let installs = outcomes(&out, "install", 2);
+    if installs.iter().any(|o| o == "completed") {
         eprintln!("the worker's limit bound nothing here: case passed over");
         return;
     }
-    assert_eq!(install(&out, 2).as_deref(), Some("failed"), "{out}");
+    assert_eq!(installs, ["failed"; 3], "{out}");
     assert!(!ran, "the install made its runs' directory under the fault");
     // Nothing of the failed install starts by itself: three seconds on, no applier started.
     tokio::time::sleep(Duration::from_secs(3)).await;
