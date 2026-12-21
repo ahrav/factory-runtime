@@ -39,6 +39,12 @@ resolved=$(cd -P -- "$TMPDIR" 2>/dev/null && pwd -P) || {
     exit 1
 }
 TMPDIR=$resolved
+# running and owns read each job's parent and start in /proc, which must be of this shell's pid
+# namespace from the first job on.
+{ read -r self _ </proc/self/stat; } 2>/dev/null && [ "$self" = "$$" ] || {
+    echo "check.sh: /proc is not of this shell's pid namespace" >&2
+    exit 1
+}
 case ${RUSTC:-} in /* | '') ;; */*) RUSTC=$PWD/$RUSTC ;; esac
 # Cargo gives the exported RUSTC precedence over its configured compiler.
 export RUSTC=${RUSTC:-rustc}
@@ -62,7 +68,9 @@ tests=
 partial=
 cluster=
 server_pid=
+server_pid_start=
 job=
+job_start=
 signal=
 removed=
 
@@ -74,37 +82,61 @@ now() {
     echo "${uptime%.*}"
 }
 
-# running checks $1 against the shell's running jobs, because the kernel can reuse a reaped
-# child's process id, and against the kernel's record of a process whose parent is this shell:
-# inside the cleanup the job table can still list a job that the shell has reaped.
-running() {
+# start_of prints the start of the process $1, in clock ticks since boot, where /proc holds it.
+# A process id and its start name one process, since an id taken again starts later.
+start_of() {
     local stat
-    [[ -n $1 && $'\n'$(jobs -pr)$'\n' == *$'\n'$1$'\n'* ]] &&
-        { read -r stat </proc/"$1"/stat; } 2>/dev/null && stat=${stat##*) } && stat=${stat#* } &&
-        [ "${stat%% *}" = "$$" ]
+    { read -r stat </proc/"$1"/stat; } 2>/dev/null || return 1
+    # shellcheck disable=SC2086 # the fields behind the command's name split into words
+    set -- ${stat##*) }
+    echo "${20}"
 }
 
-# stands tells whether the job $1 runs, or, where $2 names its process group, whether a signal 0
-# reaches a process of that group, since a job's leader can return while its group runs on. A
-# member that has ended stands until its parent reaps it, so on a host whose first process reaps
-# no adopted child the stop waits its STOP_WAIT_SECONDS for it.
+# running checks $1 against the shell's running jobs and against the kernel's record of a process
+# whose parent is this shell and whose start is $2, the job's start at its spawn: the kernel can
+# give a reaped child's id to another process, and inside the cleanup the job table can still
+# list a job that the shell has reaped.
+running() {
+    local start=$2 stat
+    [[ -n $1 && $'\n'$(jobs -pr)$'\n' == *$'\n'$1$'\n'* ]] &&
+        { read -r stat </proc/"$1"/stat; } 2>/dev/null || return 1
+    # shellcheck disable=SC2086 # the fields behind the command's name split into words
+    set -- ${stat##*) }
+    [ "$2" = "$$" ] && [ "${20}" = "$start" ]
+}
+
+# owns tells whether the id $1 still names the job that started at $2: where a process holds
+# the id, it is that job; where none does, a group of that id is the job's, since the kernel gives
+# no new process an id that names a group.
+owns() {
+    local start
+    start=$(start_of "$1") || return 0
+    [ "$start" = "$2" ]
+}
+
+# stands tells whether the job $1, started at $3, runs, or, where $2 names its process group,
+# whether a signal 0 reaches a process of that group while its id is the job's, since a job's
+# leader can return while its group runs on. A member that has ended stands until its parent
+# reaps it, so on a host whose first process reaps no adopted child the stop waits its
+# STOP_WAIT_SECONDS for it.
 stands() {
-    running "$1" || { [ "$2" = "-$1" ] && kill -0 -- "$2" 2>/dev/null; }
+    running "$1" "$3" || { [ "$2" = "-$1" ] && owns "$1" "$3" && kill -0 -- "$2" 2>/dev/null; }
 }
 
 # stop signals $2, the job $1's process id or process group, while it stands: TERM, then KILL
 # once STOP_WAIT_SECONDS have passed. Where the job runs and no group of its id stands yet, as
-# ahead of its setsid, the signal goes to its process id.
+# ahead of its setsid, the signal goes to its process id. $3 is the job's start, which holds
+# every signal and the wait to that job; a job that the kernel holds no more takes no wait.
 stop() {
     local deadline=$(($(now) + STOP_WAIT_SECONDS)) name
     for name in TERM KILL; do
-        ! stands "$1" "$2" || kill -"$name" -- "$2" 2>/dev/null ||
-            ! running "$1" || kill -"$name" -- "$1" 2>/dev/null || true
-        while [ "$name" = TERM ] && stands "$1" "$2" && [ "$(now)" -lt "$deadline" ]; do
+        ! stands "$1" "$2" "$3" || kill -"$name" -- "$2" 2>/dev/null ||
+            ! running "$1" "$3" || kill -"$name" -- "$1" 2>/dev/null || true
+        while [ "$name" = TERM ] && stands "$1" "$2" "$3" && [ "$(now)" -lt "$deadline" ]; do
             sleep 0.5
         done
     done
-    wait "$1" 2>/dev/null || true
+    ! running "$1" "$3" || wait "$1" 2>/dev/null || true
 }
 
 # A postmaster runs in its data directory, so postmaster_running rejects a stale process id whose
@@ -116,8 +148,8 @@ postmaster_running() {
 }
 
 cleanup() {
-    [ -z "$job" ] || stop "$job" "-$job"
-    [ -z "$server_pid" ] || stop "$server_pid" "$server_pid"
+    [ -z "$job" ] || stop "$job" "-$job" "$job_start"
+    [ -z "$server_pid" ] || stop "$server_pid" "$server_pid" "$server_pid_start"
     if [ -n "$cluster" ]; then
         # Cleanup can begin before the forked postmaster writes its id to postmaster.pid. Behind
         # the stops above it waits up to 5 s, ten ticks of half a second, for a file that holds
@@ -184,11 +216,12 @@ trap on_exit EXIT
 on_signals end_by
 
 # spawn defers handling the first HUP, INT or TERM until it records the job's process id in the
-# variable named by $1.
+# variable named by $1, and its start in the one named by $1_start.
 spawn() {
     on_signals hold
     "${@:2}" &
     printf -v "$1" %s "$!"
+    printf -v "$1_start" %s "$(start_of "$!")"
     on_signals end_by
     [ -z "$signal" ] || end_by "$signal"
 }
@@ -199,7 +232,7 @@ run() {
     local job_status=0
     spawn job setsid "$@"
     wait "$job" || job_status=$?
-    stop "$job" "-$job"
+    stop "$job" "-$job" "$job_start"
     job=
     return "$job_status"
 }
@@ -282,9 +315,6 @@ step "the prerequisites"
 for program in initdb pg_ctl postgres curl tar gzip sha256sum find head readlink; do
     command -v "$program" >/dev/null || fail "the program $program is not on the PATH"
 done
-# running reads a job's parent in /proc, which must be of this shell's pid namespace.
-{ read -r self _ </proc/self/stat; } 2>/dev/null && [ "$self" = "$$" ] ||
-    fail "/proc is not of this shell's pid namespace"
 [ -n "$(find "/proc/$$/fd" -lname '*' -print -quit 2>/dev/null)" ] ||
     fail "find does not take the test -lname and the actions -print and -quit"
 for program in initdb pg_ctl postgres; do
@@ -440,7 +470,7 @@ frontend_serves() {
 }
 deadline=$(($(now) + FRONTEND_WAIT_SECONDS))
 until server_listens "$STACK_FRONTEND_PORT" && frontend_serves; do
-    if ! running "$server_pid"; then
+    if ! running "$server_pid" "$server_pid_start"; then
         server_status=0
         wait "$server_pid" || server_status=$?
         server_pid=
@@ -456,5 +486,6 @@ step "the ignored tests on 127.0.0.1:$STACK_FRONTEND_PORT, namespace $NAMESPACE"
 TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE TMPDIR=$tests \
     run cargo test --workspace --all-features --locked -- --ignored --show-output ||
     fail_log $? "$scratch/server.log" "the ignored tests failed"
-running "$server_pid" || fail_log 1 "$scratch/server.log" "the server ended during the tests"
+running "$server_pid" "$server_pid_start" ||
+    fail_log 1 "$scratch/server.log" "the server ended during the tests"
 step "passed"
