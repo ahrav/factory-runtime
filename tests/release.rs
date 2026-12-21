@@ -16,15 +16,6 @@ const PARTS: [&str; 4] = [
     "reference_client",
     "conformance_tests",
 ];
-/// The manifest's six members: the contract's version, the four parts and the pinned build.
-const MEMBERS: [&str; 6] = [
-    "contract_version",
-    "contract",
-    "fixtures",
-    "reference_client",
-    "conformance_tests",
-    "build",
-];
 /// The file whose sum pins the build.
 const LOCK: &str = "Cargo.lock";
 
@@ -116,7 +107,9 @@ fn the_manifest_names_parts_that_stand_and_the_lock_file_at_its_sum() {
     let manifest = manifest
         .as_object()
         .expect("the manifest is one JSON object");
-    let mut faults = member_faults(manifest, &MEMBERS, "");
+    // The manifest's six members: the contract's version, the four parts and the pinned build.
+    let members = [&["contract_version"][..], &PARTS, &["build"]].concat();
+    let mut faults = member_faults(manifest, &members, "");
 
     let mut fixtures_stands = false;
     for part in PARTS {
