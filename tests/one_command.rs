@@ -13,7 +13,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -165,11 +165,14 @@ case "$name $*" in
     setsid=$(PATH=${PATH#*:} command -v setsid) && exec "$setsid" "$@"
     ;;
 "mktemp "*)
-    # The case's call creates its entry, signals the command's group and then prints the entry's
-    # name: the scratch directory's, or the staging file's of a fetch.
+    # The case's call creates its entry, sends the TERM to the command and to itself together, as
+    # an interrupt at a terminal reaches the command's group, and then prints the entry's name: the
+    # scratch directory's, or the staging file's of a fetch.
     entry=$(PATH=${PATH#*:} mktemp "$@") || exit
     case "$STAND_IN_CASE $*" in
-    "mktemp-scratch "*factory-runtime-check.* | "mktemp-partial "*.tar.gz.*) kill -TERM 0 ;;
+    "mktemp-scratch "*factory-runtime-check.* | "mktemp-partial "*.tar.gz.*)
+        kill -TERM "$(cat "$STAND_IN_WORLD/command.pid")" $$
+        ;;
     esac
     echo "$entry"
     ;;
@@ -405,8 +408,9 @@ fn scratch_entries(dir: &Path, kept: &[PathBuf], left: &mut Vec<String>) {
 
 impl World {
     /// Starts the command where `case` names what goes wrong, with its output in a file, so that
-    /// a process it leaves holds no pipe of the test's. The command leads a process group of its
-    /// own, so a signal to its group reaches no process of the test's.
+    /// a process it leaves holds no pipe of the test's, and its process id in `command.pid`. The
+    /// command stays in the test's process group, so that a `./check.sh` that runs these tests
+    /// and is interrupted stops this command with its own jobs.
     fn start(&self, case: &str, trace: bool) -> Child {
         let output = File::create(self.dir.join("output")).expect("the output's file");
         let path = std::env::var("PATH").expect("a PATH");
@@ -427,14 +431,16 @@ impl World {
             .env(
                 "STAND_IN_TEST",
                 std::env::current_exe().expect("this binary"),
-            )
+            );
+        let child = command
             .stdin(Stdio::null())
             .stdout(output.try_clone().expect("the output's file"))
             .stderr(output)
             .envs(self.vars.iter().map(|(name, value)| (name, value)))
-            .process_group(0)
             .spawn()
-            .expect("bash runs")
+            .expect("bash runs");
+        fs::write(self.dir.join("command.pid"), child.id().to_string()).expect("the id");
+        child
     }
 
     /// Sends the command a TERM once the calls of the stand-ins hold `mark`, and tells whether it
@@ -824,9 +830,10 @@ fn a_tmpdir_is_checked_where_it_resolves() {
     assert!(!checked, "the three checks ran: {}", run.calls);
 }
 
-/// A mismatched `/proc` mount can make `find` probe a different process's file descriptors. The
-/// test checks `check.sh` as text because the host can restrict unprivileged PID namespace
-/// creation.
+/// A `/proc` of another pid namespace can make `find` probe a different process's file
+/// descriptors, and `running` read another process's parent. The check of `/proc` stands at the
+/// head of the command, ahead of its first job and of the probe of `find`. The test reads
+/// `check.sh` as text because the host can refuse unprivileged pid namespaces.
 #[test]
 fn the_check_of_proc_s_namespace_stands_ahead_of_the_probe_of_find() {
     let tree = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -834,6 +841,10 @@ fn the_check_of_proc_s_namespace_stands_ahead_of_the_probe_of_find() {
     let at = |text| script.find(text).expect("check.sh holds the text");
     let (check, probe) = (at("</proc/self/stat"), at("find \"/proc/$$/fd\""));
     assert!(check < probe, "the probe of find stands first");
+    assert!(
+        check < at("\nrun cargo fmt"),
+        "a job stands ahead of the check"
+    );
 }
 
 /// Step 8 reads the server's sockets by find, and the cleanup reads the postmaster's record and
