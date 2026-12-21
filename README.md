@@ -134,11 +134,10 @@ status 0 at once; where no worker answers the query within its call timeout of 1
 above status 0 then; in both cases it writes nothing. A record whose answer, the record as one
 JSON string, holds more than 1,048,576 bytes cannot be read out: where the refusal reaches
 `record`, it ends at status 1 with that size and the cap and writes nothing. A read that meets an
-open task of the update travels, answer or refusal, in that task's message to the server, and the
-update goes on where its own commands leave that room in a message of the pinned stack, which
-takes 4 MiB a message and buffers one query for an update; `docs/DECISIONS.md` gives the sizes
-as measured. A field that holds nothing is left out, every time is RFC 3339 in UTC to the
-millisecond, and every list keeps the order of its events:
+open task travels, answer or refusal, in that task's message, and the update goes on where its
+own commands leave that room in the pinned stack's 4 MiB a message, with one query buffered for
+an update; `docs/DECISIONS.md` gives the measured sizes. A field that holds nothing is left out,
+every time is RFC 3339 in UTC to the millisecond, and every list keeps the order of its events:
 
 - `request`: the accepted request as the runtime carries it, its file's path and text.
 - `accepted_at`: the workflow's start time as the engine recorded it; both deadlines count from
