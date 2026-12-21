@@ -290,22 +290,35 @@ async fn a_worker_given_no_holders_file_fails_a_request_with_no_pair() {
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_resolution_whose_worker_was_lost_is_taken_again_inside_the_duty_deadline() {
+    lost_resolutions("address-lost", (20, 30), 1).await;
+}
+
+/// Three attempts of the resolution lost in turn: the next worker, with the file, resolves the
+/// address inside the duty's deadline. Rejects a cap of three attempts on the resolution.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn three_resolutions_lost_in_turn_leave_the_update_to_the_next_worker() {
+    lost_resolutions("address-lost-thrice", (40, 60), 3).await;
+}
+
+/// Takes `lost` attempts of `resolve` in turn and leaves each, as a lost worker, then starts the
+/// worker with the file; the file's holder's instruction is laid and the holder's answer counts.
+async fn lost_resolutions(id: &str, (duty, deadline): (u64, u64), lost: usize) {
     use temporalio_client::{grpc::WorkflowService, tonic};
     use temporalio_common::protos::temporal::api::enums::v1::TaskQueueKind;
     use temporalio_common::protos::temporal::api::taskqueue::v1::TaskQueue;
     use temporalio_common::protos::temporal::api::workflowservice::v1::PollActivityTaskQueueRequest;
 
-    let id = "address-lost";
-    let mut case = Case::without_worker(Some(&request(id, 20, 30).replace(PAIR, "")), None).await;
+    let text = request(id, duty, deadline).replace(PAIR, "");
+    let mut case = Case::without_worker(Some(&text), None).await;
     case.dir.write("holders.json", HOLDERS);
     let (duty, deadline) = case.deadlines();
     let _workflows = Part::start(&case.namespace, None);
     let (mut request, started, at) = case.request();
-    let until = started + deadline;
-    let accepted = case.accepted(id, until).await;
-    let duty_due = started + accepted.duration_since(at).unwrap_or_default() + duty;
+    let accepted = case.accepted(id, started + deadline).await;
+    let from = started + accepted.duration_since(at).unwrap_or_default();
+    let (duty_due, until) = (from + duty, from + deadline);
 
-    // The case stands for a lost worker by leaving the first `resolve` attempt pending.
     let poll = PollActivityTaskQueueRequest {
         namespace: case.namespace.clone(),
         task_queue: Some(TaskQueue {
@@ -316,19 +329,29 @@ async fn a_resolution_whose_worker_was_lost_is_taken_again_inside_the_duty_deadl
         identity: "a worker lost while it resolves".to_owned(),
         ..Default::default()
     };
-    let lost = case
-        .client
-        .clone()
-        .poll_activity_task_queue(tonic::Request::new(poll))
-        .await
-        .expect("the server hands out the attempt")
-        .into_inner();
+    let mut client = case.client.clone();
     let resolve = ActivityDefinition::name(&Activities::resolve);
-    let kind = lost.activity_type.map(|kind| kind.name);
-    assert_eq!(kind.as_deref(), Some(resolve), "the attempt taken");
+    for _ in 0..lost {
+        let polled = client.poll_activity_task_queue(tonic::Request::new(poll.clone()));
+        let taken = tokio::time::timeout_at(duty_due.into(), polled)
+            .await
+            .expect("the server hands out an attempt in time")
+            .expect("the server hands out the attempt")
+            .into_inner();
+        let kind = taken.activity_type.map(|kind| kind.name);
+        assert_eq!(kind.as_deref(), Some(resolve), "the attempt taken");
+    }
     case.worker = Some(case.start("worker", &WORKER));
 
-    let first = case.instruction(id, "noor", duty_due).await;
+    let file = format!("assignments/noor/{id}.md");
+    while !case.path(&file).is_file() {
+        let said = fs::read_to_string(case.path("request.log")).unwrap_or_default();
+        let said = said.split(';').next().unwrap();
+        assert!(!said.contains(": failed at"), "{said}");
+        assert!(Instant::now() < duty_due, "{file} is not there in time");
+        tokio::time::sleep(POLL).await;
+    }
+    let first = fs::read_to_string(case.path(&file)).expect("read the instruction");
     assert!(first.contains("- authority: 1\n"), "{first}");
     case.answer_as(id, "noor", 1, until).await;
     let status = request.wait(until).await;

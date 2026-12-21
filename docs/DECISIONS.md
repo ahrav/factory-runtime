@@ -441,6 +441,8 @@ successor in the same step, as a held duty's first task there does. A
 resolution that finds no holder, or a worker given no file, fails the update
 at once at `assignment`, with no second attempt: no holder can answer, and
 waiting changes nothing.
+Any other end of an attempt is tried again to the request's deadline, in
+attempts of 5 seconds and with no count of attempts.
 
 The worker takes an optional `--holders <file>`, read by the request's rules
 as the README states its form. It reads the file once, at its start, ahead of

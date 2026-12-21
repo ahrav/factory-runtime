@@ -25,8 +25,8 @@
 //!
 //! The application has one attempt: an applier that failed, or that the worker stopped at its
 //! attempt's timeout, can have changed the target in part, so a timeout or an applier failure
-//! fails the application. Resolving an address, laying an instruction, verifying and replying
-//! have three attempts each; a resolution that finds no holder takes no second attempt. An
+//! fails the application. Laying an instruction, verifying and replying have three attempts
+//! each; the resolution tries to the request's deadline, and a miss takes no second attempt. An
 //! action that the record no longer names is left to run, and its end counts for nothing.
 //!
 //! The worker kills the process group of an applier or a verifier that runs to its attempt's
@@ -66,7 +66,7 @@ pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
 /// `Activities::verify` stop their command at it, counted from the command's start.
 const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
-/// `resolve`, `assign`, `verify`, and `reply` share this attempt limit.
+/// `assign`, `verify`, and `reply` share this attempt limit.
 const ACTIVITY_ATTEMPTS: u32 = 3;
 const APPLY_ATTEMPTS: u32 = 1;
 
@@ -371,9 +371,28 @@ fn begin<'a>(
             })
         }
         Open::Resolve => {
-            let options = options(RESOLVE_TIMEOUT, ACTIVITY_ATTEMPTS);
+            // The tries end with the request's deadline, with no maximum of attempts. The
+            // request's timer counts to the same moment from this task, so the history can hold
+            // its firing and the resolution's timeout in either order; the task that takes either
+            // reads the request's deadline ahead of its ends, and the request's timer ends it.
+            let left = ctx.state(|s| {
+                let r = s.record.as_ref().ok()?;
+                let due = r.accepted_at() + Duration::from_secs(r.request().deadline_seconds());
+                due.duration_since(at).ok()
+            });
+            let timeouts = temporalio_sdk::ActivityCloseTimeouts::ScheduleAndStartToClose {
+                schedule_to_close: left.unwrap_or_default(),
+                start_to_close: RESOLVE_TIMEOUT,
+            };
+            let options = ActivityOptions::with_close_timeouts(timeouts).build();
             let resolved = ctx.execute_activity(Activities::resolve, file, options);
-            Box::pin(async move { Ok(Event::Resolved(resolved.await.ok())) })
+            Box::pin(async move {
+                Ok(match resolved.await {
+                    // Out of time: the request's deadline closes the assignment, not a miss.
+                    Err(e) if e.as_timeout().is_some() => Event::Due(record::Deadline::Request),
+                    ended => Event::Resolved(ended.ok()),
+                })
+            })
         }
         Open::Apply => {
             let options = options(ACTIVITY_TIMEOUT, APPLY_ATTEMPTS);

@@ -139,8 +139,8 @@ no answer or transfer counts meanwhile, and nothing else starts. The resolution 
 and the successor of version 1, and the instruction is laid for that holder; a resolution that
 returns at or behind the duty's deadline hands the duty to the successor in the same step. Where
 the file names no holder of the address, or the worker was given no file, the update fails at
-once at `assignment`, well inside its deadlines. The resolution has up to 3 attempts of 5
-seconds each, a working value: an attempt that a lost worker held ends at its 5 seconds, and the
+once at `assignment`, well inside its deadlines. The resolution tries to the request's deadline in
+attempts of 5 seconds, a working value: one that a lost worker held ends at its 5 seconds, and the
 engine's next attempt goes to the next worker that polls, behind the engine's retry interval.
 
 The holders file is one JSON object of `version` 0, read by the request's rules: the version
