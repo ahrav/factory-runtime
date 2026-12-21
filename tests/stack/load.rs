@@ -8,41 +8,20 @@ use factory_runtime::update::record::{self, Event, Record};
 /// How long the read-out's query is given to reach the server ahead of the worker's start.
 const QUERY_WAIT: Duration = Duration::from_secs(2);
 
-/// Waits until the owner's laying has ended and the update's history ends on a completed task,
-/// so that the worker holds no task of the update.
-async fn idle(case: &Case, id: &str, until: Instant) {
-    let handle = case.client.get_workflow_handle::<DashboardUpdate>(id);
-    loop {
-        let history = handle.fetch_history(WorkflowFetchHistoryOptions::default());
-        let events = history.into_events().await.expect("read the history");
-        let kinds: Vec<EventType> = events.iter().map(HistoryEvent::event_type).collect();
-        let laid = kinds.contains(&EventType::ActivityTaskCompleted);
-        if laid && kinds.last() == Some(&EventType::WorkflowTaskCompleted) {
-            return;
-        }
-        assert!(Instant::now() < until, "the worker read no laying in time");
-        tokio::time::sleep(POLL).await;
-    }
-}
-
 /// With no worker running and the owner's answer sent, one `record` asks for the read-out into
 /// `record.json`, where `standing` stands or nothing, and a worker starts on the open task. The
 /// update completes in the owner's name; the reader ends at status 1 with the size refusal
 /// alone, and its output is as it was. The answer's bytes are counted by hand on the record
-/// behind that task: its read-out between two quotes, each quote, backslash and line end twice.
+/// behind the task's `events`: its read-out in two quotes, a quote, backslash or line end twice.
 async fn refused_read(
     mut case: Case,
     mut request: Process,
-    laid: bool,
+    events: Vec<Event>,
     standing: Option<&str>,
     until: Instant,
 ) {
     let accepted = Request::read(&case.path("request.json")).expect("the request reads");
     let (id, at) = (accepted.id().to_owned(), SystemTime::UNIX_EPOCH);
-    let (name, mut events) = ("ada".to_owned(), vec![Event::Answer("ada".to_owned())]);
-    if laid {
-        events.push(Event::Laid { name, ok: true });
-    }
     let read = record::task(Record::accept(accepted, at), events, at).read_out();
     let bytes = 2 + read.len() + read.matches(['"', '\\', '\n']).count();
     if let Some(text) = standing {
@@ -82,13 +61,11 @@ async fn a_read_out_on_the_task_of_the_owners_answer_leaves_the_update_to_comple
     let (_, deadline) = case.deadlines();
     let (request, started, _) = case.request();
     let until = started + deadline;
-    case.accepted(id, until).await;
-    idle(&case, id, until).await;
-    let mut worker = case.worker.take().expect("the case's worker");
-    worker.terminate();
-    assert!(worker.wait(until).await.success(), "the worker's end");
+    driver::stop_idle_worker(&mut case, id, until).await;
     assert!(case.answer(id, "ada", until).await.success());
-    refused_read(case, request, true, Some("an earlier record\n"), until).await;
+    let (name, answer) = ("ada".to_owned(), Event::Answer("ada".to_owned()));
+    let events = vec![Event::Laid { name, ok: true }, answer];
+    refused_read(case, request, events, Some("an earlier record\n"), until).await;
 }
 
 /// The read meets the first task, where the owner's answer waits with the start, and nothing
@@ -106,5 +83,6 @@ async fn a_read_out_on_the_first_task_beside_a_waiting_answer_leaves_the_update_
     let until = started + deadline;
     case.accepted(id, until).await;
     assert!(case.answer(id, "ada", until).await.success());
-    refused_read(case, request, false, None, until).await;
+    let events = vec![Event::Answer("ada".to_owned())];
+    refused_read(case, request, events, None, until).await;
 }

@@ -9,12 +9,15 @@
 //! Group 2, the times: the formatter against instants worked by hand, leap days, a century that
 //! is no leap year, the first and the last day of each month, the last millisecond of a year and
 //! a moment ahead of 1970 among them. Rejects wrong calendar arithmetic.
+//!
+//! Group 3, the cap on the read-out as the query's answer: the handler's boundary, in the bytes
+//! of the answer as it travels. Rejects an answer with no cap and a cap on another measure.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use factory_runtime::update::record::{self, Event, Reading, Record};
 use factory_runtime::update::{rfc3339, Request, RequestFile};
-use factory_runtime::workflow::answer;
+use factory_runtime::workflow::capped;
 
 /// The request's text, one line, as its file holds it.
 const TEXT: &str = r#"{"version": 0, "id": "form-1", "target": "board", "change": "Add a row", "owner": "ada", "successor": "lin", "duty_deadline_seconds": 20, "deadline_seconds": 120, "result": "result.json"}"#;
@@ -311,9 +314,10 @@ fn a_moment_reads_as_rfc_3339_in_utc_to_the_millisecond() {
 }
 
 /// Group 3, the answer's cap of 1,048,576 bytes, each size worked by hand: a text travels as a
-/// JSON string, itself between two quotes, with two bytes for each quote character in it. An
-/// answer at the cap is the text; one byte above it, the query's refusal with both figures.
-/// Rejects an answer with no cap, and a cap on the text's own length: the last is half the cap.
+/// JSON string, itself between two quotes, with two bytes for each quote character and for each
+/// `é` in it. An answer at the cap is the text; one byte above it, the query's refusal with both
+/// figures. Rejects an answer with no cap, and a cap on the text's own bytes or characters: the
+/// text of quotes holds half the cap's bytes, and the text of `é` half the cap's characters.
 #[test]
 fn an_answer_at_the_cap_is_given_and_one_encoded_byte_above_it_is_refused() {
     const CAP: usize = 1_048_576;
@@ -322,12 +326,14 @@ fn an_answer_at_the_cap_is_given_and_one_encoded_byte_above_it_is_refused() {
         ("x".repeat(CAP - 1), CAP + 1),
         ("\"".repeat(CAP / 2 - 1), CAP),
         ("\"".repeat(CAP / 2 - 1) + "x", CAP + 1),
+        ("é".repeat(CAP / 2 - 1), CAP),
+        ("é".repeat(CAP / 2 - 1) + "x", CAP + 1),
     ];
     for (text, bytes) in texts {
         let refusal = format!(
             "the record's encoded answer holds {bytes} bytes, above the cap of {CAP} bytes"
         );
-        let (given, refused) = (answer(text.clone()), bytes > CAP);
+        let (given, refused) = (capped(text.clone()), bytes > CAP);
         let expected = if refused { Err(refusal) } else { Ok(text) };
         assert!(given == expected, "at {bytes} bytes: {:?}", given.err());
     }

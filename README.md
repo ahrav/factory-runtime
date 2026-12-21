@@ -124,7 +124,7 @@ target for a pinned release. Until then every result reads `live_adoption` as `p
 `record` writes the update's record whole at the file `--out` names, as one JSON object of
 `version` 0, while the update runs and after it ends. The record is the workflow's own state in
 Temporal, which a query of the workflow returns as it stands: the command keeps no copy, and
-reading a record changes nothing in the update and grants no use of the runtime. It writes a new
+reading a record changes nothing in the record and grants no use of the runtime. It writes a new
 file beside `--out` and renames it into place, so it replaces a file that stands there and keeps
 that file's access bits and, where the caller may give it, its group; a group it cannot give has
 no more access than others, and neither set-ID bits nor an ACL are carried. It ends at status 0
@@ -132,10 +132,13 @@ once the file stands. A link at `--out` is replaced by a file with its target's 
 that is no regular file is refused. Where the server knows no update of that id it ends above
 status 0 at once; where no worker answers the query within its call timeout of 15 seconds it ends
 above status 0 then; in both cases it writes nothing. A record whose answer, the record as one
-JSON string, holds more than 1,048,576 bytes cannot be read out: `record` ends at status 1 with
-that size and the cap and writes nothing, and the update goes on. A field that holds nothing is
-left out, every time is RFC 3339 in UTC to the millisecond, and every list keeps the order of its
-events:
+JSON string, holds more than 1,048,576 bytes cannot be read out: where the refusal reaches
+`record`, it ends at status 1 with that size and the cap and writes nothing. A read that meets an
+open task of the update travels, answer or refusal, in that task's message to the server, and the
+update goes on where its own commands leave that room in a message of the pinned stack, which
+takes 4 MiB a message and buffers one query for an update; `docs/DECISIONS.md` gives the sizes
+as measured. A field that holds nothing is left out, every time is RFC 3339 in UTC to the
+millisecond, and every list keeps the order of its events:
 
 - `request`: the accepted request as the runtime carries it, its file's path and text.
 - `accepted_at`: the workflow's start time as the engine recorded it; both deadlines count from

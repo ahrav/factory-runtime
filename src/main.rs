@@ -204,7 +204,8 @@ async fn answer(id: &str, name: &str) -> Result<ExitCode, String> {
 /// over the file that stood there otherwise.
 /// Where the server knows no such id, where no worker answers within `RECORD_TIMEOUT`, or where
 /// the update refused its request or its record's answer is above the workflow's `READ_OUT_CAP`,
-/// it ends above status 0, in the last two cases with the handler's words, and writes nothing.
+/// it ends above status 0 and writes nothing. The server's message of an invalid argument, the
+/// handler's refusal where the query failed, is printed as it stands.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let name = out.file_name().ok_or("the --out path names no file")?;
     let client = connect().await?;
@@ -214,6 +215,8 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
         .await
         .map_err(|_| format!("no worker gave the record of request {id} in {RECORD_TIMEOUT:?}"))?
         .map_err(|e| match &e {
+            // A failed query reaches the client as an invalid argument with the handler's
+            // message; the server's own refusal of a query's arguments is printed bare as well.
             WorkflowQueryError::Rpc(failed) if failed.code() == Code::InvalidArgument => {
                 format!("no record of request {id}: {}", failed.message())
             }
