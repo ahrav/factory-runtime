@@ -45,7 +45,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use factory_runtime::update::record::{
@@ -132,6 +132,45 @@ fn acts() -> [Acted; 5] {
         Acted::Unknown(LOST.to_owned()),
     ]
 }
+/// `path` as the entry `number` brings it: a file of that entry's own.
+fn numbered(path: &Path, number: usize) -> PathBuf {
+    let file = path.file_name().expect("a file");
+    path.with_file_name(format!("attempt-{number}")).join(file)
+}
+
+/// The path that [`numbered`] made of, with no entry's number.
+fn unnumbered(path: &Path) -> PathBuf {
+    let file = path.file_name().expect("a file");
+    let entry = path.parent().expect("an entry's directory");
+    entry.with_file_name(file)
+}
+
+/// The end `ended` as the install or the application of the entry `number` brings it: with
+/// evidence of that entry's own, so one entry's end cannot pass for another's.
+fn own_act(ended: Acted, number: usize) -> Acted {
+    match ended {
+        Acted::Completed(path) => Acted::Completed(numbered(&path, number)),
+        Acted::Refused(path) => Acted::Refused(numbered(&path, number)),
+        Acted::Failed(Some(path)) => Acted::Failed(Some(numbered(&path, number))),
+        other => other,
+    }
+}
+
+/// The end `ended` as the read of the entry `number` brings it: with evidence and a revision
+/// of that entry's own.
+fn own_read(ended: Read, number: usize) -> Read {
+    let own = |read: Reading| Reading {
+        evidence: numbered(&read.evidence, number),
+        revision: read.revision.map(|revision| format!("{revision}-{number}")),
+        found: read.found,
+    };
+    match ended {
+        Read::Passed(read) => Read::Passed(own(read)),
+        Read::Failed(Some(read)) => Read::Failed(Some(own(read))),
+        other => other,
+    }
+}
+
 /// The record's read-out as JSON.
 fn read_out(record: &Record) -> Value {
     serde_json::from_str(&record.read_out()).expect("the read-out is one JSON object")
@@ -237,7 +276,8 @@ fn laid(name: &str, version: u64, ok: bool) -> Event {
     }
 }
 
-/// The ends an engine can deliver for `action`; an awaited answer has none of its own.
+/// The ends an engine can deliver for `action`, an install's, an application's and a read's
+/// each with what that entry alone brings; an awaited answer has none of its own.
 fn ends_of(action: &Open) -> Vec<Event> {
     match action {
         Open::Timer { deadline, .. } => vec![Event::Due(*deadline)],
@@ -245,19 +285,19 @@ fn ends_of(action: &Open) -> Vec<Event> {
         Open::Install { number, .. } => acts()
             .map(|ended| Event::Installed {
                 number: *number,
-                ended,
+                ended: own_act(ended, *number),
             })
             .to_vec(),
         Open::Apply { number, .. } => acts()
             .map(|ended| Event::Applied {
                 number: *number,
-                ended,
+                ended: own_act(ended, *number),
             })
             .to_vec(),
         Open::Verify { number, .. } => reads()
             .map(|ended| Event::Verified {
                 number: *number,
-                ended,
+                ended: own_read(ended, *number),
             })
             .to_vec(),
         Open::Reply { .. } => [true, false].map(|ok| Event::Replied { ok }).to_vec(),
@@ -323,18 +363,19 @@ fn alphabet(entries: usize) -> Vec<Event> {
         .chain(lays)
         .chain([reply]);
     let passed = (1..=entries + 1).flat_map(|number| {
+        let returned = own_act(Acted::Completed(application()), number);
         [
             Event::Installed {
                 number,
-                ended: Acted::Completed(application()),
+                ended: returned.clone(),
             },
             Event::Applied {
                 number,
-                ended: Acted::Completed(application()),
+                ended: returned,
             },
             Event::Verified {
                 number,
-                ended: reads()[0].clone(),
+                ended: own_read(reads()[0].clone(), number),
             },
         ]
     });
@@ -1676,8 +1717,19 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
     let mut results: Vec<Ended> = Vec::new();
     let mut applications = 0;
     for (record, _, rules, _) in &nodes {
-        if let Some(ended) = record.result().filter(|ended| !results.contains(ended)) {
-            results.push(ended.clone());
+        // A result names its read's evidence, which the walk numbers by its entry.
+        let ended = record.result().map(|ended| match ended.clone() {
+            Ok(read) => Ok(unnumbered(&read)),
+            Err((stage, Some(Stated::Applied(read)))) => {
+                Err((stage, Some(Stated::Applied(unnumbered(&read)))))
+            }
+            Err((stage, Some(Stated::Absent(read)))) => {
+                Err((stage, Some(Stated::Absent(unnumbered(&read)))))
+            }
+            other => other,
+        });
+        if let Some(ended) = ended.filter(|ended| !results.contains(ended)) {
+            results.push(ended);
         }
         let applied = rules.actions.iter().filter(|e| e.kind == "apply").count();
         applications = applications.max(applied);
