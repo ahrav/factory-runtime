@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "instructions": "leads",
+  "limits": [
+    {
+      "scope": "dashboards",
+      "responsibility": "build-report",
+      "leads_at_most": 1,
+      "held_at_most": 1,
+      "spare_seconds": 3153600000
+    }
+  ]
+}
