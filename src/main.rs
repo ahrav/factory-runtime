@@ -1,5 +1,5 @@
 //! The binary `factory-runtime`: the worker, the request, the answer, the transfer and the record
-//! of one dashboard update.
+//! of one dashboard update, and the change and the read-out of a namespace's allocation.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -9,11 +9,16 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use factory_runtime::allocation::record::standing;
+use factory_runtime::allocation::Limits;
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
-use factory_runtime::update::{modes, FormatError, Holders, Outcome, Request, UpdateResult};
+use factory_runtime::update::{
+    modes, read_text, FormatError, Holders, Outcome, Request, UpdateResult,
+};
 use factory_runtime::workflow::{
-    self, Activities, DashboardUpdate, Transfer, Transferred, HEARTBEAT_INTERVAL, TASK_QUEUE,
+    self, Activities, Allocation, Change, DashboardUpdate, Sent, Standing, Transfer, Transferred,
+    HEARTBEAT_INTERVAL, TASK_QUEUE,
 };
 use temporalio_client::errors::{WorkflowQueryError, WorkflowUpdateError};
 use temporalio_client::tonic::Code;
@@ -31,12 +36,20 @@ const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 /// default, and no lower bound on every call.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// A working value: how long `allocate` waits in all for its change's end, and `allocation` for a
+/// worker's read-out.
+const ALLOCATION_TIMEOUT: Duration = Duration::from_secs(15);
+/// The line of an allocation that ended: its run closed, and no change starts it again.
+const ENDED: &str = "the allocation of this namespace has ended";
+
 const USAGE: &str = "usage:
   factory-runtime worker --apply <command> --verify <command> [--holders <file>]
   factory-runtime request <file>
   factory-runtime answer --request <id> --as <name> [--authority <n>]
   factory-runtime transfer --request <id> --to <name> --expect <n>
   factory-runtime record --request <id> --out <file>
+  factory-runtime allocate --file <f> --expect <n>
+  factory-runtime allocation --out <file>
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names. Each
 command of the worker is split into words at blank space and started with no shell. Each run of
 the applier or the verifier is one attempt of up to 60 seconds with a heartbeat each second and
@@ -50,7 +63,11 @@ unknown end that no install fenced. On SIGTERM, SIGINT or SIGHUP the worker take
 waits for its running activities and ends at status 0. `transfer` ends at 0 where the record took
 the next version and its holder, at 1 where the update refused it, and at 3 with no connection or
 no outcome in 15 seconds. `record` writes the update's record as a worker returns it, and waits
-up to 15 seconds for one. The worker reads the holders file once,
+up to 15 seconds for one. `allocate` sends the limits' file <f> as a change of the namespace's
+allocation that expects its version <n>, and ends at 0 where the allocation stands at n+1 with
+the file's limits, at 1 where it stands at another version or has ended, and at 3 where it still
+stands at n or no value came in 15 seconds. `allocation` writes the allocation's read-out, and
+waits up to 15 seconds for one. The worker reads the holders file once,
 at its start, and resolves from it the address of a request that names no owner and successor.";
 
 #[tokio::main]
@@ -79,6 +96,10 @@ async fn main() -> ExitCode {
             transfer(id, name, n).await
         }
         (["record", "--request", id, "--out", out], _) => record(id, Path::new(out)).await,
+        (["allocate", "--file", file, "--expect", _], Some(n)) => {
+            allocate(Path::new(file), n).await
+        }
+        (["allocation", "--out", out], _) => allocation(Path::new(out)).await,
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -126,6 +147,8 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let options = WorkerOptions::new(TASK_QUEUE)
         .register_workflow::<DashboardUpdate>()
         .map_err(|e| format!("the workflow did not register: {e}"))?
+        .register_workflow::<Allocation>()
+        .map_err(|e| format!("the allocation did not register: {e}"))?
         .register_activities(Activities::new(apply, verify, holders))
         // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
         .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
@@ -315,6 +338,73 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
         ));
     }
     replace(out, name, request.result(), &text).map(|()| ExitCode::SUCCESS)
+}
+
+/// Sends the limits' file `file` as a change of the namespace's allocation that expects the
+/// version `expect`, then reads the record once by the read-out's query, all inside
+/// `ALLOCATION_TIMEOUT`. It reads the file by the limits' reader ahead of any call and ends at
+/// status 1 with the reader's words where the reader refuses it. It ends at 0 where the record
+/// stands at `expect` + 1 with the file's limits, so the same command again returns the version
+/// it set; at 3 where it still stands at `expect` or no value was read; and at 1 otherwise, where
+/// it stands at another version, with no allocation read as version 0, or has ended.
+async fn allocate(file: &Path, expect: u64) -> Result<ExitCode, String> {
+    let (path, text) = read_text(file).map_err(|e| located(file, e))?;
+    let limits = Limits::parse(&path, &text).map_err(|e| located(file, e))?;
+    let target = Target::from_env().map_err(|e| e.to_string())?;
+    let change = Change { path, text, expect };
+    let ended = tokio::time::timeout(ALLOCATION_TIMEOUT, async {
+        let client = target.connect().await.ok()?;
+        // A change the engine refused leaves the read to say why: no allocation or an ended one.
+        let sent = workflow::send_change(&client, &change).await;
+        (sent != Sent::Unknown).then_some(())?;
+        Some(workflow::read_allocation(&client).await)
+    });
+    let version = match ended.await.ok().flatten() {
+        Some(Standing::Read(text)) => match standing(&text, &limits) {
+            Some((version, true)) if Some(version) == expect.checked_add(1) => {
+                println!("allocation: version {version}");
+                return Ok(ExitCode::SUCCESS);
+            }
+            Some((version, _)) => Some(version),
+            None => None,
+        },
+        Some(Standing::None) => Some(0),
+        Some(Standing::Ended) => return Err(ENDED.to_owned()),
+        Some(Standing::Unknown) | None => None,
+    };
+    match version {
+        Some(version) if version != expect => Err(format!(
+            "expected version {expect}, the allocation stands at version {version}"
+        )),
+        _ => {
+            eprintln!(
+                "factory-runtime: no outcome in {ALLOCATION_TIMEOUT:?}; \
+                 the same command again or allocation settles it"
+            );
+            Ok(ExitCode::from(3))
+        }
+    }
+}
+
+/// Writes the read-out of the namespace's allocation at `out`, as `record` writes a duty's, and
+/// ends at 0 once the file stands. Where no allocation stands, where it has ended, and where no
+/// worker answers within `ALLOCATION_TIMEOUT`, it ends at status 1 with one line of its own and
+/// writes nothing.
+async fn allocation(out: &Path) -> Result<ExitCode, String> {
+    let name = out.file_name().ok_or("the --out path names no file")?;
+    let client = connect().await?;
+    let read = tokio::time::timeout(ALLOCATION_TIMEOUT, workflow::read_allocation(&client));
+    match read.await {
+        Ok(Standing::Read(text)) => {
+            replace(out, name, Path::new(""), &text).map(|()| ExitCode::SUCCESS)
+        }
+        Ok(Standing::None) => Err("no allocation stands".to_owned()),
+        Ok(Standing::Ended) => Err(ENDED.to_owned()),
+        Ok(Standing::Unknown) => Err("the engine gave no read-out of the allocation".to_owned()),
+        Err(_) => Err(format!(
+            "no worker gave the allocation in {ALLOCATION_TIMEOUT:?}"
+        )),
+    }
 }
 
 /// How many lookups [`replace`] makes of `out`, where an entry comes to stand behind each.

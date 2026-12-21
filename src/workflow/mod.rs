@@ -42,8 +42,12 @@
 //! command's own process alone.
 
 mod activities;
+mod allocation;
 
 pub use activities::Activities;
+pub use allocation::{
+    read_allocation, send_change, Allocation, Change, Sent, Standing, ALLOCATION_ID,
+};
 
 use std::error::Error;
 use std::future::{poll_fn, Future};
@@ -104,19 +108,33 @@ pub async fn answer(
     if let Some(n) = authority {
         input["authority"] = n.into();
     }
-    let payload = Payload {
-        metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
-        data: input.to_string().into_bytes(),
-        ..Default::default()
-    };
     client
         .get_workflow_handle::<DashboardUpdate>(id)
         .signal(
             DashboardUpdate::answer,
-            RawValue::new(vec![payload]),
+            json(&input),
             WorkflowSignalOptions::default(),
         )
         .await
+}
+
+/// `value` as one JSON payload, the form in which the commands send a signal.
+fn json(value: &serde_json::Value) -> RawValue {
+    let payload = Payload {
+        metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
+        data: value.to_string().into_bytes(),
+        ..Default::default()
+    };
+    RawValue::new(vec![payload])
+}
+
+/// The data of `input` where it is one JSON payload; a handler of a signal reads no other form.
+fn json_data(input: &RawValue) -> Option<Vec<u8>> {
+    let [payload] = input.payloads.as_slice() else {
+        return None;
+    };
+    let encoding = payload.metadata.get("encoding").map(Vec::as_slice);
+    (encoding == Some(b"json/plain".as_slice())).then(|| payload.data.clone())
 }
 
 /// A working value: how long one attempt of an activity may run. `Activities::install`,
@@ -265,14 +283,7 @@ impl DashboardUpdate {
     /// payload the SDK takes as a reference to external storage fails ahead of this handler.
     #[signal]
     pub fn answer(&mut self, ctx: &mut SyncWorkflowContext<Self>, input: RawValue) {
-        let json = |payload: &Payload| {
-            let encoding = payload.metadata.get("encoding").map(Vec::as_slice);
-            (encoding == Some(b"json/plain".as_slice())).then(|| payload.data.clone())
-        };
-        let data = match input.payloads.as_slice() {
-            [payload] => json(payload),
-            _ => None,
-        };
+        let data = json_data(&input);
         if let Some(at) = ctx.workflow_time() {
             // Judges the record itself, moved as `update` moves it; a refusal stays as it stood.
             let judged = |record| {

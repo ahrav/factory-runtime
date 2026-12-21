@@ -25,6 +25,8 @@ mod support;
 
 #[path = "stack/address.rs"]
 mod address;
+#[path = "stack/allocation.rs"]
+mod allocation;
 #[path = "stack/driver.rs"]
 mod driver;
 #[path = "stack/effect.rs"]

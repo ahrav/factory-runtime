@@ -122,18 +122,7 @@ impl Record {
                     at: rfc3339(at),
                 })
                 .collect(),
-            requested: self.requested.as_ref().map(|limits| Requested {
-                instructions: limits.instructions(),
-                limits: (limits.entries())
-                    .map(|((scope, responsibility), limit)| Entry {
-                        scope,
-                        responsibility,
-                        leads_at_most: limit.leads_at_most,
-                        held_at_most: limit.held_at_most,
-                        spare_seconds: limit.spare_seconds,
-                    })
-                    .collect(),
-            }),
+            requested: self.requested.as_ref().map(Requested::of),
             actual: (actual.into_iter())
                 .map(|((scope, responsibility), holders)| Key {
                     scope,
@@ -239,6 +228,32 @@ struct Requested<'a> {
     instructions: &'a Path,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     limits: Vec<Entry<'a>>,
+}
+
+impl<'a> Requested<'a> {
+    fn of(limits: &'a Limits) -> Self {
+        Requested {
+            instructions: limits.instructions(),
+            limits: (limits.entries())
+                .map(|((scope, responsibility), limit)| Entry {
+                    scope,
+                    responsibility,
+                    leads_at_most: limit.leads_at_most,
+                    held_at_most: limit.held_at_most,
+                    spare_seconds: limit.spare_seconds,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The standing version that the read-out `text` states, with whether the limits it states are
+/// `limits`, compared as [`Record::read_out`] writes both; none where `text` is no read-out.
+pub fn standing(text: &str, limits: &Limits) -> Option<(u64, bool)> {
+    let out: serde_json::Value = serde_json::from_str(text).ok()?;
+    let version = out.get("allocation_version")?.as_u64()?;
+    let requested = serde_json::to_value(Requested::of(limits)).ok()?;
+    Some((version, out.get("requested") == Some(&requested)))
 }
 
 /// One key's limits.
