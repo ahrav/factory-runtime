@@ -322,8 +322,8 @@ if [ -n "${FACTORY_RUNTIME_REPLAY_BASE:-}" ]; then
 elif ! command -v git >/dev/null; then
     step "the two-build runs did not run: git is not on the PATH"
 elif ! top=$(git rev-parse --show-toplevel 2>/dev/null) || [ ! "$top" -ef "$repo" ]; then
-    [ ! -e "$repo/.git" ] ||
-        fail "the tree holds .git, and git reads it as the top level of no repository"
+    [ ! -e "$repo/.git" ] || fail "the tree holds .git, and git reads it as the top level of no" \
+        "repository (git: $(git rev-parse --show-toplevel 2>&1 | head -n 1))"
     step "the two-build runs did not run: the tree is the top level of no repository"
 elif ! earlier=$(git rev-parse --verify -q 'HEAD^1^{commit}'); then
     step "the two-build runs did not run: HEAD has no first parent in this clone"

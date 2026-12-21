@@ -384,6 +384,7 @@ fn run(case: &str, trace: bool) -> Run {
             fs::remove_file(world.dir.join("share/extension/btree_gin.control")).expect("no file");
         }
         "fetch" | "fetched" => fs::rename(&world.archive, &fetched).expect("an empty cache"),
+        "dot-git" => fs::create_dir(world.dir.join("tree/.git")).expect("a .git"),
         _ => {}
     }
     if case == "archive" || case == "fetched" {
@@ -520,6 +521,7 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("fetched", 1, "is not at its pinned sha256", false, 0),
         ("archive", 1, "is not at its pinned sha256; it is removed", false, 0),
         ("replay-base", 1, "FACTORY_RUNTIME_REPLAY_BASE is set, and the tree is the top level of no repository", false, 1),
+        ("dot-git", 1, "the tree holds .git, and git reads it as the top level of no repository (git: )", false, 1),
     ];
     for (case, status, line, started, cached) in cases {
         let run = run(case, false);

@@ -34,10 +34,12 @@ directory of its own: each build alone, and the two crossings, in which the firs
    by SIGKILL and the update's sticky task queue is reset through the client, so the server hands
    the next task to the workflow's own queue with the whole history.
 4. A second worker starts, its build's `answer` sends the owner's answer, and `request` ends
-   inside 20 seconds of its start, the shipped request's duty deadline (a working value).
+   inside the request's duty deadline from its start, 20 seconds for the shipped request, which
+   bounds each wait of the run.
 
 At each poll of the history a run fails at its first failed or timed-out workflow task, and
-prints the task's cause and message and the history's rows. Each run shows `request` at status
+prints a failed task's cause and message or a timed-out task's kind of timeout, with the
+history's rows. Each run shows `request` at status
 0; 0 failed and 0 timed-out workflow tasks; the first workflow task behind the stop on the
 workflow's own queue, which holds that the second worker replayed the whole history, the first
 build's answer in it; a `completed` result in the owner's name; and the request's line once in
@@ -54,7 +56,7 @@ history's first event. A timer whose sum is no whole number of seconds, to the n
 the reading with the timer named. The list names no timer by its id or its order and compares no
 start-to-fire times: two runs whose tasks start at other moments, and whose start-to-fire times
 differ by as much, read one timer equal, and two timers started in the other order read apart.
-Its rules are plain tests on rows written by hand.
+Its rules are plain tests on rows written by hand, and the reader's on events written by hand.
 
 ### Why the pair is the upgrade and the rollback
 
