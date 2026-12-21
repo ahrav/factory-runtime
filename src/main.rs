@@ -441,8 +441,8 @@ fn no_hold(request: &Request) -> String {
 /// asks the server, in this namespace, whether the holder's update is open, and says that the
 /// holder holds the path while its update is open, or paused; that its update ended, with the file
 /// to remove once no update writes at the path; that the server does not know the id, with the
-/// same step; or, where no connection or no answer came, or a status this build does not name,
-/// that the server gave no word of the holder's update.
+/// same step; or, where no connection or no answer came within `REPLY_MARGIN`, or a status this
+/// build does not name, that the server gave no word of the holder's update.
 async fn held_elsewhere(request: &Request, holder: &str) -> String {
     let (id, file, path) = (request.id(), request.hold(), request.result());
     let (file, path) = (file.display(), path.display());
@@ -450,7 +450,8 @@ async fn held_elsewhere(request: &Request, holder: &str) -> String {
     let status = match connect().await {
         Ok(client) => {
             let handle = client.get_workflow_handle::<DashboardUpdate>(holder);
-            Some(handle.describe(WorkflowDescribeOptions::default()).await)
+            let described = handle.describe(WorkflowDescribeOptions::default());
+            tokio::time::timeout(REPLY_MARGIN, described).await.ok()
         }
         Err(_) => None,
     };
