@@ -255,8 +255,10 @@ deliveries that led there. The model counts the four states and five kinds of st
 explicit transfer, one by the deadline's handoff, the install's return, a close, and a fixed
 result. Behind the walk of every order of events a count of 0 fails by name, so a walk with no
 explicit transfer fails though its handoff reaches `moving`. Plain tests hold the model's own
-steps on read-outs written by hand: an allowed step of each kind, a step against each statement
-refused by that statement's name, a state outside the four, and a count of 0.
+steps on read-outs written by hand: an allowed step of each kind, and, for each refusal the
+model states and each condition of it, a step that the model refuses by that statement's name
+and that reason, a read-out that fits no state among them, and a count of 0. A step that
+passes, or that another check refuses, fails the test with its label.
 
 The counts do not show a version superseded while it moves, the order of two events of one
 task, or which schedule was held. Beside each, what one read-out shows: every version carries
