@@ -129,7 +129,10 @@ impl std::error::Error for RunError {}
 /// [`Failure::evidence`] are absolute.
 ///
 /// Each directory the runner creates takes the mode `dirs`, and `instruction.md` and
-/// `output.log` the mode `files`, in the create call; [`modes`](super::modes) gives a request's.
+/// `output.log` the mode `files`, in the create call and as the caller hands them: the kernel
+/// masks them by the umask, but not under a default ACL of the parent, so a caller hands modes
+/// with no bit it masks, as [`modes`](super::modes) gives a request's. The runner creates in
+/// its directories and reads its files back, so `dirs` keeps owner `rwx` and `files` owner read.
 ///
 /// The command starts with the caller's environment but for `TEMPORAL_ADDRESS` and
 /// `TEMPORAL_NAMESPACE`, the caller's connection to the engine, which no command receives.
