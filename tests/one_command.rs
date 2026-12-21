@@ -601,6 +601,21 @@ fn run_given(case: &str) -> Run {
     world.end(command)
 }
 
+/// A first word that starts with `-` is refused as no command's name, behind the stack's
+/// start and ahead of `setsid`, which would take it as an option of its own: the script ends at
+/// status 1 on the refusal and leaves nothing. Rejects a seam that hands `setsid` the word,
+/// whose `--version` ends the script at status 0 with no command run.
+#[test]
+fn a_command_given_whose_first_word_starts_with_a_dash_is_refused() {
+    let world = world("given-option");
+    let command = world.start("pass", false, &["--version"]);
+    let run = world.end(command);
+    assert_eq!(run.status.code(), Some(1), "{}", run.output);
+    let refusal = "check.sh: the command --version starts with -, which no command's name does";
+    assert_eq!(last_line(&run), refusal);
+    left_nothing("an option given", &run, 1);
+}
+
 /// The last line of the script's own in the output of `run`.
 fn last_line(run: &Run) -> &str {
     let own = |line: &&str| line.starts_with("check.sh: ");

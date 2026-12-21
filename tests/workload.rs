@@ -890,7 +890,17 @@ fn a_report_gives_each_figure_over_its_runs_and_of_the_host_its_shape_alone() {
     let dir = TempDir::new();
     let lines = [30.0, 10.0, 20.0].map(|p95| run_line(2.0, json!({"latency_p95_ms": p95})));
     let head = arm(&dir, "head", &lines);
-    let report = reported(&head, &["--runs", "3", "--rate", "2"]).expect("a report");
+    let args = [
+        "--runs",
+        "3",
+        "--rate",
+        "2",
+        "--seconds",
+        "7",
+        "--example",
+        "copy",
+    ];
+    let report = reported(&head, &args).expect("a report");
     assert_eq!(
         row(&report, "started"),
         ["started", "5", "/", "5", "/", "5"]
@@ -898,7 +908,8 @@ fn a_report_gives_each_figure_over_its_runs_and_of_the_host_its_shape_alone() {
     let p95 = ["latency_p95_ms", "10", "/", "20", "/", "30"];
     assert_eq!(row(&report, "latency_p95_ms"), p95);
     let calls = fs::read_to_string(dir.path().join("calls")).expect("the calls");
-    assert_eq!(calls, "head run --scenario load --rate 2\n".repeat(3));
+    let call = "head run --scenario load --rate 2 --seconds 7 --example copy\n";
+    assert_eq!(calls, call.repeat(3));
     let named = report
         .lines()
         .nth(1)
