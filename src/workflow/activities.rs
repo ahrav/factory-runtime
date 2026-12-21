@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use temporalio_macros::activities;
@@ -85,7 +86,13 @@ impl Activities {
         let request = admit(input.file)?;
         let instruction = install_instruction(&request, input.version);
         heartbeating(&ctx, || {
-            run_applier(&self.apply, &request, INSTALL, &instruction)
+            run_applier(
+                &self.apply,
+                &request,
+                INSTALL,
+                &instruction,
+                ACTIVITY_TIMEOUT,
+            )
         })
     }
 
@@ -98,7 +105,7 @@ impl Activities {
         let request = admit(input.file)?;
         let instruction = applier_instruction(&request, input.version);
         heartbeating(&ctx, || {
-            run_applier(&self.apply, &request, APPLY, &instruction)
+            run_applier(&self.apply, &request, APPLY, &instruction, ACTIVITY_TIMEOUT)
         })
     }
 
@@ -112,8 +119,9 @@ impl Activities {
     ) -> Result<Reading, ActivityError> {
         let request = admit(file)?;
         let instruction = verifier_instruction(&request);
+        let limit = ACTIVITY_TIMEOUT;
         heartbeating(&ctx, || {
-            run_stage(&self.verify, &request, VERIFY, &instruction, reading)
+            run_stage(&self.verify, &request, VERIFY, &instruction, limit, reading)
         })
     }
 
@@ -192,7 +200,8 @@ fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatEr
 /// with a retryable failure whose message names the path and that carries no evidence. A run
 /// that wrote no evidence, ran to its limit or failed to run syncs nothing. The command runs in
 /// the worker's working directory, and the stage's directory holds the attempt's files. The
-/// limit, `ACTIVITY_TIMEOUT`, bounds the command alone: the runner stops it there. The syncs
+/// limit `limit`, which the activities give as `ACTIVITY_TIMEOUT`, bounds the command alone: the
+/// runner stops it there. The syncs
 /// behind the command have no bound of their own.
 ///
 /// When the evidence path is a symbolic link, `sync_evidence` returns a `FormatError::io` that
@@ -202,9 +211,10 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
     request: &Request,
     stage: &str,
     instruction: &str,
+    limit: Duration,
     read: impl Fn(PathBuf) -> T,
 ) -> Result<T, ActivityError> {
-    match staged(command, request, stage, instruction)? {
+    match staged(command, request, stage, instruction, limit)? {
         Ok(evidence) => Ok(read(evidence)),
         Err(RunError::Failed(failure)) => {
             let details = failure
@@ -239,8 +249,9 @@ fn run_applier(
     request: &Request,
     stage: &str,
     instruction: &str,
+    limit: Duration,
 ) -> Result<PathBuf, ActivityError> {
-    let (message, ended) = match staged(command, request, stage, instruction)? {
+    let (message, ended) = match staged(command, request, stage, instruction, limit)? {
         Ok(evidence) => return Ok(evidence),
         Err(RunError::Failed(failure)) => {
             let evidence = failure.evidence_written.then(|| failure.evidence.clone());
@@ -262,12 +273,13 @@ fn run_applier(
 
 /// Runs `command` for the stage and syncs the evidence it wrote, as [`run_stage`] states: the
 /// evidence of a run that passed, or the failed run, whose evidence, where it wrote some, synced,
-/// or the run the runner stopped at its limit.
+/// or the run the runner stopped at its limit, `limit`.
 fn staged(
     command: &[String],
     request: &Request,
     stage: &str,
     instruction: &str,
+    limit: Duration,
 ) -> Result<Result<PathBuf, RunError>, ActivityError> {
     let dir = stage_directory(request, stage)?;
     let stood = deepest_standing(request.beside());
@@ -287,7 +299,7 @@ fn staged(
             upto: &stood,
         })
     };
-    match run(command, instruction, &dir, ACTIVITY_TIMEOUT) {
+    match run(command, instruction, &dir, limit) {
         Ok(evidence) => {
             sync_evidence(&evidence)?;
             Ok(Ok(evidence))
@@ -430,6 +442,8 @@ fn lay(path: &Path, own: &dyn Fn(u64) -> String, version: u64) -> Result<(), For
     }
 }
 
+#[cfg(test)]
+mod ends;
 #[cfg(test)]
 mod order;
 

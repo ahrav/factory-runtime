@@ -62,7 +62,7 @@ use temporalio_sdk::{
     WorkflowCancellationToken, WorkflowContext, WorkflowContextView, WorkflowResult,
 };
 
-use crate::update::record::{self, Acted, Event, Open, Read, Record};
+use crate::update::record::{self, Acted, Event, Open, Read, Reading, Record};
 use crate::update::{Request, RequestFile};
 use activities::{Act, Assignment, Reply};
 
@@ -410,15 +410,7 @@ fn begin<'a>(
         } => {
             let verified = ctx.execute_activity(Activities::verify, file, acts(closing));
             Box::pin(async move {
-                let ended = match verified.await {
-                    Ok(reading) => Read::Passed(reading),
-                    Err(error) => match (unreported(&error), reported(&error)) {
-                        (Some(reason), _) | (None, Some(Acted::Unknown(reason))) => {
-                            Read::Unknown(reason)
-                        }
-                        _ => Read::Failed(reported(&error)),
-                    },
-                };
+                let ended = read(verified.await);
                 Ok(Event::Verified { number, ended })
             })
         }
@@ -452,6 +444,20 @@ fn acted(ended: Result<PathBuf, ActivityExecutionError>) -> Acted {
                 Some(Acted::Completed(evidence)) => Acted::Failed(Some(evidence)),
                 reported => reported.unwrap_or(Acted::Failed(None)),
             },
+        },
+    }
+}
+
+/// `read` reads how a read of the verifier ended: what its evidence states where the activity
+/// returned; `unknown` where the engine ended the attempt with no report of the activity's, or
+/// where its failure details carry the runner's stop at its bound; else a failure, with what
+/// its evidence states where the details carry that.
+fn read(ended: Result<Reading, ActivityExecutionError>) -> Read {
+    match ended {
+        Ok(reading) => Read::Passed(reading),
+        Err(error) => match (unreported(&error), reported(&error)) {
+            (Some(reason), _) | (None, Some(Acted::Unknown(reason))) => Read::Unknown(reason),
+            _ => Read::Failed(reported(&error)),
         },
     }
 }

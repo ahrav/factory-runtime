@@ -123,7 +123,7 @@ fn stage(request: &Request, stage: &str, command: &[String], fail: Option<usize>
         read_behind.set(Some(recorder::noted()));
         evidence
     };
-    let ended = run_stage(command, request, stage, "# Stage\n", read);
+    let ended = run_stage(command, request, stage, "# Stage\n", ACTIVITY_TIMEOUT, read);
     let calls = recorder::take();
     let ended = ended.map_err(|error| match error {
         ActivityError::Application(failure) => {
