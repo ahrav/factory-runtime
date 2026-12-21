@@ -62,7 +62,8 @@ struct Read {
 }
 
 impl Judge {
-    /// The judge of the update whose request stands at `root`, with `scratch` its own.
+    /// The judge of the update whose request stands at `root`, read here alone, with `scratch`
+    /// its own.
     pub fn new(root: PathBuf, scratch: PathBuf) -> Judge {
         let request = Request::read(&root.join("request.json")).expect("the request reads");
         let verifier = example("verify.sh");

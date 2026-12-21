@@ -150,6 +150,7 @@ async fn no_crash_state_of_a_recorded_update_breaks_a_rule() {
     fs::write(root.join("request.json"), super::request(id, 20, 60)).expect("the request");
     fs::write(root.join("dashboard/dashboard.md"), DASHBOARD).expect("the target");
     let before = read_tree(&root);
+    let judge = rules::Judge::new(root.clone(), out.join("judge"));
     let namespace = support::namespace(id);
     let _client = support::client(&namespace).await;
     let mut recorder = recorded_worker(&root, &out, &namespace);
@@ -178,7 +179,6 @@ async fn no_crash_state_of_a_recorded_update_breaks_a_rule() {
     let after = read_tree(&root);
 
     let judging = Instant::now();
-    let judge = rules::Judge::new(root, out.join("judge"));
     let record = fs::read_to_string(out.join("record")).expect("read the record");
     let replay = judge.replay(&record, &before, &after);
     let replay = replay.unwrap_or_else(|refused| panic!("the record is refused: {refused}"));
