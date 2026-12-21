@@ -367,6 +367,9 @@ if [ -n "$earlier" ]; then
     step "the earlier build of $earlier, beside HEAD"
     ! git diff --quiet "$earlier" HEAD -- src Cargo.toml Cargo.lock ||
         step "the two builds' src, Cargo.toml and Cargo.lock are equal: the case shows the harness alone"
+    # The record of a build: the commit, the machine and the compiler's version line, one line. The
+    # stage reads one byte past it and its line's end, from a plain file, and compares the whole.
+    record="$earlier ${platform##* } $("$RUSTC" --version)"
     mkdir -p -- "$CACHE"
     # The lock serializes access to $replay from the mark check through the lay, build, and copy.
     exec {lock}>>"$replay.lock"
@@ -386,15 +389,17 @@ if [ -n "$earlier" ]; then
     program=$replay/target/debug/factory-runtime
     # The stage's own copy of the program, which a later run keeps; cargo's output is a cache alone.
     kept=$replay/factory-runtime
+    recorded=$([ -f "$replay/id" ] && [ ! -L "$replay/id" ] &&
+        head -c "$((${#record} + 2))" -- "$replay/id"; echo .)
     built_at=$(now)
-    if [ "$(cat -- "$replay/id" 2>/dev/null)" = "$earlier" ] && [ -f "$kept" ] && [ ! -L "$kept" ]; then
+    if [ "$recorded" = "$record"$'\n.' ] && [ -f "$kept" ] && [ ! -L "$kept" ]; then
         step "the earlier build of $earlier is kept"
     else
         # The list of mounts is read for the whole of $replay ahead of any removal, so a file
         # system mounted at it or below it, at its target directory as well, loses no entry.
         unmounted "$replay" </proc/self/mountinfo ||
             fail "$replay: nothing was removed, since a file system is mounted at it or below it"
-        # $replay/id identifies the archived commit after its build succeeds.
+        # $replay/id records the build once its copy stands.
         rm -f -- "$replay/id"
         rm -f -- "$kept" "$program"
         # {lock}>&- closes the lock's descriptor for each child, so the command's shell alone holds
@@ -421,7 +426,7 @@ if [ -n "$earlier" ]; then
         cp -- "$program" "$partial"
         mv -T -- "$partial" "$kept"
         partial=
-        printf '%s\n' "$earlier" >"$replay/id"
+        printf '%s\n' "$record" >"$replay/id"
         step "the earlier build of $earlier took $(($(now) - built_at))s"
     fi
     cp -- "$kept" "$scratch/earlier-factory-runtime"

@@ -52,6 +52,11 @@ echo "$name $*" >>"$STAND_IN_WORLD/calls"
 [ "$name" = flock ] || ! ls -l "/proc/$$/fd" | grep -q 'replay\.lock$' ||
     echo "$name holds the lock" >>"$STAND_IN_WORLD/calls"
 case "$name $*" in
+"rustc --version")
+    # The pin's channel, and in the case compiler another build of it.
+    [ "$STAND_IN_CASE" != compiler ] || build=" 2"
+    echo "rustc $(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml) (stand-in${build-})"
+    ;;
 *" --version") echo "$name (PostgreSQL) $STAND_IN_MAJOR.0" ;;
 "initdb --show"*) echo "share_path=$STAND_IN_WORLD/share" >&2 ;;
 "initdb "*)
@@ -297,7 +302,7 @@ fn world(case: &str) -> World {
     fs::write(&stand_in, STAND_IN).expect("the stand-in");
     fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).expect("its mode");
     for name in [
-        "cargo", "curl", "flock", "git", "initdb", "pg_ctl", "postgres", "uname",
+        "cargo", "curl", "flock", "git", "initdb", "pg_ctl", "postgres", "rustc", "uname",
     ] {
         symlink(&stand_in, dir.join("bin").join(name)).expect("a stand-in on the PATH");
     }
@@ -490,6 +495,20 @@ impl World {
             base: self.base,
         }
     }
+}
+
+/// The record of a build of `commit` in `world`: the commit, the machine, and the version line of
+/// the stand-in compiler, which names the pin's channel.
+fn record(world: &World, commit: &str) -> String {
+    let pin = fs::read_to_string(world.dir.join("tree/rust-toolchain.toml")).expect("the pin");
+    let channel = pin
+        .lines()
+        .find_map(|l| l.strip_prefix("channel = \"")?.strip_suffix('"'));
+    let channel = channel.expect("a channel");
+    format!(
+        "{commit} {} rustc {channel} (stand-in)\n",
+        std::env::consts::ARCH
+    )
 }
 
 /// Runs the command to its end in a new world where `case` names what goes wrong.
@@ -707,7 +726,7 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         assert_eq!(handed(&calls), words, "{case}: {calls}");
         assert!(!calls.contains("holds the lock"), "{case}: {calls}");
         let id = fs::read_to_string(replay.join("id")).ok();
-        assert_eq!(id, kept.map(|commit| format!("{commit}\n")), "{case}");
+        assert_eq!(id, kept.map(|commit| record(&world, commit)), "{case}");
         let built = replay.join("factory-runtime").exists();
         assert_eq!(built, kept.is_some(), "{case}: the cache's program");
         // A rebuild lays its tree in the scratch directory, and `replay` holds no tree.
@@ -733,6 +752,14 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     let rebuilt = line(&output).is_some_and(|l| l.starts_with(&took));
     assert!(rebuilt, "{output}");
     assert_eq!(handed(&calls), Some(ours), "{output}");
+    // The record is compared whole, and names the compiler: a record with one more line's end,
+    // and a build by another compiler, are built anew.
+    fs::write(replay.join("id"), record(&world, FIRST_PARENT) + "\n").expect("a padded record");
+    for case in ["built", "compiler"] {
+        let (_, output, _) = world.next(case);
+        let rebuilt = line(&output).is_some_and(|l| l.starts_with(&took));
+        assert!(rebuilt, "{case}: {output}");
+    }
     // Where refs/remotes/origin/main resolves, the default is HEAD's merge base with it, unless
     // that is HEAD; the stage names a pair of equal source.
     let commits = format!("HEAD^1 {FIRST_PARENT}\nmerge-base {OTHER}\nequal {OTHER}\n");
@@ -827,6 +854,7 @@ fn a_build_ends_with_the_commands_shell_and_the_next_run_keeps_its_own_build() {
     let replay = world.dir.join("cache/replay");
     let read = |name: &str| fs::read_to_string(replay.join(name)).unwrap_or_default();
     let kept = (read("id"), read("factory-runtime"));
+    let other = (record(&world, OTHER), format!("commit\nof-{OTHER}\n"));
     let last = world.start("pass", false);
     let run = world.end(last);
     assert!(
@@ -835,7 +863,6 @@ fn a_build_ends_with_the_commands_shell_and_the_next_run_keeps_its_own_build() {
     );
     let built = format!("check.sh: the earlier build of {OTHER} took ");
     assert!(status == Some(0) && output.contains(&built), "{output}");
-    let other = (format!("{OTHER}\n"), format!("commit\nof-{OTHER}\n"));
     assert_eq!(kept, other, "the id and the program behind the next run");
     left_nothing("orphan", &run, 3);
 }
@@ -861,6 +888,10 @@ fn a_rebuild_removes_nothing_where_a_mount_stands_at_the_caches_target() {
     let before = (read("id"), read("factory-runtime"));
     let (status, output, _) = world.next("base-other");
     let after = (read("id"), read("factory-runtime"));
+    let kept = (
+        record(&world, FIRST_PARENT),
+        format!("commit\nof-{FIRST_PARENT}\n"),
+    );
     let last = world.start("pass", false);
     let run = world.end(last);
     let line = format!(
@@ -870,15 +901,7 @@ fn a_rebuild_removes_nothing_where_a_mount_stands_at_the_caches_target() {
     let last = output.lines().rfind(|l| l.starts_with("check.sh: "));
     let failed = last.is_some_and(|last| last.starts_with(&line));
     assert!(first == Some(0) && status == Some(1) && failed, "{output}");
-    let first = (
-        format!("{FIRST_PARENT}\n"),
-        format!("commit\nof-{FIRST_PARENT}\n"),
-    );
-    assert_eq!(
-        (&before, &after),
-        (&first, &first),
-        "the id and the program"
-    );
+    assert_eq!((&before, &after), (&kept, &kept), "the id and the program");
     left_nothing("mounted", &run, 3);
 }
 

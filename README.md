@@ -257,7 +257,8 @@ characters `A-Z a-z 0-9 / . _ + -`. Three variables move what it uses:
   behind its first build, which took 64 seconds with the dependencies on
   an arm64 host, and more where commits of other dependencies were built there (2.4 GB behind
   two). A build behind a changed commit rebuilds the package alone (13 seconds), and the
-  dependencies where they changed (56 seconds); a build of the same commit is kept.
+  dependencies where they changed (56 seconds); a build of the same commit, machine and compiler
+  is kept.
 - `FACTORY_RUNTIME_REPLAY_BASE`: the commit of the earlier build, default HEAD's merge base with
   `refs/remotes/origin/main` where it is not HEAD, else `HEAD^1`; empty reads as unset. A value
   that names no commit fails the command.
