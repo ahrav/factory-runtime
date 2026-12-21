@@ -394,7 +394,10 @@ mod tests {
 
     /// An instruction whose staging file was not synced breaks `published` behind its
     /// directory's sync, op 9, and one whose directory's sync is not recorded at the record's
-    /// end, behind op 10; each record ends with one op more.
+    /// end, behind op 10; each record ends with one op more. An instruction that holds behind its
+    /// directory's sync and at the record's end, and whose name is removed and linked again
+    /// between them, breaks it behind the removal, op 12. Rejects a judge that reads a
+    /// publication at its first crash point and at the record's end alone.
     #[test]
     fn published_breaks_where_a_published_name_or_its_bytes_can_be_lost() {
         let laid = |synced: bool, dir_synced: bool| {
@@ -427,5 +430,22 @@ mod tests {
             BTreeMap::from([("published", 10)])
         );
         assert!(broken(laid(true, true)).is_empty());
+        let withdrawn = |root: &str| {
+            let (name, kept) = ("assignments/ada/rules.md", "assignments/ada/kept");
+            let hand = Hand::new(root)
+                .mkdir("assignments")
+                .mkdir("assignments/ada");
+            let hand = hand.sync("assignments").sync("");
+            let hand = hand.publish("assignments/ada/.s", name, "# Assignment\n", true);
+            let hand = hand.sync("assignments/ada").link(name, kept).remove(name);
+            let dirs = [("assignments", None), ("assignments/ada", None)];
+            let files = [name, kept].map(|file| (file, Some("# Assignment\n")));
+            (
+                hand.link(kept, name).sync("assignments/ada"),
+                tree_of(&[&dirs[..], &files[..]].concat()),
+            )
+        };
+        // mkdir, mkdir, sync, sync, make, write, sync, link, remove, sync, link, remove.
+        assert_eq!(broken(withdrawn), BTreeMap::from([("published", 12)]));
     }
 }
