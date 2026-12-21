@@ -14,6 +14,16 @@
 //! present version, or names none while that version is the first its name holds; any other
 //! answer changes nothing beyond its own entry. A stage fails where its activity fails or the
 //! request's deadline comes over it; one result is fixed once, and one reply writes it.
+//!
+//! The target admits by version (the parent's D4): a version a transfer or the handoff takes is
+//! installed at the target by the applier's command ahead of anything else under it. Until that
+//! install has returned the duty is moving: no instruction is laid, no answer counts and nothing
+//! else starts under the version, and an install's return makes the duty held under it where it
+//! is still the record's version. An application or an install that is open when the duty moves
+//! is left to run, its entry ends `unknown`, and its later end counts for nothing; the duty's
+//! next holder is assigned anew. A refusal at the target ends its entry `refused` and is never
+//! retried; one under the present version fails its stage, and an install whose attempts are
+//! spent leaves the duty moving until the request's deadline fails it.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -21,7 +31,7 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize, Serializer};
 
 use super::format::{check_id, rfc3339, VERSION};
-use super::request::{APPLY, VERIFY};
+use super::request::{APPLY, INSTALL, VERIFY};
 use super::{Request, RequestFile, Stage, UpdateResult};
 
 /// How an update ended: the verifier's evidence, or the failed stage with the evidence that the
@@ -30,6 +40,28 @@ pub type Ended = Result<PathBuf, (Stage, Option<PathBuf>)>;
 
 /// The authority version a duty takes at its acceptance.
 const FIRST: u64 = 1;
+
+/// How an install or an application ended, by the runner's report alone: status 0 with evidence,
+/// a refusal at the target (status 3 with evidence), or any other end, with the evidence it
+/// wrote where it wrote one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Acted {
+    Completed(PathBuf),
+    Refused(PathBuf),
+    Failed(Option<PathBuf>),
+}
+
+impl Acted {
+    /// The outcome of the action's entry, with its evidence.
+    fn entry(&self) -> (&'static str, Option<PathBuf>) {
+        match self {
+            Acted::Completed(evidence) => ("completed", Some(evidence.clone())),
+            Acted::Refused(evidence) => ("refused", Some(evidence.clone())),
+            Acted::Failed(evidence) => ("failed", evidence.clone()),
+        }
+    }
+}
 
 /// What the verifier's evidence states: the target's revision, in a list item
 /// `- revision: <value>`, and whether it found the request's change, in a list item
@@ -69,9 +101,10 @@ pub enum Event {
         version: u64,
         ok: bool,
     },
-    /// The application ended: it passed with its evidence, or its attempt failed, with the
-    /// evidence it wrote where it wrote one.
-    Applied(Result<PathBuf, Option<PathBuf>>),
+    /// The install of this version ended.
+    Installed { version: u64, ended: Acted },
+    /// The application under this version ended.
+    Applied { version: u64, ended: Acted },
     /// The verification ended: it passed with what its evidence states, or its attempts are
     /// spent, with what the last one's evidence states where it wrote one.
     Verified(Result<Reading, Option<Reading>>),
@@ -124,7 +157,14 @@ pub enum Open {
     },
     /// An answer is awaited: the one in the holder's name. It starts nothing.
     Answer,
-    Apply,
+    /// Install this version at the target.
+    Install {
+        version: u64,
+    },
+    /// Apply the change under this version.
+    Apply {
+        version: u64,
+    },
     Verify,
     /// Write the one result.
     Reply {
@@ -165,13 +205,16 @@ impl Serialize for Moment {
     }
 }
 
-/// An authority version: its holder, why the record took it and when.
+/// An authority version: its holder, why the record took it and when, and when its install
+/// returned; the first version takes no install.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct Version {
     version: u64,
     holder: String,
     cause: &'static str,
     at: Moment,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    installed_at: Option<Moment>,
 }
 
 /// An instruction that stands: to whom, its version, its file, and when its laying ended.
@@ -197,9 +240,9 @@ struct Answer {
     reason: Option<String>,
 }
 
-/// An application or a verification the record opened, which the driver starts as one
-/// activity with the engine's retries inside it; its `outcome` reads `open`, `completed` or
-/// `failed`.
+/// An install, an application or a verification the record opened, which the driver starts as
+/// one activity with the engine's retries inside it; its `outcome` reads `open`, `completed`,
+/// `failed`, `refused`, or `unknown` where the duty moved while it was open.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct Action {
     number: usize,
@@ -231,8 +274,7 @@ pub struct Record {
     versions: Vec<Version>,
     /// Whom the duty's deadline hands the duty to.
     successor: String,
-    /// Whether the first task at or behind the duty's deadline that found the assignment open
-    /// has read it.
+    /// Whether the first task at or behind the duty's deadline over an open stage has read it.
     duty_read: bool,
     /// The name whose answer counted, once one did.
     answered_by: Option<String>,
@@ -244,7 +286,7 @@ pub struct Record {
     instructions: Vec<Instruction>,
     /// Each answer read, in the order of their reading.
     answers: Vec<Answer>,
-    /// Each application and verification opened, in order.
+    /// Each install, application and verification opened, in order.
     actions: Vec<Action>,
     /// The result, once it is fixed.
     result: Option<Ended>,
@@ -264,6 +306,7 @@ impl Record {
                 holder: owner.clone(),
                 cause: "accepted",
                 at: Moment(accepted_at),
+                installed_at: None,
             }],
             successor: request.successor().to_owned(),
             duty_read: false,
@@ -325,7 +368,11 @@ impl Record {
             version: VERSION,
             request: self.request.file(),
             accepted_at: Moment(self.accepted_at),
-            state: self.opened.as_ref().map_or("closed", |_| "held"),
+            state: match self.opened {
+                None => "closed",
+                Some(_) if self.moving() => "moving",
+                Some(_) => "held",
+            },
             holder: &self.holder,
             authority_version: self.version(),
             versions: &self.versions,
@@ -373,7 +420,8 @@ impl Record {
                 named("lay", Some(name), Some(self.request.instruction(name)))
             }
             Open::Answer => named("answer", Some(&self.holder), None),
-            Open::Apply => named("apply", None, Some(self.request.runs().join(APPLY))),
+            Open::Install { .. } => named("install", None, Some(self.request.runs().join(INSTALL))),
+            Open::Apply { .. } => named("apply", None, Some(self.request.runs().join(APPLY))),
             Open::Verify => named("verify", None, Some(self.request.runs().join(VERIFY))),
             Open::Reply { .. } => named("reply", None, Some(self.request.result().to_owned())),
         }
@@ -382,6 +430,19 @@ impl Record {
     /// The authority version that stands: the last one the record took.
     pub fn version(&self) -> u64 {
         self.versions.last().map_or(FIRST, |v| v.version)
+    }
+
+    /// Whether the duty is moving: a transfer or the handoff took the present version, and its
+    /// install has not returned.
+    fn moving(&self) -> bool {
+        let version = self.versions.last();
+        version.is_some_and(|v| v.version > FIRST && v.installed_at.is_none())
+    }
+
+    /// The version whose install is open, where one is.
+    fn installing(&self) -> Option<u64> {
+        let open = |a: &&Action| a.kind == "install" && a.outcome == "open";
+        self.actions.iter().find(open).map(|action| action.version)
     }
 
     /// The due moment of `deadline`: the acceptance plus the request's whole seconds.
@@ -394,35 +455,50 @@ impl Record {
     }
 
     /// Reads the deadlines that the task's time `at` reaches, in D2's order: the request's
-    /// deadline ends the open stage, and the duty's, read once by the first task at or behind it
-    /// that finds the assignment open, hands the duty to the successor where another holds it.
-    /// A second reading at the same time changes nothing.
+    /// deadline ends the open stage, and the duty's, read once by the first task at or behind it,
+    /// hands the duty to the successor where that task finds the assignment open and another
+    /// holder than the successor. So an application that a transfer behind the duty's deadline
+    /// gives way to meets no handoff. A second reading at the same time changes nothing.
     fn reckon(&mut self, at: SystemTime) {
         if self.opened.is_some() && at >= self.due(Deadline::Request) {
             self.close(Err(None), at);
         }
-        let assigning = matches!(self.opened, Some(Opened::Assignment { .. }));
-        if assigning && !self.duty_read && at >= self.due(Deadline::Duty) {
+        if self.opened.is_some() && !self.duty_read && at >= self.due(Deadline::Duty) {
             self.duty_read = true;
-            if self.holder != self.successor {
+            let assigning = matches!(self.opened, Some(Opened::Assignment { .. }));
+            if assigning && self.holder != self.successor {
                 self.raise(self.successor.clone(), "deadline", at);
             }
         }
     }
 
-    /// Takes the next version at `at` for `to` by `cause`; an open assignment waits for the
-    /// instruction of `to`.
+    /// Takes the next version at `at` for `to` by `cause`, and opens its install. An install or an
+    /// application that is open is left to run and its entry ends `unknown`; an open application
+    /// gives way to an assignment of `to`, and an open assignment waits for the instruction of
+    /// `to`.
     fn raise(&mut self, to: String, cause: &'static str, at: SystemTime) {
+        for action in &mut self.actions {
+            if action.outcome == "open" && action.kind != "verify" {
+                action.ended_at = Some(Moment(at));
+                action.outcome = "unknown";
+            }
+        }
         self.versions.push(Version {
             version: self.version() + 1,
             holder: to.clone(),
             cause,
             at: Moment(at),
+            installed_at: None,
         });
-        if let Some(Opened::Assignment { .. }) = self.opened {
+        if let Some(Opened::Application) = self.opened {
+            self.ends.push((Stage::Application, at));
+            self.answered_by = None;
+        }
+        if let Some(Opened::Assignment { .. } | Opened::Application) = self.opened {
             self.opened = Some(Opened::Assignment { laid: false });
         }
         self.holder = to;
+        self.act("install", at);
     }
 
     /// Judges a transfer to `to` that expects `expect` in a task at `at`, behind the deadlines
@@ -470,6 +546,9 @@ impl Record {
                 "the answer is no object with a string name and an optional whole-number authority"
                     .to_owned(),
             ),
+            (Some(Opened::Assignment { .. }), Some(_), _) if self.moving() => Some(format!(
+                "the duty moves to version {version}, whose install has not returned"
+            )),
             (Some(Opened::Assignment { .. }), Some(name), _) if name != self.holder => {
                 Some(format!("the duty is {}'s", self.holder))
             }
@@ -506,6 +585,14 @@ impl Record {
 
     /// Ends the open stage at `at` and opens `next`, with its action of `kind` under the holder.
     fn pass(&mut self, next: Opened, kind: &'static str, at: SystemTime) {
+        self.act(kind, at);
+        if let Some(opened) = self.opened.replace(next) {
+            self.ends.push((opened.stage(), at));
+        }
+    }
+
+    /// Opens an action of `kind` at `at` under the holder and the present version.
+    fn act(&mut self, kind: &'static str, at: SystemTime) {
         self.actions.push(Action {
             number: self.actions.len() + 1,
             kind,
@@ -517,24 +604,25 @@ impl Record {
             evidence: None,
             revision: None,
         });
-        if let Some(opened) = self.opened.replace(next) {
-            self.ends.push((opened.stage(), at));
-        }
     }
 
-    /// Ends the last action, the open stage's, at `at`, completed or failed, with its evidence
-    /// and revision; it runs ahead of the [`Record::pass`] or [`Record::close`] that ends the
-    /// stage.
+    /// Ends the open action of `kind`, under `version` where given, at `at` with `outcome`, its
+    /// evidence and its revision; it runs ahead of the [`Record::pass`] or [`Record::close`] that
+    /// ends the stage.
     fn end(
         &mut self,
+        (kind, version): (&str, Option<u64>),
         at: SystemTime,
-        ok: bool,
+        outcome: &'static str,
         evidence: Option<PathBuf>,
         revision: Option<String>,
     ) {
-        if let Some(action) = self.actions.last_mut() {
+        let open = |a: &&mut Action| {
+            a.kind == kind && a.outcome == "open" && version.is_none_or(|v| a.version == v)
+        };
+        if let Some(action) = self.actions.iter_mut().rfind(open) {
             action.ended_at = Some(Moment(at));
-            action.outcome = if ok { "completed" } else { "failed" };
+            action.outcome = outcome;
             action.evidence = evidence;
             action.revision = revision;
         }
@@ -605,7 +693,7 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
             let _ = record.transfer(to, *expect, at);
         }
         (Some(Opened::Assignment { laid: false }), Event::Laid { name, version, ok })
-            if *name == record.holder && *version == record.version() =>
+            if *name == record.holder && *version == record.version() && !record.moving() =>
         {
             if *ok {
                 record.instructions.push(Instruction {
@@ -619,15 +707,27 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
                 record.close(Err(None), at);
             }
         }
-        (Some(Opened::Application), Event::Applied(ended)) => {
-            let evidence = match ended {
-                Ok(evidence) => Some(evidence.clone()),
-                Err(evidence) => evidence.clone(),
-            };
-            record.end(at, ended.is_ok(), evidence, None);
+        (Some(_), Event::Installed { version, ended }) if record.installing() == Some(*version) => {
+            let (outcome, evidence) = ended.entry();
+            record.end(("install", Some(*version)), at, outcome, evidence, None);
             match ended {
-                Ok(_) => record.pass(Opened::Verification, "verify", at),
-                Err(_) => record.close(Err(None), at),
+                Acted::Completed(_) => {
+                    if let Some(installed) = record.versions.last_mut() {
+                        installed.installed_at = Some(Moment(at));
+                    }
+                }
+                Acted::Refused(_) => record.close(Err(None), at),
+                Acted::Failed(_) => {}
+            }
+        }
+        (Some(Opened::Application), Event::Applied { version, ended })
+            if *version == record.version() =>
+        {
+            let (outcome, evidence) = ended.entry();
+            record.end(("apply", Some(*version)), at, outcome, evidence, None);
+            match ended {
+                Acted::Completed(_) => record.pass(Opened::Verification, "verify", at),
+                _ => record.close(Err(None), at),
             }
         }
         (Some(Opened::Verification), Event::Verified(ended)) => {
@@ -635,7 +735,8 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
                 Ok(read) | Err(Some(read)) => (Some(read.evidence.clone()), read.revision.clone()),
                 Err(None) => (None, None),
             };
-            record.end(at, ended.is_ok(), evidence.clone(), revision);
+            let outcome = if ended.is_ok() { "completed" } else { "failed" };
+            record.end(("verify", None), at, outcome, evidence.clone(), revision);
             let ended = match evidence {
                 Some(evidence) if ended.is_ok() => Ok(evidence),
                 evidence => Err(evidence),
@@ -651,10 +752,12 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
 }
 
 /// What `record` keeps open, in the order a driver starts it: the request's timer while a stage
-/// is open; in the assignment, the duty's timer until a task reads the duty's deadline, the
-/// holder's laying under the present version while its instruction does not stand, and the
-/// awaited answer; the stage's activity; once the result is fixed, the reply alone until it
-/// ends; then nothing. A timer names a moment the task that named it has not reached.
+/// is open; in the assignment, the duty's timer until a task reads the duty's deadline; the
+/// install of the present version while it is open; in the assignment of a duty that is held,
+/// the holder's laying under the present version while its instruction does not stand, and the
+/// awaited answer; the application or the verification; once the result is fixed, the reply
+/// alone until it ends; then nothing. A timer names a moment the task that named it has not
+/// reached.
 pub fn open(record: &Record) -> Vec<Open> {
     let Some(opened) = &record.opened else {
         return match (&record.result, record.replied) {
@@ -670,18 +773,24 @@ pub fn open(record: &Record) -> Vec<Open> {
         due: record.due(deadline),
     };
     let mut open = vec![timer(Deadline::Request)];
+    if matches!(opened, Opened::Assignment { .. }) && !record.duty_read {
+        open.push(timer(Deadline::Duty));
+    }
+    if let Some(version) = record.installing() {
+        open.push(Open::Install { version });
+    }
     match opened {
+        Opened::Assignment { .. } if record.moving() => {}
         Opened::Assignment { laid } => {
-            if !record.duty_read {
-                open.push(timer(Deadline::Duty));
-            }
             if !laid {
                 let (name, version) = (record.holder.clone(), record.version());
                 open.push(Open::Lay { name, version });
             }
             open.push(Open::Answer);
         }
-        Opened::Application => open.push(Open::Apply),
+        Opened::Application => open.push(Open::Apply {
+            version: record.version(),
+        }),
         Opened::Verification => open.push(Open::Verify),
     }
     open

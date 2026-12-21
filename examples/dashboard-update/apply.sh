@@ -1,17 +1,28 @@
 #!/bin/sh
-# The example's applier. It reads its instruction, the first word, and appends the line
-# "- <change> (request <id>)" to dashboard.md in the target directory unless a line that ends
-# with "(request <id>)" stands there already, so applying twice changes the target once. It
-# writes its evidence, Markdown, to the second word, and ends at status 0. An instruction that
-# names no request, target or change, a target with no dashboard.md, or a dashboard.md that
-# holds a NUL byte ends it at status 2 with no evidence. It calls no model and reaches no
-# network. A marker immediately before a trailing carriage return matches the
-# "(request <id>)" suffix.
+# The example's applier. It reads its instruction, the first word, and writes its evidence,
+# Markdown, to the second word. The instruction's list items "- request: <id>",
+# "- target: <directory>" and "- authority: <n>" name the request, the target and the authority
+# version, and "- change: <change>" the change; an instruction with no change is an install.
 #
-# An append removes no line that another writer added. Two applications of one request that
-# run at once can each append their line, since the check and the append are two steps (the
-# next milestone puts them under one lock). A kill between the check and the append leaves the
-# dashboard as it was.
+# Beside dashboard.md the target keeps, for each request id, the highest version the applier
+# admitted, in the file <id>.authority (none reads as 0). The applier takes an exclusive flock
+# of dashboard.lock beside them, which the kernel releases once no process of its holder holds
+# the file open, so a killed holder leaves no lock behind. Under that lock it compares the
+# instruction's version with the stored one: a lower one ends it at status 3, with evidence of
+# both versions, and leaves the target and the stored version as they were. Else it stores a
+# higher version, and syncs the stored file and its name in the target directory, a failed sync
+# failing the applier; an install then ends at status 0, and an application appends the line
+# "- <change> (request <id>)" to dashboard.md unless a line that ends with "(request <id>)"
+# stands there already, so applying twice changes the target once, and ends at status 0.
+#
+# An instruction that names no request, target or version, a request id outside ASCII letters,
+# digits, - and _, a version that is no whole number of at most 18 digits, a target with no
+# dashboard.md, or an application over a dashboard.md that holds a NUL byte ends it at status 2
+# with no evidence. It calls no model and reaches no network. A marker immediately before a
+# trailing carriage return matches the "(request <id>)" suffix.
+#
+# An append removes no line that another writer added. A kill between the store and the append
+# leaves the dashboard as it was, under the stored version.
 set -eu
 
 instruction=$1
@@ -25,10 +36,21 @@ field() {
 id=$(field request)
 target=$(field target)
 change=$(field change)
-if [ -z "$id" ] || [ -z "$target" ] || [ -z "$change" ]; then
-    echo "apply.sh: the instruction names no request, target or change" >&2
+authority=$(field authority)
+if [ -z "$id" ] || [ -z "$target" ] || [ -z "$authority" ]; then
+    echo "apply.sh: the instruction names no request, target or version" >&2
     exit 2
 fi
+case $id in *[!A-Za-z0-9_-]*)
+    echo "apply.sh: the request id $id holds a character outside A-Z a-z 0-9 - _" >&2
+    exit 2
+    ;;
+esac
+case $authority in '' | *[!0-9]* | ???????????????????*)
+    echo "apply.sh: the version $authority is no whole number of at most 18 digits" >&2
+    exit 2
+    ;;
+esac
 dashboard=$target/dashboard.md
 # The dashboard is a regular file of the target: one that is a symbolic link is refused, so
 # the append reaches no file that a link names.
@@ -39,6 +61,37 @@ fi
 if [ ! -f "$dashboard" ]; then
     echo "apply.sh: no dashboard at $dashboard" >&2
     exit 2
+fi
+
+# The lock stands from here to the applier's end, held by file descriptor 9.
+exec 9>>"$target/dashboard.lock"
+flock 9
+
+store=$target/$id.authority
+stored=0
+if [ -e "$store" ]; then
+    stored=$(cat "$store")
+fi
+case $stored in '' | *[!0-9]* | ???????????????????*)
+    echo "apply.sh: the stored version at $store is no whole number: $stored" >&2
+    exit 1
+    ;;
+esac
+if [ "$authority" -lt "$stored" ]; then
+    printf '# Refused\n\nThe target holds a higher version for request %s; it is left as it was.\n\n- stated: %s\n- stored: %s\n' \
+        "$id" "$authority" "$stored" >"$evidence"
+    exit 3
+fi
+if [ "$authority" -gt "$stored" ]; then
+    printf '%s\n' "$authority" >"$store.new"
+    sync "$store.new"
+    mv -f "$store.new" "$store"
+fi
+[ ! -e "$store" ] || sync "$store" "$target"
+
+if [ -z "$change" ]; then
+    printf '# Install\n\nThe target holds version %s for request %s.\n' "$authority" "$id" >"$evidence"
+    exit 0
 fi
 
 # The shell drops a NUL byte from a command's output, so a dashboard that holds one is refused

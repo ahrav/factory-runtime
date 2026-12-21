@@ -273,3 +273,63 @@ and answers by version, runs some 23 seconds longer.
 its signals, which would read a transfer ahead of an answer of its task; or a
 target that installs the version, which adds the state `moving` between the
 raise and the holder's actions.
+
+## 2026-12-21: The target admits by version, in one step with the change
+
+**Decision:** the target refuses a former holder's action by the version alone
+(the parent's D4). Every instruction to the applier states the authority
+version in `- authority: <n>`; one with no change is an install. The target's
+side keeps, for each request id, the highest version it admitted, none
+reading as 0, and under one mutual exclusion compares, refuses a lower
+version at status 3 with evidence of both versions and the target unchanged,
+stores the version, and makes the change unless the target holds that
+request's change already. The applier's command installs each version a
+transfer or the handoff takes, ahead of anything else under it: until the
+install has returned the duty is `moving`, no instruction is laid, no answer
+counts and no application starts; its return makes the duty `held` where the
+version is still the record's, and the version's entry states that moment.
+An install with its attempts spent leaves the duty moving to the request's
+deadline. A refusal is recorded `refused`, as the engine's non-retryable
+failure, and one under the present version fails its stage.
+
+This changes the entry above, "A transfer is one update", on one point: a
+transfer over an open application no longer leaves the stage as it is. The
+application is left to run, its entry ends `unknown` and its later end
+counts for nothing, and the stage goes back to the assignment of the new
+holder, who answers under the new version. A transfer over an open
+verification leaves the verification to run, since it changes nothing. The
+duty's deadline is read once by the first task at or behind it over any open
+stage, and hands the duty on only where that task finds the assignment open,
+so an application that gives way to an assignment behind that deadline meets
+no handoff.
+
+The example's applier keeps one file `<id>.authority` a request beside
+`dashboard.md` and takes `flock` of `dashboard.lock` beside them for its
+whole run: its look for the request's line and its append, which stood in two
+steps, moved under the lock with the compare and the store. The store writes
+a new file, syncs it, renames it into place and syncs the target directory,
+under the lock and ahead of the applier's return, a failed sync failing the
+applier, so a version the record shows as installed is one the disk holds.
+Weighed against `flock`: a lock made by `mkdir`, which needs no program
+beyond POSIX but stays behind a killed holder and holds every later applier
+out; and a rename of the stored file with no lock, which leaves the look and
+the append in two steps. `flock` of util-linux is the one program the example
+adds, and the kernel releases its lock once no process of the holder holds
+the file open.
+
+The walk of `tests/transitions.rs` now delivers each install's and each
+application's three ends by the runner's report, and reaches 11,897 records
+where it reached 3,367; `serde_json` is built at full optimization in the
+dev profile, which takes that run from 135 to 99 seconds.
+
+**Reason:** a version that the target learns ahead of the successor's first
+instruction leaves no window for the former holder's write, and a compare,
+a store, a look and a change under one lock that dies with its holder keep
+both the version and the change exact under a killed applier, two requests
+and a late action, with no workflow in the path. A refusal by version alone
+needs no clock and no state of the runtime at the target.
+
+**What would change it:** a second target, which keeps its own stored
+version and mutual exclusion; or a party other than the worker's user
+inside the target's directory, which docs/TRUST.md leaves outside this
+increment.

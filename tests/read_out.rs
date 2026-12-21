@@ -12,7 +12,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use factory_runtime::update::record::{self, Event, Reading, Record};
+use factory_runtime::update::record::{self, Acted, Event, Reading, Record};
 use factory_runtime::update::{rfc3339, Request, RequestFile};
 
 /// The request's text, one line, as its file holds it.
@@ -193,7 +193,10 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
     };
     let course = [
         (
-            Event::Applied(Ok("/updates/runs/form-1/apply/attempt-1/evidence.md".into())),
+            Event::Applied {
+                version: 1,
+                ended: Acted::Completed("/updates/runs/form-1/apply/attempt-1/evidence.md".into()),
+            },
             3000,
         ),
         (Event::Verified(Ok(read)), 4250),

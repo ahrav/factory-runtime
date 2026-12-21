@@ -34,6 +34,7 @@ pub use activities::Activities;
 
 use std::error::Error;
 use std::future::{poll_fn, Future};
+use std::path::PathBuf;
 use std::pin::{pin, Pin};
 use std::task::Poll;
 use std::time::{Duration, SystemTime};
@@ -51,9 +52,9 @@ use temporalio_sdk::{
     WorkflowResult,
 };
 
-use crate::update::record::{self, Event, Open, Record};
+use crate::update::record::{self, Acted, Event, Open, Record};
 use crate::update::{Request, RequestFile};
-use activities::{Assignment, Reply};
+use activities::{Act, Assignment, Reply};
 
 /// The task queue on which the worker polls and the command starts the workflow.
 pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
@@ -327,11 +328,21 @@ fn begin<'a>(
                 Ok(Event::Laid { name, version, ok })
             })
         }
-        Open::Apply => {
-            let applied = ctx.execute_activity(Activities::apply, file, options(APPLY_ATTEMPTS));
+        Open::Install { version } => {
+            let input = Act { file, version };
+            let installed =
+                ctx.execute_activity(Activities::install, input, options(ACTIVITY_ATTEMPTS));
             Box::pin(async move {
-                let ended = applied.await.map_err(|e| reported(&e));
-                Ok(Event::Applied(ended))
+                let ended = acted(installed.await);
+                Ok(Event::Installed { version, ended })
+            })
+        }
+        Open::Apply { version } => {
+            let input = Act { file, version };
+            let applied = ctx.execute_activity(Activities::apply, input, options(APPLY_ATTEMPTS));
+            Box::pin(async move {
+                let ended = acted(applied.await);
+                Ok(Event::Applied { version, ended })
             })
         }
         Open::Verify => {
@@ -357,6 +368,15 @@ fn begin<'a>(
         }
         Open::Answer => Box::pin(std::future::pending()),
     }
+}
+
+/// `acted` reads how an install or an application ended: its evidence, or what its final
+/// attempt's failure details carry, a failure with no evidence where they carry nothing.
+fn acted(ended: Result<PathBuf, ActivityExecutionError>) -> Acted {
+    ended.map_or_else(
+        |error| reported(&error).unwrap_or(Acted::Failed(None)),
+        Acted::Completed,
+    )
 }
 
 /// `reported` reads what the final attempt's application failure details carry: the evidence

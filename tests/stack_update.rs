@@ -16,6 +16,8 @@ mod support;
 
 #[path = "stack/record.rs"]
 mod record;
+#[path = "stack/refusal.rs"]
+mod refusal;
 #[path = "stack/transfer.rs"]
 mod transfer;
 
@@ -424,10 +426,12 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
 
 /// Case 2, the lead stopped ahead of its answer: nobody answers in the owner's name by the
 /// duty's deadline, and the successor's answer ahead of it changes nothing. The successor's
-/// instruction stands behind the duty's deadline, a late answer in the owner's name changes
-/// nothing, and the successor's answer completes the update inside the request's deadline.
-/// Rejects a workflow that waits for the lead with no deadline, which never replies, and one
-/// that takes any answer.
+/// instruction stands behind the duty's deadline, where the target holds the handoff's version
+/// and refuses the shipped applier under version 1 (group 5 of `stack/refusal.rs`), a late
+/// answer in the owner's name changes nothing, and the successor's answer completes the update
+/// inside the request's deadline.
+/// Rejects a workflow that waits for the lead with no deadline, which never replies, one
+/// that takes any answer, and a handoff that installs nothing.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn the_successor_completes_inside_the_deadline_where_the_lead_stopped() {
@@ -455,6 +459,7 @@ async fn the_successor_completes_inside_the_deadline_where_the_lead_stopped() {
         started.elapsed() >= duty,
         "the successor's instruction stood ahead of the duty's deadline"
     );
+    refusal::expired_authority_is_refused(&case, id);
     let instruction = fs::read_to_string(case.path("assignments/lin/lead-stopped.md"))
         .expect("read the successor's instruction");
     assert!(
@@ -587,10 +592,10 @@ async fn no_answer_fails_the_assignment_at_the_original_deadline() {
 
     assert!(!status.success(), "request ended with {status}");
     assert_eq!(case.dashboard(), DASHBOARD);
-    assert!(
-        !case.path("runs").exists(),
-        "a stage behind the assignment ran"
-    );
+    for stage in ["apply", "verify"] {
+        let path = case.path(&format!("runs/nobody-answers/{stage}"));
+        assert!(!path.exists(), "a stage behind the assignment ran");
+    }
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
     assert_eq!(result.answered_by, None);

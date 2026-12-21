@@ -22,7 +22,7 @@ impl Case {
     }
 
     /// Runs `answer` once in the name `name`, naming `authority`, and holds that it ends at 0.
-    async fn answer_as(&self, id: &str, name: &str, authority: u64, until: Instant) {
+    pub(super) async fn answer_as(&self, id: &str, name: &str, authority: u64, until: Instant) {
         let authority = authority.to_string();
         let args = [
             "answer",
@@ -42,14 +42,14 @@ impl Case {
 
     /// Starts `transfer` of the request `id` to `to` expecting `expect`; its output goes to
     /// `transfer-<to>.log`.
-    fn transfer(&self, id: &str, to: &str, expect: u64) -> Process {
+    pub(super) fn transfer(&self, id: &str, to: &str, expect: u64) -> Process {
         let expect = expect.to_string();
         let args = ["transfer", "--request", id, "--to", to, "--expect", &expect];
         self.start(&format!("transfer-{to}"), &args)
     }
 
     /// What the `transfer` command to `to` wrote.
-    fn said(&self, to: &str) -> String {
+    pub(super) fn said(&self, to: &str) -> String {
         fs::read_to_string(self.path(&format!("transfer-{to}.log"))).expect("read the log")
     }
 
@@ -63,7 +63,7 @@ impl Case {
     }
 
     /// The instruction laid for `name`, which stands at `until`.
-    async fn instruction(&self, id: &str, name: &str, until: Instant) -> String {
+    pub(super) async fn instruction(&self, id: &str, name: &str, until: Instant) -> String {
         let file = format!("assignments/{name}/{id}.md");
         self.wait_for(&file, until).await;
         fs::read_to_string(self.path(&file)).expect("read the instruction")
@@ -343,7 +343,9 @@ fn time_of(event: &HistoryEvent) -> SystemTime {
 /// Group 5's fixture: a first worker takes the acceptance, which arms the timers, and lays the
 /// owner's instruction, and is killed; the messages of `way` are sent, the timer's moment passes,
 /// and a second worker starts, whose first task holds a transfer to `kai` that expects the first
-/// version. It returns the transfer's status with the record behind the task, or none where the
+/// version. It returns the transfer's status with the record behind the task, once the
+/// successor's instruction stands behind the handoff's install or the update is closed, or none
+/// where the
 /// history does not show the timer's firing and the messages in that one task, which it
 /// reports: such a run does not count.
 async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<(i32, Value)> {
@@ -403,13 +405,11 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<(
         eprintln!("{id}: the history does not show the messages and the timer in one task");
         return None;
     }
-    let out = read_out(
-        case,
-        id,
-        |out| out["state"] == "closed" || way != Way::Both,
-        far,
-    )
-    .await;
+    let settled = |out: &Value| match way {
+        Way::Both => out["state"] == "closed",
+        _ => (out["instructions"].as_array().into_iter().flatten()).any(|i| i["to"] == "lin"),
+    };
+    let out = read_out(case, id, settled, far).await;
     Some((status.code().expect("an exit status"), out))
 }
 

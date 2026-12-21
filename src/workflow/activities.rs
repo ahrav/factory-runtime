@@ -1,7 +1,6 @@
 //! The activities of the dashboard update: each touches files or runs a process, outside the
 //! replayed workflow code.
 
-use std::convert::identity;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,12 +10,15 @@ use temporalio_macros::activities;
 use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::ApplicationFailure;
 
-use crate::update::record::Reading;
+use crate::update::record::{Acted, Reading};
 use crate::update::{
-    applier_instruction, assignment_instruction, publish_once, replace, run, stated_authority,
-    verifier_instruction, FormatError, Request, RequestFile, RunError, Stage, UpdateResult, APPLY,
-    VERIFY,
+    applier_instruction, assignment_instruction, install_instruction, publish_once, replace, run,
+    stated_authority, verifier_instruction, FormatError, Request, RequestFile, RunError, Stage,
+    UpdateResult, APPLY, INSTALL, VERIFY,
 };
+
+/// The applier's status for a refusal at the target (the parent's D4).
+const REFUSED: i32 = 3;
 
 /// The activities, with the two commands the worker runs them on.
 pub struct Activities {
@@ -30,6 +32,14 @@ pub struct Activities {
 pub struct Assignment {
     pub(super) file: RequestFile,
     pub(super) name: String,
+    pub(super) version: u64,
+}
+
+/// The input of [`Activities::install`] and [`Activities::apply`]: the request's file and the
+/// authority version the applier's instruction states.
+#[derive(Serialize, Deserialize)]
+pub struct Act {
+    pub(super) file: RequestFile,
     pub(super) version: u64,
 }
 
@@ -62,15 +72,36 @@ impl Activities {
         Ok(lay(&path, &text, input.version)?)
     }
 
+    /// Installs the version at the target by the applier's command, on an instruction with no
+    /// change.
+    #[activity]
+    pub fn install(
+        self: Arc<Self>,
+        _ctx: ActivityContext,
+        input: Act,
+    ) -> Result<PathBuf, ActivityError> {
+        let request = admit(input.file)?;
+        let dir = stage_directory(&request, INSTALL)?;
+        act(
+            &self.apply,
+            &install_instruction(&request, input.version),
+            &dir,
+        )
+    }
+
     #[activity]
     pub fn apply(
         self: Arc<Self>,
         _ctx: ActivityContext,
-        file: RequestFile,
+        input: Act,
     ) -> Result<PathBuf, ActivityError> {
-        let request = admit(file)?;
+        let request = admit(input.file)?;
         let dir = stage_directory(&request, APPLY)?;
-        run_stage(&self.apply, &applier_instruction(&request), &dir, identity)
+        act(
+            &self.apply,
+            &applier_instruction(&request, input.version),
+            &dir,
+        )
     }
 
     /// Returns what the verifier's evidence states, which a failure carries as well where the
@@ -95,6 +126,33 @@ impl Activities {
             fs::create_dir_all(parent).map_err(|e| FormatError::io(parent, e))?;
         }
         Ok(result.write(request.result())?)
+    }
+}
+
+/// `act` runs the applier's `command` on `instruction` and returns its evidence where it passed.
+/// A failure's details are the run's [`Acted`]: a refusal at the target, status 3 with evidence,
+/// which the engine does not retry, or another failure with the evidence it wrote.
+fn act(command: &[String], instruction: &str, dir: &Path) -> Result<PathBuf, ActivityError> {
+    match run(command, instruction, dir) {
+        Ok(evidence) => Ok(evidence),
+        Err(RunError::Failed(failure)) => {
+            let evidence = failure.evidence_written.then(|| failure.evidence.clone());
+            let ended = match evidence {
+                Some(evidence) if failure.status.code() == Some(REFUSED) => {
+                    Acted::Refused(evidence)
+                }
+                evidence => Acted::Failed(evidence),
+            };
+            let refused = matches!(ended, Acted::Refused(_));
+            let message = RunError::Failed(failure).to_string();
+            Err(ActivityError::application(
+                ApplicationFailure::builder(message)
+                    .details(ended)
+                    .non_retryable(refused)
+                    .build(),
+            ))
+        }
+        Err(error) => Err(error.into()),
     }
 }
 

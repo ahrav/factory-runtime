@@ -50,17 +50,20 @@ moments, and beside the cases of the authority version: two competing transfers,
 delivered twice, a worker killed and started again behind the duty's deadline, one workflow task
 that holds a transfer with an answer and timers in four ways, a transfer behind the handoff, a
 transfer that no worker takes within its call timeout, a
-message that is no answer of the present form, and a failed laying in the task of the duty's
-timer; each case runs in a namespace of its own, and the cases run side by side.
+message that is no answer of the present form, a failed laying in the task of the duty's
+timer, and a former holder's late application, which the target refuses behind a transfer; the
+case of the stopped lead also runs the shipped applier under the former version behind the
+handoff, which the target refuses. Each case runs in a namespace of its own, and the cases run
+side by side.
 
 The example's verifier reads the dashboard once and ends its evidence with the list item
 `- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with
 `- found: present` where it passes or `- found: absent` where no line of the dashboard ends with
 `(request <id>)`; it states no finding for any other reading.
 
-The applier runs once for a request: where it fails, or runs past its 60 seconds, the update
-fails at `application`. Laying an instruction and verifying each have up to 3 attempts of 60
-seconds. Where the request's deadline passes over an open application or verification, or an
+The applier runs once for an application: where it fails, or runs past its 60 seconds, the update
+fails at `application`. An install, laying an instruction and verifying each have up to 3
+attempts of 60 seconds. Where the request's deadline passes over an open application or verification, or an
 application's 60 seconds pass while its process runs, the reply names that stage and the runtime
 stops no process, so the target can still change behind the reply. A rerun of the example in the
 same namespace takes a new id in `request.json`, in the instruction's path that the script waits
@@ -102,8 +105,9 @@ expected version and the name alone and grants no use of the runtime: who may ca
 adopting factory's to decide.
 
 Each instruction states its version in the list item `- authority: <n>` and an answer command
-that repeats it in `--authority <n>`. An answer counts while no stage beyond the assignment has
-started, in the holder's name, under the present version; an answer with no `--authority`
+that repeats it in `--authority <n>`. An answer counts while the assignment is open and the
+target holds the present version, in the holder's name, under the present version, once a
+version; an answer with no `--authority`
 counts only while the present version is the first its name holds, so a holder that returns
 under a later version answers with it. Any other answer, a message that is no answer of this
 form among them, changes nothing but its own entry in the record, which states the reason. A
@@ -113,8 +117,35 @@ leaves a standing instruction of a higher version as it is and replaces one of a
 and one that fails to its attempts' end fails the update at once at `assignment`. A workflow
 task reads, in this order, the request's deadline and a handoff that is due, both by the task's
 time, then its answers, its transfers, and last the ends of what the update waits for; an end of
-something the record no longer names counts for nothing. The target holds no version, so an
-application that a former holder's answer started can still change it behind a transfer.
+something the record no longer names counts for nothing.
+
+### The refusal at the target
+
+The target admits by version. Every instruction to the applier states the authority version in
+the list item `- authority: <n>`, and one with no change is an install. A version that a transfer
+or the handoff takes is installed at the target by the applier's command first: until that
+install has returned the duty is `moving`, and no instruction is laid, no answer counts and no
+application starts under the version; behind its return the duty is `held` and the holder's
+instruction is laid, or, where the version moved meanwhile, the present version's install runs.
+An application that is open when the duty moves is left to run: its entry in the record ends
+`unknown` and stays so, its files stand in its own attempt directory, and the next holder is
+assigned anew and answers under the new version. An install whose attempts are spent leaves the
+duty `moving` until the request's deadline fails the update. A refusal at the target ends its
+entry `refused` and is never retried; one under the present version fails its stage.
+
+The example's applier keeps, beside `dashboard.md`, one file `<id>.authority` for each request
+id, which holds the highest version it admitted for that request, and takes an exclusive `flock`
+of `dashboard.lock` beside them for the whole of its run, which the kernel releases once no
+process of the holder holds the file open, so a killed applier leaves no lock behind. Under that
+lock it compares the instruction's version with the stored one, none reading as 0. A lower
+version ends it at status 3, with evidence of both versions in the list items `- stated: <n>` and
+`- stored: <n>`, and leaves the dashboard and the stored version as they were. Else it stores a
+higher version and syncs the file and its name in the target directory ahead of its return, a
+failed sync failing it, so a version the record shows as installed is one the disk holds; an
+install then ends at status 0, and an application appends its line unless a line of the request
+stands, and ends at status 0. An instruction with no version, or with no request or target,
+ends it at status 2 with no evidence. The example needs `flock` of util-linux beside the programs
+it used before.
 
 ## The record
 
@@ -134,23 +165,25 @@ events:
 - `request`: the accepted request as the runtime carries it, its file's path and text.
 - `accepted_at`: the workflow's start time as the engine recorded it; both deadlines count from
   it.
-- `state`: `held` while a stage is open, `closed` once the result is fixed.
+- `state`: `held` while a stage is open under a version the target holds, `moving` while the
+  install of the present version has not returned, `closed` once the result is fixed.
 - `holder`: who holds the duty: the owner, and the holder of each later version.
 - `authority_version`: the duty's authority version, 1 at the acceptance.
-- `versions`: each version with its holder, its cause (`accepted`, `transfer` or `deadline`) and
-  when the record took it.
+- `versions`: each version with its holder, its cause (`accepted`, `transfer` or `deadline`),
+  when the record took it and, for each version but the first, when its install returned.
 - `successor`: whom the duty's deadline hands the duty to.
 - `target_revision`: the target's revision as the latest verification read it.
 - `open`: what the update waits for: its timers with their due moments, the laying of an
-  instruction with its file, the answer with the holder's name, the application or the
-  verification with the directory of its evidence, and the reply with the result's file.
+  instruction with its file, the answer with the holder's name, the install, the application or
+  the verification with the directory of its evidence, and the reply with the result's file.
 - `instructions`: each instruction that stands: to whom, its version, its file and when it was
   laid.
 - `answers`: each answer the update read: the name and the version it named where it named
   them, when, and `counted`, or `refused` with the reason.
-- `actions`: each application and verification the workflow starts, one activity with the
-  engine's retries inside it: its number, `apply` or `verify`, its holder and version, its start
-  and end, `open`, `completed` or `failed`, its evidence and, on a verification, the revision.
+- `actions`: each install, application and verification the workflow starts, one activity with
+  the engine's retries inside it: its number, `install`, `apply` or `verify`, its holder and
+  version, its start and end, `open`, `completed`, `failed`, `refused`, or `unknown` where the
+  duty moved while it was open, its evidence and, on a verification, the revision.
 - `result`: the result as the reply wrote it.
 
 ## What the runtime owns
@@ -210,8 +243,9 @@ The prerequisites of `./check.sh`:
 - The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql17-server` and `postgresql17-contrib`).
-- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`, `sed`, `grep` and `setsid` (util-linux), and
-  network access to crates.io and to the server's release archive on github.com.
+- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`, `sed`, `grep`, and `setsid` and `flock`
+  (util-linux), and network access to crates.io and to the server's release archive on
+  github.com.
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
 runtime and no system service. It reads `TMPDIR` for its scratch directory, a path of the

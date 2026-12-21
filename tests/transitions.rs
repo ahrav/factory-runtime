@@ -4,9 +4,10 @@
 //! every moment an engine can deliver it, each event that what the record keeps open lets reach
 //! the update: an answer in the owner's, the successor's or a stranger's name that names no
 //! version or one of the first three, an answer in nobody's name, a transfer to each of the three
-//! that expects version 1 or 2 (one taken transfer a walk), either end of each open activity, and
+//! that expects version 1 or 2 (one taken transfer a walk), each end of each open activity, an
+//! install's and an application's by the runner's three reports, and
 //! each open timer at or behind its due moment. Beside each record it keeps [`Rules`], what
-//! the parent specification's D2 and D3 make of the events so far, read from the events alone
+//! the parent specification's D2 to D4 make of the events so far, read from the events alone
 //! and never from the two functions, and it holds the rules behind every delivery. Each other
 //! event leaves the record equal. An answer that does not count leaves the fields the two
 //! functions act on equal, which the walk reads as the record's read-out with no `answers`, and
@@ -14,7 +15,9 @@
 //! read-out equal. Rejects a handoff that raises no version, a judgement of an answer by name
 //! alone, a transfer taken with no compare, a transition that takes any answer, one that sets the
 //! request's deadline again at a handoff or a transfer, a stage left open at or behind the
-//! request's deadline, and a holder that stays the owner's behind the handoff.
+//! request's deadline, a holder that stays the owner's behind the handoff, an instruction, an
+//! answer or an action under a version whose install has not returned, and a late end of an
+//! application left at a transfer that counts.
 //!
 //! Group 2, one task's events: the deadlines first by the task's time, then the answers, the
 //! transfers, and last the ends. Rejects an answer taken ahead of a due handoff, an end counted
@@ -25,7 +28,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use factory_runtime::update::record::{self, Deadline, Ended, Event, Open, Reading, Record};
+use factory_runtime::update::record::{self, Acted, Deadline, Ended, Event, Open, Reading, Record};
 use factory_runtime::update::{rfc3339, Request, RequestFile, Stage};
 use serde_json::Value;
 
@@ -72,6 +75,11 @@ fn reading(name: &str) -> Reading {
 /// The evidence a passed application returns.
 fn application() -> PathBuf {
     PathBuf::from("/updates/runs/walk-1/apply/attempt-1/evidence.md")
+}
+
+/// The evidence of an install or an application that the target refused.
+fn refusal() -> PathBuf {
+    PathBuf::from("/updates/runs/walk-1/install/attempt-1/evidence.md")
 }
 
 /// The record's read-out as JSON.
@@ -151,10 +159,26 @@ fn laid(name: &str, version: u64, ok: bool) -> Event {
 
 /// The ends an engine can deliver for `action`; an awaited answer has none of its own.
 fn ends_of(action: &Open) -> Vec<Event> {
+    let acted = [
+        Acted::Completed(application()),
+        Acted::Refused(refusal()),
+        Acted::Failed(None),
+    ];
     match action {
         Open::Timer { deadline, .. } => vec![Event::Due(*deadline)],
         Open::Lay { name, version } => [true, false].map(|ok| laid(name, *version, ok)).to_vec(),
-        Open::Apply => vec![Event::Applied(Ok(application())), Event::Applied(Err(None))],
+        Open::Install { version } => acted
+            .map(|ended| Event::Installed {
+                version: *version,
+                ended,
+            })
+            .to_vec(),
+        Open::Apply { version } => acted
+            .map(|ended| Event::Applied {
+                version: *version,
+                ended,
+            })
+            .to_vec(),
         Open::Verify => vec![
             Event::Verified(Ok(reading("passed"))),
             Event::Verified(Err(Some(reading("failed")))),
@@ -191,7 +215,7 @@ fn transfers() -> Vec<Event> {
 }
 
 /// Every event of the walk: the answers, the transfers and the ends of every action a record can
-/// name, a laying of each name under each version a walk reaches among them.
+/// name, a laying, an install and an application under each version a walk reaches among them.
 fn alphabet() -> Vec<Event> {
     let reply = Open::Reply {
         answered_by: None,
@@ -203,10 +227,12 @@ fn alphabet() -> Vec<Event> {
             version,
         })
     });
+    let acts = (1..=4).flat_map(|version| [Open::Install { version }, Open::Apply { version }]);
     let actions = [timer(Deadline::Duty), timer(Deadline::Request)]
         .into_iter()
         .chain(lays)
-        .chain([Open::Apply, Open::Verify, reply]);
+        .chain(acts)
+        .chain([Open::Verify, reply]);
     answers()
         .into_iter()
         .chain(transfers())
@@ -273,9 +299,10 @@ struct Rules {
     /// The instructions that stand, to whom and under which version, in the order of their
     /// layings' ends.
     stood: Vec<(String, u64)>,
-    /// How each action ended, the application's and then the verification's: `open` from the
-    /// task that opens its stage.
-    outcomes: Vec<&'static str>,
+    /// Each install, application and verification the rules open, as its kind, its version and
+    /// how it ended: `open` from the task that opens it, `unknown` where the duty moved while
+    /// an install or an application was open.
+    actions: Vec<(&'static str, u64, &'static str)>,
 }
 
 impl Rules {
@@ -291,7 +318,7 @@ impl Rules {
             ends: Vec::new(),
             replied: None,
             stood: Vec::new(),
-            outcomes: Vec::new(),
+            actions: Vec::new(),
         }
     }
 
@@ -321,15 +348,28 @@ impl Rules {
         &self.versions.last().expect("version 1 stands").0
     }
 
-    /// Whether an answer in `name`, naming `authority`, counts: in the assignment, in the
-    /// holder's name, under the present version, or naming none where that version is the first
-    /// the name holds.
+    /// Whether an answer in `name`, naming `authority`, counts: in the assignment of a duty that
+    /// is held, in the holder's name, under the present version, or naming none where that
+    /// version is the first the name holds.
     fn counts(&self, name: Option<&str>, authority: Option<u64>) -> bool {
         let first = |name| self.versions.iter().position(|(held, _)| held == name);
         let version = authority.or_else(|| name.and_then(first).map(|at| at as u64 + 1));
         self.stage() == Some(Stage::Assignment)
+            && self.held()
             && name == Some(self.holds())
             && version == Some(self.version())
+    }
+
+    /// Whether the duty is held: the present version is the first, or its install returned.
+    fn held(&self) -> bool {
+        let installed = ("install", self.version(), "completed");
+        self.version() == 1 || self.actions.contains(&installed)
+    }
+
+    /// The open action of `kind`, where one is.
+    fn open(&mut self, kind: &str) -> Option<&mut (&'static str, u64, &'static str)> {
+        let open = |a: &&mut (&str, u64, &str)| a.0 == kind && a.2 == "open";
+        self.actions.iter_mut().find(open)
     }
 
     /// Whether a transfer to `to` that expects `expect` is taken: over an open stage, at the
@@ -338,22 +378,33 @@ impl Rules {
         self.stage().is_some() && expect == self.version() && to != self.holds()
     }
 
-    /// The next version for `to` by `cause`; an open assignment waits for its instruction.
+    /// The next version for `to` by `cause`, with its install open: an open install or
+    /// application ends `unknown`, an open application gives way to the assignment of `to`, and
+    /// an open assignment waits for its instruction.
     fn raise(&mut self, to: &str, cause: &'static str) {
+        for action in &mut self.actions {
+            if action.2 == "open" && action.0 != "verify" {
+                action.2 = "unknown";
+            }
+        }
         self.versions.push((to.to_owned(), cause));
         self.laid = false;
+        if self.stage() == Some(Stage::Application) {
+            self.counted = None;
+        }
+        self.actions.push(("install", self.version(), "open"));
     }
 
     /// Reads the deadlines that a task at `t` reaches: the request's ends the open stage, and the
-    /// duty's, once, hands an open assignment to the successor.
+    /// duty's, read once over an open stage, hands an open assignment to the successor.
     fn reckon(&mut self, t: SystemTime) {
         if let Some(stage) = self.stage().filter(|_| t >= at(DEADLINE_SECONDS)) {
             self.ended = Some(Err((stage, None)));
             self.ends.push((stage, t));
         }
-        if self.stage() == Some(Stage::Assignment) && !self.duty_read && t >= at(DUTY_SECONDS) {
+        if self.stage().is_some() && !self.duty_read && t >= at(DUTY_SECONDS) {
             self.duty_read = true;
-            if self.holds() != SUCCESSOR {
+            if self.stage() == Some(Stage::Assignment) && self.holds() != SUCCESSOR {
                 self.raise(SUCCESSOR, "deadline");
             }
         }
@@ -373,7 +424,7 @@ impl Rules {
         match event {
             Event::Answer { name, authority } if self.counts(name.as_deref(), *authority) => {
                 self.counted = name.clone();
-                self.outcomes.push("open");
+                self.actions.push(("apply", self.version(), "open"));
             }
             Event::Transfer { to, expect } => {
                 if self.takes(to, *expect) {
@@ -389,14 +440,29 @@ impl Rules {
                     }
                 }
             }
-            Event::Applied(ended) if stage == Stage::Application => {
-                self.applied = ended.is_ok();
-                self.ended = if ended.is_ok() { None } else { fail(None) };
-                self.outcomes = vec![if ended.is_ok() { "completed" } else { "failed" }];
-                self.outcomes.extend(ended.is_ok().then_some("open"));
+            Event::Installed { version, ended } => {
+                let refused = matches!(ended, Acted::Refused(_));
+                if let Some(install) = self.open("install").filter(|a| a.1 == *version) {
+                    install.2 = outcome(ended);
+                    if refused {
+                        self.ended = fail(None);
+                    }
+                }
+            }
+            Event::Applied { version, ended }
+                if stage == Stage::Application && *version == self.version() =>
+            {
+                let completed = matches!(ended, Acted::Completed(_));
+                self.open("apply").expect("the application is open").2 = outcome(ended);
+                self.applied = completed;
+                self.ended = if completed { None } else { fail(None) };
+                if completed {
+                    self.actions.push(("verify", self.version(), "open"));
+                }
             }
             Event::Verified(ended) if stage == Stage::Verification => {
-                self.outcomes[1] = if ended.is_ok() { "completed" } else { "failed" };
+                let verify = self.open("verify").expect("the verification is open");
+                verify.2 = if ended.is_ok() { "completed" } else { "failed" };
                 let ended = ended.clone().map(|read| read.evidence);
                 let ended = ended.map_err(|read| (stage, read.map(|read| read.evidence)));
                 self.ended = Some(ended);
@@ -420,9 +486,19 @@ fn timer(deadline: Deadline) -> Open {
     }
 }
 
-/// A measure that every event that changes a record must raise: the stage, the version, the
-/// reading of the duty's deadline, then the laying.
-fn rank(record: &Record) -> (u8, u64, bool, bool) {
+/// The outcome an action's entry takes from how it ended, by the runner's report alone.
+fn outcome(ended: &Acted) -> &'static str {
+    match ended {
+        Acted::Completed(_) => "completed",
+        Acted::Refused(_) => "refused",
+        Acted::Failed(_) => "failed",
+    }
+}
+
+/// A measure that every event that changes a record must raise: the version, the stage, whether
+/// the duty is held, the reading of the duty's deadline, the laying, then the count of the ended
+/// actions.
+fn rank(record: &Record, out: &Value) -> (u64, u8, bool, bool, bool, usize) {
     let open = record::open(record);
     let phase = match (record.stage(), record.replied()) {
         (Some(Stage::Assignment), _) => 0,
@@ -431,9 +507,12 @@ fn rank(record: &Record) -> (u8, u64, bool, bool) {
         (None, None) => 3,
         (None, Some(_)) => 4,
     };
+    let held = out["state"] != "moving";
     let read = phase == 0 && !open.contains(&timer(Deadline::Duty));
     let laid = phase == 0 && !open.iter().any(|action| matches!(action, Open::Lay { .. }));
-    (phase, record.version(), read, laid)
+    let actions = out["actions"].as_array().cloned().unwrap_or_default();
+    let ended = actions.iter().filter(|a| a["outcome"] != "open").count();
+    (record.version(), phase, held, read, laid, ended)
 }
 
 /// Holds the rules of group 1 over one delivery: `before`, with the rules `was` up to it, took
@@ -478,8 +557,12 @@ fn hold(
         .iter()
         .filter(|answer| answer["verdict"] == "counted")
         .count();
-    if counted > 1 {
-        return Err("A3: two answers counted");
+    let applications: Vec<u64> = (rules.actions.iter())
+        .filter(|(kind, ..)| *kind == "apply")
+        .map(|&(_, version, _)| version)
+        .collect();
+    if counted != applications.len() || !applications.is_sorted_by(|a, b| a < b) {
+        return Err("A3: two answers counted under one version");
     }
     let list = |field: &str, key: &str| -> Vec<Value> {
         let entries = out_after[field].as_array().cloned().unwrap_or_default();
@@ -508,14 +591,54 @@ fn hold(
     let laid: Vec<(Value, Value)> = (rules.stood.iter())
         .map(|(to, version)| (to.clone().into(), (*version).into()))
         .collect();
-    if stood != laid || list("actions", "outcome") != rules.outcomes {
-        return Err("the instructions or the actions' outcomes are not the ones the rules give");
+    if stood != laid {
+        return Err("the instructions are not the ones the rules give");
     }
-    if list("actions", "kind") != ["apply", "verify"][..rules.outcomes.len()] {
-        return Err("the actions are not an application and then a verification");
+    let actions: Vec<(Value, Value, Value)> = (list("actions", "kind").into_iter())
+        .zip(list("actions", "version"))
+        .zip(list("actions", "outcome"))
+        .map(|((kind, version), outcome)| (kind, version, outcome))
+        .collect();
+    let opened: Vec<(Value, Value, Value)> = (rules.actions.iter())
+        .map(|&(kind, version, outcome)| (kind.into(), version.into(), outcome.into()))
+        .collect();
+    if actions != opened {
+        return Err(
+            "the actions, their versions or their outcomes are not the ones the rules give",
+        );
+    }
+    let installed = |version: u64| {
+        let completed = ("install", version, "completed");
+        rules.actions.contains(&completed)
+    };
+    let returned: Vec<bool> = (1..=rules.version()).map(installed).collect();
+    let stated: Vec<bool> = (list("versions", "installed_at").iter())
+        .map(Value::is_string)
+        .collect();
+    if stated != returned {
+        return Err("a version states an install's return other than where its install returned");
+    }
+    let moving = rules.stage().is_some() && !rules.held();
+    if (out_after["state"] == "moving") != moving {
+        return Err("T2: the duty reads moving other than while its version's install is due");
+    }
+    let acting_open =
+        |action: &Open| matches!(action, Open::Lay { .. } | Open::Answer | Open::Apply { .. });
+    if moving && open.iter().any(acting_open) {
+        return Err("T2: an instruction or an action is open under a version not installed");
+    }
+    let install = (rules.actions.iter())
+        .find(|(kind, _, outcome)| *kind == "install" && *outcome == "open")
+        .filter(|_| rules.stage().is_some())
+        .map(|&(_, version, _)| Open::Install { version });
+    let installs: Vec<&Open> = (open.iter())
+        .filter(|action| matches!(action, Open::Install { .. }))
+        .collect();
+    if installs != install.iter().collect::<Vec<_>>() {
+        return Err("T2: the install open is not the open install of the present version");
     }
     let changed = acting(out_before) != acting(out_after);
-    if changed && rank(after) <= rank(before) {
+    if changed && rank(after, out_after) <= rank(before, out_before) {
         return Err("an event moved the update backwards");
     }
     let ended = |open: &[Open]| open.iter().any(|action| ends_of(action).contains(event));
@@ -588,19 +711,24 @@ fn hold(
     {
         return Err("the request's timer is not named first, or the laying ahead of the duty's");
     }
-    if opens(&Open::Answer) != (rules.stage() == Some(Stage::Assignment)) {
-        return Err("an answer is awaited outside the assignment, or none in it");
+    let assigning = rules.stage() == Some(Stage::Assignment) && rules.held();
+    if opens(&Open::Answer) != assigning {
+        return Err("an answer is awaited outside the assignment of a held duty, or none in it");
     }
     match rules.stage() {
         Some(Stage::Assignment) => {
-            if lay.is_some() == rules.laid || lays != usize::from(lay.is_some()) {
+            if lay.is_some() != (assigning && !rules.laid) || lays != usize::from(lay.is_some()) {
                 return Err("the holder's laying is open while its instruction stands, or not");
             }
             if opens(&timer(Deadline::Duty)) == rules.duty_read {
                 return Err("A2: the duty's timer is open other than until its deadline is read");
             }
         }
-        Some(Stage::Application) if !opens(&Open::Apply) => {
+        Some(Stage::Application)
+            if !opens(&Open::Apply {
+                version: rules.version(),
+            }) =>
+        {
             return Err("P6: an answer counted and no application is open");
         }
         Some(Stage::Verification) if !opens(&Open::Verify) => {
@@ -608,7 +736,8 @@ fn hold(
         }
         _ => {}
     }
-    if opens(&Open::Apply) && rules.counted.is_none() || opens(&Open::Verify) && !rules.applied {
+    let applying = open.iter().any(|a| matches!(a, Open::Apply { .. }));
+    if applying && rules.counted.is_none() || opens(&Open::Verify) && !rules.applied {
         return Err("P8: a stage is open with no answer that counted or no passed application");
     }
     Ok(())
@@ -751,29 +880,47 @@ fn lay(name: &str, version: u64) -> Open {
     }
 }
 
+/// The end of the install of `version` that `ended` says.
+fn installed(version: u64, ended: Acted) -> Event {
+    Event::Installed { version, ended }
+}
+
 /// Group 2: a task at or behind the duty's deadline hands the duty to the successor under
 /// version 2 ahead of its answers, with or without the timer's end among its events, and so at
-/// the first task too: the owner's answer counts for nothing and the successor's counts. The
-/// failed end of the owner's laying in that task comes last, and counts for nothing, since the
-/// record no longer names that laying. Rejects an answer taken ahead of a due handoff, a
-/// handoff that raises no version, and an end read ahead of the handoff.
+/// the first task too: the owner's answer counts for nothing, and the duty moves, with the
+/// install of version 2 open and nothing laid. The successor's answer in that task is refused
+/// as well, since the install has not returned; behind its return the successor's instruction is
+/// laid and its answer counts. The failed end of the owner's laying in the handoff's task comes
+/// last, and counts for nothing, since the record no longer names that laying. Rejects an
+/// answer taken ahead of a due handoff, a handoff that raises no version, an end read ahead of
+/// the handoff, and a version that takes an instruction or an answer ahead of its install.
 #[test]
 fn a_task_at_the_duty_deadline_hands_the_duty_on_ahead_of_its_answers_and_ends() {
     let task = |events| record::task(accepted(), events, at(DUTY_SECONDS));
+    let install = Open::Install { version: 2 };
     for owner in [
         task(vec![answer(OWNER), Event::Due(Deadline::Duty)]),
         task(vec![answer(OWNER)]),
     ] {
         assert_eq!(owner.answered_by(), None);
         assert_eq!((owner.holder(), owner.version()), (SUCCESSOR, 2));
-        assert!(record::open(&owner).contains(&lay(SUCCESSOR, 2)));
+        assert!(record::open(&owner).contains(&install));
+        assert!(!record::open(&owner).contains(&lay(SUCCESSOR, 2)));
+        assert_eq!(read_out(&owner)["state"], "moving");
     }
-    let successor = task(vec![Event::Due(Deadline::Duty), answer(SUCCESSOR)]);
+    let moving = task(vec![Event::Due(Deadline::Duty), answer(SUCCESSOR)]);
+    assert_eq!(moving.answered_by(), None);
+    let held = record::transition(moving, &installed(2, Acted::Completed(refusal())), at(21));
+    assert!(record::open(&held).contains(&lay(SUCCESSOR, 2)));
+    let out = read_out(&held);
+    assert_eq!(out["state"], "held");
+    assert_eq!(out["versions"][1]["installed_at"], rfc3339(at(21)));
+    let successor = record::transition(held, &answer(SUCCESSOR), at(21));
     assert_eq!(successor.answered_by(), Some(SUCCESSOR));
-    assert!(record::open(&successor).contains(&Open::Apply));
+    assert!(record::open(&successor).contains(&Open::Apply { version: 2 }));
     let unlaid = task(vec![laid(OWNER, 1, false), Event::Due(Deadline::Duty)]);
     assert_eq!(unlaid.result(), None);
-    assert!(record::open(&unlaid).contains(&lay(SUCCESSOR, 2)));
+    assert!(record::open(&unlaid).contains(&install));
 }
 
 /// Group 2: a stage's end, or the holder's answer, in a task at or behind the request's
@@ -791,9 +938,13 @@ fn a_stages_end_in_a_task_at_the_request_deadline_fails_that_stage() {
     assert_eq!(assigned.result().cloned(), failed(Stage::Assignment));
     assert_eq!(assigned.answered_by(), None);
     let applying = record::transition(accepted(), &answer(OWNER), at(0));
-    let applied = task(applying.clone(), Event::Applied(Ok(application())));
-    assert_eq!(applied.result().cloned(), failed(Stage::Application));
-    let verifying = record::transition(applying, &Event::Applied(Ok(application())), at(0));
+    let applied = |version| Event::Applied {
+        version,
+        ended: Acted::Completed(application()),
+    };
+    let ended = task(applying.clone(), applied(1));
+    assert_eq!(ended.result().cloned(), failed(Stage::Application));
+    let verifying = record::transition(applying, &applied(1), at(0));
     let ends = vec![Event::Verified(Ok(reading("passed"))), due];
     let verified = record::task(verifying, ends, at(DEADLINE_SECONDS));
     assert_eq!(verified.result().cloned(), failed(Stage::Verification));
@@ -814,20 +965,32 @@ fn a_stages_end_in_a_task_at_the_request_deadline_fails_that_stage() {
 
 /// Group 2: the answers of a task come ahead of its transfers, and its transfers ahead of its
 /// ends, whatever order they reach it in: the owner's answer counts and the transfer of the same
-/// task still raises the version over the open application; a transfer hands the duty on ahead
-/// of the end of the former holder's laying, which then counts for nothing; of two transfers
-/// that expect version 1 the first takes it. Rejects a transfer read ahead of an answer of its
-/// task, an end read ahead of a transfer, and a second transfer that passes the same compare.
+/// task still raises the version over the open application, whose entry ends `unknown`, and the
+/// duty moves to the successor with its install open; the application's later end counts for
+/// nothing. A transfer hands the duty on ahead of the end of the former holder's laying, which
+/// then counts for nothing; of two transfers that expect version 1 the first takes it. Rejects a
+/// transfer read ahead of an answer of its task, an end read ahead of a transfer, a second
+/// transfer that passes the same compare, and a late completion that is counted.
 #[test]
 fn a_task_reads_its_answers_then_its_transfers_then_its_ends() {
     let task = |events| record::task(accepted(), events, at(0));
     let both = task(vec![transfer(SUCCESSOR, 1), answer(OWNER)]);
-    assert_eq!(both.answered_by(), Some(OWNER));
+    assert_eq!(answers_of(&read_out(&both))[0]["verdict"], "counted");
+    assert_eq!(both.answered_by(), None);
     assert_eq!((both.holder(), both.version()), (SUCCESSOR, 2));
-    assert!(record::open(&both).contains(&Open::Apply));
+    assert!(record::open(&both).contains(&Open::Install { version: 2 }));
+    let late = Event::Applied {
+        version: 1,
+        ended: Acted::Completed(application()),
+    };
+    let late = record::transition(both.clone(), &late, at(1));
+    assert_eq!(late, both);
+    let out = read_out(&late);
+    assert_eq!(out["actions"][0]["kind"], "apply");
+    assert_eq!(out["actions"][0]["outcome"], "unknown");
 
     let moved = task(vec![laid(OWNER, 1, true), transfer(STRANGER, 1)]);
-    assert!(record::open(&moved).contains(&lay(STRANGER, 2)));
+    assert!(record::open(&moved).contains(&Open::Install { version: 2 }));
     let out = read_out(&moved);
     assert!(out.get("instructions").is_none(), "{out}");
 

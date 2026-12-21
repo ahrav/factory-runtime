@@ -35,7 +35,8 @@ const USAGE: &str = "usage:
   factory-runtime record --request <id> --out <file>
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names. Each
 command of the worker is split into words at blank space and started with no shell. The applier
-runs once for a request and the verifier up to 3 times, each run for up to 60 seconds; a run
+runs once for each application and up to 3 times for each install of a version, and the
+verifier up to 3 times, each run for up to 60 seconds; a run
 that outlives its 60 seconds keeps running, and the runtime stops no process. `transfer` ends at
 0 where the record took the next version and its holder, at 1 where the update refused it, and
 at 3 where no outcome came in 15 seconds. `record` writes the update's record as a worker
