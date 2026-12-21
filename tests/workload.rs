@@ -1213,6 +1213,35 @@ fn the_program_runs_the_definitions_values_where_the_caller_gives_none() {
     assert_eq!(plan(&args), given);
 }
 
+/// `cargo bench` hands the program the word `--bench` behind the caller's words. An option that
+/// stands last with no value is refused as one that takes a value, with that word behind it as
+/// without; behind an option with its value, and alone, the word changes nothing. Rejects a
+/// program that reads the word as the option's value, under which `./bench.sh --example` starts
+/// its runs on an example's directory named `--bench`.
+#[test]
+fn an_option_with_no_value_is_refused_also_ahead_of_the_word_cargo_bench_adds() {
+    // The parameters of the run the words ask for, or why the program refuses them.
+    let asked = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        program::parse(&args).map(|options| program::plan(&options).expect("a plan").2)
+    };
+    #[rustfmt::skip]
+    let flags = ["--example", "--scenario", "--rate", "--seconds", "--runs", "--base", "--base-run"];
+    for flag in flags {
+        let refusal = Err(format!("{flag} takes a value"));
+        assert_eq!(asked(&[flag]), refusal, "{flag} alone");
+        assert_eq!(
+            asked(&[flag, "--bench"]),
+            refusal,
+            "{flag} ahead of --bench"
+        );
+    }
+    let given = asked(&["--rate", "2", "--seconds", "3"]);
+    assert!(given.is_ok(), "{given:?}");
+    assert_eq!(asked(&["--rate", "2", "--seconds", "3", "--bench"]), given);
+    assert_eq!(asked(&["--bench"]), asked(&[]));
+}
+
 /// The short form: 5 updates at once on one worker, through the harness's driver; every one
 /// completes, with its one result and its line once in its target, and the run leaves no
 /// process that works in its directory and no directory behind. Rejects a run that leaves its

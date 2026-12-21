@@ -65,12 +65,14 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
         base: None,
         base_run: None,
     };
+    // cargo bench hands every bench target `--bench` behind the caller's words, where an option
+    // that stands last with no value would take it as its own.
+    let args = match args.split_last() {
+        Some((last, rest)) if last == "--bench" => rest,
+        _ => args,
+    };
     let mut args = args.iter();
     while let Some(flag) = args.next() {
-        // cargo bench hands every bench target `--bench`.
-        if flag == "--bench" {
-            continue;
-        }
         let value = args.next().ok_or_else(|| format!("{flag} takes a value"))?;
         let bad = || format!("{flag} takes a value of its form, not {value}");
         match flag.as_str() {
