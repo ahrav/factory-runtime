@@ -48,7 +48,8 @@
 //! name that stands are each refused and stay as they were. Stopped behind
 //! the copies, the staging directory holds the record and every copy and no manifest; stopped
 //! ahead of the rename, no `<dir>` stands and a second export passes; stopped behind it, `<dir>`
-//! is whole by the reader's check. No case observes a sync. Rejects a set copied across a
+//! is whole by the reader's check. The syncs' order and two failed syncs are held in
+//! `src/checkpoint.rs`, over the recorder. Rejects a set copied across a
 //! transition, a directory filled in place, a manifest written ahead of a copy it names, a copy
 //! cut short under its own digest, and an export that judges the pause by `state` alone.
 

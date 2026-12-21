@@ -37,12 +37,15 @@ successor's instruction, its `versions` are the acceptance's one entry, and
 each action states an end moment exactly where its outcome is an end
 (`a_text_that_no_record_reads_out_as_is_refused`; in `tests/transitions.rs`,
 `every_order_of_events_holds_the_rules`). Beyond that the read-in holds no entry to the history
-that wrote it: sixteen kinds of text that no history of the record writes read in, such as an
-action's `number` other than its place or an instruction's `file` other than the request's
-(`the_read_in_takes_sixteen_kinds_of_text_that_no_history_writes`). Each makes `next` print
-lines that some record the transitions build also prints, and what holds a record
-against such an edit is the manifest's digest
-(`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). The digest is SHA-256
+that wrote it: it refuses a text by the rules this paragraph names and by no other. A
+`record.json` that no history of the record writes, such as one with an action's `number` other
+than its place or an instruction's `file` other than the request's, laid in the checkpoint
+directory with a manifest made to match it, reads in where none of those rules names it, and
+`next` prints what the text states. The case holds sixteen such kinds
+(`the_read_in_takes_sixteen_kinds_of_text_that_no_history_writes`), and the list is not whole;
+what holds a record against such an edit is the manifest's digest
+(`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`) and the trust in the
+directory that [TRUST.md](TRUST.md) states. The digest is SHA-256
 (`the_digest_is_nists_for_abc_and_sha256sums_for_a_long_file`).
 
 A checkpoint directory is the one its caller names, trusted as [TRUST.md](TRUST.md) states.
@@ -116,7 +119,12 @@ holds an action that reads `open`
 takes each deadline that is due at `--at` as the workflow takes a timer whose due moment its
 task's time has reached. `--at` is a time of the record's form, `YYYY-MM-DDTHH:MM:SS.mmmZ`, and
 the present moment where none is given
-(`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`). It prints:
+(`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`). The record
+states each moment to the millisecond, so a deadline that `next` reckons from a checkpoint stands
+less than one millisecond ahead of the live record's where the acceptance held a fraction of a
+millisecond. A moment ahead of one the record itself states is answered from the record as it
+stands, with its stored holder, and not as the record stood at that moment (no case shows
+either). It prints:
 
 - one line `next: ` with the next safe action: `answer` with the holder's name and the
   authority version; `lay` with the successor's name and the instruction's file, where the
@@ -230,13 +238,19 @@ group are others to the copy then; no ACL is carried (`a_copy_takes_its_file_s_a
 second group). On a file system that keeps no access bits, the mount's mask decides a copy's bits
 where it takes the change, and the export reads no bits back; where it refuses the change, the
 export ends with its error (no case shows either). `record.json`
-and the manifest take the caller's umask, as a new file of `record --out` does (no case shows
-it).
+and the manifest take the caller's umask, as a new file of `record --out` does, and where the
+directory above holds a default ACL, that ACL decides in the umask's place (no case shows
+either).
 
 The export syncs each file as it writes it, `files/` and the staging directory ahead of the
 manifest, the staging directory again ahead of the rename, and the directory of `<dir>`, which
-it opens ahead of the rename, behind it; no case observes a sync, and the cases show the order
-of the writes alone: an export stopped behind its copies has written `record.json` and every
+it opens ahead of the rename, behind it, each by the runtime's one sync helper. In
+`src/checkpoint.rs`, `the_export_syncs_its_copies_then_its_directories_then_the_manifest_then_its_name`
+holds that order over the recorder that stands in for the sync, each file synced through the
+handle that wrote it, and `a_sync_that_fails_ahead_of_the_rename_leaves_nothing` fails the
+staging directory's second sync: the export ends with that sync's line, tries no later sync, and
+leaves nothing at `<dir>` and no staging directory; the recorder shows calls, not a disk. An
+export stopped behind its copies has written `record.json` and every
 copy and no manifest (`an_export_stopped_at_each_point_leaves_no_set_or_a_whole_one`).
 
 `export` ends at status 0 with one line that names `<dir>`
@@ -283,8 +297,10 @@ mode does not hold its entries, as for root). One step
 fails behind the rename: the sync of `<dir>`'s directory, where the line says that the set
 stands whole at `<dir>` and its name is not shown durable, and the export touches the staging
 name it gave up no more (in `src/checkpoint.rs`,
-`only_a_failure_ahead_of_the_rename_removes_the_staging_directory`; no run fails a directory's
-sync). An
+`a_sync_that_fails_behind_the_rename_leaves_the_set_whole`, which fails that sync by the
+recorder, reads the set at `<dir>` whole by `check`, and finds a directory it laid at the
+staging name behind the rename still standing at the end; and
+`only_a_failure_ahead_of_the_rename_removes_the_staging_directory`). An
 export stopped ahead of the creation of its staging directory leaves nothing (none of the cases
 stops one there; the refusals show the steps ahead of it leave nothing). One stopped behind it
 and ahead of its rename leaves no `<dir>` and its staging directory, which no command reads

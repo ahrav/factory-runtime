@@ -481,7 +481,8 @@ pub fn access(mode: u32, carried: bool) -> u32 {
     }
 }
 
-/// Creates the file `path` for writing with the access bits `mode` less the umask, and fails
+/// Creates the file `path` for writing with the access bits `mode` less the umask, or as a
+/// default ACL of the directory above decides in the umask's place where one stands, and fails
 /// where the path already exists.
 fn created(path: &Path, mode: u32) -> Result<File, String> {
     File::options()
