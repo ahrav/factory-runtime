@@ -12,6 +12,7 @@ use std::time::Duration;
 use factory_runtime::connection::Target;
 use factory_runtime::update::{FormatError, Outcome, Request, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
+use temporalio_client::{errors::WorkflowQueryError, tonic::Code};
 use temporalio_client::{
     Client, WorkflowGetResultOptions, WorkflowIdReusePolicy, WorkflowQueryOptions,
     WorkflowSignalOptions, WorkflowStartOptions,
@@ -202,7 +203,8 @@ async fn answer(id: &str, name: &str) -> Result<ExitCode, String> {
 /// to a new file beside `out`, which is linked at `out` where nothing stood there, and renamed
 /// over the file that stood there otherwise.
 /// Where the server knows no such id, where no worker answers within `RECORD_TIMEOUT`, or where
-/// the update refused its request, it ends above status 0 and writes nothing.
+/// the update refused its request or its record's answer is above the workflow's `READ_OUT_CAP`,
+/// it ends above status 0, in the last two cases with the handler's words, and writes nothing.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let name = out.file_name().ok_or("the --out path names no file")?;
     let client = connect().await?;
@@ -211,7 +213,12 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let text = tokio::time::timeout(RECORD_TIMEOUT, query)
         .await
         .map_err(|_| format!("no worker gave the record of request {id} in {RECORD_TIMEOUT:?}"))?
-        .map_err(|e| format!("no record of request {id}: {e}"))?;
+        .map_err(|e| match &e {
+            WorkflowQueryError::Rpc(failed) if failed.code() == Code::InvalidArgument => {
+                format!("no record of request {id}: {}", failed.message())
+            }
+            _ => format!("no record of request {id}: {e}"),
+        })?;
     replace(out, name, &text).map(|()| ExitCode::SUCCESS)
 }
 

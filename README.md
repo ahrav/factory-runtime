@@ -131,8 +131,11 @@ no more access than others, and neither set-ID bits nor an ACL are carried. It e
 once the file stands. A link at `--out` is replaced by a file with its target's bits, and an entry
 that is no regular file is refused. Where the server knows no update of that id it ends above
 status 0 at once; where no worker answers the query within its call timeout of 15 seconds it ends
-above status 0 then; in both cases it writes nothing. A field that holds nothing is left out,
-every time is RFC 3339 in UTC to the millisecond, and every list keeps the order of its events:
+above status 0 then; in both cases it writes nothing. A record whose answer, the record as one
+JSON string, holds more than 1,048,576 bytes cannot be read out: `record` ends at status 1 with
+that size and the cap and writes nothing, and the update goes on. A field that holds nothing is
+left out, every time is RFC 3339 in UTC to the millisecond, and every list keeps the order of its
+events:
 
 - `request`: the accepted request as the runtime carries it, its file's path and text.
 - `accepted_at`: the workflow's start time as the engine recorded it; both deadlines count from

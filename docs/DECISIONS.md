@@ -351,3 +351,21 @@ ms on an update of 117 ms.
 than `fsync(2)` states, an update whose syncs cost more than its budget once
 M6 sets one, or a test that cuts power and shows a state the model does not
 allow.
+
+## 2026-12-21: A read-out's answer is capped at 1,048,576 encoded bytes
+
+**Decision:** the query's handler refuses a read-out whose answer, the record
+as one JSON string, holds more than 1,048,576 bytes, as the query's own
+failure with both figures; `record` then ends at status 1 and writes nothing.
+
+**Reason:** the pinned server takes no message above 4 MiB and ends an update
+whose task's completion it refuses for its size (issue 69). The answer to a
+query that meets an open task travels in that completion, with at most two
+commands that carry the request's file, each smaller than the read-out, which
+holds that file, and with no second answer, since the server buffers one
+query for an update: three parts of at most 1 MiB, and 1 MiB for the framing.
+A refusal adds some 124 bytes, which fit beside the commands of a request
+whose carried form holds at most 2,096,675 bytes, as measured.
+
+**What would change it:** another message limit, a second buffered query, a
+third command of the request's size in one task, or a read-out in parts.

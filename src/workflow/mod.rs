@@ -57,6 +57,24 @@ const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
 const ACTIVITY_ATTEMPTS: u32 = 3;
 const APPLY_ATTEMPTS: u32 = 1;
 
+/// The most bytes of a read-out as the query's answer carries it, one JSON string. The pinned
+/// server takes no message above 4 MiB, and an answer to a query that met an open task travels
+/// in that task's completion beside at most two commands with the request's file, each smaller
+/// than the read-out, which holds that file: three parts of 1 MiB leave 1 MiB to the framing.
+pub const READ_OUT_CAP: usize = 1024 * 1024;
+
+/// The read-out `text` as the query's answer, or the query's refusal where `text` as a JSON
+/// string, the answer as it travels, holds more bytes than [`READ_OUT_CAP`].
+pub fn answer(text: String) -> Result<String, String> {
+    let bytes = serde_json::to_string(&text).map_or(usize::MAX, |encoded| encoded.len());
+    if bytes > READ_OUT_CAP {
+        return Err(format!(
+            "the record's encoded answer holds {bytes} bytes, above the cap of {READ_OUT_CAP} bytes"
+        ));
+    }
+    Ok(text)
+}
+
 /// One dashboard update. Its id is the request's.
 #[workflow]
 pub struct DashboardUpdate {
@@ -129,14 +147,15 @@ impl DashboardUpdate {
     }
 
     /// The record as it stands, read out whole; it reads the record alone and changes nothing.
-    /// Where the reader refused the request's file, it ends with the reader's message.
+    /// Where the reader refused the request's file, it ends with the reader's message, and where
+    /// [`answer`] refuses the read-out, with that refusal: the query's failure, not the task's.
     #[query]
     pub fn record(
         &self,
         _ctx: &WorkflowContextView,
     ) -> Result<String, Box<dyn Error + Send + Sync>> {
         match &self.record {
-            Ok(record) => Ok(record.read_out()),
+            Ok(record) => Ok(answer(record.read_out())?),
             Err(refused) => Err(refused.clone().into()),
         }
     }
