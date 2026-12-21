@@ -22,6 +22,8 @@ mod address;
 mod driver;
 #[path = "stack/load.rs"]
 mod load;
+#[path = "stack/power.rs"]
+mod power;
 #[path = "stack/record.rs"]
 mod record;
 #[path = "stack/transfer.rs"]
