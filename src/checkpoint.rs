@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::update::record::{self, shown, Event, Open, Record};
-use crate::update::{refuse, Fields, FormatError, VERSION};
+use crate::update::{refuse, sync, Durable, Fields, FormatError, VERSION};
 
 /// The size of the pieces in which [`sha256`] reads.
 const PIECE: usize = 64 * 1024;
@@ -389,7 +389,7 @@ async fn stage_and_rename(
             copy: &mut file,
         };
         let (length, digest) = sha256(copying).map_err(unread)?;
-        file.sync_all().map_err(|e| fault(&target, e))?;
+        kept(&target, &file)?;
         entries.push(Entry {
             path: path.to_string_lossy().into_owned(),
             copy,
@@ -419,16 +419,17 @@ async fn stage_and_rename(
     synced(staging)?;
     let parent = to.parent().filter(|parent| !parent.as_os_str().is_empty());
     let parent = parent.unwrap_or(Path::new("."));
-    let parent = File::open(parent).map_err(|e| fault(parent, e))?;
+    let opened = File::open(parent).map_err(|e| fault(parent, e))?;
     stop_at(Point::Renaming)?;
     publish(staging, to)?;
     stop_at(Point::Renamed)?;
-    parent.sync_all().map_err(|e| unsynced(to, e))
+    let (path, handle) = (parent, Some(&opened));
+    sync(Durable::File { path, handle }).map_err(|e| unsynced(to, e))
 }
 
 /// The halt behind a failed sync `e` of the directory of `to`, behind the rename: the set stands
 /// at `to`, and the line says so.
-fn unsynced(to: &Path, e: io::Error) -> Halt {
+fn unsynced(to: &Path, e: impl Display) -> Halt {
     let problem = format!("the set stands whole, and the sync of its name failed: {e}");
     Halt::Published(fault(to, problem))
 }
@@ -494,9 +495,14 @@ fn created(path: &Path, mode: u32) -> Result<File, String> {
 /// Creates the file `path` with `bytes` and syncs it, refusing a name that stands.
 fn durable(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut file = created(path, 0o666)?;
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|e| fault(path, e))
+    file.write_all(bytes).map_err(|e| fault(path, e))?;
+    kept(path, &file)
+}
+
+/// Syncs the file `path` through `file`, the handle that wrote it.
+fn kept(path: &Path, file: &File) -> Result<(), String> {
+    let handle = Some(file);
+    sync(Durable::File { path, handle }).map_err(|e| e.to_string())
 }
 
 /// Renames `staging` to `to` by a rename that replaces nothing: an entry that stands at `to`, an
@@ -510,9 +516,8 @@ fn publish(staging: &Path, to: &Path) -> Result<(), String> {
 
 /// Syncs the directory `dir`, so the names in it stand behind a crash.
 fn synced(dir: &Path) -> Result<(), String> {
-    File::open(dir)
-        .and_then(|dir| dir.sync_all())
-        .map_err(|e| fault(dir, e))
+    let (from, upto) = (dir, dir);
+    sync(Durable::Directories { from, upto }).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
