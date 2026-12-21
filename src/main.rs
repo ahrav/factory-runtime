@@ -10,6 +10,7 @@ use factory_runtime::connection::Target;
 use factory_runtime::update::{FormatError, Outcome, Request, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, Transfer, Transferred, TASK_QUEUE};
 use temporalio_client::errors::WorkflowUpdateError;
+use temporalio_client::tonic::Code;
 use temporalio_client::{
     Client, WorkflowExecuteUpdateOptions, WorkflowGetResultOptions, WorkflowIdReusePolicy,
     WorkflowQueryOptions, WorkflowSignalOptions, WorkflowStartOptions,
@@ -209,7 +210,8 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
 /// Hands the duty of the request `id` to `to` where it stands at the version `expect`, by one
 /// update whose id is made of the two, so the same command again returns the first outcome. It
 /// ends at 0 where the record took the next version and its holder; at 1 with the one-line
-/// reason where the update refused it, or where the server holds no open update of that id;
+/// reason where the update refused it, or where the server holds no open update of that id or
+/// refuses the call's arguments;
 /// and at 3 where no outcome came, in `TRANSFER_TIMEOUT` or by any other error of the call.
 /// Status 0 says nothing of the target.
 async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
@@ -237,6 +239,9 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
         Ok(Ok(Transferred::Refused { reason })) => reason,
         Ok(Err(WorkflowUpdateError::Failed(failure))) => failure.message,
         Ok(Err(WorkflowUpdateError::NotFound(status))) => status.message().to_owned(),
+        Ok(Err(WorkflowUpdateError::Rpc(status))) if status.code() == Code::InvalidArgument => {
+            status.message().to_owned()
+        }
         Ok(Err(e)) => return unknown(format!("the transfer has no outcome: {e}")),
         Err(_) => return unknown(format!("no outcome in {TRANSFER_TIMEOUT:?}")),
     };
