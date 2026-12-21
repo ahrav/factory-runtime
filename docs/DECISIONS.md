@@ -342,11 +342,15 @@ deadline's handoff is the same step with the cause `deadline`, made once by
 the first task at or behind the duty's deadline that finds the assignment
 open and another holder than the successor.
 
-A task reads in this order: the request's deadline and a handoff that is due,
-both by the task's time whether or not a timer's end stands in the task, then
-its answers, its transfers, and last the ends of what the record keeps open.
-`record::task` writes that order and `Record::reckon` the deadlines, and the
-first task follows it as every other does. A timer wakes the workflow and
+A task reads in this order: the end of a laying that stands, which lists its
+instruction and changes no control; the request's deadline and a handoff that
+is due, both by the task's time whether or not a timer's end stands in the
+task; then its answers, its transfers, and last the other ends of what the
+record keeps open. `record::task` writes that order and `Record::reckon` the
+deadlines, and the first task follows it as every other does; the driver
+starts in the first task what the record as the acceptance left it names at
+that task's time, so the owner's instruction is laid also where an answer of
+that task counts. A timer wakes the workflow and
 decides nothing, and takes a cancellation token of its own, so a cancel
 request ends no deadline. The engine runs a task's signal and update
 handlers ahead of the workflow's own code, in the order of the task's jobs,
@@ -368,6 +372,13 @@ while the assignment is open, in the holder's name, under the present
 version, or with no version while that version is the first its name holds.
 A transfer over an open application or verification names the holder and
 leaves the stage as it is: no answer counts there, and no handoff is made.
+This reads D3's "none has counted under the present version" more narrowly
+than its words, on purpose, as the lead ruled: the wider reading opens a
+second application over one that is still open, and nothing fences the
+target until issue 29's unit and nothing reads it until issue 30's, which own
+what a new holder may start over an application of unknown end. So a transfer
+in one task with the application's end starts no second application, and the
+application's end still counts.
 An instruction is laid for the holder the record names, also a name the
 request does not hold, with `- authority: <n>` and an answer line with
 `--authority <n>`; a laying leaves a standing instruction of a higher version
@@ -384,7 +395,7 @@ through, and the handoff as that step leaves the record a reader can trust:
 who holds the duty and under which version. A deadline read by the task's
 time keeps an end in a late task from passing its stage, and the ends last
 give one outcome for one set of events whatever tasks they fall into. The
-price: 754 changed production lines under `src/` against the ticket's bound
+price: 788 changed production lines under `src/` against the ticket's bound
 of 450, and the walk of `tests/transitions.rs`, which now delivers transfers
 and answers by version, runs some 23 seconds longer.
 
