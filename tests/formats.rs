@@ -816,6 +816,9 @@ fn the_results_entry_is_told_in_each_spelling_and_a_sibling_is_not() {
 /// is an error: `sub/..` with `sub` absent and a link `alias` that dangles to `missing/..` are the
 /// destination's directory once the runtime makes `sub` or `missing`. Rejects every `NotFound`
 /// of the result's side taken for no match (the later review's critical finding on `is_result`).
+/// The result's side gives two answers, held apart: a directory plainly absent at any depth is no
+/// match, and a lookup that fails otherwise, as behind a file, is an error. Rejects every failure
+/// of that side taken for no match, and every one taken for an error.
 #[test]
 fn a_results_directory_is_another_where_it_is_plainly_absent_alone() {
     let dir = TempDir::new();
@@ -826,6 +829,9 @@ fn a_results_directory_is_another_where_it_is_plainly_absent_alone() {
         let request = Request::read(&dir.write("request.json", &text)).expect("it reads");
         request.is_result(&out)
     };
+    dir.write("notes.txt", "");
+    assert!(told("notes.txt/inner/result.json").is_err());
+    assert!(!told("absent/inner/result.json").unwrap());
     assert!(!told("absent/result.json").unwrap());
     assert!(told("sub/../result.json").is_err() && told("alias/result.json").is_err());
 }
