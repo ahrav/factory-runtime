@@ -333,7 +333,7 @@ instruction's publication; the result's publication; and, where the attempt
 created the result's directory, each level above it up to the deepest that
 stood. One helper holds every sync, and a sync that fails fails its attempt
 with the path named. The example's verifier syncs the dashboard with
-`sync FILE` ahead of its one read.
+`sync FILE` of GNU coreutils 8.24 or later ahead of its one read.
 
 **Reason:** an end reported to the engine is the first durable record that
 names a file, and a worker started again acts on it. A model that takes no
