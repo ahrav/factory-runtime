@@ -105,9 +105,9 @@ struct Call {
 }
 
 /// Reads the record's calls, each split call joined at the line that ends it. Refuses, with its
-/// line, what is no whole record: a line that is no call, signal or exit, a resume of no call or
-/// of a call of another name, a second start of a process ahead of its first's end, and a call
-/// that never ended.
+/// line, what is no whole record: a line that is no call, signal or exit of a process id, a
+/// resume of no call or of a call of another name, a call of a process ahead of its last one's
+/// end, and a call that never ended.
 fn calls(record: &str) -> Result<Vec<Call>, String> {
     let mut unfinished: HashMap<&str, (usize, String)> = HashMap::new();
     let mut calls = Vec::new();
@@ -115,10 +115,18 @@ fn calls(record: &str) -> Result<Vec<Call>, String> {
         let refused = |what: &str| format!("line {}: {what}", at + 1);
         let (pid, text) = line.trim_start().split_once(' ').unwrap_or_default();
         let text = text.trim_start();
-        if text.starts_with("--- ") || text.starts_with("+++ ") {
+        if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(refused("a line that is no call"));
+        }
+        let notice = |mark: &str| text.starts_with(mark) && text.ends_with(mark.trim_end());
+        if notice("--- ") || notice("+++ ") {
             continue;
         }
-        let (from, text) = if let Some(rest) = text.strip_prefix("<... ") {
+        let resume = text.strip_prefix("<... ");
+        if resume.is_none() && unfinished.contains_key(pid) {
+            return Err(refused("a second start of one process"));
+        }
+        let (from, text) = if let Some(rest) = resume {
             let (name, rest) = rest.split_once(" resumed>").unwrap_or_default();
             let Some((from, head)) = unfinished.remove(pid) else {
                 return Err(refused("a resume of no call"));
@@ -128,21 +136,19 @@ fn calls(record: &str) -> Result<Vec<Call>, String> {
             }
             (from, format!("{head}{rest}"))
         } else if let Some(head) = text.strip_suffix(" <unfinished ...>") {
-            if unfinished.insert(pid, (at, head.to_owned())).is_some() {
-                return Err(refused("a second start of one process"));
-            }
+            unfinished.insert(pid, (at, head.to_owned()));
             continue;
         } else {
             (at, text.to_owned())
         };
         let call = text.split_once('(').and_then(|(name, rest)| {
             let equals = rest.rfind(" = ")?;
-            let args = rest[..equals].trim_end().strip_suffix(')')?;
+            let args = split(rest[..equals].trim_end().strip_suffix(')')?)?;
             let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
             (!name.is_empty() && name.bytes().all(word)).then(|| Call {
                 lines: (from, at),
                 name: name.to_owned(),
-                args: split(args),
+                args,
                 ret: rest[equals + 3..].trim().to_owned(),
             })
         });
@@ -154,9 +160,10 @@ fn calls(record: &str) -> Result<Vec<Call>, String> {
     }
 }
 
-/// Splits a call's arguments at each comma outside a string and outside `<>`, `[]` and `{}`.
-/// Under `-xx` a string holds no quote of its own, which `strace` writes as `\x22`.
-fn split(args: &str) -> Vec<String> {
+/// Splits a call's arguments at each comma outside a string and outside `<>`, `[]` and `{}`;
+/// none where a string or a bracket does not close. Under `-xx` a string holds no quote of its
+/// own, which `strace` writes as `\x22`.
+fn split(args: &str) -> Option<Vec<String>> {
     let (mut parts, mut part) = (Vec::new(), String::new());
     let (mut depth, mut quoted) = (0i32, false);
     for c in args.chars() {
@@ -170,10 +177,13 @@ fn split(args: &str) -> Vec<String> {
             }
             _ => {}
         }
+        if depth < 0 {
+            return None;
+        }
         part.push(c);
     }
     parts.push(part.trim().to_owned());
-    parts
+    (!quoted && depth == 0).then_some(parts)
 }
 
 /// The bytes of a string's body as `strace -xx` prints it, each byte as `\xHH`.
@@ -283,8 +293,9 @@ fn placed(call: &Call, root: &str, count: usize) -> Result<Option<Op>, String> {
         "linkat" => vec![at(arg(0), arg(1)), at(arg(2), arg(3))],
         "link" => vec![at("", arg(0)), at("", arg(1))],
         "write" | "writev" | "fsync" | "fdatasync" => vec![fd_path(arg(0))],
-        "copy_file_range" | "splice" => return copy(call, arg(2), root),
-        "sendfile" => return copy(call, arg(0), root),
+        "copy_file_range" | "splice" => return into(call, arg(2), root),
+        "sendfile" | "ftruncate" | "fallocate" | "sync_file_range" | "pwrite64" | "pwritev"
+        | "pwritev2" => return into(call, arg(0), root),
         _ => return unknown(call, root),
     };
     if paths.iter().any(Option::is_none) {
@@ -337,9 +348,10 @@ fn placed(call: &Call, root: &str, count: usize) -> Result<Option<Op>, String> {
     }))
 }
 
-/// A copy between two fds, which changes its destination `to` alone: refused where that lies in
-/// the update's directory or cannot be placed, passed where only its source lies there.
-fn copy(call: &Call, to: &str, root: &str) -> Result<Option<Op>, String> {
+/// A call that the replay does not know and that changes the file of one fd, `to`, alone, as a
+/// copy between two fds changes its destination: refused where that file lies in the update's
+/// directory or cannot be placed, passed where it lies outside, whatever else the call names.
+fn into(call: &Call, to: &str, root: &str) -> Result<Option<Op>, String> {
     let Some(to) = fd_path(to) else {
         return Err(format!(
             "a call {} on a path the replay cannot place",
@@ -609,13 +621,15 @@ impl Model {
         }
     }
 
-    /// The file whose content `op` writes, cuts or syncs, under whatever name.
+    /// The file whose content `op` writes, cuts, syncs or gives a further name, under whatever
+    /// name.
     fn content(&self, op: &Op) -> Option<usize> {
         let (Op::Append(path, _)
         | Op::Open {
             path, cut: true, ..
         }
-        | Op::Sync { path, .. }) = op
+        | Op::Sync { path, .. }
+        | Op::Link(path, _)) = op
         else {
             return None;
         };
@@ -1106,6 +1120,21 @@ mod tests {
             refusal(cut, &empty, &empty),
             "line 1: a line that is no call"
         );
+        // A whole call of a process whose last call has not ended, a line of no process id, a
+        // signal's line that is cut, and arguments that do not close.
+        let within = format!("{}{ahead}1 fsync(3</u/f>) = 0\n", start("a"));
+        let within = format!("{within}1 <... write resumed>) = 1\n");
+        assert_eq!(
+            refusal(&within, &empty, &a),
+            "line 3: a second start of one process"
+        );
+        let no_call = "line 1: a line that is no call";
+        let nobody = "x write(3</u/f>, \"a\", 1) = 1\n";
+        assert_eq!(refusal(nobody, &empty, &a), no_call);
+        let signal = "1 --- SIGCHLD {si_signo=SIGCHLD\n";
+        assert_eq!(refusal(signal, &empty, &empty), no_call);
+        let unclosed = "1 openat(AT_FDCWD</u>, \"f\", O_RDONLY, {x) = 5</u/f>\n";
+        assert_eq!(refusal(unclosed, &empty, &empty), no_call);
     }
 
     /// A call that the directory as replayed so far cannot take ends the replay: the kernel
@@ -1191,6 +1220,17 @@ mod tests {
                      1 <... fsync resumed>) = 0\n";
         let written = [("a", Some("x")), ("b", Some("x"))];
         assert!(refusal(names, &a, &written).contains("line 4: two calls overlap on the content"));
+        // A link of a file around a write through its other name: the record does not say
+        // whether the name was given ahead of the byte.
+        let link = |to: &str| format!("1 linkat(AT_FDCWD</u>, \"a\", AT_FDCWD</u>, \"{to}\", 0");
+        let named = format!(
+            "{}) = 0\n{} <unfinished ...>\n2 write(3</u/b>, \"x\", 1) = 1\n\
+             1 <... linkat resumed>) = 0\n",
+            link("b"),
+            link("c")
+        );
+        let written = [("a", Some("x")), ("b", Some("x")), ("c", Some("x"))];
+        assert!(refusal(&named, &a, &written).contains("line 4: two calls overlap on the content"));
         let written = Hand::new(ROOT).make("f").write("f", "x");
         assert!(refusal(&written.text, &[], &[("f", Some("y"))]).contains("does not replay"));
         // The round trip reads both directories: a name behind the reply that no call made, and
@@ -1218,8 +1258,10 @@ mod tests {
         assert!(refusal(through, &f, &[("f", Some("a"))]).contains("was removed"));
         let cut = "1 ftruncate(4</u/f>(deleted), 0) = 0\n";
         assert!(refusal(cut, &f, &f).contains("does not know"));
-        let unread = "1 ftruncate(4<\\xff>, 0) = 0\n";
+        let unread = "1 renameat2(5<\\xff>, \"/v/a\", AT_FDCWD</v>, \"/v/b\", 0) = 0\n";
         assert!(refusal(unread, &[], &[]).contains("does not know"));
+        let unshown = "1 ftruncate(6, 0) = 0\n";
+        assert!(refusal(unshown, &[], &[]).contains("cannot place"));
         let bytes = "1 mknodat(AT_FDCWD</u>, \"\\xff\", S_IFREG|0644) = 0\n";
         assert!(refusal(bytes, &[], &[]).contains("does not know"));
         // A call whose return the record does not show may have run: in the directory it is

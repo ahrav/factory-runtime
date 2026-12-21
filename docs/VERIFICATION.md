@@ -29,18 +29,20 @@ directory's sync. It joins a call that another call's line splits, drops failed 
 outside the directory, and passes an open that changes nothing and a copy out of the directory.
 A record it cannot account for ends the replay, with the record's line. It refuses:
 
-- a line that is no call, signal or exit, a resume of no call or of a call of another name, a
-  second start of one process ahead of its first's end, and a call that never ended;
+- a line that is no call, signal or exit of a process id, a call whose arguments do not close,
+  a resume of no call or of a call of another name, a call of one process ahead of its last
+  one's end, and a call that never ended;
 - a call in the directory whose return the record does not show, as of a process that ended
   inside it: it is no failed call, and it may have run;
 - a call it does not know that touches the directory or names a path relative to the working
-  directory, or that names an fd whose path the record shows in a form the replay cannot read;
+  directory, that names an fd whose path the record shows in a form the replay cannot read, or
+  that changes the file of an fd for which the record shows no path;
 - a call it knows through an fd that the tracer marks `(deleted)`, a file whose name was
   removed, where that former name lies in the directory; outside it such a call is no op;
 - a write into the directory whose bytes the record cut: a string with the tracer's mark of a
   cut, or fewer bytes than the call returned;
 - two calls that overlap on one entry or on a directory and a name in it, and two that overlap
-  on one file's content (a write, a cut or a sync) under whatever names;
+  on one file's content (a write, a cut, a sync or a link of it) under whatever names;
 - a change or a write that began ahead of a sync's return and ended behind it, whatever the
   sync names: placed where it returned, it would stand behind a sync that it may stand ahead
   of;
@@ -107,8 +109,10 @@ cannot pass for one that holds. The case fails on the tree ahead of the ordered 
 - At most one chosen change, with the changes that made the directories on its path, is turned
   away from an end; a state that needs two such choices is not built.
 - A call stands where it returned. Two calls that overlap and are not refused (two changes of
-  different entries, or a sync that ends behind a change of another entry) are taken in the
-  order of their returns.
+  different entries, two syncs of different entries, or a sync that ends behind a change of
+  another entry) are taken in the order of their returns.
+- The directory ahead of the worker is read as files and directories by their paths: two names
+  of one file that stood there would be taken as two files. The case lays none.
 - A change that a kept call made is replayed with its own crash points or refused. What nothing
   sees is a change that a call the recorder did not keep made and a later call undid ahead of
   the reply: the round trip compares the directory behind the reply, so a call that was not
