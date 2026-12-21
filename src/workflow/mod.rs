@@ -202,11 +202,12 @@ impl DashboardUpdate {
             _ => None,
         };
         if let Some(at) = ctx.workflow_time() {
-            let event = Event::answer_of(&data.unwrap_or_default());
-            self.record = match std::mem::replace(&mut self.record, Err(String::new())) {
-                Ok(record) => Ok(record::transition(record, &event, at)),
-                refused => refused,
+            // The record itself, as `update` moves it; a refusal stays as it stood.
+            let judged = |record| {
+                let event = Event::answer_of(&data.unwrap_or_default());
+                record::transition(record, &event, at)
             };
+            self.record = std::mem::replace(&mut self.record, Err(String::new())).map(judged);
         }
     }
 
@@ -271,14 +272,12 @@ fn now(ctx: &WorkflowContext<DashboardUpdate>) -> WorkflowResult<SystemTime> {
         .ok_or_else(|| ApplicationFailure::new("the engine gave the task no time").into())
 }
 
-/// Changes the record by `change`, which the transition function makes, on the record itself:
-/// the state holds a placeholder only while `change` runs, and a refusal stays as it stood.
+/// Changes the record itself by `change`, which the transition function makes: the state holds a
+/// placeholder only while `change` runs, and a refusal stays as it stood. Where `change` panics,
+/// the SDK fails the task and drops the run, placeholder and all.
 fn update(ctx: &WorkflowContext<DashboardUpdate>, change: impl FnOnce(Record) -> Record) {
     ctx.state_mut(|s| {
-        s.record = match std::mem::replace(&mut s.record, Err(String::new())) {
-            Ok(record) => Ok(change(record)),
-            refused => refused,
-        };
+        s.record = std::mem::replace(&mut s.record, Err(String::new())).map(change);
     });
 }
 
