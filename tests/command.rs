@@ -183,6 +183,40 @@ fn request_refuses_a_path_its_own_id_holds() {
     assert!(stderr.contains(&named), "{stderr}");
 }
 
+/// The hold of another request with no word from the server of its update: with no server
+/// named, `request` ends at status 1, names the holder, says that the server gave no word, and
+/// names no file to remove. With a result standing at the path as well, it names the result,
+/// which it looks at ahead of the hold. Rejects a `request` that reads no answer as an update
+/// that ended or as an id the server does not know, under which an operator is told to remove
+/// the hold of an update that may be open, and one that reads the hold ahead of the result's
+/// path.
+#[test]
+fn request_names_a_holder_of_whose_update_the_server_gave_no_word() {
+    let (dir, file) = request(r#""ada""#, r#""ada""#);
+    fs::create_dir(dir.path().join("holds")).expect("lay the holds directory");
+    dir.write("holds/result.json", "another-update\n");
+    let output = run(&["request", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let named = format!(
+        "request dashboard-update-1: request another-update holds the result's path {}, and the \
+         server gave no word of its update, so this request starts nothing",
+        dir.path().join("result.json").display()
+    );
+    assert!(stderr.contains(&named), "{stderr}");
+    assert!(!stderr.contains("remove"), "{stderr}");
+
+    dir.write("result.json", "an earlier result\n");
+    let output = run(&["request", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("a file stands at the result's path"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("another-update"), "{stderr}");
+}
+
 /// A `result` spelled `sub/../result.json`, with no directory `sub` beside the request, reads to
 /// nothing until a write makes `sub`, and to `result.json` from then: the command refuses it by
 /// its field ahead of any connection, where a result stands at `result.json`, and makes no `sub`.

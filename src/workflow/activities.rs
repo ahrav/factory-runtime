@@ -1021,11 +1021,15 @@ mod tests {
     }
 
     /// The reply under another's hold, group 4: with nothing at the result's path it writes
-    /// nothing and ends at once with the holder named; with its own equal result standing there
-    /// it settles it; the other's hold stays both times. A reply that held nothing, as an update
-    /// that never laid, takes the hold, writes its result and frees the path. Rejects a reply that
-    /// writes under another's hold, and one that checks the hold and does not take it, under which
-    /// an update that never laid loses its result.
+    /// nothing and ends at once with the holder named; with another entry standing there it ends
+    /// at once and leaves the entry; with its own equal result standing there it settles it; the
+    /// other's hold stays each time. A reply that held nothing, as that of an update that never
+    /// laid and failed at its assignment, takes the hold, writes its result and frees the path.
+    /// Rejects a reply that writes under another's hold, one that settles any file at the path as
+    /// its own result, behind which an update ends as replied over another's result, one that
+    /// checks the hold and does not take it, under which an update that never laid loses its
+    /// result, and one that frees the path behind a completed result alone, under which a failed
+    /// update's reply leaves it held.
     #[test]
     fn a_reply_writes_under_its_own_hold_alone_and_frees_it() {
         let dir = hold_dir("reply-held");
@@ -1036,12 +1040,17 @@ mod tests {
         let refused = replied(&request, &completed()).expect_err("another's hold");
         let (message, again) = (format!("{refused:?}"), handed(refused).0);
         let unwritten = result.exists();
+        fs::write(&result, "a result of another update\n").unwrap();
+        let other = replied(&request, &completed()).map_err(|error| handed(error).0);
+        let stayed = fs::read_to_string(&result).unwrap();
+        fs::remove_file(&result).unwrap();
         completed().write(&result).unwrap();
         let settled = replied(&request, &completed()).map_err(|e| format!("{e:?}"));
         let kept = fs::read_to_string(&hold).unwrap();
         fs::remove_file(&hold).unwrap();
         fs::remove_file(&result).unwrap();
-        let unheld = replied(&request, &completed()).map_err(|e| format!("{e:?}"));
+        let failed = UpdateResult::of("update-7", None, Err((Stage::Assignment, None)));
+        let unheld = replied(&request, &failed).map_err(|e| format!("{e:?}"));
         let written = UpdateResult::read(&result).map_err(|e| e.to_string());
         let standing = hold.exists();
         fs::remove_dir_all(&dir).unwrap();
@@ -1051,10 +1060,16 @@ mod tests {
             "{message}"
         );
         assert!(!unwritten, "a result was written under another's hold");
+        assert_eq!(
+            other,
+            Err(false),
+            "another entry at the path under another's hold did not end the reply at once"
+        );
+        assert_eq!(stayed, "a result of another update\n");
         assert_eq!(settled, Ok(()), "its own equal result did not settle");
         assert_eq!(kept, "update-9\n");
         assert_eq!(unheld, Ok(()), "a reply that held nothing wrote no result");
-        assert_eq!(written, Ok(completed()));
+        assert_eq!(written, Ok(failed));
         assert!(!standing, "the reply left its hold");
     }
 

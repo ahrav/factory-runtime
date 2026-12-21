@@ -92,6 +92,7 @@ pub(crate) fn release(request: &Request) -> Result<(), FormatError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::update::recorder;
     use std::path::PathBuf;
     use std::sync::{Arc, Barrier};
 
@@ -113,13 +114,16 @@ mod tests {
             .unwrap()
     }
 
-    /// A request of the id `id` read from a file in `dir`, whose result is `result.json` there.
+    /// A request of the id `id` read from a file in a directory of its own under `dir`, whose
+    /// result is `result.json` in `dir`: the requests of two ids name one result's path from two
+    /// directories.
     fn request(dir: &Path, id: &str) -> Request {
-        let file = dir.join(format!("{id}.json"));
+        let file = dir.join(id).join("request.json");
+        fs::create_dir(dir.join(id)).unwrap();
         let text = format!(
             r#"{{"version": 0, "id": "{id}", "target": "board", "change": "Add a row",
             "owner": "ada", "successor": "lin", "duty_deadline_seconds": 5,
-            "deadline_seconds": 30, "result": "result.json"}}"#
+            "deadline_seconds": 30, "result": "../result.json"}}"#
         );
         fs::write(&file, text).unwrap();
         Request::read(&file).unwrap()
@@ -128,7 +132,8 @@ mod tests {
     /// Of two requests on one result path, the one that takes the hold first holds it, in each
     /// order: the second's take is refused and leaves the first's line, an equal take passes,
     /// and the release of the second leaves the first's hold. Rejects a take that settles any line
-    /// that stands, and one that writes its line over another's.
+    /// that stands, one that writes its line over another's, and a hold laid beside the request's
+    /// file, under which two files in two directories that name one result's path take two holds.
     #[test]
     fn a_take_by_one_line_then_another_refuses_the_second_in_both_orders() {
         let dir = unit_dir("order");
@@ -192,8 +197,65 @@ mod tests {
         assert_eq!(stands, Hold::Of(winner.clone()));
     }
 
-    /// A hold reads as the id of its one line; a line with no end, an id of another form, a
-    /// directory and a line of an id of over 200 bytes read as no hold.
+    /// The syncs around a hold: a take syncs the result's directory ahead of its link, also where
+    /// `holds` stands already, as behind a release, and where that sync fails it links nothing;
+    /// it syncs the hold's content through the handle that wrote it, ahead of the link, as the
+    /// once-only publication does; a release syncs `holds` behind its removal. Rejects a take
+    /// that syncs no directory, one that passes the sync over where `holds` stands, behind which
+    /// the name `holds` is not durable under a hold that is linked, one that writes its line in
+    /// place at the hold's name, and a release with no sync.
+    #[test]
+    fn a_take_syncs_the_results_directory_ahead_of_its_link_and_a_release_behind_its_removal() {
+        let dir = unit_dir("syncs");
+        let request = request(&dir, "update-7");
+        let (hold, beside) = (request.hold(), request.beside());
+        recorder::start(None, Some(&hold));
+        let taken = take(&request).map_err(|e| e.to_string());
+        let calls = recorder::take();
+        let ahead = calls
+            .iter()
+            .position(|call| call.path == beside && !call.stands);
+        let staged = calls.iter().any(|call| call.held && !call.stands);
+        recorder::start(None, Some(&hold));
+        release(&request).unwrap();
+        let freed = recorder::take();
+        recorder::start(ahead, Some(&hold));
+        let failed = take(&request);
+        recorder::take();
+        let unlinked = Hold::read(&hold);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(taken, Ok(true));
+        assert!(
+            ahead.is_some(),
+            "no sync of the result's directory ahead of the link"
+        );
+        assert!(
+            staged,
+            "no sync of the hold's content through its writer's handle ahead of the link"
+        );
+        let holds = hold.parent().unwrap();
+        assert!(
+            freed.iter().any(|call| call.path == holds && !call.stands),
+            "no sync of holds behind the hold's removal"
+        );
+        assert!(
+            matches!(&failed, Err(FormatError::Io { path, .. }) if path == beside),
+            "a take where holds stands passed the sync of the result's directory over: {failed:?}"
+        );
+        assert_eq!(
+            unlinked,
+            Hold::Free,
+            "a hold was linked behind a failed sync"
+        );
+    }
+
+    /// A hold reads as the id of its one line, also an id of the 200 bytes that a request's id
+    /// may hold; a line with no end, an id of another form, two lines, a directory, a name under
+    /// a regular file and a line of an id of over 200 bytes read as no hold. Rejects a bound one
+    /// byte short, under which the hold of the longest id reads as no hold, so that its own
+    /// update's reply leaves it standing, a first line read as the hold whatever follows it, and
+    /// a failed lookup read as a free path, under which `request` starts an update where a
+    /// regular file stands at `holds`.
     #[test]
     fn a_hold_reads_as_one_id_and_its_end() {
         let dir = unit_dir("read");
@@ -202,14 +264,27 @@ mod tests {
             fs::write(&path, bytes).unwrap();
             Hold::read(&path)
         };
-        let long = format!("{}\n", "x".repeat(201));
-        let read = ["update-7\n", "update-7", "../update-7\n", &long].map(read);
+        let (longest, long) = ("x".repeat(200), format!("{}\n", "x".repeat(201)));
+        let most = read(&format!("{longest}\n"));
+        let lines = [
+            "update-7\n",
+            "update-7",
+            "../update-7\n",
+            "update-7\nupdate-8\n",
+            &long,
+        ];
+        let read = lines.map(read);
         let directory = Hold::read(&dir);
+        let under = Hold::read(&dir.join("hold/result.json"));
         let free = Hold::read(&dir.join("none"));
         fs::remove_dir_all(&dir).unwrap();
-        let unread = [Hold::Unread, Hold::Unread, Hold::Unread];
+        let unread = [Hold::Unread, Hold::Unread, Hold::Unread, Hold::Unread];
         assert_eq!(read[0], Hold::Of("update-7".into()));
+        assert_eq!(most, Hold::Of(longest));
         assert_eq!(read[1..], unread);
-        assert_eq!((directory, free), (Hold::Unread, Hold::Free));
+        assert_eq!(
+            (directory, under, free),
+            (Hold::Unread, Hold::Unread, Hold::Free)
+        );
     }
 }

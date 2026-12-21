@@ -609,6 +609,29 @@ mod tests {
     use std::cell::Cell;
     use temporalio_client::tonic;
 
+    /// Which update is open, by the status a client reads: one that runs or is paused is open,
+    /// since a paused update can go on; each closed status is ended; a status that names none
+    /// gives no word. Rejects a reading of a paused update as ended, under which `request` names
+    /// the hold of an update that can go on as a file to remove.
+    #[test]
+    fn a_paused_update_is_open_and_a_closed_one_ended() {
+        use WorkflowExecutionStatus::{
+            Canceled, Completed, ContinuedAsNew, Failed, Paused, Running, Terminated, TimedOut,
+            Unspecified,
+        };
+        assert_eq!([Running, Paused].map(open), [Some(true); 2]);
+        let closed = [
+            Completed,
+            Failed,
+            Canceled,
+            Terminated,
+            TimedOut,
+            ContinuedAsNew,
+        ];
+        assert_eq!(closed.map(open), [Some(false); 6]);
+        assert_eq!(open(Unspecified), None);
+    }
+
     /// A transport or server fault can occur after the server accepts the start request.
     #[test]
     fn a_start_whose_code_judges_no_request_may_have_started() {
@@ -741,6 +764,43 @@ mod tests {
             ExitCode::FAILURE,
         ];
         assert_eq!(codes.map(Result::unwrap), expected);
+    }
+
+    /// Behind an update that ended with no result, `request` names the request whose hold stands
+    /// on the result's path, read from the hold's file, and names none where the hold is its own
+    /// or none stands. Rejects a line that names no holder, under which the loser of two
+    /// requests at one moment is not told who holds the path while the winner's result is still
+    /// to come.
+    #[test]
+    fn an_end_with_no_result_names_the_holder_of_the_path() {
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-loser-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let text = r#"{"version": 0, "id": "update-7", "target": "board", "change": "Add a row",
+            "owner": "ada", "successor": "lin", "duty_deadline_seconds": 5,
+            "deadline_seconds": 30, "result": "result.json"}"#;
+        fs::write(dir.join("request.json"), text).unwrap();
+        let request = Request::read(&dir.join("request.json")).unwrap();
+        let said = || {
+            let ended = Some(Err(WorkflowGetResultError::TimedOut));
+            report(&request, ended, Duration::from_secs(42)).expect_err("no result")
+        };
+        let free = said();
+        fs::create_dir(dir.join("holds")).unwrap();
+        fs::write(request.hold(), "update-8\n").unwrap();
+        let held = said();
+        fs::write(request.hold(), "update-7\n").unwrap();
+        let own = said();
+        fs::remove_dir_all(&dir).unwrap();
+        let nothing = format!(
+            "request update-7: ended with no result: nothing stands at {}",
+            dir.join("result.json").display()
+        );
+        assert_eq!(
+            held,
+            format!("{nothing}, and request update-8 holds that path")
+        );
+        assert_eq!([free, own], [nothing.clone(), nothing]);
     }
 
     thread_local!(static RIVAL: Cell<Option<u32>> = const { Cell::new(None) });
