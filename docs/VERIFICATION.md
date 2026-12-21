@@ -33,8 +33,8 @@ of the laid tree is newer than, as cargo does, and the stand-in of git archives 
 earlier time, so the tests get the named commit's program only where the stage cleans the
 package's artifacts or lays the tree with the time of its laying; it does both, and either
 alone is enough. One more test holds the cache's lock itself and shows the stage waiting for it
-with no directory made and nothing built; it runs the host's `flock`. A file system mounted
-below the tree is held by no test.
+with no directory made and nothing built; it runs the host's `flock`. The stage's reading of the
+list of mounts is held by a plain test on lists written by hand; no test mounts a file system.
 
 The case, `replay::an_update_ends_under_the_other_build_with_its_history_replayed` in
 `tests/stack/replay.rs`, runs one schedule in four runs side by side, each in a namespace and a
@@ -144,7 +144,8 @@ fails where the variable names no commit, or is set where the tree is the top le
 repository; where the tree holds `.git` and git reads no repository there; where `flock` is
 missing for a build; and where the variable or `HEAD^1` names a commit whose program
 `factory-runtime` cannot be built, or is built outside `debug/` of the target directory, as under
-a caller's build target. Where a file system is mounted at or below the stage's tree, the stage
-leaves that file system as it stands and fails. Where `replay` stands without the stage's mark,
+a caller's build target. Where the kernel's list of the command's mounts names a mount point at
+the stage's tree or below it, the stage reads it ahead of any removal, removes nothing and fails.
+Where `replay` stands without the stage's mark,
 the file `mark` that the stage writes in the directory it makes, the stage names it, removes
 nothing and fails.
