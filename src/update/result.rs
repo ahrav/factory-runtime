@@ -6,6 +6,7 @@ use super::record::Ended;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -267,8 +268,17 @@ impl UpdateResult {
     /// result's directory can swap a regular file there for a FIFO or a symbolic link between
     /// them; the open can then block on the FIFO or follow the link, and the writer reads the
     /// file whole, with no bound on its size. The directory is the caller's, and the writer does
-    /// not defend it against such a party.
+    /// not defend it against such a party. A new file is created at 600 less the umask's bits,
+    /// its owner's alone, since this writer has no request.
     pub fn write(&self, path: &Path) -> Result<(), FormatError> {
+        self.write_as(path, 0o600)
+    }
+
+    /// [`UpdateResult::write`] with a new file created at `mode`, which goes to the create call
+    /// as it is: the kernel masks it by the umask, but not under a default ACL of the directory,
+    /// so a caller hands a mode with no bit it masks, as [`modes`](super::modes) gives a
+    /// request's. An equal retry reads the file that stands, so `mode` keeps owner read.
+    pub fn write_as(&self, path: &Path, mode: u32) -> Result<(), FormatError> {
         if !holds_result(path) {
             return Err(no_result_name(path));
         }
@@ -276,7 +286,7 @@ impl UpdateResult {
         let text = self.render()?;
         // The writer publishes only text that `Self::parse` accepts.
         Self::parse(text.as_bytes())?;
-        publish_once(path, &text, &|bytes| self.stands_in(bytes))
+        publish_once(path, &text, mode, &|bytes| self.stands_in(bytes))
     }
 
     /// Whether `bytes` read as a result equal to this one.
@@ -360,22 +370,26 @@ impl Serialize for UpdateResult {
 /// the file and its directory are synced before `Ok`. `same` tells whether the bytes of a
 /// regular file that stands at `path` count as this text: such a file counts as published, and
 /// every other entry gets [`FormatError::Stands`]. `path` is absolute and its directory exists.
+/// The staging file's create call takes `mode` as the caller hands it, and the link keeps the
+/// mode the file then has.
 pub(crate) fn publish_once(
     path: &Path,
     text: &str,
+    mode: u32,
     same: &dyn Fn(&[u8]) -> bool,
 ) -> Result<(), FormatError> {
     if let Some(standing) = standing(path, same)? {
         return settle(&standing, path);
     }
-    let staged = stage(path, text)?;
+    let staged = stage(path, text, mode)?;
     publish(&staged, path, same)
 }
 
 /// Puts `text` at `path` in the place of the entry that stands there: staged and synced beside
-/// `path`, renamed into place, and the directory synced before `Ok`.
-pub(crate) fn replace(path: &Path, text: &str) -> Result<(), FormatError> {
-    let staged = stage(path, text)?;
+/// `path`, renamed into place, and the directory synced before `Ok`. The staging file's create
+/// call takes `mode` as [`publish_once`]'s does, and the rename keeps it.
+pub(crate) fn replace(path: &Path, text: &str, mode: u32) -> Result<(), FormatError> {
+    let staged = stage(path, text, mode)?;
     if let Err(error) = fs::rename(&staged, path) {
         let _ = fs::remove_file(&staged);
         return Err(FormatError::io(path, error));
@@ -435,11 +449,12 @@ fn standing(path: &Path, same: &dyn Fn(&[u8]) -> bool) -> Result<Option<File>, F
 
 /// Writes `text` to a new file beside `path` and returns its path only after the sync
 /// of its content succeeds, so the caller links a complete file.
-fn stage(path: &Path, text: &str) -> Result<PathBuf, FormatError> {
+fn stage(path: &Path, text: &str, mode: u32) -> Result<PathBuf, FormatError> {
     let (staged, mut file) = loop {
         let n = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
         let staged = path.with_file_name(format!("{STAGING}{}-{n}", std::process::id()));
-        match File::create_new(&staged) {
+        let mut new = File::options();
+        match new.write(true).create_new(true).mode(mode).open(&staged) {
             Ok(file) => break (staged, file),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(FormatError::io(&staged, error)),
@@ -533,7 +548,7 @@ mod tests {
         let dir = unit_dir(name);
         let path = dir.join("result.json");
         recorder::start(None, None);
-        let staged = stage(&path, &result.render().unwrap()).unwrap();
+        let staged = stage(&path, &result.render().unwrap(), 0o600).unwrap();
         fs::write(&path, standing).unwrap();
         let outcome = publish(&staged, &path, &|bytes| result.stands_in(bytes));
         let names = [(&staged, "<staging>"), (&path, "result.json"), (&dir, ".")];
@@ -595,14 +610,14 @@ mod tests {
         let first_dir = dir.join("out");
         fs::create_dir(&first_dir).unwrap();
         let path = first_dir.join("result.json");
-        let first = stage(&path, &completed().render().unwrap()).unwrap();
+        let first = stage(&path, &completed().render().unwrap(), 0o600).unwrap();
         fs::rename(&first_dir, dir.join("out-moved")).unwrap();
         fs::create_dir(&first_dir).unwrap();
         let other = UpdateResult {
             outcome: Outcome::Failed(Stage::Verification),
             ..completed()
         };
-        let second = stage(&path, &other.render().unwrap()).unwrap();
+        let second = stage(&path, &other.render().unwrap(), 0o600).unwrap();
         let outcome = publish(&first, &path, &|bytes| completed().stands_in(bytes));
         let linked = path.exists();
         let second_stands = second.exists();
