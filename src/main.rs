@@ -569,12 +569,10 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
             return Ok(ExitCode::SUCCESS);
         }
         Ok(Ok(Transferred::Refused { reason })) => reason,
-        Ok(Err(WorkflowUpdateError::Failed(failure))) => failure.message,
-        Ok(Err(WorkflowUpdateError::NotFound(status))) => status.message().to_owned(),
-        Ok(Err(WorkflowUpdateError::Rpc(status))) if status.code() == Code::InvalidArgument => {
-            status.message().to_owned()
-        }
-        Ok(Err(e)) => return unknown(format!("the transfer has no outcome: {e}")),
+        Ok(Err(e)) => match refusal(e) {
+            Ok(reason) => reason,
+            Err(e) => return unknown(format!("the transfer has no outcome: {e}")),
+        },
         Err(_) => return unknown(format!("no outcome in {TRANSFER_TIMEOUT:?}")),
     };
     say(
@@ -582,6 +580,17 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
         &format!("factory-runtime: request {id}: {reason}"),
     );
     Ok(ExitCode::FAILURE)
+}
+
+/// The server's refusal of a transfer, its control characters escaped; another error stays.
+fn refusal(e: WorkflowUpdateError) -> Result<String, WorkflowUpdateError> {
+    let message = match &e {
+        WorkflowUpdateError::Failed(failure) => &failure.message,
+        WorkflowUpdateError::NotFound(s) => s.message(),
+        WorkflowUpdateError::Rpc(s) if s.code() == Code::InvalidArgument => s.message(),
+        _ => return Err(e),
+    };
+    Ok(message.escape_debug().to_string())
 }
 
 /// Writes the record of the request `id`, as a query of its workflow returns it, whole at `out`:
@@ -784,6 +793,22 @@ mod tests {
         let secs = ACTIVITY_TIMEOUT.as_secs();
         assert!(USAGE.contains(&format!("each run for up to {secs} seconds")));
         assert!(USAGE.contains(&format!("a run that reaches its {secs} seconds")));
+    }
+
+    /// A transfer that the server refuses names the server's message with its line break and
+    /// escape escaped, on one line; another error is no outcome. Rejects the message printed as
+    /// it came (the merge's read, finding 4).
+    #[test]
+    fn a_refused_transfer_names_the_servers_message_with_no_control_character() {
+        let status = |code| tonic::Status::new(code, "busy\nfactory-runtime: \x1b[2J");
+        for error in [
+            WorkflowUpdateError::NotFound(status(Code::NotFound)),
+            WorkflowUpdateError::Rpc(status(Code::InvalidArgument)),
+        ] {
+            let told = refusal(error).ok();
+            assert_eq!(told.as_deref(), Some(r"busy\nfactory-runtime: \u{1b}[2J"));
+        }
+        assert!(refusal(WorkflowUpdateError::Rpc(status(Code::Unavailable))).is_err());
     }
 
     /// A describe reply with the server's own number `status` for its update, or with no
