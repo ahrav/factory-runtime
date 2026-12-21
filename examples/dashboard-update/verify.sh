@@ -7,6 +7,11 @@
 # status 2 with no evidence. A command that fails on the way ends it at a status above 0, with
 # no evidence or a short one (`set -e`). It calls no model and reaches no network.
 #
+# It reads the dashboard once, into a copy of its own, and every evidence written behind that
+# read ends with the list item "- revision: <SHA-256 of the bytes read>", followed by
+# "- found: present" where it passes and "- found: absent" where no line ends with
+# "(request <id>)"; it states no finding for any other reading.
+#
 # A marker immediately before a trailing carriage return matches the "(request <id>)" suffix.
 set -eu
 
@@ -35,13 +40,31 @@ if [ ! -f "$dashboard" ]; then
     printf '# Verification\n\nFailed: no dashboard at `%s`.\n' "$dashboard" >"$evidence"
     exit 1
 fi
+copy=$(mktemp)
+# A relative TMPDIR gives a relative name, which awk, cmp or rm could read as an option or an
+# assignment.
+case $copy in /*) ;; *) copy=$PWD/$copy ;; esac
+trap 'rm -f "$copy"' EXIT
+cat "$dashboard" >"$copy"
+revision=$(sha256sum <"$copy")
+revision=${revision%% *}
+
+# Ends the evidence with the revision and, where $2 names one, the finding, and ends the
+# verifier at status $1.
+end() {
+    printf '\n- revision: %s\n' "$revision" >>"$evidence"
+    [ -z "$2" ] || printf -- '- found: %s\n' "$2" >>"$evidence"
+    exit "$1"
+}
+
 # The shell drops a NUL byte from a command's output, so a dashboard that holds one fails ahead
-# of any reading of its text. The comparison streams, and a failed tr or cmp fails as well.
-# shellcheck disable=SC2094 # tr and cmp both only read the dashboard.
-if ! tr -d '\000' <"$dashboard" | cmp -s - "$dashboard"; then
+# of any reading of its text. The comparison streams, and a failed tr or cmp over a copy that
+# holds a byte fails as well.
+# shellcheck disable=SC2094 # tr and cmp both only read the copy.
+if ! tr -d '\000' <"$copy" | cmp -s - "$copy"; then
     printf '# Verification\n\nFailed: the dashboard at `%s` holds a NUL byte, or could not be read.\n' \
         "$dashboard" >"$evidence"
-    exit 1
+    end 1 ''
 fi
 
 marker="(request $id)"
@@ -49,13 +72,14 @@ lines=$(MARKER=$marker awk '
     BEGIN { n = length(ENVIRON["MARKER"]) }
     { sub(/\r$/, "") }
     length($0) >= n && substr($0, length($0) - n + 1) == ENVIRON["MARKER"]
-' "$dashboard")
+' <"$copy")
 count=$(printf '%s' "$lines" | awk 'END { print NR }')
 
 if [ "$count" -ne 1 ]; then
     printf '# Verification\n\nFailed: %s lines of the dashboard at `%s` end with `%s`, where one is expected.\n' \
         "$count" "$dashboard" "$marker" >"$evidence"
-    exit 1
+    [ "$count" -ne 0 ] || end 1 absent
+    end 1 ''
 fi
 expected="- $change $marker"
 if [ "$lines" != "$expected" ]; then
@@ -63,7 +87,8 @@ if [ "$lines" != "$expected" ]; then
         printf '# Verification\n\nFailed: the line for request %s is not the line of the change.\n' "$id"
         printf '\nRead:\n\n> %s\n\nExpected:\n\n> %s\n' "$lines" "$expected"
     } >"$evidence"
-    exit 1
+    end 1 ''
 fi
 printf '# Verification\n\nPassed: one line of the dashboard at `%s` ends with `%s` and holds the change:\n\n> %s\n' \
     "$dashboard" "$marker" "$lines" >"$evidence"
+end 0 present
