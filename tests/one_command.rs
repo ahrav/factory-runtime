@@ -17,12 +17,13 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
-const FILES: [&str; 5] = [
+const FILES: [&str; 6] = [
     "check.sh",
     "rust-toolchain.toml",
     "Cargo.lock",
     "docs/VERSIONS.md",
     "stack/temporal.yaml",
+    "stack/dynamic.yaml",
 ];
 
 /// The README's count of the command's ports; the frontend's is the second of them.

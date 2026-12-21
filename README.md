@@ -40,7 +40,15 @@ kills: a signal that reaches a script as well ends that script, whose failure th
 reports, and a worker killed over an open application loses its outcome. Under systemd that is
 `KillMode=mixed` with `TimeoutStopSec` above 60 seconds, since the default
 `KillMode=control-group` signals the scripts with the worker; a container runtime's default of
-10 seconds ahead of its kill is too short. The tree ships no unit file.
+10 seconds ahead of its kill is too short. The tree ships no unit file. The stop relies on the
+server's dynamic configuration key `frontend.enableCancelWorkerPollsOnShutdown`, which the local
+stack sets: with it the worker runs and reports an activity task that the engine handed it in the
+moment of the signal, and without it the worker ends at status 0 over that task, which the engine
+holds as started for its 60 seconds. The key does not reach a workflow task: one that the engine
+handed the worker in the moment of the signal is neither run nor given back, and the update
+stands for the engine's 10 seconds until another worker takes the task, so an answer sent inside
+a duty can be read behind the duty's deadline, where it counts for nothing and the duty goes to
+the successor.
 
 `request` starts the update and
 waits for its reply. The owner `ada` finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
@@ -64,9 +72,9 @@ transfer behind the handoff, a transfer that no worker takes within its call tim
 that is no answer of the present form, and a failed laying in the task of the duty's timer, and
 beside the cases of the address: a request with no pair, resolved from a holders file and
 scanned for the engine's names, a pair that the file contradicts, and an address that the file
-lacks, and beside the cases of the stop: a hangup over an open application and an applier whose
-leader a signal ends while its child works; each case runs in a namespace of its own, and the
-cases run side by side.
+lacks, and beside the cases of the stop: a hangup over an open application, an applier whose
+leader a signal ends while its child works, and an activity task in the worker's hands at the
+stop; each case runs in a namespace of its own, and the cases run side by side.
 
 The example's verifier reads the dashboard once and ends its evidence with the list item
 `- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with

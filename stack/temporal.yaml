@@ -3,8 +3,9 @@
 # The configuration of the Temporal server that ./check.sh starts. It follows the archive's
 # config/development-postgres12.yaml, with every port, the database's user and its password read
 # from the environment that check.sh sets for the run, every listener on the loopback address,
-# and no path: no dynamic configuration file and no archival. check.sh creates the two databases
-# and their schemas in its step 7.
+# no archival, and one path: that of the dynamic configuration stack/dynamic.yaml, which check.sh
+# names in STACK_DYNAMIC_CONFIG. check.sh creates the two databases and their schemas in its
+# step 7.
 log:
   stdout: true
   level: info
@@ -82,3 +83,9 @@ clusterMetadata:
 
 dcRedirectionPolicy:
   policy: "noop"
+
+# The dynamic configuration: one file of the tree, read at the start and looked at again at the
+# interval, which the server takes no shorter than 5 seconds.
+dynamicConfigClient:
+  filepath: {{ env "STACK_DYNAMIC_CONFIG" | quote }}
+  pollInterval: "10s"

@@ -343,6 +343,8 @@ schema temporal_visibility postgresql/v12/visibility
 # the environment, so the password stands in no file. LOCALHOST_IP holds the listeners that
 # bindOnLocalHost places to the loopback address, whatever the caller's environment sets.
 step "the server"
+# The server reads its dynamic configuration, a file of the tree, at the path this variable holds.
+STACK_DYNAMIC_CONFIG=$repo/stack/dynamic.yaml
 names=$(grep -o 'env "[A-Za-z0-9_]*"' stack/temporal.yaml) || fail "stack/temporal.yaml reads no variable"
 while read -r _ name; do
     name=${name//\"/}
