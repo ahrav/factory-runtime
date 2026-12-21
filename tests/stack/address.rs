@@ -146,9 +146,12 @@ async fn a_request_with_no_pair_completes_under_the_holder_its_file_names() {
             }
             let bytes = fs::read(&path).expect("read a file");
             let text = String::from_utf8_lossy(&bytes);
-            // A command's own lines name the namespace that its caller set, as the usage says;
-            // the task queue's name and the run id stand in no file.
-            let logged = path.extension().is_some_and(|ext| ext == "log");
+            // A command's own lines name the namespace that its caller set, as the usage says, and
+            // stand as logs at the top of the case's directory; a log under it, as a run's
+            // output.log, is a file the update lays. The task queue's name and the run id stand in
+            // no file.
+            let logged = path.parent() == Some(case.dir.path())
+                && path.extension().is_some_and(|ext| ext == "log");
             for name in engine {
                 if logged && name == case.namespace {
                     continue;
