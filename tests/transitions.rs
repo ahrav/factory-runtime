@@ -1526,7 +1526,11 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
             let after = record::transition(record.clone(), &event, now);
             let message = matches!(event, Event::Answer { .. } | Event::Transfer { .. });
             if !message && !awaited.contains(&event) && after != record {
-                let broken = "an event the record does not wait for changed it".to_owned();
+                // The model judges the step first, so it names the statement the step breaks.
+                let model = model::Model::default().step(&out, (&event, now), &read_out(&after));
+                let broken = model.err().unwrap_or_else(|| {
+                    "an event the record does not wait for changed it".to_owned()
+                });
                 return Err(trace(&nodes, next, format!("{broken}: {event:?}")));
             }
         }
