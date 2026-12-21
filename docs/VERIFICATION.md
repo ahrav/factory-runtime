@@ -20,7 +20,10 @@ scratch directory, which the command's teardown removes, so that an archive or a
 that a killed command leaves behind writes nothing a later run reads, and builds
 `cargo build --locked --bin factory-runtime` by the head's pinned toolchain, with the target and
 the build directory both set to that directory; cargo's own lock on the build directory orders
-two builds there. It writes the id last, once the program stands
+two builds there. The kernel ends each of the stage's four long children (`cargo clean`, `git
+archive`, `tar`, `cargo build`) by SIGKILL when the command's shell ends, by any signal, since
+`setpriv --pdeathsig KILL` starts it; a compiler that cargo started may end its unit under
+`deps/`, and cargo alone lays the kept program. It writes the id last, once the program stands
 at `debug/factory-runtime`. A `replay/tree` that an earlier revision of the stage laid is left as
 it stands. Where the id is the commit's and the program stands, the build is
 kept. Either way the stage copies the program into the command's scratch directory and hands the
@@ -151,7 +154,8 @@ clone`. A host with no `git` fails the command at its three checks, ahead of the
 hook; the stage's own check for `git` is a second guard, whose line reads `git is not on the
 PATH`, as a pass-over where the variable is unset and as a failure where it is set. The command
 fails where the variable names no commit, or is set where the tree is the top level of no
-repository; where the tree holds `.git` and git reads no repository there; where `flock` is
+repository; where the tree holds `.git` and git reads no repository there; where `flock` or
+`setpriv` is
 missing for a build; and where the variable or `HEAD^1` names a commit whose program
 `factory-runtime` cannot be built, or is built outside `debug/` of the target directory, as under
 a caller's build target. Where the kernel's list of the command's mounts names a mount point at

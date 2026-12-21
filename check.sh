@@ -360,6 +360,9 @@ elif ! { earlier=$(git merge-base HEAD refs/remotes/origin/main 2>/dev/null) &&
 fi
 if [ -n "$earlier" ]; then
     command -v flock >/dev/null || fail "the program flock is not on the PATH"
+    tied=(setpriv --pdeathsig KILL)
+    "${tied[@]}" true 2>/dev/null ||
+        fail "the program setpriv is not on the PATH, or refuses --pdeathsig"
     replay=$CACHE/replay
     step "the earlier build of $earlier, beside HEAD"
     ! git diff --quiet "$earlier" HEAD -- src Cargo.toml Cargo.lock ||
@@ -393,8 +396,10 @@ if [ -n "$earlier" ]; then
         rm -f -- "$replay/id"
         rm -f -- "$program"
         # {lock}>&- closes the lock's descriptor for each child, so the command's shell alone holds
-        # the lock and no process the build leaves behind holds it on.
-        CARGO_BUILD_BUILD_DIR=$replay/target run cargo clean --locked --manifest-path \
+        # the lock and no process the build leaves behind holds it on. Under tied the kernel kills each
+        # child when that shell ends, by any signal; a compiler that cargo started may end its unit
+        # behind cargo, under deps/, and never writes the kept program, which cargo alone lays there.
+        CARGO_BUILD_BUILD_DIR=$replay/target run "${tied[@]}" cargo clean --locked --manifest-path \
             "$repo/Cargo.toml" --target-dir "$replay/target" --package factory-runtime {lock}>&-
         # The tree and its archive stand in the scratch directory, which the teardown removes, so
         # an archive or an extraction that a killed shell leaves behind writes nothing a later run
@@ -403,10 +408,10 @@ if [ -n "$earlier" ]; then
         # predate the target's artifacts.
         tree=$scratch/earlier-tree
         mkdir -- "$tree"
-        run git archive --format=tar --output="$tree.tar" "$earlier" {lock}>&-
-        run tar -xmf "$tree.tar" -C "$tree" {lock}>&-
+        run "${tied[@]}" git archive --format=tar --output="$tree.tar" "$earlier" {lock}>&-
+        run "${tied[@]}" tar -xmf "$tree.tar" -C "$tree" {lock}>&-
         rm -f -- "$tree.tar"
-        CARGO_BUILD_BUILD_DIR=$replay/target run cargo build --locked --manifest-path \
+        CARGO_BUILD_BUILD_DIR=$replay/target run "${tied[@]}" cargo build --locked --manifest-path \
             "$tree/Cargo.toml" --target-dir "$replay/target" --bin factory-runtime {lock}>&- &&
             [ -f "$program" ] ||
             fail "the earlier build of $earlier failed: its program factory-runtime was not built"
