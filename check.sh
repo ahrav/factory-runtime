@@ -342,8 +342,9 @@ if [ -n "$earlier" ]; then
         step "the earlier build waits for the lock of $replay"
         run flock "$lock"
     }
+    program=$replay/target/debug/factory-runtime
     built_at=$(now)
-    if [ "$(cat -- "$replay/id" 2>/dev/null)" = "$earlier" ]; then
+    if [ "$(cat -- "$replay/id" 2>/dev/null)" = "$earlier" ] && [ -f "$program" ]; then
         step "the earlier build of $earlier is kept"
     else
         # The id goes first and comes last, so it names a commit only beside a build of that
@@ -354,7 +355,7 @@ if [ -n "$earlier" ]; then
         # local path, name it in the clean below by a second --package.
         rm -f -- "$replay/id"
         rm -rf -- "$replay/tree"
-        rm -f -- "$replay/target/debug/factory-runtime"
+        rm -f -- "$program"
         CARGO_BUILD_BUILD_DIR=$replay/target run cargo clean --locked --manifest-path \
             "$repo/Cargo.toml" --target-dir "$replay/target" --package factory-runtime
         mkdir -- "$replay/tree"
@@ -362,12 +363,13 @@ if [ -n "$earlier" ]; then
         run tar -xf "$replay/tree.tar" -C "$replay/tree"
         rm -f -- "$replay/tree.tar"
         CARGO_BUILD_BUILD_DIR=$replay/target run cargo build --locked --manifest-path \
-            "$replay/tree/Cargo.toml" --target-dir "$replay/target" --bin factory-runtime ||
+            "$replay/tree/Cargo.toml" --target-dir "$replay/target" --bin factory-runtime &&
+            [ -f "$program" ] ||
             fail "the earlier build of $earlier failed: its program factory-runtime was not built"
         printf '%s\n' "$earlier" >"$replay/id"
         step "the earlier build of $earlier took $(($(now) - built_at))s"
     fi
-    cp -- "$replay/target/debug/factory-runtime" "$scratch/earlier-factory-runtime"
+    cp -- "$program" "$scratch/earlier-factory-runtime"
     exec {lock}>&-
 fi
 

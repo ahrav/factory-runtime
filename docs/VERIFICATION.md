@@ -12,14 +12,16 @@ the commit that `FACTORY_RUNTIME_REPLAY_BASE` names, else `HEAD^1`, the commit t
 on. It builds that commit in one directory of its cache, `replay` under `FACTORY_RUNTIME_CACHE`,
 under a lock that covers the lay, the build and the copy. The directory holds the commit's tree,
 a target directory that the stage sets itself, and the id of the commit whose build ended whole
-there. Where that id differs from the commit, the stage removes the id first, then the tree, the
-worker's program and the package's own artifacts; it lays the commit's tree by `git archive`,
-builds `cargo build --locked --bin factory-runtime` by the head's pinned toolchain, with the
-target and the build directory both set to that directory, and writes the id last. Where the id
-is the commit's, the build is kept. Either way the stage copies the program into the command's
-scratch directory and hands the copy to the tests in `FACTORY_RUNTIME_REPLAY_PROGRAM`, so no
-test holds a path that a later stage for another commit writes again. The stage prints the
-commit, and the build's time or that the build is kept.
+there. Where that id differs from the commit, or the program `debug/factory-runtime` of that
+target directory is missing, the stage removes the id first, then the tree, the worker's program
+and the package's own artifacts; it lays the commit's tree by `git archive`, builds
+`cargo build --locked --bin factory-runtime` by the head's pinned toolchain, with the target and
+the build directory both set to that directory, and writes the id last, once the program stands
+at `debug/factory-runtime`. Where the id is the commit's and the program stands, the build is
+kept. Either way the stage copies the program into the command's scratch directory and hands the
+copy to the tests in `FACTORY_RUNTIME_REPLAY_PROGRAM`, so no test holds a path that a later stage
+for another commit writes again. The stage prints the commit, and the build's time or that the
+build is kept.
 
 The case, `replay::an_update_ends_under_the_other_build_with_its_history_replayed` in
 `tests/stack/replay.rs`, runs one schedule in four runs side by side, each in a namespace and a
@@ -120,4 +122,5 @@ The reasons: `git is not on the PATH`, `the tree is the top level of no reposito
 has no first parent in this clone`. The command fails where the variable names no commit, or is
 set where `git` is missing or the tree is the top level of no repository; where the tree holds
 `.git` and git reads no repository there; where `flock` is missing for a build; and where the
-variable or `HEAD^1` names a commit whose program `factory-runtime` cannot be built.
+variable or `HEAD^1` names a commit whose program `factory-runtime` cannot be built, or is built
+outside `debug/` of the target directory, as under a caller's build target.
