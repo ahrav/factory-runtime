@@ -1966,6 +1966,73 @@ fn bench_sh_runs_no_tree_that_stands_in_part() {
     );
 }
 
+/// `./bench.sh --against` refuses a revision whose tree holds the path of the mark, as a file
+/// or as a link: the mark would overwrite a file of the tree, which then differs from its
+/// commit, or write through a link outside the tree. Each refusal names the revision and the
+/// path, leaves the link's target as it was, and leaves nothing under `bench/` of the cache.
+/// Rejects a script that writes the mark over what the revision holds at its path.
+#[test]
+fn bench_sh_refuses_a_revision_that_holds_the_path_of_the_mark() {
+    let git = "\"rev-parse --verify\") rev=${4%%^*}; printf '%040d\\n' 0 | tr 0 \"${rev#v}\" ;;\n\
+               \"cat-file -e\") exit 0 ;;\n\
+               \"archive \"*) tar -c -C \"$STAND_IN/source\" . ;;";
+    let bench = Bench::new(git);
+    let (at, trees) = (&bench.at, bench.at.join("cache/bench"));
+    fs::create_dir(at.join("source")).expect("the commits' tree");
+    fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
+    fs::write(at.join("outside"), "as it was\n").expect("a file outside the tree");
+    let mark = at.join("source/.bench-laid");
+    fs::write(&mark, "a file of the commit\n").expect("a file at the mark's path");
+    for digit in [1u32, 2] {
+        if digit == 2 {
+            fs::remove_file(&mark).expect("the file at the mark's path goes");
+            std::os::unix::fs::symlink(at.join("outside"), &mark).expect("a link out");
+        }
+        let commit = digit.to_string().repeat(40);
+        let (status, errors, _) = bench.run(&["--against", &format!("v{digit}"), "--runs", "1"]);
+        let refusal =
+            format!("bench.sh: the revision v{digit} ({commit}) holds the path .bench-laid\n");
+        assert_eq!((status, errors), (Some(1), refusal), "against v{digit}");
+        let standing: Vec<_> = fs::read_dir(&trees).expect("the trees").collect();
+        assert!(standing.is_empty(), "against v{digit}: {standing:?}");
+    }
+    let outside = fs::read_to_string(at.join("outside")).expect("the link's target");
+    assert_eq!(
+        outside, "as it was\n",
+        "the mark was written through the link"
+    );
+}
+
+/// `./bench.sh --against` reads the listing of `bench/` by whole names. A directory there whose
+/// name holds a line break ahead of `0 ` and the 40 hex digits of v1's commit, as a listing by
+/// lines reads a tree of v1 used at the epoch's start, is no commit's and stays, and the trees of
+/// v1, v2 and v3 the rule keeps stay with it. Rejects a pruning that reads the listing by lines,
+/// under which v1's tree goes.
+#[test]
+fn bench_sh_prunes_by_whole_names_that_hold_a_line_break() {
+    let git = "\"rev-parse --verify\") rev=${4%%^*}; printf '%040d\\n' 0 | tr 0 \"${rev#v}\" ;;\n\
+               \"cat-file -e\") exit 0 ;;\n\
+               \"archive \"*) tar -c -C \"$STAND_IN/source\" . ;;";
+    let bench = Bench::new(git);
+    let (at, trees) = (&bench.at, bench.at.join("cache/bench"));
+    fs::create_dir(at.join("source")).expect("the commits' tree");
+    fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
+    let commit = |digit: u32| digit.to_string().repeat(40);
+    let stray = format!("stray\n0 {}", commit(1));
+    for digit in 1..=3 {
+        let (status, errors, _) = bench.run(&["--against", &format!("v{digit}"), "--runs", "1"]);
+        assert_eq!((status, errors.as_str()), (Some(0), ""), "against v{digit}");
+        set_time(&trees.join(commit(digit)), 1_000 * u64::from(digit));
+        if digit == 2 {
+            fs::create_dir(trees.join(&stray)).expect("a name with a line break");
+            set_time(&trees.join(&stray), 500);
+        }
+    }
+    for name in [commit(1), commit(2), commit(3), stray] {
+        assert!(trees.join(&name).is_dir(), "{name:?} was removed");
+    }
+}
+
 /// Sets the modification time of the directory `dir`, in seconds of the epoch.
 fn set_time(dir: &Path, seconds: u64) {
     let at = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
