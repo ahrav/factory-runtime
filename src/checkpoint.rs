@@ -18,7 +18,7 @@ use std::time::SystemTime;
 use serde::Deserialize;
 
 use crate::update::record::{self, shown, Event, Open, Record};
-use crate::update::{refuse, Fields, FormatError};
+use crate::update::{refuse, rfc3339, Fields, FormatError};
 
 /// The size of the pieces in which [`sha256`] reads.
 const PIECE: usize = 64 * 1024;
@@ -204,7 +204,8 @@ pub fn check(dir: &Path) -> Result<Record, String> {
 /// The lines that `next` prints for the checkpoint at `dir` at the moment that `at` gives (the
 /// parent's D6). It checks the set by [`check`] and refuses a record outside a safe pause by
 /// [`record::safe_pause`]; only then does it read `at`, so a deadline that falls due during the
-/// check counts. It takes each deadline that is due at `at` by the transition
+/// check counts, and it refuses a moment ahead of the last one the record states, naming both. It
+/// takes each deadline that is due at `at` by the transition
 /// function, the request's first, as a driver takes a timer whose due moment its task's time has
 /// reached. Then it states the first item the record keeps open that is no timer: `answer` with
 /// the holder's name and the authority version, `lay` with the name, the instruction's file and
@@ -220,6 +221,13 @@ pub fn next(dir: &Path, at: impl FnOnce() -> SystemTime) -> Result<String, Strin
     let mut record = check(dir)?;
     record::safe_pause(&record).map_err(refused)?;
     let at = at();
+    // `next` answers from the record as it stands, and not as it stood at an earlier moment.
+    let last = record.last_moment();
+    if at < last {
+        let (at, last) = (rfc3339(at), rfc3339(last));
+        let problem = format!("the moment {at} is ahead of {last}, the last moment it states");
+        return Err(refused(problem));
+    }
     let due = |record: &Record| {
         record::open(record).iter().find_map(|item| match item {
             Open::Timer { deadline, due } if *due <= at => Some(*deadline),

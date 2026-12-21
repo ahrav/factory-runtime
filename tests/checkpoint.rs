@@ -555,6 +555,15 @@ fn an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due
     let line =
         format!("--at: expected a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, found {offset:?}");
     refused(&next(dir.path(), &["--at", offset]), &line);
+    // A moment ahead of the last one the record states (the further run's C2) is refused with
+    // both named, since `next` answers from the record as it stands; that last moment prints.
+    let line = format!(
+        "{}/record.json: the moment 2026-01-01T00:00:00.500Z is ahead of \
+         2026-01-01T00:00:01.000Z, the last moment it states",
+        dir.path().display()
+    );
+    refused(&next(dir.path(), &at("2026-01-01T00:00:00.500Z")), &line);
+    printed(&next(dir.path(), &at("2026-01-01T00:00:01.000Z")), answer);
     let dir = checkpoint(&handed(), &[ADA_MD, LIN_MD]);
     let answer = "next: answer lin version 2\nrevision: none read\n\
         open: timer request 2026-01-01T00:02:00.000Z\nopen: answer lin\n";

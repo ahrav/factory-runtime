@@ -431,6 +431,19 @@ impl Record {
         verification(&self.actions).and_then(|action| action.revision.as_deref())
     }
 
+    /// The last moment the record states: the acceptance's, or the latest of its entries'.
+    pub fn last_moment(&self) -> SystemTime {
+        let versions = self.versions.iter().map(|v| v.at);
+        let instructions = self.instructions.iter().map(|i| i.at);
+        let answers = self.answers.iter().map(|a| a.at);
+        let actions = (self.actions.iter()).flat_map(|a| [Some(a.started_at), a.ended_at]);
+        let entries = versions
+            .chain(instructions)
+            .chain(answers)
+            .chain(actions.flatten());
+        entries.fold(self.accepted_at, |last, Moment(at)| last.max(at))
+    }
+
     /// The files the record names, each path once as text, in the read-out's order: the file of
     /// each entry of `instructions`, then the evidence of each entry of `actions` that states one.
     pub fn files(&self) -> Vec<&Path> {
