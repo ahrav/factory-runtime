@@ -3,6 +3,7 @@
 use super::durable::{sync, Durable};
 use super::format::{check_id, refuse, Fields, FormatError, VERSION};
 use super::record::Ended;
+use super::request::usable;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
@@ -456,8 +457,10 @@ fn standing(path: &Path, same: &dyn Fn(&[u8]) -> bool) -> Result<Option<File>, F
 }
 
 /// Writes `text` to a new file beside `path` and returns its path only after the sync
-/// of its content succeeds, so the caller links a complete file.
+/// of its content succeeds, so the caller links a complete file. A mode short of owner read is
+/// refused ahead of the create call, since the writer reads a file that stands at `path` back.
 fn stage(path: &Path, text: &str, mode: u32) -> Result<PathBuf, FormatError> {
+    usable(path, mode, 0o400)?;
     let (staged, mut file) = loop {
         let n = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
         let staged = path.with_file_name(format!("{STAGING}{}-{n}", std::process::id()));

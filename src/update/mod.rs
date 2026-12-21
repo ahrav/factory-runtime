@@ -23,7 +23,7 @@ pub use instruction::{
     applier_instruction, assignment_instruction, install_instruction, verifier_instruction,
 };
 pub use request::{modes, Request, RequestFile};
-pub(crate) use request::{APPLY, INSTALL, VERIFY};
+pub(crate) use request::{usable, APPLY, INSTALL, VERIFY};
 pub(crate) use result::{publish_once, replace};
 pub use result::{Effect, Outcome, Stage, UpdateResult};
 pub use runner::{run, Failure, RunError};

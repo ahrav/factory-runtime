@@ -17,6 +17,7 @@ use std::time::Duration;
 use rustix::io::Errno;
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 
+use super::{usable, FormatError};
 use crate::connection::{ADDRESS_VAR, NAMESPACE_VAR};
 
 const ATTEMPT: &str = "attempt-";
@@ -132,7 +133,8 @@ impl std::error::Error for RunError {}
 /// `output.log` the mode `files`, in the create call and as the caller hands them: the kernel
 /// masks them by the umask, but not under a default ACL of the parent, so a caller hands modes
 /// with no bit it masks, as [`modes`](super::modes) gives a request's. The runner creates in
-/// its directories and reads its files back, so `dirs` keeps owner `rwx` and `files` owner read.
+/// its directories and reads its files back, so `dirs` keeps owner `rwx` and `files` owner read:
+/// a mode that lacks one is refused ahead of the first directory.
 ///
 /// The command starts with the caller's environment but for `TEMPORAL_ADDRESS` and
 /// `TEMPORAL_NAMESPACE`, the caller's connection to the engine, which no command receives.
@@ -173,6 +175,10 @@ pub fn run<S: AsRef<OsStr>>(
         ))
     })?;
     let dir = std::path::absolute(dir).map_err(RunError::Io)?;
+    let refused =
+        |e: FormatError| RunError::Io(io::Error::new(ErrorKind::PermissionDenied, e.to_string()));
+    let usable = usable(&dir, dirs, 0o700).and_then(|()| usable(&dir, files, 0o400));
+    usable.map_err(refused)?;
     let made = DirBuilder::new().mode(dirs).recursive(true).create(&dir);
     made.map_err(RunError::Io)?;
     let attempt = create_attempt(&dir, dirs).map_err(RunError::Io)?;
