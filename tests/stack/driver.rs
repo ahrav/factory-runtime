@@ -96,8 +96,9 @@ fn answer_and_timer_in_one_task(events: &[HistoryEvent]) -> bool {
 /// the worker starts ahead of the duty's deadline. The first is the holder's alone among them, so
 /// the update completes in the owner's name, with the owner's instruction laid in that first
 /// task; the record names two timers and four activities on the way, and the history starts each
-/// once, each activity under the options the first increment gave it: 60 seconds an attempt, one
-/// attempt of the application and three of the others. Rejects a driver that keeps the first or
+/// once, each activity under its options: 60 seconds an attempt, one engine attempt of the
+/// application and of the read, whose attempts the record counts, and three of the laying and
+/// the reply. Rejects a driver that keeps the first or
 /// the last answer of a task, one whose signal hands its answer to the record ahead of the
 /// record's first actions, which lays no instruction, one that starts a named action again in a
 /// later step, one that cancels the duty's timer in the task that started it, which leaves one
@@ -142,7 +143,7 @@ async fn the_owners_answer_among_three_in_the_first_task_counts_and_each_action_
     let once = [
         (ActivityDefinition::name(&Activities::assign), 3),
         (ActivityDefinition::name(&Activities::apply), 1),
-        (ActivityDefinition::name(&Activities::verify), 3),
+        (ActivityDefinition::name(&Activities::verify), 1),
         (ActivityDefinition::name(&Activities::reply), 3),
     ];
     for (activity, attempts) in once {

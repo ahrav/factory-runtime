@@ -1,0 +1,10 @@
+{
+  "version": 0,
+  "id": "dashboard-update-1",
+  "outcome": "failed",
+  "failed_stage": "application",
+  "answered_by": "ada",
+  "effect": "applied",
+  "evidence": "/srv/factory/replies/runs/dashboard-update-1/verify/attempt-1/evidence.md",
+  "live_adoption": "pending"
+}

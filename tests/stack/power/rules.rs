@@ -28,6 +28,10 @@ const LIMIT: Duration = Duration::from_secs(60);
 /// given, so that the runner's rule judges the copy.
 const COPY: &str = "cat -- \"$0\" >\"$2\"";
 
+/// The modes of a file and of a directory that a run of the judge creates in its own scratch,
+/// for no request: its owner's alone.
+const OWN: (u32, u32) = (0o600, 0o700);
+
 /// The judge of one update's states: the update's directory, its request, a directory of the
 /// judge's own outside the update's, and the shipped verifier.
 pub struct Judge {
@@ -200,14 +204,21 @@ impl Judge {
             OsStr::new(COPY),
             laid.as_os_str(),
         ];
-        run(&command, "", &self.scratch.join("runs"), LIMIT).is_ok()
+        run(&command, "", &self.scratch.join("runs"), LIMIT, OWN).is_ok()
     }
 
     /// Whether the shipped verifier passes on the state that is laid.
     fn passes(&self) -> bool {
         let command = [OsStr::new("sh"), self.verifier.as_os_str()];
         let instruction = verifier_instruction(&self.request);
-        run(&command, &instruction, &self.scratch.join("runs"), LIMIT).is_ok()
+        run(
+            &command,
+            &instruction,
+            &self.scratch.join("runs"),
+            LIMIT,
+            OWN,
+        )
+        .is_ok()
     }
 }
 
@@ -458,12 +469,13 @@ mod tests {
         )
     }
 
-    /// A result failed at its verification that names the evidence at `evidence`.
+    /// A result failed at its verification that names the evidence at `evidence`, where the
+    /// verifier's read found the change absent.
     fn failed_verification(evidence: &str) -> String {
         format!(
             "{{\"version\": 0, \"id\": \"rules\", \"outcome\": \"failed\", \
              \"failed_stage\": \"verification\", \"answered_by\": \"ada\", \
-             \"evidence\": \"{evidence}\", \"live_adoption\": \"pending\"}}\n"
+             \"effect\": \"absent\", \"evidence\": \"{evidence}\", \"live_adoption\": \"pending\"}}\n"
         )
     }
 

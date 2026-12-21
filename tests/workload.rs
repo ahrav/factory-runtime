@@ -7,7 +7,6 @@
 //! no figure: it holds each revision's harness to its own runtime, which a comparison of two
 //! revisions rests on.
 
-#[allow(dead_code)]
 mod common;
 #[allow(dead_code)]
 #[path = "../benches/workload/main.rs"]
@@ -26,7 +25,8 @@ use rules::{Ended, Reading, Worse};
 use serde_json::{json, Map, Value};
 
 /// The text of a result file of the update `id`, written by hand in the result's format: an
-/// answer stands in every result but one of a failed assignment.
+/// answer stands in every result but one of a failed assignment, and a failed application or
+/// verification states its effect `unread`, which asks no evidence.
 fn result(id: &str, outcome: Outcome) -> String {
     match outcome {
         Outcome::Completed => format!(
@@ -36,7 +36,7 @@ fn result(id: &str, outcome: Outcome) -> String {
         Outcome::Failed(stage) => {
             let answer = match stage {
                 Stage::Assignment => "",
-                _ => " \"answered_by\": \"ada\",",
+                _ => " \"answered_by\": \"ada\", \"effect\": \"unread\",",
             };
             format!(
                 "{{\"version\": 0, \"id\": \"{id}\", \"outcome\": \"failed\", \"failed_stage\": \

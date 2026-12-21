@@ -4,8 +4,9 @@
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -127,6 +128,12 @@ impl std::error::Error for RunError {}
 /// directory. Both paths appended to `command`, the path `run` returns, and
 /// [`Failure::evidence`] are absolute.
 ///
+/// Each directory the runner creates takes the mode `dirs`, and `instruction.md` and
+/// `output.log` the mode `files`, in the create call and as the caller hands them: the kernel
+/// masks them by the umask, but not under a default ACL of the parent, so a caller hands modes
+/// with no bit it masks, as [`modes`](super::modes) gives a request's. The runner creates in
+/// its directories and reads its files back, so `dirs` keeps owner `rwx` and `files` owner read.
+///
 /// The command starts with the caller's environment but for `TEMPORAL_ADDRESS` and
 /// `TEMPORAL_NAMESPACE`, the caller's connection to the engine, which no command receives.
 ///
@@ -157,6 +164,7 @@ pub fn run<S: AsRef<OsStr>>(
     instruction: &str,
     dir: &Path,
     limit: Duration,
+    (files, dirs): (u32, u32),
 ) -> Result<PathBuf, RunError> {
     let (program, words) = command.split_first().ok_or_else(|| {
         RunError::Io(io::Error::new(
@@ -165,17 +173,21 @@ pub fn run<S: AsRef<OsStr>>(
         ))
     })?;
     let dir = std::path::absolute(dir).map_err(RunError::Io)?;
-    fs::create_dir_all(&dir).map_err(RunError::Io)?;
-    let attempt = create_attempt(&dir).map_err(RunError::Io)?;
+    let made = DirBuilder::new().mode(dirs).recursive(true).create(&dir);
+    made.map_err(RunError::Io)?;
+    let attempt = create_attempt(&dir, dirs).map_err(RunError::Io)?;
     let instruction_path = attempt.join(INSTRUCTION);
     let evidence = attempt.join(EVIDENCE);
     let output_path = attempt.join(OUTPUT);
-    File::create_new(&instruction_path)
+    let mut new = File::options();
+    new.write(true).create_new(true).mode(files);
+    new.open(&instruction_path)
         .and_then(|mut file| file.write_all(instruction.as_bytes()))
         .map_err(RunError::Io)?;
     let output = OpenOptions::new()
         .append(true)
         .create_new(true)
+        .mode(files)
         .open(&output_path)
         .map_err(RunError::Io)?;
     let mut child = Command::new(program)
@@ -257,14 +269,14 @@ fn exited_unread(pid: Pid) -> io::Result<()> {
     }
 }
 
-fn create_attempt(dir: &Path) -> io::Result<PathBuf> {
+fn create_attempt(dir: &Path, mode: u32) -> io::Result<PathBuf> {
     let mut n = highest_attempt(dir)?;
     loop {
         n = n.checked_add(1).ok_or_else(|| {
             io::Error::other("no attempt number stands past the highest in the directory")
         })?;
         let attempt = dir.join(format!("{ATTEMPT}{n}"));
-        match fs::create_dir(&attempt) {
+        match DirBuilder::new().mode(mode).create(&attempt) {
             Ok(()) => return Ok(attempt),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),

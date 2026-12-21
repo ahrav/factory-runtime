@@ -16,10 +16,13 @@ A file's place says how it reads:
 `request/accepted/` holds a request with its `owner` and `successor` and one with neither, whose
 address a holders file resolves.
 
-`result/accepted/` holds each shape that the runtime writes: `completed`, in the owner's name and
-in the successor's; `failed` at `assignment`, at `application`, and at `verification` with and
-without the verifier's evidence. Each file is, byte for byte, a result that a run on the local
-stack left, with its names and its directory replaced, and the test holds the writer to those
+`result/accepted/` holds the shapes that the runtime writes, with each value of `effect` once at
+least: `completed`, in the owner's name and
+in the successor's; `failed` at `assignment`; at `application`, with the change read `absent` and
+with it read `applied`; and at `verification`, read `absent` with the verifier's evidence and
+`unread` without it. Each file with no `effect` is, byte for byte, a result that a run on the
+local stack left, with its names and its directory replaced; each with one was written by hand,
+as the writer lays it. The test holds the writer to those
 bytes: the indentation, the order of the fields and the line feed at the end. The paths in the
 files name nothing on a reader's host.
 
@@ -33,7 +36,8 @@ one, is held to the results from this directory by:
         your-reader "$file" && echo "taken, where the contract refuses it: $file"
     done
 
-The files hold no repeated field: many JSON parsers keep one value of a repeated name, and a
-reader built on one cannot refuse it as the runtime's does. They hold none of the rules that need
-a file system or a server either: the paths against the runtime's directories (part 2), the files
-beside the result (part 4) and the commands (part 6).
+Four files, each named `repeated.json`, hold a repeated field. Many JSON parsers keep one value of
+a repeated name, and a reader built on one takes these four where the runtime's refuses them; a
+parser that reports each occurrence, as `jq --stream` does, can refuse them. The files hold none
+of the rules that need a file system or a server: the paths against the runtime's directories
+(part 2), the files beside the result (part 4) and the commands (part 6).

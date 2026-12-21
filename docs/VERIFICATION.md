@@ -27,9 +27,12 @@ it takes those options, traces a child and refuses the recorder's filter of call
 case fails by another line: that is a fault of the filter, on every host with that tracer.
 
 Test code replays the record on the update's directory, in the record's order: a directory
-made, a file made or cut, a write taken as an append, a link, a removal, a file's sync and a
-directory's sync. It joins a call that another call's line splits, drops failed calls and calls
-outside the directory, and passes an open that changes nothing and a copy out of the directory.
+made, a file made or cut, a write taken as an append, a link, a rename of a regular file between
+paths it can place (`rename`, `renameat`, and `renameat2` with no flag or `RENAME_NOREPLACE`), a
+removal, a file's sync and a directory's sync. A rename of a directory is not replayed: it is
+refused as a file's op on a directory. It joins a call that another call's line splits, drops
+failed calls and calls outside the directory, and passes an open that changes nothing and a copy
+out of the directory.
 A record it cannot account for ends the replay, with the record's line. It refuses:
 
 - a line that is no call, signal or exit of a process id, a call whose arguments do not close,
@@ -37,7 +40,7 @@ A record it cannot account for ends the replay, with the record's line. It refus
   one's end, and a call that never ended;
 - a call in the directory whose return the record does not show, as of a process that ended
   inside it: it is no failed call, and it may have run;
-- a sync that returned other than 0 or a failure, wherever it lies;
+- a sync or a rename that returned other than 0 or a failure, wherever it lies;
 - a call it does not know that touches the directory or names a path relative to the working
   directory, that names an fd whose path the record shows in a form the replay cannot read, or
   that changes the file of an fd for which the record shows no path;
@@ -51,8 +54,9 @@ A record it cannot account for ends the replay, with the record's line. It refus
   sync names: placed where it returned, it would stand behind a sync that it may stand ahead
   of;
 - a call that the directory as replayed so far cannot take, which the kernel would have
-  failed there: a directory or a link over a name that stands, and a removal, a cut, a write or
-  a sync of what does not stand;
+  failed there: a directory or a link over a name that stands, a rename with
+  `RENAME_NOREPLACE` over a name that stands, a name of the same file among them, or onto a
+  directory, and a removal, a cut, a write or a sync of what does not stand;
 - a record that, replayed whole, is not the directory as it stood behind the reply, byte for
   byte.
 
@@ -61,15 +65,19 @@ fails that comparison is refused ahead of any state.
 
 **The model** is the least that `fsync(2)` promises. A file is one object with its content as last
 synced and each it held since, whatever names it has. A change of an entry (a name comes to name an
-object, or goes) is open from its call until a sync of its directory behind it; a content is open
-from a cut or a write until a sync of it; a sync of a content makes no name durable, and
+object, or goes) is open from its call until a sync of its directory behind it; a rename is two
+such changes, its new name's and its old name's: where one directory holds both names they are
+one choice, applied or skipped together and closed by that directory's sync, as the kernel makes
+them one change of it, and across two directories each is a choice of its own parent; a content
+is open from a cut or a write until a sync of it; a sync of a content makes no name durable, and
 an `fdatasync` of a directory, which promises no entry, is refused. The
 directory as it stood ahead of the worker is durable. A crash point stands ahead of the first op
 and behind each, and its states are:
 
 - four ends: no open change or every one, each with every content as synced or whole;
-- for each open change, the least end with it and with the open changes that made the
-  directories on its path, and the most end without it;
+- for each open choice, the least end with it and with the open changes that made the
+  directories on its path, and the most end without it, and without the open change that made
+  the old name too where the choice is a rename inside one directory;
 - for each content a file held since its last sync, the least end with the file holding it, and
   the most end with it holding each content ahead of its whole one, its synced one among them.
 
@@ -80,7 +88,11 @@ by hand: a content's sync makes no name durable, a directory's sync makes its en
 no content, a content stands at a crash point as last synced and as each content held since there,
 a crash point's states are its ends and the states one choice away from them, a
 name under an open directory falls with it, a staging file with its link and its removal leaves
-one file under one name, and a split call is joined. Plain tests hold each of the four rules
+one file under one name, a rename inside one directory is one change beside two creates, a
+rename of a staged file onto a target that stood durable leaves, as whole trees ahead of the
+directory's sync, the old target alone, the staged file beside it or the target with the new
+bytes, the first not where the staged file stood durable too, so the replaced name is never
+gone, and a split call is joined. Plain tests hold each of the four rules
 on a record that breaks it, at the crash point worked by hand, and on one that holds it; the
 one for `target` runs the shipped verifier on each laid state. One plain test holds the counts
 and the line of a broken rule on a record whose counts are worked by hand.
@@ -111,7 +123,8 @@ cannot pass for one that holds. The case fails on the tree ahead of the ordered 
 - A call is one step, so no write is torn and no file stands in part, which `fsync(2)` does not
   promise; `evidence` asks for text, not for the whole text.
 - At most one chosen change, with the changes that made the directories on its path, is turned
-  away from an end; a state that needs two such choices is not built.
+  away from an end, the two changes of a rename inside one directory counting as one; a state
+  that needs two such choices is not built.
 - A call stands where it returned. Two calls that overlap and are not refused (two changes of
   different entries, two syncs of different entries, or a sync that ends behind a change of
   another entry) are taken in the order of their returns.

@@ -3,5 +3,6 @@
   "id": "dashboard-update-1",
   "outcome": "failed",
   "failed_stage": "application",
+  "effect": "unread",
   "live_adoption": "pending"
 }

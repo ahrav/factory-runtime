@@ -26,26 +26,49 @@ pub fn assignment_instruction(request: &Request, name: &str, version: u64) -> St
     )
 }
 
-/// The applier's instruction: a heading, a paragraph of two sentences, and the list
-/// `- request: <id>`, `- target: <absolute target directory>`, `- change: <change>`, in that
-/// order, each value written verbatim from the request. A command reads each value as the text
-/// after its prefix.
-pub fn applier_instruction(request: &Request) -> String {
-    render(
-        request,
-        "# Apply the change\n\nApply the change to the dashboard target once. Write as \
-         evidence what you changed, or that the target held the change already.",
+/// The applier's instruction under the authority version `version`: a heading, a paragraph of
+/// two sentences, and the list `- request: <id>`, `- target: <absolute target directory>`,
+/// `- change: <change>`, `- authority: <n>`, in that order, each value written verbatim from the
+/// request. A command reads each value as the text after its prefix.
+pub fn applier_instruction(request: &Request, version: u64) -> String {
+    let opening = "# Apply the change\n\nApply the change to the dashboard target once. Write as \
+         evidence what you changed, or that the target held the change already.";
+    format!("{}- authority: {version}\n", render(request, opening))
+}
+
+/// The install of the authority version `version` at the target: the list of
+/// [`applier_instruction`] with no change, which the applier takes as an install.
+pub fn install_instruction(request: &Request, version: u64) -> String {
+    format!(
+        "# Install the version\n\nStore the authority version for the request at the target, \
+         and change nothing else. Write as evidence the version stored.\n\n- request: {}\n\
+         - target: {}\n- authority: {version}\n",
+        request.id(),
+        request.target().display(),
     )
 }
 
-/// The verifier's instruction, with the list of [`applier_instruction`]. It is rendered from the
-/// request alone. The verifier reads the target directly.
+/// The verifier's instruction, with the list of [`applier_instruction`] and no version. It is
+/// rendered from the request alone. The verifier reads the target directly.
 pub fn verifier_instruction(request: &Request) -> String {
     render(
         request,
         "# Verify the change\n\nRead the dashboard target yourself and check that it holds the \
          change once. Write as evidence the line you read, and end above status 0 where the \
-         check fails.",
+         check fails. State in the evidence the target's revision as a list item that begins \
+         `- revision: `, only where your read gave one, and whether the target holds the change \
+         as a list item: `- found: present` where the check passes, or `- found: absent` only \
+         where a complete read of the target finds no line that ends with `(request <id>)`, the \
+         request's id in it; for every other reading state no finding, and end above status 0. \
+         Behind an application that ended `failed` or `unknown`, and in the update's close, a \
+         read states the change present only where it passes with `present`, and \
+         absent only where it fails with `absent`; any other such read is inconclusive, and a \
+         read behind a completed application passes on its status alone. Write each line you \
+         copy from the target behind `> `: a line of the evidence that begins `- revision: ` or \
+         `- found: ` is read as that item, and the \
+         first line that begins with each item's name counts, up to 256 bytes with the name and \
+         the line's end; a first line longer than that states nothing, and no later line takes \
+         its place.",
     )
 }
 

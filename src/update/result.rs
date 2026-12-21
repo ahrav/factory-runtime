@@ -6,6 +6,7 @@ use super::record::Ended;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -39,6 +40,30 @@ pub enum Outcome {
     Failed(Stage),
 }
 
+/// What a result that failed at the application or the verification states of the target (the
+/// parent's D6): the change `applied` or `absent`, by the read whose evidence the result names, or
+/// `unread`, with no evidence, where no read stated either. A result that reads `unread` says
+/// nothing of the target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Applied,
+    Absent,
+    Unread,
+}
+
+impl Effect {
+    const ALL: [Effect; 3] = [Effect::Applied, Effect::Absent, Effect::Unread];
+
+    /// The effect's name as a result file holds it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Effect::Applied => "applied",
+            Effect::Absent => "absent",
+            Effect::Unread => "unread",
+        }
+    }
+}
+
 /// The reply to one request. The file's `live_adoption` is no field of this type: every result
 /// file reads `pending`, so no file grants a use of the runtime. The outcome binds the other
 /// fields as [`UpdateResult::read`] states; [`UpdateResult::write`] refuses what `read` would
@@ -48,12 +73,15 @@ pub struct UpdateResult {
     /// The request's id.
     pub id: String,
     pub outcome: Outcome,
-    /// The name whose answer was accepted; `None` where nobody answered, which is where the
+    /// The name whose answer counted last; `None` where none counted, which is where the
     /// assignment failed.
     pub answered_by: Option<String>,
-    /// The absolute path of the verifier's evidence; `None` where no verification ran, and
-    /// possibly where the verification failed. The file holds the path as text, so
-    /// [`UpdateResult::write`] refuses a path that is not UTF-8.
+    /// What a result that failed at the application or the verification states of the target;
+    /// `None` for a completed result and a failed assignment.
+    pub effect: Option<Effect>,
+    /// The absolute path of the evidence of the verifier's read that completed the update or that
+    /// stated the effect; `None` at a failed assignment and where the effect is `unread`. The
+    /// file holds the path as text, so [`UpdateResult::write`] refuses a path that is not UTF-8.
     pub evidence: Option<PathBuf>,
 }
 
@@ -67,6 +95,8 @@ struct Repr<'a> {
     failed_stage: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     answered_by: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effect: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     evidence: Option<&'a str>,
     live_adoption: &'static str,
@@ -99,9 +129,11 @@ impl UpdateResult {
     /// Reads the result file at `path` by the request's rules, a repeated field and a string
     /// with a NUL in it refused among them. It also refuses a `failed` outcome
     /// with no `failed_stage` and a `completed` one with one; a `completed` one with no evidence;
-    /// an answer where the assignment failed and none where it passed; evidence where the update
-    /// failed ahead of its verification; and an evidence path that is not absolute. A path that
-    /// ends with `/` or `/.`, or whose file name has the writer's staging prefix, gets
+    /// an answer where the assignment failed and none where it passed; an effect where the
+    /// outcome is `completed` or the assignment failed, and none where the application or the
+    /// verification failed; evidence where the assignment failed or the effect is `unread`, and
+    /// none where it is `applied` or `absent`; and an evidence path that is not absolute. A path
+    /// that ends with `/` or `/.`, or whose file name has the writer's staging prefix, gets
     /// [`FormatError::Io`]: a staging file is no result.
     ///
     /// The reader opens `path` as the caller names it and reads it whole, with no bound on its
@@ -142,6 +174,13 @@ impl UpdateResult {
             }
         };
         let answered_by = fields.optional_string("answered_by")?;
+        let effect = match fields.optional_string("effect")? {
+            None => None,
+            Some(effect) => match Effect::ALL.into_iter().find(|e| e.name() == effect) {
+                Some(effect) => Some(effect),
+                None => return Err(refuse("effect", format!("unknown effect {effect:?}"))),
+            },
+        };
         let evidence = fields.optional_string("evidence")?.map(PathBuf::from);
         let assignment_failed = outcome == Outcome::Failed(Stage::Assignment);
         if assignment_failed && answered_by.is_some() {
@@ -150,18 +189,35 @@ impl UpdateResult {
         if !assignment_failed && answered_by.is_none() {
             return Err(refuse("answered_by", "missing where the assignment passed"));
         }
+        match (outcome, effect) {
+            (Outcome::Completed, Some(_)) => {
+                return Err(refuse("effect", "present where the outcome is completed"))
+            }
+            (Outcome::Failed(Stage::Assignment), Some(_)) => {
+                return Err(refuse("effect", "present where the assignment failed"))
+            }
+            (Outcome::Failed(Stage::Application | Stage::Verification), None) => {
+                return Err(refuse("effect", "missing where an application started"))
+            }
+            _ => {}
+        }
         if evidence.as_deref().is_some_and(|path| !path.is_absolute()) {
             return Err(refuse("evidence", "expected an absolute path"));
         }
         if outcome == Outcome::Completed && evidence.is_none() {
             return Err(refuse("evidence", "missing where the outcome is completed"));
         }
-        if matches!(
-            outcome,
-            Outcome::Failed(Stage::Assignment | Stage::Application)
-        ) && evidence.is_some()
-        {
-            return Err(refuse("evidence", "present where no verification ran"));
+        if assignment_failed && evidence.is_some() {
+            return Err(refuse("evidence", "present where no application started"));
+        }
+        match (effect, &evidence) {
+            (Some(Effect::Unread), Some(_)) => {
+                return Err(refuse("evidence", "present where the effect is unread"))
+            }
+            (Some(Effect::Applied | Effect::Absent), None) => {
+                return Err(refuse("evidence", "missing where a read stated the effect"))
+            }
+            _ => {}
         }
         match fields.string("live_adoption")?.as_str() {
             "pending" => {}
@@ -177,6 +233,7 @@ impl UpdateResult {
             id,
             outcome,
             answered_by,
+            effect,
             evidence,
         })
     }
@@ -211,8 +268,17 @@ impl UpdateResult {
     /// result's directory can swap a regular file there for a FIFO or a symbolic link between
     /// them; the open can then block on the FIFO or follow the link, and the writer reads the
     /// file whole, with no bound on its size. The directory is the caller's, and the writer does
-    /// not defend it against such a party.
+    /// not defend it against such a party. A new file is created at 600 less the umask's bits,
+    /// its owner's alone, since this writer has no request.
     pub fn write(&self, path: &Path) -> Result<(), FormatError> {
+        self.write_as(path, 0o600)
+    }
+
+    /// [`UpdateResult::write`] with a new file created at `mode`, which goes to the create call
+    /// as it is: the kernel masks it by the umask, but not under a default ACL of the directory,
+    /// so a caller hands a mode with no bit it masks, as [`modes`](super::modes) gives a
+    /// request's. An equal retry reads the file that stands, so `mode` keeps owner read.
+    pub fn write_as(&self, path: &Path, mode: u32) -> Result<(), FormatError> {
         if !holds_result(path) {
             return Err(no_result_name(path));
         }
@@ -220,7 +286,7 @@ impl UpdateResult {
         let text = self.render()?;
         // The writer publishes only text that `Self::parse` accepts.
         Self::parse(text.as_bytes())?;
-        publish_once(path, &text, &|bytes| self.stands_in(bytes))
+        publish_once(path, &text, mode, &|bytes| self.stands_in(bytes))
     }
 
     /// Whether `bytes` read as a result equal to this one.
@@ -264,22 +330,28 @@ impl UpdateResult {
             outcome,
             failed_stage,
             answered_by: self.answered_by.as_deref(),
+            effect: self.effect.map(Effect::name),
             evidence,
             live_adoption: "pending",
         })
     }
 
     /// The result of the request `id` that ended as `ended`, with `answered_by` the name whose
-    /// answer counted, which a failed assignment leaves out.
+    /// answer counted last, which a failed assignment leaves out.
     pub fn of(id: &str, answered_by: Option<String>, ended: Ended) -> UpdateResult {
-        let (outcome, evidence) = match ended {
-            Ok(evidence) => (Outcome::Completed, Some(evidence)),
-            Err((stage, evidence)) => (Outcome::Failed(stage), evidence),
+        let (outcome, effect, evidence) = match ended {
+            Ok(evidence) => (Outcome::Completed, None, Some(evidence)),
+            Err((stage, None)) => (Outcome::Failed(stage), None, None),
+            Err((stage, Some(stated))) => {
+                let (effect, evidence) = stated.split();
+                (Outcome::Failed(stage), Some(effect), evidence)
+            }
         };
         UpdateResult {
             id: id.to_owned(),
             outcome,
             answered_by: answered_by.filter(|_| outcome != Outcome::Failed(Stage::Assignment)),
+            effect,
             evidence,
         }
     }
@@ -298,22 +370,26 @@ impl Serialize for UpdateResult {
 /// the file and its directory are synced before `Ok`. `same` tells whether the bytes of a
 /// regular file that stands at `path` count as this text: such a file counts as published, and
 /// every other entry gets [`FormatError::Stands`]. `path` is absolute and its directory exists.
+/// The staging file's create call takes `mode` as the caller hands it, and the link keeps the
+/// mode the file then has.
 pub(crate) fn publish_once(
     path: &Path,
     text: &str,
+    mode: u32,
     same: &dyn Fn(&[u8]) -> bool,
 ) -> Result<(), FormatError> {
     if let Some(standing) = standing(path, same)? {
         return settle(&standing, path);
     }
-    let staged = stage(path, text)?;
+    let staged = stage(path, text, mode)?;
     publish(&staged, path, same)
 }
 
 /// Puts `text` at `path` in the place of the entry that stands there: staged and synced beside
-/// `path`, renamed into place, and the directory synced before `Ok`.
-pub(crate) fn replace(path: &Path, text: &str) -> Result<(), FormatError> {
-    let staged = stage(path, text)?;
+/// `path`, renamed into place, and the directory synced before `Ok`. The staging file's create
+/// call takes `mode` as [`publish_once`]'s does, and the rename keeps it.
+pub(crate) fn replace(path: &Path, text: &str, mode: u32) -> Result<(), FormatError> {
+    let staged = stage(path, text, mode)?;
     if let Err(error) = fs::rename(&staged, path) {
         let _ = fs::remove_file(&staged);
         return Err(FormatError::io(path, error));
@@ -373,11 +449,12 @@ fn standing(path: &Path, same: &dyn Fn(&[u8]) -> bool) -> Result<Option<File>, F
 
 /// Writes `text` to a new file beside `path` and returns its path only after the sync
 /// of its content succeeds, so the caller links a complete file.
-fn stage(path: &Path, text: &str) -> Result<PathBuf, FormatError> {
+fn stage(path: &Path, text: &str, mode: u32) -> Result<PathBuf, FormatError> {
     let (staged, mut file) = loop {
         let n = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
         let staged = path.with_file_name(format!("{STAGING}{}-{n}", std::process::id()));
-        match File::create_new(&staged) {
+        let mut new = File::options();
+        match new.write(true).create_new(true).mode(mode).open(&staged) {
             Ok(file) => break (staged, file),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(FormatError::io(&staged, error)),
@@ -433,6 +510,7 @@ mod tests {
             id: "update-7".into(),
             outcome: Outcome::Completed,
             answered_by: Some("tomas".into()),
+            effect: None,
             evidence: Some("/results/update-7/verify/evidence.md".into()),
         }
     }
@@ -470,7 +548,7 @@ mod tests {
         let dir = unit_dir(name);
         let path = dir.join("result.json");
         recorder::start(None, None);
-        let staged = stage(&path, &result.render().unwrap()).unwrap();
+        let staged = stage(&path, &result.render().unwrap(), 0o600).unwrap();
         fs::write(&path, standing).unwrap();
         let outcome = publish(&staged, &path, &|bytes| result.stands_in(bytes));
         let names = [(&staged, "<staging>"), (&path, "result.json"), (&dir, ".")];
@@ -532,14 +610,14 @@ mod tests {
         let first_dir = dir.join("out");
         fs::create_dir(&first_dir).unwrap();
         let path = first_dir.join("result.json");
-        let first = stage(&path, &completed().render().unwrap()).unwrap();
+        let first = stage(&path, &completed().render().unwrap(), 0o600).unwrap();
         fs::rename(&first_dir, dir.join("out-moved")).unwrap();
         fs::create_dir(&first_dir).unwrap();
         let other = UpdateResult {
             outcome: Outcome::Failed(Stage::Verification),
             ..completed()
         };
-        let second = stage(&path, &other.render().unwrap()).unwrap();
+        let second = stage(&path, &other.render().unwrap(), 0o600).unwrap();
         let outcome = publish(&first, &path, &|bytes| completed().stands_in(bytes));
         let linked = path.exists();
         let second_stands = second.exists();

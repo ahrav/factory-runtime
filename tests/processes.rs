@@ -5,8 +5,8 @@ mod common;
 
 use common::{example, TempDir};
 use factory_runtime::update::{
-    self, applier_instruction, assignment_instruction, verifier_instruction, Failure, Request,
-    RunError,
+    self, applier_instruction, assignment_instruction, install_instruction, verifier_instruction,
+    Failure, Request, RunError, UpdateResult,
 };
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -26,7 +26,7 @@ const LIMIT: Duration = Duration::from_secs(60);
 
 /// The runner's `run` under [`LIMIT`].
 fn run<S: AsRef<OsStr>>(command: &[S], instruction: &str, dir: &Path) -> Result<PathBuf, RunError> {
-    update::run(command, instruction, dir, LIMIT)
+    update::run(command, instruction, dir, LIMIT, (0o600, 0o700))
 }
 
 /// Whether the process `pid` runs. One that has ended and waits for its parent to read its
@@ -65,9 +65,14 @@ fn failure(run: Result<PathBuf, RunError>) -> Failure {
 }
 
 fn apply(dir: &TempDir, request: &Request, stage: &str) -> Result<PathBuf, RunError> {
+    act(dir, &applier_instruction(request, 1), stage)
+}
+
+/// Runs the shipped applier through the runner on `instruction`, in the stage directory `stage`.
+fn act(dir: &TempDir, instruction: &str, stage: &str) -> Result<PathBuf, RunError> {
     run(
         &script(&example("apply.sh")),
-        &applier_instruction(request),
+        instruction,
         &dir.path().join(stage),
     )
 }
@@ -153,27 +158,102 @@ fn a_verification_behind_a_passed_one_reads_the_target_again() {
     assert_eq!(dashboard(&dir), DASHBOARD);
 }
 
+/// A request whose file its owner keeps at mode 600 leaves its text in no file or directory that
+/// another user of the host reads: the application's attempt directory, its instruction and its
+/// output, and the result, each of which holds the request's id and the first two its change.
+/// The expected bits are the request file's own, set by hand here. Rejects files and directories
+/// made at the caller's umask, which the usual umask 022 makes 644 and 755, as `main` at 090f5b6
+/// makes them; under a umask of 077 that implementation passes as well.
+/// The runner and the writer take the request's modes here, as the activities hand them.
+#[test]
+fn an_owner_only_request_leaves_its_text_in_no_file_another_user_reads() {
+    let (dir, _) = shipped_request();
+    let file = dir.path().join("request.json");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("keep the request");
+    let request = Request::read(&file).expect("the request reads");
+    let stage = request.runs().join("apply");
+    let evidence = update::run(
+        &script(&example("apply.sh")),
+        &applier_instruction(&request, 1),
+        &stage,
+        LIMIT,
+        request.modes(),
+    )
+    .expect("the applier passes");
+    UpdateResult::of(request.id(), Some("ada".into()), Ok(evidence.clone()))
+        .write_as(request.result(), request.modes().0)
+        .expect("the result is written");
+    let attempt = evidence.parent().expect("the attempt's directory");
+    let others = 0o077;
+    let wider: Vec<String> = [
+        dir.path().join("runs"),
+        request.runs(),
+        stage.clone(),
+        attempt.to_path_buf(),
+        attempt.join("instruction.md"),
+        attempt.join("output.log"),
+        request.result().to_path_buf(),
+    ]
+    .iter()
+    .map(|path| (path, fs::metadata(path).expect("the runtime made it")))
+    .filter(|(_, meta)| meta.permissions().mode() & others != 0)
+    .map(|(path, meta)| format!("{:o} {}", meta.permissions().mode() & 0o777, path.display()))
+    .collect();
+    assert!(
+        wider.is_empty(),
+        "the request is 600, and these are wider:\n{}",
+        wider.join("\n")
+    );
+}
+
 #[test]
 fn the_instructions_give_the_request_the_target_and_the_change() {
     let (dir, request) = shipped_request();
     let target = dir.path().join("dashboard");
-    for (instruction, heading) in [
-        (applier_instruction(&request), "# Apply the change"),
-        (verifier_instruction(&request), "# Verify the change"),
+    let listed = [
+        "- request: dashboard-update-1".to_owned(),
+        format!("- target: {}", target.display()),
+        "- change: Show the count of builds that passed this week".to_owned(),
+    ];
+    let versioned = [&listed[..], &["- authority: 2".to_owned()]].concat();
+    let installed = [&listed[..2], &["- authority: 2".to_owned()]].concat();
+    for (instruction, heading, items) in [
+        (
+            applier_instruction(&request, 2),
+            "# Apply the change",
+            versioned,
+        ),
+        (
+            verifier_instruction(&request),
+            "# Verify the change",
+            listed.to_vec(),
+        ),
+        (
+            install_instruction(&request, 2),
+            "# Install the version",
+            installed,
+        ),
     ] {
         assert_eq!(instruction.lines().next(), Some(heading));
-        let items: Vec<&str> = instruction
+        let listed: Vec<&str> = instruction
             .lines()
             .filter(|line| line.starts_with("- "))
             .collect();
-        assert_eq!(
-            items,
-            [
-                "- request: dashboard-update-1".to_owned(),
-                format!("- target: {}", target.display()),
-                "- change: Show the count of builds that passed this week".to_owned(),
-            ]
-        );
+        assert_eq!(listed, items);
+    }
+    let verify = verifier_instruction(&request);
+    for item in [
+        "`- revision: `",
+        "`- found: present`",
+        "`- found: absent`",
+        "passes with `present`",
+        "fails with `absent`",
+        "a complete read of the target finds no line",
+        "for every other reading state no finding",
+        "no later line takes its place",
+        "behind `> `",
+    ] {
+        assert!(verify.contains(item), "{item} is not stated: {verify}");
     }
 }
 
@@ -273,7 +353,7 @@ fn verify_behind_an_applier_that_reports_success_and_leaves_the_target_fails() {
     );
     let report = run(
         &script(&made),
-        &applier_instruction(&request),
+        &applier_instruction(&request, 1),
         &dir.path().join("apply"),
     )
     .expect("the made applier reports success");
@@ -453,6 +533,34 @@ fn apply_puts_the_line_on_a_line_of_its_own() {
     verify(&dir, &request).expect("the verifier passes");
 }
 
+/// A line above the system's bound on one argument of a program, 32 pages, reaches a dashboard
+/// whose last byte is no newline. An applier that handed the line to a program as an argument
+/// would end at status 126 with the dashboard as it was and no evidence.
+#[test]
+fn a_line_above_the_bound_of_one_argument_reaches_a_dashboard_with_no_last_newline() {
+    let (dir, _) = shipped_request();
+    dir.write("dashboard/dashboard.md", "# Dashboard");
+    let shipped = fs::read_to_string(dir.path().join("request.json")).expect("read the request");
+    let named = r#""change": "Show the count of builds that passed this week""#;
+    assert!(shipped.contains(named), "{shipped}");
+    let change = "x".repeat(163_840);
+    let long = shipped.replace(named, &format!(r#""change": "{change}""#));
+    let request = Request::read(&dir.write("request.json", &long)).expect("the request reads");
+    let evidence = apply(&dir, &request, "apply").expect("the applier passes");
+    let line = format!("- {change} (request dashboard-update-1)");
+    let held = dashboard(&dir);
+    assert!(
+        held == format!("# Dashboard\n{line}\n"),
+        "{} bytes",
+        held.len()
+    );
+    let evidence = fs::read_to_string(evidence).expect("read the applier's evidence");
+    assert!(
+        evidence.contains(&format!("> {line}\n")),
+        "the evidence lacks the line"
+    );
+}
+
 /// An id is told apart to its last character and by its case.
 #[test]
 fn apply_and_verify_tell_a_lookalike_id_apart() {
@@ -511,6 +619,82 @@ fn a_line_of_the_request_that_ends_in_a_carriage_return_counts() {
     assert!(evidence.contains(&format!("> {LINE}\n")), "{evidence}");
 }
 
+/// The applier replaces the dashboard by one rename (the second review round, C3): killed ahead
+/// of its rename, it leaves the dashboard's bytes as they were, and the next application writes
+/// the line once. Rejects an append in place, which a kill can cut.
+#[test]
+fn an_applier_killed_ahead_of_its_rename_leaves_the_dashboard_as_it_was() {
+    let (dir, request) = shipped_request();
+    let kill = "#!/bin/sh\ncase $* in *dashboard.md) kill -KILL $PPID; exit 9 ;; esac\n\
+                exec \"$REAL_MV\" \"$@\"\n";
+    let real_mv = on_path("mv");
+    let vars = [("REAL_MV", real_mv.as_path())];
+    let command = standing_in(&dir, "kill-bin", &[("mv", kill)], &vars);
+    let instruction = applier_instruction(&request, 1);
+    let killed = failure(run(&command, &instruction, &dir.path().join("killed")));
+    assert_eq!(
+        killed.status.code(),
+        None,
+        "the applier ended by its signal"
+    );
+    assert_eq!(dashboard(&dir), DASHBOARD);
+    apply(&dir, &request, "apply").expect("the applier passes");
+    assert_eq!(dashboard(&dir), format!("{DASHBOARD}{LINE}\n"));
+}
+
+/// A last line with no newline is another writer's whole line, whatever it holds: one that ends
+/// with another request's marker and is a prefix of this request's line stays whole, and both
+/// verifiers pass (the second review round, C3, and the hosted reviewer's run). Rejects an
+/// applier that completes a last line in place as a cut append.
+#[test]
+fn a_last_line_with_no_newline_that_is_a_prefix_of_the_line_stays_whole() {
+    let (dir, _) = shipped_request();
+    let seeds = [
+        (
+            "beta",
+            "Show the queue",
+            "alpha",
+            "Show the queue (request beta) in the sidebar",
+        ),
+        ("old", "foo", "new", "foo (request old) bar"),
+    ];
+    for (other, earlier, id, change) in seeds {
+        let tail = format!("- {earlier} (request {other})");
+        dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{tail}"));
+        let (other, request) = (
+            request_with(&dir, other, earlier),
+            request_with(&dir, id, change),
+        );
+        act(&dir, &applier_instruction(&request, 1), id).expect("the applier passes");
+        let line = format!("- {change} (request {id})");
+        assert_eq!(dashboard(&dir), format!("{DASHBOARD}{tail}\n{line}\n"));
+        verify(&dir, &other).expect("the other request's verifier passes");
+        verify(&dir, &request).expect("the verifier passes");
+    }
+}
+
+/// A change of 190,000 bytes, inside the request's bound and above the bound of one argument, on
+/// a dashboard whose last line has no newline is written whole, on a line of its own, and the
+/// dashboard keeps its mode (the second review round, C3). Rejects a line passed as one argument
+/// of a program, which the bound of an argument stops, and a staged file left with `mktemp`'s
+/// mode.
+#[test]
+fn a_change_longer_than_an_argument_is_written_whole() {
+    let (dir, _) = shipped_request();
+    let change = "x".repeat(190_000);
+    let request = request_with(&dir, "long", &change);
+    let path = dir.write("dashboard/dashboard.md", "# Dashboard");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).expect("set the mode");
+    act(&dir, &applier_instruction(&request, 1), "apply").expect("the applier passes");
+    let line = format!("- {change} (request long)");
+    assert_eq!(dashboard(&dir), format!("# Dashboard\n{line}\n"));
+    let mode = fs::metadata(&path)
+        .expect("the dashboard stands")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o640);
+}
+
 /// A writer that appends while the applier stands behind its scan keeps its line: an applier
 /// that wrote a copy taken ahead of the scan back over the dashboard would remove it.
 #[test]
@@ -534,7 +718,7 @@ fn a_line_another_writer_appends_during_an_application_stands() {
         ],
         &example("apply.sh"),
     );
-    let instruction = applier_instruction(&request);
+    let instruction = applier_instruction(&request, 1);
     let stage = dir.path().join("apply");
     let first = std::thread::spawn(move || run(&command, &instruction, &stage));
     wait_for(&paused);
@@ -553,6 +737,42 @@ fn a_line_another_writer_appends_during_an_application_stands() {
     verify(&dir, &request).expect("the verifier passes");
 }
 
+/// Appliers of many requests at once on one dashboard each add their line: none fails and every
+/// line stands. Rejects an applier that takes no lock, whose rename drops a line that another
+/// applier wrote between its read of the dashboard and its rename: with the example's applier
+/// and its `flock` taken out, the case failed in each of 10 runs.
+#[test]
+fn appliers_at_once_on_one_dashboard_each_add_their_line() {
+    let (dir, _) = shipped_request();
+    let text = fs::read_to_string(example("request.json")).expect("read the shipped request");
+    let appliers: Vec<_> = (0..32)
+        .map(|n| {
+            let id = format!("at-once-{n}");
+            let file = dir.path().join(format!("{id}.json"));
+            fs::write(&file, text.replace("dashboard-update-1", &id)).expect("write a request");
+            let request = Request::read(&file).expect("the request reads");
+            let stage = dir.path().join(format!("apply-{n}"));
+            std::thread::spawn(move || {
+                run(
+                    &script(&example("apply.sh")),
+                    &applier_instruction(&request, 1),
+                    &stage,
+                )
+            })
+        })
+        .collect();
+    for (n, applier) in appliers.into_iter().enumerate() {
+        applier
+            .join()
+            .expect("the applier returns")
+            .expect("the applier passes");
+        let line =
+            format!("- Show the count of builds that passed this week (request at-once-{n})\n");
+        assert_eq!(dashboard(&dir).matches(&line).count(), 1, "{n}");
+    }
+    assert!(dashboard(&dir).starts_with(DASHBOARD));
+}
+
 #[test]
 fn a_failed_read_of_the_last_byte_leaves_the_dashboard_as_it_was() {
     let (dir, request) = shipped_request();
@@ -560,7 +780,7 @@ fn a_failed_read_of_the_last_byte_leaves_the_dashboard_as_it_was() {
     let bin = stub(&dir, "tail", "#!/bin/sh\nexit 1\n");
     let failure = failure(run(
         &script_with(&bin, &[], &example("apply.sh")),
-        &applier_instruction(&request),
+        &applier_instruction(&request, 1),
         &dir.path().join("apply"),
     ));
     assert_eq!(failure.status.code(), Some(1));
@@ -568,31 +788,136 @@ fn a_failed_read_of_the_last_byte_leaves_the_dashboard_as_it_was() {
     assert_eq!(dashboard(&dir), "# Dashboard");
 }
 
-/// An instruction with no list, and one that lacks any one of the three items, is refused. A
-/// script that refused only where all three are missing would go on with an empty value.
+/// A failed look at the stored version fails the applier with nothing written: behind an install
+/// of 2, an application under 1 whose read of the stored file fails ends at status 1, not 3, with
+/// no evidence, and the dashboard and `2` stand (panel round 2, C34). Rejects a failed look read
+/// as version 0, which admits the application, stores 1 and appends its line.
+#[test]
+fn a_failed_look_at_the_stored_version_fails_with_nothing_written() {
+    let (dir, request) = shipped_request();
+    act(&dir, &install_instruction(&request, 2), "install").expect("the install passes");
+    let bin = stub(&dir, "cat", "#!/bin/sh\nexit 1\n");
+    let failed = failure(run(
+        &script_with(&bin, &[], &example("apply.sh")),
+        &applier_instruction(&request, 1),
+        &dir.path().join("apply"),
+    ));
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(!failed.evidence.exists());
+    assert_eq!(dashboard(&dir), DASHBOARD);
+    assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
+}
+
+/// A version that is no whole number admits nothing, as the applier's header states: an
+/// instruction whose version holds a letter, a sign or 19 digits ends at status 2 with no
+/// evidence, and over a stored version that is no whole number, as no run of the applier leaves
+/// it, an application and an install end at status 1 with no evidence; the dashboard's bytes and
+/// what is stored stand as they were. Rejects a compare that fails open on a value it cannot
+/// read, which makes the change under no version, and a stored value read as 0.
+#[test]
+fn a_version_that_is_no_whole_number_admits_nothing() {
+    let (dir, request) = shipped_request();
+    let id = request.id();
+    let stated = applier_instruction(&request, 1);
+    for version in ["1x", "-1", "1000000000000000000"] {
+        let item = format!("- authority: {version}\n");
+        let instruction = stated.replace("- authority: 1\n", &item);
+        assert!(instruction.contains(&item), "{instruction}");
+        let refused = failure(act(&dir, &instruction, "stated"));
+        assert_eq!(refused.status.code(), Some(2), "{version}");
+        assert!(!refused.evidence.exists(), "{version}");
+        assert_eq!(dashboard(&dir), DASHBOARD, "{version}");
+        assert_eq!(stored(&dir, id), None, "{version}");
+    }
+    dir.write(&format!("dashboard/{id}.authority"), "two\n");
+    for instruction in [stated, install_instruction(&request, 1)] {
+        let failed = failure(act(&dir, &instruction, "stored"));
+        assert_eq!(failed.status.code(), Some(1), "{instruction}");
+        assert!(!failed.evidence.exists(), "{instruction}");
+        assert_eq!(dashboard(&dir), DASHBOARD);
+        assert_eq!(stored(&dir, id).as_deref(), Some("two\n"));
+    }
+}
+
+/// The stored version is read by its file's own path, and a listing of the target only holds that
+/// none stands (the second review round, C1 and C2). A stored file that the path finds while the
+/// listing leaves its spelling out, as a target that folds case lists another spelling, is read,
+/// and a lower version is refused with nothing written; a listing that prints a name and ends at 2
+/// ends the applier at 1 with nothing written; a name in the target that holds a line break and
+/// the stored file's name reads as no stored version under a caller's `QUOTING_STYLE=literal`.
+/// Rejects the look by a listing alone, which reads 0 and stores 1 over 2, a listing's status left
+/// unread, and a listing of one raw name a line.
+#[test]
+fn the_stored_version_is_read_by_its_path_and_a_listing_only_holds_that_none_stands() {
+    let (dir, a) = shipped_request();
+    act(&dir, &install_instruction(&a, 2), "install").expect("the install passes");
+    let spelled = "#!/bin/sh\nprintf 'DASHBOARD-UPDATE-1.authority\\ndashboard.md\\n'\n";
+    let command = standing_in(&dir, "spelled-bin", &[("ls", spelled)], &[]);
+    let refused = failure(run(
+        &command,
+        &applier_instruction(&a, 1),
+        &dir.path().join("a"),
+    ));
+    assert_eq!(refused.status.code(), Some(3));
+    assert_eq!(dashboard(&dir), DASHBOARD);
+    assert_eq!(stored(&dir, a.id()).as_deref(), Some("2\n"));
+
+    let b = other_request(&dir, "dashboard-update-2");
+    let partial = "#!/bin/sh\necho dashboard.md\nexit 2\n";
+    let command = standing_in(&dir, "partial-bin", &[("ls", partial)], &[]);
+    let failed = failure(run(
+        &command,
+        &applier_instruction(&b, 1),
+        &dir.path().join("b"),
+    ));
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(!failed.evidence.exists());
+    assert_eq!(
+        (dashboard(&dir), stored(&dir, b.id())),
+        (DASHBOARD.to_owned(), None)
+    );
+
+    dir.write("dashboard/notes\ndashboard-update-2.authority", "a note\n");
+    let literal = [("QUOTING_STYLE", Path::new("literal"))];
+    let command = script_with(&dir.path().join("none"), &literal, &example("apply.sh"));
+    let install = install_instruction(&b, 2);
+    run(&command, &install, &dir.path().join("b-install")).expect("the install passes");
+    assert_eq!(stored(&dir, b.id()).as_deref(), Some("2\n"));
+    let refused = failure(act(&dir, &applier_instruction(&b, 1), "b-former"));
+    assert_eq!(refused.status.code(), Some(3));
+}
+
+/// An instruction with no list, and one that lacks any one of its script's items, is refused:
+/// the applier's request, target and version, the verifier's request, target and change. A
+/// script that refused only where all of them are missing would go on with an empty value.
 #[test]
 fn the_scripts_refuse_an_instruction_that_names_no_request() {
     let (dir, _) = shipped_request();
-    let items = [
-        "- request: dashboard-update-1".to_owned(),
-        format!("- target: {}", dir.path().join("dashboard").display()),
-        "- change: Show the count of builds that passed this week".to_owned(),
+    let request = "- request: dashboard-update-1".to_owned();
+    let target = format!("- target: {}", dir.path().join("dashboard").display());
+    let change = "- change: Show the count of builds that passed this week".to_owned();
+    let scripts = [
+        (
+            "apply.sh",
+            [request.clone(), target.clone(), "- authority: 1".to_owned()],
+        ),
+        ("verify.sh", [request, target, change]),
     ];
-    let mut instructions = vec!["# Apply the change\n\nThe list is missing.\n".to_owned()];
-    for missing in &items {
-        let kept: Vec<&str> = items
-            .iter()
-            .filter(|item| *item != missing)
-            .map(String::as_str)
-            .collect();
-        instructions.push(format!("# Apply the change\n\n{}\n", kept.join("\n")));
-    }
-    for instruction in &instructions {
-        for (name, stage) in [("apply.sh", "apply"), ("verify.sh", "verify")] {
+    for (name, items) in &scripts {
+        let mut instructions = vec!["# Apply the change\n\nThe list is missing.\n".to_owned()];
+        for missing in items {
+            let kept: Vec<&str> = items
+                .iter()
+                .filter(|item| *item != missing)
+                .map(String::as_str)
+                .collect();
+            instructions.push(format!("# Apply the change\n\n{}\n", kept.join("\n")));
+        }
+        for instruction in &instructions {
             let failure = failure(run(
                 &script(&example(name)),
                 instruction,
-                &dir.path().join(stage),
+                &dir.path().join(name),
             ));
             assert_eq!(failure.status.code(), Some(2), "{name}: {instruction}");
             assert!(!failure.evidence.exists(), "{name}: {instruction}");
@@ -655,7 +980,7 @@ fn a_dashboard_that_holds_a_nul_byte_fails_each_script() {
     fs::write(&target, DASHBOARD).unwrap();
     let applied = failure(run(
         &script_with(&bin, &[], &example("apply.sh")),
-        &applier_instruction(&request),
+        &applier_instruction(&request, 1),
         &dir.path().join("apply"),
     ));
     assert_eq!(applied.status.code(), Some(2));
@@ -1223,6 +1548,457 @@ fn verify_fails_over_a_dashboard_that_is_a_symbolic_link() {
     assert!(evidence.contains("is a symbolic link"), "{evidence}");
 }
 
+/// The file in which the example's applier keeps the version it admitted for request `id`,
+/// beside the dashboard, as the README states it.
+fn stored(dir: &TempDir, id: &str) -> Option<String> {
+    fs::read_to_string(dir.path().join(format!("dashboard/{id}.authority"))).ok()
+}
+
+/// The names that stand in the target directory of `dir`, in order.
+fn target_names(dir: &TempDir) -> Vec<OsString> {
+    let entries = fs::read_dir(dir.path().join("dashboard")).expect("list the target");
+    let mut names: Vec<_> = entries
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Group 1, the refusal with no workflow in the path (the parent's D4), under versions 1 and 2
+/// and under 9 and 10, which compare by their value: behind an install of the higher version,
+/// which stores it and leaves the dashboard, an application under the lower one and an install of
+/// the lower one each end at status 3 with evidence of both versions, and the dashboard's bytes,
+/// the stored version and the names in the target stand as they were; an instruction with no
+/// version ends at status 2 with no evidence; an application under the higher version makes the
+/// change; and an application under the version above it, which finds the request's line, stores
+/// its version and leaves the line once, and behind it one under the lower version is refused
+/// over that line. Rejects an applier that only looks for the request's line, an install that
+/// stores ahead of the compare, a check in the workflow alone, versions compared as text, which
+/// admits 9 behind a stored 10, a refusal that leaves a file of its own in the target, and a
+/// compare or a store that stands behind the look, which only a missing line reaches.
+#[test]
+fn an_application_under_a_former_version_is_refused_at_the_target() {
+    for (former, installed) in [(1, 2), (9, 10)] {
+        let (dir, request) = shipped_request();
+        let id = request.id();
+        let path = dir.path().join("dashboard/dashboard.md");
+        let held = Some(format!("{installed}\n"));
+        assert_eq!(stored(&dir, id), None);
+        act(&dir, &install_instruction(&request, installed), "install")
+            .expect("the install passes");
+        assert_eq!(stored(&dir, id), held);
+        assert_eq!(
+            dashboard(&dir),
+            DASHBOARD,
+            "the install changed the dashboard"
+        );
+        let names = target_names(&dir);
+
+        for instruction in [
+            applier_instruction(&request, former),
+            install_instruction(&request, former),
+        ] {
+            let refused = failure(act(&dir, &instruction, "former"));
+            assert_eq!(refused.status.code(), Some(3), "{instruction}");
+            let evidence = fs::read_to_string(&refused.evidence).expect("the refusal's evidence");
+            for item in [
+                format!("- stated: {former}\n"),
+                format!("- stored: {installed}\n"),
+            ] {
+                assert!(evidence.contains(&item), "{evidence}");
+            }
+            assert_eq!(fs::read(&path).unwrap(), DASHBOARD.as_bytes());
+            assert_eq!(stored(&dir, id), held);
+            assert_eq!(target_names(&dir), names, "the refusal left a name");
+        }
+
+        let versioned = applier_instruction(&request, installed);
+        let unversioned = versioned.replace(&format!("- authority: {installed}\n"), "");
+        assert_ne!(unversioned, versioned);
+        let none = failure(act(&dir, &unversioned, "apply"));
+        assert_eq!(none.status.code(), Some(2));
+        assert!(!none.evidence.exists());
+        assert_eq!(fs::read(&path).unwrap(), DASHBOARD.as_bytes());
+
+        act(&dir, &versioned, "apply").expect("the applier passes");
+        assert_eq!(dashboard(&dir), format!("{DASHBOARD}{LINE}\n"));
+        assert_eq!(stored(&dir, id), held);
+
+        let next = applier_instruction(&request, installed + 1);
+        act(&dir, &next, "apply").expect("the applier passes");
+        let late = failure(act(&dir, &applier_instruction(&request, former), "late"));
+        assert_eq!(late.status.code(), Some(3));
+        assert_eq!(dashboard(&dir), format!("{DASHBOARD}{LINE}\n"));
+        assert_eq!(stored(&dir, id), Some(format!("{}\n", installed + 1)));
+    }
+}
+
+/// A second request of the shipped form on the same target, with the id `id`.
+fn other_request(dir: &TempDir, id: &str) -> Request {
+    request_with(dir, id, "Show the count of builds that passed this week")
+}
+
+/// A request of the shipped form on the same target, with the id `id` and the change `change`.
+fn request_with(dir: &TempDir, id: &str, change: &str) -> Request {
+    let shipped = fs::read_to_string(example("request.json")).expect("read the shipped request");
+    let text = shipped.replace("\"dashboard-update-1\"", &format!("\"{id}\""));
+    let text = text.replace("Show the count of builds that passed this week", change);
+    Request::read(&dir.write(&format!("{id}.json"), &text)).expect("the request reads")
+}
+
+/// The line the shipped change adds for the request `id`.
+fn line_of(id: &str) -> String {
+    LINE.replace("dashboard-update-1", id)
+}
+
+/// Group 2, two requests on one target: request B under version 1 is admitted beside request A
+/// at 2, and both lines stand, each request with its own stored version. Rejects one stored
+/// version a target, which refuses B.
+#[test]
+fn a_request_under_version_1_is_admitted_beside_another_at_2() {
+    let (dir, a) = shipped_request();
+    let b = other_request(&dir, "dashboard-update-2");
+    act(&dir, &install_instruction(&a, 2), "install").expect("the install passes");
+    act(&dir, &applier_instruction(&a, 2), "apply").expect("the applier passes");
+    act(&dir, &applier_instruction(&b, 1), "apply").expect("the applier passes");
+    let both = format!("{DASHBOARD}{LINE}\n{}\n", line_of(b.id()));
+    assert_eq!(dashboard(&dir), both);
+    assert_eq!(stored(&dir, a.id()).as_deref(), Some("2\n"));
+    assert_eq!(stored(&dir, b.id()).as_deref(), Some("1\n"));
+}
+
+/// The store writes no file it did not make: a caller's file at the name a fixed staging file
+/// would take, `<id>.authority.new`, keeps its bytes through an install and a second one under
+/// the same version (panel finding C1), and a directory at `<id>.authority` fails the install
+/// with no evidence and holds nothing of it (C61). Rejects a fixed staging name that is
+/// truncated and renamed, and a rename into a directory that stands at the stored name.
+#[test]
+fn the_store_writes_no_file_it_did_not_make() {
+    let (dir, request) = shipped_request();
+    let caller = dir.write("dashboard/dashboard-update-1.authority.new", "a result\n");
+    for stage in ["install", "install-again"] {
+        act(&dir, &install_instruction(&request, 2), stage).expect("the install passes");
+    }
+    assert_eq!(fs::read_to_string(&caller).unwrap(), "a result\n");
+    assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
+
+    let b = other_request(&dir, "dashboard-update-2");
+    let held = dir.path().join("dashboard/dashboard-update-2.authority");
+    let real_mv = on_path("mv");
+    let vars = [("HELD", held.as_path()), ("REAL_MV", real_mv.as_path())];
+    let make_dir = "#!/bin/sh\nmkdir \"$HELD\"\nexec \"$REAL_MV\" \"$@\"\n";
+    let command = standing_in(&dir, "dir-bin", &[("mv", make_dir)], &vars);
+    let instruction = install_instruction(&b, 1);
+    let failed = failure(run(&command, &instruction, &dir.path().join("install-b")));
+    assert_ne!(failed.status.code(), Some(0));
+    assert!(!failed.evidence.exists());
+    assert_eq!(
+        fs::read_dir(&held).unwrap().count(),
+        0,
+        "the version went into the directory"
+    );
+}
+
+/// Each admitted run writes the version anew (panel finding C6): behind an install whose sync of
+/// the stored version fails, an install under the same version publishes a file of its own at
+/// the stored name, syncs that file and the target directory, and ends at status 0. Rejects an
+/// equal-version run that skips its write and takes a later bare sync for the failed one, and
+/// one that skips the sync of the file or of its name.
+#[test]
+fn an_install_behind_a_failed_sync_writes_the_version_anew() {
+    use std::os::unix::fs::MetadataExt;
+    let (dir, request) = shipped_request();
+    let (failed_once, real_sync) = (dir.path().join("failed-once"), on_path("sync"));
+    let synced = dir.path().join("synced");
+    let vars = [
+        ("FAILED", failed_once.as_path()),
+        ("SYNCED", synced.as_path()),
+        ("REAL_SYNC", real_sync.as_path()),
+    ];
+    let fail_once = "#!/bin/sh\n[ -e \"$FAILED\" ] || { : >\"$FAILED\"; exit 1; }\n\
+                     echo \"$@\" >>\"$SYNCED\"\nexec \"$REAL_SYNC\" \"$@\"\n";
+    let command = standing_in(&dir, "sync-bin", &[("sync", fail_once)], &vars);
+    let instruction = install_instruction(&request, 2);
+    let failed = failure(run(&command, &instruction, &dir.path().join("install")));
+    assert_ne!(failed.status.code(), Some(0));
+    let store = dir.path().join("dashboard/dashboard-update-1.authority");
+    let first = fs::metadata(&store).expect("the first rename stands").ino();
+    run(&command, &instruction, &dir.path().join("install-again")).expect("the second passes");
+    let target = dir.path().join("dashboard");
+    let named = format!("{} {}\n", store.display(), target.display());
+    assert_eq!(
+        fs::read_to_string(&synced).unwrap(),
+        named,
+        "the second install synced less"
+    );
+    assert_ne!(
+        fs::metadata(&store).unwrap().ino(),
+        first,
+        "the second install wrote nothing"
+    );
+    assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
+}
+
+/// The whole second `secs` seconds from now, a stand-in's bound.
+fn bound(secs: u64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    (now.expect("a time behind 1970").as_secs() + secs).to_string()
+}
+
+/// The shipped applier with each stand-in of `stand_ins`, a name and a script, in a directory of
+/// its own, `bin`, ahead of the search path, and with `vars` in its environment.
+fn standing_in(
+    dir: &TempDir,
+    bin: &str,
+    stand_ins: &[(&str, &str)],
+    vars: &[(&str, &Path)],
+) -> Vec<OsString> {
+    let bin = dir.path().join(bin);
+    fs::create_dir_all(&bin).expect("create the stand-ins' directory");
+    for (name, text) in stand_ins {
+        let path = bin.join(name);
+        fs::write(&path, text).expect("write a stand-in");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("make it run");
+    }
+    script_with(&bin, vars, &example("apply.sh"))
+}
+
+/// A stand-in for `awk`, the applier's look at the dashboard: it runs the real `awk` and keeps its
+/// answer, marks its look in `$LOOKS`, writes its parent's process id and its own to `$HOLDER`,
+/// and holds the applier between its look and its write until `$LOOKERS` looks stand or the
+/// clock reaches the whole second `$BOUND`, the test's bound; then it gives the answer.
+const LOOK: &str = "#!/bin/sh
+held=$(\"$REAL_AWK\" \"$@\") || exit $?
+: >\"$LOOKS/$$\"
+echo \"$PPID $$\" >\"$HOLDER\"
+while [ \"$(ls \"$LOOKS\" | wc -l)\" -lt \"$LOOKERS\" ] && [ \"$(date +%s)\" -lt \"$BOUND\" ]; do
+    sleep 0.05
+done
+printf '%s\\n' \"$held\"
+";
+
+/// The shipped applier with [`LOOK`], which waits for `lookers` looks or `secs` seconds, its
+/// holder's ids written to `holder`.
+fn looking(dir: &TempDir, lookers: usize, secs: u64, holder: &Path) -> Vec<OsString> {
+    let looks = dir.path().join("looks");
+    fs::create_dir_all(&looks).expect("create the looks' directory");
+    let (lookers, bound) = (lookers.to_string(), bound(secs));
+    let vars = [
+        ("LOOKS", looks.as_path()),
+        ("HOLDER", holder),
+        ("LOOKERS", Path::new(&lookers)),
+        ("BOUND", Path::new(&bound)),
+        ("REAL_AWK", &on_path("awk")),
+    ];
+    standing_in(dir, "look-bin", &[("awk", LOOK)], &vars)
+}
+
+/// Group 3, appliers at once: eight appliers of each of two requests, one under version 1 and
+/// one under 2, each held between its look and its write until all sixteen have looked, or to
+/// the test's bound where the lock lets no other look. Each ends at status 0, each request's
+/// line stands once, and each request holds its version. Rejects a check and an append in two
+/// steps, and a rename with no lock: each appends its line.
+#[test]
+fn appliers_at_once_leave_each_requests_line_once() {
+    let (dir, a) = shipped_request();
+    let b = other_request(&dir, "dashboard-update-2");
+    let command = looking(&dir, 16, 3, &dir.path().join("holder"));
+    let appliers: Vec<_> = [(&a, 1), (&b, 2)]
+        .into_iter()
+        .flat_map(|(request, version)| [(request, version); 8])
+        .map(|(request, version)| {
+            let (command, stage) = (command.clone(), dir.path().join(request.id()));
+            let instruction = applier_instruction(request, version);
+            std::thread::spawn(move || run(&command, &instruction, &stage))
+        })
+        .collect();
+    for applier in appliers {
+        let ended = applier.join().expect("an applier returns");
+        ended.expect("each applier passes");
+    }
+    let text = dashboard(&dir);
+    let mut added: Vec<&str> = text
+        .strip_prefix(DASHBOARD)
+        .expect("kept")
+        .lines()
+        .collect();
+    added.sort_unstable();
+    assert_eq!(added, [LINE.to_owned(), line_of(b.id())], "{text}");
+    assert_eq!(stored(&dir, a.id()).as_deref(), Some("1\n"));
+    assert_eq!(stored(&dir, b.id()).as_deref(), Some("2\n"));
+}
+
+/// Runs `command` on `instruction` in a thread, and returns how it ended where it ends inside
+/// `secs` seconds.
+fn ended_within(
+    secs: u64,
+    command: Vec<OsString>,
+    instruction: String,
+    stage: PathBuf,
+) -> Result<Result<PathBuf, RunError>, mpsc::RecvTimeoutError> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(run(&command, &instruction, &stage));
+    });
+    receiver.recv_timeout(Duration::from_secs(secs))
+}
+
+/// Group 3, a killed holder: an applier under version 1 is killed, with the stand-in that holds
+/// it at its look, while it holds the lock; an applier under version 2 started behind the kill
+/// ends at status 0 inside 2 seconds, stores its version and makes its change. Rejects a lock
+/// that a killed holder leaves, such as a directory made by `mkdir`, also one that a waiter
+/// breaks behind a timeout of its own.
+#[test]
+fn an_applier_behind_the_kill_of_the_locks_holder_makes_its_change() {
+    let (dir, request) = shipped_request();
+    let holder = dir.path().join("holder");
+    let command = looking(&dir, 2, 60, &holder);
+    let instruction = applier_instruction(&request, 1);
+    let stage = dir.path().join("held");
+    let held = std::thread::spawn(move || run(&command, &instruction, &stage));
+    wait_for(&holder);
+    let ids = loop {
+        let ids = fs::read_to_string(&holder).expect("read the holder's ids");
+        if ids.ends_with('\n') {
+            break ids;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let killed = std::process::Command::new("kill")
+        .arg("-KILL")
+        .args(ids.split_whitespace())
+        .status();
+    assert!(killed.expect("run kill").success());
+    let killed = failure(held.join().expect("the killed run returns"));
+    assert_eq!(killed.status.code(), None, "the holder ended by its signal");
+
+    let (instruction, stage) = (applier_instruction(&request, 2), dir.path().join("apply"));
+    let ended = ended_within(2, script(&example("apply.sh")), instruction, stage);
+    ended
+        .expect("the applier took the lock in time")
+        .expect("the applier passes");
+    assert_eq!(dashboard(&dir), format!("{DASHBOARD}{LINE}\n"));
+    assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
+}
+
+/// Stand-ins for a compare and a store at once: `mv` marks `$HELD` and holds the install between
+/// its write of the new version and its rename until `$ARRIVED` stands or the clock reaches
+/// `$BOUND`, and ends at status 7 with no rename where `$ARRIVED` never stood, so a run with no
+/// contention fails (panel round 2, C60); `flock` marks `$ARRIVED` ahead of the real `flock`.
+const HOLD_STORE: &str = "#!/bin/sh
+: >\"$HELD\"
+while [ ! -e \"$ARRIVED\" ] && [ \"$(date +%s)\" -lt \"$BOUND\" ]; do
+    sleep 0.05
+done
+[ -e \"$ARRIVED\" ] || exit 7
+exec \"$REAL_MV\" \"$@\"
+";
+const ARRIVE: &str = "#!/bin/sh
+: >\"$ARRIVED\"
+exec \"$REAL_FLOCK\" \"$@\"
+";
+
+/// Group 3, a compare and a store at once: the install of version 2 is held between its write
+/// and its rename of the stored version until an application under version 1 has reached the
+/// lock. The install ends at status 0, and the application at status 3 with the dashboard's
+/// bytes as they were and version 2 stored. Rejects a compare or a store outside the lock: the
+/// application reads no version, stores 1 and appends its line.
+#[test]
+fn an_application_that_meets_an_install_at_the_lock_is_refused() {
+    let (dir, request) = shipped_request();
+    let (held, arrived) = (dir.path().join("held"), dir.path().join("arrived"));
+    let bound = bound(5);
+    let (real_mv, real_flock) = (on_path("mv"), on_path("flock"));
+    let marks = [
+        ("HELD", held.as_path()),
+        ("ARRIVED", &arrived),
+        ("BOUND", Path::new(&bound)),
+    ];
+    let vars = [&marks[..], &[("REAL_MV", real_mv.as_path())]].concat();
+    let install = standing_in(&dir, "install-bin", &[("mv", HOLD_STORE)], &vars);
+    let vars = [&marks[..], &[("REAL_FLOCK", real_flock.as_path())]].concat();
+    let apply = standing_in(&dir, "apply-bin", &[("flock", ARRIVE)], &vars);
+
+    let (instruction, stage) = (install_instruction(&request, 2), dir.path().join("install"));
+    let installing = std::thread::spawn(move || run(&install, &instruction, &stage));
+    wait_for(&held);
+    let (instruction, stage) = (applier_instruction(&request, 1), dir.path().join("apply"));
+    let ended = ended_within(10, apply, instruction, stage).expect("the application ended");
+    installing
+        .join()
+        .expect("the install returns")
+        .expect("the install passes");
+    assert_eq!(failure(ended).status.code(), Some(3));
+    assert_eq!(dashboard(&dir), DASHBOARD);
+    assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
+}
+
+/// A stand-in for an applier that another request's overlaps: `mv` marks `$HELD` and holds the
+/// applier at its rename of the dashboard, behind its copy of it, until `$ARRIVED` stands, and
+/// ends at status 7 with no rename where the clock reaches `$BOUND` first, so a run that nothing
+/// overlapped fails; then it holds the applier until `$ENDED` stands or 1 second has passed.
+const HOLD_RENAME: &str = "#!/bin/sh
+case $* in *dashboard.md)
+    : >\"$HELD\"
+    while [ ! -e \"$ARRIVED\" ] && [ \"$(date +%s)\" -lt \"$BOUND\" ]; do
+        sleep 0.05
+    done
+    [ -e \"$ARRIVED\" ] || exit 7
+    i=0
+    while [ ! -e \"$ENDED\" ] && [ $i -lt 20 ]; do
+        sleep 0.05
+        i=$((i + 1))
+    done
+    ;;
+esac
+exec \"$REAL_MV\" \"$@\"
+";
+
+/// Group 3, two requests at once (the parent's T1): an application of request A is held at its
+/// rename of the dashboard, behind its copy of it, until an application of request B has reached
+/// the lock, and from there until B has ended, or for the case's one made delay of 1 second
+/// where the lock keeps B out. Both end at status 0, both lines stand, A's first, and each
+/// request holds its version. Rejects a lock a request, and a copy or a rename outside the lock:
+/// B writes its line and ends, and A's rename puts back the dashboard without it.
+#[test]
+fn overlapping_appliers_of_two_requests_leave_both_lines() {
+    let (dir, a) = shipped_request();
+    let b = other_request(&dir, "dashboard-update-2");
+    let (held, arrived) = (dir.path().join("held"), dir.path().join("arrived"));
+    let ended = dir.path().join("ended");
+    let bound = bound(5);
+    let (real_mv, real_flock) = (on_path("mv"), on_path("flock"));
+    let marks = [
+        ("HELD", held.as_path()),
+        ("ARRIVED", &arrived),
+        ("ENDED", &ended),
+        ("BOUND", Path::new(&bound)),
+    ];
+    let vars = [&marks[..], &[("REAL_MV", real_mv.as_path())]].concat();
+    let first = standing_in(&dir, "first-bin", &[("mv", HOLD_RENAME)], &vars);
+    let vars = [&marks[..], &[("REAL_FLOCK", real_flock.as_path())]].concat();
+    let second = standing_in(&dir, "second-bin", &[("flock", ARRIVE)], &vars);
+
+    let (instruction, stage) = (applier_instruction(&a, 1), dir.path().join("a"));
+    let holding = std::thread::spawn(move || run(&first, &instruction, &stage));
+    wait_for(&held);
+    let (instruction, stage) = (applier_instruction(&b, 1), dir.path().join("b"));
+    let mark = ended.clone();
+    let other = std::thread::spawn(move || {
+        let ran = run(&second, &instruction, &stage);
+        fs::write(mark, "").expect("mark the second application's end");
+        ran
+    });
+    for applier in [holding, other] {
+        let ran = applier.join().expect("an applier returns");
+        ran.expect("each applier passes");
+    }
+    let both = format!("{DASHBOARD}{LINE}\n{}\n", line_of(b.id()));
+    assert_eq!(dashboard(&dir), both);
+    assert_eq!(stored(&dir, a.id()).as_deref(), Some("1\n"));
+    assert_eq!(stored(&dir, b.id()).as_deref(), Some("1\n"));
+}
+
 /// A command that runs past the run's limit is stopped with the descendants of its process
 /// group, and the run returns at the limit. Rejects a runner that waits for the command with no
 /// bound, and one that stops the command alone and leaves a descendant running.
@@ -1241,6 +2017,7 @@ fn a_command_that_outlives_its_limit_is_stopped_with_its_descendants() {
         "# Hang\n",
         &dir.path().join("stage"),
         limit,
+        (0o600, 0o700),
     );
     let took = began.elapsed();
 
@@ -1276,7 +2053,8 @@ fn a_command_that_outlives_its_limit_is_stopped_with_its_descendants() {
 fn a_stopped_run_names_its_limit() {
     let dir = TempDir::new();
     let limit = Duration::from_millis(100);
-    let stopped = update::run(&words("sleep 3"), "# Hang\n", dir.path(), limit)
+    let modes = (0o600, 0o700);
+    let stopped = update::run(&words("sleep 3"), "# Hang\n", dir.path(), limit, modes)
         .expect_err("the run is stopped");
     assert_eq!(
         stopped.to_string(),

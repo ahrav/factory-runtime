@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 futures = "0.3.34"
-rustix = { version = "1.1.6", default-features = false, features = ["process", "std"] }
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "process", "std"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["raw_value"] }
 temporalio-client = { version = "1.4.0", default-features = false, features = ["vendored-protox"] }
@@ -26,6 +26,17 @@ tokio = { version = "1.54.2", features = ["time"] }
 # the test binaries and their links.
 [profile.dev]
 debug = "line-tables-only"
+
+# The walk of tests/transitions.rs writes and reads each record it reaches as JSON; serde_json built
+# at full optimization takes its run from 135 to 99 seconds, measured on an aarch64 machine.
+[profile.dev.package.serde_json]
+opt-level = 3
+
+# The walks of tests/transitions.rs run their own code and the record's for every delivery;
+# the package built optimized keeps the plain checks' run near what it was before the walk of
+# the attempts.
+[profile.dev.package.factory-runtime]
+opt-level = 2
 
 # The end-to-end workload of ./bench.sh, which cargo test does not run.
 [[bench]]
