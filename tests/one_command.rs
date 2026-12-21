@@ -11,6 +11,7 @@
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::os::fd::AsFd;
 use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -134,7 +135,12 @@ case "$name $*" in
     [ "$STAND_IN_CASE" != platform ] || kill -TERM "$PPID"
     PATH=${PATH#*:} exec uname "$@"
     ;;
-"flock "*) STAND_IN_FLOCK="$*" exec "$STAND_IN_TEST" --exact stand_in_flock ;;
+"flock "*)
+    # The descriptor, the last word, is the stand-in's input, and its variable holds the mode.
+    for fd; do :; done
+    [ "$1" = -n ] && mode=-n || mode=wait
+    STAND_IN_FLOCK=$mode exec "$STAND_IN_TEST" --exact stand_in_flock <&"$fd"
+    ;;
 "git "*)
     # The world names another repository by GIT_DIR and GIT_WORK_TREE, as a git hook's caller has
     # them, and a shallow file and a graft file; the call records each of them that reaches git.
@@ -200,21 +206,20 @@ fn stand_in_server() {
     }
 }
 
-/// The stand-in of `flock`: the script starts this test binary on this one test, which takes
-/// flock(2) on the descriptor that the last word names, as `flock` does, at once under `-n`,
-/// ending at 1 where it is held, and else waiting. Under `cargo test` it returns at once.
+/// The stand-in of `flock`: the script starts this test binary on this one test, with the
+/// command's descriptor as its input, which takes flock(2) on it, as `flock` does, at once where
+/// the mode is `-n`, ending at 1 where it is held, and else waiting. Under `cargo test` it returns
+/// at once.
 #[test]
 fn stand_in_flock() {
-    let Ok(words) = std::env::var("STAND_IN_FLOCK") else {
+    let Ok(mode) = std::env::var("STAND_IN_FLOCK") else {
         return;
     };
-    let fd = words.rsplit(' ').next().and_then(|fd| fd.parse().ok());
-    // SAFETY: the descriptor is the command's, open and owned by nothing else of this process;
-    // it is never closed here, so the command's shell goes on holding the lock.
-    let lock = std::mem::ManuallyDrop::new(unsafe {
-        <File as std::os::fd::FromRawFd>::from_raw_fd(fd.expect("a descriptor"))
-    });
-    if !words.starts_with("-n ") {
+    // A copy of the input's descriptor shares the command's open file and its lock, which the
+    // command's shell goes on holding behind this process's end.
+    let input = std::io::stdin().as_fd().try_clone_to_owned();
+    let lock = File::from(input.expect("the descriptor"));
+    if mode != "-n" {
         lock.lock().expect("the lock");
     } else if lock.try_lock().is_err() {
         std::process::exit(1);
