@@ -155,6 +155,59 @@ pub enum Open {
     },
 }
 
+/// The state of the work of an open duty (D7 of the specification of scaling): what the record
+/// awaits first, in this order. A closed record has none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkState {
+    /// An action on the target is open: the application or the verification.
+    Active,
+    /// The runtime's own step toward the holder is owed: a laying, or the resolution of the
+    /// address ahead of any holder.
+    Queued,
+    /// The holder's answer is awaited under an instruction that stands.
+    Idle,
+    /// Timers alone are open.
+    Blocked,
+}
+
+/// What a duty tells the allocation of its namespace (D1 of the specification of scaling): its
+/// request's id and address, its moments, its authority and its state, and the count of its
+/// tells. It encodes for the engine as one JSON object, with no file, no version and no engine
+/// name; a field that holds nothing is left out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Summary {
+    /// The request's id.
+    pub request: String,
+    /// The count of this duty's tells, which the workflow that sends them keeps.
+    pub number: u64,
+    /// The request's address.
+    pub scope: String,
+    pub responsibility: String,
+    /// The acceptance, from which both deadlines count.
+    pub accepted_at: SystemTime,
+    /// The request's deadline as a moment.
+    pub closes_by: SystemTime,
+    /// Who holds the duty; none while it is unassigned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<String>,
+    pub authority_version: u64,
+    /// Why the record took the version that stands; none while the duty is unassigned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+    /// Whom the duty's deadline hands the duty to; none while the duty is unassigned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub successor: Option<String>,
+    /// The record's state as its read-out names it.
+    pub state: String,
+    /// The state of the duty's work; none where the record is closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_state: Option<WorkState>,
+    /// Whether the duty may move: it is held, no answer counted and no task read its own
+    /// deadline.
+    pub may_move: bool,
+}
+
 /// The stage that is open, with what its state holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Opened {
