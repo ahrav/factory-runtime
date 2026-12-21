@@ -207,7 +207,9 @@ or no deadlines in its request, fails the check by the map.
    adds is the end of a laying that started while its version was held: the step's event is that
    laying's end, the instruction stands to the holder of its version at the step's moment, and
    the laying was named by `open` ahead of the step, or a step of its task stopped naming it by
-   taking the next version, counting its holder's answer or fixing the result.
+   taking the next version, counting its holder's answer or fixing the result. To a duty that
+   was closed ahead of the step, the listing is admitted in the task that fixed its result
+   alone, by the moment of that fix, whatever else is stamped in its millisecond.
    The read-out's `open` states a laying by its name and an install, an application or a read
    by its kind, with no version and no entry number. So the model takes a laying that `open`
    names as the holder's by that name, and an install, an application or a read as the open
