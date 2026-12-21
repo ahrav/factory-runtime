@@ -87,7 +87,12 @@ or sets another.
   id, the next one starts at once, and the owner answers again. The run reads the times from
   the kill to the first workflow task started behind it and to the last result of the updates
   open at the kill, each of which must end `completed` with its line once. The report states
-  how many stood open, and a run with none open is invalid.
+  how many stood open, and a run with none open is invalid. So is a run whose worker had ended
+  ahead of its kill, or ended by another cause than the kill, and one in which the history of
+  any update, one with its reply or its result as well, shows an activity open at the kill: a
+  retried activity counts open until the start-to-close timeout behind its last attempt's
+  start, since the history records no earlier attempt and the worker stops each at that
+  timeout.
 
 ## What a run reads
 

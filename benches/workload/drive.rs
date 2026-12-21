@@ -126,6 +126,11 @@ impl Worker {
         SystemTime::now()
     }
 
+    /// Whether the process runs: neither reaped nor ended.
+    pub fn running(&mut self) -> bool {
+        self.status.is_none() && matches!(self.child.try_wait(), Ok(None))
+    }
+
     /// Waits for the process's end, once, and gives its status.
     pub fn reap(&mut self) -> std::io::Result<ExitStatus> {
         if let Some(status) = self.status {
@@ -839,7 +844,11 @@ pub fn quiet(events: &[HistoryEvent], from: SystemTime, to: SystemTime) -> bool 
 }
 
 /// Whether an activity of the history stood open at `when`: scheduled by then and not ended by
-/// then, by its completion, its failure, its timeout or its cancellation.
+/// then, by its completion, its failure, its timeout or its cancellation; or, where it was retried,
+/// still inside the start-to-close timeout behind its last attempt's start. The history records
+/// no attempt ahead of the last, and a worker stops an attempt's command at that timeout, so an
+/// earlier attempt can run on the worker until then, behind the retry's end as well; with no
+/// timeout recorded a retried activity stands open from its scheduling on.
 pub fn open_at(events: &[HistoryEvent], when: SystemTime) -> bool {
     let by: Vec<_> = (events.iter())
         .filter(|e| at(e).is_some_and(|t| t <= when))
@@ -853,7 +862,54 @@ pub fn open_at(events: &[HistoryEvent], when: SystemTime) -> bool {
             _ => false,
         })
     };
-    (by.iter()).any(|e| e.event_type() == EventType::ActivityTaskScheduled && !done(e.event_id))
+    // The latest moment an earlier attempt of the activity `scheduled` can run, where it was
+    // retried; none where it was not, and the end of time where its timeout is unknown.
+    let retried = |scheduled: &HistoryEvent| {
+        let last = events.iter().find_map(|e| match &e.attributes {
+            Some(Attributes::ActivityTaskStartedEventAttributes(s))
+                if s.scheduled_event_id == scheduled.event_id && s.attempt > 1 =>
+            {
+                Some(at(e))
+            }
+            _ => None,
+        })?;
+        let timeout = match &scheduled.attributes {
+            Some(Attributes::ActivityTaskScheduledEventAttributes(s)) => s.start_to_close_timeout,
+            _ => None,
+        };
+        let timeout = timeout.and_then(|t| {
+            Some(Duration::new(
+                u64::try_from(t.seconds).ok()?,
+                u32::try_from(t.nanos).ok()?,
+            ))
+        });
+        Some(last.zip(timeout).map(|(last, timeout)| last + timeout))
+    };
+    (by.iter()).any(|e| {
+        let scheduled = e.event_type() == EventType::ActivityTaskScheduled;
+        let may_run = || retried(e).is_some_and(|until| until.is_none_or(|until| when < until));
+        scheduled && (!done(e.event_id) || may_run())
+    })
+}
+
+/// Refuses a recovery where the history of any of its updates, `histories` by their ids, shows
+/// an activity open at the kill, by [`open_at`].
+pub fn open_at_kill(
+    histories: &[(String, Vec<HistoryEvent>)],
+    kill: SystemTime,
+) -> Result<(), Fault> {
+    match histories.iter().find(|(_, events)| open_at(events, kill)) {
+        Some((id, _)) => Err(Fault(format!(
+            "update {id}: an activity stood open at the kill"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Whether a worker's end, by its status, is the kill's: the signal KILL ended it.
+pub fn ended_by_kill(status: ExitStatus) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal() == Some(rustix::process::Signal::KILL.as_raw())
 }
 
 /// An update's times from its history: its acceptance, its workflow tasks and its reply.
@@ -1024,7 +1080,8 @@ pub async fn idle(
 /// that lays its instruction with no answer sent, so every update open at the kill is open in
 /// its assignment and no activity is open on the worker. Then the worker is killed by its
 /// process id, the next one starts at once, and the owner answers again. It returns the run's
-/// line, none where a history shows an activity open at the kill.
+/// line, none where the worker ended ahead of its kill or a history shows an activity open at the
+/// kill.
 pub async fn recovery(
     namespace: &str,
     example: &Path,
@@ -1075,27 +1132,41 @@ pub async fn recovery(
         tokio::time::sleep(POLL).await;
     }
     let mut old = driver.worker.take().expect("the run's worker");
+    // A worker that ended ahead of the kill makes the kill no moment of recovery.
+    if !old.running() {
+        let status = old.reap().map(|status| status.to_string());
+        let status = status.unwrap_or_else(|e| format!("not reaped: {e}"));
+        return Err(Fault(format!(
+            "the worker ended ahead of its kill, {status}"
+        )));
+    }
     let kill = old.kill();
     let open: Vec<usize> = (0..prepared.len())
         .filter(|&at| !prepared[at].update.result.exists())
         .collect();
     driver.start_worker()?;
     driver.owner.hold(false);
+    let status = old
+        .reap()
+        .map_err(|e| Fault(format!("the killed worker: {e}")))?;
+    if !ended_by_kill(status) {
+        return Err(Fault(format!(
+            "the worker ended ahead of its kill, {status}"
+        )));
+    }
     drop(old);
     let mut updates: Vec<Update> = prepared.into_iter().map(|p| p.update).collect();
     driver.wait(&updates, until).await?;
-    // A timer can schedule an activity behind the last pass, which the histories tell.
-    for id in open.iter().map(|&at| &updates[at].id) {
-        let events = driver
-            .history(id)
-            .await
-            .map_err(|e| Fault(format!("update {id}: {e}")))?;
-        if open_at(&events, kill) {
-            return Err(Fault(format!(
-                "update {id}: an activity stood open at the kill"
-            )));
-        }
+    // A timer can schedule an activity behind the last pass, which the histories tell; every
+    // update's, with its reply or its result as well, since a reply or a result does not tell
+    // that no other activity of it ran at the kill.
+    let mut histories = Vec::new();
+    for id in updates.iter().map(|update| &update.id) {
+        let events = driver.history(id).await;
+        let events = events.map_err(|e| Fault(format!("update {id}: {e}")))?;
+        histories.push((id.clone(), events));
     }
+    open_at_kill(&histories, kill)?;
     driver.histories(&mut updates, until).await?;
     accepted_late(&updates, window.start, arrivals.interval)?;
     driver.owner.settled().await?;

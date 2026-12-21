@@ -811,16 +811,8 @@ fn a_script_is_stopped_only_where_its_id_still_names_it() {
 #[test]
 fn a_workers_teardown_stops_every_process_of_the_run_that_outlived_it() {
     use std::process::Command;
-    let test = "a_workers_teardown_stops_every_process_of_the_run_that_outlived_it";
-    if std::env::var_os("FACTORY_RUNTIME_TEARDOWN_ALONE").is_none() {
-        let exe = std::env::current_exe().expect("this binary");
-        let mut alone = Command::new(exe);
-        alone.args(["--exact", test]);
-        let ran = alone.env("FACTORY_RUNTIME_TEARDOWN_ALONE", "1").output();
-        let ran = ran.expect("the test alone");
-        let said = String::from_utf8_lossy(&ran.stderr);
-        let out = String::from_utf8_lossy(&ran.stdout);
-        return assert!(ran.status.success(), "{out}{said}");
+    if !alone("a_workers_teardown_stops_every_process_of_the_run_that_outlived_it") {
+        return;
     }
     let me = rustix::process::getpid();
     rustix::process::set_child_subreaper(Some(me)).expect("the test reaps its orphans");
@@ -945,6 +937,136 @@ fn a_member_whose_memory_does_not_read_leaves_the_group_with_no_memory_figure() 
         fault.0.starts_with("the memory of process 7 does not read"),
         "{fault}"
     );
+}
+
+/// Whether this process runs the test `test` alone. Where it does not, it runs the test in a
+/// process of its own, this binary with the test alone, and asserts that it passed: a worker's
+/// drop stops every child of its process, which in this process would take other tests'.
+fn alone(test: &str) -> bool {
+    if std::env::var_os("FACTORY_RUNTIME_TEST_ALONE").is_some() {
+        return true;
+    }
+    let exe = std::env::current_exe().expect("this binary");
+    let mut alone = std::process::Command::new(exe);
+    alone.args(["--exact", test]);
+    let ran = alone.env("FACTORY_RUNTIME_TEST_ALONE", "1").output();
+    let ran = ran.expect("the test alone");
+    let said = String::from_utf8_lossy(&ran.stderr);
+    let out = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success(), "{out}{said}");
+    false
+}
+
+/// A worker that ended on its own runs no more, and its end is no kill's; one that runs, killed,
+/// ended by the kill. Rejects a recovery that kills its worker unasked whether it runs, under
+/// which a worker that had crashed makes the kill a no-op and its recovery times count from a
+/// kill behind the worker's end.
+#[test]
+fn a_worker_that_ended_ahead_of_its_kill_is_told_from_a_killed_one() {
+    use std::process::Command;
+    if !alone("a_worker_that_ended_ahead_of_its_kill_is_told_from_a_killed_one") {
+        return;
+    }
+    let mut ended = drive::Worker::spawn(Command::new("sh").args(["-c", "exit 3"]));
+    let ended = ended.as_mut().expect("a worker that ends");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while ended.running() {
+        assert!(std::time::Instant::now() < deadline, "the worker runs on");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    ended.kill();
+    let status = ended.reap().expect("its status");
+    assert!(!drive::ended_by_kill(status), "{status}");
+    let mut alive = drive::Worker::spawn(Command::new("sleep").arg("30"));
+    let alive = alive.as_mut().expect("a worker that runs");
+    assert!(alive.running(), "a worker that runs");
+    alive.kill();
+    let status = alive.reap().expect("its status");
+    assert!(drive::ended_by_kill(status), "{status}");
+    assert!(!alive.running(), "a killed worker runs");
+}
+
+/// A recovery's audit of the kill reads every update's history, one with its reply completed
+/// as well: an update whose reply completed ahead of the kill while another of its activities
+/// ran across it, as a timeout's reply does, fails the run behind an update with no activity
+/// open. A retried activity stands open inside the start-to-close timeout of 60 s behind its
+/// last attempt's start, at 61 s: at 75 s, behind the retry's completion at 70 s, and not at
+/// 121 s; one with no timeout recorded at 200 s; one of one attempt behind its completion, not.
+/// Rejects an audit of the updates with no result or reply alone, and a retried activity taken
+/// as ended at its completion, which a timed-out attempt still running at the kill passes.
+#[test]
+fn the_kill_audit_reads_every_update_and_a_retried_activitys_earlier_attempt() {
+    use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
+    use temporalio_common::protos::temporal::api::history::v1::*;
+    type EventKind = temporalio_common::protos::temporal::api::enums::v1::EventType;
+    let t = |s: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 + s);
+    let event = |event_id, s, kind: EventKind, attributes| HistoryEvent {
+        event_id,
+        event_time: Some(t(s).into()),
+        event_type: kind as i32,
+        attributes: Some(attributes),
+        ..Default::default()
+    };
+    let scheduled = |timeout: Option<u64>| {
+        let seconds = timeout.map(Duration::from_secs);
+        let start_to_close_timeout = seconds.and_then(|seconds| seconds.try_into().ok());
+        Attributes::ActivityTaskScheduledEventAttributes(ActivityTaskScheduledEventAttributes {
+            start_to_close_timeout,
+            ..Default::default()
+        })
+    };
+    let started = |of: i64, attempt: i32| {
+        Attributes::ActivityTaskStartedEventAttributes(ActivityTaskStartedEventAttributes {
+            scheduled_event_id: of,
+            attempt,
+            ..Default::default()
+        })
+    };
+    let completed = |of: i64| {
+        Attributes::ActivityTaskCompletedEventAttributes(ActivityTaskCompletedEventAttributes {
+            scheduled_event_id: of,
+            ..Default::default()
+        })
+    };
+    let activity = |timeout, attempt, start: u64, end: u64| {
+        vec![
+            event(5, 0, EventKind::ActivityTaskScheduled, scheduled(timeout)),
+            event(
+                6,
+                start,
+                EventKind::ActivityTaskStarted,
+                started(5, attempt),
+            ),
+            event(7, end, EventKind::ActivityTaskCompleted, completed(5)),
+        ]
+    };
+    let retried = activity(Some(60), 2, 61, 70);
+    let open: Vec<bool> = [75, 121, 122]
+        .map(|s| drive::open_at(&retried, t(s)))
+        .into();
+    assert_eq!(open, [true, false, false]);
+    assert!(
+        drive::open_at(&activity(None, 2, 61, 70), t(200)),
+        "no timeout recorded"
+    );
+    assert!(
+        !drive::open_at(&activity(Some(60), 1, 1, 70), t(75)),
+        "one attempt"
+    );
+    // An update with its reply completed at 1 s and its verification across the kill at 3 s.
+    let mut replied = activity(Some(60), 1, 0, 1);
+    replied.extend([
+        event(9, 2, EventKind::ActivityTaskScheduled, scheduled(Some(60))),
+        event(10, 2, EventKind::ActivityTaskStarted, started(9, 1)),
+        event(11, 5, EventKind::ActivityTaskCompleted, completed(9)),
+    ]);
+    let histories = [
+        ("u-1".to_owned(), activity(Some(60), 1, 0, 1)),
+        ("u-2".to_owned(), replied),
+    ];
+    let fault = drive::open_at_kill(&histories, t(3)).expect_err("an activity across the kill");
+    assert_eq!(fault.0, "update u-2: an activity stood open at the kill");
+    assert_eq!(drive::open_at_kill(&histories[..1], t(3)), Ok(()));
 }
 
 /// A process's record is read behind the last closing parenthesis of its name, whose bytes need
