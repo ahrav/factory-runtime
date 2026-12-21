@@ -354,13 +354,19 @@ fn first_commit(text: &str) -> Option<&str> {
 }
 
 /// `private_paths` returns the absolute paths among the words of `text` with a slash-delimited
-/// component equal to an entry in `PRIVATE`. For any word starting with `-`, it reads the path
-/// from the word's first `/`. `private_paths` skips words that `url_rest` recognizes.
+/// component equal to an entry in `PRIVATE`. For any word starting with `-`, or holding no ASCII
+/// alphanumeric and no `.` ahead of its first `/`, it reads the path from the word's first `/`.
+/// `private_paths` skips words that `url_rest` recognizes.
 fn private_paths(text: &str) -> Vec<&str> {
     words(text)
         .filter(|word| !url_rest(text, word))
         .map(|word| match word.find('/') {
-            Some(slash) if word.starts_with('-') => &word[slash..],
+            Some(slash)
+                if word.starts_with('-')
+                    || !word[..slash].contains(|c: char| c.is_ascii_alphanumeric() || c == '.') =>
+            {
+                &word[slash..]
+            }
             _ => word,
         })
         .filter(|word| word.starts_with('/'))
@@ -562,6 +568,9 @@ fn a_records_readers_find_its_private_paths_and_its_first_version_and_commit() {
         "CARGO_TARGET_DIR=/var/tmp/x",
         "Read file:///tmp/y.",
         "Read file://localhost/home/ada/x.",
+        "Built in _/home/ada/x_.",
+        "cc @/tmp/x/linker-arguments",
+        "+/home/ada/x",
     ] {
         assert_eq!(
             private_paths(text).len(),
@@ -573,6 +582,7 @@ fn a_records_readers_find_its_private_paths_and_its_first_version_and_commit() {
         "See https://example.com/home/x.",
         "[x](https://host/a/tmp)",
         "Built in target/tmp/x by ./check.sh.",
+        "Built in ../tmp/x.",
     ] {
         assert!(
             private_paths(text).is_empty(),
