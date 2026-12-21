@@ -1,17 +1,10 @@
-//! The time between two attempts of one kind on the target: a fault that lasts a second or two
-//! stands over the first attempt of an install or of a read of the verifier. The worker's
+//! The time between two attempts of one kind on the target (issue 135): a fault that lasts a
+//! second or two stands over the first attempt of an install or of a read. The worker's
 //! `runs/<id>` takes no new directory, by its mode bits, or the verifier reports the target
-//! away, with evidence and no finding. The fault is the case's own, in the case's directory, and
-//! is lifted again.
-//!
-//! Each case takes its expectation from the commit ahead of the read before a retry,
-//! `5e57bd6f36d3ed6c35292e7c4327caae192e5beb`, where each case passes: there an install and a
-//! verification had three attempts of the engine, a second and then two apart, and the
-//! contract's part 5 said so. Where the record opens each attempt in the task that ended the one
-//! before, three stand inside 60 milliseconds and are spent inside a fault of any length above
-//! that.
-//!
-//! Each case's id ends with the test's process id, so one stack serves many runs.
+//! away or the change absent. The fault is the case's own, in the case's directory, and is
+//! lifted again. At `5e57bd6f36d3ed6c35292e7c4327caae192e5beb`, ahead of the read before a retry,
+//! the engine tried an install and a read three times, a second and then two apart, and the
+//! first three cases pass there. Each case's id ends with the test's process id.
 
 use super::*;
 use serde_json::Value;
@@ -57,24 +50,28 @@ fn closed_runs() -> String {
     )
 }
 
-/// The fault of the target as its verifier meets it: the file `away` stands for [`FAULT`]
-/// seconds from the applier's end.
-fn away() -> String {
+/// The fault of the target as its verifier meets it: the file `away` stands for `seconds` from
+/// the applier's end.
+fn away(seconds: &str) -> String {
     format!(
         ": >away
-    ( sleep {FAULT}; rm -f away ) </dev/null >/dev/null 2>&1 9>&- &"
+    ( sleep {seconds}; rm -f away ) </dev/null >/dev/null 2>&1 9>&- &"
     )
 }
 
-/// A verifier in front of the example's: while `away` stands it writes evidence with no
-/// finding and ends at status 1; else it is the example's verifier.
-const WRAPPED_VERIFIER: &str = "#!/bin/sh
+/// A verifier in front of the example's: while `away` stands it writes `evidence` and ends at
+/// status 1; else it is the example's verifier.
+fn wrapped(evidence: &str) -> String {
+    format!(
+        "#!/bin/sh
 if [ -e away ]; then
-    printf '# Verification\\n\\nFailed: the target is away.\\n' >\"$2\"
+    printf '{evidence}' >\"$2\"
     exit 1
 fi
 exec sh verify-real.sh \"$@\"
-";
+"
+    )
+}
 
 /// The result file of the case as JSON, null where none stands.
 fn result_of(case: &Case) -> Value {
@@ -98,15 +95,16 @@ async fn entries_of(case: &Case, id: &str, kind: &str, until: Instant) -> Vec<[S
         .collect()
 }
 
-/// Runs one update on the made applier with `fault` behind the owner's one answer, and holds
-/// that it completed on the one application: the line once, a `completed` result, status 0.
-async fn completes_behind(name: &str, fault: &str, wrap: bool) {
+/// Runs one update on the made applier with `fault` behind the owner's one answer, and a
+/// `verifier` in front of the example's where given, and holds that it completed on the one
+/// application: the line once, a `completed` result, status 0.
+async fn completes_behind(name: &str, fault: &str, verifier: Option<&str>) {
     let id = format!("spaced-{name}-{}", std::process::id());
     let id = id.as_str();
     let case = Case::new(Some(&request(id, 20, 30)), Some(&applier(fault))).await;
-    if wrap {
+    if let Some(verifier) = verifier {
         fs::rename(case.path("verify.sh"), case.path("verify-real.sh")).expect("move the verifier");
-        fs::write(case.path("verify.sh"), WRAPPED_VERIFIER).expect("write the verifier");
+        fs::write(case.path("verify.sh"), verifier).expect("write the verifier");
     }
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
@@ -144,7 +142,7 @@ async fn completes_behind(name: &str, fault: &str, wrap: bool) {
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_runs_tree_closed_for_a_moment_behind_the_application_is_ridden_out() {
-    completes_behind("closed", &closed_runs(), false).await;
+    completes_behind("closed", &closed_runs(), None).await;
 }
 
 /// The verifier reports the target away, with evidence and no finding, for a second and a half
@@ -153,7 +151,20 @@ async fn a_runs_tree_closed_for_a_moment_behind_the_application_is_ridden_out() 
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_target_away_for_a_moment_behind_the_application_is_ridden_out() {
-    completes_behind("away", &away(), true).await;
+    let evidence = "# Verification\\n\\nFailed: the target is away.\\n";
+    completes_behind("away", &away(FAULT), Some(&wrapped(evidence))).await;
+}
+
+/// Behind an application that completed, the verifier reads `- found: absent` once and the
+/// change present a second later (issue 135). The read behind it waits 1 second behind the
+/// failed one, and the update completes. Rejects reads that follow one another with no time
+/// between them: three state the change absent inside a stale view, and the update fails at
+/// `verification`, `absent`, behind a target that holds the change.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_verifier_that_reads_absent_once_and_present_a_second_later_completes() {
+    let evidence = "# Verification\\n\\n- found: absent\\n";
+    completes_behind("stale", &away("0.9"), Some(&wrapped(evidence))).await;
 }
 
 /// The duty's deadline of 4 seconds hands the duty to the successor, whose version is installed
