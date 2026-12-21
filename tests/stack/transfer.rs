@@ -385,6 +385,10 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<V
     };
     let due = if way == Way::Both { deadline } else { duty };
     case.sleep_behind_start(id, due, far).await;
+    // The task, on the task queue 1 second behind its scheduling, carries the firings only where
+    // the second worker starts behind them.
+    let timers = if way == Way::Both { 2 } else { 1 };
+    case.reached(id, EventType::TimerFired, timers, far).await;
     case.start_worker();
     let (status, answered_at) = ended(&mut transfer, far).await;
     // No outcome in the call timeout is no arrangement: the engine gives the task out 1 second,
@@ -400,7 +404,6 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<V
     let task = &events[from..to];
     let count = |kind| task.iter().filter(|e| e.event_type() == kind).count();
     let signals = usize::from(matches!(way, Way::AnswerFirst | Way::TransferFirst));
-    let timers = if way == Way::Both { 2 } else { 1 };
     let taken = |kind| {
         let at = events.iter().position(|e| e.event_type() == kind);
         at.is_some_and(|at| ends.iter().rposition(|&end| end < at) == Some(tasks))
