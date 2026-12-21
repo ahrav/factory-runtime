@@ -230,8 +230,9 @@ or no deadlines in its request, fails the check by the map.
    and, on a read, its finding and revision. An entry of unknown end holds no evidence and no
    revision, and a read of unknown end no finding, whichever step left it so. An end other than
    `unknown` comes by the event of
-   that entry's end, as that event reports it, and a read's finding is the one its end states
-   (D5); an entry becomes `unknown` by its own end, by a version the step takes or by the fix,
+   that entry's end, as that event reports it, with the evidence that end brought; a read's
+   finding is the one its end states (D5), and its revision the one its end's evidence states
+   (D1, D7), none where it states none; an entry becomes `unknown` by its own end, by a version the step takes or by the fix,
    and where its own end reports otherwise only behind a move the step takes (a transfer or the
    handoff, which a task reads ahead of its ends, D2), or in a task at or behind the request's
    deadline in which a duty that was not closing takes its close or has its result fixed: a
