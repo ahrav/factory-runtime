@@ -206,8 +206,9 @@ or no deadlines in its request, fails the check by the map.
    lets start, but the install of a version that the same step superseded. An instruction a step
    adds is the end of a laying that started while its version was held: the step's event is that
    laying's end, the instruction stands to the holder of its version at the step's moment, and
-   the laying was named by `open` ahead of the step, or a step of its task stopped naming it by
-   taking the next version, counting its holder's answer or fixing the result. To a duty that
+   the laying was named by `open` ahead of the step, as where the step itself fixes the result,
+   or a step of its task stopped naming it by
+   taking the next version or counting its holder's answer. To a duty that
    was closed ahead of the step, the listing is admitted in the task that fixed its result
    alone, by the moment of that fix, whatever else is stamped in its millisecond.
    The read-out's `open` states a laying by its name and an install, an application or a read

@@ -602,9 +602,10 @@ fn record_half(b: &Duty, _: (&Event, SystemTime), a: &Duty) -> Result<(), &'stat
 /// record's version, but the install of a version the same step superseded. An instruction the
 /// step adds is the end of a laying that started while its version was held
 /// (docs/decisions/47-two-transitions.md):
-/// the step is that laying's end, which `open` named ahead of the step, or which a step of its
-/// task stopped naming by taking the next version, counting its holder's answer or fixing the
-/// result; to a duty closed ahead of the step, in the task that fixed its result alone, by the
+/// the step is that laying's end, which `open` named ahead of the step, as where the step
+/// itself fixes the result, or which a step of its
+/// task stopped naming by taking the next version or counting its holder's answer; to a duty
+/// closed ahead of the step, in the task that fixed its result alone, by the
 /// moment of that fix, whatever else is stamped in its millisecond.
 fn may_start(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'static str> {
     let kinds: &[&str] = match a.state {
@@ -660,7 +661,6 @@ fn may_start(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
                     || list(a.out, "answers")
                         .iter()
                         .any(|answer| counted(answer, to))
-                    || a.state == State::Closed
             }
         };
         let laid = own
@@ -856,6 +856,21 @@ mod steps {
         );
         let left = put(verifying.clone(), "/actions/1/outcome", json!("unknown"));
         let left = put(left, "/state", json!("closed"));
+        let to_ada = |expect| Event::Transfer {
+            to: "ada".to_owned(),
+            expect,
+        };
+        let superseded = |then: &[Version]| {
+            out(
+                "moving",
+                &[&[(ADA, "accepted", 0, None)], then].concat(),
+                &[
+                    ("install", 2, "unknown", None),
+                    ("install", 3, "open", None),
+                ],
+                &[("install", None)],
+            )
+        };
         let mut model = Model::default();
         // Each step with the counts it raises, its state behind it first.
         let steps = [
@@ -917,6 +932,26 @@ mod steps {
                 put(left, "/open", json!([{ "kind": "reply" }])),
                 &["closed", "a fixed result"],
             ),
+            // Statement 5's second half: a further transfer supersedes a version that waits
+            // for its install, and the next version's install starts; and a task at the duty's
+            // deadline that hands the duty on and then takes a transfer of that version adds
+            // the superseded version's install, ended, beside the next one's.
+            (
+                moving(KAI, "transfer", 5),
+                (to_ada(2), 6),
+                superseded(&[(KAI, "transfer", 5, None), (ADA, "transfer", 6, None)]),
+                &["moving", "a move by an explicit transfer"],
+            ),
+            (
+                held(),
+                (to_ada(2), 20),
+                superseded(&[(LIN, "deadline", 20, None), (ADA, "transfer", 20, None)]),
+                &[
+                    "moving",
+                    "a move by the deadline's handoff",
+                    "a move by an explicit transfer",
+                ],
+            ),
         ];
         for (before, step, after, raises) in steps {
             let mut expected = model.counts;
@@ -945,9 +980,9 @@ mod steps {
         let fixed = Some(at(120));
         let step = model.step((&failed, fixed), (&lay, at(120)), &listed);
         step.unwrap_or_else(|broken| panic!("{broken}"));
-        // The ten steps and this one: each state and each kind of step, counted by hand.
-        let counted = "held: 2, moving: 3, closing: 3, closed: 3, \
-            a move by an explicit transfer: 1, a move by the deadline's handoff: 2, \
+        // The twelve steps and this one: each state and each kind of step, counted by hand.
+        let counted = "held: 2, moving: 5, closing: 3, closed: 3, \
+            a move by an explicit transfer: 3, a move by the deadline's handoff: 3, \
             the install's return: 1, a close: 2, a fixed result: 2";
         assert_eq!(model.counted(), Ok(counted.to_owned()));
     }
@@ -1335,7 +1370,20 @@ mod steps {
             &[("install", None)],
         );
         let named_kai = put(held(), "/open/1/name", json!("kai"));
+        let lost = put(
+            moving(KAI, "transfer", 5),
+            "/actions/0/outcome",
+            json!("unknown"),
+        );
+        let lost = put(lost, "/state", json!("closed"));
         vec![
+            lists(
+                "a former holder's laying listed by a later step that fixes the result",
+                moving(KAI, "transfer", 5),
+                (lay("ada", 1, true), 120),
+                put(lost, "/open", json!([{ "kind": "reply" }])),
+                listed("ada", 1, 120),
+            ),
             lists(
                 "a laying listed to a name that never held its version",
                 named_kai,
