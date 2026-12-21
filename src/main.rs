@@ -13,6 +13,7 @@ use factory_runtime::connection::Target;
 use factory_runtime::update::{FormatError, Outcome, Request, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
 use temporalio_client::errors::{WorkflowGetResultError, WorkflowStartError};
+use temporalio_client::tonic::Code;
 use temporalio_client::{
     Client, WorkflowDescribeOptions, WorkflowExecutionStatus, WorkflowGetResultOptions,
     WorkflowIdReusePolicy, WorkflowQueryOptions, WorkflowSignalOptions, WorkflowStartOptions,
@@ -34,13 +35,13 @@ command of the worker is split into words at blank space and started with no she
 starts at most once for a request; the verifier is run again where it wrote no evidence, and
 up to 3 times where it judged no. Each run takes up to 60 seconds: the worker kills the process
 group of a run that reaches them. A write that the file system refuses is tried again until the
-deadline that bounds it. On SIGTERM or SIGINT the worker takes no new task, waits for its running
-activities and ends at status 0. `request` waits for the update's end up to the request's
-deadline and 12 seconds more: it ends at 0 where the result reads completed, at 1 where it reads
-failed or no result of the request stands, and at 3 where the update is open or the server gave
-no answer to the wait; the update goes on behind it. A later `request` of the same file starts
-nothing and says how the update stands. `record` writes the update's record as a worker returns
-it, and waits up to 15 seconds for one.";
+deadline that bounds it, the reply's with no bound. On SIGTERM or SIGINT the worker takes no new
+task, waits for its running activities and ends at status 0. `request` waits for the update's
+end up to the request's deadline and 12 seconds more: it ends at 0 where the result reads
+completed, at 1 where it reads failed or no result of the request stands, and at 3 where the
+update is open or the server gave no word of it to the wait; the update goes on behind it. A
+later `request` of the same file starts nothing and says how the update stands. `record` writes
+the update's record as a worker returns it, and waits up to 15 seconds for one.";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -74,10 +75,10 @@ async fn main() -> ExitCode {
 
 /// Registers the workflow and its activities on the task queue and runs until SIGTERM or SIGINT
 /// reaches it. It then polls for no new task, waits for the activities it runs, reports them and
-/// ends at status 0, so a stopped worker loses the outcome of no command it started. The limit of
-/// 60 seconds bounds each command, an attempt has its allowance of 60 or 70 seconds, and the
-/// syncs behind a command have no bound of their own. Where the namespace is missing it ends with
-/// the worker's message: the runtime creates no namespace.
+/// ends at status 0, so a stopped worker loses the outcome of no command it started. The limit
+/// bounds each command, an attempt has its allowance, and the syncs behind a command have no
+/// bound of their own. Where the namespace is missing it ends with the worker's message: the
+/// runtime creates no namespace.
 async fn worker(apply: &str, verify: &str) -> Result<ExitCode, String> {
     let apply = words("--apply", apply)?;
     let verify = words("--verify", verify)?;
@@ -176,13 +177,19 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
             return Err(later(refused, held));
         }
         Err(e) => {
-            let cause = match e {
-                WorkflowStartError::Rpc(status) => status.code().description(),
-                _ => "the request could not be encoded for the server",
-            };
-            return Err(format!(
-                "request {id} did not start: no answer from the server: {cause}"
-            ));
+            // Where the server's answer did not come, the update may have started all the same.
+            let unanswered = [Code::Unavailable, Code::DeadlineExceeded, Code::Cancelled];
+            return Err(match e {
+                WorkflowStartError::Rpc(status) if unanswered.contains(&status.code()) => format!(
+                    "request {id}: no answer from the server to its start, so it may have \
+                     started: a later request of this file says how it stands"
+                ),
+                WorkflowStartError::Rpc(status) => format!(
+                    "request {id} did not start: the server refused it: {}",
+                    status.code().description()
+                ),
+                _ => format!("request {id} did not start: it could not be encoded for the server"),
+            });
         }
     };
     let end = handle.get_result(WorkflowGetResultOptions::default());
@@ -219,9 +226,9 @@ fn report(
         }
         Some(Err(e)) if !e.is_workflow_outcome() => {
             println!(
-                "request {id}: started, and it may still be running: the server gave no answer \
-                 to the wait for its end; `factory-runtime record --request {id} --out <file>` \
-                 shows how it stands, and {}",
+                "request {id}: started, and it may still be running: the wait for its end got \
+                 no word of it from the server; `factory-runtime record --request {id} --out \
+                 <file>` shows how it stands, and {}",
                 stands(request).open(request)
             );
             Ok(ExitCode::from(NO_OUTCOME))
@@ -246,8 +253,8 @@ enum Standing {
     Own(UpdateResult),
     /// The result of another request, of that id.
     Other(String),
-    /// An entry that reads as no result.
-    Entry,
+    /// An entry that reads as no result, or that cannot be read, with why.
+    Entry(String),
     Nothing,
 }
 
@@ -258,7 +265,8 @@ fn stands(request: &Request) -> Standing {
         Err(FormatError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
             Standing::Nothing
         }
-        Err(_) => Standing::Entry,
+        Err(FormatError::Io { source, .. }) => Standing::Entry(format!("cannot be read: {source}")),
+        Err(_) => Standing::Entry("reads as no result".to_owned()),
     }
 }
 
@@ -274,8 +282,8 @@ impl Standing {
             Standing::Other(other) => {
                 format!("ended with no result of its own: {path} is the result of request {other}")
             }
-            Standing::Entry => {
-                format!("ended with no result of its own: the entry at {path} reads as no result")
+            Standing::Entry(why) => {
+                format!("ended with no result of its own: the entry at {path} {why}")
             }
             Standing::Nothing => format!("ended with no result: nothing stands at {path}"),
         }
@@ -517,6 +525,9 @@ mod tests {
         let other_unobserved = report(&request, silent(), wait);
         result("update-7", "completed");
         let completed = report(&request, Some(Ok(())), wait);
+        // An update whose workflow failed behind a completed result of its own id, as where the
+        // reply ended at once at such a result that stood there, ends at 0 by the result.
+        let failed_workflow = report(&request, ended(), wait);
         result("update-7", "failed");
         let failed = report(&request, ended(), wait);
         fs::remove_dir_all(&dir).unwrap();
@@ -528,9 +539,23 @@ mod tests {
             other.contains("is the result of request update-8"),
             "{other}"
         );
-        let codes = [unobserved, limit, other_unobserved, completed, failed];
+        let codes = [
+            unobserved,
+            limit,
+            other_unobserved,
+            completed,
+            failed_workflow,
+            failed,
+        ];
         let three = ExitCode::from(3);
-        let expected = [three, three, three, ExitCode::SUCCESS, ExitCode::FAILURE];
+        let expected = [
+            three,
+            three,
+            three,
+            ExitCode::SUCCESS,
+            ExitCode::SUCCESS,
+            ExitCode::FAILURE,
+        ];
         assert_eq!(codes.map(Result::unwrap), expected);
     }
 

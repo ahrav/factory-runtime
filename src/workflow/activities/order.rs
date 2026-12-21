@@ -135,7 +135,7 @@ fn stage(request: &Request, stage: &str, command: &[String], fail: Option<usize>
             message,
             carries_evidence: read.is_some(),
         },
-        Unpassed::Ended(message) => panic!("the command did not start: {message}"),
+        Unpassed::Unstartable(message) => panic!("the command did not start: {message}"),
     });
     StageEnd {
         calls,

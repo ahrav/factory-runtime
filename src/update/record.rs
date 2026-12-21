@@ -51,15 +51,15 @@ pub enum Deadline {
 pub enum Event {
     /// An answer in this name.
     Answer(String),
-    /// The laying of this name's instruction ended: it stands, or its attempts are spent.
+    /// The laying of this name's instruction ended: it stands, or it ended for good.
     Laid { name: String, ok: bool },
-    /// The application ended: it passed with its evidence, or its attempt failed, with the
+    /// The application ended: it passed with its evidence, or it failed for good, with the
     /// evidence it wrote where it wrote one.
     Applied(Result<PathBuf, Option<PathBuf>>),
-    /// The verification ended: it passed with what its evidence states, or its attempts are
-    /// spent, with what the last one's evidence states where it wrote one.
+    /// The verification ended: it passed with what its evidence states, or it failed for good,
+    /// with what the last run's evidence states where it wrote one.
     Verified(Result<Reading, Option<Reading>>),
-    /// The reply ended: the result is written, or the reply's attempts are spent.
+    /// The reply ended: the result is written, or the reply failed for good.
     Replied { ok: bool },
     /// The timer of this deadline fired.
     Due(Deadline),
@@ -68,7 +68,7 @@ pub enum Event {
 impl Event {
     /// The place of an event among the events of one workflow task, which [`task`] applies in
     /// this order: the end of a laying that stands, the request's timer, the answers in the order
-    /// of their arrival, the end of a laying whose attempts are spent, the duty's timer, then the
+    /// of their arrival, the end of a laying that failed for good, the duty's timer, then the
     /// ends of the application, the verification and the reply. It is the order in which the
     /// first increment's workflow polled its branches, with a laying that stands taken first in
     /// its task, so the record lists that instruction and the control is unchanged.

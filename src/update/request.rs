@@ -195,7 +195,20 @@ impl Request {
         let parts: Vec<Component> = self.result.components().collect();
         if let Some(last) = parts.iter().rposition(|part| *part == Component::ParentDir) {
             let through: PathBuf = parts[..=last].iter().collect();
-            if !through.is_dir() {
+            // A stat that fails for another cause than a missing directory is a system error.
+            let standing = match fs::metadata(&through) {
+                Ok(entry) => entry.is_dir(),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    false
+                }
+                Err(e) => return Err(FormatError::io(&through, e)),
+            };
+            if !standing {
                 return Err(refuse(
                     "result",
                     format!(

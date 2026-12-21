@@ -75,15 +75,17 @@ and the verification until the request's; the reply, whose equal retry counts as
 no bound. Tried again: a system error on the runtime's own files ahead of a command's start or
 inside a publication, a file that stands with its sync unconfirmed, a start refused for want of
 a resource, and a verifier that ended with no evidence, which did not judge: a verifier that
-hangs is stopped at its 60 seconds and run again until the request's deadline. Ended at once, the
+hangs with no evidence is stopped at its 60 seconds and run again until the request's deadline. Ended at once, the
 same at every attempt: a request that the reader refuses; an entry at a publication's name
 other than its own (at the result's path anything readable but its own equal result, another
 request's result among it; at an instruction's name other bytes, a link or a directory); a link
 where the runtime expects its directory; a name neither the owner's nor the successor's; a
 program that does not stand or may not be run, with its reason in the attempt's `output.log`;
-and an applier that started and did not pass, which fails the update at `application`. A verifier
-that ends above status 0 with evidence judges no, and the verification fails at its third such
-run. Where the engine ends a stage's tries at its deadline, the deadline's timer ends the stage,
+and an applier that started and did not pass, which fails the update at `application`, also
+where it passed and a sync of its evidence failed. A verifier that ends above status 0 with
+evidence judges no, and the verification fails at the third run whose attempt directory holds
+evidence: the runner keeps no other mark of a judgement, so a run stopped at its limit behind
+its evidence, and one that passed and whose syncs failed, count among the three. Where the engine ends a stage's tries at its deadline, the deadline's timer ends the stage,
 so no refused write ends a stage early, and an owner's instruction refused to the duty's deadline
 hands the duty to the successor. The worker kills the process group of an applier or a verifier
 that reaches its 60 seconds, so a hung script holds the worker no longer; an applier stopped

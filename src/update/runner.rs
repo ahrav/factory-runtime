@@ -43,8 +43,9 @@ pub enum RunError {
     /// start.
     Unavailable(io::Error),
     /// The command cannot start: it holds no word, or its start failed for another reason, as
-    /// a program that does not stand or may not be run. Where the attempt's output log stands,
-    /// it holds one line with the program and the reason.
+    /// a program that does not stand or may not be run, or for want of a resource where the
+    /// runner could not remove the log. Where the attempt's output log stands, it holds one line
+    /// with the program and the reason.
     Unstartable(io::Error),
     /// The process ended without a passed run.
     Failed(Failure),
@@ -197,8 +198,6 @@ pub fn run<S: AsRef<OsStr>>(
         Ok(child) => child,
         Err(error) => return Err(unstarted(output, &output_path, program.as_ref(), error)),
     };
-    // The runner's own handle of the output file closes here: the command holds its two.
-    drop(output);
     let (status, stopped) = wait_within(&mut child, limit).map_err(RunError::Io)?;
     if stopped {
         return Err(RunError::Stopped { limit });
@@ -342,14 +341,19 @@ pub(crate) fn attempts(dir: &Path) -> io::Result<Vec<Attempt>> {
         }
     }
     numbered.sort();
-    let attempt = |(_, attempt): (u64, PathBuf)| {
+    let mut found = Vec::with_capacity(numbered.len());
+    for (_, attempt) in numbered {
         let (log, evidence) = (attempt.join(OUTPUT), attempt.join(EVIDENCE));
-        Attempt {
-            log: log.symlink_metadata().is_ok().then_some(log),
-            evidence: holds_text(&evidence).then_some(evidence),
-        }
-    };
-    Ok(numbered.into_iter().map(attempt).collect())
+        // A log that cannot be looked at is no proof that nothing started.
+        let log = match log.symlink_metadata() {
+            Ok(_) => Some(log),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        let evidence = holds_text(&evidence).then_some(evidence);
+        found.push(Attempt { log, evidence });
+    }
+    Ok(found)
 }
 
 /// Whether `path` names a regular file of UTF-8 text with a character other than white space,

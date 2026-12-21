@@ -67,7 +67,7 @@ const COMMAND_LIMIT: Duration = Duration::from_secs(60);
 const ATTEMPT: Duration = Duration::from_secs(60);
 /// A working value: an attempt of the application or the verification, its command's limit and
 /// 10 seconds for the steps ahead of the start and behind the end.
-const COMMAND_ATTEMPT: Duration = Duration::from_secs(70);
+const COMMAND_ATTEMPT: Duration = COMMAND_LIMIT.saturating_add(Duration::from_secs(10));
 /// Working values: the engine's wait ahead of the first retry of an activity, which doubles at
 /// each further retry up to `RETRY_CAP`.
 const FIRST_RETRY: Duration = Duration::from_secs(1);
@@ -254,8 +254,9 @@ async fn next_task(
 /// Starts `action` at the task's time `at` on the request's `file`, and returns its end as the
 /// record's event. An activity that ended for good ends as failed; the reply's failure stays an
 /// error, which ends the workflow. An activity whose tries the engine ended at its bound hands
-/// the record no end, and neither does one whose bound has come at `at`, which starts nothing:
-/// the timer of that bound, which the record names beside it, ends the stage or the owner's turn.
+/// the record no end, and neither does one whose bound has come at `at`, which starts nothing, as
+/// a timeout of 0 would read as none: the timer of that bound, which the record names beside it,
+/// ends the stage or the owner's turn.
 fn begin<'a>(
     ctx: &'a WorkflowContext<DashboardUpdate>,
     file: &RequestFile,
@@ -267,7 +268,7 @@ fn begin<'a>(
     if bound.is_some_and(|due| due <= at) {
         return Box::pin(std::future::pending());
     }
-    let options = |attempt| options(attempt, bound, at);
+    let options_at = |attempt| options(attempt, bound, at);
     match action.clone() {
         Open::Timer { deadline, due } => {
             let fired = ctx.timer(due.duration_since(at).unwrap_or_default());
@@ -281,35 +282,25 @@ fn begin<'a>(
                 file,
                 name: name.clone(),
             };
-            let laid = ctx.execute_activity(Activities::assign, input, options(ATTEMPT));
+            let laid = ctx.execute_activity(Activities::assign, input, options_at(ATTEMPT));
             Box::pin(async move {
-                let laid = laid.await;
-                if at_bound(&laid) {
-                    std::future::pending::<()>().await;
-                }
-                let ok = laid.is_ok();
+                let ok = handed(laid.await).await.is_ok();
                 Ok(Event::Laid { name, ok })
             })
         }
         Open::Apply => {
-            let applied = ctx.execute_activity(Activities::apply, file, options(COMMAND_ATTEMPT));
+            let options = options_at(COMMAND_ATTEMPT);
+            let applied = ctx.execute_activity(Activities::apply, file, options);
             Box::pin(async move {
-                let applied = applied.await;
-                if at_bound(&applied) {
-                    std::future::pending::<()>().await;
-                }
-                let ended = applied.map_err(|e| reported(&e));
+                let ended = handed(applied.await).await.map_err(|e| reported(&e));
                 Ok(Event::Applied(ended))
             })
         }
         Open::Verify => {
-            let verified = ctx.execute_activity(Activities::verify, file, options(COMMAND_ATTEMPT));
+            let options = options_at(COMMAND_ATTEMPT);
+            let verified = ctx.execute_activity(Activities::verify, file, options);
             Box::pin(async move {
-                let verified = verified.await;
-                if at_bound(&verified) {
-                    std::future::pending::<()>().await;
-                }
-                let ended = verified.map_err(|e| reported(&e));
+                let ended = handed(verified.await).await.map_err(|e| reported(&e));
                 Ok(Event::Verified(ended))
             })
         }
@@ -319,7 +310,7 @@ fn begin<'a>(
                 answered_by,
                 ended,
             };
-            let replied = ctx.execute_activity(Activities::reply, reply, options(ATTEMPT));
+            let replied = ctx.execute_activity(Activities::reply, reply, options_at(ATTEMPT));
             Box::pin(async move {
                 replied.await?;
                 Ok(Event::Replied { ok: true })
@@ -329,12 +320,22 @@ fn begin<'a>(
     }
 }
 
-/// Whether the engine ended an activity's tries at its bound, whose timer the record names beside
-/// it: the driver then hands the record no end. An end at a count of attempts, which only a
-/// history of an earlier build holds, stays the failure it was.
-fn at_bound<T>(end: &Result<T, ActivityExecutionError>) -> bool {
-    matches!(end, Err(ActivityExecutionError::Failed(failed))
-        if failed.retry_state() == RetryState::Timeout)
+/// The end of an activity as the driver hands it to the record: none where the engine ended its
+/// tries at the activity's bound, whose timer the record names beside it. The server reports that
+/// end with the retry state `Timeout`, as the pinned server 1.32 does also for an attempt still
+/// queued or running at the bound. An end at a count of attempts, which only a history of an
+/// earlier build holds, stays the failure it was.
+async fn handed<T>(
+    end: Result<T, ActivityExecutionError>,
+) -> Result<T, Box<ActivityExecutionError>> {
+    match end {
+        Err(ActivityExecutionError::Failed(failed))
+            if failed.retry_state() == RetryState::Timeout =>
+        {
+            std::future::pending().await
+        }
+        end => end.map_err(Box::new),
+    }
 }
 
 /// `reported` reads what the final attempt's application failure details carry: the evidence
@@ -349,8 +350,10 @@ fn reported<T: DeserializeOwned + 'static>(error: &ActivityExecutionError) -> Op
 /// The options of every activity, the one place of its retries: an attempt asks for `attempt`;
 /// the engine tries again with no count of attempts, 1 second behind the first and twice as long
 /// behind each later one, up to 30 seconds; and where the record names a `bound`, the
-/// schedule-to-close timeout runs from the task's time `at` to it, which ends the tries and cuts
-/// an attempt's timeout to what is left, so that the engine schedules no attempt behind it.
+/// schedule-to-close timeout is the time from the task's time `at` to it, which ends the tries
+/// and cuts an attempt's timeout to what is left, so that the engine schedules no attempt behind
+/// that timeout. The server counts it from the activity's scheduling, a few milliseconds behind
+/// the task's start, and the record's timer ends the stage either way.
 fn options(attempt: Duration, bound: Option<SystemTime>, at: SystemTime) -> ActivityOptions {
     let close = match bound {
         Some(due) => ActivityCloseTimeouts::ScheduleAndStartToClose {

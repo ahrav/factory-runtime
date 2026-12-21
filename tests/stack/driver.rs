@@ -7,21 +7,6 @@
 
 use super::*;
 
-/// The update's history as the server holds it.
-async fn history(case: &Case, id: &str) -> Vec<HistoryEvent> {
-    case.client
-        .get_workflow_handle::<DashboardUpdate>(id)
-        .fetch_history(WorkflowFetchHistoryOptions::default())
-        .into_events()
-        .await
-        .expect("read the workflow's history")
-}
-
-fn count(events: &[HistoryEvent], kind: EventType) -> usize {
-    let of_kind = |event: &&HistoryEvent| event.event_type() == kind;
-    events.iter().filter(of_kind).count()
-}
-
 /// The options of each start of `activity` in the history, as the engine recorded them.
 #[derive(Debug)]
 struct Start {
@@ -43,10 +28,7 @@ fn starts(events: &[HistoryEvent], activity: &str) -> Vec<Start> {
                 .map(|d| Duration::new(d.seconds as u64, d.nanos as u32))
         };
     }
-    let at = |event: &HistoryEvent| {
-        let time = event.event_time.as_ref().expect("an event's time");
-        Duration::new(time.seconds as u64, time.nanos as u32)
-    };
+    let at = |event: &HistoryEvent| seconds!(event.event_time).expect("an event's time");
     let mut task_at = Duration::ZERO;
     let mut found = Vec::new();
     for event in events {

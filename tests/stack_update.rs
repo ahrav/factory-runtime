@@ -387,6 +387,21 @@ fn line(id: &str) -> String {
     format!("- {CHANGE} (request {id})")
 }
 
+/// The update's history as the server holds it.
+async fn history(case: &Case, id: &str) -> Vec<HistoryEvent> {
+    case.client
+        .get_workflow_handle::<DashboardUpdate>(id)
+        .fetch_history(WorkflowFetchHistoryOptions::default())
+        .into_events()
+        .await
+        .expect("read the workflow's history")
+}
+
+fn count(events: &[HistoryEvent], kind: EventType) -> usize {
+    let of_kind = |event: &&HistoryEvent| event.event_type() == kind;
+    events.iter().filter(of_kind).count()
+}
+
 fn schedules(event: &HistoryEvent, activity: &str) -> bool {
     matches!(
         &event.attributes,

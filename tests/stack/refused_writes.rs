@@ -91,9 +91,11 @@ enum Closed {
 /// The shape of groups 1 to 3: the directory `dir` of the case's, `.` for the result's own, takes
 /// no new name (mode 555) as `closed` says, and then takes names again; the update ends
 /// `completed` with one result, the change once in the target and one start of the applier, and
-/// `request` ends at status 0. Rejects a stage that a refused write ends early.
+/// `request` ends at status 0. `runs` stands ahead, as an earlier request leaves it. Rejects a
+/// stage that a refused write ends early.
 async fn completes_behind(id: &str, dir: &str, closed: Closed) {
     let case = counting(id, 20, 60).await;
+    fs::create_dir(case.path("runs")).expect("make the runs directory");
     let (_, deadline) = case.deadlines();
     let path = case.path(dir);
     let close = || {
@@ -146,8 +148,9 @@ async fn completes_behind(id: &str, dir: &str, closed: Closed) {
 }
 
 /// Group 1, the reply, critical: the result's directory takes no name from the answer on, for 5
-/// seconds, so that the application, which makes `runs` there, and the reply wait for it. At the
-/// base the application's one attempt fails at `application`.
+/// seconds, with `runs` laid ahead as an earlier request leaves it, so the application and the
+/// verification pass and the reply's staging file waits for the directory. At the base the
+/// reply's three attempts are spent inside three seconds, and the update ends with no reply.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_result_directory_closed_for_5_seconds_from_the_answer_on_holds_no_stage_back() {
@@ -236,17 +239,7 @@ async fn an_owners_directory_closed_to_the_duty_deadline_hands_the_duty_to_the_s
 /// Waits for the update's history to hold `activities` completed activities, and fails the case
 /// where it does not at `until`.
 async fn completed(case: &Case, id: &str, activities: usize, until: Instant) {
-    let handle = case.client.get_workflow_handle::<DashboardUpdate>(id);
-    loop {
-        let events = handle
-            .fetch_history(WorkflowFetchHistoryOptions::default())
-            .into_events()
-            .await
-            .expect("read the workflow's history");
-        let ended = |event: &&HistoryEvent| event.event_type() == EventType::ActivityTaskCompleted;
-        if events.iter().filter(ended).count() >= activities {
-            return;
-        }
+    while count(&history(case, id).await, EventType::ActivityTaskCompleted) < activities {
         assert!(
             Instant::now() < until,
             "{activities} activities did not end in time"
@@ -321,8 +314,8 @@ const OTHER_RESULT: &str = r#"{"version": 0, "id": "another-update", "outcome": 
 /// Group 5, an end no retry cures, at the reply: behind the request's start, which found no
 /// result, the case lays another request's result at the path. The reply ends at once and
 /// leaves it as it stands, and `request` ends at status 1 and names that request's id. Rejects
-/// the other id's result tried again, behind which `request` ends at status 3 at the end of its
-/// wait.
+/// the other id's result tried again, behind which the reply rides out the request's deadline
+/// and the case's wait for `request` ends at that deadline.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn another_requests_result_at_the_path_ends_the_reply_at_once() {
@@ -405,14 +398,20 @@ async fn request_ends_at_status_3_over_an_update_that_is_open_and_names_its_resu
         return;
     }
     let (mut request, started, _) = case.request();
+    // `request` counts its wait from ahead of its start of the update, so it ends by the
+    // acceptance, the request's deadline and its margin; the second is the wait's own poll's.
+    let accepted = case.accepted(id, started + deadline).await;
+    let ends = accepted + deadline + REPLY_MARGIN;
+    let left = ends.duration_since(SystemTime::now()).unwrap_or_default();
     let status = request
-        .wait(started + deadline + REPLY_MARGIN + Duration::from_secs(1))
+        .wait(Instant::now() + left + Duration::from_secs(1))
         .await;
     let ended = started.elapsed();
     drop(closed);
     let path = case.path("result.json");
     let until = started + deadline + REPLY_MARGIN + RETRY_CAP;
     case.wait_for("result.json", until).await;
+    let closed = case.closed(id, until).await;
     let file = case.path("request.json");
     let file = file.to_str().expect("a UTF-8 path");
     let again = case
@@ -433,6 +432,7 @@ async fn request_ends_at_status_3_over_an_update_that_is_open_and_names_its_resu
     assert!(told.contains(&open), "{told}");
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
+    assert_eq!(closed, WorkflowExecutionStatus::Completed);
     let told_again = said(&case, "request-again.log");
     assert_eq!(
         again.code(),
