@@ -369,6 +369,24 @@ fn a_tell_read_behind_the_closing_one_stands_until_closes_by() {
     assert_eq!(record::task(behind, vec![], at(CLOSES)), Record::default());
 }
 
+/// Group 2: inside one task a duty's close applies behind that duty's open tells, whatever their
+/// order in the task's list: a task that lists the close ahead of an earlier open tell ends with
+/// no duty of that id, as the opposite order does, and leaves another duty as it stood. Rejects a
+/// task that applies tells in arrival order, where the closed duty is counted until `closes_by`.
+#[test]
+fn inside_one_task_a_close_applies_behind_its_duty_s_open_tells() {
+    let early = told("board-1", 1, 1, Some("ada"), Some(WorkState::Queued));
+    let later = told("board-1", 1, 2, Some("ada"), Some(WorkState::Idle));
+    let closed = told("board-1", 1, 3, Some("ada"), None);
+    let other = told("board-2", 1, 1, Some("lin"), Some(WorkState::Active));
+    let held = read(&[tell(&later), tell(&other)]);
+    for events in [[&closed, &early], [&early, &closed]] {
+        let events = events.into_iter().map(tell).collect();
+        let record = record::task(held.clone(), events, at(3));
+        assert_eq!(duties(&record), vec![other.clone()]);
+    }
+}
+
 /// Group 2: a record that read closed duties, tells repeated while their duty stood open and
 /// refused changes equals one that never read them. Rejects a record that grows with them.
 #[test]

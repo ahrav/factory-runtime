@@ -42,11 +42,13 @@ pub enum Event {
 
 impl Event {
     /// The place of an event among the events of one workflow task, which [`task`] applies in
-    /// this order: the changes, then the tells, each in the order of its arrival.
+    /// this order: the changes, then the open tells, then the closing ones, each in the order of
+    /// its arrival; so each duty's close applies behind that duty's open tells of the task.
     fn place(&self) -> u8 {
         match self {
             Event::Change { .. } => 0,
-            Event::Tell(_) => 1,
+            Event::Tell(summary) if summary.work_state.is_some() => 1,
+            Event::Tell(_) => 2,
         }
     }
 }
@@ -190,9 +192,11 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
 }
 
 /// The record behind the events of one workflow task, which reached it together at the
-/// workflow's time `at`: the changes in their order of arrival, then the tells in theirs, each
-/// through [`transition`], and then the duties whose `closes_by` `at` reaches dropped, so a task
-/// with no event drops them too.
+/// workflow's time `at`: the changes in their order of arrival, then the open tells in theirs,
+/// then the closing tells in theirs, each through [`transition`], and then the duties whose
+/// `closes_by` `at` reaches dropped, so a task with no event drops them too. A close is a duty's
+/// last tell, so every open tell of that duty in the same task is an earlier one, and the task
+/// ends with no summary of that duty whatever the order of its list.
 pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
     events.sort_by_key(Event::place);
     let mut record = (events.iter()).fold(record, |record, event| transition(record, event, at));

@@ -5,7 +5,8 @@
 the moment of the task that took it, the limits that stand, and each open
 duty's latest summary by its request's id. It starts empty at version 0 and
 changes by `transition(record, event, at)` alone; `task(record, events, at)`
-applies one task's changes in their order of arrival, then its tells, and then
+applies one task's changes in their order of arrival, then its open tells, then
+its closing ones, and then
 drops each duty whose `closes_by` the task's time reaches. Neither reads a
 clock, a file or an engine.
 
@@ -23,10 +24,12 @@ A tell carries a duty's summary. The record keeps, for each open duty, the
 summary of the greatest `authority_version`, then of the greatest `number`;
 an equal or lower one leaves the record equal. A summary with no work state,
 which a closed record alone tells, drops its duty and keeps no numbers, so an
-earlier open tell read behind it stands until the first task at or behind its
-`closes_by`. The record holds no summary at or past that moment, also one
-told in that task: each transition, a change's among them, drops the duties
-whose `closes_by` its task's time reaches.
+earlier open tell read behind it in a later task stands until the first task
+at or behind its `closes_by`. The record holds no summary at or past that
+moment, also one told in that task: each transition, a change's among them,
+drops the duties whose `closes_by` its task's time reaches. Inside one task a
+close applies behind its duty's open tells, whatever their order, so a task
+that holds a duty's close ends with no summary of it.
 
 The read-out is one pretty JSON object of `version` 0 with a line's end
 behind it: `version`, `allocation_version`, `versions` (each entry's `version`
