@@ -591,7 +591,8 @@ fn record_half(b: &Duty, _: (&Event, SystemTime), a: &Duty) -> Result<(), &'stat
 /// (docs/decisions/47-two-transitions.md):
 /// the step is that laying's end, which `open` named ahead of the step, or which a step of its
 /// task stopped naming by taking the next version, counting its holder's answer or fixing the
-/// result.
+/// result; to a duty closed ahead of the step, in the task that fixed its result alone, by the
+/// moment of that fix, whatever else is stamped in its millisecond.
 fn may_start(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'static str> {
     let kinds: &[&str] = match a.state {
         State::Held => &["lay", "apply", "verify"],
@@ -638,12 +639,17 @@ fn may_start(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
         let own = matches!(event, Event::Laid { name, version: v, ok: true }
             if to == name.as_str() && *v == version);
         let named = |open: &Value| open["kind"] == "lay" && open["name"] == *to;
-        let in_its_task = b.version == version && list(b.out, "open").iter().any(named)
-            || a.entry(version + 1)["at"] == now
-            || list(a.out, "answers")
-                .iter()
-                .any(|answer| counted(answer, to))
-            || a.state == State::Closed && (b.state != State::Closed || b.fixed == Some(t));
+        let in_its_task = match b.state {
+            State::Closed => b.fixed == Some(t),
+            _ => {
+                b.version == version && list(b.out, "open").iter().any(named)
+                    || a.entry(version + 1)["at"] == now
+                    || list(a.out, "answers")
+                        .iter()
+                        .any(|answer| counted(answer, to))
+                    || a.state == State::Closed
+            }
+        };
         let laid = own
             && a.entry(version)["holder"] == *to
             && a.installed(version)
@@ -1135,6 +1141,39 @@ mod steps {
                 (S1, NO_LAYING),
             ),
         ];
+        // A closed duty whose result a task fixed one nanosecond behind 50 seconds, and a
+        // laying's end one nanosecond behind that task, in the same written millisecond.
+        let nanos = |nanos| at(50) + Duration::from_nanos(nanos);
+        let moved = out(
+            "closed",
+            &[(ADA, "accepted", 0, None), (KAI, "transfer", 50, None)],
+            &[("install", 2, "unknown", None)],
+            &[("reply", None)],
+        );
+        let counted = json!([{ "name": "ada", "verdict": "counted", "at": when(50) }]);
+        let answered = put(replied(), "/answers", counted);
+        let listed = json!([{ "to": "ada", "version": 1, "at": when(50) }]);
+        let shares = |label, closed: Value| {
+            let after = put(closed.clone(), "/instructions", listed.clone());
+            let step = (laid_by("ada"), nanos(2));
+            (
+                label,
+                (closed, Some(nanos(1))),
+                step,
+                after,
+                (S1, NO_LAYING),
+            )
+        };
+        rows.extend([
+            shares(
+                "a laying listed to a closed duty in another task of a version's millisecond",
+                moved,
+            ),
+            shares(
+                "a laying listed to a closed duty in another task of an answer's millisecond",
+                answered,
+            ),
+        ]);
         // What `open` names: each row a read-out that no step changes, judged at the timer.
         let opens = |label, out: Value| refused(label, out.clone(), (due(), 7), out, (S1, names));
         let both = json!([{ "kind": "install" }, { "kind": "apply" }]);
