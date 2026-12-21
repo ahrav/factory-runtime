@@ -16,7 +16,11 @@ maintainer's ruling on the statements:
 - Statement 2, "only over an action open or of unknown end with no passed read
   behind it": a passed read is one that found the change present. A close over
   an application that a read found absent behind a later version's install,
-  with a refused application behind it, stays admitted.
+  with a refused application behind it, stays admitted. The record took that
+  close at this pull request's earlier start; since the later head of the read
+  before a retry (issue 30) it fixes the result there with no close, so no step
+  of the walk takes the close this reading admits (`docs/VERIFICATION.md`,
+  "What is not established").
 - Statement 4, "no result is fixed with no install started": a result fixed
   with no close leaves no application that may still write; a failed
   assignment with an open install is fixed with no close, as D4 and D5 say.

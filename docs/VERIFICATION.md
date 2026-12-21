@@ -398,10 +398,13 @@ applier's wait, by a wait whose condition never holds
 - A record whose read-out reads the same: the read-out's `open` names no version and no entry
   (statement 1), and it keeps a deadline to the millisecond ("Assumptions").
 - A close over an application that a read found absent behind a later version's returned
-  install, with nothing else unsettled. Statement 2 admits that close, since its passed read is
-  one that found the change present; the record fixes the result there with no close, which
-  statement 4 admits. So no step of a walk takes such a close, and a model that refuses it
-  passes every check here.
+  install. Since the later head of the read before a retry (issue 30), the record fixes the
+  result with no close behind a refusal that follows an application of unknown end which a
+  later version's install fenced and a read found absent. So no step of a walk takes a close
+  over such an application, and no test tells the ruled reading of a passed read, one that
+  found the change present, from one in which such a read settles the application for the
+  close's guard as well. A model changed in that one place passes its own steps and all three
+  walks.
 - By the counts: a version superseded while it moves, the order of two events of one task, and
   which schedule was held ("The check" above says what one read-out shows of each).
 
