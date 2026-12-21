@@ -856,8 +856,10 @@ mod tests {
     /// The verification's counts: a verifier that ended with no evidence did not judge and is
     /// tried again with nothing carried; a judged no is tried again with its reading until the
     /// third, which ends it at once; over three judged attempts no verifier starts, and the end
-    /// carries a reading. Rejects a count of runs in place of judged ones, a fourth run, and a
-    /// verifier with no evidence that ends the verification.
+    /// carries a reading, behind the syncs of the last judged run's evidence and mark, the
+    /// fourth attempt's here. Rejects a count of runs in place of judged ones, a fourth run, a
+    /// verifier with no evidence that ends the verification, and an end over three judged noes
+    /// with another run's evidence than the last's, or with that evidence unsynced.
     #[test]
     fn a_verifier_is_run_again_until_three_runs_judged_no() {
         let dir =
@@ -870,8 +872,11 @@ mod tests {
             .map(|_| handed(verification(&noted(&dir, 1), &request).expect_err("a no")))
             .collect();
         let ran = starts(&dir);
+        recorder::start(None, None);
         let over = handed(verification(&noted(&dir, 0), &request).expect_err("three noes"));
+        let synced: Vec<PathBuf> = recorder::take().into_iter().map(|c| c.path).collect();
         let later = starts(&dir);
+        let last = request.runs().join("verify/attempt-4");
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(unjudged, (true, false));
         assert_eq!(judged, [(true, true), (true, true), (false, true)]);
@@ -881,35 +886,55 @@ mod tests {
             "a verifier started over three judged noes"
         );
         assert_eq!(over, (false, true));
+        let first = [last.join("evidence.md"), last.join("status")];
+        assert_eq!(synced.get(..2), Some(&first[..]), "{synced:?}");
     }
 
     /// Only a judgement counts among the three: behind two judged noes, a run that passed and
-    /// whose evidence's sync failed, a run the runner stopped behind its evidence, and a passed
-    /// run whose worker died behind its exit 0 each leave the next attempt to run, and it passes.
-    /// The last two are laid by hand as the stopped run and the dead worker leave them: evidence
-    /// and a log, and for the passed run its status 0. Rejects a count of the directories that
-    /// hold evidence, which ends the verification `failed` over a verifier that passed (the
-    /// pre-PR gate's finding on the count of judged runs).
+    /// whose evidence's sync failed, a verifier that a signal ended behind its evidence, a run
+    /// the runner stopped behind its evidence, and a passed run whose worker died behind its
+    /// exit 0 each leave the next attempt to run, and it passes. The first two run here and are
+    /// tried again; the last two are laid by hand as the stopped run and the dead worker leave
+    /// them: evidence and a log, and for the passed run its status 0. Rejects a count of the
+    /// directories that hold evidence, which ends the verification `failed` over a verifier that
+    /// passed (the pre-PR gate's finding on the count of judged runs), and a count of every
+    /// failed run that left evidence, which ends it over a verifier that was killed.
     #[test]
     fn a_run_that_judged_nothing_or_yes_is_no_judged_run() {
+        enum Third {
+            Unsynced,
+            Killed,
+            Laid(Option<&'static str>),
+        }
         let dir = std::env::temp_dir().join(format!("factory-runtime-mark-{}", std::process::id()));
-        let laid = [None, Some("0\n")];
+        let thirds = [
+            Third::Unsynced,
+            Third::Killed,
+            Third::Laid(None),
+            Third::Laid(Some("0\n")),
+        ];
         let mut ends = Vec::new();
-        for (n, mark) in [None].into_iter().chain(laid.map(Some)).enumerate() {
+        for (n, third) in thirds.into_iter().enumerate() {
             let dir = dir.join(n.to_string());
             fs::create_dir_all(&dir).unwrap();
             let request = request_in(&dir, "result.json");
             for _ in 0..2 {
                 verification(&noted(&dir, 1), &request).expect_err("a no");
             }
-            match mark {
-                None => {
+            match third {
+                Third::Unsynced => {
                     recorder::start(Some(0), None);
                     let unsynced = verification(&noted(&dir, 0), &request);
                     recorder::take();
                     ends.push(handed(unsynced.expect_err("a failed sync")).0);
                 }
-                Some(mark) => {
+                Third::Killed => {
+                    let mut command = noted(&dir, 0);
+                    command[2] = command[2].replace("exit 0", "kill -KILL $$");
+                    let killed = verification(&command, &request);
+                    ends.push(handed(killed.expect_err("a signal's end")).0);
+                }
+                Third::Laid(mark) => {
                     let attempt = request.runs().join("verify/attempt-3");
                     fs::create_dir_all(&attempt).unwrap();
                     fs::write(attempt.join("evidence.md"), "# Evidence\n").unwrap();
@@ -922,7 +947,7 @@ mod tests {
             ends.push(verification(&noted(&dir, 0), &request).is_ok());
         }
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(ends, [true, true, true, true], "tried again, then passed");
+        assert_eq!(ends, [true; 6], "tried again, then passed");
     }
 
     /// If the runner cannot read a judged run's `status` or `evidence.md`, the judged-run count
@@ -963,8 +988,22 @@ mod tests {
         closed(&request.runs().join("apply/attempt-1/evidence.md"));
         let ended = application(&noted(&applied, 0), &request, 1).expect_err("a log stands");
         ends.push((handed(ended), starts(&applied)));
+        // A log that cannot be looked at, in an attempt's directory that cannot be searched, is
+        // no proof that nothing started: `application` returns a retryable error and starts
+        // nothing. Rejects a look that takes such a log for none, behind which a second applier
+        // starts.
+        let attempt = request.runs().join("apply/attempt-1");
+        closed(&attempt);
+        let unseen = application(&noted(&applied, 0), &request, 1);
+        fs::set_permissions(&attempt, fs::Permissions::from_mode(0o700)).unwrap();
+        ends.push((handed(unseen.expect_err("a log unseen")), starts(&applied)));
         fs::remove_dir_all(&dir).unwrap();
-        let expected = [((true, false), 1), ((true, false), 1), ((false, false), 1)];
+        let expected = [
+            ((true, false), 1),
+            ((true, false), 1),
+            ((false, false), 1),
+            ((true, false), 1),
+        ];
         assert_eq!(ends, expected);
     }
 

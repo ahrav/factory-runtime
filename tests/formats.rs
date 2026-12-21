@@ -9,6 +9,7 @@ use factory_runtime::update::{
 };
 use std::fs;
 use std::io::ErrorKind;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 const REQUEST: &str = r#"{
@@ -733,7 +734,12 @@ fn the_runtimes_directories_are_compared_as_the_paths_resolve() {
 /// writes make `sub`: so a `result` spelled through `sub/..` would name one file at the check and
 /// another at the writes. It is refused by its field. A `..` that follows directories that stand
 /// passes. Only the last `..` decides: with `out` standing and `sub` missing, a path whose first
-/// `..` follows `out` or the request's directory, and whose last follows `sub`, is refused.
+/// `..` follows `out` or the request's directory, and whose last follows `sub`, is refused. A
+/// stat that fails for another cause than a missing directory decides nothing: with `out` closed
+/// to a search, the check of `out/sub/..` ends with a system error that names that path, which
+/// an activity tries again, and with no refusal. Rejects a failed stat read as a refusal, which
+/// ends an update for good over a directory that is closed for a while. That part is passed
+/// over where the mode binds nothing, as for root.
 #[test]
 fn a_result_through_a_directory_that_does_not_stand_is_refused() {
     let dir = TempDir::new();
@@ -776,6 +782,23 @@ fn a_result_through_a_directory_that_does_not_stand_is_refused() {
         let refused = request.check_paths().expect_err(result);
         assert_refused(refused, "result", result);
     }
+    let closed = dir.path().join("out");
+    let through = closed.join("sub/..");
+    let request = spelled("out/sub/../result.json");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).expect("close out");
+    let unseen = fs::metadata(&through).is_err_and(|e| e.kind() == ErrorKind::PermissionDenied);
+    let checked = request.check_paths();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).expect("open out");
+    if !unseen {
+        eprintln!("out takes a search under mode 000 here: that part passed over");
+        return;
+    }
+    let error = checked.expect_err("a stat that fails");
+    assert!(
+        matches!(&error, FormatError::Io { path, source }
+            if *path == through && source.kind() == ErrorKind::PermissionDenied),
+        "{error:?}"
+    );
 }
 
 /// `Request::is_result` tells the result's entry, `out/result.json` beside the request, in each

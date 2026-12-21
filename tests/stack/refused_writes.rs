@@ -451,9 +451,13 @@ async fn other_bytes_at_an_instructions_name_fail_the_assignment_at_once() {
 /// and the reply waits for the directory. `request` ends at status 3 inside the deadline and its
 /// 12 seconds, says that the update is open and names the result's path; with the directory open
 /// again, the reply's next try writes the result, which reads `failed` at `assignment`, and a
-/// second `request` of the file starts nothing and says so. No line of either holds the engine's
+/// second `request` of the file starts nothing and says so. With the result then removed, as a
+/// caller who clears the path to ask again leaves it, nothing stands at the result's path and no
+/// runs of the id stand, and a third `request` of the file starts nothing by the engine's word
+/// alone and says how the update of its id ended. No line of any of them holds the engine's
 /// words. By the engine's spacing the case takes near 19 seconds. Rejects a `request` that waits
-/// for its reply with no end.
+/// for its reply with no end, and one that starts the update of an id again once its first
+/// update has closed, which runs the change a second time.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn request_ends_at_status_3_over_an_update_that_is_open_and_names_its_result() {
@@ -513,7 +517,26 @@ async fn request_ends_at_status_3_over_an_update_that_is_open_and_names_its_resu
         path.display()
     );
     assert!(told_again.contains(&ended), "{told_again}");
-    for line in told.lines().chain(told_again.lines()) {
+    fs::remove_file(&path).expect("remove the result");
+    let third = case
+        .start("request-third", &["request", file])
+        .wait(until)
+        .await;
+    let told_third = said(&case, "request-third.log");
+    assert_eq!(
+        third.code(),
+        Some(1),
+        "the third request said {told_third:?}"
+    );
+    let held = format!(
+        "request {id}: the namespace holds an update of this id, so this request starts nothing; \
+         the update of this id ended with no result: nothing stands at {}",
+        path.display()
+    );
+    assert!(told_third.contains(&held), "{told_third}");
+    assert!(!path.exists(), "a second update of the id wrote a result");
+    let lines = told.lines().chain(told_again.lines());
+    for line in lines.chain(told_third.lines()) {
         assert!(
             !line.contains("Workflow") && !line.contains("Activity"),
             "{line}"

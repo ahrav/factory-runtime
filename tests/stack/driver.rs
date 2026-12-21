@@ -110,16 +110,18 @@ fn answer_and_timer_in_one_task(events: &[HistoryEvent]) -> bool {
 /// the worker starts ahead of the duty's deadline. The first is the holder's alone among them, so
 /// the update completes in the owner's name, with the owner's instruction laid in that first
 /// task; the record names two timers and four activities on the way, and the history starts each
-/// once, under a request's deadline that leaves an attempt its time: 70 seconds an attempt of
-/// the application and of the verification, 60 of the laying and of the reply; no count of
-/// attempts and one spacing, 1 second doubling to 30, for every one; the laying's tries bound to
-/// the duty's deadline, the application's and the verification's to the request's, counted from
-/// the task that starts each, and none for the reply. Rejects a driver that keeps the first or
-/// the last answer of a task, one whose signal hands its answer to the record ahead of the
-/// record's first actions, which lays no instruction, one that starts a named action again in a
-/// later step, one that cancels the duty's timer in the task that started it, which leaves one
-/// timer in the history, an activity started under a count of attempts, and a bound counted from
-/// another moment than the record's. The applier waits for the instruction to stand
+/// once, under deadlines that leave each attempt its time, the duty's of 70 seconds and the
+/// request's of 120: 70 seconds an attempt of the application and of the verification, 60 of
+/// the laying and of the reply; no count of attempts and one spacing, 1 second doubling to 30,
+/// for every one; the laying's tries bound to the duty's deadline, the application's and the
+/// verification's to the request's, counted from the task that starts each, and none for the
+/// reply. Rejects a driver that keeps the first or the last answer of a task, one whose signal
+/// hands its answer to the record ahead of the record's first actions, which lays no
+/// instruction, one that starts a named action again in a later step, one that cancels the
+/// duty's timer in the task that started it, which leaves one timer in the history, an activity
+/// started under a count of attempts, a bound counted from another moment than the record's,
+/// and a laying whose attempt asks for another time than 60 seconds, which a duty's deadline of
+/// 20 seconds cut to itself and hid. The applier waits for the instruction to stand
 /// ([`super::held_path::laid_first`]), so that the reply comes behind the laying's look at the
 /// result's path.
 #[tokio::test]
@@ -127,7 +129,7 @@ fn answer_and_timer_in_one_task(events: &[HistoryEvent]) -> bool {
 async fn the_owners_answer_among_three_in_the_first_task_counts_and_each_action_starts_once() {
     let id = "three-answers";
     let applier = super::held_path::laid_first("exec sh apply.sh \"$1\" \"$2\"\n");
-    let mut case = Case::without_worker(Some(&request(id, 20, 120)), Some(&applier)).await;
+    let mut case = Case::without_worker(Some(&request(id, 70, 120)), Some(&applier)).await;
     let (duty, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;
@@ -192,10 +194,8 @@ async fn the_owners_answer_among_three_in_the_first_task_counts_and_each_action_
             panic!("{activity} did not start once: {started:?}");
         };
         let options = (start.attempt, start.attempts, start.spacing);
-        // The engine cuts an attempt's timeout to the bound where the bound is the shorter, as
-        // the laying's 20 seconds are.
-        let asked = Duration::from_secs(attempt);
-        let attempt = Some(start.bound.map_or(asked, |bound| asked.min(bound)));
+        // Each bound is longer than its attempt, so the engine cuts no attempt's timeout to it.
+        let attempt = Some(Duration::from_secs(attempt));
         assert_eq!(options, (attempt, 0, spacing), "{activity}: {start:?}");
         let ends = start.bound.map(|bound| start.task_at + bound);
         assert_eq!(ends, due, "{activity}: {start:?}");
