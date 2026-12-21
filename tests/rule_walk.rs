@@ -26,8 +26,8 @@
 //! an unsettled move, P9 over each stretch with no outside event (a lead's joining ends none), and
 //! P7 against the whole world's duties and moves. Each key's names here are its own, so the gate's
 //! reading of another key's names stands in the stated worlds of `tests/rule.rs` alone. No duty's
-//! own record reads a lead past `held_at_most` by the rule's
-//! moves alone. The walk fails where either key counts no transfer or no ask, and where it counts
+//! own record reads a lead past `held_at_most` by the rule's moves alone. The walk fails where
+//! either key counts no transfer or no ask, and where it counts
 //! no retirement by spare, none by spare behind a transfer off the leaving lead with
 //! `spare_seconds` above 0, none by a lowered bound, none behind a removed entry, no refused move,
 //! no unknown move or no quiet evaluation.

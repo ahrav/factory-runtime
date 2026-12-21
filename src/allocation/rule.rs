@@ -112,7 +112,7 @@ pub struct Ruling {
 /// limit, the rule first marks, where the bound fell below the one it last used, the asked leads
 /// above the bound in joining order, and keeps a mark while its lead stays above the bound. Spare
 /// holds where the key has an asked lead, each lead ahead of the last asked one counts at most
-/// `held_at_most` duties or counts only work that ends where it stands (held, `may_move` false and
+/// `held_at_most` duties or counts only work that stays where it stands (held, `may_move` false and
 /// no move), and the last asked lead's duties fit the room of the serving leads ahead; once it has
 /// lasted `spare_seconds` from `kept.spare_since`, or from `at` where none stands, the last asked
 /// lead is leaving. A duty is independent where `may_move` holds and no move of it is unsettled.

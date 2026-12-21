@@ -4,14 +4,16 @@
 //! marks. No stack and no record: each world is the rule's inputs as a record would give them.
 //!
 //! Rejects a move of a duty that may not move, a move into room an unsettled move holds, a leaving
-//! lead that stays leaving once spare breaks, the oldest duty moved where the newest waits, a
-//! successor tried last, an ask sized on every waiting duty, an ask past `leads_at_most`, a
-//! changed limit that binds only later, a leaving lead that serves again on its own moves, a later
-//! asked lead that leaves on room no transfer can use, a duty counted twice across its move, a
-//! duty moved twice with no outside event, a lead that a lowered bound marks kept or dropped
-//! wrongly, a factory's lead joining past the bound read as a lowering, a tie taken in the order
-//! of the listing, a retirement while another key's duty names the lead, and answered work that
-//! keeps an empty asked lead for as long as it lasts.
+//! lead that stays leaving once spare breaks, the oldest duty moved where the newest waits, the
+//! newest or the oldest taken by id ahead of acceptance, a successor tried last or first, the
+//! factory's leads joined by name ahead of the moment first read, an ask sized on every waiting
+//! duty, an ask past `leads_at_most`, a changed limit that binds only later, a leaving lead that
+//! serves again on its own moves, a later asked lead that leaves on room no transfer can use, a
+//! duty counted twice across its move, a duty moved twice with no outside event, a lead that a
+//! lowered bound marks kept or dropped wrongly, a factory's lead joining past the bound read as a
+//! lowering, a tie taken in the order of the listing, a retirement while another key's duty names
+//! the lead, retirements with the first asked first, answered work that keeps an empty asked lead
+//! for as long as it lasts, and a `moving` duty read as work that stays.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1008,14 +1010,39 @@ fn the_leads_the_factory_named_join_by_the_moment_first_read_not_by_name() {
 }
 
 #[test]
+fn the_key_s_waiting_duties_are_placed_oldest_accepted_first_whatever_their_ids() {
+    let leads = vec![named("ada", 1), named("lin", 2), asked(1, Some("nia"))];
+    let duties = vec![
+        duty("d3", 1, "ada", 1),
+        duty("d2", 3, "ada", 1),
+        duty("d4", 2, "lin", 2),
+        duty("d1", 4, "lin", 2),
+    ];
+    let world = World::new(Some(limit(3, 1, 2)), leads, duties);
+    // ada and lin count 2 against 1 each: ada's newest, d2 (accepted at 3), and lin's, d1
+    // (accepted at 4), wait. d2 is the older and takes nia's one place; d1 finds none. No ask
+    // with 3 leads against 3. Spare: ada counts 2.
+    let expected = Ruling {
+        transfers: vec![moving("d2", "ada", "nia", 1)],
+        ask: 0,
+        retirements: vec![],
+        spare: false,
+        leaving: vec![],
+        waiting: Some(1),
+        bound: Some(3),
+        marked: vec![],
+    };
+    assert_eq!(world.rule(), expected);
+}
+
+#[test]
 fn a_moving_duty_with_no_move_of_the_allocation_is_no_work_that_stays_ahead() {
     let leads = vec![named("ada", 1), asked(1, Some("nia"))];
-    // d2 reads `moving` at ada, where a handoff's install has not returned; no move of the
-    // allocation names it.
-    let duties = vec![
-        answered(duty("d1", 1, "ada", 1)),
-        in_move("d2", 2, "ada", 2),
-    ];
+    // d2's own deadline handed it to ada, its successor, whose install has not returned: it reads
+    // `moving` at ada, and no move of the allocation names it.
+    let mut d2 = in_move("d2", 2, "ada", 2);
+    (d2.cause, d2.successor) = (Some("deadline".to_owned()), Some("ada".to_owned()));
+    let duties = vec![answered(duty("d1", 1, "ada", 1)), d2];
     let world = World::new(Some(limit(2, 1, 0)), leads, duties);
     // ada counts 2 against 1, and d2 is not `held`: not all ada counts stays there, so spare does
     // not hold and nia, empty, neither leaves nor retires. Neither duty may move.
