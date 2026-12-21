@@ -83,7 +83,8 @@ now() {
 }
 
 # start_of prints the start of the process $1, in clock ticks since boot, where /proc holds it.
-# A process id and its start name one process, since an id taken again starts later.
+# A process id and its start name one process, since an id taken again starts later, at the
+# least a clock tick behind a process that has started, ended and been reaped.
 start_of() {
     local stat
     { read -r stat </proc/"$1"/stat; } 2>/dev/null || return 1
@@ -126,17 +127,21 @@ stands() {
 # stop signals $2, the job $1's process id or process group, while it stands: TERM, then KILL
 # once STOP_WAIT_SECONDS have passed. Where the job runs and no group of its id stands yet, as
 # ahead of its setsid, the signal goes to its process id. $3 is the job's start, which holds
-# every signal and the wait to that job; a job that the kernel holds no more takes no wait.
+# every signal to that job. Once a probe finds the job ended, the stop sends nothing more, so a
+# group that takes the id later goes unsignalled. It waits for no job: the shell's job table can
+# list one that the shell has reaped, and a wait on it would not end; run has waited for its job,
+# and the cleanup's shell exits behind it.
 stop() {
     local deadline=$(($(now) + STOP_WAIT_SECONDS)) name
     for name in TERM KILL; do
-        ! stands "$1" "$2" "$3" || kill -"$name" -- "$2" 2>/dev/null ||
+        stands "$1" "$2" "$3" || return 0
+        kill -"$name" -- "$2" 2>/dev/null ||
             ! running "$1" "$3" || kill -"$name" -- "$1" 2>/dev/null || true
-        while [ "$name" = TERM ] && stands "$1" "$2" "$3" && [ "$(now)" -lt "$deadline" ]; do
+        while [ "$name" = TERM ] && [ "$(now)" -lt "$deadline" ]; do
+            stands "$1" "$2" "$3" || return 0
             sleep 0.5
         done
     done
-    ! running "$1" "$3" || wait "$1" 2>/dev/null || true
 }
 
 # A postmaster runs in its data directory, so postmaster_running rejects a stale process id whose
