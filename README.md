@@ -107,9 +107,46 @@ permissions and at the paths the request names, so its Temporal server admits tr
 alone. The local stack that `./check.sh` starts authenticates no client. The worker and the
 example's scripts act in the directories a request names with the worker's own permissions, so
 those directories are writable by the worker's user and by parties it trusts alone; a
-shared-writable directory is no place for a request, as [docs/TRUST.md](docs/TRUST.md) states. An
-update's files are written to survive a killed process; what a loss of power leaves of the
-evidence a result names and of an instruction's name is outside this increment.
+shared-writable directory is no place for a request, as [docs/TRUST.md](docs/TRUST.md) states.
+
+An update's files are written to survive a killed process. Behind a loss of power the runtime
+holds to the least that `fsync(2)` promises: a file's content is durable once the file was synced,
+and a name once the directory that holds it was synced behind the name's creation, and a sync that
+returned 0 is taken as kept. Four things are kept apart here: that a file is visible; that an
+activity's end acknowledged it to the worker; that the engine's history holds that end; and that
+the file is reachable behind a loss of power under that model. Each end an activity reports stands
+behind the syncs of what it asserts, ahead of the activity's return: a stage's evidence, then each
+directory from its attempt's up to the result's; each directory from `assignments` up to the
+result's, then the laid instruction and its directory; the result and its directory. A stage whose
+command leaves its evidence as a symbolic link fails its attempt ahead of every sync, since the
+walk reaches the link's name alone. The example's verifier syncs the dashboard's content ahead of
+its one read of it. So where every directory on the result's path stood, durable, ahead of the
+update, each file an end names is reachable behind a loss of power under the model.
+
+What is not held: no test cuts power, so the tests show the order of the calls, and the model is
+taken on trust for the host's file system and disk. A write that a loss of power cuts inside one
+call can leave part of its bytes; no end names such a file, since each end comes behind the sync
+that follows the write. A sync that fails fails its attempt with an error that names the path,
+and that failure names no file as its end; it can leave its file visible, with its durability
+unconfirmed, and a later sync of the same file or directory that returns 0, by an equal retry or
+a stage's next attempt, is taken as kept by the model, though Linux does not promise it. The
+stage's own rule decides a further attempt: in a new attempt's directory for a stage, and by the
+equal retry for an instruction or the result. A reply whose attempts all fail ends the update with
+no reply that was acknowledged, and `request` ends above status 0; a result file may stand that no
+end reported. Where the runtime creates a directory at or above the result's, that directory's name
+is durable once an attempt that synced its level has ended with success. It stays open where the
+creating attempt failed or was killed ahead of that walk or at a sync in it, and while a stage
+that created it has not reached its walk: a later attempt finds the directory standing and cannot
+tell, so the files below it, the result among them, can be unreachable behind a loss of power. A
+directory on the result's path that another update of the runtime makes while this one runs, by a
+laying, a stage or a result's writing, is open until that update's walk has ended with success,
+and an update that finds it standing cannot tell; so two requests that share a directory the
+runtime would have to make are covered only where the caller made it, and synced its parent,
+ahead of both. A caller that needs the promise makes the result's directory ahead of the request
+and syncs the parent of each level it made, up to a directory whose name is durable already; no
+update of the runtime syncs the name of a directory that stood ahead of it, so an update that ends
+there does not stand in for that sync, and the name of a directory that stood ahead of the update
+is the caller's.
 
 The live step stays outstanding. A live update needs a dashboard of a running factory as its
 target, an applier and a verifier for that dashboard, and the adopting factory's grant of one live
@@ -230,7 +267,7 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
   the verification with the directory of its evidence, and the reply with the result's file.
 - `instructions`: each instruction that stands: to whom, its version, its file and when it was
   laid. A laying that ends behind an answer that counted in an earlier task, or behind the
-  handoff or a transfer, is left to run and stands in no entry.
+  handoff or a transfer of an earlier task, is left to run and stands in no entry; one that ends in that task is listed.
 - `answers`: each answer the update read: the name and the version it named where it named
   them, when, and `counted`, or `refused` with the reason.
 - `actions`: each install, application and read of the verifier the workflow starts, each one
@@ -308,9 +345,13 @@ The prerequisites of `./check.sh`:
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql17-server` and `postgresql17-contrib`).
 - `git`, for the test that the tree holds no Python and the test of the commit hook.
-- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`, `sed`, `grep`, and `setsid` and `flock`
-  (util-linux), and network access to crates.io and to the server's release archive on
-  github.com.
+- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `sync` (GNU coreutils 8.24 or later, the first
+  release whose `sync FILE` syncs the named file and reports its failure; the example's verifier
+  runs it; an older `sync` ignores its operand: a run of a distribution's build of 8.22 on Linux
+  arm64 printed `ignoring all arguments`, called `sync(2)`, a sync of every file system, and no
+  `fsync(2)`, and ended at status 0 for an operand that does not exist as well), `awk`, `sed`,
+  `grep`, and `setsid` and `flock` (util-linux), and network access to crates.io and to the
+  server's release archive on github.com.
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
 runtime and no system service. It reads `TMPDIR` for its scratch directory, a path of the

@@ -28,8 +28,8 @@
 #
 # An append removes no line that another writer added. A kill between the store and the append
 # leaves the dashboard as it was, under the stored version. A last line with no newline that
-# ends with no marker and is a prefix of the request's line is an append that a kill cut: the
-# next application completes it in place.
+# ends with no marker, holds more than "- " and is a prefix of the request's line is an append
+# that a kill cut: the next application completes it in place.
 set -eu
 
 instruction=$1
@@ -133,15 +133,18 @@ fi
 # A file whose last line has no newline gets one in the same printf as the line, so the line
 # stands on its own and no kill leaves the newline alone. The printf is the program, not the
 # builtin: bash's builtin flushes at each newline, so the newline would take a write of its own.
-# A last line with no newline that is a prefix of this run's line is what an append that a kill
-# cut leaves, and this run completes it in place, so no part of an earlier attempt's line stands
-# beside this one (panel finding C31).
+# A last line with no newline that holds more than "- " and is a prefix of this run's line is what
+# an append that a kill cut leaves, and this run completes it in place, so no part of an earlier
+# attempt's line stands beside this one (panel finding C31).
 last=$(tail -c 1 "$dashboard")
 line="- $change $marker"
 cut=
 if [ -n "$last" ]; then
     unended=$(awk 'END { print }' "$dashboard")
-    case $line in "$unended"*) cut=${line#"$unended"} ;; esac
+    case $unended in "- "?*)
+        case $line in "$unended"*) cut=${line#"$unended"} ;; esac
+        ;;
+    esac
 fi
 if [ -n "$cut" ]; then
     env printf '%s\n' "$cut" >>"$dashboard"
