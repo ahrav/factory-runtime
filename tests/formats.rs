@@ -4,7 +4,9 @@
 mod common;
 
 use common::{example, TempDir};
-use factory_runtime::update::{FormatError, Outcome, Request, RequestFile, Stage, UpdateResult};
+use factory_runtime::update::{
+    FormatError, Holders, Holding, Outcome, Request, RequestFile, Stage, UpdateResult,
+};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -12,6 +14,8 @@ use std::path::{Path, PathBuf};
 const REQUEST: &str = r#"{
   "version": 0,
   "id": "update-7",
+  "scope": "reports",
+  "responsibility": "nightly-board",
   "target": "board",
   "change": "Add a row for the nightly run",
   "owner": "mira",
@@ -58,8 +62,13 @@ fn the_shipped_request_reads_to_its_written_fields() {
         request.change(),
         "Show the count of builds that passed this week"
     );
-    assert_eq!(request.owner(), "ada");
-    assert_eq!(request.successor(), "lin");
+    assert_eq!(request.scope(), "dashboards");
+    assert_eq!(request.responsibility(), "build-report");
+    let pair = request.pair().expect("the shipped request names its pair");
+    assert_eq!(
+        (pair.owner.as_str(), pair.successor.as_str()),
+        ("ada", "lin")
+    );
     assert_eq!(request.duty_deadline_seconds(), 20);
     assert_eq!(request.deadline_seconds(), 120);
     assert_eq!(request.result(), example("result.json"));
@@ -196,7 +205,7 @@ fn a_request_outside_the_rules_is_refused_by_the_field_name() {
             edited(
                 REQUEST,
                 r#""version": 0,"#,
-                "\"version\": 1,\n  \"scope\": \"ops\",",
+                "\"version\": 1,\n  \"region\": \"ops\",",
             ),
             "version",
         ),
@@ -337,7 +346,7 @@ fn a_request_outside_the_rules_is_refused_by_the_field_name() {
             edited(
                 REQUEST,
                 r#""version": 0,"#,
-                "\"version\": 1,\n  \"scope\": 1e400,",
+                "\"version\": 1,\n  \"region\": 1e400,",
             ),
             "version",
         ),
@@ -1549,11 +1558,14 @@ fn each_fixture_of_the_contract_reads_as_its_place_says() {
         );
     }
 
-    // (the id's bytes, the duty's deadline, the request's deadline) of each accepted request.
+    // (the id's bytes, the duty's deadline, the request's deadline, the owner of its pair) of
+    // each accepted request; each names the address of scope `dashboards` and responsibility
+    // `build-report`, and a pair's successor is `lin`.
     let requests = [
-        ("absolute-paths", 18, 20, 120),
-        ("at-the-bounds", 200, 0, 3_153_600_000),
-        ("fields-in-another-order", 18, 20, 120),
+        ("absolute-paths", 18, 20, 120, Some("ada")),
+        ("at-the-bounds", 200, 0, 3_153_600_000, Some("ada")),
+        ("fields-in-another-order", 18, 20, 120, Some("ada")),
+        ("no-pair", 18, 20, 120, None),
     ];
     let accepted = fixtures("request", "accepted");
     assert_eq!(
@@ -1561,7 +1573,7 @@ fn each_fixture_of_the_contract_reads_as_its_place_says() {
         requests.len(),
         "each accepted request has its values here"
     );
-    for (case, id_bytes, duty, deadline) in requests {
+    for (case, id_bytes, duty, deadline, owner) in requests {
         let read = Request::read(&accepted.join(format!("{case}.json"))).expect(case);
         let values = (
             read.id().len(),
@@ -1569,6 +1581,12 @@ fn each_fixture_of_the_contract_reads_as_its_place_says() {
             read.deadline_seconds(),
         );
         assert_eq!(values, (id_bytes, duty, deadline), "{case}");
+        let address = (read.scope(), read.responsibility());
+        assert_eq!(address, ("dashboards", "build-report"), "{case}");
+        let pair = read
+            .pair()
+            .map(|pair| (pair.owner.as_str(), pair.successor.as_str()));
+        assert_eq!(pair, owner.map(|owner| (owner, "lin")), "{case}");
     }
     let absolute = Request::read(&accepted.join("absolute-paths.json")).unwrap();
     assert_eq!(absolute.target(), Path::new("/srv/dashboards/builds"));
@@ -1590,5 +1608,238 @@ fn each_fixture_of_the_contract_reads_as_its_place_says() {
                 path.display()
             );
         }
+    }
+}
+
+/// The lines of `REQUEST` that the address and the pair stand on.
+const SCOPE: &str = "  \"scope\": \"reports\",\n";
+const RESPONSIBILITY: &str = "  \"responsibility\": \"nightly-board\",\n";
+const OWNER: &str = "  \"owner\": \"mira\",\n";
+const SUCCESSOR: &str = "  \"successor\": \"tomas\",\n";
+
+/// Group 1, the request's address (the parent's D8): a request names `scope` and
+/// `responsibility`, with its pair or with none; a missing `scope` or `responsibility`, half a
+/// pair, and another version also on a request with no pair, are each refused by the field's
+/// name. Rejects an address that is optional, and half a pair completed from a default.
+#[test]
+fn a_request_names_its_address_with_its_pair_or_with_none() {
+    let dir = TempDir::new();
+    let paired = Request::read(&dir.write("request.json", REQUEST)).expect("the request reads");
+    assert_eq!(
+        (paired.scope(), paired.responsibility()),
+        ("reports", "nightly-board")
+    );
+    let pair = Holding {
+        owner: "mira".to_owned(),
+        successor: "tomas".to_owned(),
+    };
+    assert_eq!(paired.pair(), Some(&pair));
+    let unpaired = edited(&edited(REQUEST, OWNER, ""), SUCCESSOR, "");
+    let alone = Request::read(&dir.write("request.json", &unpaired)).expect("no pair reads");
+    assert_eq!(
+        (alone.scope(), alone.responsibility(), alone.pair()),
+        ("reports", "nightly-board", None)
+    );
+    let cases = [
+        ("no scope", edited(REQUEST, SCOPE, ""), "scope"),
+        (
+            "no responsibility",
+            edited(REQUEST, RESPONSIBILITY, ""),
+            "responsibility",
+        ),
+        (
+            "an owner alone",
+            edited(REQUEST, SUCCESSOR, ""),
+            "successor",
+        ),
+        ("a successor alone", edited(REQUEST, OWNER, ""), "owner"),
+        (
+            "version 1 with no pair",
+            edited(&unpaired, r#""version": 0"#, r#""version": 1"#),
+            "version",
+        ),
+        (
+            "a scope that is no id",
+            edited(REQUEST, r#""reports""#, r#""re/ports""#),
+            "scope",
+        ),
+        (
+            "a responsibility that is no id",
+            edited(REQUEST, r#""nightly-board""#, r#""nightly board""#),
+            "responsibility",
+        ),
+    ];
+    for (case, text, field) in cases {
+        let error = Request::read(&dir.write("request.json", &text)).expect_err(case);
+        assert_refused(error, field, case);
+    }
+}
+
+const HOLDERS: &str = r#"{
+  "version": 0,
+  "holders": [
+    {
+      "scope": "reports",
+      "responsibility": "nightly-board",
+      "owner": "noor",
+      "successor": "sol"
+    },
+    {
+      "scope": "reports",
+      "responsibility": "weekly-board",
+      "owner": "kai",
+      "successor": "noor"
+    }
+  ]
+}
+"#;
+
+/// Group 2, the holders file: a file with two addresses reads, and each address gives its own
+/// holding and no other. Rejects a lookup by scope alone.
+#[test]
+fn a_holders_file_with_two_addresses_reads_to_each_holding() {
+    let dir = TempDir::new();
+    let holders = Holders::read(&dir.write("holders.json", HOLDERS)).expect("the file reads");
+    let holding = |owner: &str, successor: &str| Holding {
+        owner: owner.to_owned(),
+        successor: successor.to_owned(),
+    };
+    let found = |scope, responsibility| holders.holding(scope, responsibility).cloned();
+    assert_eq!(
+        found("reports", "nightly-board"),
+        Some(holding("noor", "sol"))
+    );
+    assert_eq!(
+        found("reports", "weekly-board"),
+        Some(holding("kai", "noor"))
+    );
+    assert_eq!(found("reports", "monthly-board"), None);
+    assert_eq!(found("nightly-board", "reports"), None);
+    let missing = dir.path().join("missing.json");
+    let error = Holders::read(&missing).expect_err("no file");
+    assert!(
+        matches!(&error, FormatError::Io { path, .. } if *path == missing),
+        "{error:?}"
+    );
+}
+
+/// Group 2: a holders file is read by the request's rules, each refusal by the field's name, an
+/// entry's field by its place: another version, an unknown field, an address that stands
+/// twice, a name that is no id and a successor equal to its owner among them. Rejects a file
+/// read by looser rules than a request.
+#[test]
+fn a_holders_file_outside_the_rules_is_refused_by_the_field_name() {
+    let cases = [
+        (
+            "another version",
+            edited(HOLDERS, r#""version": 0"#, r#""version": 1"#),
+            "version",
+        ),
+        (
+            "no version",
+            edited(HOLDERS, "\"version\": 0,\n", ""),
+            "version",
+        ),
+        (
+            "another version beside an unknown field",
+            edited(
+                HOLDERS,
+                r#""version": 0,"#,
+                "\"version\": 1,\n  \"spare\": 1,",
+            ),
+            "version",
+        ),
+        (
+            "an unknown field",
+            edited(
+                HOLDERS,
+                r#""version": 0,"#,
+                "\"version\": 0,\n  \"spare\": 1,",
+            ),
+            "spare",
+        ),
+        (
+            "a repeated field",
+            edited(
+                HOLDERS,
+                r#""version": 0,"#,
+                "\"version\": 0,\n  \"holders\": [],",
+            ),
+            "holders",
+        ),
+        ("no holders", r#"{"version": 0}"#.to_owned(), "holders"),
+        (
+            "holders that are no list",
+            r#"{"version": 0, "holders": {}}"#.to_owned(),
+            "holders",
+        ),
+        (
+            "an entry that is no object",
+            r#"{"version": 0, "holders": ["noor"]}"#.to_owned(),
+            "holders[0]",
+        ),
+        (
+            "an unknown field of an entry",
+            edited(
+                HOLDERS,
+                r#""owner": "kai","#,
+                "\"owner\": \"kai\", \"spare\": 1,",
+            ),
+            "holders[1].spare",
+        ),
+        (
+            "a repeated field of an entry",
+            edited(
+                HOLDERS,
+                r#""owner": "noor","#,
+                r#""owner": "noor", "owner": "kai","#,
+            ),
+            "holders[0].owner",
+        ),
+        (
+            "an entry with no successor",
+            edited(HOLDERS, ",\n      \"successor\": \"sol\"", ""),
+            "holders[0].successor",
+        ),
+        (
+            "an address that stands twice",
+            edited(HOLDERS, r#""weekly-board""#, r#""nightly-board""#),
+            "holders[1].responsibility",
+        ),
+        (
+            "an owner that is no id",
+            edited(HOLDERS, r#""owner": "noor""#, r#""owner": "../noor""#),
+            "holders[0].owner",
+        ),
+        (
+            "a scope that is no id",
+            edited(HOLDERS, r#""reports""#, r#""""#),
+            "holders[0].scope",
+        ),
+        (
+            "a scope that holds a character no id holds",
+            edited(HOLDERS, r#""reports""#, r#""re/ports""#),
+            "holders[0].scope",
+        ),
+        (
+            "a responsibility that is no id",
+            edited(HOLDERS, r#""weekly-board""#, r#""weekly board""#),
+            "holders[1].responsibility",
+        ),
+        (
+            "a successor that is no id",
+            edited(HOLDERS, r#""successor": "sol""#, r#""successor": "s.ol""#),
+            "holders[0].successor",
+        ),
+        (
+            "a successor equal to its owner",
+            edited(HOLDERS, r#""successor": "sol""#, r#""successor": "noor""#),
+            "holders[0].successor",
+        ),
+    ];
+    let dir = TempDir::new();
+    for (case, text, field) in cases {
+        let error = Holders::read(&dir.write("holders.json", &text)).expect_err(case);
+        assert_refused(error, field, case);
     }
 }

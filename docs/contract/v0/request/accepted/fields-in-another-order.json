@@ -6,6 +6,8 @@
   "owner": "ada",
   "change": "Show the count of builds that passed this week",
   "target": "dashboard",
+  "responsibility": "build-report",
+  "scope": "dashboards",
   "id": "dashboard-update-1",
   "version": 0
 }
