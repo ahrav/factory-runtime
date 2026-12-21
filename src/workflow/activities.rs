@@ -774,7 +774,8 @@ mod tests {
     /// the runner stopped behind its evidence, and a passed run whose worker died behind its
     /// exit 0 each leave the next attempt to run, and it passes. The first two run here and are
     /// tried again; the last two are laid by hand as the stopped run and the dead worker leave
-    /// them: evidence and a log, and for the passed run its status 0. Rejects a count of the
+    /// them: evidence, a log and an empty mark, and for the passed run its mark `0 evidence`.
+    /// Rejects a count of the
     /// directories that hold evidence, which ends the verification `failed` over a verifier that
     /// passed (the pre-PR gate's finding on the count of judged runs), and a count of every
     /// failed run that left evidence, which ends it over a verifier that was killed.
@@ -786,6 +787,7 @@ mod tests {
             Laid(Option<&'static str>),
         }
         let dir = std::env::temp_dir().join(format!("factory-runtime-mark-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
         let thirds = [
             Third::Unsynced,
             Third::Killed,
@@ -795,7 +797,7 @@ mod tests {
         let mut ends = Vec::new();
         for (n, third) in thirds.into_iter().enumerate() {
             let dir = dir.join(n.to_string());
-            fs::create_dir_all(&dir).unwrap();
+            fs::create_dir(&dir).unwrap();
             let request = request_in(&dir, "result.json");
             for _ in 0..2 {
                 verification(&noted(&dir, 1), &request).expect_err("a no");
