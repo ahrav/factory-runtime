@@ -494,7 +494,8 @@ fn checker(w: &World, key: u8) -> Expected {
     };
     let t = Tally { w, key, h };
     // Toward a lowered bound a lead the factory named counts only where it holds an open duty that
-    // no unsettled move takes off it; a move toward it counts nothing.
+    // no unsettled move takes off it; a move toward it counts nothing. P6's "above a lowered
+    // `leads_at_most`" is read by this count.
     let stays = |l: Who| t.tally(|d| d.told.holder == l && t.counts_at(d) == l) > 0;
     let counted = |l: &&Who| number(l).is_some() || stays(**l);
     let above = |n: u32| {

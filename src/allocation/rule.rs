@@ -116,9 +116,9 @@ pub struct Ruling {
 /// limit, the rule first marks, where the bound fell below the one it last used, the asked leads
 /// above the bound in joining order, and keeps a mark while its lead stays above the bound; toward
 /// the bound a lead the factory named counts only where it holds an open duty that no unsettled
-/// move takes off it, a move toward it counting nothing, while the ask's budget counts every lead
-/// of the key. Spare
-/// holds where the key has an asked lead, each lead ahead of the last asked one counts at most
+/// move takes off it, a move toward it counting nothing, and P6's "above a lowered `leads_at_most`"
+/// is read by this count, while the ask's budget counts every lead of the key. Spare holds where
+/// the key has an asked lead, each lead ahead of the last asked one counts at most
 /// `held_at_most` duties or counts only work that stays where it stands (held, `may_move` false and
 /// no move), and the last asked lead's duties fit the room of the serving leads ahead; once it has
 /// lasted `spare_seconds` from `kept.spare_since`, or from `at` where none stands, the last asked
