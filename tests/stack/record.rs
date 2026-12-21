@@ -201,8 +201,29 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
     let handoff = serde_json::json!({ "version": 2, "holder": "lin", "cause": "deadline" });
     let taken = successor["versions"].as_array().expect("the versions");
     let mut fields = taken[1].clone();
-    fields.as_object_mut().expect("an object").remove("at");
+    let fields_of = fields.as_object_mut().expect("an object");
+    fields_of.remove("at");
+    let installed = fields_of
+        .remove("installed_at")
+        .expect("the install's return");
     assert_eq!((taken[0].clone(), fields), (versions[0].clone(), handoff));
+    let install = &successor["actions"][0];
+    assert_eq!(
+        (&install["kind"], &install["outcome"]),
+        (&"install".into(), &"completed".into())
+    );
+    assert_eq!(install["ended_at"], installed);
+    assert_eq!(
+        (&install["holder"], &install["version"]),
+        (&"lin".into(), &2.into())
+    );
+    let evidence = PathBuf::from(
+        install["evidence"]
+            .as_str()
+            .expect("the install's evidence"),
+    );
+    assert!(evidence.starts_with(case.path(&format!("runs/{id}/install"))));
+    assert!(evidence.is_file(), "{} does not stand", evidence.display());
     instruction(&case, &successor, ("ada", 1), id);
     instruction(&case, &successor, ("lin", 2), id);
     let awaited = serde_json::json!({ "kind": "answer", "name": "lin" });
@@ -219,8 +240,9 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
     let written: Value = serde_json::from_str(&written).expect("the result is JSON");
     assert_eq!(closed["result"], written);
     let actions = closed["actions"].as_array().expect("the actions");
-    assert_eq!(actions.len(), 2, "{closed}");
-    for (action, kind) in actions.iter().zip(["apply", "verify"]) {
+    assert_eq!(actions.len(), 3, "{closed}");
+    assert_eq!(actions[0], successor["actions"][0]);
+    for (action, kind) in actions[1..].iter().zip(["apply", "verify"]) {
         assert_eq!(action["kind"], kind);
         assert_eq!(action["holder"], "lin");
         assert_eq!(action["outcome"], "completed");
@@ -229,11 +251,11 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
         assert!(evidence.is_file(), "{} does not stand", evidence.display());
     }
     let revision = sha256(&case.path("dashboard/dashboard.md"));
-    assert_eq!(actions[1]["revision"], revision);
+    assert_eq!(actions[2]["revision"], revision);
     assert_eq!(closed["target_revision"], revision);
     // The verification's activity returned its evidence with both of the verifier's items.
     let read = json!({
-        "evidence": actions[1]["evidence"], "revision": revision, "found": "present",
+        "evidence": actions[2]["evidence"], "revision": revision, "found": "present",
     });
     let carried = carried(&case, id).await;
     assert!(

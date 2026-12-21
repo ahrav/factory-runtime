@@ -55,6 +55,13 @@ enum Op {
     },
     Append(String, Vec<u8>),
     Link(String, String),
+    /// A rename of the first name onto the second, which it may replace where `replace` holds:
+    /// two changes, the second name's and the first's.
+    Rename {
+        from: String,
+        to: String,
+        replace: bool,
+    },
     Remove(String),
     /// A sync, by `fdatasync` where `data` holds, which makes no entry durable.
     Sync {
@@ -66,7 +73,7 @@ enum Op {
 impl Op {
     fn paths(&self) -> Vec<&str> {
         match self {
-            Op::Link(from, to) => vec![from, to],
+            Op::Link(from, to) | Op::Rename { from, to, .. } => vec![from, to],
             Op::MakeDir(path)
             | Op::Open { path, .. }
             | Op::Append(path, _)
@@ -84,12 +91,15 @@ impl Op {
             | Op::Open {
                 path, create: true, ..
             }
-            | Op::Remove(path) => Some(path.clone()),
-            Op::Link(_, to) => Some(to.clone()),
-            _ => None,
+            | Op::Remove(path) => vec![path.clone()],
+            Op::Link(_, to) => vec![to.clone()],
+            Op::Rename { from, to, .. } => vec![from.clone(), to.clone()],
+            _ => Vec::new(),
         };
-        let syncs = |op: &Op, under: &Op| match (op, changed(under)) {
-            (Op::Sync { path, .. }, Some(name)) => !name.is_empty() && parent(&name) == *path,
+        let syncs = |op: &Op, under: &Op| match op {
+            Op::Sync { path, .. } => changed(under)
+                .iter()
+                .any(|name| !name.is_empty() && parent(name) == *path),
             _ => false,
         };
         let shared = self.paths().iter().any(|p| other.paths().contains(p));
@@ -303,6 +313,9 @@ fn placed(call: &Call, root: &str, count: usize) -> Result<Option<Op>, String> {
         "mkdir" | "unlink" | "rmdir" => vec![at("", arg(0))],
         "linkat" => vec![at(arg(0), arg(1)), at(arg(2), arg(3))],
         "link" => vec![at("", arg(0)), at("", arg(1))],
+        "renameat2" if !matches!(arg(4), "0" | "RENAME_NOREPLACE") => return unknown(call, root),
+        "renameat2" | "renameat" => vec![at(arg(0), arg(1)), at(arg(2), arg(3))],
+        "rename" => vec![at("", arg(0)), at("", arg(1))],
         "write" | "writev" | "fsync" | "fdatasync" => vec![fd_path(arg(0))],
         "copy_file_range" | "splice" => return into(call, arg(2), root),
         "sendfile" | "ftruncate" | "fallocate" | "sync_file_range" | "pwrite64" | "pwritev"
@@ -342,6 +355,11 @@ fn placed(call: &Call, root: &str, count: usize) -> Result<Option<Op>, String> {
         "mkdirat" | "mkdir" => Op::MakeDir(path),
         "unlinkat" | "unlink" | "rmdir" => Op::Remove(path),
         "linkat" | "link" => Op::Link(path, rel.remove(0)),
+        "renameat2" | "renameat" | "rename" => Op::Rename {
+            from: path,
+            to: rel.remove(0),
+            replace: arg(4) != "RENAME_NOREPLACE",
+        },
         "write" | "writev" => {
             let mut bytes = strings(arg(1));
             if arg(1).contains("\"...") || bytes.len() < count {
@@ -612,6 +630,22 @@ impl Model {
                 self.change(dir, name, Some(node));
                 format!("link {} {}", public(from), public(to))
             }
+            Op::Rename { from, to, replace } => {
+                let node = self.file(from)?;
+                let (dir, name, old) = self.entry(to)?;
+                match old {
+                    // A rename between two names of one file changes nothing.
+                    Some(old) if old == node => return Ok(None),
+                    Some(old) if !*replace || self.nodes[old].dir => {
+                        return Err(format!("a rename over {}", public(to)));
+                    }
+                    _ => {}
+                }
+                let (from_dir, from_name, _) = self.entry(from)?;
+                self.change(dir, name, Some(node));
+                self.change(from_dir, from_name, None);
+                format!("rename {} {}", public(from), public(to))
+            }
             Op::Remove(path) => {
                 let (dir, name, Some(_)) = self.entry(path)? else {
                     return Err(format!("a removal of nothing at {}", public(path)));
@@ -655,7 +689,8 @@ impl Model {
             path, cut: true, ..
         }
         | Op::Sync { path, .. }
-        | Op::Link(path, _)) = op
+        | Op::Link(path, _)
+        | Op::Rename { from: path, .. }) = op
         else {
             return None;
         };
@@ -904,6 +939,14 @@ impl Hand {
         self.line(format!("unlinkat(AT_FDCWD<{root}>, \"{name}\", 0) = 0"))
     }
 
+    /// A rename of `from` onto `to`, with the flags `flags` of `renameat2`.
+    pub fn rename(self, from: &str, to: &str, flags: &str) -> Hand {
+        let (root, from, to) = (self.at(""), hex(from), hex(to));
+        self.line(format!(
+            "renameat2(AT_FDCWD<{root}>, \"{from}\", AT_FDCWD<{root}>, \"{to}\", {flags}) = 0"
+        ))
+    }
+
     /// The runtime's publication of `text` at `name`, by the staging file `staging`, synced or
     /// not ahead of its link.
     pub fn publish(self, staging: &str, name: &str, text: &str, synced: bool) -> Hand {
@@ -1095,6 +1138,35 @@ mod tests {
         assert!(states.iter().all(|state| *state == after), "{states:?}");
     }
 
+    /// A staged file renamed onto a durable name, as the example's applier replaces its
+    /// dashboard: behind the rename and ahead of its directory's sync the name holds the old
+    /// file or the new one, and never none; behind the sync, the new one alone, and the staging
+    /// name is gone. Rejects a rename taken as a removal of the old name and a link, which loses
+    /// the name, and one that keeps the staging name or the old file behind the sync.
+    #[test]
+    fn a_rename_leaves_the_name_it_replaces_as_it_was_or_as_renamed() {
+        let before = tree_of(&[("d", Some("old"))]);
+        let after = tree_of(&[("d", Some("new"))]);
+        let staged = Hand::new(ROOT).make(".s").write(".s", "new").sync(".s");
+        let hand = staged.rename(".s", "d", "0").sync("");
+        let replayed = replay(&hand.text, ROOT, &before, &after, &[]).expect("it replays");
+        assert_eq!(replayed.steps[3], "rename .s d");
+        let states = |point: usize| -> BTreeSet<Option<Vec<u8>>> {
+            let states = replayed.points[point].iter();
+            let d = |&state: &usize| replayed.states[state].get("d").cloned().flatten();
+            states.map(d).collect()
+        };
+        let held = |text: &str| Some(text.as_bytes().to_vec());
+        let renamed = BTreeSet::from([held("old"), held("new")]);
+        assert_eq!(states(4), renamed);
+        let last = replayed.points[5].iter().map(|&s| &replayed.states[s]);
+        assert!(
+            last.clone().all(|state| *state == after),
+            "{:?}",
+            last.collect::<Vec<_>>()
+        );
+    }
+
     /// A write that another process's lines split is joined and placed where it returned; a
     /// failed call, a call outside the directory, an open that only reads and a copy out of the
     /// directory make no op. Rejects a parser that drops the split write, which leaves `f`
@@ -1185,8 +1257,8 @@ mod tests {
     /// A call that the directory as replayed so far cannot take ends the replay: the kernel
     /// would have failed it there, so the record lacks a call ahead of it. Each record below
     /// replays to the directory beside it where the model takes the call as it comes. Rejects a
-    /// model that makes or links over a name that stands, or removes, cuts, writes or syncs what
-    /// does not stand.
+    /// model that makes or links over a name that stands, or renames over one where the call
+    /// keeps it, or removes, cuts, writes or syncs what does not stand.
     #[test]
     fn the_replay_refuses_a_call_that_the_directory_cannot_take() {
         let d = [("d", None)];
@@ -1194,6 +1266,8 @@ mod tests {
         let hand = || Hand::new(ROOT);
         assert!(refusal(&hand().mkdir("d").text, &d, &d).contains("a directory made over d"));
         assert!(refusal(&hand().link("f", "g").text, &both, &both).contains("a link over g"));
+        let kept = hand().rename("f", "g", "RENAME_NOREPLACE").text;
+        assert!(refusal(&kept, &both, &[("g", Some(""))]).contains("a rename over g"));
         assert!(refusal(&hand().remove("f").text, &[], &[]).contains("a removal of nothing at f"));
         let cut = "1 openat(AT_FDCWD</u>, \"f\", O_WRONLY|O_TRUNC) = 3</u/f>\n";
         assert!(refusal(cut, &[], &[]).contains("an open of no file at f"));
@@ -1203,17 +1277,18 @@ mod tests {
     }
 
     /// The calls that the replay cannot account for are refused: an unknown call on the directory
-    /// (a rename, a cut by a relative path, a copy into it), a copy whose destination cannot be
-    /// placed, an `fdatasync` of a directory, calls that overlap (on one name, on a directory and
-    /// a name in it, a change around a sync, on one file under two names), a write whose bytes
-    /// the record cut, a call through a removed name, an operand that cannot be read, a call
-    /// whose return the record does not show, and a record that does not replay to the directory
-    /// behind it. The same calls outside the directory, a short write and a sync around a change
-    /// of another entry replay. Rejects a parser that drops what it does not know.
+    /// (an exchange of two names, a cut by a relative path, a copy into it), a copy whose
+    /// destination cannot be placed, an `fdatasync` of a directory, calls that overlap (on one
+    /// name, on a directory and a name in it, a change around a sync, on one file under two
+    /// names), a write whose bytes the record cut, a call through a removed name, an operand that
+    /// cannot be read, a call whose return the record does not show, and a record that does not
+    /// replay to the directory behind it. The same calls outside the directory, a short write and
+    /// a sync around a change of another entry replay. Rejects a parser that drops what it does
+    /// not know.
     #[test]
     fn the_replay_refuses_what_it_cannot_account_for() {
         let (a, b, f) = ([("a", Some(""))], [("b", Some(""))], [("f", Some(""))]);
-        let rename = "1 renameat2(AT_FDCWD</u>, \"a\", AT_FDCWD</u>, \"b\", 0) = 0\n";
+        let rename = "1 renameat2(AT_FDCWD</u>, \"a\", AT_FDCWD</u>, \"b\", RENAME_EXCHANGE) = 0\n";
         assert!(refusal(rename, &a, &b).contains("does not know"));
         let outside = "1 renameat2(AT_FDCWD</u>, \"/v/a\", AT_FDCWD</u>, \"/v/b\", 0) = 0\n";
         assert_eq!(refusal(outside, &[], &[]), "replayed");
@@ -1309,7 +1384,7 @@ mod tests {
         assert!(refusal(through, &f, &[("f", Some("a"))]).contains("was removed"));
         let cut = "1 ftruncate(4</u/f>(deleted), 0) = 0\n";
         assert!(refusal(cut, &f, &f).contains("does not know"));
-        let unread = "1 renameat2(5<\\xff>, \"/v/a\", AT_FDCWD</v>, \"/v/b\", 0) = 0\n";
+        let unread = "1 symlinkat(\"/v/a\", 5<\\xff>, \"/v/b\") = 0\n";
         assert!(refusal(unread, &[], &[]).contains("does not know"));
         let unshown = "1 ftruncate(6, 0) = 0\n";
         assert!(refusal(unshown, &[], &[]).contains("cannot place"));
