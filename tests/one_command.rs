@@ -2,7 +2,7 @@
 //! what it reports and what it leaves behind: its status and the line that names a failure, the
 //! processes and the files that remain, and the processes it did not start.
 //!
-//! A case's world holds a copy of the tree's files; stand-ins of `cargo`, of the PostgreSQL
+//! A case's world holds a copy of the tree's files; stand-ins of `cargo`, `strace`, the PostgreSQL
 //! programs and, for a case each, of `curl` and `uname`, ahead on the `PATH`; and a cache whose
 //! archive holds stand-ins of the server's two programs, with the archive's sum in the place of
 //! the platform's pinned sum in the copy.
@@ -58,6 +58,8 @@ case "$name $*" in
     while [ -d "/proc/$pid/cwd" ]; do sleep 0.05; done
     ;;
 "cargo "*--list*) echo "a_stack_test: test" ;;
+"strace -V") echo "strace -- version 6.$([ "$STAND_IN_CASE" != older ] && echo 12 || echo 5)" ;;
+"strace "*) [ "$STAND_IN_CASE" != refused ] || exit 1 ;;
 "cargo clippy"*) [ "$STAND_IN_CASE" != check ] || exit 101 ;;
 "cargo "*--ignored*)
     echo "on $TEMPORAL_ADDRESS $TEMPORAL_NAMESPACE" >>"$STAND_IN_WORLD/calls"
@@ -200,7 +202,9 @@ fn world(case: &str) -> World {
     let stand_in = dir.join("bin/stand-in");
     fs::write(&stand_in, STAND_IN).expect("the stand-in");
     fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).expect("its mode");
-    for name in ["cargo", "curl", "initdb", "pg_ctl", "postgres", "uname"] {
+    for name in [
+        "cargo", "curl", "initdb", "pg_ctl", "postgres", "strace", "uname",
+    ] {
         symlink(&stand_in, dir.join("bin").join(name)).expect("a stand-in on the PATH");
     }
     for name in ["temporal-server", "temporal-sql-tool"] {
@@ -276,11 +280,35 @@ fn remaining(world: &World) -> Vec<String> {
 }
 
 impl World {
+    /// The host's `PATH`, where `case` is `absent` with each directory that holds a `strace`
+    /// replaced by one of the world's that links every other program of that directory.
+    fn path(&self, case: &str) -> String {
+        let path = std::env::var("PATH").expect("a PATH");
+        if case != "absent" {
+            return path;
+        }
+        let dirs = path.split(':').enumerate().map(|(i, dir)| {
+            if !Path::new(dir).join("strace").exists() {
+                return dir.to_string();
+            }
+            let host = self.dir.join(format!("host/{i}"));
+            fs::create_dir_all(&host).expect("the host's programs");
+            let programs = fs::read_dir(dir).expect("a directory of the PATH");
+            for program in programs.flatten() {
+                if program.file_name() != "strace" {
+                    let _ = symlink(program.path(), host.join(program.file_name()));
+                }
+            }
+            host.display().to_string()
+        });
+        dirs.collect::<Vec<_>>().join(":")
+    }
+
     /// Starts the command where `case` names what goes wrong, with its output in a file, so that
     /// a process it leaves holds no pipe of the test's.
     fn start(&self, case: &str, trace: bool) -> Child {
         let output = File::create(self.dir.join("output")).expect("the output's file");
-        let path = std::env::var("PATH").expect("a PATH");
+        let path = self.path(case);
         let mut command = Command::new("bash");
         if trace {
             command.arg("-x");
@@ -377,6 +405,7 @@ fn run(case: &str, trace: bool) -> Run {
             fs::remove_file(world.dir.join("share/extension/btree_gin.control")).expect("no file");
         }
         "fetch" | "fetched" => fs::rename(&world.archive, &fetched).expect("an empty cache"),
+        "absent" => fs::remove_file(world.dir.join("bin/strace")).expect("no stand-in"),
         _ => {}
     }
     if case == "archive" || case == "fetched" {
@@ -491,6 +520,9 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
     #[rustfmt::skip]
     let cases = [
         ("check", 101, "the three checks", false, 1),
+        ("absent", 1, "the program strace is absent from the PATH", false, 1),
+        ("older", 1, "strace is of version 6.5, older than 6.6", false, 1),
+        ("refused", 1, "strace refused the trace of a child with the recorder's options", false, 1),
         ("test", 101, "the ignored tests failed", true, 1),
         ("server", 1, "the server ended during the tests", true, 1),
         ("major", 1, "initdb is of PostgreSQL 16, where the pin is 17", false, 1),
@@ -521,6 +553,10 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         );
         let tested = run.calls.contains("--ignored --show-output");
         assert_eq!(tested, started, "{case}: {}", run.calls);
+        // The tracer's step comes ahead of every build.
+        let tracer = ["absent", "older", "refused"].contains(&case);
+        let built = run.calls.contains("cargo ");
+        assert!(!(tracer && built), "{case}: {}", run.calls);
         left_nothing(case, &run, cached);
     }
 }
