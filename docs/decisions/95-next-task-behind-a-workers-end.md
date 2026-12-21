@@ -49,7 +49,11 @@ SDK extends a task only while a local activity runs, and this workflow runs
 none, so the update goes on where a replay fits inside the 2 seconds on its
 host, and stands, every attempt timed out, where every replay outlasts
 them. One run of an update that keeps nearly the most answers the engine
-takes went on behind a restart, behind such a timeout. The comparisons
+takes went on behind a restart, behind such a timeout. A task that starts
+close ahead of a duty's or a request's deadline and takes longer than the 2
+seconds times out, and its retry reads the deadline at its own later time:
+an end that would have counted ahead of the deadline under the engine's 10
+seconds can then read as past it. The comparisons
 count updates and not the timeouts of workflow tasks, so a healthy run sees
 such a timeout only through its latency. The 2 seconds hold for the updates
 this build starts, and one started by an earlier build keeps the engine's
