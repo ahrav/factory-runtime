@@ -106,14 +106,21 @@ impl Process {
         }
     }
 
-    /// Sends the process `signal`.
-    fn signal(&self, signal: Signal) {
+    /// Sends the process `signal`. A process read as ended is sent nothing, since its number can
+    /// name another process by then: the case fails.
+    fn signal(&mut self, signal: Signal) {
+        let ended = self.child.try_wait().expect("look at the process");
+        assert!(
+            ended.is_none(),
+            "{} already ended: no signal sent",
+            self.name
+        );
         kill_process(Pid::from_child(&self.child), signal)
             .unwrap_or_else(|e| panic!("signal {}: {e}", self.name));
     }
 
     /// Sends the process SIGTERM, the signal a supervisor stops it by.
-    fn terminate(&self) {
+    fn terminate(&mut self) {
         self.signal(Signal::TERM);
     }
 
@@ -1287,6 +1294,20 @@ fn a_number_that_names_a_process_of_another_start_is_sent_nothing() {
     let ended = other.try_wait().ok().flatten();
     let _ = other.kill();
     assert_eq!(ended, None, "another process was signalled");
+}
+
+/// A process that the case has read as ended is sent no signal; rejects a signal sent by the
+/// number alone, which another process can hold by then.
+#[test]
+#[should_panic(expected = "true already ended: no signal sent")]
+fn a_process_read_as_ended_is_sent_no_signal() {
+    let child = Command::new("true").spawn().expect("true runs");
+    let mut process = Process {
+        name: "true".to_owned(),
+        child,
+    };
+    process.child.wait().expect("true ends");
+    process.signal(Signal::TERM);
 }
 
 /// The one directory that the script made in its `TMPDIR`, the example's copy.
