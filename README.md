@@ -134,10 +134,11 @@ holds the command's end and that file's path, and no line of the output.
 The worker kills the process group of an applier or a verifier that reaches its 60
 seconds, so a hung script holds the worker no longer; an applier stopped there can leave the
 target changed in part, and a process that left the script's group runs on. Where the request's
-deadline takes effect over an open application or verification, the reply names that stage, and the
-stage's script runs on until it ends or reaches its 60 seconds, so the target can still change
-behind the reply. A rerun of the example in the same namespace takes a new id in `request.json`,
-in the instruction's path that the script waits for and in the `answer` command. A rerun meets
+deadline takes effect over an open install, application or verification, the reply names that
+stage, `assignment` for an install, and the attempt's script runs on until it ends or reaches its
+60 seconds, so the target can still change behind the reply. A rerun of the example in the same
+namespace takes a new id in `request.json`, in the instruction's path that the script waits for
+and in the `answer` command. A rerun meets
 three refusals: the server refuses an id that the namespace has seen, for as long as the
 namespace keeps the closed update, and `request` refuses a result that stands at the request's
 `result` path and an id whose `runs/<id>` its lookup finds beside the result; a lookup that fails
