@@ -15,13 +15,17 @@
 //! an instruction under a version its name did not hold at its moment or of another file than the
 //! request's for its name, the duty's timer of an open assignment
 //! against its versions, an action whose end
-//! and end moment disagree, and an action that reads `unknown`. Rejects a read-in that takes a
+//! and end moment disagree, and an action that reads `unknown` with no later version. Rejects a
+//! read-in that takes a
 //! derived field on trust, and a comparison that is not byte for byte. A duty that a transfer gave
 //! to another name reads out as its history writes it and reads in as itself, and each refusal
 //! holds in the form that the transfer's record gives it; a record's actions are held to the
 //! counted answer, to each other and to one line of versions, and a history inside the request's
-//! deadline's millisecond reads back in. Five known kinds of text that no history writes are read
-//! in today, and the case lists them. The walk of
+//! deadline's millisecond reads back in. Issue 29's entries are held: an install's return to its
+//! version's step and the next one's, an instruction and a counted answer to that return, and an
+//! install, an `unknown` end and a verification's outcome to the versions and to each other; a
+//! moving duty whose install failed reads in. Four known kinds of text that no history writes are
+//! read in today, and the case lists them. The walk of
 //! `tests/transitions.rs` holds the round trip at every record it reaches.
 //!
 //! Group 2, whole or refused (P2): a whole set passes, and `next` changes none of its files; a
@@ -42,16 +46,18 @@
 //!
 //! Group 3, the next safe action state by state (P3): by the built binary with both connection
 //! variables unset. An awaited answer prints `answer` with the holder and version 1; behind the
-//! duty's deadline `lay` for the successor under version 2, and under version 3 where a transfer
-//! gave the duty to another name first, or for the successor that the request's address resolved
-//! to; behind the request's deadline `reply`, failed at
+//! duty's deadline `install` of the successor's version 2, since issue 29 installs a version
+//! ahead of its laying, and of version 3 where a transfer gave the duty to another name first, or
+//! for the successor that the request's address resolved to; behind the request's deadline `reply`, failed at
 //! `assignment`, also at the present moment where no `--at` is given; a closed duty whose reply
 //! ended prints `none` with the result's path, and the revision its verification read, also one
 //! that failed, or that none was read; a spent reply says that the record holds no result; a
 //! closed duty that names no file reads the same with no `files/` directory. The resolution of
 //! an unassigned duty's address, an instruction not
 //! yet laid, an application that reads `open`, and a closed duty with an entry that reads `open`
-//! are each refused at status 1 with that item named, and `--at` with no time behind it prints
+//! are each refused at status 1 with that item named, and so are a transfer's open install, an
+//! application that a transfer left `unknown`, and a moving duty whose install failed, which
+//! keeps nothing but its timers open, and `--at` with no time behind it prints
 //! the usage at status 2. Rejects a reader that needs a connection, one that counts a deadline
 //! from its own start, and one that names an action over an unseen end. A duty behind a
 //! transfer prints its holder's answer under the version that stands, a transfer's laying is
@@ -105,7 +111,8 @@ const VERSIONS: &str = r#"  "versions": [
       "at": "2026-01-01T00:00:00.000Z"
     }
   ]"#;
-/// The versions behind the duty's deadline, which handed the duty to the successor at 20 s.
+/// The versions behind the duty's deadline, which handed the duty to the successor at 20 s, whose
+/// install returned at 20.25 s.
 const HANDED: &str = r#"  "versions": [
     {
       "version": 1,
@@ -117,10 +124,11 @@ const HANDED: &str = r#"  "versions": [
       "version": 2,
       "holder": "lin",
       "cause": "deadline",
-      "at": "2026-01-01T00:00:20.000Z"
+      "at": "2026-01-01T00:00:20.000Z",
+      "installed_at": "2026-01-01T00:00:20.250Z"
     }
   ]"#;
-/// The versions behind a transfer to `kai` at 5 s.
+/// The versions behind a transfer to `kai` at 5 s, whose install returned at 5.25 s.
 const TRANSFERRED: &str = r#"  "versions": [
     {
       "version": 1,
@@ -132,9 +140,32 @@ const TRANSFERRED: &str = r#"  "versions": [
       "version": 2,
       "holder": "kai",
       "cause": "transfer",
-      "at": "2026-01-01T00:00:05.000Z"
+      "at": "2026-01-01T00:00:05.000Z",
+      "installed_at": "2026-01-01T00:00:05.250Z"
     }
   ]"#;
+/// The install of version 2 for the successor at the duty's deadline, returned at 20.25 s.
+const LIN_INSTALLED: &str = r#"    {
+      "number": 1,
+      "kind": "install",
+      "holder": "lin",
+      "version": 2,
+      "started_at": "2026-01-01T00:00:20.000Z",
+      "ended_at": "2026-01-01T00:00:20.250Z",
+      "outcome": "completed",
+      "evidence": "/updates/runs/form-1/install/attempt-1/evidence.md"
+    }"#;
+/// The install of version 2 for `kai` at the transfer, returned at 5.25 s.
+const KAI_INSTALLED: &str = r#"    {
+      "number": 1,
+      "kind": "install",
+      "holder": "kai",
+      "version": 2,
+      "started_at": "2026-01-01T00:00:05.000Z",
+      "ended_at": "2026-01-01T00:00:05.250Z",
+      "outcome": "completed",
+      "evidence": "/updates/runs/form-1/install/attempt-1/evidence.md"
+    }"#;
 const REQUEST_TIMER: &str = r#"    {
       "kind": "timer",
       "deadline": "request",
@@ -248,7 +279,7 @@ const KAI_COUNTED: &str = r#"  "answers": [
     }
   ]"#;
 const KAI_APPLIED: &str = r#"    {
-      "number": 1,
+      "number": 2,
       "kind": "apply",
       "holder": "kai",
       "version": 2,
@@ -258,7 +289,7 @@ const KAI_APPLIED: &str = r#"    {
       "evidence": "/updates/runs/form-1/apply/attempt-1/evidence.md"
     }"#;
 const KAI_VERIFIED: &str = r#"    {
-      "number": 2,
+      "number": 3,
       "kind": "verify",
       "holder": "kai",
       "version": 2,
@@ -329,22 +360,25 @@ fn awaiting() -> String {
     text("held", "ada", &[open, list("instructions", &[ADA_LAID])])
 }
 
-/// The duty passed to the successor at 20 s under version 2, whose instruction stands since
-/// 21 s, and whose answer is awaited.
+/// The duty passed to the successor at 20 s under version 2, whose install returned at 20.25 s,
+/// whose instruction stands since 21 s, and whose answer is awaited.
 fn handed() -> String {
     let awaited = AWAITED.replace("ada", "lin");
     let open = list("open", &[REQUEST_TIMER, &awaited]);
     let instructions = list("instructions", &[ADA_LAID, LIN_LAID]);
-    text("held", "lin", &[open, instructions])
+    let actions = list("actions", &[LIN_INSTALLED]);
+    text("held", "lin", &[open, instructions, actions])
 }
 
-/// A transfer gave the duty to `kai` at 5 s under version 2, whose instruction stands since 6 s,
-/// and whose answer is awaited; no task has read the duty's deadline.
+/// A transfer gave the duty to `kai` at 5 s under version 2, whose install returned at 5.25 s,
+/// whose instruction stands since 6 s, and whose answer is awaited; no task has read the duty's
+/// deadline.
 fn transferred() -> String {
     let awaited = AWAITED.replace("ada", "kai");
     let open = list("open", &[REQUEST_TIMER, DUTY_TIMER, &awaited]);
     let instructions = list("instructions", &[ADA_LAID, KAI_LAID]);
-    text("held", "kai", &[open, instructions])
+    let actions = list("actions", &[KAI_INSTALLED]);
+    text("held", "kai", &[open, instructions, actions])
 }
 
 /// The owner's instruction is not laid yet.
@@ -373,7 +407,7 @@ fn transferred_verified() -> String {
         "  \"target_revision\": \"4f2c\"".to_owned(),
         list("instructions", &[ADA_LAID, KAI_LAID]),
         KAI_COUNTED.into(),
-        list("actions", &[KAI_APPLIED, KAI_VERIFIED]),
+        list("actions", &[KAI_INSTALLED, KAI_APPLIED, KAI_VERIFIED]),
         COMPLETED.replace("\"ada\"", "\"kai\""),
     ];
     text("closed", "kai", &rest)
@@ -419,10 +453,11 @@ fn closed_over_the_application() -> String {
 /// with the member `result` where it wrote one, or with neither where it spent its attempts.
 fn closed_in_the_assignment(reply: Option<&str>) -> String {
     let instructions = list("instructions", &[ADA_LAID, LIN_LAID]);
+    let actions = list("actions", &[LIN_INSTALLED]);
     let rest = match reply {
-        Some("open") => vec![list("open", &[REPLY]), instructions],
-        Some(result) => vec![instructions, result.to_owned()],
-        None => vec![instructions],
+        Some("open") => vec![list("open", &[REPLY]), instructions, actions],
+        Some(result) => vec![instructions, actions, result.to_owned()],
+        None => vec![instructions, actions],
     };
     text("closed", "lin", &rest)
 }
@@ -443,6 +478,11 @@ const KAI_MD: (&str, &str, &str) = (
     "/updates/assignments/kai/form-1.md",
     "kai.md",
     "# Assignment\n\nThe instruction of kai.\n",
+);
+const INSTALLED_MD: (&str, &str, &str) = (
+    "/updates/runs/form-1/install/attempt-1/evidence.md",
+    "install.md",
+    "Installed version 2.\n",
 );
 const NOOR_MD: (&str, &str, &str) = (
     "/updates/assignments/noor/form-1.md",
@@ -533,7 +573,8 @@ fn refused(output: &Output, line: &str) {
     assert_eq!(stderr, format!("factory-runtime: {line}\n"));
 }
 
-/// Group 3: the awaited answer, the successor's instruction behind the duty's deadline, and the
+/// Group 3: the awaited answer, the install of the successor's version behind the duty's
+/// deadline, and the
 /// reply behind the request's deadline, from one directory; the present moment is behind both.
 /// Rejects a reader that counts a deadline from its own start, which would print the answer
 /// three times.
@@ -545,10 +586,10 @@ fn an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due
         open: timer request 2026-01-01T00:02:00.000Z\n\
         open: timer duty 2026-01-01T00:00:20.000Z\nopen: answer ada\n";
     printed(&next(dir.path(), &at("2026-01-01T00:00:19.999Z")), answer);
-    let lay = "next: lay lin /updates/assignments/lin/form-1.md version 2\nrevision: none read\n\
+    let install = "next: install lin /updates/runs/form-1/install version 2\nrevision: none read\n\
         open: timer request 2026-01-01T00:02:00.000Z\n\
-        open: lay lin /updates/assignments/lin/form-1.md\nopen: answer lin\n";
-    printed(&next(dir.path(), &at("2026-01-01T00:00:20.000Z")), lay);
+        open: install /updates/runs/form-1/install\n";
+    printed(&next(dir.path(), &at("2026-01-01T00:00:20.000Z")), install);
     let reply = "next: reply /updates/result.json failed at assignment\nrevision: none read\n\
         open: reply /updates/result.json\n";
     printed(&next(dir.path(), &at("2026-01-01T00:02:00.000Z")), reply);
@@ -570,35 +611,35 @@ fn an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due
     );
     refused(&next(dir.path(), &at("2026-01-01T00:00:00.500Z")), &line);
     printed(&next(dir.path(), &at("2026-01-01T00:00:01.000Z")), answer);
-    let dir = checkpoint(&handed(), &[ADA_MD, LIN_MD]);
+    let dir = checkpoint(&handed(), &[ADA_MD, LIN_MD, INSTALLED_MD]);
     let answer = "next: answer lin version 2\nrevision: none read\n\
         open: timer request 2026-01-01T00:02:00.000Z\nopen: answer lin\n";
     printed(&next(dir.path(), &at("2026-01-01T00:00:30.000Z")), answer);
     // A duty that a transfer gave to another name: its answer under version 2 ahead of the
-    // duty's deadline, and behind it the successor's instruction under version 3, since the
+    // duty's deadline, and behind it the successor's install of version 3, since the
     // deadline hands the duty over from whoever holds it. Rejects a reader that takes the
     // deadline for the owner's alone, and one that hands the duty over under the same version.
-    let dir = checkpoint(&transferred(), &[ADA_MD, KAI_MD]);
+    let dir = checkpoint(&transferred(), &[ADA_MD, KAI_MD, INSTALLED_MD]);
     let answer = "next: answer kai version 2\nrevision: none read\n\
         open: timer request 2026-01-01T00:02:00.000Z\n\
         open: timer duty 2026-01-01T00:00:20.000Z\nopen: answer kai\n";
     printed(&next(dir.path(), &at("2026-01-01T00:00:19.999Z")), answer);
-    let lay = "next: lay lin /updates/assignments/lin/form-1.md version 3\nrevision: none read\n\
+    let install = "next: install lin /updates/runs/form-1/install version 3\nrevision: none read\n\
         open: timer request 2026-01-01T00:02:00.000Z\n\
-        open: lay lin /updates/assignments/lin/form-1.md\nopen: answer lin\n";
-    printed(&next(dir.path(), &at("2026-01-01T00:00:20.000Z")), lay);
+        open: install /updates/runs/form-1/install\n";
+    printed(&next(dir.path(), &at("2026-01-01T00:00:20.000Z")), install);
     // A duty whose address resolved to a holder and a successor that the request does not name:
-    // the answer in that holder's name, and behind the duty's deadline the instruction of that
-    // successor. Rejects a reader that takes the successor from the request alone.
+    // the answer in that holder's name, and behind the duty's deadline the install of that
+    // successor's version. Rejects a reader that takes the successor from the request alone.
     let dir = checkpoint(&resolved(), &[NOOR_MD]);
     let answer = "next: answer noor version 1\nrevision: none read\n\
         open: timer request 2026-01-01T00:02:00.000Z\n\
         open: timer duty 2026-01-01T00:00:20.000Z\nopen: answer noor\n";
     printed(&next(dir.path(), &at("2026-01-01T00:00:19.999Z")), answer);
-    let lay = "next: lay sol /updates/assignments/sol/form-1.md version 2\nrevision: none read\n\
+    let install = "next: install sol /updates/runs/form-1/install version 2\nrevision: none read\n\
         open: timer request 2026-01-01T00:02:00.000Z\n\
-        open: lay sol /updates/assignments/sol/form-1.md\nopen: answer sol\n";
-    printed(&next(dir.path(), &at("2026-01-01T00:00:20.000Z")), lay);
+        open: install /updates/runs/form-1/install\n";
+    printed(&next(dir.path(), &at("2026-01-01T00:00:20.000Z")), install);
 }
 
 /// `next` starts no runtime (round 1's C39): with the runtime's worker threads set to 0, which
@@ -628,7 +669,7 @@ fn next_starts_no_runtime() {
 
 /// Without `--at`, the present moment is read behind the check of the set (round 1's C2), so a
 /// deadline that falls due during the check counts. The clock given to `checkpoint::next` here
-/// removes the manifest as it is read and gives the duty's deadline, and the successor's laying
+/// removes the manifest as it is read and gives the duty's deadline, and the successor's install
 /// prints: the check ran ahead of the clock. Rejects a reader that reads its moment ahead of the
 /// check, which then finds no manifest.
 #[test]
@@ -639,17 +680,17 @@ fn the_present_moment_is_read_behind_the_check_of_the_set() {
         moment("2026-01-01T00:00:20.000Z")
     };
     let lines = checkpoint::next(dir.path(), clock).expect("the check ran ahead of the clock");
-    let lay = "next: lay lin /updates/assignments/lin/form-1.md version 2\nrevision: none read\n\
+    let install = "next: install lin /updates/runs/form-1/install version 2\nrevision: none read\n\
         open: timer request 2026-01-01T00:02:00.000Z\n\
-        open: lay lin /updates/assignments/lin/form-1.md\nopen: answer lin\n";
-    assert_eq!(lines, lay);
+        open: install /updates/runs/form-1/install\n";
+    assert_eq!(lines, install);
 }
 
 /// Group 3, the transfer's record by the built binary: the duty that a transfer gave to `kai`
 /// once, its text built here by the transition function, prints `kai`'s awaited answer under
-/// version 2 with both deadlines open, and behind the duty's deadline the successor's laying
-/// under version 3; the same duty ahead of `kai`'s laying keeps that laying open and is refused
-/// with it named; and a transfer that expects another version leaves the owner's answer under
+/// version 2 with both deadlines open, and behind the duty's deadline the successor's install
+/// of version 3; the same duty ahead of its install's return keeps that install open, and ahead
+/// of `kai`'s laying that laying, and each is refused with it named; and a transfer that expects another version leaves the owner's answer under
 /// version 1. Rejects a reader that prints the request's owner or the first version for a duty
 /// that changed hands, one that takes a transfer's laying for a safe pause, and one that counts a
 /// refused transfer.
@@ -668,24 +709,40 @@ fn a_duty_behind_a_transfer_prints_the_answer_under_the_holder_and_version_that_
         version: 2,
         ok: true,
     };
-    let unlaid = transfer(&start, 1);
+    // The install of version 2 returned at 5.25 s (issue 29), ahead of `kai`'s laying.
+    let installed = Event::Installed {
+        version: 2,
+        ended: Acted::Completed("/updates/runs/form-1/install/attempt-1/evidence.md".into()),
+    };
+    let moving = transfer(&start, 1);
+    let unlaid = record::transition(
+        moving.clone(),
+        &installed,
+        moment("2026-01-01T00:00:05.250Z"),
+    );
     let moved = record::transition(unlaid.clone(), &laid, moment("2026-01-01T00:00:06.000Z"));
     let at = |moment| ["--at", moment];
-    let dir = checkpoint(&moved.read_out(), &[ADA_MD, KAI_MD]);
+    let dir = checkpoint(&moved.read_out(), &[ADA_MD, KAI_MD, INSTALLED_MD]);
     let answer = "next: answer kai version 2\nrevision: none read\n\
         open: timer request 2026-01-01T00:02:00.000Z\n\
         open: timer duty 2026-01-01T00:00:20.000Z\nopen: answer kai\n";
     printed(&next(dir.path(), &at("2026-01-01T00:00:06.000Z")), answer);
-    let lay = "next: lay lin /updates/assignments/lin/form-1.md version 3\nrevision: none read\n\
+    let install = "next: install lin /updates/runs/form-1/install version 3\nrevision: none read\n\
         open: timer request 2026-01-01T00:02:00.000Z\n\
-        open: lay lin /updates/assignments/lin/form-1.md\nopen: answer lin\n";
-    printed(&next(dir.path(), &at("2026-01-01T00:00:20.000Z")), lay);
-    let dir = checkpoint(&unlaid.read_out(), &[ADA_MD]);
+        open: install /updates/runs/form-1/install\n";
+    printed(&next(dir.path(), &at("2026-01-01T00:00:20.000Z")), install);
+    let dir = checkpoint(&moving.read_out(), &[ADA_MD]);
+    let line = format!(
+        "{}/record.json: the record keeps open: install /updates/runs/form-1/install",
+        dir.path().display()
+    );
+    refused(&next(dir.path(), &at("2026-01-01T00:00:05.000Z")), &line);
+    let dir = checkpoint(&unlaid.read_out(), &[ADA_MD, INSTALLED_MD]);
     let line = format!(
         "{}/record.json: the record keeps open: lay kai /updates/assignments/kai/form-1.md",
         dir.path().display()
     );
-    refused(&next(dir.path(), &at("2026-01-01T00:00:05.000Z")), &line);
+    refused(&next(dir.path(), &at("2026-01-01T00:00:05.250Z")), &line);
     let dir = checkpoint(&transfer(&start, 2).read_out(), &[ADA_MD]);
     let answer = "next: answer ada version 1\nrevision: none read\n\
         open: timer request 2026-01-01T00:02:00.000Z\n\
@@ -706,6 +763,7 @@ fn a_duty_behind_a_transfer_prints_the_answer_under_the_holder_and_version_that_
     };
     let history = [
         (to_lin, "2026-01-01T00:00:05.000Z"),
+        (installed, "2026-01-01T00:00:05.250Z"),
         (lin_laid, "2026-01-01T00:00:06.000Z"),
         (
             Event::Due(record::Deadline::Duty),
@@ -716,7 +774,7 @@ fn a_duty_behind_a_transfer_prints_the_answer_under_the_holder_and_version_that_
         record::transition(r, event, moment(t))
     });
     assert_eq!(read.version(), 2);
-    let dir = checkpoint(&read.read_out(), &[ADA_MD, LIN_MD]);
+    let dir = checkpoint(&read.read_out(), &[ADA_MD, LIN_MD, INSTALLED_MD]);
     let line = format!(
         "{}/record.json: the moment 2026-01-01T00:00:19.999Z is ahead of \
          2026-01-01T00:00:20.000Z, the last moment it shows reached",
@@ -763,13 +821,16 @@ fn a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision(
     );
     let dir = checkpoint(
         &closed_in_the_assignment(Some(FAILED_ASSIGNMENT)),
-        &[ADA_MD, LIN_MD],
+        &[ADA_MD, LIN_MD, INSTALLED_MD],
     );
     printed(
         &next(dir.path(), &[]),
         "next: none /updates/result.json\nrevision: none read\n",
     );
-    let dir = checkpoint(&closed_in_the_assignment(None), &[ADA_MD, LIN_MD]);
+    let dir = checkpoint(
+        &closed_in_the_assignment(None),
+        &[ADA_MD, LIN_MD, INSTALLED_MD],
+    );
     let spent = "next: none /updates/result.json; the reply spent its attempts, and the record \
         holds no result\nrevision: none read\n";
     printed(&next(dir.path(), &[]), spent);
@@ -780,7 +841,7 @@ fn a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision(
     fs::create_dir(place.path().join("updates")).expect("lay updates/");
     place.write("updates/result.json", "a result that a reply published\n");
     let moved = |text: &str| text.replace("/updates/", &root);
-    let copies = [ADA_MD, LIN_MD].map(|(path, copy, text)| (moved(path), copy, text));
+    let copies = [ADA_MD, LIN_MD, INSTALLED_MD].map(|(path, copy, text)| (moved(path), copy, text));
     let copies: Vec<(&str, &str, &str)> = copies
         .iter()
         .map(|(p, c, t)| (p.as_str(), *c, *t))
@@ -1225,8 +1286,8 @@ fn a_pending_reply_and_a_spent_one_are_each_read_in_as_what_they_are() {
 /// `actions`. Two members in another order than the table's, and a member with other blank
 /// space, are refused though the text is the same JSON value: rejects a comparison that is not
 /// byte for byte. A `successor` other than the request's is refused: rejects a read-in that takes
-/// it from the text. An action that reads `unknown`, which no end reads at this base, is
-/// refused. The handed duty's text with the owner made holder is refused at `holder`, which the
+/// it from the text. An action that reads `unknown` with no later version, whose step alone
+/// ends an action so (issue 29), is refused. The handed duty's text with the owner made holder is refused at `holder`, which the
 /// last version gives, and with the owner's open list as well at `open`; the same text with the
 /// acceptance's one version is refused at `instructions`, by `next` at status 1, and so is an
 /// instruction to the
@@ -1393,9 +1454,9 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
         let refusal = Record::read_in(&text).expect_err(&text);
         assert_eq!(refusal.field(), Some(field), "{refusal}");
     }
-    let dir = checkpoint(&early, &[ADA_MD, LIN_MD]);
+    let dir = checkpoint(&early, &[ADA_MD, LIN_MD, INSTALLED_MD]);
     let line = "record.json: field `instructions`: an instruction to \"lin\" under version 2, \
-        which that name did not hold at its moment";
+        which that name did not hold at its moment with its install returned";
     let at = ["--at", "2026-01-01T00:00:30.000Z"];
     let line = format!("{}/{line}", dir.path().display());
     refused(&next(dir.path(), &at), &line);
@@ -1421,11 +1482,18 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
     // The successor took the duty by a transfer, and a task then read the duty's deadline, which
     // raised no version: the text holds no duty's timer and no version by the deadline.
     let taken = edited(&handed(), deadline, "\"cause\": \"transfer\"");
-    // A transfer at 30 s gave the handed duty back to the owner under version 3: the owner's
-    // instruction of version 1 stands, and the one of version 3 is to lay. Rejects a read-in
-    // that takes an instruction to the holder under a former version for the laying.
+    // A transfer at 30 s gave the handed duty back to the owner under version 3, whose install
+    // returned at 30.25 s: the owner's instruction of version 1 stands, and the one of version 3
+    // is to lay. Rejects a read-in that takes an instruction to the holder under a former version
+    // for the laying.
     let third = ",\n    {\n      \"version\": 3,\n      \"holder\": \"ada\",\n      \
-        \"cause\": \"transfer\",\n      \"at\": \"2026-01-01T00:00:30.000Z\"\n    }\n  ]";
+        \"cause\": \"transfer\",\n      \"at\": \"2026-01-01T00:00:30.000Z\",\n      \
+        \"installed_at\": \"2026-01-01T00:00:30.250Z\"\n    }\n  ]";
+    let owners_install = LIN_INSTALLED
+        .replace("\"number\": 1", "\"number\": 2")
+        .replace("lin", "ada")
+        .replace("\"version\": 2", "\"version\": 3")
+        .replace("T00:00:20.", "T00:00:30.");
     let back = edited(&handed(), "\"holder\": \"lin\"", "\"holder\": \"ada\"");
     let back = edited(
         &back,
@@ -1433,6 +1501,11 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
         "\"authority_version\": 3",
     );
     let back = edited(&back, "\n  ]", third);
+    let back = edited(
+        &back,
+        LIN_INSTALLED,
+        &format!("{LIN_INSTALLED},\n{owners_install}"),
+    );
     let back = edited(
         &back,
         &successors,
@@ -1460,7 +1533,8 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
 /// Group 1: a history whose acceptance falls inside a millisecond reads back in, also where its
 /// entries fall in the request's deadline's own millisecond ahead of that deadline: accepted at
 /// 0.5 ms past the whole second, a task at 120.000 s and some microseconds hands the duty to the
-/// successor by the duty's deadline and refuses a transfer to `kai`, and the successor's laying,
+/// successor by the duty's deadline and refuses a transfer to `kai`, and the successor's install,
+/// its laying,
 /// its answer and the application's end follow in that millisecond, ahead of the request's
 /// deadline, which then closes the verification. Rejects a read-in that refuses every moment at
 /// the deadline's millisecond.
@@ -1477,6 +1551,15 @@ fn a_history_inside_the_deadlines_millisecond_reads_back_in() {
                 expect: 1,
             },
             micros(120_000_100),
+        ),
+        (
+            Event::Installed {
+                version: 2,
+                ended: Acted::Completed(
+                    "/updates/runs/form-1/install/attempt-1/evidence.md".into(),
+                ),
+            },
+            micros(120_000_150),
         ),
         (
             Event::Laid {
@@ -1542,6 +1625,10 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
         to: "kai".to_owned(),
         expect,
     };
+    let installed = |version| Event::Installed {
+        version,
+        ended: Acted::Completed("/updates/runs/form-1/install/attempt-1/evidence.md".into()),
+    };
     let refused = record::transition(
         start.clone(),
         &transfer(2),
@@ -1550,6 +1637,7 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
     assert_eq!(refused.read_out(), awaiting());
     let history = [
         (transfer(1), "2026-01-01T00:00:05.000Z"),
+        (installed(2), "2026-01-01T00:00:05.250Z"),
         (
             Event::Laid {
                 name: "kai".to_owned(),
@@ -1717,7 +1805,8 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
     assert_eq!(read.read_out(), long);
     // The duty's timer is held to the moments (the panel round's C3). Built by the transition
     // function: two transfers, to the successor at 5 s and on to `kai` at 8 s, and `kai`'s
-    // laying at 9 s, which keep the duty's timer open; the same with a task at 20 s between the
+    // laying at 9 s behind its install, which keep the duty's timer open; the same with a task
+    // at 20 s between the
     // two transfers instead, which read the deadline while the successor held the duty and left
     // no timer. Both read in; the first with its timer taken out, and the transferred duty with
     // its transfer and laying moved behind the duty's deadline beside its timer, are refused at
@@ -1744,6 +1833,7 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
     let unread = run(&[
         (event("lin", 1), "2026-01-01T00:00:05.000Z"),
         (event("kai", 2), "2026-01-01T00:00:08.000Z"),
+        (installed(3), "2026-01-01T00:00:08.500Z"),
         (kai_laid.clone(), "2026-01-01T00:00:09.000Z"),
     ]);
     let read = run(&[
@@ -1753,14 +1843,15 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
             "2026-01-01T00:00:20.000Z",
         ),
         (event("kai", 2), "2026-01-01T00:00:25.000Z"),
+        (installed(3), "2026-01-01T00:00:25.500Z"),
         (kai_laid, "2026-01-01T00:00:26.000Z"),
     ]);
     assert!(!read.contains("\"deadline\": \"duty\""), "{read}");
-    let late = edited(&transferred(), "T00:00:06.000Z", "T00:00:26.000Z");
-    for text in [
-        edited(&unread, &format!(",\n{DUTY_TIMER}"), ""),
-        edited(&late, "T00:00:05.000Z", "T00:00:25.000Z"),
-    ] {
+    // The transfer, its install and the laying moved, each by 20 s.
+    let late = transferred()
+        .replace("T00:00:05.", "T00:00:25.")
+        .replace("T00:00:06.000Z", "T00:00:26.000Z");
+    for text in [edited(&unread, &format!(",\n{DUTY_TIMER}"), ""), late] {
         let refusal = Record::read_in(&text).expect_err(&text);
         assert_eq!(refusal.field(), Some("open"), "{refusal}\n{text}");
     }
@@ -1773,8 +1864,9 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
 /// verification, which printed its revision; a closed duty with a counted answer, a passed
 /// application and no verification; two verifications and no application; an application that
 /// states a revision; an action in another name than its version's, in none, and under a version
-/// that `versions` does not give. Each of the eleven read in ahead of the rule, and the list of
-/// the kinds of text that no history writes named it. Read in, each as itself: a duty that the
+/// that `versions` does not give; and an action whose number is not its place. Each of the
+/// twelve read in ahead of the rule, and the list of the kinds of text that no history writes
+/// named it. Read in, each as itself: a duty that the
 /// request's deadline closed over an open application, and one closed over an open verification,
 /// with the passed and the failed verification, the open application and the transferred duty's
 /// close. Rejects a read-in that takes an action by its own fields alone.
@@ -1810,6 +1902,7 @@ fn a_records_actions_are_held_to_the_counted_answer_and_to_each_other() {
         edited(&verified, acting, &acting.replace("ada", "zed")),
         edited(&verified, acting, "\"version\": 1,\n      \"started_at\""),
         edited(&verified, acting, &acting.replace('1', "9")),
+        edited(&verified, "\"number\": 1", "\"number\": 5"),
     ];
     for text in refused {
         let refusal = Record::read_in(&text).expect_err(&text);
@@ -1876,55 +1969,41 @@ fn a_records_actions_are_held_to_the_counted_answer_and_to_each_other() {
     }
 }
 
-/// Group 1: where two versions stand at one moment, the counted answer, its application and the
-/// verification hold one line of versions (the panel round's C6). Two transfers at 2 s, to `kai`
-/// and back to the owner, beside the owner's answer that names version 1: an application under
-/// version 3 is refused at `actions`, as is a verification under version 1 behind an application
-/// under version 3 that the answer names; the application under version 1 and the verification
-/// under version 3, which a transfer during the application gives, read in. The owner's answer
-/// counted under version 1 at the moment of the deadline's handoff to version 2 is refused at
-/// `answers`. Rejects a read-in that takes each entry's version from the versions standing at
-/// its moment alone.
+/// Group 1: where three versions stand at one moment, the counted answer, its application and the
+/// installs hold one line of versions (the panel round's C6, under issue 29's installs). The
+/// owner's answer that names version 1 at 2 s and two transfers in that task, to `kai` and back
+/// to the owner, built by the transition function: the application under version 1 ends
+/// `unknown` at the first transfer, `kai`'s install of version 2 at the second, and the owner's
+/// install of version 3 stays open; that text reads in. An application under version 3, which
+/// the answer does not name, and the owner's install stated under version 2 are each refused at
+/// `actions`. The owner's answer counted under version 1 at the moment of the deadline's handoff
+/// to version 2 is refused at `answers`. Rejects a read-in that takes each entry's version from
+/// the versions standing at its moment alone.
 #[test]
 fn an_answer_and_its_actions_hold_one_line_of_versions_where_two_stand_at_a_moment() {
-    let three = [
-        ("ada", "accepted", "00:00:00"),
-        ("kai", "transfer", "00:00:02"),
-        ("ada", "transfer", "00:00:02"),
-    ]
-    .iter()
-    .enumerate()
-    .map(|(n, (holder, cause, at))| {
-        format!(
-            "    {{\n      \"version\": {},\n      \"holder\": \"{holder}\",\n      \
-             \"cause\": \"{cause}\",\n      \"at\": \"2026-01-01T{at}.000Z\"\n    }}",
-            n + 1
-        )
-    })
-    .collect::<Vec<_>>();
-    let three = format!("  \"versions\": [\n{}\n  ]", three.join(",\n"));
-    let acting =
-        |n: u64| format!("\"holder\": \"ada\",\n      \"version\": {n},\n      \"started_at\"");
-    // The verified duty under the three versions, its answer naming `answer`, its application
-    // under `apply` and its verification under `verify`.
-    let with = |apply: u64, verify: u64, answer: u64| {
-        let text = verified()
-            .replace(VERSIONS, &three)
-            .replace("\"authority_version\": 1", "\"authority_version\": 3");
-        let named = format!("\"name\": \"ada\",\n      \"version\": {answer},\n      \"at\"");
-        let text = edited(&text, "\"name\": \"ada\",\n      \"at\"", &named);
-        let text = edited(&text, &acting(1), "APPLY");
-        let text = edited(&text, &acting(1), "VERIFY");
-        text.replace("APPLY", &acting(apply))
-            .replace("VERIFY", &acting(verify))
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let transfer = |to: &str, expect| Event::Transfer {
+        to: to.to_owned(),
+        expect,
     };
-    let genuine = with(1, 3, 1);
+    let task = vec![
+        Event::answer_of(br#"{"name": "ada", "authority": 1}"#),
+        transfer("kai", 1),
+        transfer("ada", 2),
+    ];
+    let moved = record::task(start, task, moment("2026-01-01T00:00:02.000Z"));
+    assert_eq!(moved.version(), 3);
+    let genuine = moved.read_out();
+    assert!(genuine.contains("\"outcome\": \"unknown\""), "{genuine}");
     let read = Record::read_in(&genuine).unwrap_or_else(|e| panic!("{e}\n{genuine}"));
     assert_eq!(read.read_out(), genuine);
-    // The application's end and the verification's start moved into the transfers' moment, so
-    // that version 1 stands at the verification's start as well.
-    let early = with(3, 1, 3).replace("T00:00:03.000Z", "T00:00:02.000Z");
-    for text in [with(3, 3, 1), early] {
+    let acting =
+        |n: u64| format!("\"holder\": \"ada\",\n      \"version\": {n},\n      \"started_at\"");
+    let owners_install = "\"kind\": \"install\",\n      \"holder\": \"ada\",\n      \"version\": 3";
+    for text in [
+        edited(&genuine, &acting(1), &acting(3)),
+        edited(&genuine, owners_install, &owners_install.replace('3', "2")),
+    ] {
         let refusal = Record::read_in(&text).expect_err(&text);
         assert_eq!(refusal.field(), Some("actions"), "{refusal}\n{text}");
     }
@@ -1948,17 +2027,17 @@ fn an_answer_and_its_actions_hold_one_line_of_versions_where_two_stand_at_a_mome
     assert_eq!(refusal.field(), Some("answers"), "{refusal}\n{held}");
 }
 
-/// Group 1, the limit of the read-in: five known kinds of text that no history of the transition
+/// Group 1, the limit of the read-in: four known kinds of text that no history of the transition
 /// function writes are read in today, since the read-out writes each back as read and no rule of
 /// the read-in holds it; what holds a record against such an edit is the manifest's digest. Each
 /// stands at a safe pause, and `next` prints for it at 30 s the lines it prints for the text it
 /// was edited from. A change that refuses one of these kinds takes it out of this list on
-/// purpose; the seventeen that the earlier list named and the read-in refuses now stand, each
+/// purpose; the eighteen that the earlier lists named and the read-in refuses now stand, each
 /// with its field, in the cases of the transfer's record, of the instruction's file and of the
-/// actions. Of the five, the refused answer is the panel round's C64 and the two instructions
+/// actions, an action's number other than its place among them. Of the four, the refused answer is the panel round's C64 and the two instructions
 /// its C8.
 #[test]
-fn the_read_in_takes_five_kinds_of_text_that_no_history_writes() {
+fn the_read_in_takes_four_kinds_of_text_that_no_history_writes() {
     let (verified, transferred) = (verified(), transferred());
     let refused_answer = list(
         "answers",
@@ -1971,11 +2050,6 @@ fn the_read_in_takes_five_kinds_of_text_that_no_history_writes() {
     let kai_laid = format!("{KAI_LAID}\n  ]");
     let kinds = [
         (
-            "an action's number other than its place",
-            edited(&verified, "\"number\": 1", "\"number\": 5"),
-            &verified,
-        ),
-        (
             "a counted answer that states a reason",
             edited(
                 &verified,
@@ -1986,7 +2060,11 @@ fn the_read_in_takes_five_kinds_of_text_that_no_history_writes() {
         ),
         (
             "a refused answer that the record would have counted at its moment",
-            edited(&transferred, "\n}\n", &format!(",\n{refused_answer}\n}}\n")),
+            edited(
+                &transferred,
+                "  \"actions\"",
+                &format!("{refused_answer},\n  \"actions\""),
+            ),
             &transferred,
         ),
         (
@@ -2004,7 +2082,7 @@ fn the_read_in_takes_five_kinds_of_text_that_no_history_writes() {
     for (kind, text, from) in kinds {
         let read = Record::read_in(&text).unwrap_or_else(|e| panic!("read in today: {kind}: {e}"));
         assert!(record::safe_pause(&read).is_ok(), "{kind}");
-        let copies = [ADA_MD, KAI_MD, APPLIED_MD, VERIFIED_MD];
+        let copies = [ADA_MD, KAI_MD, INSTALLED_MD, APPLIED_MD, VERIFIED_MD];
         let named = |text: &str| {
             let names: Vec<_> = copies
                 .iter()
@@ -2015,4 +2093,192 @@ fn the_read_in_takes_five_kinds_of_text_that_no_history_writes() {
         };
         assert_eq!(named(&text), named(from), "{kind}");
     }
+}
+
+/// The duty that a transfer gave to `kai` at 5 s, whose install failed at 5.25 s with no
+/// evidence: the duty moves to version 2, nothing of `kai`'s is laid, and nothing but the timers
+/// stays open (issue 29).
+fn install_failed() -> String {
+    let open = list("open", &[REQUEST_TIMER, DUTY_TIMER]);
+    let installed = ",\n      \"installed_at\": \"2026-01-01T00:00:05.250Z\"";
+    let failed = KAI_INSTALLED.replace(
+        "\"completed\",\n      \"evidence\": \"/updates/runs/form-1/install/attempt-1/evidence.md\"",
+        "\"failed\"",
+    );
+    let actions = list("actions", &[&failed]);
+    text(
+        "moving",
+        "kai",
+        &[open, list("instructions", &[ADA_LAID]), actions],
+    )
+    .replace(installed, "")
+}
+
+/// Group 1, issue 29's entries in the read-in, on texts written by hand. The duty whose install
+/// failed reads in as itself. Each refusal by its field, from the transferred duty, whose
+/// version 2 `kai`'s install made admissible at 5.25 s, or from the failed install: an install's
+/// return on the first version, one ahead of its version's step and one behind the next
+/// version's step at `versions`; `kai`'s instruction laid ahead of the install's return at
+/// `instructions`; `kai`'s answer counted ahead of it at `answers`; and, at `actions`, a failed
+/// install whose version states its return, the install in another name than its version's, an
+/// install ended `unknown` though no later version stands, and a verification that reads
+/// `refused`. Rejects a read-in that takes an install, a return or an `unknown` end on its own
+/// fields alone.
+#[test]
+fn an_install_and_its_return_are_held_to_the_versions_and_to_what_they_admit() {
+    let failed = install_failed();
+    let read = Record::read_in(&failed).unwrap_or_else(|e| panic!("{e}\n{failed}"));
+    assert_eq!(read.read_out(), failed);
+    let transferred = transferred();
+    let returned = ",\n      \"installed_at\": \"2026-01-01T00:00:05.250Z\"";
+    let first = "\"at\": \"2026-01-01T00:00:00.000Z\"\n    }";
+    let third = "\n    },\n    {\n      \"version\": 3,\n      \"holder\": \"ada\",\n      \
+        \"cause\": \"transfer\",\n      \"at\": \"2026-01-01T00:00:05.100Z\"\n    }\n  ]";
+    let closed = transferred_verified();
+    let kai_counted = "\"at\": \"2026-01-01T00:00:07.000Z\",\n      \"verdict\": \"counted\"";
+    let install_ended =
+        "\"outcome\": \"completed\",\n      \"evidence\": \"/updates/runs/form-1/install";
+    let verify_ended =
+        "\"outcome\": \"completed\",\n      \"evidence\": \"/updates/runs/form-1/verify";
+    let kais_install = "\"kind\": \"install\",\n      \"holder\": \"kai\"";
+    let cases = [
+        (
+            edited(
+                &transferred,
+                first,
+                &first.replace("\n    }", &format!("{returned}\n    }}")),
+            ),
+            "versions",
+        ),
+        (
+            edited(
+                &transferred,
+                returned,
+                &returned.replace("05.250", "04.900"),
+            ),
+            "versions",
+        ),
+        (
+            edited(
+                &edited(&transferred, "\n    }\n  ]", third),
+                "\"authority_version\": 2",
+                "\"authority_version\": 3",
+            ),
+            "versions",
+        ),
+        (
+            edited(&transferred, "T00:00:06.000Z", "T00:00:05.200Z"),
+            "instructions",
+        ),
+        (
+            edited(
+                &closed,
+                kai_counted,
+                &kai_counted.replace("07.000", "05.200"),
+            ),
+            "answers",
+        ),
+        (
+            edited(
+                &transferred,
+                install_ended,
+                &install_ended.replace("completed", "failed"),
+            ),
+            "actions",
+        ),
+        (
+            edited(
+                &transferred,
+                kais_install,
+                &kais_install.replace("kai", "ada"),
+            ),
+            "actions",
+        ),
+        (
+            edited(
+                &failed,
+                "\"outcome\": \"failed\"",
+                "\"outcome\": \"unknown\"",
+            ),
+            "actions",
+        ),
+        (
+            edited(
+                &closed,
+                verify_ended,
+                &verify_ended.replace("completed", "refused"),
+            ),
+            "actions",
+        ),
+    ];
+    for (text, field) in cases {
+        let refusal = Record::read_in(&text).expect_err(&text);
+        assert_eq!(refusal.field(), Some(field), "{refusal}\n{text}");
+    }
+}
+
+/// Group 3, issue 29's records by the built binary. The duty whose install failed keeps nothing
+/// but its timers open: ahead of the duty's deadline `next` refuses it, since no line states a
+/// duty that waits for a further version or its deadline; behind the duty's deadline it prints
+/// the successor's install under version 3, and behind the request's deadline the reply failed
+/// at `assignment`. A transfer during the application, built by the transition function, leaves
+/// the application's entry `unknown`; behind `kai`'s install and laying the record keeps open
+/// only the timers and `kai`'s answer, and is refused with that entry named, since no read of its
+/// effect stands. Rejects a reader that prints `none` for an open duty, and one that takes an
+/// `unknown` end for a safe pause.
+#[test]
+fn a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open() {
+    let dir = checkpoint(&install_failed(), &[ADA_MD]);
+    let at = |moment| ["--at", moment];
+    let line = format!(
+        "{}/record.json: the duty moves to version 2, whose install has not returned, and \
+         keeps open nothing but its timers",
+        dir.path().display()
+    );
+    refused(&next(dir.path(), &at("2026-01-01T00:00:10.000Z")), &line);
+    let install = "next: install lin /updates/runs/form-1/install version 3\nrevision: none read\n\
+        open: timer request 2026-01-01T00:02:00.000Z\n\
+        open: install /updates/runs/form-1/install\n";
+    printed(&next(dir.path(), &at("2026-01-01T00:00:20.000Z")), install);
+    let reply = "next: reply /updates/result.json failed at assignment\nrevision: none read\n\
+        open: reply /updates/result.json\n";
+    printed(&next(dir.path(), &at("2026-01-01T00:02:00.000Z")), reply);
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let history = [
+        (
+            Event::answer_of(br#"{"name": "ada"}"#),
+            "2026-01-01T00:00:02.000Z",
+        ),
+        (
+            Event::Transfer {
+                to: "kai".to_owned(),
+                expect: 1,
+            },
+            "2026-01-01T00:00:05.000Z",
+        ),
+        (
+            Event::Installed {
+                version: 2,
+                ended: Acted::Completed(INSTALLED_MD.0.into()),
+            },
+            "2026-01-01T00:00:05.250Z",
+        ),
+        (
+            Event::Laid {
+                name: "kai".to_owned(),
+                version: 2,
+                ok: true,
+            },
+            "2026-01-01T00:00:06.000Z",
+        ),
+    ];
+    let moved = history.iter().fold(start, |r, (event, t)| {
+        record::transition(r, event, moment(t))
+    });
+    let dir = checkpoint(&moved.read_out(), &[ADA_MD, KAI_MD, INSTALLED_MD]);
+    let line = format!(
+        "{}/record.json: action 1 (apply) reads unknown",
+        dir.path().display()
+    );
+    refused(&next(dir.path(), &at("2026-01-01T00:00:10.000Z")), &line);
 }

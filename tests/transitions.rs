@@ -968,7 +968,8 @@ fn read_in_holds(record: &Record, out: &Value) -> Result<(), String> {
         .iter()
         .all(|item| item["kind"] == "timer" || item["kind"] == "answer");
     let actions = out["actions"].as_array().cloned().unwrap_or_default();
-    let paused = waits && actions.iter().all(|action| action["outcome"] != "open");
+    let settled = |action: &Value| action["outcome"] != "open" && action["outcome"] != "unknown";
+    let paused = waits && actions.iter().all(settled);
     if record::safe_pause(record).is_ok() != paused {
         return Err("D4: the safe pause is not the one the read-out's JSON gives".to_owned());
     }
