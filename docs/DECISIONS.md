@@ -513,9 +513,10 @@ incurs a cost has no force without the owner's word, recorded as the entry
 this one changes asks. An agent makes and merges no such change without that
 word, and at one of the four acts it reads each such file's history and holds
 to the text that stood before such a change; where it cannot tell what stood
-before, it does not act. Where the merger cannot establish what the
-repository's settings called for ahead of such a change, the head is not
-green.
+before, it does not act. At a merge the merger holds to what the repository's
+settings called for ahead of any weakening change made without the owner's
+word, and where the merger cannot establish whether such a change was made or
+what the settings called for ahead of it, the head is not green.
 
 That entry's sentence on the owner's word reads one way: the owner's word
 alone lifts a bound of that entry other than its two bars on the limits, and
