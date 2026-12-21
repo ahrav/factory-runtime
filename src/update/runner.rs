@@ -36,8 +36,8 @@ const EVIDENCE_BYTES: usize = 64 * 1024;
 pub enum RunError {
     /// The runner returns `Io` if `dir` is empty, or any of these steps fails: making `dir`
     /// absolute, creating `dir`, reading it, creating the attempt directory, writing the
-    /// instruction, creating the output file, starting the limit's timer, or waiting for the
-    /// process. Every step but the last two comes ahead of the start, so no command started.
+    /// instruction, or creating the output file. Each comes ahead of the start, so no command
+    /// started.
     Io(io::Error),
     /// The command did not start for want of a resource of the system (`EAGAIN`, `ENOMEM`,
     /// `EMFILE`, `ENFILE`, or `EPERM` from the C library's start of a process at its start). The
@@ -49,6 +49,9 @@ pub enum RunError {
     /// runner could not remove the log. Where the attempt's output log stands, it holds one line
     /// with the program and the reason.
     Unstartable(io::Error),
+    /// The command started and the runner lost it: the limit's timer did not start, at which the
+    /// runner killed the command's process group, or the wait for the process failed.
+    Lost(io::Error),
     /// The process ended without a passed run.
     Failed(Failure),
     /// The process ran to the run's `limit`, and the runner killed its process group. The
@@ -100,6 +103,7 @@ impl fmt::Display for RunError {
                 )
             }
             RunError::Unstartable(error) => write!(f, "the process cannot start: {error}"),
+            RunError::Lost(error) => write!(f, "the runner lost the started process: {error}"),
             RunError::Failed(failure) => {
                 write!(f, "{failure}")?;
                 if !failure.output.is_empty() {
@@ -215,7 +219,7 @@ pub fn run<S: AsRef<OsStr>>(
         Ok(child) => child,
         Err(error) => return Err(unstarted(output, &output_path, program.as_ref(), error)),
     };
-    let (status, stopped) = wait_within(&mut child, limit).map_err(RunError::Io)?;
+    let (status, stopped) = wait_within(&mut child, limit).map_err(RunError::Lost)?;
     if stopped {
         return Err(RunError::Stopped { limit });
     }

@@ -1,6 +1,7 @@
 //! The activities of the dashboard update: each touches files or runs a process, outside the
 //! replayed workflow code. An install, an application and a read heartbeat while their process
-//! runs, and sync the data of the evidence file they name ahead of their end.
+//! runs, make their attempt's files again where a refusal that time can cure met them ahead of
+//! the start, and sync the data of the evidence file they name ahead of their end.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
@@ -419,13 +420,34 @@ fn staged(
     }
 }
 
-/// The run of an action on the target that `run` makes, within `until`, its attempt's bound:
-/// one run, whose end is the stage's.
+/// A working value: how long an action on the target waits between two makings of its attempt's
+/// files, where no command started.
+const MAKING_AGAIN: Duration = Duration::from_secs(1);
+
+/// The run of an action on the target that `run` makes, within `until`, its attempt's bound.
+/// Where no command started for a system error that time can cure, on the attempt's directory or
+/// its files, or for want of a resource, the run is made again `MAKING_AGAIN` later, while that
+/// moment stands ahead of `until`: no command started, so nothing is repeated, and the attempt's
+/// heartbeat goes on meanwhile. Any other end, and the last such refusal, are the stage's: an
+/// error that no further try changes, as a name too long for the file system or a command that
+/// cannot start, ends the attempt at once with the runner's report.
 fn ridden(
-    _until: Option<SystemTime>,
+    until: Option<SystemTime>,
     mut run: impl FnMut() -> Result<PathBuf, RunError>,
 ) -> Result<PathBuf, RunError> {
-    run()
+    loop {
+        let ended = run();
+        let unstarted = match &ended {
+            Err(RunError::Io(error)) => curable(error),
+            Err(RunError::Unavailable(_)) => true,
+            _ => false,
+        };
+        let next = SystemTime::now() + MAKING_AGAIN;
+        if !unstarted || until.is_none_or(|until| next >= until) {
+            return ended;
+        }
+        std::thread::sleep(MAKING_AGAIN);
+    }
 }
 
 /// The most bytes of one line of the evidence that [`reading`] holds at a time: a line longer

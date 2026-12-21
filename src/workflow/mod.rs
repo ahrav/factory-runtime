@@ -9,10 +9,11 @@
 //! update behind the history events of the task that takes it, and a replay rebuilds the updates
 //! from the events behind those. The driver hands the ends of timers and activities to the
 //! record last, starts what the record keeps open and waits for nothing else. Every wait, retry
-//! and timeout is Temporal's, and each further attempt of an action on the target is an entry the
-//! record opens: each wait is a timer or an activity that the record names, and only
-//! the methods of [`Activities`] touch files and processes. A query, `record`, reads the record
-//! out whole and changes nothing.
+//! and timeout of the workflow is Temporal's, and each further attempt of an action on the target
+//! is an entry the record opens: each wait is a timer or an activity that the record names, and
+//! only the methods of [`Activities`] touch files and processes; inside one attempt of an action
+//! on the target, the activity itself waits a second between two makings of the attempt's files.
+//! A query, `record`, reads the record out whole and changes nothing.
 //!
 //! Both deadlines run from the workflow's start as the engine recorded it, so they include the
 //! wait for a worker to take the first task. A deadline counts by the task's time: a timer wakes
@@ -28,7 +29,12 @@
 //! the start-to-close bound and a heartbeat timeout, with no retry of the engine's: the record
 //! counts the attempts and opens each one as an entry of its own, which the driver starts by its
 //! number. The close's install and read each run inside the close's bound from their schedule, so
-//! one that never starts ends there too.
+//! one that never starts ends there too. Inside its attempt, a making of the attempt's directory
+//! or files that a system error refuses, where time can cure it, or a start refused for want of a
+//! resource, is made again a second apart while the attempt's bound stands: no command started,
+//! so nothing is repeated, and where the bound comes first the attempt fails as one whose command
+//! did not start. A name too long for the file system, a link where the runtime expects its
+//! directory and a command that cannot start end the attempt at once.
 //!
 //! Laying an instruction, resolving an address and replying are the workflow's own writes, which
 //! the engine tries with no count of attempts within the deadline that bounds each
