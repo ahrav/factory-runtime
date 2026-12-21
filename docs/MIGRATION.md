@@ -9,7 +9,8 @@ function stands in `tests/checkpoint.rs` unless another file is named.
 
 ### The layout
 
-A checkpoint is one directory with three entries
+A checkpoint is one directory that holds two entries, `record.json` and `manifest.json`, and
+`files/` as a third where its record names a file
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`):
 
 - `record.json`: the duty's record as `record` writes it, byte for byte, one JSON object of
