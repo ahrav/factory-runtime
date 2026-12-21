@@ -297,13 +297,18 @@ impl Request {
 /// The modes, a file's and then a directory's, at which the runtime creates an entry for the
 /// request whose file stands at `request`, by that file's metadata at this call. A file takes
 /// the request file's access bits and owner read; a directory takes owner `rwx` and the request
-/// file's group and other bits, with search where read stands; where the metadata is not to be
-/// had they are 600 and 700. Neither holds a bit that the process's umask masks, as
-/// `/proc/self/status` gives it (no group or other bit where that gives none): under a parent's
-/// default ACL the kernel applies no umask to a create call's mode.
+/// file's group and other bits, with search where read stands. They are 600 and 700 where
+/// `request` is not absolute, as every carried path is, or resolves to no regular file. A link
+/// is followed, as the reader follows it; one of a process's own, such as `/dev/stdin`, resolves
+/// in the calling process, and what it names there lends its bits. Neither mode holds a bit that
+/// the calling thread's umask masks, as `/proc/thread-self/status` gives it (no group or other
+/// bit where that gives none): under a parent's default ACL the kernel applies no umask to a
+/// create call's mode.
 pub fn modes(request: &Path) -> (u32, u32) {
-    let bits = fs::metadata(request).map_or(0o600, |entry| entry.mode() & 0o777 | 0o400);
-    let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let entry = fs::metadata(request).ok();
+    let entry = entry.filter(|entry| request.is_absolute() && entry.is_file());
+    let bits = entry.map_or(0o600, |entry| entry.mode() & 0o777 | 0o400);
+    let status = fs::read_to_string("/proc/thread-self/status").unwrap_or_default();
     let umask = status.lines().find_map(|line| line.strip_prefix("Umask:"));
     let umask = umask.and_then(|mask| u32::from_str_radix(mask.trim(), 8).ok());
     let kept = !umask.unwrap_or(0o077);

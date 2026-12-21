@@ -104,9 +104,10 @@ impl Activities {
 /// it; where the result's directory did not stand at the start, it syncs on up to the deepest
 /// directory that did. The publication then syncs the instruction's content and its directory.
 /// `Ok` means that the instruction was visible and that each of those syncs returned 0 in this
-/// call.
+/// call. The directories take the request's directory mode as it reads at their creation, and the
+/// instruction its file mode as it reads behind the syncs, at the publication.
 fn lay_instruction(request: &Request, name: &str) -> Result<(), FormatError> {
-    let (files, dirs) = request.modes();
+    let (_, dirs) = request.modes();
     let stood = deepest_standing(request.beside());
     let path = request.instruction(name);
     let owner = path.parent().unwrap_or(Path::new("/"));
@@ -117,15 +118,17 @@ fn lay_instruction(request: &Request, name: &str) -> Result<(), FormatError> {
         from: assignments,
         upto: &stood,
     })?;
+    let (files, _) = request.modes();
     lay(&path, &assignment_instruction(request, name), files)
 }
 
 /// Writes `result` for `request`. Where the result's directory did not stand at the start, it
 /// syncs each level above it up to the deepest directory that did, then publishes; the
 /// publication syncs the result's content and its directory. `Ok` means that the result was
-/// visible and that each of those syncs returned 0 in this call.
+/// visible and that each of those syncs returned 0 in this call. The modes are looked up as
+/// [`lay_instruction`] looks them up.
 fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatError> {
-    let (files, dirs) = request.modes();
+    let (_, dirs) = request.modes();
     let beside = request.beside();
     let stood = deepest_standing(beside);
     let made = DirBuilder::new().mode(dirs).recursive(true).create(beside);
@@ -136,7 +139,7 @@ fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatEr
             upto: &stood,
         })?;
     }
-    result.write_as(request.result(), files)
+    result.write_as(request.result(), request.modes().0)
 }
 
 /// `run_stage` runs `command` for the stage at `runs/<id>/<stage>` beside the result of
@@ -450,32 +453,38 @@ mod tests {
     /// Each entry that a laying, a stage and a reply create for a request takes the request
     /// file's access bits, each row by hand: a file at 640 gives files of 640 and directories of
     /// 750, one at 266, which its owner does not read, gives 666 and 777, one at 400 gives 400
-    /// under 700, and one that is gone at the creation gives 600 and 700; each less the bits the
-    /// umask masks, which a directory made at 777 shows, and the modes handed to the create calls
-    /// hold no masked bit either. The evidence is the command's. Rejects a writer left at the
-    /// umask's mode, 644 and 755 at umask 022, a directory with no owner write for a request at
-    /// 400, and a mode that leaves the umask to the kernel (issue #83).
+    /// under 700, and one that is gone at the creation, or whose path names a directory by then,
+    /// gives 600 and 700; each less the bits the umask masks, which a directory made at 777
+    /// shows, and the modes handed to the create calls hold no masked bit either. The evidence is
+    /// the command's. Rejects a writer left at the umask's mode, 644 and 755 at umask 022, a
+    /// directory with no owner write for a request at 400, a mode that leaves the umask to the
+    /// kernel, and the bits of an entry that is no regular file (issue #83).
     #[test]
     fn each_entry_made_for_a_request_takes_the_request_files_access_bits() {
         use std::os::unix::fs::PermissionsExt;
         let base = std::path::absolute(std::env::temp_dir()).unwrap();
         let dir = base.join(format!("factory-runtime-modes-{}", std::process::id()));
         let command = ["sh", "-c", "echo evidence >\"$1\""].map(String::from);
-        // A request file's mode, 0 for a file that is gone, then its files' and directories'.
+        // A request file's mode, 0 for a file that is gone and 40755 for a directory in its
+        // place, then its files' and directories'.
         let rows = [
             (0o640, 0o640, 0o750),
             (0o266, 0o666, 0o777),
             (0o400, 0o400, 0o700),
             (0, 0o600, 0o700),
+            (0o40755, 0o600, 0o700),
         ];
         for (bits, files, dirs) in rows {
             fs::create_dir(&dir).unwrap();
             let kept = fs::metadata(&dir).unwrap().permissions().mode();
             let request = request_in(&dir, "x/y/result.json");
             let file = dir.join("request.json");
-            fs::set_permissions(&file, fs::Permissions::from_mode(bits)).unwrap();
-            if bits == 0 {
-                fs::remove_file(&file).unwrap();
+            match bits {
+                0 => fs::remove_file(&file).unwrap(),
+                0o40755 => fs::remove_file(&file)
+                    .and_then(|()| fs::create_dir(&file))
+                    .unwrap(),
+                bits => fs::set_permissions(&file, fs::Permissions::from_mode(bits)).unwrap(),
             }
             let handed = request.modes();
             // The reply comes first here, so that each of the three creates its own directories.
@@ -490,7 +499,7 @@ mod tests {
                     left.extend(fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
                 }
                 if !path.ends_with("evidence.md") {
-                    made[usize::from(entry.is_dir())].push(entry.permissions().mode() & 0o7777);
+                    made[usize::from(entry.is_dir())].push(entry.permissions().mode() & 0o777);
                 }
             }
             fs::remove_dir_all(&dir).unwrap();
@@ -504,6 +513,39 @@ mod tests {
             let (file, made, umask) = (made[0][0], made[1][0], !kept & 0o777);
             println!("a request at {bits:o}, umask {umask:03o}: {file:o} and {made:o}");
         }
+    }
+
+    /// A request file that its owner narrows while a reply or a laying syncs its directories
+    /// narrows the file that the write then creates: by hand, a request at 640 at the start and at
+    /// 600 from the write's first sync on leaves a result and an instruction of 600, less the
+    /// umask's bits. Rejects a file mode looked up ahead of the syncs, 640 there at umask 022 (the
+    /// panel's finding C8).
+    #[test]
+    fn a_request_narrowed_while_a_write_syncs_narrows_the_file_the_write_creates() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-narrowed-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let kept = fs::metadata(&dir).unwrap().permissions().mode();
+        let request = request_in(&dir, "x/result.json");
+        let result = UpdateResult::of("update-7", Some("ada".into()), Ok("/e.md".into()));
+        let writes: [&dyn Fn() -> Result<(), FormatError>; 2] =
+            [&|| write_result(&request, &result), &|| {
+                lay_instruction(&request, "ada")
+            }];
+        let made = [request.result().to_path_buf(), request.instruction("ada")];
+        let modes = [0, 1].map(|n| {
+            let file = dir.join("request.json");
+            let at = move |bits| {
+                fs::set_permissions(&file, fs::Permissions::from_mode(bits)).unwrap();
+            };
+            at(0o640);
+            crate::update::recorder::at_next_call(move || at(0o600));
+            writes[n]().unwrap();
+            fs::metadata(&made[n]).unwrap().permissions().mode() & 0o777
+        });
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(modes, [0o600 & kept; 2]);
     }
 
     /// The instruction's path read as `<dir>/sub/../assignments` names nothing while `sub` does

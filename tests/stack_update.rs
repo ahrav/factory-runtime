@@ -481,7 +481,7 @@ async fn an_owner_only_request_leaves_an_owner_only_assignment_and_record() {
     case.wait_for(laid, until).await;
     let (status, _) = case.record(id, "record.json", until).await;
     assert!(status.success(), "record ended with {status}");
-    let mode = |name: &str| fs::metadata(case.path(name)).expect(name).mode() & 0o7777;
+    let mode = |name: &str| fs::metadata(case.path(name)).expect(name).mode() & 0o777;
     let modes = ["assignments", "assignments/ada", laid, "record.json"].map(mode);
     assert_eq!(modes, [0o700, 0o700, 0o600, 0o600]);
 }

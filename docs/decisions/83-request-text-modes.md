@@ -5,14 +5,16 @@ entries from the metadata at the request file's carried path, read when they
 are created and never from the request's text: a file takes the request
 file's access bits with owner read, a directory owner `rwx` and the file's
 group and other bits with search where read stands, and 600 and 700 where the
-metadata is not to be had. Each create call the runtime makes for a request
-is handed its mode: the attempt's directories, `instruction.md` and
-`output.log`; the staging files of an instruction and of the result; each
-directory a laying and a reply create; and the staging file of `record --out`
-where nothing stood, by the path the record carries. No mode is set behind a
-creation. The mode handed holds no bit that the process's umask masks, as
-`/proc/self/status` gives it. `UpdateResult::write`, which has no request,
-hands 600.
+path is not absolute or resolves to no regular file. Each create call the
+runtime makes for a request is handed its mode: the attempt's directories,
+`instruction.md` and `output.log`; the staging files of an instruction and of
+the result, each looked up behind the directories' syncs; each directory a
+laying and a reply create; and the staging file of `record --out` where
+nothing stood, by the path the record carries. No mode is set behind a
+creation. The mode handed holds no bit that the creating thread's umask
+masks, as `/proc/thread-self/status` gives it, and no group or other bit
+where that gives none. `UpdateResult::write`, which has no request, hands
+600.
 
 **Reason:** a request kept at mode 600 had its id, its change and its names
 copied into files of 644 under directories of 755 at the usual umask (issue

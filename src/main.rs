@@ -363,16 +363,22 @@ mod tests {
     /// (issue #83).
     #[test]
     fn replace_keeps_the_mode_of_a_record_that_came_to_stand_after_the_lookup() {
-        let dir = std::env::temp_dir().join(format!("factory-runtime-race-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
+        let root =
+            std::env::temp_dir().join(format!("factory-runtime-race-{}", std::process::id()));
+        let (dir, request) = (root.join("out"), root.join("request.json"));
+        fs::create_dir(&root)
+            .and_then(|()| fs::create_dir(&dir))
+            .unwrap();
         let out = dir.join("record.json");
         fs::write(&out, "").unwrap();
         let umask = fs::metadata(&out).unwrap().mode() & 0o7777;
         fs::remove_file(&out).unwrap();
-        let request = dir.with_extension("request");
         fs::write(&request, "").unwrap();
         fs::set_permissions(&request, fs::Permissions::from_mode(0o640)).unwrap();
-        let text = format!("{{\"request\": {{\"path\": {request:?}}}}}\n");
+        let text = format!(
+            "{}\n",
+            serde_json::json!({ "request": { "path": request } })
+        );
         let found = [Some(0o400), Some(0o666), None].map(|mode| {
             RIVAL.set(mode);
             replace(&out, OsStr::new("record.json"), &text).unwrap();
@@ -381,13 +387,45 @@ mod tests {
             fs::remove_file(&out).unwrap();
             (meta.mode() & 0o7777, written.unwrap(), count)
         });
-        fs::remove_dir_all(&dir).unwrap();
-        fs::remove_file(&request).unwrap();
+        fs::remove_dir_all(&root).unwrap();
         for ((mode, written, count), first) in found.into_iter().zip([0o400, 0o666, umask & 0o640])
         {
             assert_eq!(mode, first);
             assert!([text.as_str(), "another record\n"].contains(&written.as_str()));
             assert_eq!(count, 1, "no staging file stays");
+        }
+    }
+
+    /// A new record whose text names no request file that an absolute path reaches is its owner's
+    /// alone, 600 less the umask's bits, and holds the text whole: for a relative path to a file
+    /// of the working directory, the manifest; a device; a path to nothing; a text with no path;
+    /// and one that is no JSON. Rejects a mode taken from the working directory's file or from an
+    /// entry that is no regular file, each 644 at umask 022 (the panel's findings C5 and C32).
+    #[test]
+    fn a_new_record_is_its_owners_alone_where_its_text_names_no_request_file() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-none-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let out = dir.join("record.json");
+        let named = ["Cargo.toml", "/dev/null", "/no/such/request.json"]
+            .map(|path| format!("{}\n", serde_json::json!({ "request": { "path": path } })));
+        let texts = named
+            .iter()
+            .map(String::as_str)
+            .chain(["{}\n", "no JSON\n"]);
+        fs::write(&out, "").unwrap();
+        let umask = fs::metadata(&out).unwrap().mode() & 0o600;
+        let found: Vec<_> = texts
+            .map(|text| {
+                fs::remove_file(&out).unwrap();
+                replace(&out, OsStr::new("record.json"), text).unwrap();
+                let written = fs::read_to_string(&out).unwrap();
+                let mode = fs::metadata(&out).unwrap().mode() & 0o7777;
+                (text, written, mode, fs::read_dir(&dir).unwrap().count())
+            })
+            .collect();
+        fs::remove_dir_all(&dir).unwrap();
+        for (text, written, mode, count) in found {
+            assert_eq!((written.as_str(), mode, count), (text, umask, 1));
         }
     }
 
