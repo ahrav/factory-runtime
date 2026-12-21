@@ -101,7 +101,14 @@ tag and no release.
    documented build as `cargo build --locked`, and `./check.sh`. Its record, on the release's
    issue, states the commit, the platform, each command, its status and its counts: tests passed
    and ignored, and stack cases run, the whole-run stack case
-   `the_whole_run_completes_behind_the_owners_one_answer` among them. A run that fails is repaired
+   `the_whole_run_completes_behind_the_owners_one_answer` among them. Its build and its check:
+
+       git clone https://github.com/ahrav/factory-runtime <dir> && cd <dir> &&
+           git checkout --detach <commit> && export CARGO_TARGET_DIR="$(mktemp -d)" &&
+           cargo build --locked && ./check.sh
+
+   Each build and test of this section names a new, empty target directory, so that Cargo runs
+   binaries built from the cloned source. A run that fails is repaired
    on `main` and repeated at the repaired commit, and no tag stands until one passed.
 2. **The tag.** The annotated tag at the commit that the passed record names, made only where the
    id names that commit, and pushed only where it was made:
@@ -119,7 +126,11 @@ tag and no release.
    is the record's, and the manifest is checked there by `cargo test --locked --test release`; a
    maintainer may hold the same rules by a check of its own as well. Where the clone shows another
    commit, or the manifest's test fails there, no release is made from that tag: the fault is
-   recorded on the release's issue, and the repair is a new release.
+   recorded on the release's issue, and the repair is a new release. The clone and its checks:
+
+       git clone --branch v<version> https://github.com/ahrav/factory-runtime <dir> && cd <dir> &&
+           CARGO_TARGET_DIR="$(mktemp -d)" cargo test --locked --test release
+
 4. **The release on the review host**, from the tag that stands, with the notes' text and the
    record's commands, statuses and counts:
 
@@ -140,6 +151,9 @@ tag and no release.
       ls README.md docs/contract/v0.md docs/RELEASING.md docs/VERSIONS.md check.sh release/contract-release.json LICENSE release/notes/v<version>.md
 
 - At that commit, `cargo test --locked --test release` passes: it holds the manifest and the
-  files of "What a release holds".
+  files of "What a release holds", run in a new, empty target directory:
+
+      CARGO_TARGET_DIR="$(mktemp -d)" cargo test --locked --test release
+
 - A tag is made once and never moved. A release that needs a change is a new release, with its
   own number, notes and tag.
