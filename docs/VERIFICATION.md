@@ -8,33 +8,46 @@ what it shows, under which assumptions and bounds, and what it does not establis
 ### The stage and the case
 
 Ahead of the ignored tests, `./check.sh` builds a second build of the runtime beside the head:
-the commit that `FACTORY_RUNTIME_REPLAY_BASE` names, else `HEAD^1`, the commit the head stands
+the commit that `FACTORY_RUNTIME_REPLAY_BASE` names, else HEAD's merge base with
+`refs/remotes/origin/main` where that is not HEAD, else `HEAD^1`, the commit the head stands
 on. It builds that commit in one directory of its cache, `replay` under `FACTORY_RUNTIME_CACHE`,
-under a lock that covers the lay, the build and the copy. The directory holds the commit's tree,
-a target directory that the stage sets itself, and the id of the commit whose build ended whole
+under a lock that covers the lay, the build and the copy. The directory holds a target directory
+that the stage sets itself, and the id of the commit whose build ended whole
 there. Where that id differs from the commit, or the program `debug/factory-runtime` of that
-target directory is missing, the stage removes the id first, then the tree, the worker's program
-and the package's own artifacts; it lays the commit's tree by `git archive`, builds
+target directory is missing, the stage removes the id first, then the worker's program
+and the package's own artifacts; it lays the commit's tree by `git archive` in the command's
+scratch directory, which the command's teardown removes, so that an archive or an extraction
+that a killed command leaves behind writes nothing a later run reads, and builds
 `cargo build --locked --bin factory-runtime` by the head's pinned toolchain, with the target and
-the build directory both set to that directory, and writes the id last, once the program stands
-at `debug/factory-runtime`. Where the id is the commit's and the program stands, the build is
+the build directory both set to that directory; cargo's own lock on the build directory orders
+two builds there. The kernel ends each of the stage's four long children (`cargo clean`, `git
+archive`, `tar`, `cargo build`) by SIGKILL when the command's shell ends, by any signal, since
+`setpriv --pdeathsig KILL` starts it; a compiler that cargo started may end its unit under
+`deps/`, and cargo alone lays the kept program. It writes the id last, once the program stands
+at `debug/factory-runtime`. A `replay/tree` that an earlier revision of the stage laid is left as
+it stands. Where the id is the commit's and the program stands, the build is
 kept. Either way the stage copies the program into the command's scratch directory and hands the
 copy to the tests in `FACTORY_RUNTIME_REPLAY_PROGRAM`, so no test holds a path that a later stage
-for another commit writes again. The stage prints the commit, and the build's time or that the
-build is kept.
+for another commit writes again. The stage prints the commit, a line where the two builds' `src`,
+`Cargo.toml` and `Cargo.lock` are equal, and the build's time or that the build is kept.
 
 Plain `cargo test` holds the stage on stand-ins of `git` and `cargo`
 (`tests/one_command.rs`): in a world that is a repository the tests get a copy, in the scratch
 directory, of the program built from the tree of the first parent, the same program where the
 build is kept, and the variable's commit's program behind another commit's build, from that
 commit's tree alone; a commit with no worker's program fails the command and leaves no id and no
-program, and the next commit is built anew. The stand-in of cargo keeps an artifact that no file
+program, and the next commit is built anew; each rebuild lays its tree in the scratch directory
+and leaves no `tree` and no `tree.tar` in `replay`. The stand-in of cargo keeps an artifact that no file
 of the laid tree is newer than, as cargo does, and the stand-in of git archives a tree of an
 earlier time, so the tests get the named commit's program only where the stage cleans the
 package's artifacts or lays the tree with the time of its laying; it does both, and either
 alone is enough. One more test holds the cache's lock itself and shows the stage waiting for it
-with no directory made and nothing built; it runs the host's `flock`. A file system mounted
-below the tree is held by no test.
+with no directory made and nothing built, the stand-in of `flock` taking it by flock(2) as
+`flock` does. The stage's reading of the
+list of mounts is held by a plain test on lists written by hand, and its call by a world whose
+copy of the command reads a list the test writes; no test mounts a file system.
+One more test kills the command's shell while the stand-in of cargo waits, and holds that the
+stand-in ends and the next run builds and keeps its own commit's program.
 
 The case, `replay::an_update_ends_under_the_other_build_with_its_history_replayed` in
 `tests/stack/replay.rs`, runs one schedule in four runs side by side, each in a namespace and a
@@ -81,19 +94,23 @@ Its rules are plain tests on rows written by hand, and the reader's on events wr
 At a landing the check runs on the combined commit, whose first parent is the base branch. Its
 pair is then the build that ran before the landing and the one that runs behind it: an update
 that the base's worker started ends under the landing's worker, which is the upgrade, and one
-that the landing's worker started ends under the base's, which is the rollback. At a pull
-request's head the pair is the head and its first parent, which is the base only where the head
-stands on the base directly; on a branch of several commits `HEAD^1` is the branch's own earlier
-commit, and a pull request that stands on another unlanded pull request runs on that commit too.
-The variable names the commit a reader wants beside the head, such as the base.
+that the landing's worker started ends under the base's, which is the rollback. There the
+default gives `HEAD^1` only where the local `refs/remotes/origin/main` is the landing's first
+parent or holds the landing, and `FACTORY_RUNTIME_REPLAY_BASE=HEAD^1` names the landing's exact
+pair. At a pull request's head the pair is the head and its merge base with
+`refs/remotes/origin/main`, so a change in any commit of the branch stands in the pair, where
+`HEAD^1` alone pairs the branch's last two commits. The variable names the commit a reader wants
+beside the head.
 
 ### The engine's rule, and what a contributor keeps
 
 A worker replays a history by running the workflow again over its events, and the engine's
 library holds each command the workflow gives against the one the history recorded at its place.
 A change stays replayable where it keeps the same commands in the same order for the same events,
-and still reads every payload an earlier build wrote: the workflow's input, each activity's
-result and each message. A contributor keeps both, and runs the case on the change's pair.
+where the later build reads every payload an earlier build wrote (the workflow's input, each
+activity's result and each message), and where the earlier build reads every payload the later
+build writes into a history that the earlier build may carry, as behind a rollback. A contributor
+keeps all three, and runs the case on the change's pair.
 
 What fails the case:
 
@@ -124,12 +141,12 @@ a result, and a change that the schedule does not reach.
   reach.
 - One host, one engine and one database.
 - A pair whose two workers do the same shows the harness alone, as the head's own pair does
-  where its first parent holds the same `src/`.
+  where its two commits hold the same `src/`.
 
 ### Where the two-build runs do not run
 
-Where `FACTORY_RUNTIME_REPLAY_BASE` is unset or empty and no commit stands at `HEAD^1` of a
-repository whose top level is the tree, as in a source archive or a clone of depth 1, the command
+Where `FACTORY_RUNTIME_REPLAY_BASE` is unset or empty and neither HEAD's merge base nor `HEAD^1`
+stands in a repository whose top level is the tree, as in an archive or a depth-1 clone, the command
 passes over the earlier build with one line, and the case runs the head alone:
 
     check.sh: the two-build runs did not run: <the reason>
@@ -138,13 +155,15 @@ The reasons: `the tree is the top level of no repository` and `HEAD has no first
 clone`. A host with no `git` fails the command at its three checks, ahead of the stage, since
 `cargo test` runs git for the test that the tree holds no Python and for the test of the commit
 hook; the stage's own check for `git` is a second guard, whose line reads `git is not on the
-PATH`, as a pass-over where the variable is unset and as a failure where it is set. A host with
-no `flock` fails at the three checks as well, by the plain test of the cache's lock. The command
+PATH`, as a pass-over where the variable is unset and as a failure where it is set. The command
 fails where the variable names no commit, or is set where the tree is the top level of no
-repository; where the tree holds `.git` and git reads no repository there; where `flock` is
+repository; where the tree holds `.git` and git reads no repository there; where `flock` or
+`setpriv` is
 missing for a build; and where the variable or `HEAD^1` names a commit whose program
 `factory-runtime` cannot be built, or is built outside `debug/` of the target directory, as under
-a caller's build target. Where a file system is mounted at or below the stage's tree, the stage
-leaves that file system as it stands and fails. Where `replay` stands without the stage's mark,
+a caller's build target. Where the kernel's list of the command's mounts names a mount point at
+`replay` or below it, its target directory as well, the stage reads it ahead of a rebuild's first
+removal, removes nothing and fails with the line that names the directory.
+Where `replay` stands without the stage's mark,
 the file `mark` that the stage writes in the directory it makes, the stage names it, removes
 nothing and fails.

@@ -4,6 +4,18 @@ An entry is a heading with its date (UTC) and its subject, then `Decision`,
 `Reason` and `What would change it`; entries stand oldest first; a later entry
 that changes an earlier one names it, and the earlier one stays as written.
 
+A pull request does not append its entry here; it adds it as a file of its
+own under `docs/decisions/`, named by its issue's number and a short subject
+(`<number>-<subject>.md`), with the heading the entry will carry and its
+three parts. Behind the pull request's landing a change on `main` that does
+nothing else appends the entry here, byte for byte behind one empty line, in
+the order of landing, and removes the file. On `main`, each file under
+`docs/decisions/` is a landed pull request's entry awaiting its append; a
+reader reads them behind the last entry here in the order their pull requests
+entered `main`. On a pull request's branch, the file it adds is the entry it
+proposes and binds nothing until it lands. An entry of a file is bound
+by everything that binds an entry here.
+
 In these records "the owner" and "the project's maintainers" are the people
 who hold the repository, never an agent run.
 
@@ -245,6 +257,35 @@ The price: the file's text stands in each payload of the workflow's history.
 **What would change it:** a request whose text is too large to stand in each
 payload of the history.
 
+## 2026-12-21: The update's control is a transition function, and the workflow its driver
+
+**Decision:** the dashboard update's control is one record and two pure
+functions in `src/update/record.rs`: `transition` gives the record behind one
+event at the task's time, and `open` names what a record keeps open (its
+timers with their due moments, the laying, the awaited answer, the stage's
+activity, the reply). Neither reads a clock, a file or an engine. The
+workflow's state is the record, which `transition` alone changes; the
+workflow starts what `open` names, hands each answer and each end to the
+record with the task's time, and waits for nothing else. The events of one
+task apply in one written order, the order in which the first increment's
+workflow polled its branches. The answers of a task wait in a list that the
+same task empties, since the engine runs a signal's handler ahead of the
+task's other events; the list is empty at every wait, which an assertion
+holds where the workflow waits. `tests/transitions.rs` walks every order of
+events that `open` lets reach an update and holds the first increment's rules
+at each step.
+
+**Reason:** what an update keeps open has one owner, a function of its
+record, so the checkpoint (M3) is a reading of the record, and the model of
+the transitions (M5) and the walk read the same two functions the workflow
+runs. The price: 659 changed production lines under `src/` and 746 test
+lines (510 of the walk, 236 of the driver's own stack cases), against the
+milestone's bound of 650 and 500.
+
+**What would change it:** an engine whose histories, read as the kinds of
+their events and what names each command, a driver of the two functions
+cannot keep equal to those of the workflow it replaces.
+
 ## 2026-12-20: The record's read-out at version 0, and the verifier's two items
 
 **Decision:** the update's record reads out as one JSON object of `version`
@@ -291,35 +332,6 @@ walk of `tests/transitions.rs` keys its records by their read-out with no
 
 **What would change it:** a reader that needs a time with no task behind it,
 or a record whose read-out outgrows a query's payload.
-
-## 2026-12-21: The update's control is a transition function, and the workflow its driver
-
-**Decision:** the dashboard update's control is one record and two pure
-functions in `src/update/record.rs`: `transition` gives the record behind one
-event at the task's time, and `open` names what a record keeps open (its
-timers with their due moments, the laying, the awaited answer, the stage's
-activity, the reply). Neither reads a clock, a file or an engine. The
-workflow's state is the record, which `transition` alone changes; the
-workflow starts what `open` names, hands each answer and each end to the
-record with the task's time, and waits for nothing else. The events of one
-task apply in one written order, the order in which the first increment's
-workflow polled its branches. The answers of a task wait in a list that the
-same task empties, since the engine runs a signal's handler ahead of the
-task's other events; the list is empty at every wait, which an assertion
-holds where the workflow waits. `tests/transitions.rs` walks every order of
-events that `open` lets reach an update and holds the first increment's rules
-at each step.
-
-**Reason:** what an update keeps open has one owner, a function of its
-record, so the checkpoint (M3) is a reading of the record, and the model of
-the transitions (M5) and the walk read the same two functions the workflow
-runs. The price: 659 changed production lines under `src/` and 746 test
-lines (510 of the walk, 236 of the driver's own stack cases), against the
-milestone's bound of 650 and 500.
-
-**What would change it:** an engine whose histories, read as the kinds of
-their events and what names each command, a driver of the two functions
-cannot keep equal to those of the workflow it replaces.
 
 ## 2026-12-21: An end that names a file stands behind the syncs of that file and of its names
 
@@ -627,29 +639,3 @@ unknown end under the same holder, which asks a fence version for that
 holder, a cause the contract does not hold; a target whose verifier cannot
 state the change's presence, which leaves every uncertain end `unread`; or
 measured stalls of a worker longer than its heartbeat timeout tolerates.
-
-## 2026-12-21: Replay is held between a head and the commit it stands on
-
-**Decision:** from this entry's landing, `./check.sh` builds the commit the
-head stands on, `HEAD^1`, or the commit that `FACTORY_RUNTIME_REPLAY_BASE`
-names, beside the head, and runs one case that carries an update across the
-two builds both ways: each build's worker carries to its result an update that
-the other build's worker started, with its history replayed, and the four
-histories of the case read equal as lists (`docs/VERIFICATION.md`, "Replay
-across two builds"). This takes the place of issue 13's line "Within M2 a
-history is replayable by the build that wrote it and by no other", under which
-issues 22 and 28 to 31 landed. A change that the case refuses, a change of the
-kind, the name or the order of the commands that its schedule reaches, also
-behind the SDK's `patched`, comes to the maintainer until a pull request can
-declare a break of replay.
-
-**Reason:** the requirement asks for replay across an upgrade and a rollback,
-and at a landing the head's pair is the base branch and the combined commit:
-the upgrade one way and the rollback the other. The case reads "replayed"
-from the history, its first task behind the stop on the workflow's own queue
-and no failed task, and not from a passing result. The price: a second build
-in the command's cache, about 2 GB, and its first build's time.
-
-**What would change it:** a release, whose upgrade and rollback instructions
-name the builds to hold; or a unit that must change the commands of an open
-update ahead of the first release, which brings the declared break forward.
