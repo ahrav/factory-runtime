@@ -467,13 +467,14 @@ mod tests {
     }
 
     /// Where another call's record comes to stand at `out` between this call's lookup, which saw
-    /// none, and its publication, the output keeps that first record's mode and holds one whole
-    /// record: for a first record of mode 400, owner-only and narrower than any usual umask gives,
-    /// and for one of mode 666, wider than any umask but 000 gives; with no such record, the mode
-    /// is that of the request file the record names, set to 640 here by hand, less the umask's
-    /// bits. Rejects a rename over the record that came to stand, at this call's umask (round 2's
-    /// panel finding C6), and a new file at the umask's mode or at 600 whatever the request's
-    /// (issue #83).
+    /// none, and its publication, the output keeps that first record's mode and holds this call's
+    /// record whole: for a first record of mode 400, owner-only and narrower than any usual umask
+    /// gives, and for one of mode 666, wider than any umask but 000 gives; with no such record, the
+    /// mode is that of the request file the record names, set to 640 here by hand and holding the
+    /// record's `request.text`, less the umask's bits. Rejects a rename over the record that came
+    /// to stand, at this call's umask (round 2's panel finding C6), a new file at the umask's mode
+    /// or at 600 whatever the request's (issue #83), and a lost link reported as success, which
+    /// leaves the rival's record at the output (issue #124, part 4).
     #[test]
     fn replace_keeps_the_mode_of_a_record_that_came_to_stand_after_the_lookup() {
         let base = std::path::absolute(std::env::temp_dir()).unwrap();
@@ -486,11 +487,12 @@ mod tests {
         fs::write(&out, "").unwrap();
         let umask = fs::metadata(&out).unwrap().mode() & 0o7777;
         fs::remove_file(&out).unwrap();
-        fs::write(&request, "").unwrap();
+        let said = "{\"id\": \"update-7\"}\n";
+        fs::write(&request, said).unwrap();
         fs::set_permissions(&request, fs::Permissions::from_mode(0o640)).unwrap();
         let text = format!(
             "{}\n",
-            serde_json::json!({ "request": { "path": request } })
+            serde_json::json!({ "request": { "path": request, "text": said } })
         );
         let found = [Some(0o400), Some(0o666), None].map(|mode| {
             RIVAL.set(mode);
@@ -504,7 +506,7 @@ mod tests {
         for ((mode, written, count), first) in found.into_iter().zip([0o400, 0o666, umask & 0o640])
         {
             assert_eq!(mode, first);
-            assert!([text.as_str(), "another record\n"].contains(&written.as_str()));
+            assert_eq!(written, text);
             assert_eq!(count, 1, "no staging file stays");
         }
     }
