@@ -1,0 +1,354 @@
+//! The record read out by the `record` command at three moments of one update, against what
+//! stands outside it: the engine's start time, the instruction files, the evidence files, the
+//! result file and the dashboard's checksum. At each moment two read-outs are equal byte for
+//! byte, and the request, the acceptance's time, the versions and the successor are equal at all
+//! three. Each file's fields stand in the table's order. With the worker stopped, `record`
+//! writes nothing. Rejects a record kept beside the acting state, a time taken at the read, a
+//! file written through another form than the read-out's, and a file written with no worker.
+//!
+//! A second case reads the records behind a verification and an application that failed, with
+//! what each failure carried through the engine, and then asks for two records that do not
+//! exist: of an id the server does not know, and of an update that refused its request's file.
+
+use super::*;
+use factory_runtime::update::rfc3339;
+use serde_json::{json, Value};
+use temporalio_common::protos::temporal::api::failure::v1::failure::FailureInfo;
+
+/// The record's fields in the order of the parent's table (D1).
+const FIELDS: [&str; 14] = [
+    "version",
+    "request",
+    "accepted_at",
+    "state",
+    "holder",
+    "authority_version",
+    "versions",
+    "successor",
+    "target_revision",
+    "open",
+    "instructions",
+    "answers",
+    "actions",
+    "result",
+];
+
+/// Reads the record of `id` into `record.json` until `ready` holds of it, then once more into
+/// `again.json`, and returns the read-out, which the second read gives byte for byte, as no
+/// event reaches the update between the two ahead of `until`. The file's fields stand each on a
+/// line of its own in the table's order. The case fails where `ready` does not hold at `until`.
+async fn read_out(case: &Case, id: &str, ready: impl Fn(&Value) -> bool, until: Instant) -> Value {
+    loop {
+        let (status, bytes) = case.record(id, "record.json", until).await;
+        assert!(status.success(), "record ended with {status}");
+        let bytes = bytes.expect("the record's file stands");
+        let out: Value = serde_json::from_slice(&bytes).expect("the record is one JSON object");
+        if ready(&out) {
+            let text = String::from_utf8_lossy(&bytes);
+            let named = |line: &str| Some(line.strip_prefix("  \"")?.split_once('"')?.0.to_owned());
+            let written: Vec<String> = text.lines().filter_map(named).collect();
+            let held: Vec<&str> = FIELDS
+                .into_iter()
+                .filter(|f| out.get(f).is_some())
+                .collect();
+            assert_eq!(
+                written, held,
+                "the file's fields are not the table's, in its order"
+            );
+            let (status, again) = case.record(id, "again.json", until).await;
+            assert!(status.success(), "record ended with {status}");
+            assert!(
+                Instant::now() < until,
+                "the second read-out came behind {until:?}"
+            );
+            let again = again.expect("the second read-out's file stands");
+            assert_eq!(
+                again, bytes,
+                "two read-outs with no event between them differ"
+            );
+            return out;
+        }
+        assert!(
+            Instant::now() < until,
+            "the record is not at its moment in time: {out}"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// Whether the read-out holds an instruction to `name`.
+fn laid(out: &Value, name: &str) -> bool {
+    let instructions = out["instructions"].as_array();
+    instructions.is_some_and(|laid| laid.iter().any(|instruction| instruction["to"] == name))
+}
+
+/// Holds that the read-out's instruction to `name` is under the first version and names the
+/// instruction file of the case's directory, which stands.
+fn instruction(case: &Case, out: &Value, name: &str, id: &str) {
+    let laid = out["instructions"].as_array().expect("the instructions");
+    let instruction = laid
+        .iter()
+        .find(|i| i["to"] == name)
+        .expect("an instruction");
+    let file = case.path(&format!("assignments/{name}/{id}.md"));
+    assert_eq!(instruction["file"], file.to_str().expect("a UTF-8 path"));
+    assert_eq!(instruction["version"], 1);
+    assert!(file.is_file(), "the instruction's file does not stand");
+}
+
+/// The SHA-256 of the file `path`, as `sha256sum` gives it.
+fn sha256(path: &Path) -> String {
+    let sum = Command::new("sha256sum")
+        .arg(path)
+        .output()
+        .expect("run sha256sum");
+    String::from_utf8(sum.stdout).expect("a checksum in UTF-8")[..64].to_owned()
+}
+
+/// The names of the entries of the case's directory, in order.
+fn entries(case: &Case) -> Vec<String> {
+    let listed = fs::read_dir(case.dir.path()).expect("list the case's directory");
+    let mut names: Vec<String> = listed
+        .map(|entry| {
+            let name = entry.expect("an entry").file_name();
+            name.to_string_lossy().into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// What the activities of the update `id` handed the engine, as its history holds it: each
+/// completed activity's value and each failed one's details, read as JSON.
+async fn carried(case: &Case, id: &str) -> Vec<Value> {
+    let events = case
+        .client
+        .get_workflow_handle::<DashboardUpdate>(id)
+        .fetch_history(WorkflowFetchHistoryOptions::default())
+        .into_events()
+        .await
+        .expect("read the workflow's history");
+    let payloads = events.iter().filter_map(|event| match &event.attributes {
+        Some(Attributes::ActivityTaskCompletedEventAttributes(completed)) => {
+            completed.result.clone()
+        }
+        Some(Attributes::ActivityTaskFailedEventAttributes(failed)) => {
+            match failed.failure.as_ref()?.failure_info.as_ref()? {
+                FailureInfo::ApplicationFailureInfo(application) => application.details.clone(),
+                _ => None,
+            }
+        }
+        _ => None,
+    });
+    payloads
+        .flat_map(|payloads| payloads.payloads)
+        .filter_map(|payload| serde_json::from_slice(&payload.data).ok())
+        .collect()
+}
+
+/// The owner stays silent to the duty's deadline, and the successor's answer brings the result.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_result() {
+    let id = "read-out";
+    let mut case = Case::new(Some(&request(id, 4, 60)), None).await;
+    let (duty, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    // While the owner's instruction stands, ahead of the duty's deadline.
+    case.wait_for("assignments/ada/read-out.md", started + duty)
+        .await;
+    let owner = read_out(&case, id, |out| laid(out, "ada"), started + duty).await;
+    assert_eq!(owner["state"], "held");
+    assert_eq!(owner["holder"], "ada");
+    assert_eq!(owner["authority_version"], 1);
+    let accepted = rfc3339(case.accepted(id, until).await);
+    assert_eq!(owner["accepted_at"], accepted);
+    let versions = serde_json::json!([
+        { "version": 1, "holder": "ada", "cause": "accepted", "at": accepted }
+    ]);
+    assert_eq!(owner["versions"], versions);
+    instruction(&case, &owner, "ada", id);
+    let file = case.path("request.json");
+    assert_eq!(
+        owner["request"]["path"],
+        file.to_str().expect("a UTF-8 path")
+    );
+    assert_eq!(owner["request"]["text"], fs::read_to_string(&file).unwrap());
+    assert_eq!(owner["successor"], "lin");
+    assert!(owner.get("actions").is_none() && owner.get("result").is_none());
+
+    // Behind the handoff.
+    let handed = |out: &Value| out["holder"] == "lin" && laid(out, "lin");
+    let successor = read_out(&case, id, handed, until).await;
+    assert!(
+        started.elapsed() >= duty,
+        "the duty moved ahead of its deadline"
+    );
+    assert_eq!(successor["state"], "held");
+    assert_eq!(successor["authority_version"], 1);
+    instruction(&case, &successor, "ada", id);
+    instruction(&case, &successor, "lin", id);
+    let awaited = serde_json::json!({ "kind": "answer", "name": "lin" });
+    let open = successor["open"].as_array().expect("what is open");
+    assert!(open.contains(&awaited), "{successor}");
+
+    assert!(case.answer(id, "lin", until).await.success());
+    let status = request.wait(until).await;
+    assert!(status.success(), "request ended with {status}");
+
+    // Behind the result.
+    let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let written = fs::read_to_string(case.path("result.json")).expect("read the result");
+    let written: Value = serde_json::from_str(&written).expect("the result is JSON");
+    assert_eq!(closed["result"], written);
+    let actions = closed["actions"].as_array().expect("the actions");
+    assert_eq!(actions.len(), 2, "{closed}");
+    for (action, kind) in actions.iter().zip(["apply", "verify"]) {
+        assert_eq!(action["kind"], kind);
+        assert_eq!(action["holder"], "lin");
+        assert_eq!(action["outcome"], "completed");
+        let evidence = case.path(&format!("runs/{id}/{kind}/attempt-1/evidence.md"));
+        assert_eq!(action["evidence"], evidence.to_str().expect("a UTF-8 path"));
+        assert!(evidence.is_file(), "{} does not stand", evidence.display());
+    }
+    let revision = sha256(&case.path("dashboard/dashboard.md"));
+    assert_eq!(actions[1]["revision"], revision);
+    assert_eq!(closed["target_revision"], revision);
+    // The verification's activity returned its evidence with both of the verifier's items.
+    let read = json!({
+        "evidence": actions[1]["evidence"], "revision": revision, "found": "present",
+    });
+    let carried = carried(&case, id).await;
+    assert!(
+        carried.contains(&read),
+        "no activity returned {read}: {carried:?}"
+    );
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    for field in ["request", "accepted_at", "versions", "successor"] {
+        assert_eq!(owner[field], successor[field], "{field}");
+        assert_eq!(owner[field], closed[field], "{field}");
+    }
+
+    // With no worker, `record` ends above status 0 at its call timeout, which its message
+    // names as the README states it, and writes nothing: the directory stands as it stood.
+    case.worker = None;
+    let standing = entries(&case);
+    let (status, bytes) = case.record(id, "stopped.json", until).await;
+    assert!(
+        !status.success(),
+        "record ended with {status} with no worker"
+    );
+    assert_eq!(bytes, None, "a record was written with no worker");
+    assert_eq!(entries(&case), standing, "a file was laid with no worker");
+    let log = fs::read_to_string(case.path("record.log")).expect("read the record's log");
+    assert!(
+        log.trim_end()
+            .ends_with("no worker gave the record of request read-out in 15s"),
+        "{log}"
+    );
+}
+
+/// A made applier: it writes evidence and leaves the target, and it ends at status 1 for the
+/// request `failed-apply` alone.
+const LEAVING_APPLIER: &str = "#!/bin/sh
+printf '# Application\\n\\nLeft the target.\\n' >\"$2\"
+! grep -q '^- request: failed-apply$' \"$1\"
+";
+
+/// Two failed ends and two reads with no record, on one worker. A verification that fails to its
+/// attempts' end: the record behind the result holds the result as the file holds it, and on the
+/// verification's entry the last attempt's evidence, which stands, and the revision that
+/// evidence states, the dashboard's SHA-256, which is `target_revision`; the failure carries
+/// that revision with `absent`. An application that fails behind its evidence: its one entry
+/// holds that evidence, and the result names none. Then `record` for an id the server does not
+/// know, and for an update that refused its request's file, ends above status 0 and leaves the
+/// directory as it stood. Rejects a failure that travels with no evidence, no revision or no
+/// finding, a record's result that is not the file's, and a read with no record that ends at
+/// status 0 or lays a file.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn failed_ends_read_out_with_what_they_brought_and_no_record_writes_nothing() {
+    let id = "failed-read-out";
+    let case = Case::new(Some(&request(id, 20, 120)), Some(LEAVING_APPLIER)).await;
+    let (_, deadline) = case.deadlines();
+    let (mut first, started, _) = case.request();
+    let until = started + deadline;
+    case.wait_for("assignments/ada/failed-read-out.md", until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = first.wait(until).await;
+    assert!(!status.success(), "request ended with {status}");
+
+    let result = |name: &str| -> Value {
+        let written = fs::read_to_string(case.path(name)).expect("read the result");
+        serde_json::from_str(&written).expect("the result is JSON")
+    };
+    let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let written = result("result.json");
+    assert_eq!(written["failed_stage"], "verification");
+    assert_eq!(closed["result"], written);
+    let verification = &closed["actions"][1];
+    assert_eq!(verification["kind"], "verify");
+    assert_eq!(verification["outcome"], "failed");
+    let evidence = case.path("runs/failed-read-out/verify/attempt-3/evidence.md");
+    let path = evidence.to_str().expect("a UTF-8 path");
+    assert_eq!(verification["evidence"], path);
+    let revision = sha256(&case.path("dashboard/dashboard.md"));
+    assert_eq!(verification["revision"], revision);
+    assert_eq!(closed["target_revision"], revision);
+    let stated = fs::read_to_string(&evidence).expect("read the verifier's evidence");
+    let items = format!("\n- revision: {revision}\n- found: absent\n");
+    assert!(stated.ends_with(&items), "{stated}");
+    let read = json!({ "evidence": path, "revision": revision, "found": "absent" });
+    let carried = carried(&case, id).await;
+    assert!(
+        carried.contains(&read),
+        "no failure carries {read}: {carried:?}"
+    );
+
+    let id = "failed-apply";
+    let text = request(id, 20, 120).replace("result.json", "failed-apply.json");
+    case.start_carried(id, &text).await;
+    case.wait_for("assignments/ada/failed-apply.md", until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    assert_eq!(
+        case.closed(id, until).await,
+        WorkflowExecutionStatus::Completed
+    );
+    let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let written = result("failed-apply.json");
+    assert_eq!(written["failed_stage"], "application");
+    assert_eq!(closed["result"], written);
+    let evidence = case.path("runs/failed-apply/apply/attempt-1/evidence.md");
+    let actions = closed["actions"].as_array().expect("the actions");
+    assert_eq!(actions.len(), 1, "{closed}");
+    assert_eq!(actions[0]["outcome"], "failed");
+    assert_eq!(
+        actions[0]["evidence"],
+        evidence.to_str().expect("a UTF-8 path")
+    );
+    assert!(evidence.is_file(), "{} does not stand", evidence.display());
+
+    let standing = entries(&case);
+    let (status, _) = case.record("no-such-update", "unknown.json", until).await;
+    assert!(
+        !status.success(),
+        "record ended with {status} for an unknown id"
+    );
+    let id = "refused-read-out";
+    case.start_carried(id, "{}").await;
+    assert_eq!(
+        case.closed(id, until).await,
+        WorkflowExecutionStatus::Failed
+    );
+    let (status, _) = case.record(id, "refused.json", until).await;
+    assert!(
+        !status.success(),
+        "record ended with {status} for a refused request"
+    );
+    let laid = entries(&case);
+    assert_eq!(laid, standing, "a read with no record laid a file");
+}
