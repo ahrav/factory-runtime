@@ -270,7 +270,10 @@ an instruction its holder answered at once; a laying that ends behind an
 answer that counted in an earlier task, or behind the handoff, is left to
 run and listed nowhere. A query named
 `record` returns the read-out, and `record --request <id> --out <file>`
-writes it through a new file and a rename, with a call timeout of 15
+writes it to a new file beside `<file>`, which it links at `<file>` where no
+file stands there, with 3 lookups at most where an entry came to stand, and
+renames over a file that stands there, carrying that file's access bits and
+neither set-ID bits, nor the sticky bit, nor an ACL; its call timeout is 15
 seconds, the parent's call timeout of `transfer`.
 
 The example's verifier reads the dashboard into a copy of its own, and its

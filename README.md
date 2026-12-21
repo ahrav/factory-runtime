@@ -93,9 +93,11 @@ target for a pinned release. Until then every result reads `live_adoption` as `p
 `version` 0, while the update runs and after it ends. The record is the workflow's own state in
 Temporal, which a query of the workflow returns as it stands: the command keeps no copy, and
 reading a record changes nothing in the update and grants no use of the runtime. It writes a new
-file beside `--out` and renames it into place, so it replaces a file that stands there and keeps
-that file's access bits and, where the caller may give it, its group; a group it cannot give has
-no more access than others, and neither set-ID bits nor an ACL are carried. It ends at status 0
+file beside `--out`. Where no file stands at `--out` it links the new file there, and looks up
+again where an entry came to stand there meanwhile, 3 lookups at most. Where a file stands there
+it renames the new file over it and keeps that file's access bits and, where the caller may give
+it, its group; a group it cannot give has no more access than others, and neither set-ID bits,
+nor the sticky bit, nor an ACL are carried. It ends at status 0
 once the file stands. A link at `--out` is replaced by a file with its target's bits, and an entry
 that is no regular file is refused. Where the server knows no update of that id it ends above
 status 0 at once; where no worker answers the query within its call timeout of 15 seconds it ends
