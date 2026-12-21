@@ -22,8 +22,10 @@
 //! is still the record's version. An application or an install that is open when the duty moves
 //! is left to run, its entry ends `unknown`, and its later end counts for nothing; the duty's
 //! next holder is assigned anew. A refusal at the target ends its entry `refused` and is never
-//! retried; one under the present version fails its stage, and an install whose attempts are
-//! spent leaves the duty moving until the request's deadline fails it.
+//! retried; one under the present version fails its stage. An install whose attempts are spent
+//! leaves the duty moving, with nothing started under its version, until the request's deadline
+//! fails it, unless a transfer or the handoff takes a further version or an open verification
+//! closes it first.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};

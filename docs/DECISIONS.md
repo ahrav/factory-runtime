@@ -419,7 +419,8 @@ install has returned the duty is `moving`, no instruction is laid, no answer
 counts and no application starts; its return makes the duty `held` where the
 version is still the record's, and the version's entry states that moment.
 An install with its attempts spent leaves the duty moving to the request's
-deadline. A refusal is recorded `refused`, as the engine's non-retryable
+deadline, unless a transfer or the handoff takes a further version or an open
+verification closes it first. A refusal is recorded `refused`, as the engine's non-retryable
 failure, and one under the present version fails its stage.
 
 This changes the entry above, "A transfer is one update", on one point: a

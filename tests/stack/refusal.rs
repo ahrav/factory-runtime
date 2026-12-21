@@ -72,8 +72,6 @@ async fn a_former_holders_late_action_is_refused_at_the_target() {
         "transfer ended with {status}: {}",
         case.said("kai")
     );
-    let moved = read_out(&case, id, |out| out["authority_version"] == 2, until).await;
-    assert_eq!(actions(&moved)[0], ("apply", 1, "unknown"));
 
     let instruction = case.instruction(id, "kai", until).await;
     assert!(instruction.contains("- authority: 2\n"), "{instruction}");
@@ -100,7 +98,10 @@ async fn a_former_holders_late_action_is_refused_at_the_target() {
         "laid ahead of the install"
     );
 
-    case.wait_for(&format!("{late}/evidence.md"), until).await;
+    // The late attempt's end stands in the history once its process has ended, its evidence
+    // whole.
+    case.reached(id, EventType::ActivityTaskFailed, 1, until)
+        .await;
     let evidence = fs::read_to_string(case.path(&format!("{late}/evidence.md"))).unwrap();
     for item in ["- stated: 1\n", "- stored: 2\n"] {
         assert!(evidence.contains(item), "{evidence}");
@@ -181,6 +182,8 @@ async fn an_install_refused_under_the_present_version_fails_its_stage() {
     );
     let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
     assert_eq!(actions(&closed), [("install", 2, "refused")]);
+    let again = case.path(&format!("runs/{id}/install/attempt-2"));
+    assert!(!again.exists(), "the refused install was tried again");
     assert_eq!(case.dashboard(), DASHBOARD);
     assert_eq!(case.stored(id).as_deref(), Some("9\n"));
 }

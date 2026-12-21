@@ -136,7 +136,9 @@ instruction is laid, or, where the version moved meanwhile, the present version'
 An application that is open when the duty moves is left to run: its entry in the record ends
 `unknown` and stays so, its files stand in its own attempt directory, and the next holder is
 assigned anew and answers under the new version. An install whose attempts are spent leaves the
-duty `moving` until the request's deadline fails the update. A refusal at the target ends its
+duty `moving`, with nothing started under its version, until the request's deadline fails the
+update, unless a transfer or the handoff takes a further version or an open verification closes
+the update first. A refusal at the target ends its
 entry `refused` and is never retried; one under the present version fails its stage.
 
 The example's applier keeps, beside `dashboard.md`, one file `<id>.authority` for each request

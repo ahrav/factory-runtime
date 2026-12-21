@@ -412,7 +412,7 @@ impl Rules {
             ok: true,
         } = event
         {
-            let assigning = self.stage() == Some(Stage::Assignment);
+            let assigning = self.stage() == Some(Stage::Assignment) && self.held();
             if assigning && name == self.holds() && *version == self.version() && !self.laid {
                 self.laid = true;
                 self.stood.push((name.clone(), *version));
@@ -437,7 +437,7 @@ impl Rules {
                 }
             }
             Event::Laid { name, version, ok } if stage == Stage::Assignment => {
-                if name == self.holds() && *version == self.version() && !self.laid {
+                if name == self.holds() && *version == self.version() && !self.laid && self.held() {
                     self.laid = *ok;
                     self.ended = if *ok { None } else { fail(None) };
                     if *ok {

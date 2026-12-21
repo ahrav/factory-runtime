@@ -101,6 +101,13 @@ fn versions(out: &Value) -> Vec<(u64, String, String)> {
         .collect()
 }
 
+/// Whether the read-out holds an instruction laid for `name`: the install of its version and its
+/// laying have ended, so no action of the duty is in flight.
+fn laid_for(out: &Value, name: &str) -> bool {
+    let mut laid = out["instructions"].as_array().into_iter().flatten();
+    laid.any(|instruction| instruction["to"] == name)
+}
+
 /// The answers of a read-out as `(name, verdict)`, with `-` for an answer in nobody's name.
 fn answers(out: &Value) -> Vec<(String, String)> {
     let entries = out["answers"].as_array().cloned().unwrap_or_default();
@@ -152,7 +159,7 @@ async fn of_two_transfers_that_expect_one_version_exactly_one_is_taken() {
     let refused = "expected version 1, the duty stands at version 2";
     assert!(case.said(loser).contains(refused), "{}", case.said(loser));
 
-    let held = |out: &Value| out["holder"] == winner;
+    let held = |out: &Value| out["holder"] == winner && laid_for(out, winner);
     let out = read_out(&case, id, held, until).await;
     let taken = owned(&[(1, "ada", "accepted"), (2, winner, "transfer")]);
     assert_eq!(versions(&out), taken);
@@ -556,7 +563,7 @@ async fn a_transfer_with_no_outcome_ends_at_3_and_the_same_command_settles_it() 
     case.start_worker();
     let again = case.transfer(id, "kai", 1).wait(until).await;
     assert!(again.success(), "{}", case.said("kai"));
-    let out = read_out(&case, id, |out| out["holder"] == "kai", until).await;
+    let out = read_out(&case, id, |out| laid_for(out, "kai"), until).await;
     let taken = owned(&[(1, "ada", "accepted"), (2, "kai", "transfer")]);
     assert_eq!(versions(&out), taken);
 }
@@ -722,7 +729,7 @@ impl Drop for Part {
 
 impl Case {
     /// Waits until the history of `id` holds `count` events of the kind `kind`.
-    async fn reached(&self, id: &str, kind: EventType, count: usize, until: Instant) {
+    pub(super) async fn reached(&self, id: &str, kind: EventType, count: usize, until: Instant) {
         loop {
             let events = self.history(id).await;
             let held = events.iter().filter(|e| e.event_type() == kind).count();

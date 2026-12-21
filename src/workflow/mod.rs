@@ -63,8 +63,9 @@ use activities::{Act, Assignment, Reply};
 /// The task queue on which the worker polls and the command starts the workflow.
 pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
 
-/// A working value: how long one attempt of an activity may run. `Activities::apply` and
-/// `Activities::verify` stop their command at it, counted from the command's start.
+/// A working value: how long one attempt of an activity may run. `Activities::install`,
+/// `Activities::apply` and `Activities::verify` stop their command at it, counted from the
+/// command's start.
 const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
 /// `install`, `assign`, `verify`, and `reply` share this attempt limit.
 const ACTIVITY_ATTEMPTS: u32 = 3;
