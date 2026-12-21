@@ -5,7 +5,9 @@ the record's due moment: a laying runs to the duty's deadline while that deadlin
 duty to the successor, any other laying, the resolution of an address, an install, the
 application and the verification to the request's, and the reply, whose equal retry counts
 as written, has no bound. No activity has a count of attempts: the engine tries again 1 second
-behind the first try, doubling, up to 30 seconds, and its schedule-to-close timeout ends the
+behind the first try, doubling, up to 30 seconds, and the resolution's attempts 1 second apart,
+with no growth, so they are tried to within one interval of the request's deadline (issue 120);
+an activity's schedule-to-close timeout ends the
 tries; where it ends them at the bound, the driver hands the record no end, and the deadline's
 timer ends the stage or the holder's turn. An attempt asks for 60 seconds, and one of an
 install, of the application and of the verification for 70, since the engine counts from the dispatch and the
@@ -22,7 +24,8 @@ most once across the attempts of an application, which its version names: an att
 the output log of an attempt whose instruction states that version, or states none, under
 the application's directory starts nothing. `request` waits no longer than the request's
 deadline and 12 seconds, and ends at status 3 where the outcome is not known; the update goes on
-behind it. The working values: 1 second, doubling, 30 seconds; 60 and 70 seconds an attempt; 12
+behind it. The working values: 1 second, doubling, 30 seconds, and 1 second with no growth for
+the resolution; 60 and 70 seconds an attempt; 12
 seconds of `request`'s wait; 3 judged runs.
 
 This changes the entry "The target admits by version, in one step with the change" on one

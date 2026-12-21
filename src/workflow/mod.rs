@@ -89,10 +89,14 @@ const ATTEMPT: Duration = Duration::from_secs(60);
 /// A working value: an attempt of an install, the application or the verification, its command's
 /// limit and 10 seconds for the steps ahead of the start and behind the end.
 const COMMAND_ATTEMPT: Duration = COMMAND_LIMIT.saturating_add(Duration::from_secs(10));
-/// Working values: the engine's wait ahead of the first retry of an activity, which doubles at
-/// each further retry up to `RETRY_CAP`.
+/// Working values: the engine's wait ahead of the first retry of an activity, which grows by
+/// `DOUBLING` at each further retry up to `RETRY_CAP`, and by `STEADY`, not at all, for the
+/// resolution of an address, whose attempts of `RESOLVE_TIMEOUT` are so tried to within one
+/// interval of the request's deadline.
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const RETRY_CAP: Duration = Duration::from_secs(30);
+const DOUBLING: f64 = 2.0;
+const STEADY: f64 = 1.0;
 /// A working value: how long one attempt of the resolution of an address may run.
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -408,7 +412,7 @@ fn begin<'a>(
     if bound.is_some_and(|due| due <= at) {
         return Box::pin(std::future::pending());
     }
-    let options_at = |attempt| options(attempt, bound, at);
+    let options_at = |attempt| options(attempt, DOUBLING, bound, at);
     match action.clone() {
         Open::Timer { deadline, due } => {
             // A token of its own: a cancel request ends no deadline.
@@ -434,7 +438,7 @@ fn begin<'a>(
             })
         }
         Open::Resolve => {
-            let options = options_at(RESOLVE_TIMEOUT);
+            let options = options(RESOLVE_TIMEOUT, STEADY, bound, at);
             let resolved = ctx.execute_activity(Activities::resolve, file, options);
             Box::pin(async move { Ok(Event::Resolved(handed(resolved.await).await.ok())) })
         }
@@ -522,14 +526,19 @@ fn reported<T: DeserializeOwned + 'static>(error: &ActivityExecutionError) -> Op
 }
 
 /// The options of every activity, the one place of its retries: an attempt asks for `attempt`;
-/// the engine tries again with no count of attempts, 1 second behind the first and twice as long
-/// behind each later one, up to 30 seconds; and where the record names a `bound`, the
+/// the engine tries again with no count of attempts, 1 second behind the first and `growth` times
+/// as long behind each later one, up to 30 seconds; and where the record names a `bound`, the
 /// schedule-to-close timeout is the time from the task's time `at` to it, which ends the tries
 /// and cuts an attempt's timeout to what is left, so that the engine schedules no attempt behind
 /// that timeout. The server starts the activity timeout when the worker completes the workflow task
 /// that schedules the activity. The activity timeout can therefore expire after `bound`; the
 /// record's timer ends the stage at `bound`.
-fn options(attempt: Duration, bound: Option<SystemTime>, at: SystemTime) -> ActivityOptions {
+fn options(
+    attempt: Duration,
+    growth: f64,
+    bound: Option<SystemTime>,
+    at: SystemTime,
+) -> ActivityOptions {
     let close = match bound {
         Some(due) => ActivityCloseTimeouts::ScheduleAndStartToClose {
             schedule_to_close: due.duration_since(at).unwrap_or_default(),
@@ -539,7 +548,7 @@ fn options(attempt: Duration, bound: Option<SystemTime>, at: SystemTime) -> Acti
     };
     let retries = RetryPolicy::builder()
         .initial_interval(FIRST_RETRY)
-        .backoff_coefficient(2.0)
+        .backoff_coefficient(growth)
         .maximum_interval(RETRY_CAP)
         .build();
     ActivityOptions::with_close_timeouts(close)
