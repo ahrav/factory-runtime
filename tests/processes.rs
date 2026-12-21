@@ -193,6 +193,20 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
             .collect();
         assert_eq!(listed, items);
     }
+    let verify = verifier_instruction(&request);
+    for item in [
+        "`- revision: `",
+        "`- found: present`",
+        "`- found: absent`",
+        "passes with `present`",
+        "fails with `absent`",
+        "a complete read of the target finds no line",
+        "for every other reading state no finding",
+        "no later line takes its place",
+        "behind `> `",
+    ] {
+        assert!(verify.contains(item), "{item} is not stated: {verify}");
+    }
 }
 
 #[test]

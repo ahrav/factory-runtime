@@ -3,9 +3,11 @@
 # builds an earlier commit beside the head, by default its merge base with refs/remotes/origin/main
 # or else its first parent, starts the pinned Temporal server on a
 # PostgreSQL cluster of its own as processes of the caller, runs every test marked #[ignore] on
-# them, and stops and removes what it started, also behind a failed step or an interrupt. Given
+# them and then, alone, the case that stops and starts the
+# cluster, and stops and removes what it started, also behind a failed step or an interrupt. Given
 # arguments whose first word is not `stack`, it builds no earlier commit and runs them as one
-# command on the stack in place of those tests. Its status is that of its first failed step.
+# command on the stack in place of
+# those tests and that case. Its status is that of its first failed step.
 #
 # With the first word `stack` it runs none of the three checks, no earlier build and no test: it
 # holds the pins, checks the prerequisites and the ports, starts the same stack, registers the
@@ -475,9 +477,9 @@ free_ports() {
 }
 free_ports
 
-# 4. The three checks, which the word `stack` skips. The plain run of cargo test here and the run
-# of step 11 take a TMPDIR of their own, which the cleanup removes, so a test that an interrupt
-# ends leaves no entry in the caller's.
+# 4. The three checks, which the word `stack` skips. The plain run of cargo test here and the runs
+# of steps 11 and 12, which runs where no argument is given, take a TMPDIR of their own, which the
+# cleanup removes, so a test that an interrupt ends leaves no entry in the caller's.
 if [ -z "$serve" ]; then
     step "the three checks"
     tests=$(made -d "$TMPDIR/factory-runtime-tests.XXXXXX")
@@ -788,9 +790,11 @@ if [ -n "$serve" ]; then
 fi
 
 # 11. Every test marked #[ignore], on the stack, with the earlier build's program where one was
-# built. Given arguments, the script runs them as one command in their place, with the server's
-# process id and the cluster's directory, and with the scratch directory as the command's TMPDIR,
-# so the teardown removes its files also behind an interrupt.
+# built. Given arguments, the script runs them as one
+# command in their place, with the server's process id and the cluster's directory, and with the
+# scratch directory as the command's TMPDIR, so the teardown removes its files also behind an
+# interrupt. Step 12 reads the count of arguments given, which the set below changes.
+given=$#
 if [ $# -eq 0 ]; then
     set -- cargo test --workspace --all-features --locked -- --ignored --show-output
     what="the ignored tests" during="the tests"
@@ -808,4 +812,20 @@ TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE \
     run "$@" || fail_log $? "$scratch/server.log" "$what failed"
 running "$server_pid" "$server_pid_start" ||
     fail_log 1 "$scratch/server.log" "the server ended during $during"
+
+# 12. The outage's case, alone on the same stack, since a stopped database fails whichever case
+# runs beside it. The case stops and starts the cluster as step 7 and the cleanup do, by the
+# cluster's directory and the log of its start, and passes over itself where they are not set.
+# Given arguments, the command of step 11 runs in this step's place as well.
+if [ "$given" -eq 0 ]; then
+    step "the outage's case alone on the stack"
+    TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE TMPDIR=$tests \
+        STACK_CLUSTER=$cluster STACK_CLUSTER_LOG=$scratch/cluster.log \
+        run cargo test --workspace --all-features --locked --test stack_update -- --ignored \
+        --exact --show-output \
+        outage::an_outage_of_the_database_over_an_ending_applier_is_read_and_completes_once ||
+        fail_log $? "$scratch/server.log" "the outage's case failed"
+    running "$server_pid" "$server_pid_start" ||
+        fail_log 1 "$scratch/server.log" "the server ended during the outage"
+fi
 step "passed"
