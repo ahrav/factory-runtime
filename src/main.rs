@@ -4,12 +4,12 @@
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
 
-use factory_runtime::checkpoint;
+use factory_runtime::checkpoint::{self, carry};
 use factory_runtime::connection::Target;
 use factory_runtime::update::{
     parse_rfc3339, FormatError, Outcome, Request, UpdateResult, MOMENT_FORM,
@@ -344,27 +344,6 @@ fn next(dir: &Path, at: Option<&str>) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Gives the staged `file` the access bits of `kept`, the file it replaces, and its group where
-/// the caller may give it; where the group stays another, that group has no more access than
-/// others have. Set-ID and sticky bits are left off, and an ACL is not carried.
-fn carry(file: &File, kept: &fs::Metadata) -> std::io::Result<()> {
-    if file.metadata()?.gid() != kept.gid() {
-        let _ = std::os::unix::fs::fchown(file, None, Some(kept.gid()));
-    }
-    let carried = file.metadata()?.gid() == kept.gid();
-    file.set_permissions(fs::Permissions::from_mode(access(kept.mode(), carried)))
-}
-
-/// The access bits of `mode`, its group's held to its others' where its group is not `carried`.
-fn access(mode: u32, carried: bool) -> u32 {
-    let bits = mode & 0o777;
-    if carried {
-        bits
-    } else {
-        bits & (!0o070 | bits << 3)
-    }
-}
-
 async fn connect() -> Result<Client, String> {
     let target = Target::from_env().map_err(|e| e.to_string())?;
     target.connect().await.map_err(|e| e.to_string())
@@ -390,7 +369,9 @@ fn words(flag: &str, command: &str) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use factory_runtime::checkpoint::access;
     use std::cell::Cell;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     thread_local!(static RIVAL: Cell<Option<u32>> = const { Cell::new(None) });
 

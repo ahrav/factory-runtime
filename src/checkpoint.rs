@@ -12,7 +12,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -295,8 +295,7 @@ pub fn staging(to: &Path) -> Result<PathBuf, String> {
 /// `files/`, a copy of each file of [`Record::files`], named by its place in that list from 1, a
 /// hyphen and the path's file name; then the manifest. It checks the set by [`check`], takes the
 /// record a second time, and refuses where the two read-outs differ byte for byte. Then it
-/// renames `staging` to `to`. Each copy requests the source file's access bits plus owner read
-/// and write, subject to the umask.
+/// renames `staging` to `to`. Each copy takes its file's access bits and group by [`carry`].
 ///
 /// Each file is synced as it is written, `files/` and `staging` ahead of the manifest, `staging`
 /// again ahead of the rename, and the directory of `to`, opened ahead of the rename, behind it.
@@ -373,8 +372,9 @@ async fn stage_and_rename(
         let source = File::open(path).map_err(|e| unread(Copying::unread(e)))?;
         let meta = source.metadata().map_err(|e| unread(Copying::unread(e)))?;
         let target = files.join(&copy);
-        // The copy requests the source's access bits plus owner read and write, less the umask.
-        let mut file = created(&target, meta.mode() & 0o777 | 0o600)?;
+        // The copy is created owner-only and given its file's bits and group ahead of its first byte.
+        let mut file = created(&target, 0o600)?;
+        carry(&file, &meta).map_err(|e| fault(&target, e))?;
         let copying = Copying {
             source,
             target: &target,
@@ -451,6 +451,27 @@ impl Read for Copying<'_> {
     }
 }
 
+/// Gives `file` the access bits of `kept`, and its group where the caller may give it; where the
+/// group stays another, that group has no more access than others have. Set-ID and sticky bits
+/// are left off, and an ACL is not carried.
+pub fn carry(file: &File, kept: &fs::Metadata) -> io::Result<()> {
+    if file.metadata()?.gid() != kept.gid() {
+        let _ = std::os::unix::fs::fchown(file, None, Some(kept.gid()));
+    }
+    let carried = file.metadata()?.gid() == kept.gid();
+    file.set_permissions(fs::Permissions::from_mode(access(kept.mode(), carried)))
+}
+
+/// The access bits of `mode`, its group's held to its others' where its group is not `carried`.
+pub fn access(mode: u32, carried: bool) -> u32 {
+    let bits = mode & 0o777;
+    if carried {
+        bits
+    } else {
+        bits & (!0o070 | bits << 3)
+    }
+}
+
 /// Creates the file `path` for writing with the access bits `mode` less the umask, and fails
 /// where the path already exists.
 fn created(path: &Path, mode: u32) -> Result<File, String> {
@@ -489,6 +510,13 @@ fn synced(dir: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A copy of a file of 0640 gets 0600 where its group stays another, and 0640 carried, by hand
+    /// (second round, C1); no run here makes a directory of a second group.
+    #[test]
+    fn a_copy_gives_another_group_no_more_than_others() {
+        assert_eq!([access(0o640, false), access(0o640, true)], [0o600, 0o640]);
+    }
 
     /// The halt of a failed sync behind the rename asks no removal of the staging name the rename
     /// gave up and says in its line that the set stands, a stop asks no removal, and each failure
