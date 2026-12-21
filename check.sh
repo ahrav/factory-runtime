@@ -232,7 +232,7 @@ done
 # 2. The prerequisites, those of the README's list that step 1 did not check. They come ahead of
 # the three checks, so a host that lacks one learns it ahead of every build.
 step "the prerequisites"
-for program in initdb pg_ctl postgres git curl tar gzip sha256sum; do
+for program in initdb pg_ctl postgres git curl tar gzip sha256sum sync; do
     command -v "$program" >/dev/null || missing "$program"
 done
 for program in initdb pg_ctl postgres; do
