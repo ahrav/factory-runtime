@@ -14,6 +14,11 @@ pub const TRACED: &str = "trace=openat,?open,?creat,mkdirat,?mkdir,write,writev,
                           ?renameat,?rename,symlinkat,?symlink,mknodat,?mknod,pwrite64,pwritev,\
                           pwritev2,fallocate,copy_file_range,sendfile,splice,sync_file_range";
 
+/// The most bytes of one file that the case reads, of the record and of each file of the
+/// update's directory, and of each content the model builds; a file above it fails the case by
+/// its name. The recorded update's largest write is 1,061 bytes and its record about 1.4 MB.
+pub const MOST: usize = 1 << 24;
+
 /// A tree below the update's directory: each path relative to it, with a file's bytes, or
 /// `None` for a directory.
 pub type Tree = BTreeMap<String, Option<Vec<u8>>>;
@@ -592,6 +597,9 @@ impl Model {
             },
             Op::Append(path, bytes) => {
                 let node = self.file(path)?;
+                if self.nodes[node].whole.len() + bytes.len() > MOST {
+                    return Err(format!("a content of {} above {MOST} bytes", public(path)));
+                }
                 self.nodes[node].whole.extend(bytes);
                 self.wrote(node);
                 format!("write {}", public(path))
@@ -1272,6 +1280,10 @@ mod tests {
         assert!(refusal(&named, &a, &written).contains("line 4: two calls overlap on the content"));
         let written = Hand::new(ROOT).make("f").write("f", "x");
         assert!(refusal(&written.text, &[], &[("f", Some("y"))]).contains("does not replay"));
+        let most = "x".repeat(MOST);
+        let big = "1 write(3</u/f>, \"\\x78\", 1) = 1\n";
+        let refused = refusal(big, &[("f", Some(&most))], &[]);
+        assert!(refused.contains("line 1: a content of f above"));
         // The round trip reads both directories: a name behind the reply that no call made, and
         // a name that a call made and that is gone behind the reply.
         assert!(refusal("", &[], &f).contains("does not replay"));

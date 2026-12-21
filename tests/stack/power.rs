@@ -14,6 +14,7 @@ mod rules;
 mod states;
 
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -131,6 +132,27 @@ async fn end(mut recorder: Process) {
     assert!(status.success(), "the recorder ended with {status}");
 }
 
+/// The bytes of the file at `path`, which the case calls `name`; fails the case by that name
+/// where the file holds more than [`states::MOST`] bytes.
+fn read_bounded(path: &Path, name: &str) -> Vec<u8> {
+    let file = fs::File::open(path).unwrap_or_else(|e| panic!("open {name}: {e}"));
+    let mut bytes = Vec::new();
+    let read = file.take(states::MOST as u64 + 1).read_to_end(&mut bytes);
+    read.unwrap_or_else(|e| panic!("read {name}: {e}"));
+    let most = states::MOST;
+    assert!(bytes.len() <= most, "{name} holds more than {most} bytes");
+    bytes
+}
+
+/// A file above the bound fails the snapshot by its name. Rejects a read with no bound.
+#[test]
+#[should_panic(expected = "big holds more than")]
+fn a_file_above_the_bound_fails_the_snapshot_by_its_name() {
+    let dir = TempDir::new();
+    fs::write(dir.path().join("big"), vec![b'x'; states::MOST + 1]).expect("write a file");
+    read_tree(dir.path());
+}
+
 /// The tree below `dir`, each path relative to it.
 fn read_tree(dir: &Path) -> Tree {
     let mut tree = Tree::new();
@@ -148,9 +170,7 @@ fn read_tree(dir: &Path) -> Tree {
                 kind.is_dir() || kind.is_file(),
                 "{path} is neither file nor dir"
             );
-            let file = kind
-                .is_file()
-                .then(|| fs::read(entry.path()).expect("read a file"));
+            let file = kind.is_file().then(|| read_bounded(&entry.path(), &path));
             if kind.is_dir() {
                 dirs.push((entry.path(), path.clone()));
             }
@@ -221,7 +241,8 @@ async fn no_crash_state_of_a_recorded_update_breaks_a_rule() {
     let after = read_tree(&root);
 
     let judging = Instant::now();
-    let record = fs::read_to_string(out.join("record")).expect("read the record");
+    let record = read_bounded(&out.join("record"), "the record");
+    let record = String::from_utf8(record).expect("a UTF-8 record");
     let replay = judge.replay(&record, &before, &after);
     let replay = replay.unwrap_or_else(|refused| panic!("the record is refused: {refused}"));
     let published: Vec<&str> = replay.published.iter().map(|p| p.name.as_str()).collect();

@@ -13,7 +13,10 @@ named in the update's own directory, which stands ahead of the worker. The worke
 `strace`, which follows its threads and the applier and the verifier it starts, and keeps, with
 each path and each written byte, the calls that make, write, cut, link, rename or remove a file or
 a directory, or sync one. The case keeps the update's directory as it stood ahead of the worker,
-ends the worker and the recorder behind the reply, and reads the directory again. The record,
+ends the worker and the recorder behind the reply, and reads the directory again. It reads each
+file, the record among them, up to 16 MiB (`MOST` in `tests/stack/power/states.rs`), about 11
+times the record and 15,800 times the update's largest write, and fails by the file's name
+where one holds more; the replay refuses a content above that bound. The record,
 the logs and the judge's own runs stand beside the update's directory, outside it, in the case's
 temporary directory, and reach no log or output: the case prints counts, and for a broken rule
 the call behind its first broken state, by paths relative to the update's directory, with the
