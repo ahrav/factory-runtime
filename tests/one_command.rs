@@ -176,7 +176,8 @@ case "$name $*" in
     entry=$(PATH=${PATH#*:} mktemp "$@") || exit
     case "$STAND_IN_CASE $*" in
     "mktemp-scratch "*factory-runtime-check.* | "mktemp-partial "*.tar.gz.*)
-        until [ -s "$STAND_IN_WORLD/command.pid" ]; do sleep 0.05; done
+        tick=0
+        until [ -s "$STAND_IN_WORLD/command.pid" ] || [ $((tick += 1)) -gt 100 ]; do sleep 0.05; done
         kill -TERM "$(cat "$STAND_IN_WORLD/command.pid")" $$
         ;;
     esac
