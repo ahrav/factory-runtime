@@ -35,7 +35,8 @@ namespace to a second shell; with `FACTORY_RUNTIME_PORT_BASE` unset it reads
 
 and with another base the printed line takes the place of the script's own line of the server.
 In the second shell, saved as a script and run by `sh` from the repository's root, the commands
-stop at the first one that fails and stop the worker and `request` on exit:
+stop at the first one that fails and stop the worker and `request` on exit, an interrupt among
+them:
 
     set -e
     cargo build
@@ -49,6 +50,7 @@ stop at the first one that fails and stop the worker and `request` on exit:
     factory-runtime worker --apply "sh apply.sh" --verify "sh verify.sh" & worker=$!
     factory-runtime request request.json & request=$!
     trap 'kill $worker $request 2>/dev/null || true' EXIT
+    trap 'exit 1' HUP INT TERM
     until [ -f assignments/ada/dashboard-update-1.md ]; do kill -0 $worker; kill -0 $request; sleep 1; done
     factory-runtime answer --request dashboard-update-1 --as ada
     while kill -0 $request 2>/dev/null; do kill -0 $worker; sleep 1; done
@@ -63,7 +65,9 @@ stands at the request's `result` path once a worker has replied. The owner `ada`
 instruction in `assignments/ada/dashboard-update-1.md` and answers with the third command once it
 stands. While it waits for the instruction and while it waits for the reply, the script ends where
 the worker or `request` ends first: it asks for each of the two by a `kill -0` of its own, since a
-shell's `kill` of two processes can succeed while one of them lives. Where no answer in the
+shell's `kill` of two processes can succeed while one of them lives. Its second trap turns a HUP,
+an INT or a TERM into an exit, since a shell such as dash ends on such a signal without its EXIT
+trap, and `request`, started in the background, takes no INT. Where no answer in the
 owner's name comes by the duty's deadline, the instruction goes to the successor `lin`. Both
 deadlines count from the moment the server accepts the request. One process applies the change,
 another reads the target and verifies it, and `request` ends at status 0 once `result.json` reads
