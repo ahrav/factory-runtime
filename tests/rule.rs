@@ -15,7 +15,8 @@
 //! the lead, retirements with the first asked first, answered work that keeps an empty asked lead
 //! for as long as it lasts, a `moving` duty or a duty whose move is unsettled read as work that
 //! stays, equal acceptances placed in the order of their leads, a retirement while the moved duty
-//! reads `moving`, and the room of a leaving lead counted in the fit.
+//! reads `moving`, the room of a leaving lead counted in the fit, and an ask while a lead that
+//! only a move names has room.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1266,4 +1267,96 @@ fn answered_work_whose_move_is_unsettled_is_no_work_that_stays_ahead() {
         ..unsettled
     };
     assert_eq!(world.rule(), settled);
+}
+
+#[test]
+fn a_lead_of_the_factory_that_only_a_move_names_stands_and_takes_the_next_duty() {
+    let leads = vec![named("ada", 1), named("lin", 2)];
+    let duties = vec![
+        duty("d1", 1, "ada", 1),
+        duty("d2", 2, "ada", 1),
+        duty("d3", 3, "ada", 1),
+        duty("d4", 4, "lin", 1),
+    ];
+    let mut world = World::new(Some(limit(3, 2, 0)), leads, duties);
+    let quiet = Ruling {
+        transfers: vec![],
+        ask: 0,
+        retirements: vec![],
+        spare: false,
+        leaving: vec![],
+        waiting: Some(0),
+        bound: Some(3),
+        marked: vec![],
+    };
+    // ada counts 3 against 2, and its newest, d3, takes lin's one place. No lead is asked for, so
+    // spare does not hold.
+    let first = Ruling {
+        transfers: vec![moving("d3", "ada", "lin", 1)],
+        ..quiet.clone()
+    };
+    assert_eq!(world.rule(), first);
+    // d4 closes and ada accepts d5 while d3 is on its way. No summary names lin and the move
+    // does, so lin stands: it holds nothing, and one of its two places is d3's. ada counts d1, d2
+    // and d5, and d5 takes lin's other place: no lead is asked for.
+    world.moves = vec![moving("d3", "ada", "lin", 1)];
+    world.duties[3] = duty("d5", 5, "ada", 1);
+    world.now = 101;
+    let second = Ruling {
+        transfers: vec![moving("d5", "ada", "lin", 1)],
+        ..quiet.clone()
+    };
+    assert_eq!(world.rule(), second);
+    // d3's move ends and its tell is read, then d5's: ada and lin count 2 each at both tasks.
+    // Nothing moves, no lead was asked for and none retires.
+    world.duties[2] = duty("d3", 3, "lin", 2);
+    world.moves = vec![moving("d5", "ada", "lin", 1)];
+    world.now = 102;
+    assert_eq!(world.rule(), quiet);
+    world.duties[3] = duty("d5", 5, "lin", 2);
+    world.moves = vec![];
+    world.now = 103;
+    assert_eq!(world.rule(), quiet);
+}
+
+#[test]
+fn a_move_that_lands_late_at_a_lead_only_it_names_moves_no_duty_twice() {
+    // lin's last held duty has closed, and d4's move to it has no outcome yet: only the move names
+    // lin, which stands with one place beside d4's.
+    let leads = vec![named("ada", 1), named("lin", 2)];
+    let duties = vec![
+        duty("d1", 1, "ada", 1),
+        duty("d2", 2, "ada", 1),
+        duty("d4", 4, "ada", 1),
+        duty("d5", 5, "ada", 1),
+    ];
+    let mut world = World::new(Some(limit(3, 2, 2)), leads, duties);
+    world.moves = vec![moving("d4", "ada", "lin", 1)];
+    let quiet = Ruling {
+        transfers: vec![],
+        ask: 0,
+        retirements: vec![],
+        spare: false,
+        leaving: vec![],
+        waiting: Some(0),
+        bound: Some(3),
+        marked: vec![],
+    };
+    // ada counts d1, d2 and d5, 3 against 2: d5 waits and takes lin's place. No lead is asked for.
+    let sent = Ruling {
+        transfers: vec![moving("d5", "ada", "lin", 1)],
+        ..quiet.clone()
+    };
+    assert_eq!(world.rule(), sent);
+    // d5's move ends and its tell is read, and d4's is lost once more: lin counts d5 and d4 on its
+    // way, ada d1 and d2, and nothing moves.
+    world.duties[3] = duty("d5", 5, "lin", 2);
+    world.now = 101;
+    assert_eq!(world.rule(), quiet);
+    // 15 seconds on d4's move lands and its tell is read: ada and lin hold 2 each, and d5, moved
+    // once, stays where it is.
+    world.duties[2] = duty("d4", 4, "lin", 2);
+    world.moves = vec![];
+    world.now = 116;
+    assert_eq!(world.rule(), quiet);
 }
