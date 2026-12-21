@@ -377,7 +377,9 @@ fn unknown(call: &Call, root: &str) -> Result<Option<Op>, String> {
 }
 
 /// The record's ops on the update's directory, in their order, each with the record's line on
-/// which it ended, and two calls on one entry that overlap refused.
+/// which it ended. Two calls on one entry that overlap are refused, and so is a change or a
+/// write that began ahead of a sync's return and ended behind it, whatever the sync names: it
+/// would be placed behind a sync that it may stand ahead of.
 fn ops(record: &str, root: &str) -> Result<Vec<(usize, Op)>, String> {
     let mut ops: Vec<((usize, usize), Op)> = Vec::new();
     for call in calls(record)? {
@@ -386,8 +388,10 @@ fn ops(record: &str, root: &str) -> Result<Vec<(usize, Op)>, String> {
         let Some(op) = op(&call, root).map_err(line)? else {
             continue;
         };
+        let change = !matches!(op, Op::Sync { .. });
         let overlaps = |((start, end), other): &((usize, usize), Op)| {
-            *start <= to && from <= *end && other.meets(&op)
+            let around = change && matches!(other, Op::Sync { .. });
+            *start <= to && from <= *end && (around || other.meets(&op))
         };
         if let Some((_, other)) = ops.iter().find(|entry| overlaps(entry)) {
             let both = [&op, other].map(|op| {
@@ -1071,6 +1075,20 @@ mod tests {
                     1 <... fsync resumed>) = 0\n";
         let linked = [("a", Some("")), ("b", Some(""))];
         assert!(refusal(sync, &a, &linked).contains("overlap"));
+        // A link that began ahead of the return of another file's sync and ended behind it may
+        // stand ahead of that sync; a sync that ends behind a change of another entry is placed
+        // late, which promises less.
+        let both = [("a", Some("")), ("e", Some(""))];
+        let all = [("a", Some("")), ("b", Some("")), ("e", Some(""))];
+        let link = "linkat(AT_FDCWD</u>, \"a\", AT_FDCWD</u>, \"b\", 0";
+        let around = format!(
+            "1 {link} <unfinished ...>\n2 fsync(4</u/e>) = 0\n1 <... linkat resumed>) = 0\n"
+        );
+        assert!(refusal(&around, &both, &all).contains("line 3: two calls overlap"));
+        let within = format!(
+            "1 fsync(4</u/e> <unfinished ...>\n2 {link}) = 0\n1 <... fsync resumed>) = 0\n"
+        );
+        assert_eq!(refusal(&within, &both, &all), "replayed");
         let written = Hand::new(ROOT).make("f").write("f", "x");
         assert!(refusal(&written.text, &[], &[("f", Some("y"))]).contains("does not replay"));
         // A string that the tracer cut, behind a removal that hides it from the round trip: by its

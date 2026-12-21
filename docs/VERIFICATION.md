@@ -36,6 +36,9 @@ A record it cannot account for ends the replay, with the record's line. It refus
 - a write into the directory whose bytes the record cut: a string with the tracer's mark of a
   cut, or fewer bytes than the call returned;
 - two calls that overlap on one entry or on a directory and a name in it;
+- a change or a write that began ahead of a sync's return and ended behind it, whatever the
+  sync names: placed where it returned, it would stand behind a sync that it may stand ahead
+  of;
 - a record that, replayed whole, is not the directory as it stood behind the reply, byte for
   byte.
 
@@ -93,6 +96,9 @@ cannot pass for one that holds. The case fails on the tree ahead of the ordered 
   promise; `evidence` asks for text, not for the whole text.
 - At most one chosen change, with the changes that made the directories on its path, is turned
   away from an end; a state that needs two such choices is not built.
+- A call stands where it returned. Two calls that overlap and are not refused (two changes of
+  different entries, or a sync that ends behind a change of another entry) are taken in the
+  order of their returns.
 - The round trip cannot show a change that one recorded call made and a later call undid ahead
   of the reply: neither the replay's comparison nor the parser's refusal sees it. A call that the
   recorder did not keep can be seen only by its effect on the directory behind the reply.
