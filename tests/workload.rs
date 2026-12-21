@@ -731,6 +731,21 @@ fn a_comparison_reads_a_difference_only_where_the_runs_show_one() {
     );
     let at_the_threshold = rules::judge(&at, &eighty, Worse::Greater);
     assert_eq!(at_the_threshold, Reading::Inconclusive);
+    // Medians a tenth apart in decimal, 1.1 against 1 and 0.33 against 0.3, whose floating-point
+    // difference stands a hair above a tenth of the base's median, stand at the threshold; a
+    // ten-thousandth beyond it reads a difference.
+    let one = [0.96, 0.98, 1.0, 1.01, 1.02];
+    let tenth_up = [1.08, 1.09, 1.1, 1.11, 1.12];
+    assert_eq!(
+        rules::judge(&tenth_up, &one, Worse::Greater),
+        Reading::Inconclusive
+    );
+    let point_three = [0.29, 0.295, 0.3, 0.301, 0.302];
+    let point_three_three = [0.32, 0.325, 0.33, 0.335, 0.34];
+    let read = rules::judge(&point_three_three, &point_three, Worse::Greater);
+    assert_eq!(read, Reading::Inconclusive);
+    let beyond = [1.08, 1.09, 1.1001, 1.11, 1.12];
+    assert_eq!(rules::judge(&beyond, &one, Worse::Greater), Reading::Slower);
 }
 
 /// A figure that a run of either arm holds no value of reads inconclusive over six runs an arm,

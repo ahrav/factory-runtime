@@ -225,7 +225,13 @@ pub fn judge(head: &[f64], base: &[f64], worse: Worse) -> Reading {
         return Reading::Inconclusive;
     };
     let overlap = h.least <= b.greatest && b.least <= h.greatest;
-    if overlap || (h.median - b.median).abs() <= THRESHOLD * b.median.abs() {
+    // A difference within the rounding of the figures' own arithmetic of the threshold stands
+    // at it: medians a tenth apart, as 0.33 against 0.3 or 1.1 against 1, differ in floating
+    // point by a hair more than a tenth of the base's median, which the definitions read as no
+    // more than it. A billionth of the greater median holds that rounding with room.
+    let margin = 1e-9 * h.median.abs().max(b.median.abs());
+    let within = (h.median - b.median).abs() <= THRESHOLD * b.median.abs() + margin;
+    if overlap || within {
         return Reading::Inconclusive;
     }
     match (worse, h.median > b.median) {

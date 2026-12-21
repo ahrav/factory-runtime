@@ -173,8 +173,10 @@ prints the counts for both arms and judges none. Where the arms' ranges of a jud
 overlap and their medians differ by more than the threshold, the figure reads `slower` if the
 head's median stands on the worse side and `faster` otherwise. Else it reads `inconclusive`, as
 it does with fewer than 5 runs an arm, whatever `--runs` says, or with a run that holds no
-value of the figure. The threshold is a tenth of the
-base arm's median, a working value held against the spread of the head compared with itself:
+value of the figure. The threshold is a tenth of the base arm's median, and a difference within
+a billionth of the greater median of it stands at it, so that medians a tenth apart in decimal,
+as 0.33 against 0.3, whose difference in floating point is a hair above, read `inconclusive`.
+It is a working value held against the spread of the head compared with itself:
 the first baseline keeps it where that comparison reads `inconclusive` in every judged figure,
 and sets a greater one where it reads a difference.
 
