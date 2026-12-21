@@ -15,8 +15,9 @@
 //! the lead, retirements with the first asked first, answered work that keeps an empty asked lead
 //! for as long as it lasts, a `moving` duty or a duty whose move is unsettled read as work that
 //! stays, equal acceptances placed in the order of their leads, a retirement while the moved duty
-//! reads `moving`, the room of a leaving lead counted in the fit, and an ask while a lead that
-//! only a move names has room.
+//! reads `moving`, the room of a leaving lead counted in the fit, an ask while a lead that only a
+//! move names has room, and a lowering that counts toward the bound a lead of the factory's that
+//! holds no duty a move leaves with it.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1359,4 +1360,126 @@ fn a_move_that_lands_late_at_a_lead_only_it_names_moves_no_duty_twice() {
     world.moves = vec![];
     world.now = 116;
     assert_eq!(world.rule(), quiet);
+}
+
+/// The key at the task that reads `leads_at_most` lowered from 3 to 2, with `held_at_most` 1 and a
+/// span of 2 seconds: ada holds d2 alone, on its way to nia, asked first; d3's own deadline handed
+/// it to nia, and it may not move; lead 2 has not answered.
+fn lowered_beside_a_reserved_target() -> World {
+    let leads = vec![named("ada", 1), asked(1, Some("nia")), asked(2, None)];
+    let duties = vec![duty("d2", 2, "ada", 1), answered(duty("d3", 3, "nia", 2))];
+    let mut world = World::new(Some(limit(2, 1, 2)), leads, duties);
+    world.moves = vec![moving("d2", "ada", "nia", 1)];
+    world.kept = kept(3);
+    world
+}
+
+/// The ruling at that task. ada holds no duty that no move takes off it, so it does not count
+/// toward the bound: nia stands first and lead 2 second, inside 2, and no lead is marked. nia
+/// counts d3 and d2 on its way, 2 against 1, and d2 is no work that stays: spare does not hold.
+/// Nothing waits, and three leads stand against 2, which the ask's budget counts whole.
+fn no_mark() -> Ruling {
+    Ruling {
+        transfers: vec![],
+        ask: 0,
+        retirements: vec![],
+        spare: false,
+        leaving: vec![],
+        waiting: Some(0),
+        bound: Some(2),
+        marked: vec![],
+    }
+}
+
+#[test]
+fn a_lowering_marks_no_lead_where_the_factory_s_lead_holds_only_a_duty_on_its_way() {
+    let mut world = lowered_beside_a_reserved_target();
+    assert_eq!(world.rule(), no_mark());
+    // d2 lands at nia and its tell is read; no duty and no move names ada, which leaves the
+    // record. nia counts 2 against 1: d2 waits and finds no serving target, and the room of lead
+    // 2, asked for and kept, is credited, so no lead is asked for behind the lowering.
+    world.leads.remove(0);
+    world.duties[0] = duty("d2", 2, "nia", 2);
+    (world.moves, world.kept, world.now) = (vec![], kept(2), 101);
+    let landed = Ruling {
+        waiting: Some(1),
+        ..no_mark()
+    };
+    assert_eq!(world.rule(), landed);
+}
+
+#[test]
+fn a_refused_move_behind_a_lowering_leaves_the_key_above_the_bound_until_spare_lasts() {
+    let mut world = lowered_beside_a_reserved_target();
+    assert_eq!(world.rule(), no_mark());
+    // d2's move is refused and the record settles it: d2 stays at ada, and three leads stand
+    // against 2. The bound kept is 2, so no lowering is read and no lead is marked; asks stay
+    // barred. ada and nia count 1 of 1 each and lead 2 nothing: spare holds from this task.
+    (world.moves, world.kept, world.now) = (vec![], kept(2), 101);
+    let above = Ruling {
+        spare: true,
+        ..no_mark()
+    };
+    assert_eq!(world.rule(), above);
+    // Two seconds on spare has lasted: lead 2 leaves by spare alone and, never answered, retires.
+    (world.kept.spare_since, world.now) = (Some(at(101)), 103);
+    let retired = Ruling {
+        retirements: vec![2],
+        leaving: vec![2],
+        ..above
+    };
+    assert_eq!(world.rule(), retired);
+}
+
+#[test]
+fn a_lowering_counts_no_lead_of_the_factory_that_only_a_move_names() {
+    // ada holds d1, d2 and d3, and d3 is on its way to lin, whose last held duty has closed: only
+    // the move names lin. Lead 1 has not answered.
+    let leads = vec![named("ada", 1), named("lin", 2), asked(1, None)];
+    let duties = vec![
+        duty("d1", 1, "ada", 1),
+        duty("d2", 2, "ada", 1),
+        duty("d3", 3, "ada", 1),
+    ];
+    let mut world = World::new(Some(limit(2, 2, 2)), leads, duties);
+    world.moves = vec![moving("d3", "ada", "lin", 1)];
+    world.kept = kept(3);
+    // `leads_at_most` fell from 3 to 2. ada holds d1 and d2, which no move takes off it, and
+    // counts; lin holds no duty, and the move toward it counts nothing: lead 1 stands second,
+    // inside 2, and is not marked. ada counts 2 of 2 and lin 1 of 2, and lead 1's nothing fits:
+    // spare holds from this task.
+    let lowered = Ruling {
+        transfers: vec![],
+        ask: 0,
+        retirements: vec![],
+        spare: true,
+        leaving: vec![],
+        waiting: Some(0),
+        bound: Some(2),
+        marked: vec![],
+    };
+    assert_eq!(world.rule(), lowered);
+    // A mark kept from an earlier task is read by the same count: lead 1 stands second, inside 2,
+    // and the mark clears ahead of the ruling.
+    world.kept = Kept {
+        marked: vec![1],
+        ..kept(2)
+    };
+    assert_eq!(world.rule(), lowered);
+    // The move is refused and the record settles it: nothing names lin, which leaves the record.
+    // ada counts 3 against 2: d3 waits and finds no serving target, and the room of lead 1, which
+    // was not marked, is credited: no ask follows the refusal. Spare: ada counts 3.
+    world.leads.remove(1);
+    world.moves = vec![];
+    world.kept = Kept {
+        spare_since: Some(at(100)),
+        ..kept(2)
+    };
+    world.now = 101;
+    let refused = Ruling {
+        spare: false,
+        waiting: Some(1),
+        ..lowered
+    };
+    assert_eq!(world.rule(), refused);
 }
