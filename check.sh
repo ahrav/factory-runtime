@@ -74,9 +74,13 @@ now() {
 }
 
 # running checks $1 against the shell's running jobs, because the kernel can reuse a reaped
-# child's process id.
+# child's process id, and against the kernel's record of a process whose parent is this shell:
+# inside the cleanup the job table can still list a job that the shell has reaped.
 running() {
-    [[ -n $1 && $'\n'$(jobs -pr)$'\n' == *$'\n'$1$'\n'* ]]
+    local stat
+    [[ -n $1 && $'\n'$(jobs -pr)$'\n' == *$'\n'$1$'\n'* ]] &&
+        { read -r stat </proc/"$1"/stat; } 2>/dev/null && stat=${stat##*) } && stat=${stat#* } &&
+        [ "${stat%% *}" = "$$" ]
 }
 
 # stands tells whether the job $1 runs, or, where $2 names its process group, whether a signal 0
