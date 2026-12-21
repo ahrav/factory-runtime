@@ -51,8 +51,8 @@ the request. One
 process applies the change, another reads the target and verifies it, and `request` ends at
 status 0 once `result.json` reads `completed` with the verifier's evidence, and at status 1 where
 it reads `failed` with the failed stage or where the update ended with no result of its own at
-that path, and then it says what stands there. It ends at status 3, no outcome yet, where the
-update is open at the end of its wait or the server gave no answer to the wait, and says where
+that path, and then it says what stands there. It ends at status 3, no outcome yet, where it
+saw no end of the update inside its wait or the server gave no answer to the wait, and says where
 the result stands or will stand. The update goes on behind the end of its `request`, and the
 same file asks again: a later `request` of it starts nothing, ends at status 1, and says whether
 the update of its id is open or how it ended; `record` shows how it stands. A request of a new

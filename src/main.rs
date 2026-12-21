@@ -51,7 +51,7 @@ deadline that bounds it, the reply's with no bound. On SIGTERM or SIGINT the wor
 task, waits for its running activities and ends at status 0. `request` waits for the update's
 end up to the request's deadline and 12 seconds more: it ends at 0 where the result reads
 completed, at 1 where it reads failed or no result of the request stands, and at 3 where the
-update is open or the server gave no word of it to the wait; the update goes on behind it. A
+end was not seen inside its wait or the server gave no word of it to the wait; the update goes on behind it. A
 later `request` of the same file starts nothing and says how the update stands. `transfer`
 ends at 0 where the record took the next version and its holder, at 1 where the update refused
 it, and at 3 with no connection or no outcome in 15 seconds. `record` writes the update's record as a
@@ -255,7 +255,7 @@ const NO_OUTCOME: u8 = 3;
 /// `None` where the wait reached its limit, and an error that is no end of the update is a
 /// failure to observe it. Behind an end, the result of the request's own id gives the line and
 /// the status, 0 where it reads `completed` and 1 where it reads `failed`; with no such result it
-/// ends at 1 and says what stands there. Where the update is open at the limit, or the server gave
+/// ends at 1 and says what stands there. Where the wait saw no end by its limit, or the server gave
 /// no answer to the wait, it ends at `NO_OUTCOME`, says where the result stands or will stand,
 /// and starts nothing again.
 fn report(
@@ -268,7 +268,10 @@ fn report(
         None => {
             let seconds = wait.as_secs();
             let stands = stands(request).open(request);
-            println!("request {id}: open at the end of its wait of {seconds} seconds; {stands}");
+            println!(
+                "request {id}: started, and it may still be running: its end was not seen inside \
+                 its wait of {seconds} seconds; {stands}"
+            );
             Ok(ExitCode::from(NO_OUTCOME))
         }
         Some(Err(e)) if !e.is_workflow_outcome() => {

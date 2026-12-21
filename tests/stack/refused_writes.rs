@@ -467,7 +467,8 @@ async fn other_bytes_at_an_instructions_name_fail_the_assignment_at_once() {
 /// Group 6, the end of `request`: the result's directory takes no name from ahead of the request
 /// past its deadline of 3 seconds, so nothing is laid, the stage ends at the request's deadline,
 /// and the reply waits for the directory. `request` ends at status 3 inside the deadline and its
-/// 12 seconds, says that the update is open and names the result's path; with the directory open
+/// 12 seconds, says that the update's end was not seen inside its wait and names the result's
+/// path; with the directory open
 /// again, the reply's next try writes the result, which reads `failed` at `assignment`, and a
 /// second `request` of the file starts nothing and says so. With the result then removed, as a
 /// caller who clears the path to ask again leaves it, nothing stands at the result's path and no
@@ -517,7 +518,8 @@ async fn request_ends_at_status_3_over_an_update_that_is_open_and_names_its_resu
         "request ended {ended:?} behind its start"
     );
     let open = format!(
-        "open at the end of its wait of 15 seconds; its result will stand at {}",
+        "started, and it may still be running: its end was not seen inside its wait of 15 \
+         seconds; its result will stand at {}",
         path.display()
     );
     assert!(told.contains(&open), "{told}");
