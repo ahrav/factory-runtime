@@ -1,9 +1,10 @@
 //! A start refused for want of a resource, alone in a test binary of its own, since it lowers a
 //! limit of the process, one after the other in its one test. With the soft limit of the user's
 //! processes at 0 the kernel refuses the command's start. With the soft limit of open files at
-//! one handle more than the process holds, the runner makes the attempt's directory, writes the
-//! instruction and creates the output log, each on that one handle in turn, and is refused the
-//! second handle on the log that the command's output takes. Under each the runner reports the
+//! two handles more than the process holds, the runner makes the attempt's directory, writes the
+//! instruction, creates the run's mark, whose handle it keeps, and creates the output log, and is
+//! refused the third handle, on the log, that the command's output takes. Under each the runner
+//! reports the
 //! run as one that did not start for want of a resource and removes the attempt's output log,
 //! so nothing of the attempt reads as a start, and a later run starts. Rejects a runner that
 //! leaves the log, behind which the application starts no applier for the rest of the update;
@@ -23,15 +24,15 @@ fn a_start_refused_for_want_of_a_resource_leaves_no_log() {
     let dir = std::env::temp_dir().join(format!("factory-runtime-nproc-{}", std::process::id()));
     fs::create_dir(&dir).expect("make the case's directory, which stands nowhere yet");
     let command = ["sh", "-c", "printf '# Ran\\n' >\"$2\"", "stage"];
-    // The lowest handle that is free, which a file opened now takes: a limit one above it
-    // leaves the process that handle and no second one.
+    // The lowest handle that is free, which a file opened now takes: a limit two above it leaves
+    // the process that handle and one more.
     let free = {
         let probe = fs::File::open("/dev/null").expect("open a file");
         u64::try_from(probe.as_raw_fd()).expect("a handle's number")
     };
     let limits = [
         ("processes", Resource::Nproc, 0),
-        ("files", Resource::Nofile, free + 1),
+        ("files", Resource::Nofile, free + 2),
     ];
     let mut ends = Vec::new();
     for (name, resource, limit) in limits {

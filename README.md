@@ -115,9 +115,10 @@ a refusal at the target, an applier's end at status 3 with evidence;
 and an applier that started for an application and did not pass, which fails the update at
 `application`, also
 where it passed and a sync of its evidence failed. A verifier that ends above status 0 with
-evidence judges no, and the verification fails at its third judged no: the runner writes each
-run's exit code to `status` beside its evidence, and a run that passed, also one whose
-completion never reached the engine, and a run stopped at its limit, which has no `status`,
+evidence judges no, and the verification fails at its third judged no: the runner creates each
+run's mark `status` empty ahead of its start and fills it behind its end with the exit code and
+whether it took the evidence, and a run that passed, also one whose
+completion never reached the engine, and a run stopped at its limit, whose mark stays empty,
 count for nothing. Where the engine ends a stage's tries at its deadline, the deadline's timer ends the stage,
 so no refused write ends a stage early, and a holder's instruction refused to the duty's deadline
 hands the duty to the successor. The worker kills the process group of an applier or a verifier
@@ -142,7 +143,9 @@ on this build, whose reader refuses it; and a write ahead of an applier's start 
 its attempt's timeout of 70 seconds lets the engine start the next attempt, which finds no log
 and can start a second applier: each attempt starts at most one, and that case stays open. The
 verifier's instruction states no version, so the judged runs of a verification that the duty
-moved over count among the three of the next holder's verification. An
+moved over count among the three of the next holder's verification. A mark whose fill failed
+stays empty, which the count reads as a run whose end is not known, so one further verifier may
+run for each fill that failed behind a judged no. An
 attempt blocked in a file call that never returns keeps its activity slot while the engine starts
 further attempts, and a worker whose 100 slots are held starts no activity until it is started
 again. An applier that passed and whose completion did not reach the engine, as where a sync of its

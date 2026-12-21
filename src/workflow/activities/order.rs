@@ -1,7 +1,8 @@
 //! Groups 1 to 4 of the order of an update's syncs, on the recorder that stands in for the sync.
 //! Each list is worked by hand from the order that ticket 42 states ("The order" and "Above the
-//! result's directory"): a stage syncs its evidence, then the run's mark `status` (ticket 71),
-//! then each directory from its attempt's up
+//! result's directory"): the runner syncs the run's mark `status` through its handle behind the
+//! command's end (ticket 71); a stage then syncs its evidence, then each directory from its
+//! attempt's up
 //! to the result's, and on up to the deepest directory that stood where it created the result's;
 //! `assign` syncs each directory from `assignments` up to the result's ahead of the publication,
 //! and `reply` the levels above the result's directory that it created; the publication syncs,
@@ -185,8 +186,8 @@ const STAGE_LISTS: [StageLists; 3] = [
     StageLists {
         result: "result.json",
         first: &[
+            "runs/update-7/apply/attempt-1/status by handle",
             "runs/update-7/apply/attempt-1/evidence.md",
-            "runs/update-7/apply/attempt-1/status",
             "runs/update-7/apply/attempt-1",
             "runs/update-7/apply",
             "runs/update-7",
@@ -194,8 +195,8 @@ const STAGE_LISTS: [StageLists; 3] = [
             ".",
         ],
         again: &[
+            "runs/update-7/apply/attempt-2/status by handle",
             "runs/update-7/apply/attempt-2/evidence.md",
-            "runs/update-7/apply/attempt-2/status",
             "runs/update-7/apply/attempt-2",
             "runs/update-7/apply",
             "runs/update-7",
@@ -206,8 +207,8 @@ const STAGE_LISTS: [StageLists; 3] = [
     StageLists {
         result: "x/y/result.json",
         first: &[
+            "x/y/runs/update-7/apply/attempt-1/status by handle",
             "x/y/runs/update-7/apply/attempt-1/evidence.md",
-            "x/y/runs/update-7/apply/attempt-1/status",
             "x/y/runs/update-7/apply/attempt-1",
             "x/y/runs/update-7/apply",
             "x/y/runs/update-7",
@@ -217,8 +218,8 @@ const STAGE_LISTS: [StageLists; 3] = [
             ".",
         ],
         again: &[
+            "x/y/runs/update-7/apply/attempt-2/status by handle",
             "x/y/runs/update-7/apply/attempt-2/evidence.md",
-            "x/y/runs/update-7/apply/attempt-2/status",
             "x/y/runs/update-7/apply/attempt-2",
             "x/y/runs/update-7/apply",
             "x/y/runs/update-7",
@@ -229,8 +230,8 @@ const STAGE_LISTS: [StageLists; 3] = [
     StageLists {
         result: "x/result.json",
         first: &[
+            "x/runs/update-7/apply/attempt-1/status by handle",
             "x/runs/update-7/apply/attempt-1/evidence.md",
-            "x/runs/update-7/apply/attempt-1/status",
             "x/runs/update-7/apply/attempt-1",
             "x/runs/update-7/apply",
             "x/runs/update-7",
@@ -239,8 +240,8 @@ const STAGE_LISTS: [StageLists; 3] = [
             ".",
         ],
         again: &[
+            "x/runs/update-7/apply/attempt-2/status by handle",
             "x/runs/update-7/apply/attempt-2/evidence.md",
-            "x/runs/update-7/apply/attempt-2/status",
             "x/runs/update-7/apply/attempt-2",
             "x/runs/update-7/apply",
             "x/runs/update-7",
@@ -255,11 +256,11 @@ const STAGE_LISTS: [StageLists; 3] = [
 /// `runs/<id>`, `runs` and the result's directory stand synced, in that order; where the stage
 /// created the result's directory, each level above it up to the deepest that stood. The stage
 /// reads its evidence, for its return and for a failure's details, behind the last of those
-/// syncs. A failure with no evidence syncs nothing. Rejects the syncs in the reply alone, a walk
-/// that ends below the result's directory, and a reading taken ahead of the syncs.
+/// syncs. A failure with no evidence syncs its mark alone. Rejects the syncs in the reply alone, a
+/// walk that ends below the result's directory, and a reading taken ahead of the syncs.
 ///
-/// When the evidence path names a symbolic link, the stage reports the path and fails before the
-/// first sync for statuses 0 and 1.
+/// When the evidence path names a symbolic link, the stage reports the path and fails behind the
+/// mark's sync, ahead of every other, for statuses 0 and 1.
 #[test]
 fn a_stage_syncs_its_evidence_and_each_level_up_to_the_results_directory_ahead_of_its_end() {
     for lists in &STAGE_LISTS {
@@ -282,9 +283,11 @@ fn a_stage_syncs_its_evidence_and_each_level_up_to_the_results_directory_ahead_o
     let request = fixture.request("result.json");
     let script = "exit 1".to_owned();
     let end = stage(&request, APPLY, &["sh".into(), "-c".into(), script], None);
-    assert!(
-        end.calls.is_empty(),
-        "a failure with no evidence syncs nothing"
+    let mark = ["runs/update-7/apply/attempt-1/status by handle"];
+    assert_eq!(
+        fixture.paths(&end.calls),
+        mark,
+        "a failure with no evidence"
     );
     assert!(
         matches!(&end.ended, Err(failed) if !failed.carries_evidence),
@@ -296,11 +299,7 @@ fn a_stage_syncs_its_evidence_and_each_level_up_to_the_results_directory_ahead_o
         let request = fixture.request("result.json");
         let end = stage(&request, APPLY, &links_evidence(status), None);
         let case = format!("linked evidence, status {status}");
-        assert!(
-            end.calls.is_empty(),
-            "{case}: {:?}",
-            fixture.paths(&end.calls)
-        );
+        assert_eq!(fixture.paths(&end.calls), mark, "{case}");
         let evidence = fixture.0.join("runs/update-7/apply/attempt-1/evidence.md");
         let named = format!("{}: expected a regular file", evidence.display());
         match end.ended {
@@ -331,7 +330,8 @@ fn a_failed_sync_fails_the_stage_and_its_next_attempt_syncs_every_level_again() 
     for lists in &STAGE_LISTS {
         for (name, status) in [(APPLY, 0), (APPLY, 1), (VERIFY, 0), (VERIFY, 1)] {
             let first = StageLists::of(lists.first, name);
-            for k in 0..first.len() {
+            // Call 0 is the mark's fill, whose failure leaves the run's end as it was.
+            for k in 1..first.len() {
                 let fixture = Fixture::new("stage-fail");
                 let request = fixture.request(lists.result);
                 let end = stage(&request, name, &writes_evidence(status), Some(k));
@@ -347,8 +347,7 @@ fn a_failed_sync_fails_the_stage_and_its_next_attempt_syncs_every_level_again() 
                     }
                     other => panic!("{case}: {other:?}"),
                 }
-                // Calls 0 and 1 are the evidence's and the mark's; group 4 starts behind a
-                // directory's.
+                // Call 1 is the evidence's; group 4 starts behind a directory's.
                 if k <= 1 {
                     continue;
                 }
@@ -373,7 +372,7 @@ fn applier(command: &[String], request: &Request, name: &str) -> Result<PathBuf,
 /// run again (ticket 71). Rejects a retry of a refusal or of an application.
 #[test]
 fn a_refusal_whose_evidence_fails_its_sync_is_still_a_refusal() {
-    let cases = [INSTALL, APPLY].map(|n| [(n, 0, 0), (n, 0, 1), (n, 3, 0), (n, 3, 1)]);
+    let cases = [INSTALL, APPLY].map(|n| [(n, 0, 1), (n, 0, 2), (n, 3, 1), (n, 3, 2)]);
     for (name, status, k) in cases.concat() {
         let (fixture, case) = (Fixture::new("refusal"), format!("{name}, {status}, {k}"));
         let (command, request) = (writes_evidence(status), fixture.request("result.json"));

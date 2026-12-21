@@ -1991,10 +1991,8 @@ fn a_command_that_outlives_its_limit_is_stopped_with_its_descendants() {
     }
     assert!(!dir.path().join("late").exists(), "the command ran on");
     assert!(!dir.path().join("stage/attempt-1/evidence.md").exists());
-    assert!(
-        !dir.path().join("stage/attempt-1/status").exists(),
-        "a stopped run has a mark"
-    );
+    let mark = fs::read_to_string(dir.path().join("stage/attempt-1/status"));
+    assert_eq!(mark.unwrap(), "", "a stopped run's mark is filled");
 }
 
 /// A stopped run reads as one in the error's text, with its limit.

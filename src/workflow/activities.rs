@@ -18,7 +18,7 @@ use crate::update::{
     applier_instruction, assignment_instruction, attempts, deepest_standing, install_instruction,
     publish_once, replace, run, stated_authority, sync, verifier_instruction, Attempt, Durable,
     FormatError, Holders, Holding, Request, RequestFile, RunError, Stage, UpdateResult, APPLY,
-    INSTALL, STATUS, VERIFY,
+    INSTALL, VERIFY,
 };
 
 /// The applier's status for a refusal at the target (the parent's D4).
@@ -317,9 +317,9 @@ impl<T: Serialize + Send + Sync + 'static> Unpassed<T> {
     }
 }
 
-/// Syncs `evidence`, a regular file, then the run's mark `status` beside it, then each directory
-/// from its own up to `stood`: a stage's end that names evidence, and a count of judged runs,
-/// stand behind those syncs. Where the evidence path is a symbolic link it returns a
+/// Syncs `evidence`, a regular file, then each directory from its own up to `stood`: a stage's end
+/// that names evidence, and a count of judged runs, stand behind those syncs and the runner's of
+/// the run's mark. Where the evidence path is a symbolic link it returns a
 /// `FormatError::io` that names the path, and syncs nothing.
 fn sync_evidence(evidence: &Path, stood: &Path) -> Result<(), FormatError> {
     let entry = fs::symlink_metadata(evidence).map_err(|e| FormatError::io(evidence, e))?;
@@ -330,10 +330,6 @@ fn sync_evidence(evidence: &Path, stood: &Path) -> Result<(), FormatError> {
     }
     sync(Durable::File {
         path: evidence,
-        handle: None,
-    })?;
-    sync(Durable::File {
-        path: &evidence.with_file_name(STATUS),
         handle: None,
     })?;
     sync(Durable::Directories {
@@ -696,6 +692,7 @@ mod tests {
         fs::remove_dir_all(stage.join("attempt-1")).unwrap();
         fs::create_dir_all(stage.join("attempt-2")).unwrap();
         fs::write(stage.join("attempt-2/output.log"), "").unwrap();
+        fs::write(stage.join("attempt-2/status"), "").unwrap();
         let refused = application(&noted(&dir, 0), &request, 1).expect_err("a log stands");
         let message = format!("{refused:?}");
         let (refused_again, _) = handed(refused);
@@ -758,8 +755,8 @@ mod tests {
             "a verifier started over three judged noes"
         );
         assert_eq!(over, (false, true));
-        let first = [last.join("evidence.md"), last.join("status")];
-        assert_eq!(synced.get(..2), Some(&first[..]), "{synced:?}");
+        let first = last.join("evidence.md");
+        assert_eq!(synced.first(), Some(&first), "{synced:?}");
     }
 
     /// Only a judgement counts among the three: behind two judged noes, a run that passed and
@@ -782,8 +779,8 @@ mod tests {
         let thirds = [
             Third::Unsynced,
             Third::Killed,
-            Third::Laid(None),
-            Third::Laid(Some("0\n")),
+            Third::Laid(Some("")),
+            Third::Laid(Some("0 evidence\n")),
         ];
         let mut ends = Vec::new();
         for (n, third) in thirds.into_iter().enumerate() {
@@ -795,7 +792,7 @@ mod tests {
             }
             match third {
                 Third::Unsynced => {
-                    recorder::start(Some(0), None);
+                    recorder::start(Some(1), None);
                     let unsynced = verification(&noted(&dir, 0), &request);
                     recorder::take();
                     ends.push(handed(unsynced.expect_err("a failed sync")).0);
@@ -820,6 +817,74 @@ mod tests {
         }
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(ends, [true; 6], "tried again, then passed");
+    }
+
+    /// A second request's result published at a run's mark, by a hard link as the result writer
+    /// publishes, keeps its bytes across the run's exit: the runner reserves the mark ahead of the
+    /// start and fills it through its own handle, so the link finds the name taken. Rejects a mark
+    /// written behind the exit by a write that truncates the file at its name (the later round,
+    /// two lanes at critical).
+    #[test]
+    fn a_result_published_at_a_runs_mark_keeps_its_bytes() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-kept-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, "result.json");
+        let script = r#"d=$(dirname "$2"); echo other >"$d/b"; ln "$d/b" "$d/status"; exit 1"#;
+        let _ = verification(&["sh", "-c", script, "stage"].map(String::from), &request);
+        let kept = fs::read_to_string(request.runs().join("verify/attempt-1/b"));
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(kept.unwrap(), "other\n");
+    }
+
+    /// `noted`, with the run's mark made unfillable: the command lays a directory at the mark's
+    /// name, which fails a write of the mark by its name, and `unfilled` fails the first sync, the
+    /// mark's through the runner's handle.
+    fn unmarked(dir: &Path, status: u8) -> Vec<String> {
+        let mut command = noted(dir, status);
+        command[2].insert_str(
+            0,
+            r#"d=$(dirname "$2"); rm -f "$d/status"; mkdir "$d/status"; "#,
+        );
+        command
+    }
+
+    fn unfilled<T>(stage: impl FnOnce() -> T) -> T {
+        recorder::start(Some(0), None);
+        let ended = stage();
+        recorder::take();
+        ended
+    }
+
+    /// A run whose mark's fill fails ends as it ran: a third judged no ends the verification at
+    /// once with its reading, an applier that ended at 1 hands on its own failure and is not tried
+    /// again, an install that ended at 3 with evidence ends at once as refused, and an applier
+    /// that ended at 0 with evidence passes. Rejects a fill whose failure is handed on as a
+    /// system error that is tried again (the later round, and the hosted reviewer's thread on a
+    /// refusal tried to the request's deadline).
+    #[test]
+    fn a_run_whose_mark_is_not_filled_ends_as_it_ran() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-fill-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, "result.json");
+        for _ in 0..2 {
+            verification(&noted(&dir, 1), &request).expect_err("a no");
+        }
+        let third = unfilled(|| verification(&unmarked(&dir, 1), &request));
+        let failed = unfilled(|| application(&unmarked(&dir, 1), &request, 1));
+        let install = stage_directory(&request, INSTALL).unwrap();
+        let refused = unfilled(|| run_applier(&unmarked(&dir, 3), &request, &install, "", true));
+        let passed = unfilled(|| application(&unmarked(&dir, 0), &request, 2));
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(handed(third.expect_err("a third no")), (false, true));
+        let failed = failed.expect_err("an applier at 1");
+        assert!(
+            format!("{failed:?}").contains("exit status: 1"),
+            "{failed:?}"
+        );
+        assert!(!handed(failed).0, "an applier that started is tried again");
+        let refused = handed(refused.expect_err("a refusal"));
+        assert_eq!(refused, (false, true), "an install that the target refused");
+        assert!(passed.unwrap().ends_with("apply/attempt-2/evidence.md"));
     }
 
     /// If the runner cannot read a judged run's `status` or `evidence.md`, the judged-run count
