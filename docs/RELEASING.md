@@ -123,7 +123,8 @@ One pull request cuts a release, on `main`:
    request. The author's run and the records' runs are at the commit the records name, the second
    party's at the head above it, and the two trees differ by files under
    `release/evidence/v<version>/` alone.
-8. The landing, by the repository's own rules.
+8. The landing, by a merge commit, so that the commit the records name stands in `main`'s history
+   below the landing; a squash or a rebase leaves it out of that history.
 
 **The notes** hold what the release holds by path; what was not run; its performance, or "not
 measured at this revision" with the pull request that brings the first baseline; each condition
@@ -154,6 +155,14 @@ tag and no release.
    binaries built from the cloned source. A run that fails is repaired
    on `main` and repeated at the repaired commit, and no tag stands until one passed; from the
    cut after v0.1.0, the repair also writes the release's records again by step 6 of the cut.
+   From the cut after v0.1.0, the same clone also holds the records to the landed commit ahead of
+   the tag:
+
+       git merge-base --is-ancestor <the commit the records name> <commit> &&
+           git diff --name-only <the commit the records name> <commit>
+
+   It ends at status 0 and prints paths under `release/evidence/v<version>/` alone; where it does
+   not, no tag stands, and the records are written again by step 6 of the cut.
 2. **The tag.** The annotated tag at the commit that the passed record names, made only where the
    id names that commit, and pushed only where it was made:
 
