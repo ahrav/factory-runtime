@@ -353,9 +353,8 @@ The platforms: Linux on arm64 or amd64.
 
 The package's version, `0.1.0`, names the release `v0.1.0`, whose tag a maintainer makes behind
 its landing and whose notes stand in [release/notes/v0.1.0.md](release/notes/v0.1.0.md);
-[docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked. The request, the
-holders file and the result carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md)
-states and which
+[docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked. The request and
+result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
 promises nothing from one release to the next, so a party pins a release. The pinned stack and
 its licenses stand in [docs/VERSIONS.md](docs/VERSIONS.md); the code is under the MIT License, in
 [LICENSE](LICENSE). "First outcome", "Checks" and "Public text" state what the tree holds today;
