@@ -158,12 +158,9 @@ line takes its place.
 Each run of the applier or the verifier is one attempt of up to 60 seconds, with a heartbeat
 each second and a heartbeat timeout of 3 seconds, and the engine retries none of them: the
 update counts up to 3 attempts of an install, of an application and of a read under each
-authority version, a read's behind the latest application; these are working values. The
-applier starts at most once for an application, which its authority version names: an attempt
-of the application that finds the `output.log` of an earlier attempt under its version in
-`runs/<id>/apply` starts nothing and ends at once, and a script named through a shell, as
-`sh apply.sh`, counts as started once the shell starts. A program that does not stand or may
-not be run ends its attempt with its reason in the attempt's `output.log`. An attempt that ends with
+authority version, a read's behind the latest application; these are working values. A program
+that does not stand or may not be run ends its attempt with its reason in the attempt's
+`output.log`. An attempt that ends with
 no report of its run, past its bound or stopped at it, behind a missed heartbeat, never
 started,
 or left open at a transfer or the update's end, ends `unknown`, and its later report counts for

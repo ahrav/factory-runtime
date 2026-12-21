@@ -16,7 +16,6 @@ use std::time::Duration;
 use rustix::io::Errno;
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 
-use super::instruction::stated_authority;
 use crate::connection::{ADDRESS_VAR, NAMESPACE_VAR};
 
 const ATTEMPT: &str = "attempt-";
@@ -328,63 +327,14 @@ fn create_attempt(dir: &Path) -> io::Result<PathBuf> {
 fn highest_attempt(dir: &Path) -> io::Result<u64> {
     let mut highest = 0;
     for entry in fs::read_dir(dir)? {
-        highest = highest.max(number(&entry?.file_name()).unwrap_or(0));
+        let name = entry?.file_name();
+        let n = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(ATTEMPT))
+            .and_then(|n| n.parse::<u64>().ok());
+        highest = highest.max(n.unwrap_or(0));
     }
     Ok(highest)
-}
-
-/// The `n` of an entry named `attempt-<n>`.
-fn number(name: &OsStr) -> Option<u64> {
-    name.to_str()?.strip_prefix(ATTEMPT)?.parse().ok()
-}
-
-/// The output log marks an attempted start.
-pub(crate) struct Attempt {
-    pub log: Option<PathBuf>,
-    dir: PathBuf,
-}
-
-impl Attempt {
-    /// The authority version that the attempt's instruction states in its list item
-    /// `- authority: <n>`; none where it states none there, or no instruction stands.
-    pub(crate) fn authority(&self) -> io::Result<Option<u64>> {
-        match fs::read_to_string(self.dir.join(INSTRUCTION)) {
-            Ok(text) => Ok(stated_authority(&text)),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-}
-
-/// The attempts of the runs in `dir`, in the order of their numbers: each directory named as
-/// `create_attempt` names one; none where `dir` does not stand.
-pub(crate) fn attempts(dir: &Path) -> io::Result<Vec<Attempt>> {
-    let entries = match fs::read_dir(dir) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        entries => entries?,
-    };
-    let mut numbered = Vec::new();
-    for entry in entries {
-        let entry = entry?;
-        let name = entry.file_name();
-        let made = number(&name).filter(|n| name.to_str() == Some(&format!("{ATTEMPT}{n}")));
-        if let (Some(n), true) = (made, entry.file_type()?.is_dir()) {
-            numbered.push((n, dir.join(name)));
-        }
-    }
-    numbered.sort();
-    let mut found = Vec::with_capacity(numbered.len());
-    for (_, attempt) in numbered {
-        let log = attempt.join(OUTPUT);
-        // A log that cannot be looked at is no proof that nothing started.
-        let log = match log.symlink_metadata() {
-            Ok(_) => Some(log),
-            Err(error) if error.kind() == ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        };
-        found.push(Attempt { log, dir: attempt });
-    }
-    Ok(found)
 }
 
 /// Whether `path` names a regular file of UTF-8 text with a character other than white space,

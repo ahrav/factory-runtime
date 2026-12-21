@@ -16,10 +16,9 @@ use temporalio_sdk::ApplicationFailure;
 use super::{ACTIVITY_TIMEOUT, HEARTBEAT_INTERVAL};
 use crate::update::record::{Acted, Ended, Reading};
 use crate::update::{
-    applier_instruction, assignment_instruction, attempts, deepest_standing, install_instruction,
-    publish_once, replace, run, stated_authority, sync, verifier_instruction, Attempt, Durable,
-    FormatError, Holders, Holding, Request, RequestFile, RunError, UpdateResult, APPLY, INSTALL,
-    VERIFY,
+    applier_instruction, assignment_instruction, deepest_standing, install_instruction,
+    publish_once, replace, run, stated_authority, sync, verifier_instruction, Durable, FormatError,
+    Holders, Holding, Request, RequestFile, RunError, UpdateResult, APPLY, INSTALL, VERIFY,
 };
 
 /// The applier's status for a refusal at the target (the parent's D4).
@@ -126,9 +125,6 @@ impl Activities {
         })
     }
 
-    /// Starts the applier at most once for one application, which its version names: an
-    /// attempt that finds a log in a directory of the application under its version starts
-    /// nothing and ends at once.
     #[activity]
     pub fn apply(
         self: Arc<Self>,
@@ -136,7 +132,10 @@ impl Activities {
         input: Act,
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(input.file)?;
-        heartbeating(&ctx, || application(&self.apply, &request, input.version))
+        let instruction = applier_instruction(&request, input.version);
+        heartbeating(&ctx, || {
+            run_applier(&self.apply, &request, APPLY, &instruction, ACTIVITY_TIMEOUT)
+        })
     }
 
     /// Returns what the verifier's evidence states, which a failure carries as well where the
@@ -213,36 +212,6 @@ fn classified(error: FormatError) -> ActivityError {
 /// the file system.
 fn curable(error: &std::io::Error) -> bool {
     error.kind() != std::io::ErrorKind::InvalidFilename
-}
-
-/// The attempts that the runs in `dir` left; a failed read is a system error.
-fn left(dir: &Path) -> Result<Vec<Attempt>, ActivityError> {
-    attempts(dir).map_err(|e| classified(FormatError::io(dir, e)))
-}
-
-/// The application of `request` under `version` by `command`, once: a log that an attempt whose
-/// instruction states `version`, or states none, left stands for a start of this application,
-/// and one under another version for a start of that version's, which the duty moved behind.
-fn application(
-    command: &[String],
-    request: &Request,
-    version: u64,
-) -> Result<PathBuf, ActivityError> {
-    let dir = stage_directory(request, APPLY)?;
-    for attempt in left(&dir)? {
-        let Some(log) = &attempt.log else { continue };
-        let stated = attempt.authority();
-        let stated = stated.map_err(|e| classified(FormatError::io(&dir, e)))?;
-        if stated.is_none_or(|n| n == version) {
-            let started = format!(
-                "{}: an applier started for this application already, so no second one starts",
-                log.display()
-            );
-            return Err(failed::<()>(started, false, None));
-        }
-    }
-    let instruction = applier_instruction(request, version);
-    run_applier(command, request, APPLY, &instruction, ACTIVITY_TIMEOUT)
 }
 
 /// Lays the instruction of `name` for `request`. Ahead of the publication it syncs each
@@ -661,57 +630,6 @@ mod tests {
         fs::read_to_string(dir.join("starts")).map_or(0, |s| s.lines().count())
     }
 
-    /// One start of an applier for an application: over a directory of the application that
-    /// holds an attempt's log, an attempt starts no command and ends at once, also where that
-    /// attempt wrote no evidence, as behind a worker that died behind the start; an applier that
-    /// started and failed ends at once; and behind a log whose instruction states a former
-    /// version, the application under the next version starts, once (the refusal at the target,
-    /// issue 29). Rejects an application that runs again with no look at the log, which
-    /// can apply the change twice, one whose failure is tried again, one start for a whole
-    /// update, which starts no applier for the duty's next holder, and a look that passes every
-    /// log whose instruction states a version.
-    #[test]
-    fn an_application_whose_directory_holds_a_log_starts_no_applier() {
-        let dir = std::env::temp_dir().join(format!("factory-runtime-once-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let request = request_in(&dir, "result.json");
-        let failed = application(&noted(&dir, 1), &request, 1).expect_err("an applier at 1");
-        let (again, _) = handed(failed);
-        let first = starts(&dir);
-        let stage = request.runs().join(APPLY);
-        fs::remove_dir_all(stage.join("attempt-1")).unwrap();
-        fs::create_dir_all(stage.join("attempt-2")).unwrap();
-        fs::write(stage.join("attempt-2/output.log"), "").unwrap();
-        fs::write(stage.join("attempt-2/status"), "").unwrap();
-        let refused = application(&noted(&dir, 0), &request, 1).expect_err("a log stands");
-        let message = format!("{refused:?}");
-        let (refused_again, _) = handed(refused);
-        let later = starts(&dir);
-        // The duty moved: the log is a start of the application under version 1, and the next
-        // holder's application under version 2 starts once.
-        let former = "# Apply the change\n\n- authority: 1\n";
-        fs::write(stage.join("attempt-2/instruction.md"), former).unwrap();
-        let moved = application(&noted(&dir, 0), &request, 2);
-        let second = application(&noted(&dir, 0), &request, 2).expect_err("a log under 2");
-        let (moved_starts, second_again) = (starts(&dir), handed(second).0);
-        fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(
-            (first, again),
-            (1, false),
-            "a failed applier is tried again"
-        );
-        assert!(!refused_again, "an attempt behind a log is tried again");
-        assert!(message.contains("attempt-2/output.log"), "{message}");
-        assert_eq!(later, 1, "a second applier started");
-        let evidence = moved.expect("the application under the next version");
-        assert!(evidence.ends_with("apply/attempt-3/evidence.md"));
-        assert_eq!(
-            (moved_starts, second_again),
-            (2, false),
-            "an application starts once under each version"
-        );
-    }
-
     /// A publication's two kinds of error and the reader's refusal: an entry that stands and a
     /// refused field end at once, a system error is tried again. Rejects an end that no retry
     /// cures tried again until its bound (issue 36's row C4).
@@ -767,7 +685,12 @@ mod tests {
             fs::create_dir_all(&beside).unwrap();
             let request = request_in(&dir, beside.join("result.json").to_str().unwrap());
             let ran = match stage {
-                APPLY => application(&noted(&dir, 0), &request, 1).map(|_| ()),
+                APPLY => {
+                    let instruction = applier_instruction(&request, 1);
+                    let command = noted(&dir, 0);
+                    let limit = ACTIVITY_TIMEOUT;
+                    run_applier(&command, &request, APPLY, &instruction, limit).map(|_| ())
+                }
                 _ => {
                     let instruction = verifier_instruction(&request);
                     let command = noted(&dir, 0);
