@@ -323,10 +323,13 @@ impl World {
     fn without(&self, name: &str, path: &str) -> String {
         let links = self.dir.join("path");
         fs::create_dir(&links).expect("the directory of the links");
-        for dir in path.split(':').filter(|dir| !dir.is_empty()) {
+        // The absolute directories alone, and their executable entries, as bash searches them.
+        for dir in path.split(':').filter(|dir| dir.starts_with('/')) {
             for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
                 let link = links.join(entry.file_name());
-                if entry.file_name() != name && fs::symlink_metadata(&link).is_err() {
+                let executable = fs::metadata(entry.path())
+                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0);
+                if executable && entry.file_name() != name && fs::symlink_metadata(&link).is_err() {
                     symlink(entry.path(), link).expect("a link to a program");
                 }
             }

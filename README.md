@@ -33,8 +33,8 @@ namespace to a second shell; with `FACTORY_RUNTIME_PORT_BASE` unset it reads
 
     export TEMPORAL_ADDRESS=127.0.0.1:17231 TEMPORAL_NAMESPACE=default
 
-and with another base the script's own line of the server takes the printed line's address. In
-the second shell, saved as a script and run by `sh` from the repository's root, the commands
+and with another base the printed line takes the place of the script's own line of the server.
+In the second shell, saved as a script and run by `sh` from the repository's root, the commands
 stop at the first one that fails and stop the worker and `request` on exit:
 
     set -e
@@ -172,8 +172,8 @@ the commit hook on a scratch repository, so it needs `git`. Enable the commit ho
     git config core.hooksPath hooks
 
 Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of the PostgreSQL
-programs and of the server. For these it needs the programs of the last two lines of the
-prerequisites below, and neither PostgreSQL nor Temporal.
+programs and of the server. For these it needs the programs of the last two of the prerequisites
+below, and neither PostgreSQL nor Temporal.
 
 The prerequisites of `./check.sh`:
 

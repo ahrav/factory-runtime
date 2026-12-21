@@ -929,8 +929,8 @@ async fn an_answer_that_waits_with_the_start_counts() {
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
 }
 
-/// A working value: how long the README's script may run where no request bounds it, in its
-/// second and third runs, which end within a second or two on a quiet host.
+/// A working value: how long the README's script may run in its second and third runs, which
+/// end well ahead of the request's deadline, within a second or two on a quiet host.
 const SCRIPT_END: Duration = Duration::from_secs(30);
 
 /// The README's example script as the README holds it, the block that begins with `set -e`,
@@ -1053,7 +1053,7 @@ async fn run_readme_script(
 /// id ends at status 1, where `request` ends first, and a run in another namespace whose worker
 /// the case ends behind the assignment ends above status 0. Rejects a script whose waits ask
 /// for the worker and for `request` by one `kill -0`, which succeeds while one of them lives, and
-/// one that waits behind the answer for `request` alone: each fails a run at its 30 seconds. The
+/// one that waits behind the answer for `request` alone: each fails a run at its [`SCRIPT_END`]. The
 /// first run is bounded by the shipped request's deadline.
 ///
 /// The repository's top is a stand-in: the shipped example, the built binary at `target/debug`,
