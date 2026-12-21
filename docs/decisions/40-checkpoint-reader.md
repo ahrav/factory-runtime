@@ -33,7 +33,7 @@ read-out that the read-in leaves untaken or rebuilds otherwise; a field that
 both sides derive alike needs a case of its own. Weighed for the digest:
 `ring`, in the lock file and compiled by no build; a crate new to the build; a
 digest by hand; and lengths alone, which miss a change of equal length. The
-price: 617 changed production lines against the milestone's bound of 450,
+price: 662 changed production lines against the milestone's bound of 450,
 most of them the read-in, the manifest's reader and their documentation; a
 walk some 2 seconds longer; and `jq` among the programs `cargo test` needs,
 since a case runs the document's hand check as written.
