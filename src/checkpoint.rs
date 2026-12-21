@@ -250,7 +250,7 @@ pub fn next(dir: &Path, at: impl FnOnce() -> SystemTime) -> Result<String, Strin
         }
         // The install's line names the holder of the version it installs, as `lay` names the
         // name it lays for.
-        Some(item @ Open::Install { version }) => {
+        Some(item @ Open::Install { version, .. }) => {
             let holder = record.holder().unwrap_or_default();
             let words = record.describe(item);
             let dir = words.strip_prefix("install ").unwrap_or(&words);

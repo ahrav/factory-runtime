@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "id": "dashboard-update-1",
+  "scope": "dashboards",
+  "responsibility": "build-report",
+  "target": "dashboard",
+  "change": "",
+  "owner": "ada",
+  "successor": "lin",
+  "duty_deadline_seconds": 20,
+  "deadline_seconds": 120,
+  "result": "result.json"
+}

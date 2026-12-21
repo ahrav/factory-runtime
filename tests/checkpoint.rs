@@ -75,7 +75,7 @@ use std::process::{Command, Output};
 
 use common::TempDir;
 use factory_runtime::checkpoint;
-use factory_runtime::update::record::{self, Acted, Event, Open, Reading, Record};
+use factory_runtime::update::record::{self, Acted, Event, Open, Read, Reading, Record, Stated};
 use factory_runtime::update::{parse_rfc3339, Stage};
 
 const REQUEST: &str = r#"  "request": {
@@ -263,6 +263,7 @@ const FAILED_APPLICATION: &str = r#"  "result": {
     "outcome": "failed",
     "failed_stage": "application",
     "answered_by": "ada",
+    "effect": "unread",
     "live_adoption": "pending"
   }"#;
 const FAILED_ASSIGNMENT: &str = r#"  "result": {
@@ -288,7 +289,8 @@ const KAI_APPLIED: &str = r#"    {
       "started_at": "2026-01-01T00:00:07.000Z",
       "ended_at": "2026-01-01T00:00:08.000Z",
       "outcome": "completed",
-      "evidence": "/updates/runs/form-1/apply/attempt-1/evidence.md"
+      "evidence": "/updates/runs/form-1/apply/attempt-1/evidence.md",
+      "found": "present"
     }"#;
 const KAI_VERIFIED: &str = r#"    {
       "number": 3,
@@ -299,6 +301,7 @@ const KAI_VERIFIED: &str = r#"    {
       "ended_at": "2026-01-01T00:00:09.250Z",
       "outcome": "completed",
       "evidence": "/updates/runs/form-1/verify/attempt-1/evidence.md",
+      "found": "present",
       "revision": "4f2c"
     }"#;
 
@@ -427,27 +430,64 @@ fn verified() -> String {
     text("closed", "ada", &rest)
 }
 
-/// The verification failed at 4.25 s with evidence that states the revision `4f2c`, and the
-/// reply wrote the result, failed at `verification` with that evidence.
+/// The verifications failed three times, at 4.25 s with evidence that states the revision
+/// `4f2c` and no finding, and at 5.25 s and 6.25 s with none, so the application's version
+/// spent its reads (issue 30's D5): the reply wrote the result, failed at `verification` with the
+/// effect `unread`, since no read stated the change present or absent.
 fn failed_verification() -> String {
     let failed = "\"failed\",\n    \"failed_stage\": \"verification\"";
     let verify = VERIFIED.replace("completed", "failed");
-    let result = COMPLETED.replace("\"completed\"", failed);
+    let again = |n: u64, from: &str, to: &str| {
+        format!(
+            "    {{\n      \"number\": {n},\n      \"kind\": \"verify\",\n      \
+            \"holder\": \"ada\",\n      \"version\": 1,\n      \
+            \"started_at\": \"2026-01-01T00:00:0{from}Z\",\n      \
+            \"ended_at\": \"2026-01-01T00:00:0{to}Z\",\n      \"outcome\": \"failed\"\n    }}"
+        )
+    };
+    let reads = format!(
+        "{verify},\n{},\n{}",
+        again(3, "4.250", "5.250"),
+        again(4, "5.250", "6.250")
+    );
+    let unread = ",\n    \"effect\": \"unread\",\n    \"live_adoption\"";
+    let result = COMPLETED
+        .replace("\"completed\"", failed)
+        .replace(
+            ",\n    \"evidence\": \"/updates/runs/form-1/verify/attempt-1/evidence.md\",\n    \"live_adoption\"",
+            unread,
+        );
     verified()
-        .replace(VERIFIED, &verify)
+        .replace(VERIFIED, &reads)
         .replace(COMPLETED, &result)
 }
 
-/// The request's deadline closed the duty over the open application, whose entry reads `open`,
-/// and the reply wrote the result.
-fn closed_over_the_application() -> String {
+/// The request's deadline came over the owner's open application at 120 s (issue 30): the
+/// application's entry ended `unknown` with the duty, and the close took version 2, which names
+/// no holder, with its install open; the duty is closing at the application.
+fn closing_over_the_application() -> String {
+    let close = "\n    },\n    {\n      \"version\": 2,\n      \"cause\": \"close\",\n      \
+        \"at\": \"2026-01-01T00:02:00.000Z\"\n    }\n  ]";
+    let ended = APPLY_OPEN.replace(
+        "\"outcome\": \"open\"",
+        "\"ended_at\": \"2026-01-01T00:02:00.000Z\",\n      \"outcome\": \"unknown\",\n      \
+         \"reason\": \"the duty ended while it was open\"",
+    );
+    let install = "    {\n      \"number\": 2,\n      \"kind\": \"install\",\n      \
+        \"version\": 2,\n      \"started_at\": \"2026-01-01T00:02:00.000Z\",\n      \
+        \"outcome\": \"open\"\n    }";
+    let opened = "    {\n      \"kind\": \"install\",\n      \
+        \"evidence\": \"/updates/runs/form-1/install\"\n    }";
     let rest = [
+        "  \"authority_version\": 2".to_owned(),
+        VERSIONS.replace("\n    }\n  ]", close),
+        "  \"successor\": \"lin\"".to_owned(),
+        list("open", &[opened]),
         list("instructions", &[ADA_LAID]),
         ADA_COUNTED.into(),
-        list("actions", &[APPLY_OPEN]),
-        FAILED_APPLICATION.into(),
+        list("actions", &[&ended, install]),
     ];
-    text("closed", "ada", &rest)
+    whole(REQUEST, "closing", &rest)
 }
 
 /// The duty passed to the successor at 20 s, whose instruction stands since 21 s, and the
@@ -718,7 +758,7 @@ fn a_duty_behind_a_transfer_prints_the_answer_under_the_holder_and_version_that_
     };
     // The install of version 2 returned at 5.25 s (issue 29), ahead of `kai`'s laying.
     let installed = Event::Installed {
-        version: 2,
+        number: 1,
         ended: Acted::Completed("/updates/runs/form-1/install/attempt-1/evidence.md".into()),
     };
     let moving = transfer(&start, 1);
@@ -859,9 +899,10 @@ fn a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision(
 
 /// Group 3: a record outside a safe pause is refused with the open item named: the resolution
 /// of an unassigned duty's address, the owner's
-/// instruction not yet laid, the application that reads `open`, and the entry that reads `open`
-/// in a closed duty. Rejects a reader that names an action over an unseen end, and one that
-/// takes an unassigned duty for a safe pause.
+/// instruction not yet laid, the application that reads `open`, and a duty that the request's
+/// deadline closes over its open application, whose close's read is to come (issue 30).
+/// Rejects a reader that names an action over an unseen end, and one that takes an unassigned
+/// duty for a safe pause.
 #[test]
 fn a_record_outside_a_safe_pause_is_refused_with_the_open_item_named() {
     let cases = [
@@ -881,9 +922,9 @@ fn a_record_outside_a_safe_pause_is_refused_with_the_open_item_named() {
             "the record keeps open: apply /updates/runs/form-1/apply",
         ),
         (
-            closed_over_the_application(),
+            closing_over_the_application(),
             vec![ADA_MD],
-            "action 1 (apply) reads open",
+            "the duty closes at the application: its close's read fixes the result",
         ),
     ];
     for (record, copies, item) in cases {
@@ -1438,7 +1479,7 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
             applying().replace(outcome, &format!("{ended_at}{outcome}")),
             "actions",
         ),
-        (applying().replace("\"held\"", "\"closed\""), "open"),
+        (applying().replace("\"held\"", "\"closed\""), "actions"),
         (
             awaiting().replace("\"authority_version\": 1", "\"authority_version\": 2"),
             "authority_version",
@@ -1530,7 +1571,7 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
         unassigned("closed", &[FAILED_ASSIGNMENT.into()]),
         applying(),
         verified(),
-        closed_over_the_application(),
+        closing_over_the_application(),
     ] {
         let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
         assert_eq!(read.read_out(), text);
@@ -1543,14 +1584,21 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
 /// successor by the duty's deadline and refuses a transfer to `kai`, and the successor's install,
 /// its laying,
 /// its answer and the application's end follow in that millisecond, ahead of the request's
-/// deadline, which then closes the verification. Rejects a read-in that refuses every moment at
-/// the deadline's millisecond.
+/// deadline, which then comes over the open verification: the duty closes (issue 30), and the
+/// close's version 3, its install and its read, which finds the change present, fix the result
+/// in that millisecond too, failed at the verification with the change applied. Each event is a
+/// task of its own. Rejects a read-in that refuses every moment at the deadline's millisecond.
 #[test]
 fn a_history_inside_the_deadlines_millisecond_reads_back_in() {
     let request = Record::read_in(&awaiting()).expect("the awaited answer reads in");
     let base = moment("2026-01-01T00:00:00.000Z");
     let micros = |n: u64| base + std::time::Duration::from_micros(n);
     let start = Record::accept(request.request().clone(), micros(500));
+    let installed = |number| Event::Installed {
+        number,
+        ended: Acted::Completed("/updates/runs/form-1/install/attempt-1/evidence.md".into()),
+    };
+    let read = "/updates/runs/form-1/verify/attempt-1/evidence.md";
     let history = [
         (
             Event::Transfer {
@@ -1559,15 +1607,7 @@ fn a_history_inside_the_deadlines_millisecond_reads_back_in() {
             },
             micros(120_000_100),
         ),
-        (
-            Event::Installed {
-                version: 2,
-                ended: Acted::Completed(
-                    "/updates/runs/form-1/install/attempt-1/evidence.md".into(),
-                ),
-            },
-            micros(120_000_150),
-        ),
+        (installed(1), micros(120_000_150)),
         (
             Event::Laid {
                 name: "lin".to_owned(),
@@ -1579,17 +1619,35 @@ fn a_history_inside_the_deadlines_millisecond_reads_back_in() {
         (Event::answer_of(br#"{"name": "lin"}"#), micros(120_000_300)),
         (
             Event::Applied {
-                version: 2,
+                number: 2,
                 ended: Acted::Completed("/updates/runs/form-1/apply/attempt-1/evidence.md".into()),
             },
             micros(120_000_400),
         ),
         (Event::Due(record::Deadline::Request), micros(120_000_600)),
+        (installed(4), micros(120_000_700)),
+        (
+            Event::Verified {
+                number: 5,
+                ended: Read::Passed(Reading {
+                    evidence: read.into(),
+                    revision: None,
+                    found: Some("present".to_owned()),
+                }),
+            },
+            micros(120_000_800),
+        ),
     ];
-    let closed = (history.iter()).fold(start, |r, (event, at)| record::transition(r, event, *at));
-    assert_eq!(closed.stage(), None, "the deadline closed the duty");
-    assert_eq!(closed.version(), 2);
+    let task = |r, (event, at): &(Event, _)| record::task(r, vec![event.clone()], *at);
+    let closed = history.iter().fold(start, task);
+    assert_eq!(closed.stage(), None, "the close's read fixed the result");
+    assert_eq!(closed.version(), 3);
     assert_eq!(closed.answered_by(), Some("lin"));
+    let applied = Stated::Applied(read.into());
+    assert_eq!(
+        closed.result(),
+        Some(&Err((Stage::Verification, Some(applied))))
+    );
     let text = closed.read_out();
     assert!(
         text.contains("\"started_at\": \"2026-01-01T00:02:00.000Z\""),
@@ -1632,8 +1690,8 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
         to: "kai".to_owned(),
         expect,
     };
-    let installed = |version| Event::Installed {
-        version,
+    let installed = |number| Event::Installed {
+        number,
         ended: Acted::Completed("/updates/runs/form-1/install/attempt-1/evidence.md".into()),
     };
     let refused = record::transition(
@@ -1644,7 +1702,7 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
     assert_eq!(refused.read_out(), awaiting());
     let history = [
         (transfer(1), "2026-01-01T00:00:05.000Z"),
-        (installed(2), "2026-01-01T00:00:05.250Z"),
+        (installed(1), "2026-01-01T00:00:05.250Z"),
         (
             Event::Laid {
                 name: "kai".to_owned(),
@@ -1654,7 +1712,8 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
             "2026-01-01T00:00:06.000Z",
         ),
     ];
-    let step = |record, (event, at): &(Event, &str)| record::transition(record, event, moment(at));
+    let step =
+        |record, (event, at): &(Event, &str)| record::task(record, vec![event.clone()], moment(at));
     let moved = history.iter().fold(start, step);
     assert_eq!(moved.read_out(), transferred());
     let evidence = |stage: &str| format!("/updates/runs/form-1/{stage}/attempt-1/evidence.md");
@@ -1665,15 +1724,15 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
         ),
         (
             Event::Applied {
-                version: 2,
+                number: 2,
                 ended: Acted::Completed(evidence("apply").into()),
             },
             "2026-01-01T00:00:08.000Z",
         ),
         (
             Event::Verified {
-                version: 2,
-                ended: Ok(Reading {
+                number: 3,
+                ended: Read::Passed(Reading {
                     evidence: evidence("verify").into(),
                     revision: Some("4f2c".to_owned()),
                     found: Some("present".to_owned()),
@@ -1830,7 +1889,7 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
     };
     let run = |history: &[(Event, &str)]| {
         let record = (history.iter()).fold(start.clone(), |r, (e, t)| {
-            record::transition(r, e, moment(t))
+            record::task(r, vec![e.clone()], moment(t))
         });
         let text = record.read_out();
         let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
@@ -1840,7 +1899,7 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
     let unread = run(&[
         (event("lin", 1), "2026-01-01T00:00:05.000Z"),
         (event("kai", 2), "2026-01-01T00:00:08.000Z"),
-        (installed(3), "2026-01-01T00:00:08.500Z"),
+        (installed(2), "2026-01-01T00:00:08.500Z"),
         (kai_laid.clone(), "2026-01-01T00:00:09.000Z"),
     ]);
     let read = run(&[
@@ -1850,7 +1909,7 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
             "2026-01-01T00:00:20.000Z",
         ),
         (event("kai", 2), "2026-01-01T00:00:25.000Z"),
-        (installed(3), "2026-01-01T00:00:25.500Z"),
+        (installed(2), "2026-01-01T00:00:25.500Z"),
         (kai_laid, "2026-01-01T00:00:26.000Z"),
     ]);
     assert!(!read.contains("\"deadline\": \"duty\""), "{read}");
@@ -1873,10 +1932,11 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
 /// states a revision; an action in another name than its version's, in none, and under a version
 /// that `versions` does not give; and an action whose number is not its place. Each of the
 /// twelve read in ahead of the rule, and the list of the kinds of text that no history writes
-/// named it. Read in, each as itself: a duty that the
-/// request's deadline closed over an open application, and one closed over an open verification,
-/// with the passed and the failed verification, the open application and the transferred duty's
-/// close. Rejects a read-in that takes an action by its own fields alone.
+/// named it. Read in, each as itself: a duty that the request's deadline closes over an open
+/// application, with the passed and the failed verification, the open application and the
+/// transferred duty's close; a duty closed over an open verification, which the read-in took
+/// ahead of issue 30, is refused at `actions`, since the duty's end ends each entry that is open
+/// `unknown`. Rejects a read-in that takes an action by its own fields alone.
 #[test]
 fn a_records_actions_are_held_to_the_counted_answer_and_to_each_other() {
     let open = list("open", &[REQUEST_TIMER, APPLY]);
@@ -1899,7 +1959,16 @@ fn a_records_actions_are_held_to_the_counted_answer_and_to_each_other() {
         held(&[ADA_COUNTED.into(), actions(&[APPLIED])]),
         text("closed", "ada", &closed),
         edited(&verified, &format!(",\n{ADA_COUNTED}"), "").replace(COMPLETED, FAILED_ASSIGNMENT),
-        closed_over_the_application().replace(APPLY_OPEN, APPLIED),
+        text(
+            "closed",
+            "ada",
+            &[
+                laid.clone(),
+                ADA_COUNTED.into(),
+                actions(&[APPLIED]),
+                FAILED_APPLICATION.into(),
+            ],
+        ),
         edited(&verified, "\"kind\": \"apply\"", "\"kind\": \"verify\""),
         edited(
             &verified,
@@ -1964,8 +2033,7 @@ fn a_records_actions_are_held_to_the_counted_answer_and_to_each_other() {
         FAILED_APPLICATION.replace("\"application\"", "\"verification\""),
     ];
     for text in [
-        closed_over_the_application(),
-        self::text("closed", "ada", &over_the_verification),
+        closing_over_the_application(),
         verified,
         failed_verification(),
         applying(),
@@ -1974,18 +2042,21 @@ fn a_records_actions_are_held_to_the_counted_answer_and_to_each_other() {
         let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
         assert_eq!(read.read_out(), text);
     }
+    let closed = self::text("closed", "ada", &over_the_verification);
+    let refusal = Record::read_in(&closed).expect_err(&closed);
+    assert_eq!(refusal.field(), Some("actions"), "{refusal}\n{closed}");
 }
 
-/// Group 1: where three versions stand at one moment, the counted answer, its application and the
-/// installs hold one line of versions (the panel round's C6, under issue 29's installs). The
-/// owner's answer that names version 1 at 2 s and two transfers in that task, to `kai` and back
-/// to the owner, built by the transition function: the application under version 1 ends
-/// `unknown` at the first transfer, `kai`'s install of version 2 at the second, and the owner's
-/// install of version 3 stays open; that text reads in. An application under version 3, which
-/// the answer does not name, and the owner's install stated under version 2 are each refused at
-/// `actions`. The owner's answer counted under version 1 at the moment of the deadline's handoff
-/// to version 2 is refused at `answers`. Rejects a read-in that takes each entry's version from
-/// the versions standing at its moment alone.
+/// Group 1: where three versions stand at one moment, the counted answer and the installs hold
+/// one line of versions (the panel round's C6, under issue 29's installs). The owner's answer
+/// that names version 1 at 2 s and two transfers in that task, to `kai` and back to the owner,
+/// built by the driver's step: the transfers give the stage back ahead of that step, so the
+/// answer has no application (issue 30), `kai`'s install of version 2 ends `unknown` at the
+/// second transfer, and the owner's install of version 3 stays open; that text reads in.
+/// `kai`'s install stated under version 3, and the owner's stated under version 2, are each
+/// refused at `actions`. The owner's answer counted under version 1 at the moment of the
+/// deadline's handoff to version 2 is refused at `answers`. Rejects a read-in that takes each
+/// entry's version from the versions standing at its moment alone.
 #[test]
 fn an_answer_and_its_actions_hold_one_line_of_versions_where_two_stand_at_a_moment() {
     let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
@@ -2004,11 +2075,10 @@ fn an_answer_and_its_actions_hold_one_line_of_versions_where_two_stand_at_a_mome
     assert!(genuine.contains("\"outcome\": \"unknown\""), "{genuine}");
     let read = Record::read_in(&genuine).unwrap_or_else(|e| panic!("{e}\n{genuine}"));
     assert_eq!(read.read_out(), genuine);
-    let acting =
-        |n: u64| format!("\"holder\": \"ada\",\n      \"version\": {n},\n      \"started_at\"");
+    let kais_install = "\"kind\": \"install\",\n      \"holder\": \"kai\",\n      \"version\": 2";
     let owners_install = "\"kind\": \"install\",\n      \"holder\": \"ada\",\n      \"version\": 3";
     for text in [
-        edited(&genuine, &acting(1), &acting(3)),
+        edited(&genuine, kais_install, &kais_install.replace('2', "3")),
         edited(&genuine, owners_install, &owners_install.replace('3', "2")),
     ] {
         let refusal = Record::read_in(&text).expect_err(&text);
@@ -2102,9 +2172,10 @@ fn the_read_in_takes_four_kinds_of_text_that_no_history_writes() {
     }
 }
 
-/// The duty that a transfer gave to `kai` at 5 s, whose install failed at 5.25 s with no
-/// evidence: the duty moves to version 2, nothing of `kai`'s is laid, and nothing but the timers
-/// stays open (issue 29).
+/// The duty that a transfer gave to `kai` at 5 s, whose install failed three times with no
+/// evidence, at 5.25 s, 5.5 s and 5.75 s, each retried at the end of the one before: the duty
+/// moves to version 2 with its installs spent (issue 30's D5), nothing of `kai`'s is laid, and
+/// nothing but the timers stays open (issue 29).
 fn install_failed() -> String {
     let open = list("open", &[REQUEST_TIMER, DUTY_TIMER]);
     let installed = ",\n      \"installed_at\": \"2026-01-01T00:00:05.250Z\"";
@@ -2112,7 +2183,13 @@ fn install_failed() -> String {
         "\"completed\",\n      \"evidence\": \"/updates/runs/form-1/install/attempt-1/evidence.md\"",
         "\"failed\"",
     );
-    let actions = list("actions", &[&failed]);
+    let again = |n: &str, from: &str, to: &str| {
+        let moved = failed.replace("05.250Z", to).replace("05.000Z", from);
+        moved.replace("\"number\": 1", n)
+    };
+    let second = again("\"number\": 2", "05.250Z", "05.500Z");
+    let third = again("\"number\": 3", "05.500Z", "05.750Z");
+    let actions = list("actions", &[&failed, &second, &third]);
     text(
         "moving",
         "kai",
@@ -2228,11 +2305,15 @@ fn an_install_and_its_return_are_held_to_the_versions_and_to_what_they_admit() {
 /// but its timers open: ahead of the duty's deadline `next` refuses it, since no line states a
 /// duty that waits for a further version or its deadline; behind the duty's deadline it prints
 /// the successor's install under version 3, and behind the request's deadline the reply failed
-/// at `assignment`. A transfer during the application, built by the transition function, leaves
-/// the application's entry `unknown`; behind `kai`'s install and laying the record keeps open
-/// only the timers and `kai`'s answer, and is refused with that entry named, since no read of its
-/// effect stands. Rejects a reader that prints `none` for an open duty, and one that takes an
-/// `unknown` end for a safe pause.
+/// at `assignment`. A transfer during the application, built by the driver's steps, leaves the
+/// application's entry `unknown`; behind `kai`'s install the record keeps the read of the
+/// target open that issue 30 owes it, and is refused with that read named. Once that read found
+/// the change absent, the application of unknown end owes nothing by the writer's test: a read
+/// stated its effect and `kai`'s install fences it, so the record stands at a safe pause, `next`
+/// prints `kai`'s awaited answer, and behind the request's deadline the reply failed at the
+/// application, where an application started. Rejects a reader that prints `none` for an open
+/// duty, one that takes an `unknown` end with no read behind it for a safe pause, and one that
+/// refuses an `unknown` end that a read and a fence settled.
 #[test]
 fn a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open() {
     let dir = checkpoint(&install_failed(), &[ADA_MD]);
@@ -2265,7 +2346,7 @@ fn a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open() {
         ),
         (
             Event::Installed {
-                version: 2,
+                number: 2,
                 ended: Acted::Completed(INSTALLED_MD.0.into()),
             },
             "2026-01-01T00:00:05.250Z",
@@ -2279,33 +2360,55 @@ fn a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open() {
             "2026-01-01T00:00:06.000Z",
         ),
     ];
-    let moved = history.iter().fold(start, |r, (event, t)| {
-        record::transition(r, event, moment(t))
-    });
+    let task = |r, (event, t): &(Event, &str)| record::task(r, vec![event.clone()], moment(t));
+    let moved = history.iter().fold(start, task);
     let dir = checkpoint(&moved.read_out(), &[ADA_MD, KAI_MD, INSTALLED_MD]);
     let line = format!(
-        "{}/record.json: action 1 (apply) reads unknown",
+        "{}/record.json: the record keeps open: verify /updates/runs/form-1/verify",
         dir.path().display()
     );
     refused(&next(dir.path(), &at("2026-01-01T00:00:10.000Z")), &line);
+    let absent = Event::Verified {
+        number: 3,
+        ended: Read::Failed(Some(Reading {
+            evidence: VERIFIED_MD.0.into(),
+            revision: None,
+            found: Some("absent".to_owned()),
+        })),
+    };
+    let read = task(moved, &(absent, "2026-01-01T00:00:07.000Z"));
+    let dir = checkpoint(
+        &read.read_out(),
+        &[ADA_MD, KAI_MD, INSTALLED_MD, VERIFIED_MD],
+    );
+    let answer = "next: answer kai version 2\nrevision: none read\n\
+        open: timer request 2026-01-01T00:02:00.000Z\n\
+        open: timer duty 2026-01-01T00:00:20.000Z\nopen: answer kai\n";
+    printed(&next(dir.path(), &at("2026-01-01T00:00:10.000Z")), answer);
+    let reply = "next: reply /updates/result.json failed at application\nrevision: none read\n\
+        open: reply /updates/result.json\n";
+    printed(&next(dir.path(), &at("2026-01-01T00:02:00.000Z")), reply);
 }
 
 /// Group 1, each kind of issue 29's entries read in from a text written by hand, each text also
-/// what the transition function writes from the history the comment states, and each read-in's
+/// what the driver's steps write from the history the comment states, and each read-in's
 /// stage, holder, version, counted answer and result held to the record's rules, worked by hand.
 /// A transfer at 5 s during the owner's application, which counted at 2 s: the application's
-/// entry ends `unknown` at 5 s, `kai`'s install returns at 5.25 s and `kai`'s instruction stands
-/// at 6 s, so the stage is the assignment again, in `kai`'s name under version 2, with no counted
-/// answer standing; rejects a read-in that keeps the application open behind the transfer, or the
-/// owner's answer as the counted one. `kai`'s install refused at the target at 5.25 s: the duty
-/// closes at the assignment, its reply written; rejects a read-in that leaves a refused install
-/// open, or fails the duty at the application. The owner's application refused at 3 s: the duty
-/// closes at the application in the owner's name; rejects one that takes a refused application
-/// for a passed one.
+/// entry ends `unknown` at 5 s, `kai`'s install returns at 5.25 s, where the read of the target
+/// behind the application of unknown end opens (issue 30's E1), and `kai`'s instruction stands
+/// at 6 s, so the stage is the assignment again, in `kai`'s name under version 2, with the
+/// owner's answer the one that counted last; rejects a read-in that keeps the application open
+/// behind the transfer, or takes the owner's answer for one that counts under version 2. `kai`'s
+/// install refused at the target at 5.25 s: the duty closes at the assignment, its reply
+/// written; rejects a read-in that leaves a refused install open, or fails the duty at the
+/// application. The owner's application refused at 3 s: the duty closes at the application in
+/// the owner's name, its effect unread; rejects one that takes a refused application for a
+/// passed one.
 #[test]
 fn each_kind_of_issue_29s_entries_reads_in_as_its_history_writes_it() {
     let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
-    let step = |record, (event, at): &(Event, &str)| record::transition(record, event, moment(at));
+    let step =
+        |record, (event, at): &(Event, &str)| record::task(record, vec![event.clone()], moment(at));
     let answered = (
         Event::answer_of(br#"{"name": "ada"}"#),
         "2026-01-01T00:00:02.000Z",
@@ -2317,8 +2420,8 @@ fn each_kind_of_issue_29s_entries_reads_in_as_its_history_writes_it() {
         },
         "2026-01-01T00:00:05.000Z",
     );
-    let installed = |ended| {
-        let event = Event::Installed { version: 2, ended };
+    let installed = |number, ended| {
+        let event = Event::Installed { number, ended };
         (event, "2026-01-01T00:00:05.250Z")
     };
     let kai_laid = Event::Laid {
@@ -2327,27 +2430,34 @@ fn each_kind_of_issue_29s_entries_reads_in_as_its_history_writes_it() {
         ok: true,
     };
     let install = || INSTALLED_MD.0.into();
-    // The application that the transfer gave back to the assignment.
+    // The application that the transfer gave back to the assignment, and the read of the target
+    // behind it, open in `kai`'s name from the install's return.
     let unknown = APPLY_OPEN.replace(
         "\"outcome\": \"open\"",
-        "\"ended_at\": \"2026-01-01T00:00:05.000Z\",\n      \"outcome\": \"unknown\"",
+        "\"ended_at\": \"2026-01-01T00:00:05.000Z\",\n      \"outcome\": \"unknown\",\n      \
+         \"reason\": \"the duty moved while it was open\"",
     );
     let second = KAI_INSTALLED.replace("\"number\": 1", "\"number\": 2");
+    let reading = "    {\n      \"number\": 3,\n      \"kind\": \"verify\",\n      \
+        \"holder\": \"kai\",\n      \"version\": 2,\n      \
+        \"started_at\": \"2026-01-01T00:00:05.250Z\",\n      \"outcome\": \"open\"\n    }";
+    let verify = "    {\n      \"kind\": \"verify\",\n      \
+        \"evidence\": \"/updates/runs/form-1/verify\"\n    }";
     let awaited = AWAITED.replace("ada", "kai");
     let given_back = text(
         "held",
         "kai",
         &[
-            list("open", &[REQUEST_TIMER, DUTY_TIMER, &awaited]),
+            list("open", &[REQUEST_TIMER, DUTY_TIMER, verify, &awaited]),
             list("instructions", &[ADA_LAID, KAI_LAID]),
             ADA_COUNTED.into(),
-            list("actions", &[&unknown, &second]),
+            list("actions", &[&unknown, &second, reading]),
         ],
     );
     let history = [
         answered.clone(),
         transfer.clone(),
-        installed(Acted::Completed(install())),
+        installed(2, Acted::Completed(install())),
         (kai_laid, "2026-01-01T00:00:06.000Z"),
     ];
     let built = history.iter().fold(start.clone(), step);
@@ -2356,7 +2466,7 @@ fn each_kind_of_issue_29s_entries_reads_in_as_its_history_writes_it() {
     assert_eq!(read.read_out(), given_back);
     assert_eq!(read.stage(), Some(Stage::Assignment));
     assert_eq!((read.holder(), read.version()), (Some("kai"), 2));
-    assert_eq!(read.answered_by(), None);
+    assert_eq!(read.answered_by(), Some("ada"));
     assert_eq!(read.result(), None);
     // The install that the target refused.
     let refused = KAI_INSTALLED.replace("\"completed\"", "\"refused\"");
@@ -2373,7 +2483,7 @@ fn each_kind_of_issue_29s_entries_reads_in_as_its_history_writes_it() {
     .replace(returned, "");
     let history = [
         transfer,
-        installed(Acted::Refused(Some(install()))),
+        installed(1, Acted::Refused(Some(install()))),
         (Event::Replied { ok: true }, "2026-01-01T00:00:05.250Z"),
     ];
     let built = history.iter().fold(start.clone(), step);
@@ -2396,7 +2506,7 @@ fn each_kind_of_issue_29s_entries_reads_in_as_its_history_writes_it() {
         ],
     );
     let applied = Event::Applied {
-        version: 1,
+        number: 1,
         ended: Acted::Refused(Some(APPLIED_MD.0.into())),
     };
     let history = [
@@ -2408,8 +2518,237 @@ fn each_kind_of_issue_29s_entries_reads_in_as_its_history_writes_it() {
     assert_eq!(built.read_out(), application);
     let read = Record::read_in(&application).unwrap_or_else(|e| panic!("{e}\n{application}"));
     assert_eq!(read.read_out(), application);
-    assert_eq!(read.result(), Some(&Err((Stage::Application, None))));
+    assert_eq!(
+        read.result(),
+        Some(&Err((Stage::Application, Some(Stated::Unread))))
+    );
     assert_eq!(read.answered_by(), Some("ada"));
+}
+
+/// Group 1, each kind of issue 30's entries read in from a text written by hand, each text also
+/// what the driver's steps write from the history the comment states, and each read-in's stage,
+/// holder, version, counted answer and result held to the record's rules, worked by hand. The
+/// request's deadline at 120 s over the owner's open application, which counted at 2 s: the
+/// duty is `closing` at the application, the application's entry ended `unknown` with the duty,
+/// and the close's version 2 names no holder, with its install open; rejects a read-in that
+/// takes the duty for closed, or for the owner's. The close's install returned at 121 s and its
+/// read found the change absent at 122 s: the result is fixed, failed at the application with
+/// the change absent by that read's evidence, which the application's entry states too; rejects
+/// a read-in that takes the close's read for the update's completion, or leaves the effect
+/// unread. The owner's application failed at 3 s, the read at its end found the change absent
+/// at 4 s, the application again at that end passed at 5 s and the verification at 6 s with the
+/// revision `4f2c` (D5, E1): the update completed by the second verification's evidence;
+/// rejects a read-in that takes the first application's failure for the result. That text with
+/// both statements of `absent` taken out, and the failed installs with a fourth beside them, are
+/// refused at `actions`: a further application behind a failed one needs a read that found the
+/// change absent, and a version takes three installs at most.
+#[test]
+fn each_kind_of_issue_30s_entries_reads_in_as_its_history_writes_it() {
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let step =
+        |record, (event, at): &(Event, &str)| record::task(record, vec![event.clone()], moment(at));
+    let answered = (
+        Event::answer_of(br#"{"name": "ada"}"#),
+        "2026-01-01T00:00:02.000Z",
+    );
+    let history = [
+        answered.clone(),
+        (
+            Event::Due(record::Deadline::Request),
+            "2026-01-01T00:02:00.000Z",
+        ),
+    ];
+    let built = history.iter().fold(start.clone(), step);
+    let closing = closing_over_the_application();
+    assert_eq!(built.read_out(), closing);
+    let read = Record::read_in(&closing).unwrap_or_else(|e| panic!("{e}\n{closing}"));
+    assert_eq!(read.read_out(), closing);
+    assert_eq!(read.stage(), Some(Stage::Application));
+    assert_eq!((read.holder(), read.version()), (None, 2));
+    assert_eq!((read.answered_by(), read.result()), (Some("ada"), None));
+    let install = Open::Install {
+        number: 2,
+        version: 2,
+        closing: true,
+    };
+    assert_eq!(record::open(&read), [install]);
+    // The close's install and its read.
+    let absent = Reading {
+        evidence: VERIFIED_MD.0.into(),
+        revision: None,
+        found: Some("absent".to_owned()),
+    };
+    let ends = [
+        (
+            Event::Installed {
+                number: 2,
+                ended: Acted::Completed(INSTALLED_MD.0.into()),
+            },
+            "2026-01-01T00:02:01.000Z",
+        ),
+        (
+            Event::Verified {
+                number: 3,
+                ended: Read::Failed(Some(absent.clone())),
+            },
+            "2026-01-01T00:02:02.000Z",
+        ),
+        (Event::Replied { ok: true }, "2026-01-01T00:02:02.000Z"),
+    ];
+    let built = ends.iter().fold(built, step);
+    let close = "    {\n      \"version\": 2,\n      \"cause\": \"close\",\n      \
+        \"at\": \"2026-01-01T00:02:00.000Z\",\n      \
+        \"installed_at\": \"2026-01-01T00:02:01.000Z\"\n    }";
+    let first = "    {\n      \"version\": 1,\n      \"holder\": \"ada\",\n      \
+        \"cause\": \"accepted\",\n      \"at\": \"2026-01-01T00:00:00.000Z\"\n    }";
+    let ended = "    {\n      \"number\": 1,\n      \"kind\": \"apply\",\n      \
+        \"holder\": \"ada\",\n      \"version\": 1,\n      \
+        \"started_at\": \"2026-01-01T00:00:02.000Z\",\n      \
+        \"ended_at\": \"2026-01-01T00:02:00.000Z\",\n      \"outcome\": \"unknown\",\n      \
+        \"reason\": \"the duty ended while it was open\",\n      \"found\": \"absent\"\n    }";
+    let installed = "    {\n      \"number\": 2,\n      \"kind\": \"install\",\n      \
+        \"version\": 2,\n      \"started_at\": \"2026-01-01T00:02:00.000Z\",\n      \
+        \"ended_at\": \"2026-01-01T00:02:01.000Z\",\n      \"outcome\": \"completed\",\n      \
+        \"evidence\": \"/updates/runs/form-1/install/attempt-1/evidence.md\"\n    }";
+    let reading = "    {\n      \"number\": 3,\n      \"kind\": \"verify\",\n      \
+        \"version\": 2,\n      \"started_at\": \"2026-01-01T00:02:01.000Z\",\n      \
+        \"ended_at\": \"2026-01-01T00:02:02.000Z\",\n      \"outcome\": \"failed\",\n      \
+        \"evidence\": \"/updates/runs/form-1/verify/attempt-1/evidence.md\",\n      \
+        \"found\": \"absent\"\n    }";
+    let result = "  \"result\": {\n    \"version\": 0,\n    \"id\": \"form-1\",\n    \
+        \"outcome\": \"failed\",\n    \"failed_stage\": \"application\",\n    \
+        \"answered_by\": \"ada\",\n    \"effect\": \"absent\",\n    \
+        \"evidence\": \"/updates/runs/form-1/verify/attempt-1/evidence.md\",\n    \
+        \"live_adoption\": \"pending\"\n  }";
+    let fixed = whole(
+        REQUEST,
+        "closed",
+        &[
+            "  \"authority_version\": 2".to_owned(),
+            list("versions", &[first, close]),
+            "  \"successor\": \"lin\"".to_owned(),
+            list("instructions", &[ADA_LAID]),
+            ADA_COUNTED.into(),
+            list("actions", &[ended, installed, reading]),
+            result.to_owned(),
+        ],
+    );
+    assert_eq!(built.read_out(), fixed);
+    let read = Record::read_in(&fixed).unwrap_or_else(|e| panic!("{e}\n{fixed}"));
+    assert_eq!(read.read_out(), fixed);
+    assert_eq!(
+        (read.stage(), read.holder(), read.version()),
+        (None, None, 2)
+    );
+    let stated = Stated::Absent(VERIFIED_MD.0.into());
+    let failed = Err((Stage::Application, Some(stated)));
+    assert_eq!((read.result(), read.replied()), (Some(&failed), Some(true)));
+    // The application retried behind a read that found the change absent.
+    let passed = Reading {
+        evidence: "/updates/runs/form-1/verify/attempt-2/evidence.md".into(),
+        revision: Some("4f2c".to_owned()),
+        found: Some("present".to_owned()),
+    };
+    let history = [
+        answered,
+        (
+            Event::Applied {
+                number: 1,
+                ended: Acted::Failed(None),
+            },
+            "2026-01-01T00:00:03.000Z",
+        ),
+        (
+            Event::Verified {
+                number: 2,
+                ended: Read::Failed(Some(absent)),
+            },
+            "2026-01-01T00:00:04.000Z",
+        ),
+        (
+            Event::Applied {
+                number: 3,
+                ended: Acted::Completed("/updates/runs/form-1/apply/attempt-2/evidence.md".into()),
+            },
+            "2026-01-01T00:00:05.000Z",
+        ),
+        (
+            Event::Verified {
+                number: 4,
+                ended: Read::Passed(passed),
+            },
+            "2026-01-01T00:00:06.000Z",
+        ),
+        (Event::Replied { ok: true }, "2026-01-01T00:00:06.000Z"),
+    ];
+    let built = history.iter().fold(start, step);
+    let entry = |n: u64, kind: &str, from: u64, to: u64, rest: &str| {
+        format!(
+            "    {{\n      \"number\": {n},\n      \"kind\": \"{kind}\",\n      \
+            \"holder\": \"ada\",\n      \"version\": 1,\n      \
+            \"started_at\": \"2026-01-01T00:00:0{from}.000Z\",\n      \
+            \"ended_at\": \"2026-01-01T00:00:0{to}.000Z\",\n      {rest}\n    }}"
+        )
+    };
+    let absent = ",\n      \"found\": \"absent\"";
+    let first = entry(
+        1,
+        "apply",
+        2,
+        3,
+        &format!("\"outcome\": \"failed\"{absent}"),
+    );
+    let read = format!(
+        "\"outcome\": \"failed\",\n      \
+         \"evidence\": \"/updates/runs/form-1/verify/attempt-1/evidence.md\"{absent}"
+    );
+    let second = "\"outcome\": \"completed\",\n      \
+        \"evidence\": \"/updates/runs/form-1/apply/attempt-2/evidence.md\",\n      \
+        \"found\": \"present\"";
+    let verified = "\"outcome\": \"completed\",\n      \
+        \"evidence\": \"/updates/runs/form-1/verify/attempt-2/evidence.md\",\n      \
+        \"found\": \"present\",\n      \"revision\": \"4f2c\"";
+    let actions = [
+        first,
+        entry(2, "verify", 3, 4, &read),
+        entry(3, "apply", 4, 5, second),
+        entry(4, "verify", 5, 6, verified),
+    ];
+    let retried = text(
+        "closed",
+        "ada",
+        &[
+            "  \"target_revision\": \"4f2c\"".to_owned(),
+            list("instructions", &[ADA_LAID]),
+            ADA_COUNTED.into(),
+            list("actions", &actions.each_ref().map(String::as_str)),
+            COMPLETED.replace("attempt-1", "attempt-2"),
+        ],
+    );
+    assert_eq!(built.read_out(), retried);
+    let read = Record::read_in(&retried).unwrap_or_else(|e| panic!("{e}\n{retried}"));
+    assert_eq!(read.read_out(), retried);
+    let completed = Ok("/updates/runs/form-1/verify/attempt-2/evidence.md".into());
+    assert_eq!((read.stage(), read.result()), (None, Some(&completed)));
+    assert_eq!(
+        (read.answered_by(), read.target_revision()),
+        (Some("ada"), Some("4f2c"))
+    );
+    let fourth = KAI_INSTALLED
+        .replace(
+            "\"completed\",\n      \"evidence\": \"/updates/runs/form-1/install/attempt-1/evidence.md\"",
+            "\"failed\"",
+        )
+        .replace("\"number\": 1", "\"number\": 4")
+        .replace("05.000Z", "05.750Z")
+        .replace("05.250Z", "06.000Z");
+    let spent = install_failed();
+    let tail = "\"outcome\": \"failed\"\n    }\n  ]";
+    let over = format!("\"outcome\": \"failed\"\n    }},\n{fourth}\n  ]");
+    for text in [retried.replace(absent, ""), edited(&spent, tail, &over)] {
+        let refusal = Record::read_in(&text).expect_err(&text);
+        assert_eq!(refusal.field(), Some("actions"), "{refusal}\n{text}");
+    }
 }
 
 /// The read of the last merge, finding 1: an answer counted ahead of the duty's deadline inside
@@ -2485,7 +2824,7 @@ fn a_counted_answer_excuses_a_missing_duty_timer_only_where_its_stage_ran_to_the
             ),
             (
                 Event::Installed {
-                    version: 2,
+                    number: 2,
                     ended: Acted::Completed(INSTALLED_MD.0.into()),
                 },
                 installed,
@@ -2500,7 +2839,7 @@ fn a_counted_answer_excuses_a_missing_duty_timer_only_where_its_stage_ran_to_the
             ),
         ];
         let built = history.iter().fold(start.clone(), |r, (event, at)| {
-            record::transition(r, event, moment(at))
+            record::task(r, vec![event.clone()], moment(at))
         });
         built.read_out()
     };
@@ -2541,12 +2880,12 @@ fn a_handoff_stands_behind_no_task_that_read_the_duty_deadline_ahead_of_it() {
         expect,
     };
     let installed = Event::Installed {
-        version: 2,
+        number: 1,
         ended: Acted::Completed(INSTALLED_MD.0.into()),
     };
     let build = |history: &[(Event, &str)]| {
         let built = history.iter().fold(start.clone(), |r, (event, at)| {
-            record::transition(r, event, moment(at))
+            record::task(r, vec![event.clone()], moment(at))
         });
         built.read_out()
     };
@@ -2599,7 +2938,7 @@ fn a_refused_install_ends_the_assignment_in_the_read_in() {
         ),
         (
             Event::Installed {
-                version: 2,
+                number: 1,
                 ended: Acted::Refused(Some(INSTALLED_MD.0.into())),
             },
             "2026-01-01T00:00:05.250Z",
@@ -2607,7 +2946,7 @@ fn a_refused_install_ends_the_assignment_in_the_read_in() {
         (Event::Replied { ok: true }, "2026-01-01T00:00:05.250Z"),
     ];
     let built = history.iter().fold(start, |r, (event, at)| {
-        record::transition(r, event, moment(at))
+        record::task(r, vec![event.clone()], moment(at))
     });
     let text = built.read_out();
     let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
@@ -2631,7 +2970,7 @@ fn an_action_under_the_greatest_version_is_refused_by_its_field() {
         ),
         (
             Event::Applied {
-                version: 1,
+                number: 1,
                 ended: Acted::Refused(Some(APPLIED_MD.0.into())),
             },
             "2026-01-01T00:00:03.000Z",
@@ -2639,7 +2978,7 @@ fn an_action_under_the_greatest_version_is_refused_by_its_field() {
         (Event::Replied { ok: true }, "2026-01-01T00:00:03.000Z"),
     ];
     let built = history.iter().fold(start, |r, (event, at)| {
-        record::transition(r, event, moment(at))
+        record::task(r, vec![event.clone()], moment(at))
     });
     let acting = "\"version\": 1,\n      \"started_at\"";
     let text = edited(
@@ -2651,14 +2990,16 @@ fn an_action_under_the_greatest_version_is_refused_by_its_field() {
     assert_eq!(refusal.field(), Some("actions"), "{refusal}\n{text}");
 }
 
-/// The read of the last merge, finding 4: each counted answer has its own application, in its
-/// name, under its version and at its moment. Built by the transition function in three tasks of
-/// the millisecond at 2 s: the owner's answer under version 1 and a transfer to `kai`, `kai`'s
-/// install's return, and `kai`'s answer under version 2. The owner's application ends
-/// `unknown`, the install completes and `kai`'s application stays open, each at 2 s. The text
-/// with the owner's application taken out and a second open application of `kai`'s behind his
-/// first, numbered in their places, is refused at `actions`. Rejects a read-in that pairs the
-/// applications with the counted answers by their moments alone.
+/// The read of the last merge, finding 4: each application stands under the answer that
+/// counted under its version, in that answer's name, one open at a time. Built by the driver's
+/// steps in three tasks of the millisecond at 2 s: the owner's answer under version 1 and a
+/// transfer to `kai`, `kai`'s install's return, and `kai`'s answer under version 2. The transfer
+/// in the owner's task gives the stage back ahead of the driver's step, so the owner's answer
+/// has no application (issue 30, the panel's C21); the install completes and `kai`'s
+/// application stays open, each at 2 s. The text with `kai`'s application made the owner's, and
+/// the text with a second open application of `kai`'s behind his first, are each refused at
+/// `actions`. Rejects a read-in that pairs an application with a counted answer by its moment
+/// alone, and one that takes two entries open at once.
 #[test]
 fn each_counted_answer_has_an_application_of_its_own() {
     let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
@@ -2672,127 +3013,50 @@ fn each_counted_answer_has_an_application_of_its_own() {
         },
     ];
     let installed = vec![Event::Installed {
-        version: 2,
+        number: 1,
         ended: Acted::Completed(INSTALLED_MD.0.into()),
     }];
     let record = record::task(start, answered, micros(100));
     let record = record::task(record, installed, micros(200));
     let kai = vec![Event::answer_of(br#"{"name": "kai"}"#)];
     let genuine = record::task(record, kai, micros(300)).read_out();
-    let owners = "    {\n      \"number\": 1,\n      \"kind\": \"apply\",\n      \
-        \"holder\": \"ada\",\n      \"version\": 1,\n      \
-        \"started_at\": \"2026-01-01T00:00:02.000Z\",\n      \
-        \"ended_at\": \"2026-01-01T00:00:02.000Z\",\n      \"outcome\": \"unknown\"\n    },\n";
-    let kais = |n: u64| {
+    let applying = |n: u64, name: &str, version: u64| {
         format!(
             "    {{\n      \"number\": {n},\n      \"kind\": \"apply\",\n      \
-            \"holder\": \"kai\",\n      \"version\": 2,\n      \
+            \"holder\": \"{name}\",\n      \"version\": {version},\n      \
             \"started_at\": \"2026-01-01T00:00:02.000Z\",\n      \"outcome\": \"open\"\n    }}"
         )
     };
+    assert!(
+        genuine.contains(&format!("{}\n  ]", applying(2, "kai", 2))),
+        "{genuine}"
+    );
     let read = Record::read_in(&genuine).unwrap_or_else(|e| panic!("{e}\n{genuine}"));
     assert_eq!(read.read_out(), genuine);
-    let borrowed = edited(&genuine, owners, "")
-        .replacen("\"number\": 2", "\"number\": 1", 1)
-        .replacen(&kais(3), &format!("{},\n{}", kais(2), kais(3)), 1);
-    assert!(
-        borrowed.contains(&format!("{},\n{}\n  ]", kais(2), kais(3))),
-        "{borrowed}"
+    let kais = applying(2, "kai", 2);
+    let owners = edited(&genuine, &kais, &applying(2, "ada", 1));
+    let doubled = edited(
+        &genuine,
+        &kais,
+        &format!("{kais},\n{}", applying(3, "kai", 2)),
     );
-    let refusal = Record::read_in(&borrowed).expect_err(&borrowed);
-    assert_eq!(refusal.field(), Some("actions"), "{refusal}\n{borrowed}");
+    for borrowed in [owners, doubled] {
+        let refusal = Record::read_in(&borrowed).expect_err(&borrowed);
+        assert_eq!(refusal.field(), Some("actions"), "{refusal}\n{borrowed}");
+    }
 }
 
-/// The read of the last merge, finding 5: each passed application has a verification of its
-/// own, under its version, in its name and at its end. Built by the transition function: the
-/// owner's answer at 2 s and its application passed at 3 s, a transfer to `kai` at 5 s, which
-/// ends the owner's verification `unknown`, `kai`'s install's return at 5.25 s, his instruction
-/// at 6 s, his answer at 7 s and his application passed at 8 s, whose verification stays open.
-/// The text with the owner's verification taken out and a second open verification of `kai`'s
-/// behind his first, numbered in their places, is refused at `actions`. Rejects a read-in that
-/// holds the verifications to the passed applications by their count alone.
+/// The read of the last merge, finding 5: each passed application has a read of its own at its
+/// end, under its version and in its name. Built by the driver's steps: the owner's answer at
+/// 2 s and its application passed at 3 s, where the owner's verification opens; a transfer to
+/// `kai` at 5 s, which ends that verification `unknown` and leaves the stage the verification
+/// (issue 30); `kai`'s install's return at 5.25 s, where the verification reads again in `kai`'s
+/// name. `kai`'s answer at 7 s is refused, since an answer counted already. The text with the
+/// owner's verification taken out, numbered in their places, and the text with a second open
+/// read of `kai`'s behind his first, are each refused at `actions`. Rejects a read-in that holds
+/// a passed application's read by its count alone.
 #[test]
 fn each_passed_application_has_a_verification_of_its_own() {
-    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
-    let applied = |version| Event::Applied {
-        version,
-        ended: Acted::Completed(APPLIED_MD.0.into()),
-    };
-    let history = [
-        (
-            Event::answer_of(br#"{"name": "ada"}"#),
-            "2026-01-01T00:00:02.000Z",
-        ),
-        (applied(1), "2026-01-01T00:00:03.000Z"),
-        (
-            Event::Transfer {
-                to: "kai".to_owned(),
-                expect: 1,
-            },
-            "2026-01-01T00:00:05.000Z",
-        ),
-        (
-            Event::Installed {
-                version: 2,
-                ended: Acted::Completed(INSTALLED_MD.0.into()),
-            },
-            "2026-01-01T00:00:05.250Z",
-        ),
-        (
-            Event::Laid {
-                name: "kai".to_owned(),
-                version: 2,
-                ok: true,
-            },
-            "2026-01-01T00:00:06.000Z",
-        ),
-        (
-            Event::answer_of(br#"{"name": "kai"}"#),
-            "2026-01-01T00:00:07.000Z",
-        ),
-        (applied(2), "2026-01-01T00:00:08.000Z"),
-    ];
-    let built = history.iter().fold(start, |r, (event, at)| {
-        record::transition(r, event, moment(at))
-    });
-    let genuine = built.read_out();
-    let owners = "    {\n      \"number\": 2,\n      \"kind\": \"verify\",\n      \
-        \"holder\": \"ada\",\n      \"version\": 1,\n      \
-        \"started_at\": \"2026-01-01T00:00:03.000Z\",\n      \
-        \"ended_at\": \"2026-01-01T00:00:05.000Z\",\n      \"outcome\": \"unknown\"\n    },\n";
-    let kais = |n: u64| {
-        format!(
-            "    {{\n      \"number\": {n},\n      \"kind\": \"verify\",\n      \
-            \"holder\": \"kai\",\n      \"version\": 2,\n      \
-            \"started_at\": \"2026-01-01T00:00:08.000Z\",\n      \"outcome\": \"open\"\n    }}"
-        )
-    };
-    assert!(genuine.contains(&format!("{}\n  ]", kais(5))), "{genuine}");
-    let read = Record::read_in(&genuine).unwrap_or_else(|e| panic!("{e}\n{genuine}"));
-    assert_eq!(read.read_out(), genuine);
-    let number = |n: u64| format!("\"number\": {n}");
-    let borrowed = edited(&genuine, owners, "")
-        .replacen(&number(3), &number(2), 1)
-        .replacen(&number(4), &number(3), 1)
-        .replacen(&kais(5), &format!("{},\n{}", kais(4), kais(5)), 1);
-    assert!(
-        borrowed.contains(&format!("{},\n{}\n  ]", kais(4), kais(5))),
-        "{borrowed}"
-    );
-    let refusal = Record::read_in(&borrowed).expect_err(&borrowed);
-    assert_eq!(refusal.field(), Some("actions"), "{refusal}\n{borrowed}");
-}
-
-/// The read of the last merge, finding 12: the document's rules of `actions` hold a counted
-/// answer below a version by the deadline and a verification that ended `unknown` short of the
-/// duty's close. Built by the transition function: the owner's answer under version 1 at 2 s and
-/// its application passed at 3 s, a transfer to `kai` at 5 s, which ends the owner's
-/// verification `unknown`, `kai`'s install's return at 5.25 s and his instruction at 6 s, and a
-/// task at 20 s that hands `kai`'s assignment to the successor under version 3. The text reads in
-/// as itself, in the successor's name under version 3, with the owner's counted answer under
-/// version 1 and the owner's verification ended `unknown` at 5 s ahead of two installs.
-#[test]
-fn a_count_below_the_handoffs_version_and_an_unknown_verification_read_in() {
     let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
     let history = [
         (
@@ -2801,7 +3065,7 @@ fn a_count_below_the_handoffs_version_and_an_unknown_verification_read_in() {
         ),
         (
             Event::Applied {
-                version: 1,
+                number: 1,
                 ended: Acted::Completed(APPLIED_MD.0.into()),
             },
             "2026-01-01T00:00:03.000Z",
@@ -2815,10 +3079,97 @@ fn a_count_below_the_handoffs_version_and_an_unknown_verification_read_in() {
         ),
         (
             Event::Installed {
-                version: 2,
+                number: 3,
                 ended: Acted::Completed(INSTALLED_MD.0.into()),
             },
             "2026-01-01T00:00:05.250Z",
+        ),
+        (
+            Event::answer_of(br#"{"name": "kai"}"#),
+            "2026-01-01T00:00:07.000Z",
+        ),
+    ];
+    let built = history.iter().fold(start, |r, (event, at)| {
+        record::task(r, vec![event.clone()], moment(at))
+    });
+    assert_eq!(built.stage(), Some(Stage::Verification));
+    let genuine = built.read_out();
+    let owners = "    {\n      \"number\": 2,\n      \"kind\": \"verify\",\n      \
+        \"holder\": \"ada\",\n      \"version\": 1,\n      \
+        \"started_at\": \"2026-01-01T00:00:03.000Z\",\n      \
+        \"ended_at\": \"2026-01-01T00:00:05.000Z\",\n      \"outcome\": \"unknown\",\n      \
+        \"reason\": \"the duty moved while it was open\"\n    },\n";
+    let kais = |n: u64| {
+        format!(
+            "    {{\n      \"number\": {n},\n      \"kind\": \"verify\",\n      \
+            \"holder\": \"kai\",\n      \"version\": 2,\n      \
+            \"started_at\": \"2026-01-01T00:00:05.250Z\",\n      \"outcome\": \"open\"\n    }}"
+        )
+    };
+    assert!(genuine.contains(owners), "{genuine}");
+    assert!(genuine.contains(&format!("{}\n  ]", kais(4))), "{genuine}");
+    let read = Record::read_in(&genuine).unwrap_or_else(|e| panic!("{e}\n{genuine}"));
+    assert_eq!(read.read_out(), genuine);
+    let number = |n: u64| format!("\"number\": {n}");
+    let unread = edited(&genuine, owners, "")
+        .replacen(&number(3), &number(2), 1)
+        .replacen(&number(4), &number(3), 1);
+    let doubled = edited(&genuine, &kais(4), &format!("{},\n{}", kais(4), kais(5)));
+    for borrowed in [unread, doubled] {
+        let refusal = Record::read_in(&borrowed).expect_err(&borrowed);
+        assert_eq!(refusal.field(), Some("actions"), "{refusal}\n{borrowed}");
+    }
+}
+
+/// The read of the last merge, finding 12: the document's rules of `actions` hold a counted
+/// answer below a version by the deadline and a read that ended `unknown` short of the duty's
+/// close. Built by the driver's steps: the owner's answer under version 1 at 2 s, a transfer to
+/// `kai` at 5 s over the open application, which ends it `unknown`, `kai`'s install's return at
+/// 5.25 s, where the read behind that application opens; that read ends `unknown` at 5.5 s with
+/// the runner's reason, and the read again at its end finds the change absent at 5.75 s; `kai`'s
+/// instruction at 6 s, and a task at 20 s that hands `kai`'s assignment to the successor under
+/// version 3, whose install opens. The text reads in as itself, in the successor's name under
+/// version 3, with the owner's counted answer under version 1 and the read of unknown end ahead
+/// of the one that found the change absent.
+#[test]
+fn a_count_below_the_handoffs_version_and_an_unknown_verification_read_in() {
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let history = [
+        (
+            Event::answer_of(br#"{"name": "ada"}"#),
+            "2026-01-01T00:00:02.000Z",
+        ),
+        (
+            Event::Transfer {
+                to: "kai".to_owned(),
+                expect: 1,
+            },
+            "2026-01-01T00:00:05.000Z",
+        ),
+        (
+            Event::Installed {
+                number: 2,
+                ended: Acted::Completed(INSTALLED_MD.0.into()),
+            },
+            "2026-01-01T00:00:05.250Z",
+        ),
+        (
+            Event::Verified {
+                number: 3,
+                ended: Read::Unknown("its heartbeat stopped".to_owned()),
+            },
+            "2026-01-01T00:00:05.500Z",
+        ),
+        (
+            Event::Verified {
+                number: 4,
+                ended: Read::Failed(Some(Reading {
+                    evidence: VERIFIED_MD.0.into(),
+                    revision: None,
+                    found: Some("absent".to_owned()),
+                })),
+            },
+            "2026-01-01T00:00:05.750Z",
         ),
         (
             Event::Laid {
@@ -2834,16 +3185,17 @@ fn a_count_below_the_handoffs_version_and_an_unknown_verification_read_in() {
         ),
     ];
     let built = history.iter().fold(start, |r, (event, at)| {
-        record::transition(r, event, moment(at))
+        record::task(r, vec![event.clone()], moment(at))
     });
     let text = built.read_out();
     let unknown =
-        "\"kind\": \"verify\",\n      \"holder\": \"ada\",\n      \"version\": 1,\n      \
-        \"started_at\": \"2026-01-01T00:00:03.000Z\",\n      \
-        \"ended_at\": \"2026-01-01T00:00:05.000Z\",\n      \"outcome\": \"unknown\"\n    },\n    \
-        {\n      \"number\": 3,\n      \"kind\": \"install\"";
+        "\"kind\": \"verify\",\n      \"holder\": \"kai\",\n      \"version\": 2,\n      \
+        \"started_at\": \"2026-01-01T00:00:05.250Z\",\n      \
+        \"ended_at\": \"2026-01-01T00:00:05.500Z\",\n      \"outcome\": \"unknown\",\n      \
+        \"reason\": \"its heartbeat stopped\"\n    },\n    \
+        {\n      \"number\": 4,\n      \"kind\": \"verify\"";
     let third = "\"version\": 3,\n      \"holder\": \"lin\",\n      \"cause\": \"deadline\"";
-    let last = "\"number\": 4,\n      \"kind\": \"install\"";
+    let last = "\"number\": 5,\n      \"kind\": \"install\"";
     for stated in [ADA_COUNTED, unknown, third, last] {
         assert!(text.contains(stated), "{stated}\n{text}");
     }
