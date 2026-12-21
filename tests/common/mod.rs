@@ -1,4 +1,5 @@
 //! Support for the tests: temporary directories and the shipped example's files.
+#![allow(dead_code, reason = "each test crate uses a part of it")]
 
 use std::fs;
 use std::io::ErrorKind;
@@ -47,11 +48,15 @@ impl Drop for TempDir {
     }
 }
 
-/// The path of a file of the shipped example; not every test binary that holds this module reads
-/// one.
-#[allow(dead_code)]
+/// The tree under test: the package's directory as Cargo names it to the running test. Cargo
+/// reuses a test binary that was built from another copy of the tree, so the name compiled into
+/// the binary can be that copy's; it serves only a run outside Cargo, which names no tree.
+pub fn tree() -> PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from)
+}
+
+/// The path of a file of the shipped example.
 pub fn example(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("examples/dashboard-update")
-        .join(name)
+    tree().join("examples/dashboard-update").join(name)
 }

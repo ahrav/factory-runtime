@@ -276,6 +276,12 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
     assert_eq!(closed.read_out(), CLOSED);
     let read = Record::read_in(CLOSED).expect("the read-out reads in");
     assert_eq!(read, closed, "the read-in rebuilds the record whole");
+    // The request a read-out carries reads to the result beside the carried path, with no file
+    // and no working directory read; a read-out that carries no such request is refused.
+    let carried = record::request_of(CLOSED).expect("the read-out carries its request");
+    assert_eq!(carried.result().to_str(), Some("/updates/result.json"));
+    let other = CLOSED.replace("\\\"version\\\": 0", "\\\"version\\\": 1");
+    assert!(record::request_of("{}").is_err() && record::request_of(&other).is_err());
 }
 
 /// Group 4: the request of [`TEXT`] with a change of one `x` and 98,191 quote characters, each
