@@ -1,8 +1,10 @@
 //! The export on the stack (P4): one duty exported while its answer is awaited and again behind
-//! its end, and refused between, while its application runs. Every expected value comes from the
+//! its end, and refused between, while its application runs, and at the end with its worker
+//! stopped. Every expected value comes from the
 //! request's file, the files on the disk, the engine's start time, the result as its reader reads
 //! it and issue 13's table of the read-out; none is the export's output. Rejects an export that
-//! leaves an item of the list out, and a set written over an open action.
+//! leaves an item of the list out, a set written over an open action, and an export that waits
+//! for a worker past the call timeout.
 
 use super::record::{laid, read_out, sha256};
 use super::*;
@@ -104,12 +106,13 @@ fn nothing_new(case: &Case, before: &[String], to: &str) {
     assert_eq!(after, before, "the export to {to} left an entry");
 }
 
-/// The owner answers once, and the applier waits for the case's word.
+/// The owner answers once, and the applier waits for the case's word. The case ends with its
+/// worker stopped and one export that the call timeout ends.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application() {
     let id = "exported";
-    let case = Case::new(Some(&request(id, 20, 60)), Some(WAITING_APPLIER)).await;
+    let mut case = Case::new(Some(&request(id, 20, 60)), Some(WAITING_APPLIER)).await;
     let (duty, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;
@@ -231,4 +234,17 @@ async fn an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an
     );
     assert_eq!(printed.lines().count(), 1, "{printed}");
     nothing_new(&case, &before, "unknown");
+
+    // With no worker, at the call timeout of `record`, which the README states as 15 seconds.
+    case.worker = None;
+    let before = names(&case);
+    let (status, printed) = export(&case, id, "unanswered", until).await;
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "export ended with {status}: {printed}"
+    );
+    let line = format!("factory-runtime: no worker gave the record of request {id} in 15s\n");
+    assert_eq!(printed, line);
+    nothing_new(&case, &before, "unanswered");
 }

@@ -11,7 +11,8 @@
 //! from the request's start by the request's own deadlines; the cases set no time bound of their
 //! own, and the made delays are case 5's, ahead of its worker's start, and the second that case
 //! 9's applier takes, in which the signal reaches its worker. The export's case holds its
-//! applier until it has refused an export over the running application.
+//! applier until it has refused an export over the running application, and ends with one export
+//! that waits out the record's call timeout with its worker stopped.
 
 mod common;
 mod support;

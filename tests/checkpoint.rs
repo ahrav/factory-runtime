@@ -38,17 +38,19 @@
 //! the usage at status 2. Rejects a reader that needs a connection, one that counts a deadline
 //! from its own start, and one that names an action over an unseen end.
 //!
-//! Group 4, one moment, whole or absent (P5): the export's function over a scripted query and a
-//! made directory of the files the record names. Two read-outs that differ by one answer, a duty
-//! that the request's deadline closed over an application whose entry reads `open`, one whose
-//! application is open, a missing instruction file, and a copy changed behind its write are each
-//! refused with nothing new beside `<dir>`; a `<dir>` that stands and a staging name that stands
-//! are each refused and stay as they were. Stopped behind
+//! Group 4, one moment, whole or absent (P5), and the refusal outside a safe pause (P4): the
+//! export's function over a scripted query and a made directory of the files the record names.
+//! Two read-outs that differ by one answer, or at an equal length by that answer's moment, a
+//! second read that fails, a record that keeps open a laying, an application, a verification or
+//! a reply, a duty that the request's deadline closed over an application whose entry reads
+//! `open`, an instruction file that is missing or does not read, and a copy changed behind its
+//! write are each refused with nothing new beside `<dir>`; a `<dir>` that stands and a staging
+//! name that stands are each refused and stay as they were. Stopped behind
 //! the copies, the staging directory holds the record and every copy and no manifest; stopped
 //! ahead of the rename, no `<dir>` stands and a second export passes; stopped behind it, `<dir>`
 //! is whole by the reader's check. No case observes a sync. Rejects a set copied across a
-//! transition, a directory filled in place, a manifest written ahead of a copy it names, and an
-//! export that judges the pause by `state` alone.
+//! transition, a directory filled in place, a manifest written ahead of a copy it names, a copy
+//! cut short under its own digest, and an export that judges the pause by `state` alone.
 
 mod common;
 
@@ -95,6 +97,10 @@ const LAY: &str = r#"    {
 const APPLY: &str = r#"    {
       "kind": "apply",
       "evidence": "/updates/runs/form-1/apply"
+    }"#;
+const VERIFY: &str = r#"    {
+      "kind": "verify",
+      "evidence": "/updates/runs/form-1/verify"
     }"#;
 const REPLY: &str = r#"    {
       "kind": "reply",
@@ -147,6 +153,14 @@ const VERIFIED: &str = r#"    {
       "outcome": "completed",
       "evidence": "/updates/runs/form-1/verify/attempt-1/evidence.md",
       "revision": "4f2c"
+    }"#;
+const VERIFY_OPEN: &str = r#"    {
+      "number": 2,
+      "kind": "verify",
+      "holder": "ada",
+      "version": 1,
+      "started_at": "2026-01-01T00:00:03.000Z",
+      "outcome": "open"
     }"#;
 const COMPLETED: &str = r#"  "result": {
     "version": 0,
@@ -220,6 +234,18 @@ fn unlaid() -> String {
 fn applying() -> String {
     let open = list("open", &[REQUEST_TIMER, APPLY]);
     let actions = list("actions", &[APPLY_OPEN]);
+    let instructions = list("instructions", &[ADA_LAID]);
+    text(
+        "held",
+        "ada",
+        &[open, instructions, ADA_COUNTED.into(), actions],
+    )
+}
+
+/// The application ended at 3 s, and the verification reads `open`.
+fn verifying() -> String {
+    let open = list("open", &[REQUEST_TIMER, VERIFY]);
+    let actions = list("actions", &[APPLIED, VERIFY_OPEN]);
     let instructions = list("instructions", &[ADA_LAID]);
     text(
         "held",
@@ -886,53 +912,90 @@ fn awaiting_with_a_refused_answer() -> String {
 }
 
 /// Group 4: each refusal leaves nothing new at the directory and nothing of the export beside
-/// it: two read-outs that differ by one refused answer, both at a safe pause, the second taken
-/// behind the manifest; a duty that the request's deadline closed over an application whose entry
-/// reads `open`, and one whose application is open; an instruction file that is missing; a copy
-/// changed behind its write, which the reader's check refuses. Rejects a set copied across a
-/// transition, a second read taken ahead of the copies, an export that judges the pause by
-/// `state` alone, and one with no check of what it wrote.
+/// it. Two read-outs that differ, both at a safe pause, the second taken behind the manifest:
+/// once by one refused answer, and once by that answer's moment alone, at an equal length. A
+/// second read that fails, with the set whole. A record that keeps open a laying, an
+/// application, a verification or a reply, and a duty that the request's deadline closed over an
+/// application whose entry reads `open`. An instruction file that is missing, and a directory at
+/// its path, which opens and does not read. A copy changed
+/// behind its write, which the reader's check refuses ahead of the second read. Rejects a set
+/// copied across a transition, a second read taken ahead of the copies or ahead of the check, a
+/// comparison of the read-outs' lengths, a set published on one read where the second failed, an
+/// export that judges the pause by `state` alone or lets one kind of open item pass, a copy of
+/// what was read of a file that stopped reading, and an export with no check of what it wrote.
 #[tokio::test]
 async fn an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing() {
+    let refused = awaiting_with_a_refused_answer();
+    let later = edited(&refused, "00:00:05.000Z", "00:00:06.000Z");
+    assert_eq!(later.len(), refused.len());
+    for (first, second) in [(awaiting(), refused.clone()), (refused, later)] {
+        let work = TempDir::new();
+        let first = lay(&work, &first, &[ADA_MD]);
+        let second = lay(&work, &second, &[]);
+        let read = Record::read_in(&second).expect("the second read-out reads in");
+        assert_eq!(record::safe_pause(&read), Ok(()));
+        let before = contents(work.path());
+        let to = work.path().join("checkpoint");
+        let staging = checkpoint::staging(&to).expect("a name");
+        let mut reads = vec![first, second].into_iter();
+        let query = async || {
+            let read = reads.next().ok_or("no read-out is left")?;
+            // The second read comes behind the copies and the manifest.
+            if reads.len() == 0 {
+                assert!(
+                    staging.join("manifest.json").is_file(),
+                    "read ahead of the set"
+                );
+            }
+            Ok(read)
+        };
+        let refusal = checkpoint::export(&to, &staging, query, |_| false).await;
+        assert_eq!(
+            refusal,
+            Err("the record changed between the export's two reads; the set is refused".into())
+        );
+        assert_eq!(contents(work.path()), before);
+    }
+
+    // The query holds one read-out, and its second read fails behind a whole set.
     let work = TempDir::new();
-    let first = lay(&work, &awaiting(), &[ADA_MD]);
-    let second = lay(&work, &awaiting_with_a_refused_answer(), &[]);
-    let read = Record::read_in(&second).expect("the second read-out reads in");
-    assert_eq!(record::safe_pause(&read), Ok(()));
+    let text = lay(&work, &awaiting(), &[ADA_MD]);
     let before = contents(work.path());
-    let to = work.path().join("checkpoint");
-    let staging = checkpoint::staging(&to).expect("a name");
-    let mut reads = vec![first, second].into_iter();
-    let query = async || {
-        let read = reads.next().ok_or("no read-out is left")?;
-        // The second read comes behind the copies and the manifest.
-        if reads.len() == 0 {
-            assert!(
-                staging.join("manifest.json").is_file(),
-                "read ahead of the set"
-            );
-        }
-        Ok(read)
-    };
-    let refusal = checkpoint::export(&to, &staging, query, |_| false).await;
-    assert_eq!(
-        refusal,
-        Err("the record changed between the export's two reads; the set is refused".into())
-    );
+    let staging = checkpoint::staging(&work.path().join("checkpoint")).expect("a name");
+    let refusal = run_export(&work, &staging, vec![text], None).await;
+    assert_eq!(refusal, Err("no read-out is left".into()));
     assert_eq!(contents(work.path()), before);
 
-    for (record, line) in [
+    let outside = [
         (
-            closed_over_the_application(),
-            "no safe pause: action 1 (apply) reads open",
+            unlaid(),
+            vec![],
+            "no safe pause: the record keeps open: lay ada {dir}/assignments/ada/form-1.md",
         ),
         (
             applying(),
+            vec![ADA_MD],
             "no safe pause: the record keeps open: apply {dir}/runs/form-1/apply",
         ),
-    ] {
+        (
+            verifying(),
+            vec![ADA_MD, APPLIED_MD],
+            "no safe pause: the record keeps open: verify {dir}/runs/form-1/verify",
+        ),
+        (
+            closed_in_the_assignment(Some("open")),
+            vec![ADA_MD, LIN_MD],
+            "no safe pause: the record keeps open: reply {dir}/result.json",
+        ),
+        (
+            closed_over_the_application(),
+            vec![ADA_MD],
+            "no safe pause: action 1 (apply) reads open",
+        ),
+    ];
+    for (record, files, line) in outside {
         let work = TempDir::new();
-        let text = lay(&work, &record, &[ADA_MD]);
+        let text = lay(&work, &record, &files);
         let before = contents(work.path());
         let staging = checkpoint::staging(&work.path().join("checkpoint")).expect("a name");
         let refusal = run_export(&work, &staging, vec![text.clone(), text], None).await;
@@ -941,18 +1004,28 @@ async fn an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_lea
         assert_eq!(contents(work.path()), before);
     }
 
-    let work = TempDir::new();
-    let unlaid = lay(&work, &awaiting(), &[]);
-    let before = contents(work.path());
-    let staging = checkpoint::staging(&work.path().join("checkpoint")).expect("a name");
-    let refusal = run_export(&work, &staging, vec![unlaid.clone(), unlaid], None).await;
-    let file = work.path().join("assignments/ada/form-1.md");
-    let line = format!(
-        "{}: the record names it, and it does not read: No such file or directory (os error 2)",
-        file.display()
-    );
-    assert_eq!(refusal, Err(line));
-    assert_eq!(contents(work.path()), before);
+    // The instruction's file is missing, and then a directory stands at its path, which opens
+    // and does not read.
+    for (directory, problem) in [
+        (false, "No such file or directory (os error 2)"),
+        (true, "Is a directory (os error 21)"),
+    ] {
+        let work = TempDir::new();
+        let unlaid = lay(&work, &awaiting(), &[]);
+        let file = work.path().join("assignments/ada/form-1.md");
+        if directory {
+            fs::create_dir_all(&file).expect("lay a directory");
+        }
+        let before = contents(work.path());
+        let staging = checkpoint::staging(&work.path().join("checkpoint")).expect("a name");
+        let refusal = run_export(&work, &staging, vec![unlaid.clone(), unlaid], None).await;
+        let line = format!(
+            "{}: the record names it, and it does not read: {problem}",
+            file.display()
+        );
+        assert_eq!(refusal, Err(line));
+        assert_eq!(contents(work.path()), before);
+    }
 
     let work = TempDir::new();
     let text = lay(&work, &awaiting(), &[ADA_MD]);
@@ -967,7 +1040,8 @@ async fn an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_lea
         }
         false
     };
-    let reads = scripted(vec![text.clone(), text]);
+    // The query holds one read-out: the check refuses the set ahead of the second read.
+    let reads = scripted(vec![text]);
     let refusal = checkpoint::export(&to, &staging, reads, change).await;
     let line = format!(
         "{}: its SHA-256 is not the one the manifest states",
@@ -978,14 +1052,19 @@ async fn an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_lea
 }
 
 /// Group 4: a `<dir>` that stands, a directory with a file in it or a link to nothing, is refused
-/// and stays as it was, and so is a staging name that stands. Rejects an export that writes into
-/// what stands.
+/// and stays as it was, and so is a staging name that stands, which is a hidden name beside
+/// `<dir>`. Rejects an export that writes into what stands, and a staging directory in another
+/// directory than `<dir>`'s.
 #[tokio::test]
 async fn an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was() {
     let work = TempDir::new();
     let text = lay(&work, &awaiting(), &[ADA_MD]);
     let to = work.path().join("checkpoint");
     let staging = checkpoint::staging(&to).expect("a name");
+    // The staging name stands beside `<dir>`, hidden, with `<dir>`'s name in it.
+    assert_eq!(staging.parent(), Some(work.path()));
+    let name = staging.file_name().expect("a name").to_string_lossy();
+    assert!(name.starts_with(".checkpoint.export-"), "{name}");
     fs::create_dir(&to).expect("lay a directory");
     fs::write(to.join("kept.md"), "An earlier set.\n").expect("lay a file");
     let before = contents(work.path());
@@ -1034,12 +1113,14 @@ fn bytes(path: &Path) -> Vec<u8> {
     fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-/// Group 4, the three stops of a closed duty with three files. Behind the copies and ahead of the
+/// Group 4, the three stops of a closed duty with three files, the application's evidence longer
+/// than two of the digest's pieces. Behind the copies and ahead of the
 /// manifest the staging directory holds `record.json` and every copy, each equal to its file, and
 /// no manifest, and no `<dir>` stands. Just ahead of the rename no `<dir>` stands, and a second
 /// export passes beside the staging directory left. Just behind it `<dir>` is whole by the
 /// reader's check, its record the read-out and its copies the files, named by their places.
-/// Rejects a directory filled in place and a manifest written ahead of a copy it names.
+/// Rejects a directory filled in place, a manifest written ahead of a copy it names, and a copy
+/// cut at a piece's end under a digest of what it holds.
 #[tokio::test]
 async fn an_export_stopped_at_each_point_leaves_no_set_or_a_whole_one() {
     let work = TempDir::new();
@@ -1049,6 +1130,12 @@ async fn an_export_stopped_at_each_point_leaves_no_set_or_a_whole_one() {
         .iter()
         .map(|(path, _, _)| work.path().join(path.strip_prefix("/updates/").unwrap()))
         .collect();
+    // 8,000 rows of 21 to 24 bytes: more than the 131,072 bytes of two pieces of 64 KiB.
+    let rows: String = (1..=8_000)
+        .map(|row| format!("- row {row}: added, read\n"))
+        .collect();
+    assert!(rows.len() > 2 * 64 * 1024);
+    fs::write(&paths[1], rows).expect("lay the long evidence");
     let copies = ["1-form-1.md", "2-evidence.md", "3-evidence.md"];
 
     let staging = checkpoint::staging(&to).expect("a name");
@@ -1116,6 +1203,44 @@ async fn an_export_stopped_at_each_point_leaves_no_set_or_a_whole_one() {
         assert_eq!(entry["sha256"], sha256sum(path));
         assert_eq!(bytes(&to.join("files").join(copy)), bytes(path), "{copy}");
     }
+}
+
+/// Group 4: where the staging directory's removal fails behind a failed step, the line names it
+/// as not removed, and no `<dir>` stands. The case takes the write bit from `files/` behind the
+/// copies and gives one read-out, so the second read fails and the copy cannot be removed; where
+/// that mode does not bind, as for root, the case is passed over. Rejects an export that leaves
+/// its staging directory with no word of it.
+#[tokio::test]
+async fn a_staging_directory_that_does_not_go_is_named_in_the_line() {
+    use std::os::unix::fs::PermissionsExt;
+    let work = TempDir::new();
+    let text = lay(&work, &awaiting(), &[ADA_MD]);
+    let to = work.path().join("checkpoint");
+    let staging = checkpoint::staging(&to).expect("a name");
+    let files = staging.join("files");
+    let mode =
+        |bits| fs::set_permissions(&files, fs::Permissions::from_mode(bits)).expect("set the mode");
+    let hold = |point| {
+        if point == checkpoint::Point::Copied {
+            mode(0o500);
+        }
+        false
+    };
+    let refusal = checkpoint::export(&to, &staging, scripted(vec![text]), hold).await;
+    let left = staging.is_dir();
+    if left {
+        mode(0o700);
+    }
+    assert!(!to.exists(), "a directory stands at --to");
+    if !left {
+        eprintln!("a file is removed from a directory of mode 500 here: case passed over");
+        return;
+    }
+    let line = format!(
+        "no read-out is left; {}: not removed: Permission denied (os error 13)",
+        staging.display()
+    );
+    assert_eq!(refusal, Err(line));
 }
 
 /// The source file's 0o600 mode keeps the checkpoint copy private to its owner.

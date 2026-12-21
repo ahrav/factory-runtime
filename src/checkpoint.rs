@@ -490,17 +490,20 @@ mod tests {
     use super::*;
 
     /// The halt of a failed sync behind the rename asks no removal of the staging name the rename
-    /// gave up, a stop asks none, and each failure ahead of the rename asks one (round 1's C5,
-    /// with W4). Rejects a cleanup by the staging name behind a published set, and `unsynced`
+    /// gave up and says in its line that the set stands, a stop asks no removal, and each failure
+    /// ahead of the rename asks one (round 1's C5, with W4). Rejects a cleanup by the staging name
+    /// behind a published set, a line that leaves a published set unsaid, and `unsynced`
     /// returning a failure ahead of the rename; that the sync's failure takes `unsynced` is read in
     /// the code, since no run fails a directory's sync.
     #[test]
     fn only_a_failure_ahead_of_the_rename_removes_the_staging_directory() {
         let ahead = Halt::from("a file the record names does not read".to_owned());
-        let behind = unsynced(Path::new("set"), io::Error::from(io::ErrorKind::Other));
+        let behind = unsynced(Path::new("set"), io::Error::other("no sync"));
         assert!(ahead.removes_staging());
         assert!(!behind.removes_staging());
         assert!(!Halt::Stopped(Point::Renamed).removes_staging());
+        let line = "set: the set stands whole, and the sync of its name failed: no sync";
+        assert!(matches!(behind, Halt::Published(said) if said == line));
     }
 
     /// An empty directory that stands at `to` at the rename is refused with `to` named, and it and
