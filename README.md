@@ -38,8 +38,9 @@ it starts the scripts in its own working directory. On SIGTERM or SIGINT it take
 waits for the scripts it runs, reports them and ends at status 0. `request` starts the update and
 waits for its reply. The owner `ada` finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
 with the third command once it stands; the wait ends the script where the worker or `request`
-ends first. Where no answer in the owner's name comes by the duty's deadline, the instruction goes
-to the successor `lin`. Both deadlines count from the moment the server accepts the request. One
+ends first. Where the assignment is still open in the owner's turn when the duty's deadline takes
+effect in a worker's task, the deadline hands it to the successor `lin`, whose instruction is then
+laid. Both deadlines count from the moment the server accepts the request. One
 process applies the change, another reads the target and verifies it, and `request` ends at
 status 0 once `result.json` reads `completed` with the verifier's evidence, and above status 0
 with the failed stage otherwise. `./check.sh` runs these commands as its whole-run case, beside
@@ -61,7 +62,7 @@ fails at `application`. Laying an instruction and verifying each have up to 3 at
 seconds. The worker kills the process group of an applier or a verifier that reaches its 60
 seconds, so a hung script holds the worker no longer; an applier stopped there can leave the
 target changed in part, and a process that left the script's group runs on. Where the request's
-deadline passes over an open application or verification, the reply names that stage, and the
+deadline takes effect over an open application or verification, the reply names that stage, and the
 stage's script runs on until it ends or reaches its 60 seconds, so the target can still change
 behind the reply. A rerun of the example in the
 same namespace takes a new id in `request.json`, in the instruction's path that the script waits
