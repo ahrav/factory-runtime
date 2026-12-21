@@ -489,6 +489,33 @@ fn a_line_of_the_request_that_ends_in_a_carriage_return_counts() {
     assert!(evidence.contains(&format!("> {LINE}\n")), "{evidence}");
 }
 
+/// An append that a kill cut leaves a prefix of its line, or the line whole, with no newline; the
+/// next application, under a higher version, completes that line in place, so the dashboard holds
+/// the request's line once and whole. Cut behind a marker that the change itself holds, the
+/// line is no line of the request either (panel finding C31). Rejects an applier that appends
+/// its line beside the cut one, and one that takes the cut line for a line of the request.
+#[test]
+fn an_application_completes_an_append_that_a_kill_cut() {
+    let (dir, request) = shipped_request();
+    act(&dir, &install_instruction(&request, 2), "install").expect("the install passes");
+    for (cut, stage) in [(&LINE[..20], "apply"), (LINE, "apply-whole")] {
+        dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{cut}"));
+        act(&dir, &applier_instruction(&request, 2), stage).expect("the applier passes");
+        assert_eq!(dashboard(&dir), format!("{DASHBOARD}{LINE}\n"), "{cut}");
+        verify(&dir, &request).expect("the verifier passes");
+    }
+
+    let shipped = fs::read_to_string(example("request.json")).expect("read the shipped request");
+    let noted = "See (request dashboard-update-1) for the history";
+    let text = shipped.replace("Show the count of builds that passed this week", noted);
+    let request = Request::read(&dir.write("noted.json", &text)).expect("the request reads");
+    let line = format!("- {noted} (request dashboard-update-1)");
+    let cut = &line[..line.find(')').expect("the change's marker") + 1];
+    dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{cut}"));
+    act(&dir, &applier_instruction(&request, 2), "apply-noted").expect("the applier passes");
+    assert_eq!(dashboard(&dir), format!("{DASHBOARD}{line}\n"));
+}
+
 /// A writer that appends while the applier stands behind its scan keeps its line: an applier
 /// that wrote a copy taken ahead of the scan back over the dashboard would remove it.
 #[test]

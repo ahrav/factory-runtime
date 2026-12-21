@@ -27,7 +27,9 @@
 # trailing carriage return matches the "(request <id>)" suffix.
 #
 # An append removes no line that another writer added. A kill between the store and the append
-# leaves the dashboard as it was, under the stored version.
+# leaves the dashboard as it was, under the stored version. A last line with no newline that is
+# a prefix of the request's line, or the line whole, is an append that a kill cut: it counts as
+# no line of the request, and the next application completes it in place.
 set -eu
 
 instruction=$1
@@ -115,12 +117,29 @@ if ! tr -d '\000' <"$dashboard" | cmp -s - "$dashboard"; then
 fi
 
 marker="(request $id)"
-held=$(MARKER=$marker awk '
+line="- $change $marker"
+# The count of the request's lines, then 1 where the last line is one of them, else 0.
+counts=$(MARKER=$marker awk '
     BEGIN { n = length(ENVIRON["MARKER"]) }
-    { sub(/\r$/, "") }
-    length($0) >= n && substr($0, length($0) - n + 1) == ENVIRON["MARKER"] { count++ }
-    END { print count + 0 }
+    { sub(/\r$/, ""); last = 0 }
+    length($0) >= n && substr($0, length($0) - n + 1) == ENVIRON["MARKER"] { count++; last = 1 }
+    END { print count + 0, last + 0 }
 ' "$dashboard")
+held=${counts% *}
+
+# A last line with no newline that is a prefix of this run's line, or the line whole, is what an
+# append that a kill cut leaves: it is no line of the request, and this run completes it in
+# place, so no part of an earlier attempt's line stands beside this one (panel finding C31).
+last=$(tail -c 1 "$dashboard")
+cut=
+if [ -n "$last" ]; then
+    unended=$(awk 'END { print }' "$dashboard")
+    case $line in "$unended"*)
+        cut=yes
+        held=$((held - ${counts#* }))
+        ;;
+    esac
+fi
 
 if [ "$held" -gt 0 ]; then
     printf '# Application\n\nThe dashboard at `%s` holds a line for request %s already; it is left as it was.\n' \
@@ -131,9 +150,9 @@ fi
 # A file whose last line has no newline gets one in the same printf as the line, so the line
 # stands on its own and no kill leaves the newline alone. The printf is the program, not the
 # builtin: bash's builtin flushes at each newline, so the newline would take a write of its own.
-last=$(tail -c 1 "$dashboard")
-line="- $change $marker"
-if [ -n "$last" ]; then
+if [ -n "$cut" ]; then
+    env printf '%s\n' "${line#"$unended"}" >>"$dashboard"
+elif [ -n "$last" ]; then
     env printf '\n%s\n' "$line" >>"$dashboard"
 else
     printf '%s\n' "$line" >>"$dashboard"
