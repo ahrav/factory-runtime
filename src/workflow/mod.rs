@@ -2,17 +2,26 @@
 //! application, the verification and the reply.
 //!
 //! The workflow is the driver of the update's record ([`crate::update::record`]): between its
-//! tasks its state is the record, which the transition function alone changes. It starts what
-//! the record keeps open, hands each answer and each end to the record with the task's time,
-//! and waits for nothing else. Every wait, retry and timeout is Temporal's: each wait is a timer
-//! or an activity that the record names, and only the methods of [`Activities`] touch files and
-//! processes. A query, `record`, reads the record out whole and changes nothing.
+//! tasks its state is the record, which the transition function alone changes. Each answer and
+//! each transfer is judged in its handler, at its task's time, behind the deadlines that time
+//! reaches. The engine runs a task's handlers ahead of the workflow's own code, in the order of
+//! the task's jobs, in which a task's signals stand ahead of its updates: the server sequences an
+//! update behind the history events of the task that takes it, and a replay rebuilds the updates
+//! from the events behind those. The driver hands the ends of timers and activities to the
+//! record last, starts what the record keeps open and waits for nothing else. Every wait, retry
+//! and timeout is Temporal's: each wait is a timer or an activity that the record names, and only
+//! the methods of [`Activities`] touch files and processes. A query, `record`, reads the record
+//! out whole and changes nothing.
 //!
 //! Both deadlines run from the workflow's start as the engine recorded it, so they include the
-//! wait for a worker to take the first task.
+//! wait for a worker to take the first task. A deadline counts by the task's time: a timer wakes
+//! the workflow at its due moment and decides nothing by itself. A timer takes no cancellation,
+//! so a cancel request leaves both deadlines standing.
 //!
-//! A completion that reaches the workflow in one task with the deadline's timer counts as behind the deadline.
-//! An answer counts by the task that takes it, with a handoff that is due made first.
+//! A transfer is one update with no wait inside it. Its validator refuses at the door what the
+//! record refuses as the earlier messages of its task left it, which leaves no event; its handler
+//! compares again behind its own task's deadlines, and raises the version in the same step or
+//! refuses it by value.
 //!
 //! The application has one attempt: an applier that failed, or that the worker stopped at its
 //! attempt's timeout, can have changed the target in part, so a timeout or an applier failure
@@ -34,11 +43,14 @@ use std::task::Poll;
 use std::time::{Duration, SystemTime};
 
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use temporalio_common::data_converters::RawValue;
 use temporalio_common::error::IncomingError;
+use temporalio_common::protos::temporal::api::common::v1::Payload;
 use temporalio_common::RetryPolicy;
 use temporalio_macros::{workflow, workflow_methods};
 use temporalio_sdk::{
-    ActivityExecutionError, ActivityOptions, ApplicationFailure, SyncWorkflowContext,
+    ActivityExecutionError, ActivityOptions, ApplicationFailure, SyncWorkflowContext, TimerOptions,
     WaitConditionOptions, WorkflowCancellationToken, WorkflowContext, WorkflowContextView,
     WorkflowResult,
 };
@@ -62,10 +74,27 @@ const APPLY_ATTEMPTS: u32 = 1;
 pub struct DashboardUpdate {
     /// The update's record, or the reader's refusal of the workflow's input.
     record: Result<Record, String>,
-    /// The answers that reached the task in progress, in the order of their arrival. The task's
-    /// poll hands them to the record behind the task's other events, so the list is empty at
-    /// every wait and holds nothing across one.
-    answers: Vec<String>,
+    /// The record as the acceptance left it, until the first task's driver starts what it
+    /// names at that task's time: the actions the acceptance opens start in the first task also
+    /// where a message of that task moves the record on.
+    accepted: Option<Record>,
+}
+
+/// The input of `transfer`: the name to hand the duty to and the version the caller expects. A
+/// field it does not know is passed over.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Transfer {
+    pub to: String,
+    pub expect: u64,
+}
+
+/// How the handler of `transfer` ended: the record took the version and its holder, or it
+/// refused the transfer, with the reason.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Transferred {
+    Accepted { version: u64, holder: String },
+    Refused { reason: String },
 }
 
 /// The end of something the driver started, as the record's event; the reply's failure ends the
@@ -82,11 +111,12 @@ impl DashboardUpdate {
             Some(at) => Ok(Record::accept(request, at)),
             None => Err("the engine recorded no start time for the update".to_owned()),
         };
+        let record = Request::parse(file)
+            .map_err(|e| e.to_string())
+            .and_then(accepted);
         DashboardUpdate {
-            record: Request::parse(file)
-                .map_err(|e| e.to_string())
-                .and_then(accepted),
-            answers: Vec::new(),
+            accepted: record.as_ref().ok().cloned(),
+            record,
         }
     }
 
@@ -101,31 +131,96 @@ impl DashboardUpdate {
         }
         let mut started = Vec::new();
         let mut waiting = Vec::new();
-        loop {
-            if !start(ctx, &mut started, &mut waiting)? {
-                return Ok(());
+        let at = now(ctx)?;
+        if let Some(accepted) = ctx.state_mut(|s| s.accepted.take()) {
+            let file = accepted.request().file().clone();
+            for action in record::open(&record::task(accepted, Vec::new(), at)) {
+                if action != Open::Answer {
+                    waiting.push((action.clone(), begin(ctx, &file, &action, at)));
+                }
+                started.push(action);
             }
-            let ends = next_task(ctx, &mut waiting).await;
-            let mut events = Vec::with_capacity(ends.len());
-            let mut unreplied = None;
-            for end in ends {
+        }
+        let mut events = Vec::new();
+        let mut unreplied = None;
+        loop {
+            // The task's deadlines first, then its ends, behind what its handlers judged.
+            let at = now(ctx)?;
+            update(ctx, |record| {
+                record::task(record, std::mem::take(&mut events), at)
+            });
+            if let Some(error) = unreplied {
+                return Err(error);
+            }
+            let Some(named) = start(ctx, &mut started, &mut waiting, at) else {
+                return Ok(());
+            };
+            for end in next_task(ctx, &mut waiting, named).await {
                 events.push(end.unwrap_or_else(|error| {
                     unreplied = Some(error);
                     Event::Replied { ok: false }
                 }));
             }
-            let at = now(ctx)?;
-            update(ctx, |record| record::task(record, events, at));
-            if let Some(error) = unreplied {
-                return Err(error);
-            }
         }
     }
 
-    /// Takes an answer; the task's poll hands it to the record, which judges it.
+    /// Takes an answer in any form of payload and judges it at once: one JSON payload of an
+    /// object with a string `name` and, where given, a whole number `authority` answers in that
+    /// name, and any other input is an answer in nobody's name, which the record refuses. A
+    /// payload the SDK takes as a reference to external storage fails ahead of this handler.
     #[signal]
-    pub fn answer(&mut self, _ctx: &mut SyncWorkflowContext<Self>, name: String) {
-        self.answers.push(name);
+    pub fn answer(&mut self, ctx: &mut SyncWorkflowContext<Self>, input: RawValue) {
+        let json = |payload: &Payload| {
+            let encoding = payload.metadata.get("encoding").map(Vec::as_slice);
+            (encoding == Some(b"json/plain".as_slice())).then(|| payload.data.clone())
+        };
+        let data = match input.payloads.as_slice() {
+            [payload] => json(payload),
+            _ => None,
+        };
+        if let (Ok(record), Some(at)) = (&self.record, ctx.workflow_time()) {
+            let event = Event::answer_of(&data.unwrap_or_default());
+            self.record = Ok(record::transition(record.clone(), &event, at));
+        }
+    }
+
+    /// Refuses at the door a transfer that the record refuses as the earlier messages of its
+    /// task left it, except one that expects the version a due handoff would take.
+    #[update_validator(transfer)]
+    pub fn admit(
+        &self,
+        _ctx: &WorkflowContextView,
+        input: &Transfer,
+    ) -> Result<(), Box<dyn Error + Send + Sync>> {
+        let record = self.record.as_ref().map_err(|refused| refused.clone())?;
+        // A handoff that may be due at this task's time, which the validator cannot read, can
+        // still make the expected version stand; the handler judges such a transfer.
+        let behind_handoff = record.handoff_due() && input.expect == record.version() + 1;
+        match record.refusal(&input.to, input.expect) {
+            Some(refused) if !behind_handoff => Err(refused.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Judges a transfer behind the deadlines of its own task, and in the same step raises the
+    /// version for its holder or refuses it, with no wait.
+    #[update]
+    pub fn transfer(
+        &mut self,
+        ctx: &mut SyncWorkflowContext<Self>,
+        input: Transfer,
+    ) -> Transferred {
+        let (Ok(record), Some(at)) = (&mut self.record, ctx.workflow_time()) else {
+            let reason = "the engine gave the task no time".to_owned();
+            return Transferred::Refused { reason };
+        };
+        match record.transfer(&input.to, input.expect, at) {
+            Ok(()) => Transferred::Accepted {
+                version: record.version(),
+                holder: record.holder().to_owned(),
+            },
+            Err(reason) => Transferred::Refused { reason },
+        }
     }
 
     /// The record as it stands, read out whole; it reads the record alone and changes nothing.
@@ -158,61 +253,62 @@ fn update(ctx: &WorkflowContext<DashboardUpdate>, change: impl FnOnce(Record) ->
 }
 
 /// Starts what the record names and the driver has not started, in the order the record names
-/// it, stops waiting for what the record no longer names, and returns whether the record keeps
-/// anything open. A timer whose due moment the task's time has reached starts nothing: its end
-/// goes to the record at once, ahead of anything named behind it, so a deadline spent at the
-/// first task arms no timer and a stage it ends starts no activity.
+/// it, at the task's time `at`, stops waiting for what the record no longer names, and returns
+/// what the record names, or none where it keeps nothing open. Every timer it names is due
+/// behind `at`, since the task read the deadlines `at` reaches.
 fn start<'a>(
     ctx: &'a WorkflowContext<DashboardUpdate>,
     started: &mut Vec<Open>,
     waiting: &mut Vec<(Open, Pending<'a>)>,
-) -> WorkflowResult<bool> {
-    let at = now(ctx)?;
-    'named: loop {
-        let Some((named, file)) = ctx.state(|s| {
-            let record = s.record.as_ref().ok()?;
-            Some((record::open(record), record.request().file().clone()))
-        }) else {
-            return Ok(false);
-        };
-        for action in &named {
-            if started.contains(action) {
-                continue;
-            }
+    at: SystemTime,
+) -> Option<Vec<Open>> {
+    let (named, file) = ctx.state(|s| {
+        let record = s.record.as_ref().ok()?;
+        Some((record::open(record), record.request().file().clone()))
+    })?;
+    // A timer that ended while the record still names it is started again for its due moment.
+    started.retain(|action| {
+        !matches!(action, Open::Timer { .. }) || waiting.iter().any(|(timer, _)| timer == action)
+    });
+    for action in &named {
+        if !started.contains(action) {
             started.push(action.clone());
-            match action {
-                Open::Timer { deadline, due } if *due <= at => {
-                    let event = Event::Due(*deadline);
-                    update(ctx, |record| record::transition(record, &event, at));
-                    continue 'named;
-                }
-                Open::Answer => {}
-                _ => waiting.push((action.clone(), begin(ctx, &file, action, at))),
+            if *action != Open::Answer {
+                waiting.push((action.clone(), begin(ctx, &file, action, at)));
             }
         }
-        waiting.retain(|(action, _)| named.contains(action));
-        return Ok(!named.is_empty());
     }
+    waiting.retain(|(action, _)| named.contains(action));
+    (!named.is_empty()).then_some(named)
 }
 
-/// Waits for the next task's events: the answers that reached it and every end that is ready.
-/// The wait for answers takes a token of its own, so a cancel request reaches the record as the
-/// cancelled timers' and activities' ends, as it reached the first increment's workflow.
+/// Waits for the next task's ends: every end that is ready, or none where a handler changed what
+/// the record names from `named`, or where the task's time reached a timer's due moment that
+/// `named` holds, so a task that holds only an end the record no longer names still reads its
+/// deadlines. The wait on the record takes a token of its own, so a cancel request reaches the
+/// record as the cancelled activities' ends alone.
 async fn next_task(
     ctx: &WorkflowContext<DashboardUpdate>,
     waiting: &mut Vec<(Open, Pending<'_>)>,
+    named: Vec<Open>,
 ) -> Vec<WorkflowResult<Event>> {
+    let due = (named.iter())
+        .filter_map(|action| match action {
+            Open::Timer { due, .. } => Some(*due),
+            _ => None,
+        })
+        .min();
     let detached = WorkflowCancellationToken::new();
     let options = WaitConditionOptions::builder()
         .cancellation_token(detached)
         .build();
-    let mut answered = pin!(ctx.wait_condition_with_options(|s| !s.answers.is_empty(), options));
+    let renamed = move |s: &DashboardUpdate| {
+        let record = s.record.as_ref().ok();
+        record.is_none_or(|record| record::open(record) != named)
+    };
+    let mut renamed = pin!(ctx.wait_condition_with_options(renamed, options));
     poll_fn(|cx| {
         let mut ends = Vec::new();
-        if answered.as_mut().poll(cx).is_ready() {
-            let names = ctx.state_mut(|s| std::mem::take(&mut s.answers));
-            ends.extend(names.into_iter().map(|name| Ok(Event::Answer(name))));
-        }
         waiting.retain_mut(|(_, end)| match end.as_mut().poll(cx) {
             Poll::Ready(end) => {
                 ends.push(end);
@@ -220,13 +316,10 @@ async fn next_task(
             }
             Poll::Pending => true,
         });
-        if ends.is_empty() {
-            // The task's poll emptied the answers it brought, so the workflow waits with the
-            // record alone.
-            debug_assert!(
-                ctx.state(|s| s.answers.is_empty()),
-                "answers wait across a wait"
-            );
+        let reached = due
+            .zip(ctx.workflow_time())
+            .is_some_and(|(due, at)| at >= due);
+        if ends.is_empty() && !reached && renamed.as_mut().poll(cx).is_pending() {
             Poll::Pending
         } else {
             Poll::Ready(ends)
@@ -247,21 +340,26 @@ fn begin<'a>(
     let file = file.clone();
     match action.clone() {
         Open::Timer { deadline, due } => {
-            let fired = ctx.timer(due.duration_since(at).unwrap_or_default());
+            // A token of its own: a cancel request ends no deadline.
+            let duration = due.duration_since(at).unwrap_or_default();
+            let token = WorkflowCancellationToken::new();
+            let timer = TimerOptions::builder(duration).cancellation_token(token);
+            let fired = ctx.timer(timer.build());
             Box::pin(async move {
                 fired.await;
                 Ok(Event::Due(deadline))
             })
         }
-        Open::Lay(name) => {
+        Open::Lay { name, version } => {
             let input = Assignment {
                 file,
                 name: name.clone(),
+                version,
             };
             let laid = ctx.execute_activity(Activities::assign, input, options(ACTIVITY_ATTEMPTS));
             Box::pin(async move {
                 let ok = laid.await.is_ok();
-                Ok(Event::Laid { name, ok })
+                Ok(Event::Laid { name, version, ok })
             })
         }
         Open::Apply => {

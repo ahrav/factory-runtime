@@ -37,8 +37,9 @@ it starts the scripts in its own working directory. On SIGTERM or SIGINT it take
 waits for the scripts it runs, reports them and ends at status 0. `request` starts the update and
 waits for its reply. The owner `ada` finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
 with the third command once it stands; the wait ends the script where the worker or `request`
-ends first. Where no answer in the owner's name comes by the duty's deadline, the instruction goes
-to the successor `lin`. Both deadlines count from the moment the server accepts the request. One
+ends first. Where no answer in the owner's name counts by the duty's deadline, the duty goes to
+the successor `lin` under the next authority version, with an instruction of its own. Both
+deadlines count from the moment the server accepts the request. One
 process applies the change, another reads the target and verifies it, and `request` ends at
 status 0 once `result.json` reads `completed` with the verifier's evidence, and above status 0
 with the failed stage otherwise. `./check.sh` runs these commands as its whole-run case, beside
@@ -47,8 +48,13 @@ a failed application, of a request that waits for its worker, of a worker that s
 request's deadline, of a linked `assignments` directory, of a worker stopped over an open
 application, of a request file that the reader refuses, which fails the update ahead of every
 activity, of a result named as the runtime's directory `runs`, which the activities refuse, of
-an answer that waits with the start, and of the record read out at three moments; each case runs
-in a namespace of its own, and the cases run side by side.
+an answer that waits with the start, and of the record read out at three moments, and beside the
+cases of the authority version: two competing transfers, one answer delivered twice, a worker
+killed and started again behind the duty's deadline, one workflow task that holds a transfer
+with an answer and timers in four ways, a transfer in one task with an application's end, a
+transfer behind the handoff, a transfer that no worker takes within its call timeout, a message
+that is no answer of the present form, and a failed laying in the task of the duty's timer; each
+case runs in a namespace of its own, and the cases run side by side.
 
 The example's verifier reads the dashboard once and ends its evidence with the list item
 `- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with
@@ -117,6 +123,50 @@ The live step stays outstanding. A live update needs a dashboard of a running fa
 target, an applier and a verifier for that dashboard, and the adopting factory's grant of one live
 target for a pinned release. Until then every result reads `live_adoption` as `pending`.
 
+## The authority version and the transfer
+
+    factory-runtime transfer --request dashboard-update-1 --to kai --expect 1
+    factory-runtime answer --request dashboard-update-1 --as kai --authority 2
+
+A duty has an authority version, 1 at the acceptance, with one holder. `transfer` hands the duty
+to `--to` where it stands at the version `--expect` names: the record raises the version by one
+and names the holder in one step, so of two transfers that expect the same version exactly one is
+taken. It ends at status 0 once the record took the version and its holder, and the same command
+again returns that outcome; at status 1 with the reason in one line where the update refused it:
+another version stands, the duty is closed, `--to` holds the duty already or is no name of a
+request's form; and at status 3 where no outcome came: no connection to the server was made, its
+call timeout of 15 seconds, a working value, passed, or the call ended with another error. A sent
+update is then taken when a worker returns, unless the server lost it, and the same command
+again or `record` settles it. Status 0
+says nothing of the target. The duty's
+deadline hands the duty to the successor by the same step, once, at the first workflow task at or
+behind that deadline, where no answer has counted and the successor does not hold it already;
+both deadlines stay as the acceptance set them through every transfer. A transfer that expects
+the version the handoff would take, in a task ahead of the duty's deadline, is refused, and that
+refusal stays its outcome: once the handoff made that version stand, the same command returns it
+again, so the way round is a transfer to another name under the standing version, then one from
+that name. `transfer` checks the
+expected version and the name alone and grants no use of the runtime: who may call it is the
+adopting factory's to decide.
+
+Each instruction states its version in the list item `- authority: <n>` and an answer command
+that repeats it in `--authority <n>`. An answer counts while no stage beyond the assignment has
+started, in the holder's name, under the present version; an answer with no `--authority`
+counts only while the present version is the first its name holds, so a holder that returns
+under a later version answers with it. Any other answer, a message that is no answer of this
+form among them, changes nothing but its own entry in the record, which states the reason; the
+one input that still fails a workflow task is a payload the SDK takes as a reference to
+external storage, which it refuses ahead of every handler. A
+delivered answer or transfer, or a laid instruction, completes nothing by itself. An
+instruction is laid for whoever holds the duty, also a name the request does not hold; a laying
+replaces a standing file only where its bytes are exactly this request's own instruction for that
+holder at a lower version, and is refused by any other, one of a higher version among them; one
+that fails to its attempts' end fails the update at once at `assignment`. A workflow
+task reads, in this order, the request's deadline and a handoff that is due, both by the task's
+time, then its answers, its transfers, and last the ends of what the update waits for; an end of
+something the record no longer names counts for nothing. The target holds no version, so an
+application that a former holder's answer started can still change it behind a transfer.
+
 ## The record
 
     factory-runtime record --request dashboard-update-1 --out record.json
@@ -138,10 +188,10 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
 - `accepted_at`: the workflow's start time as the engine recorded it; both deadlines count from
   it.
 - `state`: `held` while a stage is open, `closed` once the result is fixed.
-- `holder`: who holds the duty: the owner, and the successor from the task of the duty's timer,
-  or from the task of the successor's answer that counted where that task came first.
-- `authority_version`: the duty's authority version, which reads 1 in this increment.
-- `versions`: each version with its holder, its cause (`accepted`) and when the record took it.
+- `holder`: who holds the duty: the owner, and the holder of each later version.
+- `authority_version`: the duty's authority version, 1 at the acceptance.
+- `versions`: each version with its holder, its cause (`accepted`, `transfer` or `deadline`) and
+  when the record took it.
 - `successor`: whom the duty's deadline hands the duty to.
 - `target_revision`: the target's revision as the latest verification read it.
 - `open`: what the update waits for: its timers with their due moments, the laying of an
@@ -149,9 +199,9 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
   verification with the directory of its evidence, and the reply with the result's file.
 - `instructions`: each instruction that stands: to whom, its version, its file and when it was
   laid. A laying that ends behind an answer that counted in an earlier task, or behind the
-  handoff, is left to run and stands in no entry.
-- `answers`: each answer the update read: the name, when, and `counted`, or `refused` with the
-  reason.
+  handoff or a transfer of an earlier task, is left to run and stands in no entry; one that ends in that task is listed.
+- `answers`: each answer the update read: the name and the version it named where it named
+  them, when, and `counted`, or `refused` with the reason.
 - `actions`: each application and verification the workflow starts, one activity with the
   engine's retries inside it: its number, `apply` or `verify`, its holder and version, its start
   and end, `open`, `completed` or `failed`, its evidence and, on a verification, the revision.
