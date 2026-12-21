@@ -4,6 +4,7 @@
 //! The directories this module works in are trusted as `docs/TRUST.md` states, and a failure
 //! that needs another party inside them is outside this increment.
 
+mod durable;
 mod format;
 mod instruction;
 pub mod record;
@@ -11,6 +12,9 @@ mod request;
 mod result;
 mod runner;
 
+#[cfg(test)]
+pub(crate) use durable::recorder;
+pub(crate) use durable::{deepest_standing, sync, Durable};
 pub use format::{parse_rfc3339, rfc3339, FormatError, MOMENT_FORM};
 pub(crate) use format::{refuse, Fields, VERSION};
 pub use instruction::{applier_instruction, assignment_instruction, verifier_instruction};
