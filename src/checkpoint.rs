@@ -344,23 +344,16 @@ async fn stage_and_rename(
         let name = path.file_name().map(OsStr::to_string_lossy);
         let name = name.ok_or_else(|| fault(path, "the record names no file there"))?;
         let copy = format!("{}-{name}", place + 1);
-        let unread = |e| {
-            fault(
-                path,
-                format!("the record names it, and it does not read: {e}"),
-            )
-        };
-        let source = File::open(path).map_err(unread)?;
+        let unread = |e| fault(path, format!("the record names it, and {e}"));
+        let source = File::open(path).map_err(|e| unread(Copying::unread(e)))?;
         let target = files.join(&copy);
         let mut file = created(&target)?;
         let copying = Copying {
             source,
+            target: &target,
             copy: &mut file,
         };
-        let (length, digest) = sha256(copying).map_err(|e| {
-            let problem = format!("it does not copy to {}: {e}", target.display());
-            fault(path, problem)
-        })?;
+        let (length, digest) = sha256(copying).map_err(unread)?;
         file.sync_all().map_err(|e| fault(&target, e))?;
         entries.push(Entry {
             path: path.to_string_lossy().into_owned(),
@@ -401,16 +394,28 @@ async fn stage_and_rename(
     })
 }
 
-/// A reader of `source` that writes each piece it gives to `copy` as well.
+/// A reader of `source` that writes each piece it gives to `copy`, the file `target`, as well.
+/// Its errors keep their kind and say which side failed.
 struct Copying<'a> {
     source: File,
+    target: &'a Path,
     copy: &'a mut File,
+}
+
+impl Copying<'_> {
+    /// The error `e` of the source, as one that says it does not read.
+    fn unread(e: io::Error) -> io::Error {
+        io::Error::new(e.kind(), format!("it does not read: {e}"))
+    }
 }
 
 impl Read for Copying<'_> {
     fn read(&mut self, piece: &mut [u8]) -> io::Result<usize> {
-        let length = self.source.read(piece)?;
-        self.copy.write_all(&piece[..length])?;
+        let length = self.source.read(piece).map_err(Copying::unread)?;
+        self.copy.write_all(&piece[..length]).map_err(|e| {
+            let problem = format!("its copy {} does not write: {e}", self.target.display());
+            io::Error::new(e.kind(), problem)
+        })?;
         Ok(length)
     }
 }

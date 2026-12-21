@@ -755,7 +755,7 @@ async fn an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_lea
     let mut reads = vec![first, second].into_iter();
     let query = async || {
         let read = reads.next().ok_or("no read-out is left")?;
-        // The second read comes behind the copies, the manifest and the check.
+        // The second read comes behind the copies and the manifest.
         if reads.len() == 0 {
             assert!(
                 staging.join("manifest.json").is_file(),
