@@ -217,13 +217,15 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
 /// Writes `text` to a file it creates beside `out`, under the first free name
 /// `<name>.<pid>-<n>.tmp`, and renames that file over `out`. An entry that stands at a staging
 /// name stays as it is, and a failed write or rename removes only the file this call created.
-/// Where a file stands at `out`, the new file carries its permission bits from its creation on;
-/// where none stands, the caller's umask decides.
+/// Where a file stands at `out`, or a link to one, the new file carries its permission bits from
+/// its creation on, and a link is itself replaced; where nothing stands there, the caller's umask
+/// decides. An entry that is no regular file, such as a directory or a socket, is refused.
 fn replace(out: &Path, name: &OsStr, text: &str) -> Result<(), String> {
-    let kept = match fs::symlink_metadata(out) {
+    let kept = match fs::metadata(out) {
         Ok(meta) if meta.is_file() => Some(meta.permissions()),
+        Ok(_) => return Err(format!("{}: no regular file", out.display())),
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("{}: {e}", out.display())),
-        _ => None,
+        Err(_) => None,
     };
     let (staged, mut file) = (0..)
         .find_map(|n: u64| {
@@ -330,5 +332,33 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(written, "{}\n");
         assert_eq!(mode, 0o400);
+    }
+
+    /// A link at `out` to an owner-only record is replaced by a file of its target's bits, and
+    /// a socket at `out` is refused and stays. Rejects a link or a special file taken for no file
+    /// and replaced at the caller's umask (round 2's panel finding C5).
+    #[test]
+    fn replace_takes_a_link_s_target_bits_and_refuses_a_special_file() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-link-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let (target, out) = (dir.join("kept.json"), dir.join("record.json"));
+        fs::write(&target, "an earlier record\n").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o400)).unwrap();
+        std::os::unix::fs::symlink(&target, &out).unwrap();
+        replace(&out, OsStr::new("record.json"), "{}\n").unwrap();
+        let meta = fs::symlink_metadata(&out).unwrap();
+        let kept = fs::read_to_string(&target).unwrap();
+        let socket = dir.join("socket");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let refused = replace(&socket, OsStr::new("socket"), "{}\n");
+        let stays = fs::symlink_metadata(&socket).unwrap().file_type();
+        let count = fs::read_dir(&dir).unwrap().count();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(meta.is_file());
+        assert_eq!(meta.permissions().mode() & 0o7777, 0o400);
+        assert_eq!(kept, "an earlier record\n");
+        assert!(refused.is_err());
+        assert!(std::os::unix::fs::FileTypeExt::is_socket(&stays));
+        assert_eq!(count, 3, "no staging file stays");
     }
 }

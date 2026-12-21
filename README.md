@@ -89,11 +89,12 @@ target for a pinned release. Until then every result reads `live_adoption` as `p
 Temporal, which a query of the workflow returns as it stands: the command keeps no copy, and
 reading a record changes nothing in the update and grants no use of the runtime. It writes a new
 file beside `--out` and renames it into place, so it replaces a file that stands there and keeps
-that file's permission bits, and ends at status 0 once the file stands. Where the server knows no
-update of that id it ends above status 0 at once; where no worker answers the query within its
-call timeout of 15 seconds it ends above status 0 then; in both cases it writes nothing. A field
-that holds nothing is left out, every time is RFC 3339 in UTC to the millisecond, and every list
-keeps the order of its events:
+that file's permission bits, and ends at status 0 once the file stands. A link at `--out` is
+replaced by a file with its target's bits, and an entry that is no regular file is refused.
+Where the server knows no update of that id it ends above status 0 at once; where no worker
+answers the query within its call timeout of 15 seconds it ends above status 0 then; in both
+cases it writes nothing. A field that holds nothing is left out, every time is RFC 3339 in UTC to
+the millisecond, and every list keeps the order of its events:
 
 - `request`: the accepted request as the runtime carries it, its file's path and text.
 - `accepted_at`: the workflow's start time as the engine recorded it; both deadlines count from
