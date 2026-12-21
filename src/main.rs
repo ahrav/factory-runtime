@@ -41,8 +41,9 @@ const USAGE: &str = "usage:
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names. Each
 command of the worker is split into words at blank space and started with no shell. The applier
 runs once for a request and the verifier up to 3 times, each run for up to 60 seconds; the
-worker kills the process group of a run that reaches its 60 seconds. On SIGTERM, SIGINT or SIGHUP
-the worker takes no new task, waits for its running activities and ends at status 0. `transfer`
+worker kills a run's process group where its command ends and where the run reaches its 60
+seconds, so nothing of the group runs behind the run's end. On SIGTERM, SIGINT or SIGHUP the
+worker takes no new task, waits for its running activities and ends at status 0. `transfer`
 ends at 0 where the record took the next version and its holder, at 1 where the update refused
 it, and at 3 with no connection or no outcome in 15 seconds. `record` writes the update's record as a
 worker returns it, and waits up to 15 seconds for one. The worker reads the holders file once,

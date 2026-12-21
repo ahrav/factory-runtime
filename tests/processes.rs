@@ -8,9 +8,11 @@ use factory_runtime::update::{
     self, applier_instruction, assignment_instruction, verifier_instruction, Failure, Request,
     RunError,
 };
+use rustix::process::{kill_process, Pid, Signal};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -1281,5 +1283,63 @@ fn a_stopped_run_names_its_limit() {
     assert_eq!(
         stopped.to_string(),
         "the process ran past its limit of 100ms and was stopped"
+    );
+}
+
+/// A command whose leader a signal ends inside the limit, while a process of its group is at
+/// work: the run fails with the signal, and the rest of the group ends with it, as it does at the
+/// limit. The leader is a shell that waits for its child, the shape of a script that runs a
+/// tool, and SIGTERM reaches the shell alone, as an operator's `kill` or the kernel's choice of
+/// one process does. Rejects a runner that stops the group at the limit alone: behind the
+/// leader's end it returns and its timer is gone, so the member runs on with no limit above it
+/// and takes its next step behind a run that reported its failure.
+#[test]
+fn a_command_ended_by_a_signal_takes_the_rest_of_its_group_with_it() {
+    let dir = TempDir::new();
+    // The member waits for the gate, ten seconds at most, and then takes its step.
+    let member = "echo $$ >\"$0/member\"; i=0; \
+                  while [ ! -e \"$0/gate\" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done; \
+                  : >\"$0/late\"";
+    let script = format!(
+        "echo $$ >'{marks}/command'; sh -c '{member}' '{marks}'; : >'{marks}/behind'",
+        marks = dir.path().display(),
+    );
+    let stage = dir.path().join("stage");
+    let run = std::thread::spawn(move || run(&words(&script), "# Work\n", &stage));
+    let pid_of = |name: &str| {
+        let began = Instant::now();
+        loop {
+            let read = fs::read_to_string(dir.path().join(name)).unwrap_or_default();
+            if read.ends_with('\n') {
+                return read.trim().to_owned();
+            }
+            assert!(began.elapsed() < Duration::from_secs(10), "no id of {name}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let (command, member) = (pid_of("command"), pid_of("member"));
+    let leader = Pid::from_raw(command.parse().expect("an id")).expect("an id above 0");
+    kill_process(leader, Signal::TERM).expect("signal the command's leader");
+    let failed = failure(run.join().expect("the run returns"));
+    let returned = Instant::now();
+    while runs(&member) && returned.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let ran_on = runs(&member);
+    fs::write(dir.path().join("gate"), "").expect("open the gate");
+    while runs(&member) {
+        assert!(returned.elapsed() < Duration::from_secs(20), "the member");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    assert_eq!(failed.status.signal(), Some(15), "{:?}", failed.status);
+    assert!(!dir.path().join("behind").exists(), "the leader ran on");
+    assert!(
+        !ran_on,
+        "a process of the command's group runs 2 seconds behind the run that reported its end"
+    );
+    assert!(
+        !dir.path().join("late").exists(),
+        "a process of the ended command's group took its next step"
     );
 }

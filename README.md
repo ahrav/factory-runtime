@@ -58,8 +58,9 @@ transfer behind the handoff, a transfer that no worker takes within its call tim
 that is no answer of the present form, and a failed laying in the task of the duty's timer, and
 beside the cases of the address: a request with no pair, resolved from a holders file and
 scanned for the engine's names, a pair that the file contradicts, and an address that the file
-lacks, and beside the case of the stop, a hangup over an open application; each case runs in a
-namespace of its own, and the cases run side by side.
+lacks, and beside the cases of the stop: a hangup over an open application and an applier whose
+leader a signal ends while its child works; each case runs in a namespace of its own, and the
+cases run side by side.
 
 The example's verifier reads the dashboard once and ends its evidence with the list item
 `- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with
@@ -70,7 +71,11 @@ The applier runs once for a request: where it fails, or runs to its 60 seconds, 
 fails at `application`. Laying an instruction and verifying each have up to 3 attempts of 60
 seconds. The worker kills the process group of an applier or a verifier that reaches its 60
 seconds, so a hung script holds the worker no longer; an applier stopped there can leave the
-target changed in part, and a process that left the script's group runs on. Where the request's
+target changed in part, and a process that left the script's group runs on. A script's work ends
+with its leader, the process the worker started: at the leader's end, by an exit at any status
+or by a signal, the worker kills the rest of the group as it does at the 60 seconds, so nothing
+of the group outlives the report of the script's end; a process that must outlive its script
+leaves the group. Where the request's
 deadline passes over an open application or verification, the reply names that stage, and the
 stage's script runs on until it ends or reaches its 60 seconds, so the target can still change
 behind the reply. A rerun of the example in the

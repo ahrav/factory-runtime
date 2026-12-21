@@ -123,11 +123,15 @@ impl std::error::Error for RunError {}
 /// left the group runs on. A command that ends in the moment of `limit` can read as stopped.
 /// A signal that the caller's own process group receives does not reach the command.
 ///
-/// The runner waits for the command process alone. Where the command exits inside `limit`, the
-/// runner signals nothing: descendants that inherit its output handles can write to
-/// `output.log` after `run` returns, and stopping them is the caller's. A descendant that is
-/// still running when the command exits can also change `evidence.md` or `output.log` between
-/// that exit and the runner's read of them.
+/// The runner waits for the command process alone, and a command's work ends with it. Where the
+/// command ends inside `limit`, by an exit at any status or by a signal, the runner sends
+/// SIGKILL to its group ahead of reading its status, so each descendant that stayed in the
+/// group ends there as at `limit`, with no step of its own: a process that must outlive its
+/// command leaves the group. The runner waits for no descendant's end, so a write that one had
+/// begun at the signal can still reach `evidence.md` or `output.log` behind the runner's read
+/// of them. A descendant that left the group runs on: where it inherited the command's output
+/// handles it can write to `output.log` after `run` returns, and it can change `evidence.md`
+/// or `output.log` between the command's end and the runner's read of them.
 ///
 /// The runner and the command name every file of the attempt by its path, so the run holds
 /// while `dir` and the attempt directory stay where they are from the start of the run to its
@@ -190,12 +194,14 @@ pub fn run<S: AsRef<OsStr>>(
     }
 }
 
-/// Waits for `child`, the leader of a process group of its own, to end, and reads its status.
-/// Where it runs to `limit`, the process group is killed first, and the second value is true.
+/// Waits for `child`, the leader of a process group of its own, to end, kills what is left of
+/// its group and reads its status. Where it runs to `limit`, the process group is killed
+/// there, and the second value is true.
 ///
 /// The main thread waits for the end with the child left unread, so the child's id names the
-/// child, and no later process, for as long as the timer can signal the group: the status is
-/// read behind the timer's end. The wait wakes at the child's end, and at no interval.
+/// child's group, and no later one, for as long as the timer or the main thread can signal the
+/// group: the status is read behind the timer's end and the signal at the child's end. The wait
+/// wakes at the child's end, and at no interval.
 fn wait_within(child: &mut Child, limit: Duration) -> io::Result<(ExitStatus, bool)> {
     let group = Pid::from_child(child);
     let (ended, timer_wait) = mpsc::channel::<()>();
@@ -216,7 +222,11 @@ fn wait_within(child: &mut Child, limit: Duration) -> io::Result<(ExitStatus, bo
                 return Err(error);
             }
         };
-        let exited = exited_unread(group);
+        let exited = exited_unread(group).map(|()| {
+            // A command's work ends with its leader, at any status: what is left of its group
+            // ends here as at the limit, and where nothing is left the signal reaches no process.
+            let _ = kill_process_group(group, Signal::KILL);
+        });
         drop(ended);
         let stopped = timer.join().expect("the timer does not panic");
         exited.map(|()| stopped)
