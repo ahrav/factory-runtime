@@ -418,10 +418,14 @@ done
 if [ -n "$serve" ]; then
     step "the namespace $SERVE_NAMESPACE"
     body="{\"namespace\":\"$SERVE_NAMESPACE\",\"workflowExecutionRetentionPeriod\":\"$SERVE_RETENTION\"}"
-    run curl --disable --silent --show-error --fail --noproxy '*' --max-time 30 --output /dev/null \
-        --header 'Content-Type: application/json' --data "$body" \
-        "http://127.0.0.1:$STACK_FRONTEND_HTTP_PORT/api/v1/namespaces" ||
+    run curl --disable --silent --show-error --noproxy '*' --max-time 30 --output /dev/null \
+        --write-out '%{http_code}' --header 'Content-Type: application/json' --data "$body" \
+        "http://127.0.0.1:$STACK_FRONTEND_HTTP_PORT/api/v1/namespaces" >"$scratch/registered" ||
         fail_log $? "$scratch/server.log" "the namespace $SERVE_NAMESPACE was not registered"
+    # A status of the 200s alone registers it; a redirect or a refusal does not.
+    answered=$(<"$scratch/registered")
+    [[ $answered == 2[0-9][0-9] ]] || fail_log 1 "$scratch/server.log" \
+        "the namespace $SERVE_NAMESPACE was not registered: the frontend answered $answered"
     step "the stack serves until an interrupt, which stops and removes it; in another shell:"
     echo "export TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$SERVE_NAMESPACE"
     server_ended

@@ -96,7 +96,7 @@ esac
 /// The server's stand-in: the archive's script starts this test binary on this one test, which
 /// listens on the frontend's two ports and answers each HTTP request. Under `cargo test` the
 /// ports are unset and it returns at once. The registration is the one POST: the case
-/// `namespace` refuses it, and in the case `ended` the server ends at status 0 behind its answer.
+/// `namespace` refuses it, `redirect` redirects it, and in `ended` the server ends behind it.
 #[test]
 fn stand_in_server() {
     let port = |name| std::env::var(name).ok().and_then(|port| port.parse().ok());
@@ -116,6 +116,8 @@ fn stand_in_server() {
         let registration = request.starts_with(b"POST");
         let answer: &[u8] = if registration && case == "namespace" {
             b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 2\r\n\r\n{}"
+        } else if registration && case == "redirect" {
+            b"HTTP/1.1 302 Found\r\nlocation: /\r\ncontent-length: 0\r\n\r\n"
         } else {
             b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"
         };
@@ -777,7 +779,7 @@ fn the_word_stack_serves_the_stack_alone_until_a_signal_and_leaves_nothing() {
 /// With the first word `stack` a step that fails ends the command above 0 with its line last and
 /// nothing left, and the line for another shell is printed behind the registration alone. The
 /// pins are held: a moved pin ends the command ahead of the stack. A registration that the
-/// server refuses ends it at curl's status of an HTTP error, 22, with nothing on the standard
+/// server refuses or redirects ends it at 1 with the status named, and nothing on the standard
 /// output. A server that ends by itself behind the line, here at status 0, ends the command at
 /// status 1. Rejects a command that holds no pin with the word, one that passes over a failed
 /// registration, one that prints the line ahead of the registration, and one that ends at
@@ -794,10 +796,11 @@ fn the_word_stack_ends_above_0_where_a_step_fails_and_leaves_nothing() {
             false,
             false,
         ),
+        ("redirect", 1, "the frontend answered 302", true, false),
         (
             "namespace",
-            22,
-            "the namespace default was not registered",
+            1,
+            "the namespace default was not registered: the frontend answered 500",
             true,
             false,
         ),
