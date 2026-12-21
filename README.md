@@ -158,9 +158,15 @@ line takes its place.
 Each run of the applier or the verifier is one attempt of up to 60 seconds, with a heartbeat
 each second and a heartbeat timeout of 3 seconds, and the engine retries none of them: the
 update counts up to 3 attempts of an install, of an application and of a read under each
-authority version, a read's behind the latest application; these are working values. A program
-that does not stand or may not be run ends its attempt with its reason in the attempt's
-`output.log`. An attempt that ends with
+authority version, a read's behind the latest application; these are working values. Inside its
+attempt, a making of the attempt's directory or files that the file system refuses for a while,
+as a directory under `runs` that takes no name, or a start that the system refuses for want of a
+resource, is made again 1 second later, a working value, while the attempt's bound stands and the
+engine holds the attempt: no command started, so nothing is repeated, no command starts behind
+an update that ended, and where the bound comes first the attempt fails as one whose command did
+not start. Ended at once, with the runner's report: a name too long for
+the file system, a link where the runtime expects its directory, and a program that does not
+stand or may not be run, with its reason in the attempt's `output.log`. An attempt that ends with
 no report of its run, past its bound or stopped at it, behind a missed heartbeat, never
 started,
 or left open at a transfer or the update's end, ends `unknown`, and its later report counts for
@@ -226,12 +232,15 @@ name, is tried until its holder's deadline and no further. A reply's system erro
 not cure keeps the update open until it is ended from outside. While a result waits for its
 disk the duty is outside a safe pause. Read in the engine's source and not run: an update that
 an earlier build started with an owner's or a successor's name of over 200 bytes does not replay
-on this build, whose reader refuses it. The record's timers are relative: the server counts each from the completion of the
+on this build, whose reader refuses it. The record's timers are relative: the server counts
+each from the completion of the
 task that starts it, as it counts an activity's timeout, so a timer carries the same lag as an
 attempt's bound above, and a task that completes late can put the duty's wake behind the
 request's deadline, which then closes the assignment with no turn of the successor. An attempt
 blocked in a file call that never returns keeps its activity slot, and a worker whose 100 slots
-are held starts no activity until it is started again.
+are held starts no activity until it is started again. A directory under `runs` that takes no
+name for longer than an action's attempts fails the update at its stage, with the effect that
+the read states, and a command that cannot start is counted as an attempt.
 
 The example's applier holds an exclusive `flock` of `dashboard.lock` beside the dashboard over
 its check and its write, as "The authority version and the transfer" says, so two updates of one

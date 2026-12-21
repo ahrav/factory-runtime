@@ -51,18 +51,20 @@ version; the worker kills the process group of a run that reaches its 60 seconds
 application that failed or whose end the update did not see, the verifier reads the target once
 any install that is due has run and ahead of any further application, which runs only behind a
 read that found the change absent, and not at all behind an application of unknown end that no
-install fenced. A laying of an instruction, a resolution of an address or a reply that fails for
-a while, as where the file system refuses its write, is tried again until the deadline that
-bounds it, the reply's with no bound. On SIGTERM or SIGINT the worker takes no new task, waits for its
-running activities and ends at status 0. `request` waits for the update's end up to the request's
-deadline and 12 seconds more: it ends at 0 where the result reads completed, at 1 where it reads
-failed or no result of the request stands, and at 3 where the end was not seen inside its wait or
-the server gave no word of it to the wait; the update goes on behind it. A later `request` of the
-same file starts nothing and says how the update stands. `transfer` ends at 0 where the record
-took the next version and its holder, at 1 where the update refused it, and at 3 with no
-connection or no outcome in 15 seconds. `record` writes the update's record as a worker returns
-it, and waits up to 15 seconds for one. The worker reads the holders file once, at its start, and
-resolves from it the address of a request that names no owner and successor.";
+install fenced. Inside a run's attempt, a making of its files that the file system refuses for a
+while, or a start refused for want of a resource, is made again 1 second later while the
+attempt's bound stands. A laying of an instruction, a resolution of an address or a reply that
+fails for a while, as where the file system refuses its write, is tried again until the deadline
+that bounds it, the reply's with no bound. On SIGTERM or SIGINT the worker takes no new task,
+waits for its running activities and ends at status 0. `request` waits for the update's end up
+to the request's deadline and 12 seconds more: it ends at 0 where the result reads completed, at
+1 where it reads failed or no result of the request stands, and at 3 where the end was not seen
+inside its wait or the server gave no word of it to the wait; the update goes on behind it. A
+later `request` of the same file starts nothing and says how the update stands. `transfer` ends
+at 0 where the record took the next version and its holder, at 1 where the update refused it,
+and at 3 with no connection or no outcome in 15 seconds. `record` writes the update's record as
+a worker returns it, and waits up to 15 seconds for one. The worker reads the holders file once,
+at its start, and resolves from it the address of a request that names no owner and successor.";
 
 #[tokio::main]
 async fn main() -> ExitCode {
