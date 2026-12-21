@@ -497,6 +497,32 @@ mod tests {
         }
     }
 
+    /// The layings of one name take turns: while another holds the lock of the instruction's
+    /// directory a laying waits and lays nothing, and it lays once that lock is released. Rejects
+    /// a laying with no turn, whose late lower version can rename its file over a higher one
+    /// that came to stand between its read and its publication.
+    #[test]
+    fn lay_waits_its_turn_under_the_lock_of_its_directory() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-turn-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("update-7.md");
+        let turn = fs::File::open(&dir).unwrap();
+        turn.lock().unwrap();
+        let laying = std::thread::spawn({
+            let path = path.clone();
+            move || lay(&path, &|_| "# Assignment\n".into(), 1)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let early = path.exists();
+        turn.unlock().unwrap();
+        let laid = laying.join().unwrap();
+        let stands = fs::read_to_string(&path);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(!early, "the laying did not wait for its turn");
+        laid.unwrap();
+        assert_eq!(stands.unwrap(), "# Assignment\n");
+    }
+
     /// A regular file standing at the name that cannot be read is reported by the read's error,
     /// not as standing. A directory at the name is no regular file and stands, as the writer's
     /// publication has it.
