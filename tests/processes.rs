@@ -1518,12 +1518,11 @@ fn verify_fails_over_a_dashboard_that_is_a_symbolic_link() {
     assert!(evidence.contains("is a symbolic link"), "{evidence}");
 }
 
-/// A dashboard that stands and cannot be read: the verifier writes its evidence and ends at
-/// status 1, a judged no, which the runtime counts, where it ended with no evidence, which the
-/// runtime reads as no judgement and runs again to the request's deadline. Passed over where
+/// A dashboard that stands and cannot be read: the verifier writes its evidence, which states no
+/// finding, and ends at status 1; ahead of ticket 71 it ended with no evidence. Passed over where
 /// the mode binds nothing, as for root.
 #[test]
-fn verify_judges_no_over_a_dashboard_it_cannot_read() {
+fn verify_fails_with_evidence_over_a_dashboard_it_cannot_read() {
     let (dir, request) = shipped_request();
     let target = dir.path().join("dashboard/dashboard.md");
     fs::set_permissions(&target, fs::Permissions::from_mode(0o000)).unwrap();
@@ -2041,8 +2040,6 @@ fn a_command_that_outlives_its_limit_is_stopped_with_its_descendants() {
     }
     assert!(!dir.path().join("late").exists(), "the command ran on");
     assert!(!dir.path().join("stage/attempt-1/evidence.md").exists());
-    let mark = fs::read_to_string(dir.path().join("stage/attempt-1/status"));
-    assert_eq!(mark.unwrap(), "", "a stopped run's mark is filled");
 }
 
 /// A stopped run reads as one in the error's text, with its limit.

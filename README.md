@@ -141,8 +141,8 @@ The example's verifier reads the dashboard once and ends its evidence with the l
 `- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with
 `- found: present` where it passes or `- found: absent` where no line of the dashboard ends with
 `(request <id>)`; it states no finding for any other reading, and it copies each line of the
-dashboard behind `> `. Over a dashboard that it may not read it writes its evidence and ends at
-status 1, a judged no. The worker's instruction to the
+dashboard behind `> `. Over a dashboard that it may not read it writes its evidence, which states
+no finding, and ends at status 1. The worker's instruction to the
 verifier asks any `--verify` command for the same two items: `- found: absent` only where a
 complete read of the target finds no line that ends with `(request <id>)`, for every other
 reading no finding at all and a status above 0, and a revision only where the read gave one;
@@ -162,12 +162,8 @@ authority version, a read's behind the latest application; these are working val
 applier starts at most once for an application, which its authority version names: an attempt
 of the application that finds the `output.log` of an earlier attempt under its version in
 `runs/<id>/apply` starts nothing and ends at once, and a script named through a shell, as
-`sh apply.sh`, counts as started once the shell starts. A verifier that ends above status 0
-with evidence judges no, and over 3 judged noes no further verifier starts: the runner creates
-each run's mark `status` empty ahead of its start and fills it behind its end with the exit
-code and whether it took the evidence, and a run that passed and a run stopped at its limit,
-whose mark stays empty, count for nothing. A program that does not stand or may not be run ends
-its attempt with its reason in the attempt's `output.log`. An attempt that ends with
+`sh apply.sh`, counts as started once the shell starts. A program that does not stand or may
+not be run ends its attempt with its reason in the attempt's `output.log`. An attempt that ends with
 no report of its run, past its bound or stopped at it, behind a missed heartbeat, never
 started,
 or left open at a transfer or the update's end, ends `unknown`, and its later report counts for
@@ -233,11 +229,7 @@ name, is tried until its holder's deadline and no further. A reply's system erro
 not cure keeps the update open until it is ended from outside. While a result waits for its
 disk the duty is outside a safe pause. Read in the engine's source and not run: an update that
 an earlier build started with an owner's or a successor's name of over 200 bytes does not replay
-on this build, whose reader refuses it. The verifier's instruction states no version, so the
-judged runs of a verification that the duty moved over count among the three of the next
-holder's verification. A mark whose fill failed stays empty, which the count reads as a run
-whose end is not known, so one further verifier may run for each fill that failed behind a
-judged no. The record's timers are relative: the server counts each from the completion of the
+on this build, whose reader refuses it. The record's timers are relative: the server counts each from the completion of the
 task that starts it, as it counts an activity's timeout, so a timer carries the same lag as an
 attempt's bound above, and a task that completes late can put the duty's wake behind the
 request's deadline, which then closes the assignment with no turn of the successor. An attempt

@@ -140,8 +140,7 @@ impl Activities {
     }
 
     /// Returns what the verifier's evidence states, which a failure carries as well where the
-    /// evidence is a regular file whose syncs passed. Behind `JUDGED` runs that judged no, no
-    /// further verifier starts.
+    /// evidence is a regular file whose syncs passed.
     #[activity]
     pub fn verify(
         self: Arc<Self>,
@@ -149,7 +148,11 @@ impl Activities {
         file: RequestFile,
     ) -> Result<Reading, ActivityError> {
         let request = admit(file)?;
-        heartbeating(&ctx, || verification(&self.verify, &request))
+        let instruction = verifier_instruction(&request);
+        let limit = ACTIVITY_TIMEOUT;
+        heartbeating(&ctx, || {
+            run_stage(&self.verify, &request, VERIFY, &instruction, limit, reading)
+        })
     }
 
     /// Retries with the same `Reply` write the same result to the same path.
@@ -160,9 +163,6 @@ impl Activities {
         write_result(request, &result).map_err(classified)
     }
 }
-
-/// How many judged noes of the verifier end the verification.
-const JUDGED: usize = 3;
 
 /// `heartbeating` runs `work` while a thread of its own records a heartbeat of the activity
 /// every [`HEARTBEAT_INTERVAL`], from the start until `work` returns, so the engine sees the
@@ -243,34 +243,6 @@ fn application(
     }
     let instruction = applier_instruction(request, version);
     run_applier(command, request, APPLY, &instruction, ACTIVITY_TIMEOUT)
-}
-
-/// The verification of `request` by `command`: a run that judged no, whose mark, a regular file,
-/// is filled with an exit above 0 and the runner's word that it took the evidence, read again by
-/// the stage's rule, counts, and over `JUDGED` of them no verifier starts. A run the runner
-/// stopped, and one that passed, count for nothing, also where their evidence stands.
-fn verification(command: &[String], request: &Request) -> Result<Reading, ActivityError> {
-    let dir = stage_directory(request, VERIFY)?;
-    let judged: Vec<PathBuf> = left(&dir)?
-        .iter()
-        .filter_map(|attempt| attempt.judged().transpose())
-        .collect::<std::io::Result<_>>()
-        .map_err(|e| classified(FormatError::io(&dir, e)))?;
-    if let Some(last) = judged.last().filter(|_| judged.len() >= JUDGED) {
-        let stood = deepest_standing(request.beside());
-        sync_evidence(last, &stood).map_err(classified)?;
-        let ended = format!("{} runs of the verifier judged already", judged.len());
-        return Err(failed(ended, false, Some(reading(last.to_path_buf()))));
-    }
-    let instruction = verifier_instruction(request);
-    run_stage(
-        command,
-        request,
-        VERIFY,
-        &instruction,
-        ACTIVITY_TIMEOUT,
-        reading,
-    )
 }
 
 /// Lays the instruction of `name` for `request`. Ahead of the publication it syncs each
@@ -589,11 +561,7 @@ mod order;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::update::recorder;
     use std::convert::identity;
-    use temporalio_common::data_converters::{DataConverter, SerializationContextData as Context};
-    use temporalio_common::error::OutgoingActivityError;
-    use temporalio_common::protos::temporal::api::failure::v1::failure::FailureInfo;
 
     #[test]
     fn an_assignments_directory_that_is_a_link_fails_the_instruction() {
@@ -744,314 +712,6 @@ mod tests {
         );
     }
 
-    /// The verification's counts: a verifier that ended with no evidence did not judge and is
-    /// tried again with nothing carried; a judged no is tried again with its reading until the
-    /// third, which ends it at once, also one at 2; over three judged attempts no verifier starts,
-    /// and the end carries the reading of the last judged run's evidence, the fourth attempt's
-    /// here, behind its syncs. Rejects a count of runs in place of judged ones, a fourth run, a
-    /// verifier with no evidence that ends the verification, a judged no at 1 alone, and an end
-    /// over three judged noes with another run's evidence than the last's, or with that evidence
-    /// unsynced (the later round).
-    #[test]
-    fn a_verifier_is_run_again_until_three_runs_judged_no() {
-        let dir =
-            std::env::temp_dir().join(format!("factory-runtime-judged-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let request = request_in(&dir, "result.json");
-        let silent = vec!["sh".into(), "-c".into(), "exit 1".into()];
-        let unjudged = handed(verification(&silent, &request).expect_err("no evidence"));
-        let judged: Vec<(bool, bool)> = [1, 1, 2]
-            .map(|status| handed(verification(&noted(&dir, status), &request).expect_err("a no")))
-            .into();
-        let ran = starts(&dir);
-        recorder::start(None, None);
-        let over = verification(&noted(&dir, 0), &request).expect_err("three noes");
-        let synced: Vec<PathBuf> = recorder::take().into_iter().map(|c| c.path).collect();
-        let later = starts(&dir);
-        let last = request.runs().join("verify/attempt-4");
-        fs::remove_dir_all(&dir).unwrap();
-        let ActivityError::Application(failure) = over else {
-            panic!("expected an application failure");
-        };
-        let (again, failure) = (
-            !failure.is_non_retryable(),
-            OutgoingActivityError::from(failure),
-        );
-        let failure = DataConverter::default().to_failure(&Context::None, failure.into());
-        let Some(FailureInfo::ApplicationFailureInfo(info)) = failure.failure_info else {
-            panic!("expected an application failure's details");
-        };
-        let carried = String::from_utf8(info.details.unwrap().payloads[0].data.clone());
-        assert_eq!(unjudged, (true, false));
-        assert_eq!(judged, [(true, true), (true, true), (false, true)]);
-        assert_eq!(
-            (ran, later),
-            (3, 3),
-            "a verifier started over three judged noes"
-        );
-        assert!(!again, "the end over three noes is tried again");
-        let first = last.join("evidence.md");
-        assert!(carried.unwrap().contains(first.to_str().unwrap()));
-        assert_eq!(synced.first(), Some(&first), "{synced:?}");
-    }
-
-    /// Only a judgement counts among the three: behind two judged noes, a run that passed and
-    /// whose evidence's sync failed, a verifier that a signal ended behind its evidence, a run
-    /// the runner stopped behind its evidence, and a passed run whose worker died behind its
-    /// exit 0 each leave the next attempt to run, and it passes. The first two run here and are
-    /// tried again; the last two are laid by hand as the stopped run and the dead worker leave
-    /// them: evidence, a log and an empty mark, and for the passed run its mark `0 evidence`.
-    /// Rejects a count of the
-    /// directories that hold evidence, which ends the verification `failed` over a verifier that
-    /// passed (the pre-PR gate's finding on the count of judged runs), and a count of every
-    /// failed run that left evidence, which ends it over a verifier that was killed.
-    #[test]
-    fn a_run_that_judged_nothing_or_yes_is_no_judged_run() {
-        enum Third {
-            Unsynced,
-            Killed,
-            Laid(Option<&'static str>),
-        }
-        let dir = std::env::temp_dir().join(format!("factory-runtime-mark-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let thirds = [
-            Third::Unsynced,
-            Third::Killed,
-            Third::Laid(Some("")),
-            Third::Laid(Some("0 evidence\n")),
-        ];
-        let mut ends = Vec::new();
-        for (n, third) in thirds.into_iter().enumerate() {
-            let dir = dir.join(n.to_string());
-            fs::create_dir(&dir).unwrap();
-            let request = request_in(&dir, "result.json");
-            for _ in 0..2 {
-                verification(&noted(&dir, 1), &request).expect_err("a no");
-            }
-            match third {
-                Third::Unsynced => {
-                    recorder::start(Some(1), None);
-                    let unsynced = verification(&noted(&dir, 0), &request);
-                    recorder::take();
-                    ends.push(handed(unsynced.expect_err("a failed sync")).0);
-                }
-                Third::Killed => {
-                    let mut command = noted(&dir, 0);
-                    command[2] = command[2].replace("exit 0", "kill -KILL $$");
-                    let killed = verification(&command, &request);
-                    ends.push(handed(killed.expect_err("a signal's end")).0);
-                }
-                Third::Laid(mark) => {
-                    let attempt = request.runs().join("verify/attempt-3");
-                    fs::create_dir_all(&attempt).unwrap();
-                    fs::write(attempt.join("evidence.md"), "# Evidence\n").unwrap();
-                    fs::write(attempt.join("output.log"), "").unwrap();
-                    if let Some(status) = mark {
-                        fs::write(attempt.join("status"), status).unwrap();
-                    }
-                }
-            }
-            ends.push(verification(&noted(&dir, 0), &request).is_ok());
-        }
-        fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(ends, [true; 6], "tried again, then passed");
-    }
-
-    /// A second request's result published at a run's mark, by a hard link as the result writer
-    /// publishes, keeps its bytes across the run's exit: the runner reserves the mark ahead of the
-    /// start and fills it through its own handle, so the link finds the name taken. Rejects a mark
-    /// written behind the exit by a write that truncates the file at its name (the later round,
-    /// two lanes at critical).
-    #[test]
-    fn a_result_published_at_a_runs_mark_keeps_its_bytes() {
-        let dir = std::env::temp_dir().join(format!("factory-runtime-kept-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let request = request_in(&dir, "result.json");
-        let script = r#"d=$(dirname "$2"); echo other >"$d/b"; ln "$d/b" "$d/status"; exit 1"#;
-        let _ = verification(&["sh", "-c", script, "stage"].map(String::from), &request);
-        let kept = fs::read_to_string(request.runs().join("verify/attempt-1/b"));
-        fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(kept.unwrap(), "other\n");
-    }
-
-    /// `noted`, with the run's mark made unfillable: the command lays a directory at the mark's
-    /// name, which fails a write of the mark by its name, and `unfilled` fails the first sync, the
-    /// mark's through the runner's handle.
-    fn unmarked(dir: &Path, status: u8) -> Vec<String> {
-        let mut command = noted(dir, status);
-        command[2].insert_str(
-            0,
-            r#"d=$(dirname "$2"); rm -f "$d/status"; mkdir "$d/status"; "#,
-        );
-        command
-    }
-
-    fn unfilled<T>(stage: impl FnOnce() -> T) -> T {
-        recorder::start(Some(0), None);
-        let ended = stage();
-        recorder::take();
-        ended
-    }
-
-    /// A run whose mark's fill fails ends as it ran: a third judged no ends the verification at
-    /// once with its reading, an applier that ended at 1 hands on its own failure and is not tried
-    /// again, an install that ended at 3 with evidence ends at once as refused, and an applier
-    /// that ended at 0 with evidence passes. Rejects a fill whose failure is handed on as a
-    /// system error that is tried again (the later round, and the hosted reviewer's thread on a
-    /// refusal tried to the request's deadline).
-    #[test]
-    fn a_run_whose_mark_is_not_filled_ends_as_it_ran() {
-        let dir = std::env::temp_dir().join(format!("factory-runtime-fill-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let request = request_in(&dir, "result.json");
-        for _ in 0..2 {
-            verification(&noted(&dir, 1), &request).expect_err("a no");
-        }
-        let third = unfilled(|| verification(&unmarked(&dir, 1), &request));
-        let failed = unfilled(|| application(&unmarked(&dir, 1), &request, 1));
-        let refused =
-            unfilled(|| run_applier(&unmarked(&dir, 3), &request, INSTALL, "", ACTIVITY_TIMEOUT));
-        let passed = unfilled(|| application(&unmarked(&dir, 0), &request, 2));
-        fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(handed(third.expect_err("a third no")), (false, true));
-        let failed = failed.expect_err("an applier at 1");
-        assert!(
-            format!("{failed:?}").contains("exit status: 1"),
-            "{failed:?}"
-        );
-        assert!(!handed(failed).0, "an applier that started is tried again");
-        let refused = handed(refused.expect_err("a refusal"));
-        assert_eq!(refused, (false, true), "an install that the target refused");
-        assert!(passed.unwrap().ends_with("apply/attempt-2/evidence.md"));
-    }
-
-    /// A run counts as a judged no by what its mark says the runner took, and the count reads that
-    /// evidence again by the stage's rule: evidence that the verifier made unreadable ahead of
-    /// the runner's read, a text file laid at the evidence's path behind an exit with no evidence,
-    /// and evidence left as a link, each three times, judge nothing, and the next verifier runs
-    /// and passes. Rejects a count by the exit code alone with the evidence read through its link,
-    /// which holds the verifier back, ends it over no judgement, or ends at a sync that is tried
-    /// to the request's deadline (the later round).
-    #[test]
-    fn a_run_is_a_judged_no_by_what_its_mark_says_the_runner_took() {
-        let dir = std::env::temp_dir().join(format!("factory-runtime-took-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let scripts = [
-            r#"echo '# E' >"$2"; chmod 000 "$2"; exit 1"#,
-            "exit 1",
-            r#"echo '# E' >"$2.text"; ln -s "$2.text" "$2"; exit 1"#,
-        ];
-        // Where mode 000 binds nothing, as for root, the first is passed over.
-        let probe = dir.join("probe");
-        fs::write(&probe, "").unwrap();
-        fs::set_permissions(&probe, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
-        let binds = fs::File::open(&probe).is_err();
-        let mut ends = Vec::new();
-        for (n, script) in scripts
-            .into_iter()
-            .enumerate()
-            .filter(|(n, _)| *n > 0 || binds)
-        {
-            let dir = dir.join(n.to_string());
-            fs::create_dir(&dir).unwrap();
-            let request = request_in(&dir, "result.json");
-            for k in 1..=3 {
-                let command = ["sh", "-c", script, "stage"].map(String::from);
-                verification(&command, &request).expect_err("no judgement");
-                let evidence = request
-                    .runs()
-                    .join(format!("verify/attempt-{k}/evidence.md"));
-                if n == 1 {
-                    fs::write(evidence, "# Laid\n").unwrap();
-                }
-            }
-            ends.push(verification(&noted(&dir, 0), &request).is_ok());
-        }
-        fs::remove_dir_all(&dir).unwrap();
-        assert!(
-            ends.iter().all(|&end| end),
-            "a later verifier runs and passes: {ends:?}"
-        );
-    }
-
-    /// The scan takes as an attempt only a directory that the runner names: behind a regular file
-    /// at `verify/attempt-1` the verifier starts, and behind a log at `apply/attempt-01/output.log`
-    /// the applier starts, each as attempt 2, past every numbered entry. Rejects a scan that
-    /// takes any entry of a numbered name, behind which the verification is held back and the
-    /// application ends at once over no start (the later round).
-    #[test]
-    fn only_an_attempts_own_directory_reads_as_one() {
-        let dir = std::env::temp_dir().join(format!("factory-runtime-scan-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let request = request_in(&dir, "result.json");
-        fs::create_dir_all(request.runs().join("apply/attempt-01")).unwrap();
-        fs::write(request.runs().join("apply/attempt-01/output.log"), "").unwrap();
-        fs::create_dir_all(request.runs().join(VERIFY)).unwrap();
-        fs::write(request.runs().join("verify/attempt-1"), "").unwrap();
-        let verified = verification(&noted(&dir, 0), &request).map(|read| read.evidence);
-        let applied = application(&noted(&dir, 0), &request, 1);
-        fs::remove_dir_all(&dir).unwrap();
-        assert!(verified.unwrap().ends_with("verify/attempt-2/evidence.md"));
-        assert!(applied.unwrap().ends_with("apply/attempt-2/evidence.md"));
-    }
-
-    /// If the runner cannot read a judged run's `status` or `evidence.md`, the judged-run count
-    /// remains unknown. The runner returns a retryable error with an empty handoff and leaves
-    /// the verifier's start count unchanged.
-    #[test]
-    fn a_judged_run_that_cannot_be_read_holds_the_verifier_back() {
-        use std::os::unix::fs::PermissionsExt;
-        let closed = |path: &Path| {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
-            fs::File::open(path).is_err()
-        };
-        let dir =
-            std::env::temp_dir().join(format!("factory-runtime-unread-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        fs::write(dir.join("probe"), "").unwrap();
-        if !closed(&dir.join("probe")) {
-            fs::remove_dir_all(&dir).unwrap();
-            eprintln!("mode 000 binds nothing here: case passed over");
-            return;
-        }
-        let mut ends = Vec::new();
-        for (n, unread) in ["status", "evidence.md"].into_iter().enumerate() {
-            let dir = dir.join(n.to_string());
-            fs::create_dir(&dir).unwrap();
-            let request = request_in(&dir, "result.json");
-            verification(&noted(&dir, 1), &request).expect_err("a no");
-            closed(&request.runs().join("verify/attempt-1").join(unread));
-            let held = verification(&noted(&dir, 0), &request).expect_err("an unread run");
-            ends.push((handed(held), starts(&dir)));
-        }
-        // When the failed applier's `evidence.md` is unreadable, `application` returns a
-        // non-retryable error with an empty handoff and leaves the applier's start count at 1.
-        let applied = dir.join("apply");
-        fs::create_dir(&applied).unwrap();
-        let request = request_in(&applied, "result.json");
-        application(&noted(&applied, 1), &request, 1).expect_err("a failed applier");
-        closed(&request.runs().join("apply/attempt-1/evidence.md"));
-        let ended = application(&noted(&applied, 0), &request, 1).expect_err("a log stands");
-        ends.push((handed(ended), starts(&applied)));
-        // A log that cannot be looked at, in an attempt's directory that cannot be searched, is
-        // no proof that nothing started: `application` returns a retryable error and starts
-        // nothing. Rejects a look that takes such a log for none, behind which a second applier
-        // starts.
-        let attempt = request.runs().join("apply/attempt-1");
-        closed(&attempt);
-        let unseen = application(&noted(&applied, 0), &request, 1);
-        fs::set_permissions(&attempt, fs::Permissions::from_mode(0o700)).unwrap();
-        ends.push((handed(unseen.expect_err("a log unseen")), starts(&applied)));
-        fs::remove_dir_all(&dir).unwrap();
-        let expected = [
-            ((true, false), 1),
-            ((true, false), 1),
-            ((false, false), 1),
-            ((true, false), 1),
-        ];
-        assert_eq!(ends, expected);
-    }
-
     /// A publication's two kinds of error and the reader's refusal: an entry that stands and a
     /// refused field end at once, a system error is tried again. Rejects an end that no retry
     /// cures tried again until its bound (issue 36's row C4).
@@ -1108,7 +768,12 @@ mod tests {
             let request = request_in(&dir, beside.join("result.json").to_str().unwrap());
             let ran = match stage {
                 APPLY => application(&noted(&dir, 0), &request, 1).map(|_| ()),
-                _ => verification(&noted(&dir, 0), &request).map(|_| ()),
+                _ => {
+                    let instruction = verifier_instruction(&request);
+                    let command = noted(&dir, 0);
+                    let limit = ACTIVITY_TIMEOUT;
+                    run_stage(&command, &request, VERIFY, &instruction, limit, reading).map(|_| ())
+                }
             };
             ends.push((ran.map_err(|e| handed(e).0), starts(&dir)));
         }

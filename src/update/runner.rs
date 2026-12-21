@@ -17,15 +17,12 @@ use rustix::io::Errno;
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 
 use super::instruction::stated_authority;
-use super::{sync, Durable, FormatError};
 use crate::connection::{ADDRESS_VAR, NAMESPACE_VAR};
 
 const ATTEMPT: &str = "attempt-";
 const INSTRUCTION: &str = "instruction.md";
 const EVIDENCE: &str = "evidence.md";
 const OUTPUT: &str = "output.log";
-/// The mark of a run: created empty ahead of the start, filled behind its wait with its exit code and whether the runner took its evidence.
-const STATUS: &str = "status";
 
 /// How many of the process's last lines of output a failure carries.
 const OUTPUT_LINES: usize = 20;
@@ -80,19 +77,14 @@ pub struct Failure {
     pub output: String,
     /// The absolute path of `output.log` in the attempt's directory, which keeps the whole output.
     pub log: PathBuf,
-    /// The failed write or sync of the run's mark, which leaves the mark empty; `None` where both passed.
-    pub unmarked: Option<String>,
 }
 
-/// The run's end and no line of its output: the status, evidence that was not written, and an unfilled mark.
+/// The run's end and no line of its output: the status, and evidence that was not written.
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "the process ended with {}", self.status)?;
         if !self.evidence_written {
             f.write_str(" and wrote no evidence")?;
-        }
-        if let Some(error) = &self.unmarked {
-            write!(f, "; its mark was not filled: {error}")?;
         }
         Ok(())
     }
@@ -146,15 +138,8 @@ impl std::error::Error for RunError {}
 /// directories stay after the run: bounding and removing them are the caller's. The runner
 /// creates `output.log` last ahead of the start: where the start fails for want of a resource
 /// it removes the log, and for any other cause it writes there the program's name and why, so
-/// a log that stands names an attempt whose command started or cannot start. Ahead of the log it
-/// creates the run's mark `status`, empty, and fails where an entry stands at that name; it
-/// removes the mark where the start fails. Behind the wait for a command that ended by itself, it
-/// fills the mark through the handle that created it with the exit code, or `signal`, and
-/// `evidence` where the evidence is a regular file, its last link not followed, that holds text,
-/// else `none`, and syncs it. A fill that fails leaves the run's end as it was: a failure carries
-/// it in [`Failure::unmarked`], and a pass returns its evidence. A stopped run's mark stays empty.
-/// The runner
-/// syncs none of the attempt's other files or directories; making the evidence durable is the
+/// a log that stands names an attempt whose command started or cannot start. The runner
+/// syncs none of the attempt's files or directories; making the evidence durable is the
 /// caller's as well, ahead of the return of the activity that reports it. The run
 /// passes where the process ends at status 0 and the evidence file holds text. The runner reads
 /// the evidence file to its end to judge that, 64 KiB at a time, so the file's size bounds
@@ -209,8 +194,6 @@ pub fn run<S: AsRef<OsStr>>(
     File::create_new(&instruction_path)
         .and_then(|mut file| file.write_all(instruction.as_bytes()))
         .map_err(RunError::Io)?;
-    let mark_path = attempt.join(STATUS);
-    let mut mark = File::create_new(&mark_path).map_err(RunError::Io)?;
     let output = OpenOptions::new()
         .append(true)
         .create_new(true)
@@ -231,29 +214,13 @@ pub fn run<S: AsRef<OsStr>>(
     });
     let mut child = match spawned {
         Ok(child) => child,
-        Err(error) => {
-            let _ = fs::remove_file(&mark_path);
-            return Err(unstarted(output, &output_path, program.as_ref(), error));
-        }
+        Err(error) => return Err(unstarted(output, &output_path, program.as_ref(), error)),
     };
     let (status, stopped) = wait_within(&mut child, limit).map_err(RunError::Io)?;
     if stopped {
         return Err(RunError::Stopped { limit });
     }
-    let code = status
-        .code()
-        .map_or("signal".to_owned(), |code| code.to_string());
-    let taken = taken(&evidence).unwrap_or(false);
-    let evidence_written = taken || holds_text(&evidence);
-    let taken = if taken { "evidence" } else { "none" };
-    let unmarked = writeln!(mark, "{code} {taken}")
-        .map_err(|e| FormatError::io(&mark_path, e))
-        .and_then(|()| {
-            sync(Durable::File {
-                path: &mark_path,
-                handle: Some(&mark),
-            })
-        });
+    let evidence_written = holds_text(&evidence);
     if status.success() && evidence_written {
         Ok(evidence)
     } else {
@@ -263,7 +230,6 @@ pub fn run<S: AsRef<OsStr>>(
             evidence_written,
             output: tail(&output_path),
             log: output_path,
-            unmarked: unmarked.err().map(|e| e.to_string()),
         }))
     }
 }
@@ -372,30 +338,13 @@ fn number(name: &OsStr) -> Option<u64> {
     name.to_str()?.strip_prefix(ATTEMPT)?.parse().ok()
 }
 
-/// The output log marks an attempted start; [`Attempt::judged`] reads the run's judgement on
-/// demand.
+/// The output log marks an attempted start.
 pub(crate) struct Attempt {
     pub log: Option<PathBuf>,
     dir: PathBuf,
 }
 
 impl Attempt {
-    /// `judged` returns the evidence path where the run judged no: its mark, a regular file,
-    /// reads an exit code above 0 and `evidence`, and the evidence, read again, is taken by the
-    /// stage's rule. An empty mark, or one that reads otherwise, is a run whose end is not known.
-    pub(crate) fn judged(&self) -> io::Result<Option<PathBuf>> {
-        let mark = self.dir.join(STATUS);
-        let filled = match fs::symlink_metadata(&mark) {
-            Ok(entry) if entry.is_file() => fs::read(&mark)?,
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-            _ => return Ok(None),
-        };
-        let code = filled.strip_suffix(b" evidence\n");
-        let code = code.and_then(|code| std::str::from_utf8(code).ok()?.parse::<i32>().ok());
-        let evidence = self.dir.join(EVIDENCE);
-        Ok((code > Some(0) && taken(&evidence)?).then_some(evidence))
-    }
-
     /// The authority version that the attempt's instruction states in its list item
     /// `- authority: <n>`; none where it states none there, or no instruction stands.
     pub(crate) fn authority(&self) -> io::Result<Option<u64>> {
@@ -442,37 +391,16 @@ pub(crate) fn attempts(dir: &Path) -> io::Result<Vec<Attempt>> {
 /// a control character or a default ignorable code point. The regular-file check precedes the
 /// open, so evidence validation skips pipes and devices before opening them.
 fn holds_text(path: &Path) -> bool {
-    text(path).unwrap_or(false)
-}
-
-/// Whether `path` is evidence by the stage's rule: a regular file, its last link not followed,
-/// that holds text by [`text`]'s predicate.
-fn taken(path: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(entry) if !entry.is_file() => Ok(false),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        looked => looked.and_then(|_| text(path)),
-    }
-}
-
-/// `text` applies the [`holds_text`] predicate and propagates I/O errors with one exception: a
-/// missing entry reads as no text.
-fn text(path: &Path) -> io::Result<bool> {
-    let entry = match fs::metadata(path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
-        entry => entry?,
-    };
-    if !entry.is_file() {
-        return Ok(false);
-    }
-    reads_as_text(File::open(path)?, entry.len())
+    fs::metadata(path).is_ok_and(|entry| {
+        entry.is_file() && File::open(path).is_ok_and(|file| reads_as_text(file, entry.len()))
+    })
 }
 
 /// Whether `file`, of `length` bytes when the runner looked, is UTF-8 text to its end and
 /// holds a visible character. The file is read through one buffer of at most `EVIDENCE_BYTES`,
 /// so its size is no bound on the runner's memory, and each part is judged once: the bytes of
 /// a character that the end of a part cuts wait for the next part.
-fn reads_as_text(mut file: File, length: u64) -> io::Result<bool> {
+fn reads_as_text(mut file: File, length: u64) -> bool {
     let size = usize::try_from(length).unwrap_or(EVIDENCE_BYTES);
     let mut buffer = vec![0; size.clamp(EVIDENCE_BYTES / 16, EVIDENCE_BYTES)];
     // How many bytes at the buffer's start wait for the rest of their character.
@@ -480,14 +408,14 @@ fn reads_as_text(mut file: File, length: u64) -> io::Result<bool> {
     let mut seen = false;
     loop {
         let filled = match file.read(&mut buffer[held..]) {
-            Ok(0) => return Ok(seen && held == 0),
+            Ok(0) => return seen && held == 0,
             Ok(read) => held + read,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
+            Err(_) => return false,
         };
         let whole = whole_characters(&buffer[..filled]);
         let Ok(text) = std::str::from_utf8(&buffer[..whole]) else {
-            return Ok(false);
+            return false;
         };
         seen = seen || text.chars().any(visible);
         buffer.copy_within(whole..filled, 0);
