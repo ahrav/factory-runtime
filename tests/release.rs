@@ -315,26 +315,40 @@ fn table(tree: &Path, at: &str) -> Result<Vec<Vec<String>>, String> {
         .collect())
 }
 /// The text under the line `## <heading>`, up to the next heading of that level, where it stands.
+/// A line inside a fenced code block, between two lines that begin with three backquotes or three
+/// tildes, is no heading.
 fn section(text: &str, heading: &str) -> Option<String> {
     let line = format!("## {heading}");
-    let mut lines = text.lines().skip_while(|each| *each != line);
-    lines.next()?;
-    Some(
-        lines
-            .take_while(|each| !each.starts_with("## "))
-            .collect::<Vec<_>>()
-            .join("\n"),
-    )
+    let (mut fenced, mut found) = (false, None::<Vec<&str>>);
+    for each in text.lines() {
+        let is_heading = !fenced && each.starts_with("## ");
+        fenced ^= each.trim_start().starts_with("```") || each.trim_start().starts_with("~~~");
+        match &mut found {
+            Some(_) if is_heading => break,
+            Some(lines) => lines.push(each),
+            None if is_heading && each == line => found = Some(Vec::new()),
+            None => {}
+        }
+    }
+    found.map(|lines| lines.join("\n"))
 }
 
-/// `words` treats whitespace, quotation marks, brackets, Markdown emphasis (`*`), and `:`, `=`,
-/// `,`, `;`, and `|` as token boundaries, and trims every trailing `.`, `!`, or `?` from each
-/// word.
+/// `words` treats whitespace, quotation marks, brackets, and `:`, `=`, `,`, `;`, and `|` as token
+/// boundaries. It trims Markdown emphasis (`*`, `_`) and typographic quotes at a word's two ends,
+/// and every trailing `.`, `!`, or `?`; `*` and typographic quotes also split a word that does not
+/// begin with `/`, and nothing splits a word at `_`.
 fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| {
-        c.is_whitespace() || "`'\"\u{201c}\u{201d}\u{2018}\u{2019}()[]{}<>*:=,;|".contains(c)
-    })
-    .map(|word| word.trim_end_matches(['.', '!', '?']))
+    let edge = |c: char| "*_\u{201c}\u{201d}\u{2018}\u{2019}".contains(c);
+    text.split(|c: char| c.is_whitespace() || "`'\"()[]{}<>:=,;|".contains(c))
+        .map(move |piece| piece.trim_start_matches(edge))
+        .flat_map(move |piece| {
+            let path = piece.starts_with('/');
+            piece.split(move |c: char| !path && c != '_' && edge(c))
+        })
+        .map(move |word| {
+            word.trim_start_matches(edge)
+                .trim_end_matches(|c: char| edge(c) || ".!?".contains(c))
+        })
 }
 
 /// `first_version` treats the first word of `text` starting with an ASCII digit, after one
@@ -346,11 +360,12 @@ fn first_version(text: &str) -> Option<&str> {
         .find(|word| word.starts_with(|c: char| c.is_ascii_digit()))
 }
 
-/// `first_commit` reads the first run of 40 lower-case hex digits between characters that are
-/// not ASCII alphanumeric, so an id in a link or in rev syntax counts.
+/// `first_commit` reads the first run of 40 hex digits, in either case, between characters that
+/// are not ASCII alphanumeric, so an id in a link or in rev syntax counts, and one in upper case
+/// is read and fails a row's lower-case id.
 fn first_commit(text: &str) -> Option<&str> {
     text.split(|c: char| !c.is_ascii_alphanumeric())
-        .find(|piece| is_hex(piece, 40))
+        .find(|piece| piece.len() == 40 && piece.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// `private_paths` returns the absolute paths among the words of `text` with a slash-delimited
@@ -375,7 +390,9 @@ fn private_paths(text: &str) -> Vec<&str> {
 }
 
 /// `url_rest` recognizes a URL token by exactly two leading slashes immediately after a scheme's
-/// `:` in `text`; `private_paths` checks the tokens of the scheme `file`, in any case, as paths.
+/// `:` in `text`: a scheme that begins with an ASCII letter, with no `/` and no `=` ahead of it
+/// in its whitespace-delimited word. `private_paths` checks the tokens of the scheme `file`, in
+/// any case, as paths.
 fn url_rest(text: &str, word: &str) -> bool {
     let ahead = text
         .substr_range(word)
@@ -383,13 +400,16 @@ fn url_rest(text: &str, word: &str) -> bool {
     let Some(ahead) = ahead.strip_suffix(':') else {
         return false;
     };
+    let ahead = ahead.rsplit(char::is_whitespace).next().unwrap_or("");
     let scheme = ahead
         .rsplit(|c: char| !(c.is_ascii_alphanumeric() || "+-.".contains(c)))
         .next()
         .unwrap_or("");
+    let before = &ahead[..ahead.len() - scheme.len()];
     word.starts_with("//")
         && !word.starts_with("///")
-        && !scheme.is_empty()
+        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && !before.contains(['/', '='])
         && !scheme.eq_ignore_ascii_case("file")
 }
 
@@ -406,12 +426,17 @@ fn record_faults(tree: &Path, at: &str, record: &str, version: &str, commit: &st
     let Ok(text) = fs::read_to_string(&path) else {
         return vec![format!("{at}/{record} does not read as text")];
     };
-    let sections = HEADINGS.map(|heading| section(&text, heading));
+    text_faults(&text, &format!("{at}/{record}"), version, commit)
+}
+
+/// `text_faults` validates the text of the record `name` against its row's version and commit.
+fn text_faults(text: &str, name: &str, version: &str, commit: &str) -> Vec<String> {
+    let sections = HEADINGS.map(|heading| section(text, heading));
     let mut faults: Vec<String> = HEADINGS
         .iter()
         .zip(&sections)
         .filter(|(_, found)| found.is_none())
-        .map(|(heading, _)| format!("{at}/{record} lacks the heading \"## {heading}\""))
+        .map(|(heading, _)| format!("{name} lacks the heading \"## {heading}\""))
         .collect();
     let [release, run, ..] = &sections;
     if release
@@ -419,7 +444,7 @@ fn record_faults(tree: &Path, at: &str, record: &str, version: &str, commit: &st
         .is_some_and(|text| first_version(text) != Some(version))
     {
         faults.push(format!(
-            "{at}/{record}: the first version under Release is not {version}"
+            "{name}: the first version under Release is not {version}"
         ));
     }
     if run
@@ -427,12 +452,12 @@ fn record_faults(tree: &Path, at: &str, record: &str, version: &str, commit: &st
         .is_some_and(|text| first_commit(text) != Some(commit))
     {
         faults.push(format!(
-            "{at}/{record}: the first commit under Run is not {commit}"
+            "{name}: the first commit under Run is not {commit}"
         ));
     }
-    for private in private_paths(&text) {
+    for private in private_paths(text) {
         faults.push(format!(
-            "{at}/{record} holds {private:?}, a path under a home or a temporary directory"
+            "{name} holds {private:?}, a path under a home or a temporary directory"
         ));
     }
     faults
@@ -571,6 +596,10 @@ fn a_records_readers_find_its_private_paths_and_its_first_version_and_commit() {
         "Built in _/home/ada/x_.",
         "cc @/tmp/x/linker-arguments",
         "+/home/ada/x",
+        "PATH=/usr/bin://tmp/build",
+        "Run 1://tmp/release-check",
+        "/mnt/a*b/tmp/cargo",
+        "/mnt/a\u{2019}b/tmp/cargo",
     ] {
         assert_eq!(
             private_paths(text).len(),
@@ -607,4 +636,28 @@ fn a_records_readers_find_its_private_paths_and_its_first_version_and_commit() {
         Some("0.2.0")
     );
     assert_eq!(first_version("v, the version"), None);
+    // A record of the five headings, whose row names version 0.1.0 and the commit `row`.
+    let row = "c".repeat(40);
+    let record = |release: &str, run: &str, commands: &str| {
+        format!(
+            "## Release\n{release}\n## Run\n{run}\n## Commands\n{commands}\n## Run it again\n\
+             ## What this record does not show\n"
+        )
+    };
+    let fenced = format!(
+        "## Release\nv0.1.0\n## Commands\n```\n## Run\n{row}\n```\n## Run\n{release} {row}\n\
+         ## Run it again\n## What this record does not show\n"
+    );
+    let upper = format!("{}, then {row}", "D".repeat(40));
+    let faults = |text: &str| text_faults(text, "checks.md", "0.1.0", &row);
+    assert_eq!(faults(&record("v0.1.0", &row, "")), Vec::<String>::new());
+    for text in [
+        record("__v0.2.0__, after v0.1.0", &row, ""),
+        record("v0.1.0", &format!("__{release}__, then {row}"), ""),
+        record("v0.1.0", &row, "Built in __/tmp__."),
+        record("v0.1.0", &upper, ""),
+        fenced,
+    ] {
+        assert_eq!(faults(&text).len(), 1, "{text:?} fails the record once");
+    }
 }
