@@ -68,7 +68,10 @@ it starts the scripts in its own working directory. It splits each command into 
 space, so a script is named by a path free of blanks. On SIGTERM or SIGINT it takes no new task,
 waits for the scripts it runs, reports them and ends at status 0. A worker that ends by another
 cause than SIGTERM or SIGINT starts nothing again by itself: until a worker of the namespace runs,
-the update stays open. `request` starts the update and waits for its end, no longer than the
+the update stays open. A worker that waits outlives a restart of the server and polls again by
+itself, but an application that ends while the server is away is lost to it; a `request` whose
+wait meets the server's absence ends at status 3, the outcome not known, with the line that
+names `record`. `request` starts the update and waits for its end, no longer than the
 request's deadline and 12 seconds more; an update whose history the engine's limit ended has no
 reply (issue 127). It refuses, ahead of any start, a request file whose text is larger than
 196,608 bytes (192 KiB) of UTF-8, since each carried form escapes the text again and the engine
