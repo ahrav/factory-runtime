@@ -620,14 +620,23 @@ fn a_failed_look_at_the_stored_version_fails_with_nothing_written() {
     let (dir, request) = shipped_request();
     act(&dir, &install_instruction(&request, 2), "install").expect("the install passes");
     let bin = stub(&dir, "ls", "#!/bin/sh\nexit 1\n");
-    let failure = failure(run(
+    let failed = failure(run(
         &script_with(&bin, &[], &example("apply.sh")),
         &applier_instruction(&request, 1),
         &dir.path().join("apply"),
     ));
-    assert_eq!(failure.status.code(), Some(1));
-    assert!(!failure.evidence.exists());
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(!failed.evidence.exists());
     assert_eq!(dashboard(&dir), DASHBOARD);
+    assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
+    // A caller's quoting of names in the listing hides no stored version.
+    let quoted = [("QUOTING_STYLE", Path::new("c"))];
+    let refused = failure(run(
+        &script_with(&dir.path().join("none"), &quoted, &example("apply.sh")),
+        &applier_instruction(&request, 1),
+        &dir.path().join("apply-quoted"),
+    ));
+    assert_eq!(refused.status.code(), Some(3));
     assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
 }
 

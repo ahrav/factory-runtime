@@ -77,9 +77,9 @@ flock 9
 
 # The stored version is read where a listing of the target names it, and a failed listing or
 # read fails the applier with nothing written: no failed look reads as version 0 (panel round 2,
-# C34).
+# C34). The listing quotes no name, whatever QUOTING_STYLE the caller's environment holds.
 store_file=$target/$id.authority
-names=$(ls -A -- "$target")
+names=$(QUOTING_STYLE=literal ls -A -- "$target") || exit 1
 stored=0
 case "
 $names
