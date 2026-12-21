@@ -1,0 +1,657 @@
+//! The allocation's record, with no stack: its change, its tells and its read-out (D1, D3 and D7
+//! of the specification of scaling). Each expected record and text is written here by hand from
+//! the ticket, and the tells are read in every order.
+//!
+//! Group 1, the change: from an empty record a change that expects 0 takes version 1 with its
+//! limits and one entry of `versions`; of two changes that expect one version, in one task or in
+//! two, the first read is taken; a change that expects another version, or whose text the
+//! limits' reader refuses, changes nothing; the earlier limits sent again take a higher version;
+//! a change leaves every summary as it stood. Rejects two changes that expect one version both
+//! raising it, a version that falls, and a change that moves a duty.
+//!
+//! Group 2, the tells: each order of three tells of one duty leaves the summary of the greatest
+//! `authority_version`, then `number`, and one read twice counts once; a closed summary drops its
+//! duty; a task at or behind a duty's `closes_by` drops it with no tell, and a tell read behind
+//! the closing one stands until that task. Rejects the last tell read winning, a tell read twice
+//! counted twice, an overdue or closed duty counted, and a record that grows with closed duties,
+//! repeated tells or refused changes.
+//!
+//! Group 3, the read-out: a record of two keys and three holders, with duties under each of the
+//! four words, reads as a text written by hand; its counts are a tally, written by hand, of the
+//! told summaries, most of them made from real records of a duty. Rejects a count that differs
+//! from the tally, a text that depends on the order of arrival, and a field that holds nothing.
+//!
+//! Group 4, what stands, is the duty's own tests, which this file leaves as they are.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use factory_runtime::allocation::record::{self, Event, Record};
+use factory_runtime::allocation::Limit;
+use factory_runtime::update::record::{self as duty, Acted, Summary, WorkState};
+use factory_runtime::update::{Request, RequestFile};
+
+/// The limits' file's path; its `instructions`, `leads`, read against its directory.
+const PATH: &str = "/factory/limits.json";
+const INSTRUCTIONS: &str = "/factory/leads";
+/// The duties' acceptance is at 0 and their `closes_by` at this many seconds behind it.
+const CLOSES: u64 = 600;
+
+/// The moment `seconds` behind 2027-01-01T00:00:00Z.
+fn at(seconds: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_798_761_600 + seconds)
+}
+
+/// A limits' file of these keys, each with its three bounds.
+fn file(entries: &[(&str, &str, u64, u64, u64)]) -> String {
+    let entries: Vec<_> = (entries.iter())
+        .map(|(scope, responsibility, leads, held, spare)| {
+            format!(
+                r#"{{"scope": "{scope}", "responsibility": "{responsibility}",
+                "leads_at_most": {leads}, "held_at_most": {held}, "spare_seconds": {spare}}}"#
+            )
+        })
+        .collect();
+    let entries = entries.join(", ");
+    format!(r#"{{"version": 0, "instructions": "leads", "limits": [{entries}]}}"#)
+}
+
+/// The two files of group 1, each of the one key `reports`, `board`, and one the reader refuses
+/// by its `version`.
+fn first() -> String {
+    file(&[("reports", "board", 3, 2, 600)])
+}
+
+fn second() -> String {
+    file(&[("reports", "board", 5, 4, 60)])
+}
+
+fn refused() -> String {
+    first().replacen("\"version\": 0", "\"version\": 1", 1)
+}
+
+fn change(text: &str, expect: u64) -> Event {
+    change_at(PATH, text, expect)
+}
+
+fn change_at(path: &str, text: &str, expect: u64) -> Event {
+    Event::Change {
+        path: path.to_owned(),
+        text: text.to_owned(),
+        expect,
+    }
+}
+
+/// The key `reports`, `board` with these bounds, as group 1 writes the standing limits by hand.
+fn standing(leads_at_most: u64, held_at_most: u64, spare_seconds: u64) -> Vec<(String, Limit)> {
+    let limit = Limit {
+        leads_at_most,
+        held_at_most,
+        spare_seconds,
+    };
+    vec![("reports/board".to_owned(), limit)]
+}
+
+/// The record's standing limits, each key as `<scope>/<responsibility>`, with the directory.
+fn limits_of(record: &Record) -> Option<(String, Vec<(String, Limit)>)> {
+    let limits = record.requested()?;
+    let entries = limits.entries();
+    let entries = entries
+        .map(|((scope, responsibility), limit)| (format!("{scope}/{responsibility}"), *limit));
+    let directory = limits.instructions().to_str()?.to_owned();
+    Some((directory, entries.collect()))
+}
+
+/// A summary written by hand: the duty `request` of the key `reports`, `board`, as its
+/// `number`th tell, under `version` and with this holder and work state; a closed one where the
+/// work state is none.
+fn told(
+    request: &str,
+    number: u64,
+    version: u64,
+    holder: Option<&str>,
+    work_state: Option<WorkState>,
+) -> Summary {
+    Summary {
+        request: request.to_owned(),
+        number,
+        scope: "reports".to_owned(),
+        responsibility: "board".to_owned(),
+        accepted_at: at(0),
+        closes_by: at(CLOSES),
+        holder: holder.map(str::to_owned),
+        authority_version: version,
+        cause: Some(if version == 1 { "accepted" } else { "transfer" }.to_owned()),
+        successor: Some("lin".to_owned()),
+        state: if work_state.is_some() {
+            "held"
+        } else {
+            "closed"
+        }
+        .to_owned(),
+        work_state,
+        may_move: false,
+    }
+}
+
+fn tell(summary: &Summary) -> Event {
+    Event::Tell(summary.clone())
+}
+
+/// The record behind `events`, each in a task of its own, the `k`th at `at(k + 1)`.
+fn read(events: &[Event]) -> Record {
+    let tasks = events.iter().zip(1..);
+    tasks.fold(Record::default(), |record, (event, k)| {
+        record::task(record, vec![event.clone()], at(k))
+    })
+}
+
+fn duties(record: &Record) -> Vec<Summary> {
+    record.duties().cloned().collect()
+}
+
+/// Group 1: an empty record stands at version 0 with no limits, no version and no duty, and a
+/// change that expects 0 takes version 1 at its task's moment, with the file's limits.
+#[test]
+fn a_change_that_expects_the_standing_version_takes_the_next_one() {
+    let empty = Record::default();
+    assert_eq!(empty.allocation_version(), 0);
+    assert_eq!(empty.versions(), &[]);
+    assert_eq!(limits_of(&empty), None);
+    assert_eq!(duties(&empty), []);
+
+    let changed = record::transition(empty, &change(&first(), 0), at(5));
+    assert_eq!(changed.allocation_version(), 1);
+    assert_eq!(changed.versions(), &[(1, at(5))]);
+    let limits = (INSTRUCTIONS.to_owned(), standing(3, 2, 600));
+    assert_eq!(limits_of(&changed), Some(limits));
+    assert_eq!(duties(&changed), []);
+}
+
+/// Group 1: of two changes with different limits that expect one version, the first read is
+/// taken and the second changes nothing, in one task in either order and in two tasks. Rejects a
+/// change taken with no compare, and the last change of a task winning.
+#[test]
+fn of_two_changes_that_expect_one_version_the_first_read_is_taken() {
+    let (first, second) = (change(&first(), 0), change(&second(), 0));
+    for (events, limits) in [
+        (vec![first.clone(), second.clone()], standing(3, 2, 600)),
+        (vec![second.clone(), first.clone()], standing(5, 4, 60)),
+    ] {
+        let taken = record::task(Record::default(), events, at(5));
+        assert_eq!(taken.allocation_version(), 1);
+        assert_eq!(taken.versions(), &[(1, at(5))]);
+        assert_eq!(limits_of(&taken), Some((INSTRUCTIONS.to_owned(), limits)));
+    }
+    let once = read(std::slice::from_ref(&first));
+    assert_eq!(read(&[first, second]), once);
+    assert_eq!(once.versions(), &[(1, at(1))]);
+}
+
+/// Group 1: a change that expects a lower or a higher version than the standing one, and one
+/// whose text or path the limits' reader refuses, leave the record equal, also an empty one.
+#[test]
+fn a_change_that_expects_another_version_or_is_refused_changes_nothing() {
+    let standing = read(&[change(&first(), 0), change(&second(), 1)]);
+    assert_eq!(standing.allocation_version(), 2);
+    let twice = file(&[
+        ("reports", "board", 1, 1, 0),
+        ("reports", "board", 5, 4, 60),
+    ]);
+    for event in [
+        change(&first(), 0),
+        change(&first(), 1),
+        change(&first(), 3),
+        change(&first(), u64::MAX),
+        change(&refused(), 2),
+        change(&twice, 2),
+        change("", 2),
+        change_at("limits.json", &first(), 2),
+    ] {
+        assert_eq!(
+            record::transition(standing.clone(), &event, at(9)),
+            standing
+        );
+    }
+    for event in [change(&first(), 1), change(&refused(), 0)] {
+        let empty = Record::default();
+        assert_eq!(record::transition(empty, &event, at(9)), Record::default());
+    }
+}
+
+/// Group 1: the earlier limits sent again under the standing version take a higher version, and
+/// `versions` keeps each number with its task's moment. Rejects a rollback that lowers the
+/// version.
+#[test]
+fn the_earlier_limits_sent_again_take_a_higher_version() {
+    let back = read(&[
+        change(&first(), 0),
+        change(&second(), 1),
+        change(&first(), 2),
+    ]);
+    assert_eq!(back.allocation_version(), 3);
+    assert_eq!(back.versions(), &[(1, at(1)), (2, at(2)), (3, at(3))]);
+    let limits = (INSTRUCTIONS.to_owned(), standing(3, 2, 600));
+    assert_eq!(limits_of(&back), Some(limits));
+}
+
+/// Group 1: a change, taken or refused, leaves every summary as it stood. Rejects a change that
+/// moves or drops a duty in its own step.
+#[test]
+fn a_change_leaves_every_summary_as_it_stood() {
+    let ada = told("board-1", 2, 1, Some("ada"), Some(WorkState::Idle));
+    let lin = told("board-2", 1, 2, Some("lin"), Some(WorkState::Blocked));
+    let told = read(&[tell(&ada), tell(&lin)]);
+    for event in [change(&first(), 0), change(&first(), 4)] {
+        let changed = record::task(told.clone(), vec![event], at(9));
+        assert_eq!(duties(&changed), [ada.clone(), lin.clone()]);
+    }
+}
+
+/// Group 1, over every sequence of three changes, each of the two files or the refused one and
+/// expecting 0 to 3: each change raises the version by one exactly where it expects the standing
+/// version and its file is read, and else changes nothing; `versions` holds one entry a version
+/// taken, and the limits are the last taken file's. Rejects a version that falls or skips.
+#[test]
+fn the_version_rises_by_one_at_a_taken_change_alone() {
+    let files = [
+        (first(), Some(standing(3, 2, 600))),
+        (second(), Some(standing(5, 4, 60))),
+        (refused(), None),
+    ];
+    let changes: Vec<_> = (files.iter())
+        .flat_map(|file| (0..4).map(move |expect| (file, expect)))
+        .collect();
+    for a in &changes {
+        for b in &changes {
+            for c in &changes {
+                let (mut record, mut version, mut limits) = (Record::default(), 0, None);
+                for (k, ((text, read), expect)) in [a, b, c].into_iter().enumerate() {
+                    if *expect == version && read.is_some() {
+                        version += 1;
+                        limits = read.clone();
+                    }
+                    record = record::transition(record, &change(text, *expect), at(k as u64));
+                    assert_eq!(record.allocation_version(), version);
+                    assert_eq!(record.versions().len() as u64, version);
+                    let directory = |limits| (INSTRUCTIONS.to_owned(), limits);
+                    assert_eq!(limits_of(&record), limits.clone().map(directory));
+                }
+            }
+        }
+    }
+}
+
+/// The six orders of three things.
+const ORDERS: [[usize; 3]; 6] = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+];
+
+/// Group 2: three tells of one duty, read in each of their six orders, each in a task of its own
+/// and all in one task, and again with each tell read twice, leave the summary of the greatest
+/// `authority_version`, then `number`; a greater version wins over a greater number. Rejects the
+/// last tell read winning, a tell read twice counted twice, and an order by `number` alone.
+#[test]
+fn each_order_of_three_tells_leaves_the_greatest_version_then_number() {
+    let tells = [
+        told("board-1", 1, 1, Some("ada"), Some(WorkState::Queued)),
+        told("board-1", 2, 1, Some("ada"), Some(WorkState::Idle)),
+        told("board-1", 3, 2, Some("lin"), Some(WorkState::Active)),
+    ];
+    for order in ORDERS {
+        let once: Vec<_> = order.iter().map(|&k| tell(&tells[k])).collect();
+        let twice: Vec<_> = once.iter().flat_map(|e| [e.clone(), e.clone()]).collect();
+        for events in [once, twice] {
+            let apart = read(&events);
+            assert_eq!(duties(&apart), [tells[2].clone()]);
+            let together = record::task(Record::default(), events, at(1));
+            assert_eq!(duties(&together), [tells[2].clone()]);
+        }
+    }
+    let by_number = told("board-1", 3, 1, Some("ada"), Some(WorkState::Idle));
+    let by_version = told("board-1", 2, 2, Some("lin"), Some(WorkState::Queued));
+    for events in [
+        [tell(&by_number), tell(&by_version)],
+        [tell(&by_version), tell(&by_number)],
+    ] {
+        assert_eq!(duties(&read(&events)), vec![by_version.clone()]);
+    }
+}
+
+/// Group 2: a closed summary drops its duty, whatever its numbers, and leaves every other duty
+/// as it stood. Rejects a closed duty counted.
+#[test]
+fn a_closed_summary_drops_its_duty() {
+    let open = told("board-1", 2, 1, Some("ada"), Some(WorkState::Idle));
+    let other = told("board-2", 1, 1, Some("ada"), Some(WorkState::Queued));
+    let closed = told("board-1", 3, 1, Some("ada"), None);
+    assert_eq!(closed.state, "closed");
+    let record = read(&[tell(&open), tell(&other), tell(&closed)]);
+    assert_eq!(duties(&record), vec![other]);
+    let at_once = record::task(Record::default(), vec![tell(&open), tell(&closed)], at(1));
+    assert_eq!(at_once, Record::default());
+}
+
+/// Group 2: a task at or behind a duty's `closes_by` drops it with no tell read, and a tell read
+/// in such a task does not stand; one a millisecond ahead of it keeps it. Rejects an overdue duty
+/// counted.
+#[test]
+fn a_task_at_a_duty_closes_by_drops_it_with_no_tell() {
+    let open = told("board-1", 1, 1, Some("ada"), Some(WorkState::Idle));
+    let told = read(&[tell(&open)]);
+    let ahead = at(CLOSES) - Duration::from_millis(1);
+    assert_eq!(
+        duties(&record::task(told.clone(), vec![], ahead)),
+        vec![open.clone()]
+    );
+    for overdue in [at(CLOSES), at(CLOSES + 1)] {
+        assert_eq!(
+            record::task(told.clone(), vec![], overdue),
+            Record::default()
+        );
+        let late = record::task(Record::default(), vec![tell(&open)], overdue);
+        assert_eq!(late, Record::default());
+        let one = record::transition(Record::default(), &tell(&open), overdue);
+        assert_eq!(one, Record::default());
+    }
+}
+
+/// Group 2: an earlier tell read behind its duty's closing one stands, as a close keeps no
+/// numbers, until the first task at or behind the duty's `closes_by`, and no longer. Rejects a
+/// duty that a late tell keeps past its deadline.
+#[test]
+fn a_tell_read_behind_the_closing_one_stands_until_closes_by() {
+    let early = told("board-1", 1, 1, Some("ada"), Some(WorkState::Queued));
+    let later = told("board-1", 2, 1, Some("ada"), Some(WorkState::Idle));
+    let closed = told("board-1", 3, 1, Some("ada"), None);
+    let behind = read(&[tell(&later), tell(&closed), tell(&early)]);
+    assert_eq!(duties(&behind), [early]);
+    let ahead = at(CLOSES) - Duration::from_millis(1);
+    assert_eq!(record::task(behind.clone(), vec![], ahead), behind);
+    assert_eq!(record::task(behind, vec![], at(CLOSES)), Record::default());
+}
+
+/// Group 2: a record that read closed duties, tells repeated while their duty stood open and
+/// refused changes equals one that never read them. Rejects a record that grows with them.
+#[test]
+fn closed_duties_repeated_tells_and_refused_changes_leave_nothing() {
+    let ada = told("board-1", 1, 1, Some("ada"), Some(WorkState::Queued));
+    let lin = told("board-2", 4, 2, Some("lin"), Some(WorkState::Active));
+    let gone = told("board-3", 1, 1, Some("ada"), Some(WorkState::Idle));
+    let closed = told("board-3", 2, 1, Some("ada"), None);
+    let bare = read(&[change(&first(), 0), tell(&ada), tell(&lin)]);
+    let full = read(&[
+        change(&first(), 0),
+        tell(&ada),
+        tell(&gone),
+        tell(&ada),
+        change(&second(), 0),
+        tell(&lin),
+        tell(&closed),
+        change(&refused(), 1),
+        tell(&lin),
+    ]);
+    assert_eq!(full, bare);
+}
+
+/// The made-up request of the duty `id` of `reports`, `board`, read by the request's one reader;
+/// it names the pair of `ada` and `lin` where `paired`, and else no pair.
+fn request(id: &str, paired: bool) -> Request {
+    let pair = if paired {
+        r#""owner": "ada", "successor": "lin","#
+    } else {
+        ""
+    };
+    let text = format!(
+        r#"{{"version": 0, "id": "{id}", "scope": "reports", "responsibility": "board",
+        "target": "dashboard", "change": "Add a row", {pair} "duty_deadline_seconds": 300,
+        "deadline_seconds": {CLOSES}, "result": "result.json"}}"#
+    );
+    let carried = serde_json::json!({ "path": "/updates/request.json", "text": text });
+    let file: RequestFile = serde_json::from_value(carried).expect("the carried form decodes");
+    Request::parse(file).expect("the request reads")
+}
+
+/// The first summary of the real record of a duty accepted at 0 and behind `events`, each in a
+/// task of its own at 1 and on.
+fn real(id: &str, paired: bool, events: &[duty::Event]) -> Summary {
+    let accepted = duty::Record::accept(request(id, paired), at(0));
+    let tasks = events.iter().zip(1..);
+    let record = tasks.fold(accepted, |record, (event, k)| {
+        duty::task(record, vec![event.clone()], at(k))
+    });
+    record.summary(1)
+}
+
+/// What a told summary of group 3 reads, as written by hand: its scope, responsibility, holder
+/// and word.
+type Reads = (&'static str, &'static str, Option<&'static str>, WorkState);
+
+/// The told summaries of group 3, with the key, the holder and the word each reads, as written
+/// by hand: five from real records of the duty, of `reports`, `board`, and three scripted, of
+/// `billing`, `ledger`.
+fn group_3() -> Vec<(Summary, Reads)> {
+    let laid = duty::Event::Laid {
+        name: "ada".to_owned(),
+        version: 1,
+        ok: true,
+    };
+    let answer = duty::Event::Answer {
+        name: Some("ada".to_owned()),
+        authority: None,
+    };
+    let transfer = duty::Event::Transfer {
+        to: "lin".to_owned(),
+        expect: 1,
+    };
+    let spent = duty::Event::Installed {
+        version: 2,
+        ended: Acted::Failed(None),
+    };
+    let ledger = |summary: Summary| Summary {
+        scope: "billing".to_owned(),
+        responsibility: "ledger".to_owned(),
+        ..summary
+    };
+    let (active, queued) = (WorkState::Active, WorkState::Queued);
+    let (idle, blocked) = (WorkState::Idle, WorkState::Blocked);
+    let board = |holder| ("reports", "board", holder);
+    let billing = |holder| ("billing", "ledger", holder);
+    let with = |(scope, responsibility, holder), word| (scope, responsibility, holder, word);
+    vec![
+        (real("board-1", true, &[]), with(board(Some("ada")), queued)),
+        (
+            real("board-2", true, std::slice::from_ref(&laid)),
+            with(board(Some("ada")), idle),
+        ),
+        (
+            real("board-3", true, &[laid, answer]),
+            with(board(Some("ada")), active),
+        ),
+        (
+            real("board-4", true, &[transfer, spent]),
+            with(board(Some("lin")), blocked),
+        ),
+        (real("board-5", false, &[]), with(board(None), queued)),
+        (
+            ledger(told("ledger-1", 3, 1, Some("noor"), Some(active))),
+            with(billing(Some("noor")), active),
+        ),
+        (
+            ledger(told("ledger-2", 2, 1, Some("noor"), Some(idle))),
+            with(billing(Some("noor")), idle),
+        ),
+        (
+            ledger(told("ledger-3", 1, 1, Some("lin"), Some(queued))),
+            with(billing(Some("lin")), queued),
+        ),
+    ]
+}
+
+/// The read-out of group 3's record, written by hand: version 2 with its two moments, the
+/// standing limits of the two keys by scope, and the tally of the told summaries of group 3 by
+/// key and holder, the duty that names no holder first.
+const GROUP_3: &str = r#"{
+  "version": 0,
+  "allocation_version": 2,
+  "versions": [
+    {
+      "version": 1,
+      "at": "2027-01-01T00:00:05.000Z"
+    },
+    {
+      "version": 2,
+      "at": "2027-01-01T00:00:06.000Z"
+    }
+  ],
+  "requested": {
+    "instructions": "/factory/leads",
+    "limits": [
+      {
+        "scope": "billing",
+        "responsibility": "ledger",
+        "leads_at_most": 2,
+        "held_at_most": 1,
+        "spare_seconds": 0
+      },
+      {
+        "scope": "reports",
+        "responsibility": "board",
+        "leads_at_most": 3,
+        "held_at_most": 2,
+        "spare_seconds": 600
+      }
+    ]
+  },
+  "actual": [
+    {
+      "scope": "billing",
+      "responsibility": "ledger",
+      "holders": [
+        {
+          "holder": "lin",
+          "active": 0,
+          "queued": 1,
+          "idle": 0,
+          "blocked": 0
+        },
+        {
+          "holder": "noor",
+          "active": 1,
+          "queued": 0,
+          "idle": 1,
+          "blocked": 0
+        }
+      ]
+    },
+    {
+      "scope": "reports",
+      "responsibility": "board",
+      "holders": [
+        {
+          "active": 0,
+          "queued": 1,
+          "idle": 0,
+          "blocked": 0
+        },
+        {
+          "holder": "ada",
+          "active": 1,
+          "queued": 1,
+          "idle": 1,
+          "blocked": 0
+        },
+        {
+          "holder": "lin",
+          "active": 0,
+          "queued": 0,
+          "idle": 0,
+          "blocked": 1
+        }
+      ]
+    }
+  ]
+}
+"#;
+
+/// Group 3: a record of two keys and three holders, with duties under each of the four words and
+/// one that names no holder, reads as [`GROUP_3`] byte for byte, beside a closed duty and an
+/// overdue one that it does not count; the tells read in another order, or each in a task of its
+/// own, give the same text, and two read-outs of one record are equal. Rejects a count that is
+/// not the tally, the limits of an earlier version, and a text that depends on arrival.
+#[test]
+fn the_read_out_holds_the_requested_limits_beside_the_tally() {
+    let told_3 = group_3();
+    for (summary, (scope, responsibility, holder, word)) in &told_3 {
+        let reads = (
+            &summary.scope[..],
+            &summary.responsibility[..],
+            summary.holder.as_deref(),
+        );
+        assert_eq!(
+            reads,
+            (*scope, *responsibility, *holder),
+            "{}",
+            summary.request
+        );
+        assert_eq!(summary.work_state, Some(*word), "{}", summary.request);
+    }
+    let two = file(&[
+        ("reports", "board", 3, 2, 600),
+        ("billing", "ledger", 2, 1, 0),
+    ]);
+    let opened = told("board-6", 1, 1, Some("ada"), Some(WorkState::Active));
+    let closed = told("board-6", 2, 1, Some("ada"), None);
+    let overdue = Summary {
+        closes_by: at(4),
+        ..told("board-7", 1, 1, Some("lin"), Some(WorkState::Idle))
+    };
+    let tells: Vec<_> = told_3.iter().map(|(summary, _)| tell(summary)).collect();
+    let base = record::task(Record::default(), vec![change(&first(), 0)], at(5));
+
+    let mut events = vec![tell(&opened), change(&two, 1), tell(&overdue)];
+    events.extend(tells.iter().cloned());
+    events.push(tell(&closed));
+    let record = record::task(base.clone(), events, at(6));
+    assert_eq!(record.read_out(), GROUP_3);
+    assert_eq!(record.read_out(), record.read_out());
+
+    let mut reversed = tells.clone();
+    reversed.reverse();
+    reversed.push(change(&two, 1));
+    let reversed = record::task(base.clone(), reversed, at(6));
+    assert_eq!(reversed.read_out(), GROUP_3);
+    let apart = (std::iter::once(change(&two, 1)).chain(tells)).fold(base, |record, event| {
+        record::task(record, vec![event], at(6))
+    });
+    assert_eq!(apart.read_out(), GROUP_3);
+}
+
+/// Group 3: an empty record's text holds `version` and `allocation_version` 0 alone, and a
+/// record of an empty list of limits and no duty holds the directory and no `limits` or
+/// `actual`. Rejects a field that holds nothing written out.
+#[test]
+fn a_field_that_holds_nothing_is_left_out() {
+    let empty = "{\n  \"version\": 0,\n  \"allocation_version\": 0\n}\n";
+    assert_eq!(Record::default().read_out(), empty);
+    let none = record::transition(Record::default(), &change(&file(&[]), 0), at(5));
+    let text = r#"{
+  "version": 0,
+  "allocation_version": 1,
+  "versions": [
+    {
+      "version": 1,
+      "at": "2027-01-01T00:00:05.000Z"
+    }
+  ],
+  "requested": {
+    "instructions": "/factory/leads"
+  }
+}
+"#;
+    assert_eq!(none.read_out(), text);
+}
