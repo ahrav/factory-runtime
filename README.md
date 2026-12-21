@@ -238,13 +238,13 @@ once the file stands. A link at `--out` is replaced by a file with its target's 
 that is no regular file is refused. Where the server knows no update of that id it ends above
 status 0 at once; where no worker answers the query within its call timeout of 15 seconds it ends
 above status 0 then; in both cases it writes nothing. The read-out of a closed update replays the
-update's whole history, so its time grows with the answers the update kept. A record whose
-answer, the record as one
-JSON string, holds more than 1,048,576 bytes cannot be read out: where the refusal reaches
-`record`, it ends at status 1 with that size and the cap and writes nothing. A read that meets an
-open task travels, answer or refusal, in that task's message, and the update goes on where its
-own commands and the transfers that task takes leave that room in the pinned stack's 4 MiB a
-message, with one query buffered for an update; `docs/DECISIONS.md` gives the measured sizes. A
+update's whole history, so its time grows with the answers the update kept. A record whose answer,
+the record as one JSON string, holds more than 1,048,576 bytes cannot be read out: where the
+refusal reaches `record`, it ends at status 1 with that size and the cap and writes nothing. A read
+that meets an open task travels, answer or refusal, in that task's message, and the update goes
+on where its own commands and the transfers that task takes leave that room in the pinned stack's
+4 MiB a message, with one query buffered for an update; `docs/DECISIONS.md` gives the measured
+sizes. A
 field that holds nothing is left out,
 every time is RFC 3339 in UTC to the millisecond, and every list keeps the order of its events:
 

@@ -202,7 +202,7 @@ impl DashboardUpdate {
             _ => None,
         };
         if let Some(at) = ctx.workflow_time() {
-            // The record itself, as `update` moves it; a refusal stays as it stood.
+            // Judges the record itself, moved as `update` moves it; a refusal stays as it stood.
             let judged = |record| {
                 let event = Event::answer_of(&data.unwrap_or_default());
                 record::transition(record, &event, at)
@@ -274,7 +274,7 @@ fn now(ctx: &WorkflowContext<DashboardUpdate>) -> WorkflowResult<SystemTime> {
 
 /// Changes the record itself by `change`, which the transition function makes: the state holds a
 /// placeholder only while `change` runs, and a refusal stays as it stood. Where `change` panics,
-/// the SDK fails the task and drops the run, placeholder and all.
+/// the SDK fails the task and drops the worker's copy of the run, placeholder and all.
 fn update(ctx: &WorkflowContext<DashboardUpdate>, change: impl FnOnce(Record) -> Record) {
     ctx.state_mut(|s| {
         s.record = std::mem::replace(&mut s.record, Err(String::new())).map(change);
