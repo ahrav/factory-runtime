@@ -91,9 +91,10 @@ impl Manifest {
     }
 }
 
-/// `path` and what is wrong with it, as one line.
+/// `path` and what is wrong with it, as one line: each control character of either shows escaped,
+/// so a path's name and a file's text open no line in a refusal and reach no terminal as a control.
 fn fault(path: &Path, problem: impl Display) -> String {
-    format!("{}: {problem}", path.display())
+    shown(&format!("{}: {problem}", path.display()))
 }
 
 /// Refuses the bytes of `reader`, read from `path`, where their length or their digest is not
