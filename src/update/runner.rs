@@ -10,6 +10,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -150,6 +151,11 @@ impl std::error::Error for RunError {}
 /// handles it can write to `output.log` after `run` returns, and it can change `evidence.md`
 /// or `output.log` between the command's end and the runner's read of them.
 ///
+/// The caller leaves the command waitable by this call alone: no other waiter of the process
+/// reaps the command, and SIGCHLD is not ignored in the process, where the kernel reaps it. Where
+/// that does not hold, the runner's look at the command's end finds no child, the run sends no
+/// signal behind that look and returns [`RunError::Io`], and the command's group runs on.
+///
 /// The runner and the command name every file of the attempt by its path, so the run holds
 /// while `dir` and the attempt directory stay where they are from the start of the run to its
 /// end. The runner checks that `evidence.md` is a regular file, following a symbolic link,
@@ -218,17 +224,20 @@ pub fn run<S: AsRef<OsStr>>(
 /// its group and reads its status. Where it runs to `limit`, the process group is killed
 /// there, and the second value is true.
 ///
-/// The main thread waits for the end with the child left unread, so the child's id names the
-/// child's group, and no later one, for as long as the timer or the main thread can signal the
-/// group: the status is read behind the timer's end and the signal at the child's end. The wait
-/// wakes at the child's end, and at no interval.
+/// The main thread waits for the end with the child left unread, so where `run`'s caller leaves
+/// the child to this wait alone, the child's id names the child's group, and no later one, for
+/// as long as the timer or the main thread can signal the group: the status is read behind the
+/// timer's end and the signal at the child's end. Behind a look that found no child, neither
+/// signals. The wait wakes at the child's end, and at no interval.
 fn wait_within(child: &mut Child, limit: Duration) -> io::Result<(ExitStatus, bool)> {
     let group = Pid::from_child(child);
     let (ended, timer_wait) = mpsc::channel::<()>();
+    let unwaitable = &Mutex::new(false);
     let waited = thread::scope(|scope| {
         let timer = thread::Builder::new().spawn_scoped(scope, move || {
             let outlived = timer_wait.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);
-            if outlived {
+            let unwaitable = unwaitable.lock().unwrap_or_else(PoisonError::into_inner);
+            if outlived && !*unwaitable {
                 // The group is gone where its last process ended in this moment.
                 let _ = kill_process_group(group, Signal::KILL);
             }
@@ -243,6 +252,7 @@ fn wait_within(child: &mut Child, limit: Duration) -> io::Result<(ExitStatus, bo
             }
         };
         let exited = exited_unread(group);
+        *unwaitable.lock().unwrap_or_else(PoisonError::into_inner) = exited.is_err();
         // The timer is told first, so the signal below takes none of the command's limit.
         drop(ended);
         if exited.is_ok() {

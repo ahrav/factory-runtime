@@ -42,8 +42,8 @@ The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPAC
 command of the worker is split into words at blank space and started with no shell. The applier
 runs once for a request and the verifier up to 3 times, each run for up to 60 seconds; the
 worker kills a run's process group where its command ends and where the run reaches its 60
-seconds, and waits for the command's own process alone. On SIGTERM, SIGINT or SIGHUP the
-worker takes no new task, waits for its running activities and ends at status 0. `transfer`
+seconds, and waits for the command's own process alone, SIGCHLD ignored or not. On SIGTERM,
+SIGINT or SIGHUP the worker takes no new task, waits for its running activities and ends at status 0. `transfer`
 ends at 0 where the record took the next version and its holder, at 1 where the update refused
 it, and at 3 with no connection or no outcome in 15 seconds. `record` writes the update's record as a
 worker returns it, and waits up to 15 seconds for one. The worker reads the holders file once,
@@ -107,6 +107,9 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let mut terminate = stop_signal(SignalKind::terminate())?;
     let mut interrupt = stop_signal(SignalKind::interrupt())?;
     let mut hangup = stop_signal(SignalKind::hangup())?;
+    // A handler in place of an inherited ignore of SIGCHLD, under which the kernel would reap
+    // each command's leader ahead of the runner's wait; it stays for the process's life.
+    let _ = signal(SignalKind::child()).map_err(|e| format!("no handler of SIGCHLD: {e}"))?;
     let stop = async move {
         tokio::select! {
             _ = terminate.recv() => {}

@@ -36,7 +36,8 @@ repository's root, the commands stop at the first one that fails and stop the wo
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
 it starts the scripts in its own working directory. On SIGTERM, SIGINT or SIGHUP it takes no new
 task, waits for the scripts it runs, reports them and ends at status 0, also where it was started
-with that signal ignored, as `nohup` starts it with SIGHUP: a worker that is to outlive its
+with that signal ignored, as `nohup` starts it with SIGHUP, and it takes SIGCHLD from an inherited
+ignore, so that each script's process is left to its wait: a worker that is to outlive its
 terminal is started in a session of its own, as `setsid` starts it, where no hangup of the
 terminal reaches it. The stop goes to the worker's process alone, and whoever sends it waits
 longer than a script's 60 seconds before it kills, with time behind the script for the worker's

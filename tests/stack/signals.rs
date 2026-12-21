@@ -1,16 +1,18 @@
 //! Signals at the moments of one update: what a stop of the worker or of a command leaves. The
 //! first increment's cases stop the worker by SIGTERM over an open application and while it
 //! holds no task. They pass a worker that ends at SIGHUP as at a kill, a runner that leaves the
-//! group of a command whose leader a signal ended, and a worker that ends at status 0 over an
-//! activity task the engine has handed it. Each case holds the update at its moment by a made
-//! applier, or by a made verifier and a hold of the worker, sends its signal, and reads what
-//! stands: the worker's end, the processes of the command's group, the result, the target, and
-//! the server's description of the update and of its namespace.
+//! group of a command whose leader a signal ended, a worker that ends at status 0 over an
+//! activity task the engine has handed it, and a worker that keeps an inherited ignore of
+//! SIGCHLD. Each case holds the update at its moment by a made applier, or by a made verifier
+//! and a hold of the worker, sends its signal, and reads what stands: the worker's end, the
+//! processes of the command's group, the result, the target, and the server's description of
+//! the update and of its namespace.
 //!
 //! The made delays and bounds of these cases: the second of case 9's applier, in which SIGHUP
-//! reaches the worker; the gate of the ended applier's child, which the case opens behind the
-//! reply and which opens by itself after ten seconds; and the engine's retry interval of a
-//! second, inside which the last case holds its worker.
+//! reaches the worker; the gates of the ended applier's child and of the leaving applier's
+//! member, which the cases open behind the reply and which open by themselves after ten
+//! seconds; and the engine's retry interval of a second, inside which the case of the activity
+//! task holds its worker.
 
 use super::*;
 
@@ -236,4 +238,102 @@ async fn a_worker_stopped_with_an_activity_task_in_its_hands_runs_and_reports_it
         "the namespace does not report worker_poll_complete_on_shutdown: the stack's server \
          does not set frontend.enableCancelWorkerPollsOnShutdown"
     );
+}
+
+/// A made applier whose leader leaves a member in its group: the member records its start,
+/// waits for the case's gate, ten seconds at most, and records that it went on; the leader
+/// waits for the member's start, applies as the shipped applier does and exits at status 0.
+const LEAVING_APPLIER: &str = "#!/bin/sh
+echo $$ > applier.pid
+sh -c 'echo started >> member.log
+i=0; while [ ! -e gate ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
+echo went on >> member.log' &
+until [ -e member.log ]; do sleep 0.05; done
+exec sh apply.sh \"$1\" \"$2\"
+";
+
+/// A shell's program that ignores SIGCHLD and then runs its words, as a parent that ignores
+/// SIGCHLD leaves it ignored to each command it starts.
+const IGNORING_CHILD: &str = "trap '' CHLD; exec \"$0\" \"$@\"";
+
+/// The worker starts with SIGCHLD ignored, where the kernel reaps each child at its end with no
+/// parent's wait, and its applier's leader exits at status 0 with a member of its group left.
+/// The update completes on the leader's own end, and no process of the applier's group is left
+/// behind the reply, so the member does not go on when the case opens its gate. Rejects a
+/// worker that keeps the ignore: the runner's look at the leader then finds no child, every run
+/// ends as an I/O error whatever its command did, and the member runs on with no limit. The
+/// case first sees its shell leave SIGCHLD ignored to the command it runs.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_started_with_sigchld_ignored_reports_the_leaders_end_and_stops_its_group() {
+    let shown = Command::new("sh")
+        .args([
+            "-c",
+            IGNORING_CHILD,
+            "grep",
+            "^SigIgn:",
+            "/proc/self/status",
+        ])
+        .output()
+        .expect("read an ignoring shell's command's signals");
+    let ignored = String::from_utf8_lossy(&shown.stdout);
+    let ignored = u64::from_str_radix(ignored.trim_start_matches("SigIgn:").trim(), 16);
+    // SIGCHLD is signal 17, the 17th bit of the mask.
+    assert_eq!(
+        ignored.map(|mask| mask >> 16 & 1),
+        Ok(1),
+        "the shell kept SIGCHLD"
+    );
+    let id = "ignored-child";
+    let mut case = Case::without_worker(Some(&request(id, 20, 120)), Some(LEAVING_APPLIER)).await;
+    let log = fs::File::create(case.path("worker.log")).expect("open the worker's log");
+    let binary = env!("CARGO_BIN_EXE_factory-runtime");
+    let apply = format!("sh {}", case.applier);
+    let child = Command::new("sh")
+        .args(["-c", IGNORING_CHILD, binary, "worker", "--apply", &apply])
+        .args(["--verify", "sh verify.sh"])
+        .current_dir(case.dir.path())
+        .env("TEMPORAL_NAMESPACE", &case.namespace)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone().expect("share the log"))
+        .stderr(log)
+        .spawn()
+        .expect("start the worker");
+    let name = "worker".to_owned();
+    case.worker = Some(Process { name, child });
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.wait_for("assignments/ada/ignored-child.md", until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = request.wait(until).await;
+    let leader: i32 = fs::read_to_string(case.path("applier.pid"))
+        .expect("read the applier's id")
+        .trim()
+        .parse()
+        .expect("an id");
+    let left = members(leader);
+    // A member that runs on records here, behind the reply.
+    case.dir.write("gate", "");
+    while !members(leader).is_empty() {
+        assert!(Instant::now() < until, "the applier's group did not end");
+        tokio::time::sleep(POLL).await;
+    }
+
+    let result = case.result(id);
+    assert!(
+        status.success(),
+        "request ended with {status}, and the result reads {:?}",
+        result.outcome
+    );
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    assert!(
+        left.is_empty(),
+        "behind the reply, the processes {left:?} of the applier's group run on"
+    );
+    let member = fs::read_to_string(case.path("member.log")).expect("read the member's runs");
+    assert_eq!(member, "started\n", "the member went on behind the reply");
 }
