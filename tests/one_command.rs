@@ -167,10 +167,9 @@ case "$name $*" in
         END { exit s }' "$STAND_IN_WORLD/commits" ;;
     "diff --quiet") grep -qx "equal $3" "$STAND_IN_WORLD/commits" ;;
     "rev-parse --verify")
-        revision=${4%"^{commit}"} awk '
-            $1 == ENVIRON["revision"] { print $2; found = 1 } END { exit !found }
-            "^" $1 == ENVIRON["revision"] { print "^" $2; found = 1 }
-            $2 == ENVIRON["revision"] && $3 != "tree" { print $2; found = 1; exit }
+        revision=${4%"^{commit}"} && not=${revision%%[!^]*} revision=${revision#^} awk '
+            $1 == ENVIRON["revision"] { print ENVIRON["not"] $2; found = 1 } END { exit !found }
+            $2 == ENVIRON["revision"] && $3 != "tree" { print ENVIRON["not"] $2; found = 1; exit }
         ' "$STAND_IN_WORLD/commits"
         ;;
     "archive "*)
