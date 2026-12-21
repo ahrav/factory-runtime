@@ -24,10 +24,12 @@
 //! refuses it by value.
 //!
 //! Every activity is tried by the engine with no count of attempts, within the deadline that
-//! bounds it ([`Record::bound`]): the owner's laying to the duty's deadline, the successor's,
-//! the application and the verification to the request's; the reply, whose equal retry counts
-//! as written, has no bound. A failure that every attempt would meet ends an activity at once:
-//! a refusal of the request's rules, an entry that stands at a publication's name, a link where
+//! bounds it ([`Record::bound`]): a laying to the duty's deadline while that deadline would hand
+//! the duty to the successor, any other laying, the resolution of an address, the application
+//! and the verification to the request's; the reply, whose equal retry counts as written, has no
+//! bound. A failure that every attempt would meet ends an activity at once:
+//! a refusal of the request's rules, a holders file that names no holder of the address, an
+//! entry that stands at a publication's name, a link where
 //! the runtime expects its directory, a command that cannot start, and an applier that started,
 //! so that one update starts its applier at most once. A system error on the runtime's own
 //! files, a start refused for want of a resource, and a verifier that did not judge no (it wrote
@@ -86,6 +88,7 @@ const COMMAND_ATTEMPT: Duration = COMMAND_LIMIT.saturating_add(Duration::from_se
 /// each further retry up to `RETRY_CAP`.
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const RETRY_CAP: Duration = Duration::from_secs(30);
+/// A working value: how long one attempt of the resolution of an address may run.
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The most bytes of a read-out as the query's answer carries it, one JSON string. The pinned
@@ -414,28 +417,9 @@ fn begin<'a>(
             })
         }
         Open::Resolve => {
-            // The tries end with the request's deadline, with no maximum of attempts. The
-            // request's timer counts to the same moment from this task, so the history can hold
-            // its firing and the resolution's timeout in either order; the task that takes either
-            // reads the request's deadline ahead of its ends, and the request's timer ends it.
-            let left = ctx.state(|s| {
-                let r = s.record.as_ref().ok()?;
-                let due = r.accepted_at() + Duration::from_secs(r.request().deadline_seconds());
-                due.duration_since(at).ok()
-            });
-            let timeouts = temporalio_sdk::ActivityCloseTimeouts::ScheduleAndStartToClose {
-                schedule_to_close: left.unwrap_or_default(),
-                start_to_close: RESOLVE_TIMEOUT,
-            };
-            let options = ActivityOptions::with_close_timeouts(timeouts).build();
+            let options = options_at(RESOLVE_TIMEOUT);
             let resolved = ctx.execute_activity(Activities::resolve, file, options);
-            Box::pin(async move {
-                Ok(match resolved.await {
-                    // Out of time: the request's deadline closes the assignment, not a miss.
-                    Err(e) if e.as_timeout().is_some() => Event::Due(record::Deadline::Request),
-                    ended => Event::Resolved(ended.ok()),
-                })
-            })
+            Box::pin(async move { Ok(Event::Resolved(handed(resolved.await).await.ok())) })
         }
         Open::Apply => {
             let options = options_at(COMMAND_ATTEMPT);

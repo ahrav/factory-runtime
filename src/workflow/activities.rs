@@ -61,16 +61,16 @@ impl Activities {
 #[activities]
 impl Activities {
     /// Resolves the request's address to the holding that the worker's holders file names for
-    /// it. Where the file names none, a worker given no file among them, it fails with no
-    /// further attempt: no holder can answer, and waiting changes nothing. It reads the request
-    /// by the one reader and touches no file.
+    /// it. Where the file names none, a worker given no file among them, or where the reader
+    /// refuses the request, it fails with no further attempt: no holder can answer, and waiting
+    /// changes nothing. It reads the request by the one reader and touches no file.
     #[activity]
     pub fn resolve(
         self: Arc<Self>,
         _ctx: ActivityContext,
         file: RequestFile,
     ) -> Result<Holding, ActivityError> {
-        let request = Request::parse(file)?;
+        let request = Request::parse(file).map_err(classified)?;
         let (scope, responsibility) = (request.scope(), request.responsibility());
         let found = self.holders.holding(scope, responsibility).cloned();
         found.ok_or_else(|| {

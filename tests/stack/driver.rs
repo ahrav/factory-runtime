@@ -9,19 +9,19 @@ use super::*;
 
 /// The options of each start of `activity` in the history, as the engine recorded them.
 #[derive(Debug)]
-struct Start {
+pub(super) struct Start {
     /// When the task that scheduled it started, the workflow's time at that task.
-    task_at: Duration,
+    pub(super) task_at: Duration,
     /// The seconds one attempt may run, and the whole tries where they are bound.
-    attempt: Option<Duration>,
-    bound: Option<Duration>,
+    pub(super) attempt: Option<Duration>,
+    pub(super) bound: Option<Duration>,
     /// The retry policy: its count of attempts (0 for none), the first interval, its growth and
     /// its cap.
-    attempts: i32,
-    spacing: (Option<Duration>, f64, Option<Duration>),
+    pub(super) attempts: i32,
+    pub(super) spacing: (Option<Duration>, f64, Option<Duration>),
 }
 
-fn starts(events: &[HistoryEvent], activity: &str) -> Vec<Start> {
+pub(super) fn starts(events: &[HistoryEvent], activity: &str) -> Vec<Start> {
     macro_rules! seconds {
         ($d:expr) => {
             $d.as_ref()

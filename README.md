@@ -80,7 +80,8 @@ behind a worker that died behind the start, and a script named through a shell, 
 `sh apply.sh`, counts as started once the shell starts. Every write of an update runs in an
 activity, and the engine tries each activity again with no count of attempts, 1 second behind
 the first try and twice as long behind each later one, up to 30 seconds, until the deadline that
-bounds it: the owner's instruction until the duty's deadline; the successor's, the application
+bounds it: the resolution of an address until the request's deadline; the owner's instruction
+until the duty's deadline; the successor's, the application
 and the verification until the request's; the reply, whose equal retry counts as written, with
 no bound. The engine counts a deadline's timeout from the worker's completion of the task that
 schedules the activity: a few milliseconds behind the task's start, up to the workflow task's
@@ -238,10 +239,12 @@ pair is `unassigned` until one activity resolves its address from the worker's h
 no answer or transfer counts meanwhile, and nothing else starts. The resolution gives the holder
 and the successor of version 1, and the instruction is laid for that holder; a resolution that
 returns at or behind the duty's deadline hands the duty to the successor in the same step. Where
-the file names no holder of the address, or the worker was given no file, the update fails at
-once at `assignment`, well inside its deadlines. The resolution tries to the request's deadline in
+the file names no holder of the address, or the worker was given no file, the resolution's
+attempt that found none is tried no further, and the update fails at `assignment` in the task
+that takes its end. The resolution tries to the request's deadline in
 attempts of 5 seconds, a working value: one that a lost worker held ends at its 5 seconds, and the
-engine's next attempt goes to the next worker that polls, behind the engine's retry interval.
+engine's next attempt goes to the next worker that polls, behind the engine's spacing of the
+tries.
 
 The holders file is one JSON object of `version` 0, read by the request's rules: the version
 first, and a missing, unknown or repeated field, or a value outside the rules, refused by the

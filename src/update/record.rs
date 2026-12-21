@@ -87,8 +87,8 @@ pub enum Event {
     /// The timer of this deadline fired. It wakes the workflow and decides nothing: a deadline
     /// counts by the task's time.
     Due(Deadline),
-    /// The resolution of the request's address ended: the holding it found, or none where the
-    /// file names none or the resolution's attempts are spent.
+    /// The resolution of the request's address ended: the holding it found, or none where it
+    /// failed for good: the file names none, or the reader refused the request.
     Resolved(Option<Holding>),
 }
 
@@ -437,14 +437,17 @@ impl Record {
     }
 
     /// The due moment that bounds the attempts of `action`, an action the record keeps open: the
-    /// duty's deadline for the owner's laying, the request's for the successor's laying, the
+    /// duty's deadline for a laying while that deadline would hand the duty to the successor
+    /// ([`Record::handoff_due`]), the request's for any other laying, the resolution, the
     /// application and the verification. The reply, whose equal retry counts as written, the
     /// timers and the answer have none.
     pub fn bound(&self, action: &Open) -> Option<SystemTime> {
         match action {
             Open::Lay { .. } if self.handoff_due() => Some(self.due(Deadline::Duty)),
-            Open::Lay { .. } | Open::Apply | Open::Verify => Some(self.due(Deadline::Request)),
-            Open::Timer { .. } | Open::Answer | Open::Resolve | Open::Reply { .. } => None,
+            Open::Lay { .. } | Open::Resolve | Open::Apply | Open::Verify => {
+                Some(self.due(Deadline::Request))
+            }
+            Open::Timer { .. } | Open::Answer | Open::Reply { .. } => None,
         }
     }
 
