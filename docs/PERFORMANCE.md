@@ -106,7 +106,11 @@ database's postmaster, each with its descendants. CPU time is the group's user a
 that of its ended children included, from 50 ms ahead of the first arrival to the moment the
 run sees the last result, in `load` also
 for each verified completion, that is each `completed` update, and over the window in `idle`.
-Memory is the peak of the group's summed proportional set size, sampled each second. One stack
+Each reading of it comes from a census of `/proc` that the census behind it agrees with, each
+member standing in both with the same time of its reaped children, so a process reaped while
+the census reads is counted once; where no pair agrees within 100 censuses the run has no
+figure. Memory is the peak of the group's summed proportional set size, sampled each second,
+every member's read: a member whose record does not read leaves the run with no figure. One stack
 serves every run of a command, so a report states the order of its runs.
 
 ## The report

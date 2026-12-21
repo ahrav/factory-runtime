@@ -165,46 +165,104 @@ pub fn stat(pid: u32) -> Result<Option<Stat>, Fault> {
     }
 }
 
-/// The CPU time of each group, in milliseconds; a fault where a group's root is gone.
-fn cpu_ms(roots: [u32; 3]) -> Result<[f64; 3], Fault> {
-    let table = processes()?;
-    let mut cpu = [0.0; 3];
-    for (at, root) in roots.into_iter().enumerate() {
-        let group = members(&table, root);
-        if group.is_empty() {
-            return Err(Fault(format!("the {} process is gone", GROUPS[at])));
-        }
-        let ticks: u64 = (group.iter())
-            .map(|pid| table[pid].ticks + table[pid].children_ticks)
-            .sum();
-        cpu[at] = ticks as f64 * TICK_MS;
-    }
-    Ok(cpu)
-}
+/// How many censuses of `/proc` a reading of the groups' CPU time takes at most, to find two
+/// one behind the other that agree.
+const CENSUSES: usize = 100;
 
-/// The summed proportional set size of each group in KiB, none where no member's reads.
-fn pss_kib(roots: [u32; 3]) -> [Option<u64>; 3] {
-    let table = processes().unwrap_or_default();
-    roots.map(|root| {
-        let read: Vec<u64> = members(&table, root)
-            .iter()
-            .filter_map(|pid| fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).ok())
-            .filter_map(|text| {
-                let line = text.lines().find(|line| line.starts_with("Pss:"))?;
-                line.split_whitespace().nth(1)?.parse::<u64>().ok()
+/// Whether the census `first` held still up to the census `second` behind it, for the groups of
+/// `roots`: each member of a group in `first` stands in `second`, of the same start, with the same
+/// time of its reaped children. A process reaped while a census reads `/proc` moves its time into
+/// its parent's; the census loses it where it reads the parent first and the process gone, and
+/// counts it twice where it reads the process first and the parent behind the reap. Either way
+/// the census behind it finds the parent's time of its reaped children changed, or the process
+/// gone, and the pair does not agree.
+pub fn held_still(
+    first: &HashMap<u32, Stat>,
+    second: &HashMap<u32, Stat>,
+    roots: [u32; 3],
+) -> bool {
+    roots.into_iter().all(|root| {
+        members(first, root).iter().all(|pid| {
+            let (was, now) = (first[pid], second.get(pid));
+            now.is_some_and(|now| {
+                now.started == was.started && now.children_ticks == was.children_ticks
             })
-            .collect();
-        (!read.is_empty()).then(|| read.iter().sum())
+        })
     })
 }
 
+/// Each group's CPU time in ticks from the census `table`; a fault where a group's root is gone.
+pub fn group_ticks(table: &HashMap<u32, Stat>, roots: [u32; 3]) -> Result<[u64; 3], Fault> {
+    let mut ticks = [0; 3];
+    for (at, root) in roots.into_iter().enumerate() {
+        let group = members(table, root);
+        if group.is_empty() {
+            return Err(Fault(format!("the {} process is gone", GROUPS[at])));
+        }
+        let of = |pid: &u32| table[pid].ticks + table[pid].children_ticks;
+        ticks[at] = group.iter().map(of).sum();
+    }
+    Ok(ticks)
+}
+
+/// The CPU time of each group, in milliseconds, from a census that held still up to the one
+/// behind it; a fault where none did within [`CENSUSES`], or a group's root is gone.
+fn cpu_ms(roots: [u32; 3]) -> Result<[f64; 3], Fault> {
+    let mut first = processes()?;
+    for _ in 1..CENSUSES {
+        let second = processes()?;
+        if held_still(&first, &second, roots) {
+            return Ok(group_ticks(&first, roots)?.map(|ticks| ticks as f64 * TICK_MS));
+        }
+        first = second;
+    }
+    Err(Fault(format!(
+        "the groups' CPU time did not read whole: no census of {CENSUSES} held still"
+    )))
+}
+
+/// The proportional set size of the process `pid` in KiB, from its record `smaps_rollup` under
+/// the process directory `root`: none for a process gone, whose memory is gone with it, as a
+/// process that ended and is not reaped reads; a fault for a record that does not read for
+/// another cause or states no size.
+pub fn pss_of(root: &Path, pid: u32) -> Result<u64, Fault> {
+    let path = root.join(pid.to_string()).join("smaps_rollup");
+    let text = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if gone(&e) => return Ok(0),
+        Err(e) => {
+            return Err(Fault(format!(
+                "the memory of process {pid} does not read: {e}"
+            )))
+        }
+    };
+    let text = String::from_utf8_lossy(&text);
+    let line = text.lines().find(|line| line.starts_with("Pss:"));
+    let kib = line.and_then(|line| line.split_whitespace().nth(1)?.parse().ok());
+    kib.ok_or_else(|| Fault(format!("the memory of process {pid} states no size")))
+}
+
+/// The summed proportional set size of each group in KiB, every member read; a fault where a
+/// member's does not read.
+fn pss_kib(roots: [u32; 3]) -> Result<[u64; 3], Fault> {
+    let table = processes()?;
+    let mut kib = [0; 3];
+    for (at, root) in roots.into_iter().enumerate() {
+        for pid in members(&table, root) {
+            kib[at] += pss_of(Path::new("/proc"), pid)?;
+        }
+    }
+    Ok(kib)
+}
+
 /// The readings of a window: each group's CPU time from its start, and the peak of its memory,
-/// sampled each second on a thread of its own, which ends with the meter.
+/// sampled each second on a thread of its own, which ends with the meter. A sample that does
+/// not read whole leaves the window with no memory figure.
 pub struct Meter {
     roots: [u32; 3],
     before: [f64; 3],
     stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<[Option<u64>; 3]>>,
+    thread: Option<std::thread::JoinHandle<Result<[u64; 3], Fault>>>,
 }
 
 impl Meter {
@@ -213,15 +271,15 @@ impl Meter {
         let stop: Arc<AtomicBool> = Arc::default();
         let stopped = stop.clone();
         let thread = std::thread::spawn(move || {
-            let mut peak = [None; 3];
+            let mut peak = [0; 3];
             loop {
-                for (peak, now) in peak.iter_mut().zip(pss_kib(roots)) {
+                for (peak, now) in peak.iter_mut().zip(pss_kib(roots)?) {
                     *peak = (*peak).max(now);
                 }
                 let next = Instant::now() + Duration::from_secs(1);
                 while Instant::now() < next {
                     if stopped.load(Ordering::SeqCst) {
-                        return peak;
+                        return Ok(peak);
                     }
                     std::thread::sleep(LOOK);
                 }
@@ -240,14 +298,10 @@ impl Meter {
         let after = cpu_ms(self.roots);
         self.stop.store(true, Ordering::SeqCst);
         let thread = self.thread.take().map(std::thread::JoinHandle::join);
-        let peak = thread.and_then(Result::ok).unwrap_or([None; 3]);
+        let unread = || Fault("the groups' memory did not read".into());
+        let peak = thread.ok_or_else(unread)?.map_err(|_| unread())??;
         let after = after?;
-        let mut mib = [0.0; 3];
-        for (at, peak) in peak.into_iter().enumerate() {
-            let group = GROUPS[at];
-            let unread = || Fault(format!("the memory of the {group} group did not read"));
-            mib[at] = peak.ok_or_else(unread)? as f64 / 1024.0;
-        }
+        let mib = peak.map(|kib| kib as f64 / 1024.0);
         let cpu = std::array::from_fn(|at| after[at] - self.before[at]);
         Ok((cpu, mib))
     }

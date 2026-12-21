@@ -651,6 +651,74 @@ fn a_workers_teardown_stops_every_process_of_the_run_that_outlived_it() {
     assert_eq!(drive::survivor(), None);
 }
 
+/// A census of `/proc` that a reap cut across does not hold still up to the one behind it, so
+/// no group's CPU time is read from it: where the census read a child alive and its parent
+/// behind the reap, which counts the child's 5 ticks twice, the child is gone behind it; where it
+/// read the parent ahead of the reap and the child gone, which loses them, the parent's time of
+/// its reaped children grows behind it. A pair in which only a process's own time grows holds
+/// still, and its groups read the ticks worked by hand. Rejects a census read once, and a check
+/// of the members alone or of their reaped children's time alone, each of which passes one of
+/// the two cuts.
+#[test]
+fn a_census_that_a_reap_cuts_across_gives_no_cpu_time() {
+    use std::collections::HashMap;
+    let stat = |parent, ticks, children_ticks| meter::Stat {
+        parent,
+        ticks,
+        children_ticks,
+        started: 1,
+    };
+    let table = |stats: &[(u32, meter::Stat)]| stats.iter().copied().collect::<HashMap<_, _>>();
+    let roots = [10, 20, 30];
+    let others = [(20, stat(1, 7, 0)), (30, stat(1, 9, 0))];
+    let with = |more: &[(u32, meter::Stat)]| table(&[&others[..], more].concat());
+    let reaped = with(&[(10, stat(1, 3, 5))]);
+    let doubled = with(&[(10, stat(1, 3, 5)), (11, stat(10, 5, 0))]);
+    assert!(
+        !meter::held_still(&doubled, &reaped, roots),
+        "the doubled census"
+    );
+    let lost = with(&[(10, stat(1, 3, 0))]);
+    assert!(
+        !meter::held_still(&lost, &reaped, roots),
+        "the census that lost the child"
+    );
+    let first = with(&[(10, stat(1, 3, 0)), (11, stat(10, 5, 0))]);
+    let second = with(&[(10, stat(1, 4, 0)), (11, stat(10, 6, 0))]);
+    assert!(
+        meter::held_still(&first, &second, roots),
+        "a census that held still"
+    );
+    assert_eq!(meter::group_ticks(&first, roots), Ok([8, 7, 9]));
+}
+
+/// A group's memory sums every member's: a member's record of 300 KiB reads 300, one gone reads
+/// none, and one that states no size, or does not read for another cause, is a fault that names
+/// it. Rejects a sum that passes such a member by and reports the rest as the group's.
+#[test]
+fn a_member_whose_memory_does_not_read_leaves_the_group_with_no_memory_figure() {
+    let dir = TempDir::new();
+    let rollup = |pid: &str, text: &str| {
+        fs::create_dir(dir.path().join(pid)).expect("a process's directory");
+        fs::write(dir.path().join(pid).join("smaps_rollup"), text).expect("its record");
+    };
+    rollup(
+        "5",
+        "0-1 ---p 00000000 00:00 0 [rollup]\nRss: 900 kB\nPss: 300 kB\n",
+    );
+    rollup("6", "0-1 ---p 00000000 00:00 0 [rollup]\nRss: 900 kB\n");
+    fs::create_dir_all(dir.path().join("7/smaps_rollup")).expect("a record that does not read");
+    assert_eq!(meter::pss_of(dir.path(), 5), Ok(300));
+    assert_eq!(meter::pss_of(dir.path(), 8), Ok(0));
+    let fault = meter::pss_of(dir.path(), 6).expect_err("no size");
+    assert_eq!(fault.0, "the memory of process 6 states no size");
+    let fault = meter::pss_of(dir.path(), 7).expect_err("no read");
+    assert!(
+        fault.0.starts_with("the memory of process 7 does not read"),
+        "{fault}"
+    );
+}
+
 /// A process's record is read behind the last closing parenthesis of its name, whose bytes need
 /// be no UTF-8, and a table of the processes holds such a process: from a made process directory,
 /// the process 42, named `a) b` and a byte that starts a character it does not end, has the
