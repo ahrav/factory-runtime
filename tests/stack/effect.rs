@@ -8,7 +8,7 @@
 use super::record::read_out;
 use super::*;
 use factory_runtime::update::rfc3339;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// A made applier: it appends the line with no look, writes its evidence, and then sends its
 /// worker the signal `signal` once, by the process id the case recorded.
@@ -275,4 +275,64 @@ async fn an_application_past_the_heartbeat_timeout_completes_while_it_heartbeats
         entry("verify", "completed", "present"),
     ];
     assert_eq!(entries(&closed), ran, "{closed}");
+}
+
+/// The verification's one made delay: the case's verifier waits this long on its first run,
+/// so a transfer reaches the update while it runs.
+const VERIFYING: Duration = Duration::from_secs(3);
+
+/// A transfer taken while the verifier runs: the owner's application completes, the first read
+/// waits [`VERIFYING`], and meanwhile `transfer` moves the duty to `kai`. That read's entry ends
+/// `unknown`; behind the install of version 2 the target is read again under version 2, and
+/// the update completes in the owner's name with the change once, with no second answer and no
+/// second application. Rejects a transfer that sends a completed change back to the assignment,
+/// whose second application over an applier with no look would leave the change twice, and a
+/// read of the former version that closes the duty ahead of the new version's install.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_transfer_while_the_verifier_runs_reads_again_with_no_second_application() {
+    let id = "transfer-over-verification";
+    let mut case = Case::without_worker(Some(&request(id, 20, 30)), None).await;
+    fs::rename(case.path("verify.sh"), case.path("shipped-verify.sh")).expect("keep the verifier");
+    let wait = VERIFYING.as_secs();
+    let waiting = format!("#!/bin/sh\n[ -e waited ] || {{ : >waited; sleep {wait}; }}\nexec sh shipped-verify.sh \"$@\"\n");
+    case.dir.write("verify.sh", &waiting);
+    case.start_worker();
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    case.wait_for(&format!("runs/{id}/verify/attempt-1/instruction.md"), until)
+        .await;
+    let status = case.transfer(id, "kai", 1).wait(until).await;
+    assert!(
+        status.success(),
+        "transfer ended with {status}: {}",
+        case.said("kai")
+    );
+    let status = request.wait(until).await;
+
+    assert!(status.success(), "request ended with {status}");
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    let result = case.result(id);
+    assert_eq!(result.answered_by.as_deref(), Some("ada"));
+    let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let ran = [
+        entry("apply", "completed", "present"),
+        entry("verify", "unknown", ""),
+        entry("install", "completed", ""),
+        entry("verify", "completed", "present"),
+    ];
+    assert_eq!(entries(&closed), ran, "{closed}");
+    let versions: Vec<&Value> = (closed["actions"].as_array().expect("the actions").iter())
+        .map(|entry| &entry["version"])
+        .collect();
+    assert_eq!(
+        versions,
+        [&json!(1), &json!(1), &json!(2), &json!(2)],
+        "{closed}"
+    );
 }

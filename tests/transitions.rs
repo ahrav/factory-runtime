@@ -1910,6 +1910,16 @@ fn a_transfer_in_one_task_with_the_verifications_end_closes_nothing() {
         closing: false,
     };
     assert_eq!(record::open(&held)[1..], [read]);
+    let reads: Vec<(Value, Value)> = (read_out(&held)["actions"].as_array().expect("the actions"))
+        .iter()
+        .filter(|entry| entry["kind"] == "verify")
+        .map(|entry| (entry["version"].clone(), entry["outcome"].clone()))
+        .collect();
+    let pair = [(json!(1), json!("unknown")), (json!(2), json!("open"))];
+    assert_eq!(
+        reads, pair,
+        "the former read ends unknown, the new one stands under 2"
+    );
 }
 
 /// Group 2: a transfer in one task with the end of the open application reads ahead of that end

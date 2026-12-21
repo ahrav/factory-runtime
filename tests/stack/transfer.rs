@@ -971,7 +971,13 @@ async fn laying_in_one_task_with(id: &str, beside: Beside) -> (Case, Value, Opti
         laid && message,
         "the laying's end and the message took two tasks"
     );
-    let out = read_out(&case, id, |out| out["versions"].is_array(), until).await;
+    // The update runs on behind its laying: the read-out waits for a state that stands, the
+    // result's in the answer's course, or `kai`'s instruction behind the transfer's install.
+    let settled = |out: &Value| {
+        let laid = out["instructions"].as_array().into_iter().flatten();
+        out["state"] == "closed" || laid.into_iter().any(|i| i["to"] == "kai")
+    };
+    let out = read_out(&case, id, settled, until).await;
     drop((request, workflows, activities));
     (case, out, transfer)
 }
