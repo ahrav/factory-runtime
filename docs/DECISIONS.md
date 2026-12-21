@@ -266,8 +266,8 @@ at each step.
 **Reason:** what an update keeps open has one owner, a function of its
 record, so the checkpoint (M3) is a reading of the record, and the model of
 the transitions (M5) and the walk read the same two functions the workflow
-runs. The price: 659 changed production lines under `src/` and 745 test
-lines (510 of the walk, 235 of the driver's own stack cases), against the
+runs. The price: 659 changed production lines under `src/` and 746 test
+lines (510 of the walk, 236 of the driver's own stack cases), against the
 milestone's bound of 650 and 500.
 
 **What would change it:** an engine whose histories, read as the kinds of
@@ -332,7 +332,10 @@ fails (D2). The record gains a read-in, `Record::read_in`, with one rule: the
 record it builds reads out equal to the text byte for byte, else the text is
 refused with the line and the member where they first differ; it checks no
 derived field by itself, and the moments of the stages' ends that no entry
-states are left out (D3). A safe
+states are left out (D3). It rebuilds the open stage from the entries, and
+beside the comparison it holds three fields that the read-out writes back as
+read: the holder to the request's owner or successor, `versions` to the
+acceptance's one entry, and each action's end moment to its outcome. A safe
 pause is one predicate, `record::safe_pause`: the record keeps open its timers
 and the awaited answer alone, and no action reads `open` (D4).
 `factory-runtime next --from <dir> [--at <time>]` checks the set, refuses a

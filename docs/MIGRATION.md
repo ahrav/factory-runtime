@@ -16,7 +16,9 @@ A checkpoint is one directory with three entries
 - `record.json`: the duty's record as `record` writes it, byte for byte, one JSON object of
   `version` 0 whose fields the README's section "The record" lists.
 - `files/`: a copy of each file the record names, each path once: the file of each entry of
-  `instructions`, then the evidence of each entry of `actions` that states one.
+  `instructions`, then the evidence of each entry of `actions` that states one. A checkpoint
+  whose record names no file needs no `files/`
+  (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`).
 - `manifest.json`: one JSON object with the fields `version`, `record` and `files` and no
   other, of `version` 0. `record` holds the `bytes` and the `sha256` of `record.json`; `files`
   holds one entry for each copy, in the order in which the record names the paths, with `path`
@@ -28,9 +30,16 @@ and the digest the manifest states and reads in as a record, the paths the recor
 manifest's paths, once each and in the record's order, and each copy has its entry's length and
 digest; else it is refused in one line that names the first file that fails
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). A text reads in as a
-record only where the record it builds reads out equal to that text byte for byte
+record only where the record it builds reads out equal to that text byte for byte, its holder
+is the request's owner or its successor, its `versions` are the acceptance's one entry, and
+each action states an end moment exactly where its outcome is an end
 (`a_text_that_no_record_reads_out_as_is_refused`; in `tests/transitions.rs`,
-`every_order_of_events_holds_the_rules`). The digest is SHA-256
+`every_order_of_events_holds_the_rules`). Beyond that the read-in holds no entry to the history
+that wrote it: thirteen kinds of text that no history of the record writes read in, such as an
+action's `number` other than its place or an instruction's `file` other than the request's
+(`the_read_in_takes_thirteen_kinds_of_text_that_no_history_writes`), and what holds a record
+against such an edit is the manifest's digest
+(`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). The digest is SHA-256
 (`the_digest_is_nists_for_abc_and_sha256sums_for_a_long_file`).
 
 A checkpoint directory is the one its caller names, trusted as [TRUST.md](TRUST.md) states.

@@ -11,8 +11,8 @@
 //! Both deadlines run from the workflow's start as the engine recorded it, so they include the
 //! wait for a worker to take the first task.
 //!
-//! A completion that reaches the workflow in one task with the deadline's timer counts as behind the deadline. commentlint: allow(JUDGE)
-//! An answer counts by the task that takes it, with a handoff that is due made first. commentlint: allow(JUDGE)
+//! A completion that reaches the workflow in one task with the deadline's timer counts as behind the deadline.
+//! An answer counts by the task that takes it, with a handoff that is due made first.
 //!
 //! The application has one attempt: an applier that failed, or that the worker stopped at its
 //! attempt's timeout, can have changed the target in part, so a timeout or an applier failure

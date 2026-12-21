@@ -378,13 +378,16 @@ impl Record {
 
     /// The record whose read-out is `text`, else a refusal (the parent's D3). It takes each entry
     /// in by the shape that writes it out, and rebuilds what the read-out leaves out from the
-    /// read-out's own fields: the open stage from `state`, `holder` and `open`, the name whose
+    /// read-out's own fields: the open stage from `state` and the entries (the answer that
+    /// counted, the last action, and the instruction that stands for the holder), the name whose
     /// answer counted from `answers`, and the result from the answer and the last verification.
     /// It checks no derived field by itself: the record it builds must read out equal to `text`
     /// byte for byte, else `text` is refused with the line and the member where the two first
     /// differ. Beside that comparison it refuses a text that is not one JSON object of `version`
     /// 0, a member or an entry's field of another name, a word or a moment of another form, a
-    /// request its reader refuses, and an empty `versions`, of which the read-out states the last.
+    /// request its reader refuses, a `holder` that is neither the request's owner nor its
+    /// successor, `versions` other than the one entry that the acceptance makes, and an action
+    /// that states an end moment while it reads `open`, or none while it reads an end.
     /// The result of a reply not yet written is rebuilt and never read out, so the comparison
     /// does not hold it.
     ///
@@ -401,12 +404,20 @@ impl Record {
         let Moment(accepted_at) = fields.require("accepted_at")?;
         let state = fields.string("state")?;
         let holder = fields.string("holder")?;
+        if holder != request.owner() && holder != request.successor() {
+            let problem = format!("expected the request's owner or successor, found {holder:?}");
+            return Err(refuse("holder", problem));
+        }
         let versions: Vec<Version> = fields.require("versions")?;
-        if versions.is_empty() {
-            return Err(refuse("versions", "expected the acceptance's version"));
+        // At this base nothing raises the version: the acceptance's one entry stands alone.
+        if versions != Record::accept(request.clone(), accepted_at).versions {
+            return Err(refuse(
+                "versions",
+                "expected the acceptance's version alone",
+            ));
         }
         let open: Vec<Value> = listed(&mut fields, "open")?;
-        let instructions = listed(&mut fields, "instructions")?;
+        let instructions: Vec<Instruction> = listed(&mut fields, "instructions")?;
         let answers: Vec<Answer> = listed(&mut fields, "answers")?;
         let actions: Vec<Action> = listed(&mut fields, "actions")?;
         let written = fields.take::<Value>("result")?.is_some();
@@ -419,17 +430,19 @@ impl Record {
             .iter()
             .filter_map(|item| item["kind"].as_str())
             .collect();
-        // The stage's rebuild inverts `open` and `Record::opening`, and changes with them.
-        let opened = match state.as_str() {
-            "closed" => None,
-            _ if kinds.contains(&"apply") => Some(Opened::Application),
-            _ if kinds.contains(&"verify") => Some(Opened::Verification),
-            _ => Some(Opened::Assignment {
+        let counted = answers.iter().find(|a| a.verdict == "counted");
+        // The stage's rebuild reads the entries, and the comparison below holds `open` to it: an
+        // instruction stands for the holder once laid, and an action is its stage's, as a
+        // counted answer's is the application.
+        let opened = match (state.as_str(), actions.last(), counted) {
+            ("closed", ..) => None,
+            (_, Some(action), _) if action.kind == "verify" => Some(Opened::Verification),
+            (_, Some(_), _) | (_, None, Some(_)) => Some(Opened::Application),
+            (_, None, None) => Some(Opened::Assignment {
+                laid: instructions.iter().any(|laid| laid.to == holder),
                 to: holder.clone(),
-                laid: !kinds.contains(&"lay"),
             }),
         };
-        let counted = answers.iter().find(|a| a.verdict == "counted");
         let mut ends: Vec<(Stage, SystemTime)> = counted
             .map(|answer| (Stage::Assignment, answer.at.0))
             .into_iter()
@@ -445,6 +458,14 @@ impl Record {
                     ))
                 }
             };
+            // An action's end and its moment are written together, and an open one states none.
+            if (action.outcome == "open") == action.ended_at.is_some() {
+                let problem = format!(
+                    "action {}: expected an end moment with an ended outcome alone",
+                    action.number
+                );
+                return Err(refuse("actions", problem));
+            }
             ends.extend(action.ended_at.map(|Moment(at)| (stage, at)));
         }
         let ended = match (counted, verification(&actions)) {
