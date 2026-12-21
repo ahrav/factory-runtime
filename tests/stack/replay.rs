@@ -240,6 +240,14 @@ async fn run(id: &'static str, first: &Path, second: &Path) -> Ran {
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Completed, "{id}");
     assert_eq!(result.answered_by.as_deref(), Some(OWNER), "{id}");
+    // The evidence stands in the run's own directory, held ahead of the replacement below.
+    let own = case.path(&format!("runs/{id}"));
+    let evidence = result.evidence.as_deref();
+    let held = evidence.is_some_and(|evidence| evidence.starts_with(&own));
+    assert!(
+        held,
+        "{id}: the evidence {evidence:?} stands outside its run"
+    );
     let text = fs::read_to_string(case.path("result.json")).expect("read the result");
     let directory = case.dir.path().to_str().expect("a UTF-8 path");
     let result = text.replace(directory, "<directory>").replace(id, "<id>");
