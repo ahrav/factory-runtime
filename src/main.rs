@@ -594,8 +594,20 @@ mod tests {
         fs::rename(dir.join("result.json"), dir.join("elsewhere.json")).unwrap();
         std::os::unix::fs::symlink(dir.join("elsewhere.json"), dir.join("result.json")).unwrap();
         let linked = report(&request, ended(), wait).expect_err("a link");
-        fs::remove_dir_all(&dir).unwrap();
         assert!(linked.contains("is not a regular file"), "{linked}");
+        // `report` rejects the FIFO at `result.json` even when no writer connects and leaves the
+        // FIFO in place.
+        fs::remove_file(dir.join("result.json")).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(dir.join("result.json"))
+            .status()
+            .unwrap();
+        assert!(made.success(), "mkfifo ended with {made}");
+        let fifo = report(&request, ended(), wait).expect_err("a FIFO");
+        let stays = fs::symlink_metadata(dir.join("result.json")).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(fifo.contains("is not a regular file"), "{fifo}");
+        assert!(std::os::unix::fs::FileTypeExt::is_fifo(&stays.file_type()));
         assert!(
             nothing.contains("ended with no result: nothing stands at"),
             "{nothing}"
