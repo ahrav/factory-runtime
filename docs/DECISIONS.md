@@ -569,9 +569,9 @@ and its evidence states `- found: present`, and absent where it failed and
 its evidence states `- found: absent`. A refusal is judged ahead of that rule
 and fails its stage at once. Where the duty ends, at the request's deadline
 or by spent attempts, a refusal or a failed laying, behind such an
-application, or with no read behind the
-latest application that found the change and over an action that is open or
-an application of unknown end, it is `closing` (E2): the record takes the
+application, over an action that is open, or over an install, an application or
+a read of unknown end with no read behind it that found the change, it is
+`closing` (E2): the record takes the
 next version with no holder, its install runs, then a read, each in one
 attempt inside 5 seconds from its schedule, and the read fixes the result;
 an install or a read that does not return inside that bound leaves it

@@ -32,8 +32,8 @@
 //! update, one that states it absent alone lets a further application start, and an
 //! inconclusive one is read again. An application of unknown end that no later version's
 //! install fences can still write, so no further application starts behind it. A duty that
-//! ends behind such an application, or with no read that stated the change behind its latest
-//! application over an action that is open or an application of unknown end, is closing: the
+//! ends behind such an application, over an action that is open, or over an action of unknown
+//! end with no read behind it that stated the change, is closing: the
 //! next version with no holder, its install, then a read, each in one attempt, and the close's
 //! read fixes the result. A result that failed at the application or the verification states
 //! the effect the read gave, or `unread` (D6).
@@ -259,9 +259,9 @@ enum Opened {
     Application,
     Verification,
     /// The duty ended at this stage behind an application of unknown end that no install fences,
-    /// or with no read that stated the change behind its latest application over an action open
-    /// or an application of unknown end: the close installs the next version, which no name
-    /// holds, then reads, and the read fixes the result.
+    /// over an action open, or over an action of unknown end with no read behind it that stated
+    /// the change: the close installs the next version, which no name holds, then reads, and the
+    /// read fixes the result.
     Closing(Stage),
 }
 
@@ -869,12 +869,13 @@ impl Record {
 
     /// Ends the duty at `at` with a failure of the open stage, the application where one
     /// started under an open assignment. A failed assignment is the result at once. Else, where
-    /// an application ended `unknown` with no fence above it, or where no read behind the latest
-    /// application stated the change and an action is open or the latest application ended
-    /// `unknown`, the duty closes: the next version with no holder takes its install, and the
-    /// close's read fixes the result (E2). Else the result states what that read stated, or
-    /// unread: an earlier application of unknown end that an install fenced has a read behind it
-    /// that found the change absent, since a later application opens only behind one.
+    /// an application ended `unknown` with no fence above it, where an action is open, or where
+    /// an install, an application or a read ended `unknown` with no read behind it that stated
+    /// the change present or absent, the duty closes: the next version with no holder takes its
+    /// install, and the close's read fixes the result (E2). Else the result states what the read
+    /// behind the latest application stated, or unread: an earlier application of unknown end
+    /// that an install fenced has a read of absent behind it, since a later application opens
+    /// only behind one.
     fn fail(&mut self, at: SystemTime) {
         self.unname(at);
         let stage = match &self.opened {
@@ -882,11 +883,15 @@ impl Record {
             Some(opened) if self.running() => opened.stage(),
             _ => return,
         };
-        let unknown = self.latest_apply().is_some_and(|a| a.outcome == "unknown");
-        let any_unknown = self.open_entry().is_some() || unknown;
+        let stated = |e: &Action| {
+            let read = |a: &&Action| a.kind == "verify" && a.number > e.number;
+            self.actions.iter().filter(read).any(|a| a.found.is_some())
+        };
+        let unread = |e: &Action| e.outcome == "unknown" && !stated(e);
+        let uncertain = self.open_entry().is_some() || self.actions.iter().any(unread);
         if stage == Stage::Assignment {
             self.fix(Err((stage, None)), at);
-        } else if self.unfenced() || self.statement().is_none() && any_unknown {
+        } else if self.unfenced() || uncertain {
             self.pass(Opened::Closing(stage), at);
             self.leave_open(ENDED, at);
             self.take(None, "close", at);

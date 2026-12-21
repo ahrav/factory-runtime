@@ -656,9 +656,9 @@ impl Rules {
     }
 
     /// The duty ends with a failure (D6): at the application where one started, else at the
-    /// assignment. With no read behind the latest application that stated the change, over an
-    /// open entry or a latest application of unknown end, it closes (E2): the next version with
-    /// no holder and its install.
+    /// assignment. Behind an application of unknown end that no install fences, over an open
+    /// entry, or over an entry of unknown end with no read behind it that stated the change, it
+    /// closes (E2): the next version with no holder and its install.
     fn fail(&mut self) {
         let Some(stage) = self.running() else {
             return;
@@ -667,15 +667,20 @@ impl Rules {
             Stage::Assignment if self.applied().is_some() => Stage::Application,
             stage => stage,
         };
-        let unknown = self
-            .applied()
-            .is_some_and(|at| self.actions[at].outcome == "unknown");
-        let open = |e: &Entry| e.outcome == "open";
+        let stated = |at: usize| {
+            let behind = &self.actions[at + 1..];
+            behind
+                .iter()
+                .any(|e| e.kind == "verify" && e.found.is_some())
+        };
+        let uncertain = self
+            .actions
+            .iter()
+            .enumerate()
+            .any(|(at, e)| e.outcome == "open" || e.outcome == "unknown" && !stated(at));
         if stage == Stage::Assignment {
             self.fix(Err((stage, None)));
-        } else if self.unfenced()
-            || self.statement().is_none() && (unknown || self.actions.iter().any(open))
-        {
+        } else if self.unfenced() || uncertain {
             self.raise(None, "close");
             self.phase = Some(Phase::Closing(stage));
         } else {
@@ -1016,10 +1021,10 @@ fn read_before_retry(out: &Value) -> Result<(), &'static str> {
 
 /// E2 on the read-out's versions and actions alone, and D6 on the result `ended`: the close's
 /// version is the last and has no holder, its install is the first action under it and a read
-/// behind that install's return the only other; a result over an application of unknown end
-/// with no read behind it that found the change stands behind a close; and an effect of
-/// `applied` or `absent` names the evidence of a read behind the latest application that
-/// found the change so.
+/// behind that install's return the only other; a result over an install, an application or a
+/// read of unknown end with no read behind it that found the change stands behind a close; and
+/// an effect of `applied` or `absent` names the evidence of a read behind the latest
+/// application that found the change so.
 fn close_fences_then_reads(out: &Value, ended: Option<&Ended>) -> Result<(), &'static str> {
     let versions = out["versions"].as_array().map_or(&[][..], Vec::as_slice);
     let actions = out["actions"].as_array().map_or(&[][..], Vec::as_slice);
@@ -1047,13 +1052,13 @@ fn close_fences_then_reads(out: &Value, ended: Option<&Ended>) -> Result<(), &'s
             .filter(|a| a["kind"] == "verify")
             .any(|a| named(&a) && a["found"] == found)
     };
-    let stated = behind
-        .iter()
-        .any(|a| a["kind"] == "verify" && !a["found"].is_null());
-    let unknown = applied.is_some_and(|at| actions[at]["outcome"] == "unknown");
+    let unknown = (0..actions.len()).any(|at| {
+        let stated = |a: &Value| a["kind"] == "verify" && !a["found"].is_null();
+        actions[at]["outcome"] == "unknown" && !actions[at + 1..].iter().any(stated)
+    });
     match ended {
-        Some(Err((_, Some(_)))) if unknown && !stated && close.is_none() => {
-            Err("E2: a result over an application of unknown end with no read and no close")
+        Some(Err((_, Some(_)))) if unknown && close.is_none() => {
+            Err("E2: a result over an action of unknown end with no read that stated the change and no close")
         }
         Some(Err((_, Some(Stated::Applied(evidence))))) if !found("present", evidence) => {
             Err("D6: the change reads applied with no read behind the application that found it")
@@ -2234,4 +2239,32 @@ fn spent_reads_behind_a_fenced_unknown_application_fail_with_no_close() {
     assert_eq!(record.result().cloned(), unread);
     let out = read_out(&record);
     assert!(!causes(&out).contains(&json!("close")), "{out}");
+}
+
+/// Group 1: behind an application that ended `failed`, reads that each miss their heartbeat to
+/// the attempts' end leave the duty with no read over actions of unknown end, so it is
+/// `closing` (E2): a version with the cause `close` and no holder, and its install open. Rejects
+/// a close that reads applications alone and fixes the result `unread` at once (panel finding
+/// C3).
+#[test]
+fn reads_of_unknown_end_behind_a_failed_application_close_the_duty() {
+    let failed = Event::Applied {
+        number: 1,
+        ended: Acted::Failed(None),
+    };
+    let mut record = course(&[(failed, 1)]);
+    for (number, seconds) in [(2, 2), (3, 3), (4, 4)] {
+        let missed = Read::Unknown(LOST.to_owned());
+        record = record::transition(record, &verified(number, missed), at(seconds));
+    }
+    let out = read_out(&record);
+    assert_eq!(out["state"], "closing", "{out}");
+    assert_eq!(causes(&out), [json!("accepted"), json!("close")], "{out}");
+    assert!(out["versions"][1].get("holder").is_none(), "{out}");
+    let close = Open::Install {
+        number: 5,
+        version: 2,
+        closing: true,
+    };
+    assert_eq!(record::open(&record), [close]);
 }

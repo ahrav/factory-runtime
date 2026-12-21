@@ -86,9 +86,10 @@ read: a read that finds the change present completes the update with no second a
 that finds it absent alone lets a further application start, and one that finds neither is
 read again. An application of unknown end that no later version's install fences can still
 write, so no further application starts behind it: the update closes. Where the update ends, at
-the request's deadline or otherwise, behind such an application, or with no such read behind
-the latest application over an action that is open or an application of unknown end,
-the update closes: it takes the next authority version, which no name holds, installs it at the
+the request's deadline or otherwise, behind such an application, over an action that is open,
+or over an action of unknown end with no read behind it that found the change present or
+absent, the update closes: it takes the next authority version, which no name holds,
+installs it at the
 target, which then refuses every action under an earlier version, reads the target and replies,
 the install and the read each in one attempt inside 5 seconds, a working value; the close's read
 alone states the effect. A result that
