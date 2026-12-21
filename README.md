@@ -151,9 +151,11 @@ The prerequisites of `./check.sh`:
   three checks.
 - `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`, `sed`, `grep` and `setsid` (util-linux), and
   network access to crates.io and to the server's release archive on github.com.
-- For the two-build runs, `flock` (util-linux) and the earlier commit in the clone: a clone of
-  depth 1 or a tree with no repository passes over them with one line. The stage checks for
-  `git` once more ahead of the build, a second guard behind the three checks.
+- `flock` (util-linux), for the two-build runs and for the plain test of the cache's lock, so on
+  a host with no `flock` the command fails at its three checks; and for the two-build runs the
+  earlier commit in the clone: a clone of depth 1 or a tree with no repository passes over them
+  with one line. The stage checks for `git` once more ahead of the build, a second guard behind
+  the three checks.
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
 runtime and no system service. It reads `TMPDIR` for its scratch directory, a path of the
