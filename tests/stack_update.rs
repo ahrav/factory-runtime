@@ -80,7 +80,12 @@ impl Process {
 
     /// Sends the process SIGTERM, the signal a supervisor stops it by.
     fn terminate(&self) {
-        kill_process(Pid::from_child(&self.child), Signal::TERM)
+        self.signal(Signal::TERM);
+    }
+
+    /// Sends the process `signal`.
+    fn signal(&self, signal: Signal) {
+        kill_process(Pid::from_child(&self.child), signal)
             .unwrap_or_else(|e| panic!("signal {}: {e}", self.name));
     }
 

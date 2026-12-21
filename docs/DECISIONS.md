@@ -408,7 +408,7 @@ than `fsync(2)` states, an update whose syncs cost more than its budget once
 M6 sets one, or a test that cuts power and shows a state the model does not
 allow.
 
-## 2026-12-21: An update's next task behind its worker's end, by two of the engine's timers
+## 2026-12-21: An update's next task behind its worker's end, by two of the engine's timers and the worker's polls
 
 **Decision:** the worker's options set the wait of a workflow task on the
 worker's own queue (`sticky_queue_schedule_to_start_timeout`) to 1 second,
@@ -423,10 +423,9 @@ task's scheduling or its start, so 1 and 2 seconds, as 10 before them, are
 upper bounds on what an update's next task waits behind a worker's end: 1
 where the task stood on the ended worker's own queue, 2 where the engine had
 handed it to that worker. Neither value authorizes a use of the runtime.
-This entry replaces, in the entry of issue #28 on its call timeout, the
-words that a task can wait 10 seconds on the sticky queue of a killed
-worker, the SDK's default: such a task waits at most the worker's 1 second,
-and the call timeout keeps its 15 seconds as a margin over it.
+The 20 polls go beyond the two values the issue names: its decided scope
+leaves the polls for workflow tasks to be measured and taken or left, with
+their cost at rest, and the maintainer adopts them or sets the SDK's again.
 
 **Reason:** the workload's first baseline named the limit in the runtime's
 own options: behind a kill, an update's next task waited out the SDK's
@@ -441,12 +440,19 @@ queue moves to the task queue as well. With the SDK's 5 polls, 1 of which
 serves the task queue, a burst of thousands of duty deadlines due together
 was then handed out mostly by that one poll and ended later than at the
 base; with 20 polls, 4 serve it and the burst ends sooner than at the base,
-at no cost at rest beyond the threshold of a comparison. Past the stack's
-limit tasks move all the same, and the cost under saturation is not
+and the idle comparison read `inconclusive` in every figure. Past the
+stack's limit tasks move all the same, and the cost under saturation is not
 measured. A task that a worker holds longer than 2 seconds, as the replay
-of a long history behind a restart can, times out and is tried again: an
-update that keeps the most answers the engine takes goes on behind a
-restart, behind one such timeout. Measured, by runs whose figures stand in
+of a long history behind a restart can, times out and is tried again; the
+engine extends no task whose workflow runs no local activity, so the update
+goes on where a replay fits inside the 2 seconds on its host, and stands,
+every attempt timed out, where every replay outlasts them. One run of an
+update that keeps nearly the most answers the engine takes went on behind a
+restart, behind one such timeout. The comparisons count updates and not
+the timeouts of workflow tasks, so a healthy run sees such a timeout only
+through its latency. The bounds hold for the updates this build starts: one
+started by an earlier build keeps the engine's 10 seconds. Measured, by runs
+whose figures stand in
 the pull request's body alone: the recovery scenario, a healthy load, a
 stop over a task in the worker's hands, a burst of duty deadlines due
 together, the idle cost, and one restart of an update that keeps some

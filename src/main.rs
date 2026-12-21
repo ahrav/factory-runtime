@@ -28,10 +28,12 @@ const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 /// as well.
 const STICKY_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// A working value: how many polls for workflow tasks the worker holds open. The SDK holds 5 by
-/// default, 4 of them on the worker's own queue and 1 on the task queue. Where thousands of
-/// deadlines fall due together, a task that waits [`STICKY_TIMEOUT`] on the worker's own queue
-/// moves to the task queue, which 1 poll would serve alone; with 20, 4 serve it.
+/// A working value: how many polls for workflow tasks the worker holds open at most. The SDK's
+/// default holds 5, 4 of them on the worker's own queue and 1 on the task queue, or enrolls the
+/// worker in poller autoscaling where the namespace offers it; a set value takes the worker out of
+/// that enrollment. Where thousands of deadlines fall due together, a task that waits
+/// [`STICKY_TIMEOUT`] on the worker's own queue moves to the task queue, which 1 poll would serve
+/// alone; with 20, 4 serve it.
 const WORKFLOW_TASK_POLLS: usize = 20;
 
 const USAGE: &str = "usage:

@@ -17,7 +17,7 @@ pub(super) async fn history(case: &Case, id: &str) -> Vec<HistoryEvent> {
         .expect("read the workflow's history")
 }
 
-pub(super) fn count(events: &[HistoryEvent], kind: EventType) -> usize {
+fn count(events: &[HistoryEvent], kind: EventType) -> usize {
     let of_kind = |event: &&HistoryEvent| event.event_type() == kind;
     events.iter().filter(of_kind).count()
 }

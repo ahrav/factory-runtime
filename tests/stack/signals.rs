@@ -6,12 +6,20 @@
 
 use super::*;
 
-use driver::{count, history, idle};
+use driver::{history, idle};
+use temporalio_common::protos::temporal::api::enums::v1::TimeoutType;
 
-/// Sends `signal` to `process`.
-fn send(process: &Process, signal: Signal) {
-    kill_process(Pid::from_child(&process.child), signal)
-        .unwrap_or_else(|e| panic!("signal {}: {e}", process.name));
+/// How many workflow tasks of `events` timed out in a worker's hands: started and neither
+/// completed nor failed by the task's timeout. A task that waited out the bound of a worker's own
+/// queue unstarted times out by another type and is not counted.
+fn timed_out_in_hand(events: &[HistoryEvent]) -> usize {
+    let in_hand = |event: &&HistoryEvent| match &event.attributes {
+        Some(Attributes::WorkflowTaskTimedOutEventAttributes(timed_out)) => {
+            timed_out.timeout_type() == TimeoutType::StartToClose
+        }
+        _ => false,
+    };
+    events.iter().filter(in_hand).count()
 }
 
 /// Stops the worker over the owner's answer: holds the worker by SIGSTOP once it holds no task,
@@ -21,7 +29,7 @@ fn send(process: &Process, signal: Signal) {
 async fn stop_over_the_answers_task(case: &mut Case, id: &str, until: Instant) -> ExitStatus {
     idle(case, id, until).await;
     let mut worker = case.worker.take().expect("the case's worker");
-    send(&worker, Signal::STOP);
+    worker.signal(Signal::STOP);
     assert!(case.answer(id, "ada", until).await.success());
     let started = |events: Vec<HistoryEvent>| {
         events.last().map(HistoryEvent::event_type) == Some(EventType::WorkflowTaskStarted)
@@ -30,8 +38,8 @@ async fn stop_over_the_answers_task(case: &mut Case, id: &str, until: Instant) -
         assert!(Instant::now() < until, "the answer's task did not start");
         tokio::time::sleep(POLL).await;
     }
-    send(&worker, Signal::TERM);
-    send(&worker, Signal::CONT);
+    worker.signal(Signal::TERM);
+    worker.signal(Signal::CONT);
     let ended = worker.wait(until).await;
     drop(worker);
     case.start_worker();
@@ -47,7 +55,8 @@ async fn stop_over_the_answers_task(case: &mut Case, id: &str, until: Instant) -
 ///
 /// The worker does that today: the case stands registered for issue #87, which holds the
 /// worker's stop, and expects its failure's message, so the gate, which runs every case marked
-/// ignored, passes while it fails; the change that gives the task back removes the mark.
+/// ignored, passes while it fails, and its output shows the expected panic with the case's logs;
+/// the change that gives the task back removes the mark.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts; fails until #87 gives a task in hand back"]
 #[should_panic(expected = "the worker ended at status 0 over a workflow task it had taken")]
@@ -64,7 +73,7 @@ async fn a_worker_stopped_with_a_workflow_task_in_its_hands_gives_the_task_back(
     assert!(ended.success(), "the worker ended with {ended}");
     assert!(status.success(), "request ended with {status}");
     assert_eq!(case.result(id).outcome, Outcome::Completed);
-    let timed_out = count(&history(&case, id).await, EventType::WorkflowTaskTimedOut);
+    let timed_out = timed_out_in_hand(&history(&case, id).await);
     assert_eq!(
         timed_out, 0,
         "the worker ended at status 0 over a workflow task it had taken, and the update stood \
@@ -76,7 +85,8 @@ async fn a_worker_stopped_with_a_workflow_task_in_its_hands_gives_the_task_back(
 /// in the first seconds of a duty of eight, and the answer's task is in the stopped worker's
 /// hands. The answer reached the engine inside the duty and a worker stands ready behind the
 /// stop, so the update completes in the owner's name. Rejects a stop that leaves the answer
-/// unread until the engine's default timeout of its task, ten seconds: the task that reads it
+/// unread until a task timeout that outlasts the duty, as the engine's default of ten seconds
+/// does; the update's start keeps it inside, by `TASK_TIMEOUT`: the task that reads the answer
 /// then stands behind the duty's deadline, the answer counts for nothing, the duty goes to the
 /// successor, and the update fails at its assignment.
 #[tokio::test]
