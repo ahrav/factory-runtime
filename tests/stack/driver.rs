@@ -61,7 +61,7 @@ fn starts(events: &[HistoryEvent], activity: &str) -> Vec<Start> {
 /// Waits until the worker has read the end of the owner's laying and the history ends on a
 /// completed task, so that the worker holds no task, then stops the worker by SIGTERM and waits
 /// for its end. The case fails where either comes behind `until`.
-async fn stop_idle_worker(case: &mut Case, id: &str, until: Instant) {
+pub(super) async fn stop_idle_worker(case: &mut Case, id: &str, until: Instant) {
     case.accepted(id, until).await;
     loop {
         let events = history(case, id).await;
