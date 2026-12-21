@@ -48,11 +48,12 @@ const WORKER: [&str; 7] = [
 /// name or the run id. Behind the update the case writes another holder for the address into the
 /// worker's file, and a second request with no pair is still resolved to the holder the worker
 /// read at its start. The resolution is tried with no count of attempts, in attempts of 5
-/// seconds and the spacing of every activity, to the request's due moment that the record names.
+/// seconds 1 second apart, a spacing that does not grow, to the request's due moment that the
+/// record names.
 /// Rejects a holder taken from a default, an answer counted while the duty
 /// is unassigned, an engine name in a laid or read-out file, a worker that reads its file
-/// again at a resolution, and a resolution with the engine's default spacing or a count of
-/// attempts.
+/// again at a resolution, and a resolution with the engine's default spacing, a spacing that
+/// doubles, or a count of attempts.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_request_with_no_pair_completes_under_the_holder_its_file_names() {
@@ -109,9 +110,9 @@ async fn a_request_with_no_pair_completes_under_the_holder_its_file_names() {
     let taken = owned(&[(1, "noor", "accepted"), (2, "kai", "transfer")]);
     assert_eq!(versions(&closed), taken);
 
-    // The resolution's options, one place's: an attempt of 5 seconds, no count of attempts, the
-    // one spacing of every activity, and tries that end at the request's due moment, counted from
-    // the task that started it.
+    // The resolution's options, one place's: an attempt of 5 seconds, no count of attempts, a
+    // spacing of 1 second that does not grow, and tries that end at the request's due moment,
+    // counted from the task that started it.
     let accepted = case.accepted(id, until).await;
     let since = |at: SystemTime| at.duration_since(SystemTime::UNIX_EPOCH).expect("a time");
     let events = case.history(id).await;
@@ -121,7 +122,7 @@ async fn a_request_with_no_pair_completes_under_the_holder_its_file_names() {
     };
     let spacing = (
         Some(Duration::from_secs(1)),
-        2.0,
+        1.0,
         Some(Duration::from_secs(30)),
     );
     let options = (resolution.attempt, resolution.attempts, resolution.spacing);
