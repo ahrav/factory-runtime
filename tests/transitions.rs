@@ -140,8 +140,8 @@ fn digest(out: &Value, top: bool, state: &mut DefaultHasher) {
     }
 }
 
-fn answers_of(out: &Value) -> Vec<Value> {
-    out["answers"].as_array().cloned().unwrap_or_default()
+fn answers_of(out: &Value) -> &[Value] {
+    out["answers"].as_array().map_or(&[], Vec::as_slice)
 }
 
 /// The walk's request, read by the one reader from a made-up file.
@@ -610,7 +610,7 @@ fn hold(
         let (kept, read) = (answers_of(out_due), answers_of(out_after));
         let last = read
             .last()
-            .filter(|_| read.len() == kept.len() + 1 && read.starts_with(&kept));
+            .filter(|_| read.len() == kept.len() + 1 && read.starts_with(kept));
         let verdict = if counts { "counted" } else { "refused" };
         let named = |field: &str, value: Value| last.is_some_and(|last| last[field] == value);
         if !(named("name", name.clone().into())
@@ -634,7 +634,7 @@ fn hold(
         return Err("A3: two answers counted");
     }
     let list = |field: &str, key: &str| -> Vec<Value> {
-        let entries = out_after[field].as_array().cloned().unwrap_or_default();
+        let entries = out_after[field].as_array().map_or(&[][..], Vec::as_slice);
         entries.iter().map(|entry| entry[key].clone()).collect()
     };
     let versions: Vec<(Value, Value)> = (list("versions", "holder").into_iter())
@@ -944,11 +944,23 @@ fn walk() -> Result<Report, String> {
             let after = record::transition(record.clone(), &event, t);
             let mut rules = was.clone();
             rules.read(&event, t);
-            let out_after = read_out(&after);
+            // The read-out is a function of the record alone.
+            let read;
+            let out_after = if after == record {
+                &out
+            } else {
+                read = read_out(&after);
+                &read
+            };
             if !ahead.iter().any(|(at, ..)| *at == t) {
                 let mut due = was.clone();
                 due.reckon(t);
-                let out_due = read_out(&record::task(record.clone(), Vec::new(), t));
+                let reckoned = record::task(record.clone(), Vec::new(), t);
+                let out_due = if reckoned == record {
+                    out.clone()
+                } else {
+                    read_out(&reckoned)
+                };
                 ahead.push((t, due, out_due));
             }
             let (_, due, out_due) = ahead.iter().find(|(at, ..)| *at == t).expect("kept");
@@ -957,7 +969,7 @@ fn walk() -> Result<Report, String> {
                 (&record, &out),
                 &was,
                 delivery,
-                (&after, &out_after),
+                (&after, out_after),
                 &rules,
                 (due, out_due),
             ) {
@@ -965,7 +977,7 @@ fn walk() -> Result<Report, String> {
                 let last = format!("{event:?} at {behind:?}: {rule}");
                 return Err(trace(&nodes, next, last));
             }
-            if seen.insert(&out_after, t, &rules) {
+            if seen.insert(out_after, t, &rules) {
                 nodes.push((after, t, rules, Some((next, event, t))));
             }
         }
