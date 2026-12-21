@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::update::{FormatError, Outcome, Request, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, Transfer, Transferred, TASK_QUEUE};
@@ -43,7 +44,7 @@ runs once for each application and up to 3 times for each install of a version, 
 verifier up to 3 times, each run for up to 60 seconds; the worker kills the process group of a
 run that reaches its 60 seconds. On SIGTERM or SIGINT the worker takes no new task, waits for its
 running activities and ends at status 0. `transfer` ends at 0 where the record took the next
-version and its holder, at 1 where the update refused it, and at 3 where no outcome came in 15
+version and its holder, at 1 where the update refused it, and at 3 with no connection or no outcome in 15
 seconds. `record` writes the update's record as a worker returns it, and waits up to 15 seconds
 for one.";
 
@@ -232,11 +233,10 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
 /// ends at 0 where the record took the next version and its holder; at 1 with the one-line
 /// reason where the update refused it, or where the server holds no open update of that id or
 /// refuses the call's arguments;
-/// and at 3 where no outcome came, in `TRANSFER_TIMEOUT` or by any other error of the call.
+/// and at 3 where no outcome came: no connection, none in `TRANSFER_TIMEOUT`, or another error.
 /// Status 0 says nothing of the target.
 async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
-    let client = connect().await?;
-    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
+    let target = Target::from_env().map_err(|e| e.to_string())?;
     let input = Transfer {
         to: to.to_owned(),
         expect,
@@ -244,13 +244,18 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
     let options = WorkflowExecuteUpdateOptions::builder()
         .update_id(format!("transfer-{expect}-{to}"))
         .build();
-    let sent = handle.execute_update(DashboardUpdate::transfer, input, options);
     let unknown = |why: String| {
         eprintln!(
             "factory-runtime: request {id}: {why}; the same command again or record settles it"
         );
         Ok(ExitCode::from(3))
     };
+    let client = match target.connect().await {
+        Err(e @ Connect(..)) => return unknown(format!("the transfer has no outcome: {e}")),
+        connected => connected.map_err(|e| e.to_string())?,
+    };
+    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
+    let sent = handle.execute_update(DashboardUpdate::transfer, input, options);
     let reason = match tokio::time::timeout(TRANSFER_TIMEOUT, sent).await {
         Ok(Ok(Transferred::Accepted { version, holder })) => {
             println!("request {id}: version {version}, held by {holder}");
