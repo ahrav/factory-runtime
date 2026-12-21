@@ -34,11 +34,11 @@
 //! The resolution tries to the request's deadline, and a miss takes no second attempt. An
 //! action that the record no longer names is left to run, and its end counts for nothing.
 //!
-//! The worker kills the process group of an applier or a verifier at the command's end and
-//! where it runs for 60 seconds, so a command that hangs holds its activity slot no longer than
+//! The worker sends SIGKILL to the process group of an applier or a verifier at its end and
+//! where it runs for 60 seconds, so a command that the signal ends holds its slot no longer than
 //! that, also behind a close's step that ended at its bound; an application stopped there ends
 //! `unknown`, since it can have changed the target in part. A process of a command's group takes
-//! no step of its own behind the report of the command's end, and the worker waits for the
+//! no step of its own once the signal reaches it, and the worker waits for the
 //! command's own process alone.
 
 mod activities;
@@ -120,7 +120,7 @@ pub async fn answer(
 }
 
 /// A working value: how long one attempt of an activity may run. `Activities::install`,
-/// `Activities::apply` and `Activities::verify` stop their command at it, counted from the
+/// `Activities::apply` and `Activities::verify` signal their command's group at it, counted from the
 /// command's start.
 const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
 /// A working value: how long an install, an application or a read may go with no heartbeat.

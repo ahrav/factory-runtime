@@ -65,20 +65,33 @@ them:
 
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
 it starts the scripts in its own working directory. It splits each command into words at blank
-space, so a script is named by a path free of blanks. On SIGTERM, SIGINT or SIGHUP it takes no new
-task, waits for the scripts it runs, reports them and ends at status 0, also where it was started
-with that signal ignored, as `nohup` starts it with SIGHUP, and it takes SIGCHLD from an inherited
-ignore, so that each script's process is left to its wait: a worker that is to outlive its
-terminal is started in a session of its own, as `setsid` starts it, where no hangup of the
-terminal reaches it. The stop goes to the worker's process alone, and whoever sends it waits
-longer than a script's 60 seconds before it kills, with time behind the script for the worker's
-syncs and its report, which have no bound of their own: a signal that reaches a script as well
-ends that script, whose failure the worker then reports, and a worker killed over an open
-application loses its outcome. Under systemd that is `KillMode=mixed` with `TimeoutStopSec` above
-60 seconds, since the default `KillMode=control-group` signals the scripts with the worker; a
-container runtime's default of 10 seconds ahead of its kill is too short. The tree ships no unit
-file. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts nothing again
-by itself: until a worker of the namespace runs, the update stays open.
+space, so a script is named by a path free of blanks. It installs its handlers of SIGTERM, SIGINT
+and SIGHUP behind its connection, as part 6 of `docs/contract/v0.md` states: from then on each of
+these signals asks it to drain, also where it was started with that signal ignored, as `nohup`
+starts it with SIGHUP. Before then each signal follows the disposition the worker inherited: the
+default ends the worker at once, and an inherited ignore, as `nohup`'s of SIGHUP, drops the
+signal, and the worker goes on to connect and to poll. A draining worker polls for no new task,
+though a poll that stands at the signal can still hand it a task that the engine handed out
+behind the signal, which it runs; it waits for the scripts it runs, reports them and ends at
+status 0 once that ends, which a worker in a namespace that the server does not hold never
+reaches. It takes SIGCHLD from an inherited ignore, so that each script's process is left to its
+wait: a worker that is to outlive its terminal is started in a session of its own, as `setsid`
+starts it, where no hangup of the terminal reaches it. The stop goes to the worker's process
+alone, and whoever sends it waits longer than a script's 60 seconds before it kills, with time
+behind the script for the worker's syncs and its report, which have no bound of their own. That
+grace does not lengthen the engine's attempt: its 60 seconds run from the attempt's start, ahead
+of the script's, and hold the dispatch, the syncs and the report as well, so the engine can refuse
+the report of a script that ended in time, and a drained worker can end at status 0 behind an
+application that the engine ended as failed. A signal that reaches a script as well can end that
+script, which may also handle or ignore it; where the script ends by it, the worker reports the
+failure. A worker killed over an open application loses its outcome. Under systemd that is
+`KillMode=mixed` with `TimeoutStopSec` above 60 seconds, since the default
+`KillMode=control-group` signals the scripts with the worker; a container runtime's default of 10
+seconds ahead of its kill is too short. The worker reaps its scripts' leaders alone, and not a
+process that a script leaves behind, which a container's first process adopts. Run a reaping init
+as container PID 1, with the worker as its child; forward the stop to the worker alone. The tree
+ships no unit file. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts
+nothing again by itself: until a worker of the namespace runs, the update stays open.
 
 The stop relies on the server's dynamic configuration key
 `frontend.enableCancelWorkerPollsOnShutdown`, which the local stack sets. A worker reads it once,
@@ -93,14 +106,21 @@ one of them. A task handed out in the moment in which the server ends the polls 
 lost, since the SDK takes the first poll that the server ended as the end of them all. With the
 key the worker ends once the server has ended its polls, which the worker asks for in one call
 that the SDK does not repeat: where the server does not take that call, the polls stand until
-they expire by themselves, and a task handed to one of them meanwhile is run; and while the
-server does not answer at all, a stopped worker does not end by itself, where without the key
-one that runs no script ends in half a minute. The stopper's kill ends such a worker. The key
-does not reach a workflow task: one that the engine handed the worker in the moment of the signal
-is neither run nor given back, and the update stands until that task's timeout, 10 seconds by the
-server's default, which the runtime does not set, and a worker's next poll behind it, so an
-answer sent inside a duty can be read behind the duty's deadline, where it counts for nothing and
-the duty goes to the successor.
+they end by themselves, and the SDK takes the first of them that ends with no task, by its expiry
+as by a cancellation, as the end of its stream of activity tasks. A task that reached the worker
+ahead of that end is run, also one that the engine handed out behind the signal, and a task that
+the engine hands to another standing poll behind it is neither run nor given back. A poll that
+ends with an error that the SDK retries is sent again, with no bound, also to a server that
+answers: a stopped worker whose server answers each poll with such an error does not end by
+itself, and such a poll can take a task handed out behind the signal. While the server does not
+answer at all, a stopped worker does not end by itself either. One idle worker without the key
+ended in half a minute in the measurement of pull request #99, which bounds no worker: one inside
+an assignment's or a reply's activity runs no script either. The stopper's kill ends such a
+worker. The key does not reach a workflow task: one that the engine handed the worker in the
+moment of the signal is neither run nor given back, and the update stands until that task's
+timeout, 10 seconds by the server's default, which the runtime does not set, and a worker's next
+poll behind it, so an answer sent inside a duty can be read behind the duty's deadline, where it
+counts for nothing and the duty goes to the successor.
 
 `request` starts the update and
 waits for its reply; an update whose history the engine's limit ended has no reply (issue 127).
@@ -194,14 +214,28 @@ nothing. What an applier or a verifier prints stays in `output.log` in its attem
 `runs/<id>/apply/attempt-<n>` or `runs/<id>/verify/attempt-<n>` beside the result. Where a
 command ends above status 0 or writes no evidence, its stage's failure in the engine's history
 holds the command's end and that file's path, and no line of the output.
-The worker kills the process group of an applier or a verifier that reaches its 60
-seconds, so a hung script holds the worker no longer; an applier stopped there can leave the
-target changed in part, and a process that left the script's group runs on. A script's work ends
-with its leader, the process the worker started: at the leader's end, by an exit at any status
-or by a signal, the worker kills the rest of the group as it does at the 60 seconds, so no
-process of the group takes a step of its own behind the report of the script's end. The worker
-waits for the leader alone: a system call that a killed process was inside can still finish
-behind that report. A process that must outlive its script leaves the group. Behind an
+When a run reaches its 60 seconds, the worker sends SIGKILL to the process group of the applier or
+the verifier. A process ends once the kernel delivers that signal, and a leader inside a kernel
+wait that takes no kill, an unanswered NFS or FUSE request, a stalled sync or a frozen file
+system, does not end at it: neither the leader's end, the release of the activity's slot nor a
+stopping worker has that deadline. An applier stopped there can leave the target changed in part,
+and a process that left the script's group runs on. A script's work ends with its leader, the
+process the worker started: at the leader's end, by an exit at any status or by a signal, the
+worker sends SIGKILL to the rest of the group as it does at the 60 seconds, and a process of the
+group takes no step of its own once the signal reaches it, though one that runs on another
+processor can still execute until it takes it, a store into a shared mapping among its steps. The
+worker waits for the leader alone: a system call that a killed process was inside can still finish
+behind the report of the script's end. A process that must outlive its script leaves the group.
+Where the host refuses the worker's signal to the group, as a sandbox or a service's policy can,
+the refusal fails the attempt: at the 60 seconds the worker's wait need not end, and where the
+script then ends, the attempt fails as an error of its run, not as stopped; at the leader's end it
+fails also where the script ended at status 0 with valid evidence, which the failure then does not
+name, and its message names the refusal, while an applier that ended at status 3 with evidence
+stays a refusal at the target. Where the worker's look at the leader's end fails by another error
+than finding no child, the worker sends the signal ahead of its wait for the leader; where it
+finds no child, it sends none, since the leader's id can then name a later group. An application
+whose run met such an error behind its script's start ends `unknown`, as one stopped at its 60
+seconds does. Behind an
 application that failed or ended `unknown`, the next action on the target is the verifier's
 read: a read that finds the change present completes the update with no second application, one
 that finds it absent alone lets a further application start, and one that finds neither is
@@ -218,10 +252,11 @@ failed at `application` or `verification` states `effect`: `applied` or `absent`
 evidence of the read that found it so, or `unread` with no evidence where the close's install or
 read did not end inside its bound or no read found either; a result that reads `unread` says
 nothing of the target. A change found behind the deadline leaves the result `failed`, with
-`applied`. A run that outlives its attempt keeps running to its 60 seconds, and the target
-refuses it once a later version is installed. Where the request's deadline takes effect over an
-open install, application or verification, the attempt's script runs on until it ends or reaches
-its 60 seconds: where no application started, the reply names `assignment` at once, and behind
+`applied`. A run that outlives its attempt runs on until it ends or the signal at its 60 seconds
+ends it, and the target refuses it once a later version is installed. Where the request's deadline
+takes effect over an open install, application or verification, the attempt's script runs on until
+it ends or the signal at its 60 seconds ends it: where no application started, the reply names
+`assignment` at once, and behind
 an application the update closes, as above, ahead of its reply. A rerun of the example in the same
 namespace takes a new id in `request.json`, in the instruction's path that the script waits for
 and in the `answer` command. A rerun meets

@@ -147,18 +147,18 @@ impl std::error::Error for RunError {}
 /// The command starts with the caller's environment but for `TEMPORAL_ADDRESS` and
 /// `TEMPORAL_NAMESPACE`, the caller's connection to the engine, which no command receives.
 ///
-/// `run` blocks until the command exits or has run for `limit`, whichever comes first. The
+/// `run` blocks until the command exits, by itself or behind the signal it is sent at `limit`. The
 /// command starts as the leader of a process group of its own. Where it runs to `limit`, the
 /// runner sends SIGKILL to that group, waits for the command's end and returns
 /// [`RunError::Stopped`]: the command and each descendant that stayed in its group end there,
-/// with no step of their own, so a stopped run can leave its work in part. A descendant that
+/// once the signal reaches them, so a stopped run can leave its work in part. A descendant that
 /// left the group runs on. A command that ends in the moment of `limit` can read as stopped.
 /// A signal that the caller's own process group receives does not reach the command.
 ///
 /// The runner waits for the command process alone, and a command's work ends with it. Where the
 /// command ends inside `limit`, by an exit at any status or by a signal, the runner sends
 /// SIGKILL to its group ahead of reading its status, so each descendant that stayed in the
-/// group is killed there as at `limit` and takes no further step of its own behind that
+/// group is killed there as at `limit` and takes no further step of its own once it takes that
 /// signal: a process that must outlive its command leaves the group. The runner waits for no
 /// descendant's end, at the leader's end as at `limit`: a system call that a killed process was
 /// inside at the signal can still finish, so a write it had begun can reach `evidence.md`,

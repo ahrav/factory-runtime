@@ -41,13 +41,14 @@ The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPAC
 command of the worker is split into words at blank space and started with no shell. Each run of
 the applier or the verifier is one attempt of up to 60 seconds with a heartbeat each second and
 a heartbeat timeout of 3 seconds, and the update counts up to 3 runs of each under an authority
-version; the worker kills a run's process group where its command ends and where the run
-reaches its 60 seconds, and waits for the command's own process alone, SIGCHLD ignored or not.
+version; the worker sends SIGKILL to the process group of a run where its command ends and at its
+60 seconds, and waits with no deadline for the command's own process alone, SIGCHLD ignored or not.
 Behind an application that failed or whose end the update did not see, the verifier reads the
 target once any install that is due has run and ahead of any further application, which runs
 only behind a read that found the change absent, and not at all behind an application of
-unknown end that no install fenced. On SIGTERM, SIGINT or SIGHUP the worker takes no new task,
-waits for its running activities and ends at status 0. `transfer` ends at 0 where the record took
+unknown end that no install fenced. Behind its connection, SIGTERM, SIGINT or SIGHUP drains the
+worker: it polls for no new task, though a standing poll can hand it one, and reports what it runs;
+ahead of that a signal keeps its inherited disposition. `transfer` ends at 0 where the record took
 the next version and its holder, at 1 where the update refused it, and at 3 with no connection or
 no outcome in 15 seconds. `record` writes the update's record as a worker returns it, and waits
 up to 15 seconds for one. The worker reads the holders file once,
@@ -94,9 +95,9 @@ async fn main() -> ExitCode {
 }
 
 /// Registers the workflow and its activities on the task queue and runs until SIGTERM, SIGINT or
-/// SIGHUP reaches it. It then polls for no new task, waits for the activities it runs, each of
-/// which ends inside its attempt's timeout, reports them and ends at status 0, so a stopped worker
-/// loses the outcome of no command it started. It reads the holders file at `holders` once,
+/// SIGHUP reaches it behind its connection, then polls for no new task, though a standing poll
+/// can hand it one, waits for the activities it runs, reports them, which the engine refuses
+/// past an attempt's timeout, and ends at status 0. It reads the holders file at `holders` once,
 /// ahead of its connection, and ends above status 0 where the file cannot be read by its rules.
 /// Where the namespace is missing it ends with the worker's message: the runtime creates no
 /// namespace.
