@@ -433,13 +433,17 @@ fn world(case: &str) -> World {
         .arg(dir.join("pack"));
     output(tar.args(["temporal-server", "temporal-sql-tool"]));
     let stand_in_sum = output(Command::new("sha256sum").arg(&archive));
+    // The copy's two waits are replaced at the script's own lines of those names, which pin
+    // finds or fails the world's set-up on, so no replace passes a changed line in silence.
+    let [stop_line, kill_line] =
+        ["STOP_WAIT_SECONDS=", "KILL_WAIT_SECONDS="].map(|name| format!("{name}{}", pin(name)));
     for file in FILES {
         let text = fs::read_to_string(tree.join(file)).expect("a file of the tree");
         fs::write(
             dir.join("tree").join(file),
             text.replace(sum, &stand_in_sum[..64])
-                .replace("STOP_WAIT_SECONDS=30", stop)
-                .replace("KILL_WAIT_SECONDS=5", kill),
+                .replace(&stop_line, stop)
+                .replace(&kill_line, kill),
         )
         .expect("the copy of a file");
     }
