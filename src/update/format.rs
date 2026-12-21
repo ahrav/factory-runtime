@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{error, fmt, io};
 
-/// The one version of the request, the holders file, the result, the record and a checkpoint's
-/// layout, which share it until one of them needs its own. The value 0 commentlint: allow(JUDGE)
-/// marks them as unstable until the first release. commentlint: allow(JUDGE)
+/// The one version of the request, the holders file, the result, the record and a checkpoint's commentlint: allow(JUDGE)
+/// layout. The value 0 names what a release states in `docs/contract/v0.md` for the request and commentlint: allow(JUDGE)
+/// the result; the holders file, the record's read-out and a checkpoint's layout stand outside commentlint: allow(JUDGE)
+/// that contract. The value promises nothing from one release to the next. commentlint: allow(JUDGE)
 pub(crate) const VERSION: u64 = 0;
 
 /// The one form of a moment that [`rfc3339`] writes and [`parse_rfc3339`] reads, as a refusal
