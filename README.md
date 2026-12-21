@@ -1,8 +1,9 @@
 # factory-runtime
 
 factory-runtime is a portable runtime for a software factory. It provides the orchestration, scaling
-and durability that the factory's work runs on. The project is under construction: it has published 0
-releases, and its crate holds the parts of the runtime built so far.
+and durability that the factory's work runs on. The project is under construction: its crate holds
+the parts of the runtime built so far, and each release is cut as
+[docs/RELEASING.md](docs/RELEASING.md) says and recorded under [release/notes/](release/notes/).
 
 ## What stands today
 
@@ -68,10 +69,11 @@ stands. While it waits for the instruction and while it waits for the reply, the
 the worker or `request` ends first: it asks for each of the two by a `kill -0` of its own, since a
 shell's `kill` of two processes can succeed while one of them lives. Its second trap turns a HUP,
 an INT or a TERM into an exit, since a shell such as dash ends on such a signal without its EXIT
-trap, and `request`, started in the background, takes no INT. Where no answer in the owner's name
-counts by the duty's deadline, the duty goes to the successor `lin` under the next authority
-version, with an instruction of its own. Both deadlines count from the moment the server accepts
-the request. One process applies the change, another reads the target and verifies it, and
+trap, and `request`, started in the background, takes no INT. Where the assignment is still open
+when the duty's deadline takes effect in a worker's task, the deadline hands the duty to the
+successor `lin` under the next authority version, with an instruction of its own. Both deadlines
+count from the moment the server accepts the request. One process applies the change, another
+reads the target and verifies it, and
 `request` ends at status 0 once `result.json` reads `completed` with the verifier's evidence, and
 above status 0 with the failed stage otherwise. The result names the failed stage, and the stages
 leave their files: a failed application or verification leaves each run's instruction and output,
@@ -107,16 +109,22 @@ The example's verifier reads the dashboard once and ends its evidence with the l
 
 The applier runs once for a request: where it fails, or runs to its 60 seconds, the update
 fails at `application`. Laying an instruction and verifying each have up to 3 attempts of 60
-seconds. The worker kills the process group of an applier or a verifier that reaches its 60
+seconds. What an applier or a verifier prints stays in `output.log` in its attempt's directory,
+`runs/<id>/apply/attempt-<n>` or `runs/<id>/verify/attempt-<n>` beside the result. Where a
+command ends above status 0 or writes no evidence, its stage's failure in the engine's history
+holds the command's end and that file's path, and no line of the output.
+The worker kills the process group of an applier or a verifier that reaches its 60
 seconds, so a hung script holds the worker no longer; an applier stopped there can leave the
 target changed in part, and a process that left the script's group runs on. Where the request's
-deadline passes over an open application or verification, the reply names that stage, and the
+deadline takes effect over an open application or verification, the reply names that stage, and the
 stage's script runs on until it ends or reaches its 60 seconds, so the target can still change
 behind the reply. A rerun of the example in the same namespace takes a new id in `request.json`,
 in the instruction's path that the script waits for and in the `answer` command. A rerun meets
 three refusals: the server refuses an id that the namespace has seen, for as long as the
 namespace keeps the closed update, and `request` refuses a result that stands at the request's
-`result` path and an id whose `runs/<id>` stands beside the result.
+`result` path and an id whose `runs/<id>` its lookup finds beside the result; a lookup that fails
+other than on a missing entry does not refuse, so `runs` must be searchable by the user that runs
+`request`.
 
 The worker runs every update that a client of its namespace starts, with the worker's own
 permissions and at the paths the request names, so its Temporal server admits trusted clients
@@ -266,14 +274,20 @@ adapter boundaries.
 `record` writes the update's record whole at the file `--out` names, as one JSON object of
 `version` 0, while the update runs and after it ends. The record is the workflow's own state in
 Temporal, which a query of the workflow returns as it stands: the command keeps no copy, and
-reading a record changes nothing in the update and grants no use of the runtime. It writes a new
+reading a record changes nothing in the record and grants no use of the runtime. It writes a new
 file beside `--out` and renames it into place, so it replaces a file that stands there and keeps
 that file's access bits and, where the caller may give it, its group; a group it cannot give has
 no more access than others, and neither set-ID bits nor an ACL are carried. It ends at status 0
 once the file stands. A link at `--out` is replaced by a file with its target's bits, and an entry
 that is no regular file is refused. Where the server knows no update of that id it ends above
 status 0 at once; where no worker answers the query within its call timeout of 15 seconds it ends
-above status 0 then; in both cases it writes nothing. A field that holds nothing is left out,
+above status 0 then; in both cases it writes nothing. A record whose answer, the record as one
+JSON string, holds more than 1,048,576 bytes cannot be read out: where the refusal reaches
+`record`, it ends at status 1 with that size and the cap and writes nothing. A read that meets an
+open task travels, answer or refusal, in that task's message, and the update goes on where its
+own commands and the transfers that task takes leave that room in the pinned stack's 4 MiB a
+message, with one query buffered for an update; `docs/DECISIONS.md` gives the measured sizes. A
+field that holds nothing is left out,
 every time is RFC 3339 in UTC to the millisecond, and every list keeps the order of its events:
 
 - `request`: the accepted request as the runtime carries it, its file's path and text.
@@ -394,6 +408,18 @@ characters `A-Z a-z 0-9 / . _ + -`. Two variables move what it uses:
   own outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
 
 The platforms: Linux on arm64 or amd64.
+
+## Releases
+
+The package's version, `0.1.0`, names the release `v0.1.0`, whose tag a maintainer makes behind
+its landing and whose notes stand in [release/notes/v0.1.0.md](release/notes/v0.1.0.md);
+[docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked. The request and
+result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
+promises nothing from one release to the next, so a party pins a release. The pinned stack and
+its licenses stand in [docs/VERSIONS.md](docs/VERSIONS.md); the code is under the MIT License, in
+[LICENSE](LICENSE). "First outcome", "The authority version and the transfer", "The address and
+the holders file", "The record", "Checks" and "Public text" state what the tree holds today;
+"What the runtime owns", "What the factory owns" and "Design" state an aim the tree holds in part.
 
 ## Public text
 

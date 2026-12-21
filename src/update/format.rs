@@ -10,7 +10,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::{error, fmt, io};
 
 /// The one version of the request, the holders file, the result and the record. The value 0 commentlint: allow(JUDGE)
-/// marks them as unstable until the first release. commentlint: allow(JUDGE)
+/// names what a release states in `docs/contract/v0.md` for the request and the result; the commentlint: allow(JUDGE)
+/// holders file and the record's read-out stand outside that contract. The value promises commentlint: allow(JUDGE)
+/// nothing from one release to the next. commentlint: allow(JUDGE)
 pub(crate) const VERSION: u64 = 0;
 
 /// Why a request, holders or result file was refused, or could not be read or written.
