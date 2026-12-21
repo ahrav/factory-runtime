@@ -447,8 +447,9 @@ struct Bound<'a> {
 
 /// The run of an action on the target that `run` makes, within `bound`, its attempt's.
 /// Where no command started for a system error that time can cure, on the attempt's directory or
-/// its files, or for want of a resource, the run is made again `MAKING_AGAIN` later, while that
-/// moment stands ahead of the bound's `until` and the engine holds the attempt: no command
+/// its files, or for want of a resource, the run is made again `MAKING_AGAIN` later, while the
+/// making behind that one would still stand ahead of the bound's `until` and the engine holds the
+/// attempt, so the last refusal reaches the engine a second ahead of the bound: no command
 /// started, so nothing is repeated, the attempt's heartbeat goes on meanwhile, and no command
 /// starts behind an attempt that the engine let go. Any other end, and the last such refusal, are
 /// the stage's: an error that no further try changes, as a name too long for the file system or
@@ -465,7 +466,7 @@ fn ridden(
             _ => false,
         };
         let next = SystemTime::now() + MAKING_AGAIN;
-        let held = |bound: Bound| next < bound.until && !(bound.gone)();
+        let held = |bound: Bound| next + MAKING_AGAIN < bound.until && !(bound.gone)();
         if !unstarted || !bound.is_some_and(held) {
             return ended;
         }
@@ -838,10 +839,11 @@ mod tests {
 
     /// A start that the system refuses for want of a resource is tried again 1 second later while
     /// the attempt's bound stands, and the run behind two refusals starts the command once; one
-    /// that every try meets ends the attempt with the last refusal ahead of its bound, 1.5 seconds
-    /// on: tried twice. Rejects such a refusal that ends the attempt at once, and one tried past the
-    /// attempt's bound, which the engine would end with no report. The refusals are made here;
-    /// `tests/start_refused.rs` holds the runner's.
+    /// that every try meets ends the attempt with the last refusal a second ahead of its bound,
+    /// 2.5 seconds on: tried twice. Rejects such a refusal that ends the attempt at once, and one
+    /// made in the last second ahead of the attempt's bound, whose report can reach the engine
+    /// behind it, which then ends the attempt with no report (the lane's review, finding 2). The
+    /// refusals are made here; `tests/start_refused.rs` holds the runner's.
     #[test]
     fn a_start_refused_for_want_of_a_resource_is_tried_again() {
         let dir = std::env::temp_dir().join(format!("factory-runtime-want-{}", std::process::id()));
@@ -860,14 +862,17 @@ mod tests {
         });
         let started = starts(&dir);
         let mut tries = 0;
-        let spent = ridden(held(1500), || {
+        let bound = held(2500);
+        let spent = ridden(bound, || {
             tries += 1;
             Err(wanting())
         });
+        let ahead = bound.unwrap().until.duration_since(SystemTime::now());
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!((ran.is_ok(), refusals, started), (true, 0, 1));
         assert!(matches!(spent, Err(RunError::Unavailable(_))), "{spent:?}");
         assert_eq!(tries, 2, "the tries ahead of the bound");
+        assert!(ahead.as_ref().is_ok_and(|a| *a >= MAKING_AGAIN), "{ahead:?}");
     }
 
     /// The bound of an attempt `millis` milliseconds on, which the engine holds throughout.
