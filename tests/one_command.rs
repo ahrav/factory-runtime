@@ -624,6 +624,7 @@ fn each_missing_program_of_the_readmes_list_is_named_ahead_of_every_build() {
         let line =
             format!("the program {program} is not on the PATH; the README lists the prerequisites");
         ends_on(&case, &run, &line);
+        assert!(!run.calls.contains("initdb -D"), "{case}: {}", run.calls);
         assert!(!run.calls.contains("cargo "), "{case}: {}", run.calls);
         left_nothing(&case, &run, 1);
     }
