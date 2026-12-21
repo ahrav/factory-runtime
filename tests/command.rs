@@ -1,5 +1,6 @@
 //! These tests exercise the commands with no server: their validation before the connection,
-//! their statuses, and the lines they print. Every expected word is written here by hand.
+//! their statuses, the lines they print, and a transfer that makes no connection. Every
+//! expected word is written here by hand.
 
 mod common;
 
@@ -24,24 +25,29 @@ fn run<S: AsRef<OsStr>>(args: &[S]) -> Output {
 
 /// The usage as a call for help prints it, each line written here by hand.
 const USAGE: &str = "usage:
-  factory-runtime worker --apply <command> --verify <command>
+  factory-runtime worker --apply <command> --verify <command> [--holders <file>]
   factory-runtime request <file>
-  factory-runtime answer --request <id> --as <name>
+  factory-runtime answer --request <id> --as <name> [--authority <n>]
+  factory-runtime transfer --request <id> --to <name> --expect <n>
   factory-runtime record --request <id> --out <file>
   factory-runtime --help
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
 server holds the namespace already, since no command creates one. The two options of worker
-and of answer go in either order.
+and of answer go in either order, ahead of the optional one.
 worker: each command is split into words at blank space and started with no shell, so no word
 of it holds a blank: name a script by a path free of blanks. The applier runs once for a
 request and the verifier up to 3 times, each run for up to 60 seconds; the worker kills the
 process group of a run that reaches its 60 seconds. On SIGTERM or SIGINT the worker takes no
-new task, waits for the commands it runs and ends at status 0.
+new task, waits for the commands it runs and ends at status 0. The worker reads the holders
+file once, at its start, and resolves from it the address of a request that names no owner
+and successor.
 request: waits for the update's reply and prints its outcome with the result's path. Beside
 the result, the files of a failed application or verification stand under runs/<id>/, and any
 instruction that a failed assignment laid under assignments/.
 answer: prints that the server took the answer; the result's answered_by names whose answer
 counted.
+transfer: ends at 0 where the record took the next version and its holder, at 1 where the
+update refused it, and at 3 with no connection or no outcome in 15 seconds.
 record: writes the update's record as a worker returns it, and waits up to 15 seconds for one.
 ";
 
@@ -269,15 +275,15 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
         "sh",
         "verify.sh",
     ];
-    let cases: [(Vec<&OsStr>, &str); 9] = [
+    let cases: [(Vec<&OsStr>, &str); 10] = [
         (vec![], "no command was given"),
         (
             vec![OsStr::new("deliver")],
-            "`deliver` is none of the commands worker, request, answer and record",
+            "`deliver` is none of the commands worker, request, answer, transfer and record",
         ),
         (
             vec![OsStr::new("de\nliver")],
-            r"`de\nliver` is none of the commands worker, request, answer and record",
+            r"`de\nliver` is none of the commands worker, request, answer, transfer and record",
         ),
         (vec![not_utf8], "an argument is not UTF-8 text"),
         (
@@ -292,6 +298,20 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
         (
             ["answer", "--request", "an-id"].map(OsStr::new).to_vec(),
             "answer takes --request <id> --as <name>",
+        ),
+        (
+            [
+                "transfer",
+                "--request",
+                "an-id",
+                "--to",
+                "kai",
+                "--expect",
+                "one",
+            ]
+            .map(OsStr::new)
+            .to_vec(),
+            "transfer takes --request <id> --to <name> --expect <n>",
         ),
         (
             ["record", "--out", "r.json"].map(OsStr::new).to_vec(),
@@ -312,6 +332,29 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
     }
 }
 
+/// Each command that the misuse line lists is one the binary takes: a mistyped call of it is
+/// named by its command, never as none of the commands, and the usage holds a line of it.
+/// With the case above, which holds the list's text, it rejects a list that names a command
+/// the binary does not take, and a command the binary takes whose misuse is told that it is
+/// none of the commands.
+#[test]
+fn each_listed_command_is_one_the_binary_takes() {
+    for word in ["worker", "request", "answer", "transfer", "record"] {
+        let output = run(&[word, "--mistyped", "x"]);
+        assert_eq!(output.status.code(), Some(2), "{word}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let last = stderr.lines().last().unwrap_or_default();
+        assert!(
+            last.starts_with(&format!("factory-runtime: {word} takes ")),
+            "{last}"
+        );
+        assert!(
+            USAGE.contains(&format!("\n  factory-runtime {word} ")),
+            "{word}"
+        );
+    }
+}
+
 /// A call for help is no misuse: the usage goes to the standard output alone, whole, at status
 /// 0. Rejects a usage that lost or changed a line of what the commands take, need and print.
 #[test]
@@ -329,11 +372,29 @@ fn help_prints_the_usage_to_the_standard_output_at_status_0() {
 /// the options in the usage's order alone, which ends at status 2.
 #[test]
 fn the_options_of_a_command_are_taken_in_either_order() {
-    let cases: [&[&str]; 4] = [
+    let cases: [&[&str]; 6] = [
         &["worker", "--apply", "true", "--verify", "true"],
         &["worker", "--verify", "true", "--apply", "true"],
         &["answer", "--request", "an-id", "--as", "ada"],
         &["answer", "--as", "ada", "--request", "an-id"],
+        &[
+            "answer",
+            "--request",
+            "an-id",
+            "--as",
+            "ada",
+            "--authority",
+            "2",
+        ],
+        &[
+            "answer",
+            "--as",
+            "ada",
+            "--request",
+            "an-id",
+            "--authority",
+            "2",
+        ],
     ];
     for args in cases {
         let output = run(args);
@@ -445,4 +506,52 @@ fn a_line_that_cannot_be_written_leaves_the_status_as_it_is() {
         .status()
         .expect("run the binary");
     assert_eq!(helped.code(), Some(0));
+}
+
+/// The worker reads its holders file at its start, ahead of its connection: a file of another
+/// version, and a file that is not there, each end it at status 1 with the refusal named, ahead
+/// of the missing server variables. Rejects a worker that reads the file at a resolution, or
+/// takes no account of it.
+#[test]
+fn worker_refuses_a_holders_file_it_cannot_read_at_its_start() {
+    let dir = TempDir::new();
+    let later = dir.write("holders.json", r#"{"version": 1, "holders": []}"#);
+    let missing = dir.path().join("missing.json");
+    for (file, named) in [(&later, "field `version`"), (&missing, "missing.json")] {
+        let file = file.to_str().expect("a UTF-8 path");
+        let args = [
+            "worker",
+            "--apply",
+            "sh a",
+            "--verify",
+            "sh v",
+            "--holders",
+            file,
+        ];
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(1), "{file}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(named) && stderr.contains(file), "{stderr}");
+        assert!(!stderr.contains("TEMPORAL_"), "{stderr}");
+    }
+}
+
+/// `transfer` at a local port where nothing listens ends at 3 and says that the transfer has no
+/// outcome. Rejects a failed connection reported at 1, which reads as the update's refusal (the
+/// inline review's second finding).
+#[test]
+fn a_transfer_with_no_connection_ends_at_3_with_no_outcome() {
+    let address = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free port");
+    let output = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+        .args(["transfer", "--request", "dashboard-update-1", "--to", "kai"])
+        .args(["--expect", "1"])
+        .env("TEMPORAL_ADDRESS", address.to_string())
+        .env("TEMPORAL_NAMESPACE", "default")
+        .output()
+        .expect("run the binary");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(3), "{stderr}");
+    assert!(stderr.contains("the transfer has no outcome"), "{stderr}");
 }

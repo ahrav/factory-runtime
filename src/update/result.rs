@@ -313,6 +313,17 @@ pub(crate) fn publish_once(
     publish(&staged, path, same)
 }
 
+/// Puts `text` at `path` in the place of the entry that stands there: staged and synced beside
+/// `path`, renamed into place, and the directory synced before `Ok`.
+pub(crate) fn replace(path: &Path, text: &str) -> Result<(), FormatError> {
+    let staged = stage(path, text)?;
+    if let Err(error) = fs::rename(&staged, path) {
+        let _ = fs::remove_file(&staged);
+        return Err(FormatError::io(path, error));
+    }
+    sync_directory(path)
+}
+
 /// Links the staged file to `path`, then removes the staging name on a best-effort basis.
 /// If another writer wins the link race, `publish` checks its file with `standing` and
 /// settles an equal one.
