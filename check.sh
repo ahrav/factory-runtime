@@ -367,8 +367,8 @@ if [ -n "$earlier" ]; then
     # A matching $replay/mark identifies an existing directory that the earlier build may reuse.
     mark="factory-runtime check.sh: the earlier build's directory"
     if [ ! -e "$replay" ] && [ ! -L "$replay" ]; then
-        mkdir -- "$replay"
-        printf '%s\n' "$mark" >"$replay/mark"
+        made=$(mktemp -d "$replay.XXXXXX") && printf '%s\n' "$mark" >"$made/mark"
+        mv -T -- "$made" "$replay"
     fi
     [ "$(cat -- "$replay/mark" 2>/dev/null)" = "$mark" ] ||
         fail "$replay stands without the mark of the earlier build's directory; it is left as it" \
