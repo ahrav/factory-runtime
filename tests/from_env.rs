@@ -21,14 +21,18 @@ fn refused(var: &str) {
 
 #[test]
 fn the_helper_reads_the_server_from_the_environment_alone() {
-    // Distinct profile values make any fallback to the client's configuration file visible.
-    let profile = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("from_env-profile.toml");
+    // Distinct profile values make any fallback to the client's configuration file visible: the
+    // file is the one that TEMPORAL_CONFIG_FILE names and its profile the one TEMPORAL_PROFILE
+    // names. The file's name holds the process id, so two runs side by side write two files.
+    let profile = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("from_env-{}-profile.toml", std::process::id()));
     std::fs::write(
         &profile,
-        "[profile.default]\naddress = \"127.0.0.1:1\"\nnamespace = \"from-file\"\n",
+        "[profile.from-env]\naddress = \"127.0.0.1:1\"\nnamespace = \"from-file\"\n",
     )
     .expect("the profile is written");
     env::set_var("TEMPORAL_CONFIG_FILE", &profile);
+    env::set_var("TEMPORAL_PROFILE", "from-env");
 
     env::remove_var("TEMPORAL_ADDRESS");
     env::set_var("TEMPORAL_NAMESPACE", "ns");

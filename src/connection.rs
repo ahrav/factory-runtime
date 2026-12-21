@@ -1,8 +1,9 @@
 //! The connection to a Temporal server that the caller names.
 //!
 //! A [`Target`] holds an address and a namespace. [`Target::from_env`] reads them from
-//! `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` and fails by name where one is unset: it reads no
-//! configuration file and has no default address, so a caller reaches no server it did not name.
+//! `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` and fails by name where one is unset, empty or not
+//! Unicode: it reads no configuration file and has no default address, so a caller reaches no
+//! server it did not name.
 
 use std::{fmt, time::Duration};
 
@@ -12,6 +13,7 @@ use temporalio_client::{
 
 const ADDRESS_VAR: &str = "TEMPORAL_ADDRESS";
 const NAMESPACE_VAR: &str = "TEMPORAL_NAMESPACE";
+/// A working value: how long the dial to the server may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A server's address and a namespace on it.
@@ -31,7 +33,8 @@ pub enum Error {
     /// `TEMPORAL_ADDRESS` is not `host:port`. The refused value can hold a user name and a
     /// password, so the error neither carries nor prints it.
     Address,
-    /// The server at the address did not accept the connection.
+    /// The server at the address did not accept the connection within the 10 seconds that bound
+    /// the dial, or refused the client's first call.
     Connect(String, ClientConnectError),
 }
 
@@ -102,7 +105,11 @@ impl Target {
             .build())
     }
 
-    /// Connects a client to the address, bound to the namespace.
+    /// Connects a client to the address, bound to the namespace. The connection is plain, with no
+    /// TLS, and to the one address given, with no balancing over the addresses its host resolves
+    /// to. The 10 seconds bound the dial alone: a server that takes the connection and does not
+    /// answer the client's first call holds the future. The future is polled under a Tokio
+    /// runtime, as the SDK's client is.
     pub async fn connect(&self) -> Result<Client, Error> {
         let options = ClientOptions::new(self.namespace.clone()).build();
         Client::connect(self.connection_options()?, options)
@@ -134,12 +141,16 @@ mod tests {
 
     #[test]
     fn refuses_by_name_a_variable_that_is_unset_or_empty() {
-        let cases: [(Vars, &[&str]); 4] = [
+        let cases: [(Vars, &[&str]); 5] = [
             (&[], &["TEMPORAL_ADDRESS", "TEMPORAL_NAMESPACE"]),
             (&[("TEMPORAL_NAMESPACE", "ns")], &["TEMPORAL_ADDRESS"]),
             (
                 &[("TEMPORAL_ADDRESS", "127.0.0.1:7233")],
                 &["TEMPORAL_NAMESPACE"],
+            ),
+            (
+                &[("TEMPORAL_ADDRESS", ""), ("TEMPORAL_NAMESPACE", "ns")],
+                &["TEMPORAL_ADDRESS"],
             ),
             (
                 &[
