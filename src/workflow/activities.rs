@@ -5,6 +5,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use temporalio_macros::activities;
@@ -22,6 +23,38 @@ use crate::update::{
 
 /// The applier's status for a refusal at the target (the parent's D4).
 const REFUSED: i32 = 3;
+
+/// The `#[activities]` macro hands each plain `fn` activity of this file to
+/// `tokio::task::spawn_blocking` by a path that names no crate, which resolves to this module
+/// (issue 130). The runtime's pool for blocking work queues the work ahead of its thread's start,
+/// so a start that the host refuses fails the activity and leaves the work to run once the pool
+/// next gets a thread. Here each activity's work runs on a thread of its own: a start that fails
+/// leaves nothing behind, and the activity fails with the start's error under its stage's retry
+/// rule. The worker's activity slots bound these threads, 100 by the SDK's default; a thread runs
+/// on behind an attempt that the engine ended until its work ends. Where the macro names the
+/// crate, the lint of dead code fails the checks on this unused function.
+mod tokio {
+    pub mod task {
+        use futures::channel::oneshot;
+        use std::future::Future;
+        use std::io;
+
+        pub fn spawn_blocking<R: Send + 'static>(
+            work: impl FnOnce() -> R + Send + 'static,
+        ) -> impl Future<Output = Result<R, io::Error>> {
+            let (sent, received) = oneshot::channel();
+            let started = std::thread::Builder::new()
+                .name("activity".to_owned())
+                .spawn(move || sent.send(work()).map_err(drop))
+                .map(drop);
+            async move {
+                started?;
+                let ended = "the activity's thread ended with no result";
+                received.await.map_err(|_| io::Error::other(ended))
+            }
+        }
+    }
+}
 
 /// The activities, with the two commands the worker runs them on and the holders file it read
 /// at its start, the default where it was given none.
@@ -108,23 +141,25 @@ impl Activities {
     #[activity]
     pub fn install(
         self: Arc<Self>,
-        _ctx: ActivityContext,
+        ctx: ActivityContext,
         input: Act,
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(input.file)?;
         let instruction = install_instruction(&request, input.version);
-        run_applier(&self.apply, &request, INSTALL, &instruction)
+        let (stage, deadline) = (INSTALL, ctx.info().deadline);
+        run_applier(&self.apply, &request, (stage, deadline), &instruction)
     }
 
     #[activity]
     pub fn apply(
         self: Arc<Self>,
-        _ctx: ActivityContext,
+        ctx: ActivityContext,
         input: Act,
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(input.file)?;
         let instruction = applier_instruction(&request, input.version);
-        run_applier(&self.apply, &request, APPLY, &instruction)
+        let (stage, deadline) = (APPLY, ctx.info().deadline);
+        run_applier(&self.apply, &request, (stage, deadline), &instruction)
     }
 
     /// Returns what the verifier's evidence states, which a failure carries as well where the
@@ -132,12 +167,13 @@ impl Activities {
     #[activity]
     pub fn verify(
         self: Arc<Self>,
-        _ctx: ActivityContext,
+        ctx: ActivityContext,
         file: RequestFile,
     ) -> Result<Reading, ActivityError> {
         let request = admit(file)?;
         let instruction = verifier_instruction(&request);
-        run_stage(&self.verify, &request, VERIFY, &instruction, reading)
+        let stage = (VERIFY, ctx.info().deadline);
+        run_stage(&self.verify, &request, stage, &instruction, reading)
     }
 
     /// Retries with the same `Reply` write the same result to the same path.
@@ -198,6 +234,10 @@ fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatEr
 /// limit, `ACTIVITY_TIMEOUT`, bounds the command alone: the runner stops it there. The syncs
 /// behind the command have no bound of their own.
 ///
+/// The stage comes with its attempt's deadline, where the engine gave one: a call that begins
+/// behind it fails its attempt with nothing made and no command started, since the engine has
+/// ended that attempt and may have started another (issue 130).
+///
 /// The engine keeps a failure's message in the update's history, which every client of the
 /// namespace can read. So the message of a run that failed holds the run's end, as
 /// [`crate::update::Failure`] displays it, and the path of the attempt's `output.log`, and no
@@ -208,7 +248,7 @@ fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatEr
 fn run_stage<T: Serialize + Send + Sync + 'static>(
     command: &[String],
     request: &Request,
-    stage: &str,
+    stage: Attempt,
     instruction: &str,
     read: impl Fn(PathBuf) -> T,
 ) -> Result<T, ActivityError> {
@@ -235,7 +275,7 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
 fn run_applier(
     command: &[String],
     request: &Request,
-    stage: &str,
+    stage: Attempt,
     instruction: &str,
 ) -> Result<PathBuf, ActivityError> {
     let failure = match staged(command, request, stage, instruction)? {
@@ -257,15 +297,22 @@ fn run_applier(
     ))
 }
 
+/// A stage's name with its attempt's deadline.
+type Attempt<'a> = (&'a str, Option<SystemTime>);
+
 /// Runs `command` for the stage and syncs the evidence it wrote, as [`run_stage`] states: the
 /// evidence of a run that passed, or the failed run, whose evidence, where it wrote some, synced.
 /// A refusal of the applier whose syncs fail stays a refusal, not run again, with no evidence.
 fn staged(
     command: &[String],
     request: &Request,
-    stage: &str,
+    (stage, deadline): Attempt,
     instruction: &str,
 ) -> Result<Result<PathBuf, Failure>, ActivityError> {
+    if deadline.is_some_and(|deadline| deadline <= SystemTime::now()) {
+        let late = format!("the attempt's deadline passed ahead of the {stage} command's start");
+        return Err(ActivityError::application(ApplicationFailure::new(late)));
+    }
     let dir = stage_directory(request, stage)?;
     let stood = deepest_standing(request.beside());
     let sync_evidence = |evidence: &Path| {
@@ -544,7 +591,7 @@ mod tests {
         ];
         let messages = scripts.map(|script| {
             let command = ["sh", "-c", script].map(String::from);
-            match run_stage(&command, &request, APPLY, "# Stage\n", identity) {
+            match run_stage(&command, &request, (APPLY, None), "# Stage\n", identity) {
                 Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
                 other => panic!("expected an application failure, found {other:?}"),
             }
@@ -562,6 +609,35 @@ mod tests {
         let run = format!("; the run: {end}{second}");
         assert!(messages[1].ends_with(&run), "{}", messages[1]);
         assert_eq!(printed, ["a-line\n", "a-line\n"]);
+    }
+
+    /// A stage whose attempt's deadline has passed where its work begins starts no command and
+    /// makes no directory of its runs, and its failure says so; one whose deadline lies ahead
+    /// runs its command once (issue 130). Rejects a check left out or made behind the command's
+    /// start, and one that compares the wrong way.
+    #[test]
+    fn a_stage_that_begins_behind_its_attempts_deadline_starts_no_command() {
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-deadline-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, "result.json");
+        let ran = dir.join("ran");
+        let script = format!("echo started >>'{}'; echo evidence >\"$1\"", ran.display());
+        let command = ["sh", "-c", &script].map(String::from);
+        let (now, minute) = (SystemTime::now(), std::time::Duration::from_secs(60));
+        let stage = |deadline| run_stage(&command, &request, (APPLY, Some(deadline)), "", identity);
+        let late = match stage(now - minute) {
+            Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
+            other => panic!("expected an application failure, found {other:?}"),
+        };
+        let runs = dir.join("runs").exists();
+        let ahead = stage(now + minute);
+        let started = fs::read_to_string(&ran).unwrap_or_default();
+        fs::remove_dir_all(&dir).unwrap();
+        let expected = "the attempt's deadline passed ahead of the apply command's start";
+        assert_eq!((late.as_str(), runs), (expected, false));
+        assert!(ahead.is_ok(), "{ahead:?}");
+        assert_eq!(started, "started\n");
     }
 
     /// The instruction's path read as `<dir>/sub/../assignments` names nothing while `sub` does

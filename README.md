@@ -128,7 +128,9 @@ The example's verifier reads the dashboard once and ends its evidence with the l
 
 The applier runs once for an application: where it fails, or runs to its 60 seconds, the update
 fails at `application`. An install, laying an instruction and verifying each have up to 3
-attempts of 60 seconds. What an applier or a verifier prints stays in `output.log` in its attempt's directory,
+attempts of 60 seconds. A start of an attempt that the host refuses, for want of a thread, is a
+failed attempt and runs nothing later, and an attempt whose work begins behind its deadline
+starts no command. What an applier or a verifier prints stays in `output.log` in its attempt's directory,
 `runs/<id>/apply/attempt-<n>` or `runs/<id>/verify/attempt-<n>` beside the result. Where a
 command ends above status 0 or writes no evidence, its stage's failure in the engine's history
 holds the command's end and that file's path, and no line of the output.
