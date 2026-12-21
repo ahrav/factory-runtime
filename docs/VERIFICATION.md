@@ -396,6 +396,11 @@ applier's wait, by a wait whose condition never holds
   five the ticket names, on a broken function.
 - A record whose read-out reads the same: the read-out's `open` names no version and no entry
   (statement 1), and it keeps a deadline to the millisecond ("Assumptions").
+- A close over an application that a read found absent behind a later version's returned
+  install, with nothing else unsettled. Statement 2 admits that close, since its passed read is
+  one that found the change present; the record fixes the result there with no close, which
+  statement 4 admits. So no step of a walk takes such a close, and a model that refuses it
+  passes every check here.
 - By the counts: a version superseded while it moves, the order of two events of one task, and
   which schedule was held ("The check" above says what one read-out shows of each).
 
