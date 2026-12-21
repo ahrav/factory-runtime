@@ -16,6 +16,8 @@ use std::time::Duration;
 use rustix::io::Errno;
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 
+use crate::connection::{ADDRESS_VAR, NAMESPACE_VAR};
+
 const ATTEMPT: &str = "attempt-";
 const INSTRUCTION: &str = "instruction.md";
 const EVIDENCE: &str = "evidence.md";
@@ -62,6 +64,19 @@ pub struct Failure {
     /// error in log order, from the last 16 KiB of `output.log` in the attempt's directory. The
     /// first line can be partial, and the runner replaces invalid UTF-8 sequences with U+FFFD.
     pub output: String,
+    /// The absolute path of `output.log` in the attempt's directory, which keeps the whole output.
+    pub log: PathBuf,
+}
+
+/// The run's end and no line of its output: the status, and evidence that was not written.
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the process ended with {}", self.status)?;
+        if !self.evidence_written {
+            f.write_str(" and wrote no evidence")?;
+        }
+        Ok(())
+    }
 }
 
 impl fmt::Display for RunError {
@@ -69,10 +84,7 @@ impl fmt::Display for RunError {
         match self {
             RunError::Io(error) => write!(f, "the run failed: {error}"),
             RunError::Failed(failure) => {
-                write!(f, "the process ended with {}", failure.status)?;
-                if !failure.evidence_written {
-                    f.write_str(" and wrote no evidence")?;
-                }
+                write!(f, "{failure}")?;
                 if !failure.output.is_empty() {
                     write!(f, "; its last output:\n{}", failure.output)?;
                 }
@@ -114,6 +126,9 @@ impl std::error::Error for RunError {}
 /// `run` returns the evidence path. `run` resolves a relative `dir` against the working
 /// directory. Both paths appended to `command`, the path `run` returns, and
 /// [`Failure::evidence`] are absolute.
+///
+/// The command starts with the caller's environment but for `TEMPORAL_ADDRESS` and
+/// `TEMPORAL_NAMESPACE`, the caller's connection to the engine, which no command receives.
 ///
 /// `run` blocks until the command exits or has run for `limit`, whichever comes first. The
 /// command starts as the leader of a process group of its own. Where it runs to `limit`, the
@@ -173,6 +188,8 @@ pub fn run<S: AsRef<OsStr>>(
         .args(words)
         .arg(&instruction_path)
         .arg(&evidence)
+        .env_remove(ADDRESS_VAR)
+        .env_remove(NAMESPACE_VAR)
         .stdin(Stdio::null())
         .stdout(output.try_clone().map_err(RunError::Io)?)
         .stderr(output)
@@ -192,6 +209,7 @@ pub fn run<S: AsRef<OsStr>>(
             evidence,
             evidence_written,
             output: tail(&output_path),
+            log: output_path,
         }))
     }
 }
