@@ -16,10 +16,13 @@ A file's place says how it reads:
 `request/accepted/` holds a request with its `owner` and `successor` and one with neither, whose
 address a holders file resolves.
 
-`result/accepted/` holds each shape that the runtime writes: `completed`, in the owner's name and
-in the successor's; `failed` at `assignment`, at `application`, and at `verification` with and
-without the verifier's evidence. Each file is, byte for byte, a result that a run on the local
-stack left, with its names and its directory replaced, and the test holds the writer to those
+`result/accepted/` holds the shapes that the runtime writes, with each value of `effect` once at
+least: `completed`, in the owner's name and
+in the successor's; `failed` at `assignment`; at `application`, with the change read `absent` and
+with it read `applied`; and at `verification`, read `absent` with the verifier's evidence and
+`unread` without it. Each file with no `effect` is, byte for byte, a result that a run on the
+local stack left, with its names and its directory replaced; each with one was written by hand,
+as the writer lays it. The test holds the writer to those
 bytes: the indentation, the order of the fields and the line feed at the end. The paths in the
 files name nothing on a reader's host.
 
