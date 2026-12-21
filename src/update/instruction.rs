@@ -63,7 +63,9 @@ pub fn verifier_instruction(request: &Request) -> String {
          Behind an application that ended `failed` or `unknown`, and in the update's close, a \
          read states the change present only where it passes with `present`, and \
          absent only where it fails with `absent`; any other such read is inconclusive, and a \
-         read behind a completed application passes on its status alone. The \
+         read behind a completed application passes on its status alone. Write each line you \
+         copy from the target behind `> `: a line of the evidence that begins `- revision: ` or \
+         `- found: ` is read as that item, and the \
          first line that begins with each item's name counts, up to 256 bytes with the name and \
          the line's end; a first line longer than that states nothing, and no later line takes \
          its place.",

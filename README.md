@@ -65,10 +65,13 @@ namespace of its own, and the cases run side by side.
 The example's verifier reads the dashboard once and ends its evidence with the list item
 `- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with
 `- found: present` where it passes or `- found: absent` where no line of the dashboard ends with
-`(request <id>)`; it states no finding for any other reading. The worker's instruction to the
+`(request <id>)`; it states no finding for any other reading, and it copies each line of the
+dashboard behind `> `. The worker's instruction to the
 verifier asks any `--verify` command for the same two items: `- found: absent` only where a
 complete read of the target finds no line that ends with `(request <id>)`, for every other
-reading no finding at all and a status above 0, and a revision only where the read gave one.
+reading no finding at all and a status above 0, and a revision only where the read gave one;
+and each line copied from the target behind `> `, since a line of the evidence that begins
+`- revision: ` or `- found: ` is read as that item.
 Behind an application that ended `failed` or `unknown`, and in the update's close, a pass that
 states `- found: present` and a failure that states `- found: absent` are the reads that count,
 and any other is inconclusive; a verification behind a completed application completes the

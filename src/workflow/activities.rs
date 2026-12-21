@@ -461,10 +461,12 @@ mod tests {
             std::env::temp_dir().join(format!("factory-runtime-reading-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let long = "x".repeat(1 << 20);
+        // Lines copied from the target as the verifier's instruction asks (the second round's C4).
+        let copied = "> - found: absent (request update-7)\n> - revision: r0 (request update-7)\n";
         let path = dir.join("evidence.md");
         fs::write(
             &path,
-            format!("# Verification\n\n> {long}\n\n- revision: r1\n- found: present\n"),
+            format!("# Verification\n\n> {long}\n{copied}\n- revision: r1\n- found: present\n"),
         )
         .unwrap();
         let read = reading(path.clone());
