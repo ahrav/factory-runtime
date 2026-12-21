@@ -249,10 +249,14 @@ its return, which the walk's own rule `read_before_retry` holds at every deliver
 
 ### The check
 
-At every delivery of the walk's two runs, ahead of the walk's own rules, the model judges the
+At every delivery of the walk's three runs, ahead of the walk's own rules, and at each task of
+the course that brings a run to its first record (the owner's laying and counted answer of the
+walk of the attempts, and the task at the request's deadline of the walk behind a fixed
+result), the model judges the
 read-out ahead of the step and the one behind it, with the event and the moment of its task, and
 with the moment at which the record ahead was fixed, which the read-out keeps no moment of: the
-walk carries that moment in each node and in its node key, so the model judges one record a node
+walk carries that moment in each node and in its node key, from a course's task as well, so the
+model judges one record a node
 with that moment beside it, and admits a laying's end to a closed duty in the task that fixed
 the result alone. It
 judges as well a step that an event the record does not wait for takes, ahead of the walk's

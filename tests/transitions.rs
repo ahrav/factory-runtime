@@ -11,7 +11,8 @@
 //! failed or unreported install or application and a read that states no presence, are the
 //! close's alone in this walk; a second walk delivers every end from the counted answer but a
 //! read's that state no presence and carry a report, with no message, ahead of the request's
-//! deadline and at it, so the counted attempts run out. Beside
+//! deadline and at it, so the counted attempts run out; a third walks from a task at the
+//! request's deadline that fixed the result with the owner's laying still out. Beside
 //! each record it keeps [`Rules`], what the parent specification's D2 to D6 make of the events so
 //! far, read from the events alone and never from the two functions, and it holds the rules
 //! behind every delivery. Each other event leaves the record equal. An answer that does not count
@@ -1528,11 +1529,15 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
     let (mut first, mut rules) = (accepted(), Rules::new());
     let mut model = model::Model::default();
     for (event, t) in course {
-        let before = read_out(&first);
+        let (before, fixed) = (read_out(&first), rules.fixed);
         first = record::task(first, vec![event.clone()], *t);
+        let open = rules.ended.is_none();
         rules.read(event, *t);
         rules.drive();
-        if let Err(broken) = model.step((&before, None), (event, *t), &read_out(&first)) {
+        if open && rules.ended.is_some() {
+            rules.fixed = Some(*t);
+        }
+        if let Err(broken) = model.step((&before, fixed), (event, *t), &read_out(&first)) {
             let behind = t.duration_since(at(0)).unwrap_or_default();
             return Err(format!("the course's {event:?} at {behind:?}: {broken}"));
         }
@@ -1760,6 +1765,27 @@ fn every_order_of_the_ends_behind_the_counted_answer_holds_the_rules() {
         reached,
         results().into_iter().filter(behind).collect::<Vec<_>>()
     );
+}
+
+/// Group 1, a course that fixes the result: a task at the request's deadline fails the
+/// assignment with the owner's laying still out, and the walk from there, in that task and
+/// behind it, holds the rules and the model, which admits that laying's end to the closed duty
+/// in the task of the fix by the moment the course's task fixed it at. Rejects a walk that
+/// keeps no moment of a fix its course made.
+#[test]
+fn every_order_behind_a_course_that_fixed_the_result_holds_the_rules() {
+    let walk = Walk {
+        messages: true,
+        moments: vec![at(DEADLINE_SECONDS)],
+        retries: false,
+    };
+    let course = [(Event::Due(Deadline::Request), at(DEADLINE_SECONDS))];
+    let report = self::walk(&walk, &course).unwrap_or_else(|broken| panic!("{broken}"));
+    eprintln!(
+        "the walk behind the fix: {} nodes, {} deliveries",
+        report.nodes, report.deliveries
+    );
+    assert_eq!(report.results, [Err((Stage::Assignment, None))]);
 }
 
 /// The laying of `name`'s instruction under `version`.
