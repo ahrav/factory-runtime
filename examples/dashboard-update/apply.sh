@@ -23,9 +23,9 @@
 # An instruction that names no request, target or version, a request id outside ASCII letters,
 # digits, - and _, a version that is no whole number of at most 18 digits, a target with no
 # dashboard.md, or an application over a dashboard.md that holds a NUL byte ends it at status 2
-# with no evidence, and a stored version that is no whole number, or a failed listing of the
-# target or read of the stored version, ends it at status 1 with nothing written. It calls
-# no model and reaches no network. A marker immediately before a
+# with no evidence, and a stored version that is no whole number, a failed read of it or listing
+# of the target, or a listing that names it where its path names none, ends it at status 1 with
+# nothing written. It calls no model and reaches no network. A marker immediately before a
 # trailing carriage return matches the "(request <id>)" suffix.
 #
 # A kill between the store and the rename leaves the dashboard as it was, under the stored
@@ -75,20 +75,27 @@ fi
 exec 9>>"$target/dashboard.lock"
 flock 9
 
-# The stored version is read where a listing of the target names it, and a failed listing or
-# read fails the applier with nothing written: no failed look reads as version 0 (panel round 2,
-# C34). The listing quotes no name, whatever QUOTING_STYLE the caller's environment holds.
+# The stored version is read by its own path where that names an entry, a link that leads nowhere
+# among them. Where it names none, the target's listing, one escaped name a line whatever
+# QUOTING_STYLE holds, must not name it either before the version reads 0 (the second review
+# round, C1). On a target that folds case, two ids that differ by case alone share one stored
+# version, and the applier lowers no stored version.
 store_file=$target/$id.authority
-names=$(QUOTING_STYLE=literal ls -A -- "$target") || exit 1
-stored=0
-case "
+if [ -e "$store_file" ] || [ -L "$store_file" ]; then
+    stored=$(cat -- "$store_file") || exit 1
+else
+    names=$(LC_ALL=C ls -A -b -- "$target") || exit 1
+    case "
 $names
 " in *"
 $id.authority
 "*)
-    stored=$(cat -- "$store_file")
-    ;;
-esac
+        echo "apply.sh: the listing of $target names $id.authority, which its path does not" >&2
+        exit 1
+        ;;
+    esac
+    stored=0
+fi
 case $stored in '' | *[!0-9]* | ???????????????????*)
     echo "apply.sh: the stored version at $store_file is no whole number: $stored" >&2
     exit 1

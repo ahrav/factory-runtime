@@ -193,7 +193,11 @@ The example's applier keeps, beside `dashboard.md`, one file `<id>.authority` fo
 id, which holds the highest version it admitted for that request, and takes an exclusive `flock`
 of `dashboard.lock` beside them for the whole of its run, which the kernel releases once no
 process of the holder holds the file open, so a killed applier leaves no lock behind. Under that
-lock it compares the instruction's version with the stored one, none reading as 0. A lower
+lock it compares the instruction's version with the stored one, none reading as 0. It reads the
+stored version by its file's path, and reads none only where a listing of the target names no
+such file either; a failed read or listing, or a listing that names the file its path does not,
+ends it at status 1 with nothing written. On a target that folds case, two ids that differ by
+case alone share one stored version, and the applier lowers no stored version. A lower
 version ends it at status 3, with evidence of both versions in the list items `- stated: <n>` and
 `- stored: <n>`, and leaves the dashboard and the stored version as they were. Else it writes the
 version anew in a file of its own, renames it onto `<id>.authority`, and syncs the file and its

@@ -662,14 +662,14 @@ fn a_failed_read_of_the_last_byte_leaves_the_dashboard_as_it_was() {
 }
 
 /// A failed look at the stored version fails the applier with nothing written: behind an install
-/// of 2, an application under 1 whose listing of the target fails ends at status 1, not 3, with
+/// of 2, an application under 1 whose read of the stored file fails ends at status 1, not 3, with
 /// no evidence, and the dashboard and `2` stand (panel round 2, C34). Rejects a failed look read
 /// as version 0, which admits the application, stores 1 and appends its line.
 #[test]
 fn a_failed_look_at_the_stored_version_fails_with_nothing_written() {
     let (dir, request) = shipped_request();
     act(&dir, &install_instruction(&request, 2), "install").expect("the install passes");
-    let bin = stub(&dir, "ls", "#!/bin/sh\nexit 1\n");
+    let bin = stub(&dir, "cat", "#!/bin/sh\nexit 1\n");
     let failed = failure(run(
         &script_with(&bin, &[], &example("apply.sh")),
         &applier_instruction(&request, 1),
@@ -679,15 +679,54 @@ fn a_failed_look_at_the_stored_version_fails_with_nothing_written() {
     assert!(!failed.evidence.exists());
     assert_eq!(dashboard(&dir), DASHBOARD);
     assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
-    // A caller's quoting of names in the listing hides no stored version.
-    let quoted = [("QUOTING_STYLE", Path::new("c"))];
+}
+
+/// The stored version is read by its file's own path, and a listing of the target only holds that
+/// none stands (the second review round, C1 and C2). A stored file that the path finds while the
+/// listing leaves its spelling out, as a target that folds case lists another spelling, is read,
+/// and a lower version is refused with nothing written; a listing that prints a name and ends at 2
+/// ends the applier at 1 with nothing written; a name in the target that holds a line break and
+/// the stored file's name reads as no stored version under a caller's `QUOTING_STYLE=literal`.
+/// Rejects the look by a listing alone, which reads 0 and stores 1 over 2, a listing's status left
+/// unread, and a listing of one raw name a line.
+#[test]
+fn the_stored_version_is_read_by_its_path_and_a_listing_only_holds_that_none_stands() {
+    let (dir, a) = shipped_request();
+    act(&dir, &install_instruction(&a, 2), "install").expect("the install passes");
+    let spelled = "#!/bin/sh\nprintf 'DASHBOARD-UPDATE-1.authority\\ndashboard.md\\n'\n";
+    let command = standing_in(&dir, "spelled-bin", &[("ls", spelled)], &[]);
     let refused = failure(run(
-        &script_with(&dir.path().join("none"), &quoted, &example("apply.sh")),
-        &applier_instruction(&request, 1),
-        &dir.path().join("apply-quoted"),
+        &command,
+        &applier_instruction(&a, 1),
+        &dir.path().join("a"),
     ));
     assert_eq!(refused.status.code(), Some(3));
-    assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
+    assert_eq!(dashboard(&dir), DASHBOARD);
+    assert_eq!(stored(&dir, a.id()).as_deref(), Some("2\n"));
+
+    let b = other_request(&dir, "dashboard-update-2");
+    let partial = "#!/bin/sh\necho dashboard.md\nexit 2\n";
+    let command = standing_in(&dir, "partial-bin", &[("ls", partial)], &[]);
+    let failed = failure(run(
+        &command,
+        &applier_instruction(&b, 1),
+        &dir.path().join("b"),
+    ));
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(!failed.evidence.exists());
+    assert_eq!(
+        (dashboard(&dir), stored(&dir, b.id())),
+        (DASHBOARD.to_owned(), None)
+    );
+
+    dir.write("dashboard/notes\ndashboard-update-2.authority", "a note\n");
+    let literal = [("QUOTING_STYLE", Path::new("literal"))];
+    let command = script_with(&dir.path().join("none"), &literal, &example("apply.sh"));
+    let install = install_instruction(&b, 2);
+    run(&command, &install, &dir.path().join("b-install")).expect("the install passes");
+    assert_eq!(stored(&dir, b.id()).as_deref(), Some("2\n"));
+    let refused = failure(act(&dir, &applier_instruction(&b, 1), "b-former"));
+    assert_eq!(refused.status.code(), Some(3));
 }
 
 /// An instruction with no list, and one that lacks any one of its script's items, is refused:
