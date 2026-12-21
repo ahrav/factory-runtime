@@ -91,10 +91,12 @@ postmaster_running() {
 
 # unmounted holds where the list of mounts on its input, in the form of the kernel's list of this
 # process's mounts, names no mount point at the directory $1 or below it. The list writes a blank,
-# a tab, a line's end and a backslash as a backslash and three octal digits.
+# a tab, a line's end and a backslash as a backslash and three octal digits. The directory's name
+# is the kernel's, read from /proc/self/cwd, since pwd keeps two leading slashes where the list
+# writes one.
 unmounted() {
     local root
-    root=$(cd -P -- "$1" && pwd) || return 1
+    root=$(cd -P -- "$1" && readlink /proc/self/cwd) || return 1
     root=$root awk 'BEGIN {
         r = ENVIRON["root"]
         for (i = 1; i <= length(r); i++) {
