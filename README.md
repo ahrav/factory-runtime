@@ -193,8 +193,8 @@ The prerequisites of `./check.sh`:
 - The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql17-server` and `postgresql17-contrib`).
-- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`, `sed`, `grep` and `setsid` (util-linux), and
-  network access to crates.io and to the server's release archive on github.com.
+- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `jq`, `awk`, `sed`, `grep` and `setsid`
+  (util-linux), and network access to crates.io and to the server's release archive on github.com.
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
 runtime and no system service. It reads `TMPDIR` for its scratch directory, a path of the

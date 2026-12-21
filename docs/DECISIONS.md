@@ -330,8 +330,9 @@ whose `record` and `files` give each file's length and SHA-256. A set is
 whole by one ordered check that refuses in one line with the first file that
 fails (D2). The record gains a read-in, `Record::read_in`, with one rule: the
 record it builds reads out equal to the text byte for byte, else the text is
-refused with the first field where they differ; it checks no derived field
-by itself, and the stage ends that no entry dates are left out (D3). A safe
+refused with the line and the member where they first differ; it checks no
+derived field by itself, and the moments of the stages' ends that no entry
+states are left out (D3). A safe
 pause is one predicate, `record::safe_pause`: the record keeps open its timers
 and the awaited answer alone, and no action reads `open` (D4).
 `factory-runtime next --from <dir> [--at <time>]` checks the set, refuses a
@@ -346,8 +347,9 @@ one function of `src/checkpoint.rs` holds it and reads a file in pieces of
 
 **Reason:** the reader is the record's own two functions behind a command, so
 a checkpoint is a reading of one authoritative record and nothing is stored
-twice, and the one comparison of the read-in catches every field a later
-change forgets to read. Weighed for the digest: `ring`, in the lock file and
+twice, and the one comparison of the read-in catches a member of the
+read-out that the read-in leaves untaken or rebuilds otherwise; a field that
+both sides derive alike needs a case of its own. Weighed for the digest: `ring`, in the lock file and
 compiled by no build; a crate new to the build; a digest by hand; and lengths
 alone, which miss a change of equal length. The price: 588 changed
 production lines against the milestone's bound of 450, most of them the

@@ -1,5 +1,6 @@
-//! The reading rules that the request and the result share: one JSON object whose `version` is 0,
-//! read field by field so that every refusal names its field; and the RFC 3339 form of a moment.
+//! The reading rules that the request, the result, the record's read-out and a checkpoint's
+//! manifest share: one JSON object whose `version` is 0, read field by field so that every
+//! refusal names its field; and the RFC 3339 form of a moment.
 
 use serde::de::{Deserialize, DeserializeOwned, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
@@ -8,11 +9,17 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{error, fmt, io};
 
-/// The one version of the request, the result and the record. The value 0 marks them as
-/// unstable until the first release.
+/// The one version of the request, the result, the record and a checkpoint's layout, which
+/// share it until one of them needs its own. The value 0 marks them as unstable until the first
+/// release.
 pub(crate) const VERSION: u64 = 0;
 
-/// Why a request or result file was refused, or could not be read or written.
+/// The one form of a moment that [`rfc3339`] writes and [`parse_rfc3339`] reads, as a refusal
+/// names it.
+pub const MOMENT_FORM: &str = "YYYY-MM-DDTHH:MM:SS.mmmZ";
+
+/// Why a request, a result, a record's read-out or a manifest was refused, or could not be read
+/// or written.
 #[derive(Debug)]
 pub enum FormatError {
     /// The file could not be read or written, or its path names no result: a path that ends
@@ -27,6 +34,9 @@ pub enum FormatError {
     /// reads as no result, or an entry other than a regular file, such as a symbolic link, a
     /// directory or a pipe. This writer leaves it in place; its durability is its own writer's.
     Stands { path: PathBuf },
+    /// A text that the record's read-in refused: the record it gives reads out otherwise from
+    /// this line on, ahead of its first member or at the end of the text.
+    ReadOut { line: usize },
 }
 
 impl FormatError {
@@ -63,6 +73,9 @@ impl fmt::Display for FormatError {
             // no control character of the file reaches a terminal or opens a line in a log.
             FormatError::Field { field, problem } => {
                 write!(f, "field `{}`: {problem}", field.escape_debug())
+            }
+            FormatError::ReadOut { line } => {
+                write!(f, "the record read in reads out otherwise at line {line}")
             }
             FormatError::Stands { path } => {
                 write!(
@@ -228,7 +241,7 @@ pub fn parse_rfc3339(text: &str) -> Option<SystemTime> {
     let n = |from: usize, to: usize| text[from..to].parse::<i128>().unwrap_or_default();
     let (year, month, day) = (n(0, 4), n(5, 7), n(8, 10));
     let of_day = ((n(11, 13) * 60 + n(14, 16)) * 60 + n(17, 19)) * 1000 + n(20, 23);
-    // The day count of a civil date, in years that begin on 1 March, as `rfc3339` reads it back.
+    // The day count of a civil date, in years that begin on 1 March: the inverse of `rfc3339`'s.
     let shifted = year - i128::from(month <= 2);
     let (era, year_of_era) = (shifted.div_euclid(400), shifted.rem_euclid(400));
     let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;

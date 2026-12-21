@@ -11,7 +11,7 @@ mod request;
 mod result;
 mod runner;
 
-pub use format::{parse_rfc3339, rfc3339, FormatError};
+pub use format::{parse_rfc3339, rfc3339, FormatError, MOMENT_FORM};
 pub(crate) use format::{refuse, Fields};
 pub use instruction::{applier_instruction, assignment_instruction, verifier_instruction};
 pub use request::{Request, RequestFile};

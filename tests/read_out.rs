@@ -4,7 +4,9 @@
 //!
 //! Group 1, the file is whole: the read-out with the application open and closed, against a
 //! text written by hand, byte for byte. Rejects a field left out, a field written as `null`,
-//! and fields in another order.
+//! and fields in another order. Each hand-written text reads in as the record the course built,
+//! equal in every field, the name whose answer counted behind a refused one and the stages' ends
+//! among them. Rejects a read-in that takes the first answer for the counted one.
 //!
 //! Group 2, the times: the formatter against instants worked by hand, leap days, a century that
 //! is no leap year, the last millisecond of a year and a moment ahead of 1970 among them, and
@@ -185,6 +187,8 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
         |record, (event, millis): &(Event, u64)| record::transition(record, event, at(*millis));
     let applying = course.iter().fold(Record::accept(request, at(0)), step);
     assert_eq!(applying.read_out(), APPLYING);
+    let read = Record::read_in(APPLYING).expect("the read-out reads in");
+    assert_eq!(read, applying, "the read-in rebuilds the record whole");
 
     let read = Reading {
         evidence: "/updates/runs/form-1/verify/attempt-1/evidence.md".into(),
@@ -201,6 +205,8 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
     ];
     let closed = course.iter().fold(applying, step);
     assert_eq!(closed.read_out(), CLOSED);
+    let read = Record::read_in(CLOSED).expect("the read-out reads in");
+    assert_eq!(read, closed, "the read-in rebuilds the record whole");
 }
 
 #[test]
@@ -232,10 +238,10 @@ fn a_moment_reads_as_rfc_3339_in_utc_to_the_millisecond() {
     ];
     for (moment, text) in moments {
         assert_eq!(rfc3339(moment), text);
-        let whole = moment
+        let sub_milli = moment
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos() % 1_000_000);
-        if whole == 0 {
+        if sub_milli == 0 {
             assert_eq!(parse_rfc3339(text), Some(moment), "{text}");
         }
     }

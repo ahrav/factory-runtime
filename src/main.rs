@@ -11,7 +11,9 @@ use std::time::{Duration, SystemTime};
 
 use factory_runtime::checkpoint;
 use factory_runtime::connection::Target;
-use factory_runtime::update::{parse_rfc3339, FormatError, Outcome, Request, UpdateResult};
+use factory_runtime::update::{
+    parse_rfc3339, FormatError, Outcome, Request, UpdateResult, MOMENT_FORM,
+};
 use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
 use temporalio_client::{
     Client, WorkflowGetResultOptions, WorkflowIdReusePolicy, WorkflowQueryOptions,
@@ -269,7 +271,7 @@ fn replace(out: &Path, name: &OsStr, text: &str) -> Result<(), String> {
 fn next(dir: &Path, at: Option<&str>) -> Result<ExitCode, String> {
     let at = match at {
         Some(text) => parse_rfc3339(text).ok_or_else(|| {
-            format!("--at: expected a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, found {text:?}")
+            format!("--at: expected a time of the form {MOMENT_FORM}, found {text:?}")
         })?,
         None => SystemTime::now(),
     };

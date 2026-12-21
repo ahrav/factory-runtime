@@ -18,7 +18,7 @@ use serde::de::{self, DeserializeOwned};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
-use super::format::{parse_rfc3339, refuse, rfc3339, Fields, FormatError, VERSION};
+use super::format::{parse_rfc3339, refuse, rfc3339, Fields, FormatError, MOMENT_FORM, VERSION};
 use super::request::{APPLY, VERIFY};
 use super::{Request, RequestFile, Stage, UpdateResult};
 
@@ -159,7 +159,7 @@ impl<'de> Deserialize<'de> for Moment {
         let text = String::deserialize(deserializer)?;
         parse_rfc3339(&text).map(Moment).ok_or_else(|| {
             de::Error::custom(format!(
-                "expected a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, found {text:?}"
+                "expected a time of the form {MOMENT_FORM}, found {text:?}"
             ))
         })
     }
@@ -347,8 +347,7 @@ impl Record {
 
     /// The target's revision as the latest verification read it; none ahead of the first.
     pub fn target_revision(&self) -> Option<&str> {
-        let verified = self.actions.iter().rev().find(|a| a.kind == "verify");
-        verified.and_then(|action| action.revision.as_deref())
+        verification(&self.actions).and_then(|action| action.revision.as_deref())
     }
 
     /// The files the record names, each path once, in the read-out's order: the file of each
@@ -380,9 +379,14 @@ impl Record {
     /// The record whose read-out is `text`, else a refusal (the parent's D3). It takes each entry
     /// in by the shape that writes it out, and rebuilds what the read-out leaves out from the
     /// read-out's own fields: the open stage from `state`, `holder` and `open`, the name whose
-    /// answer counted from `answers`, and the result from the answer and the actions' outcomes.
-    /// It checks no field by itself: the record it builds must read out equal to `text` byte for
-    /// byte, else `text` is refused with the first field where the two differ.
+    /// answer counted from `answers`, and the result from the answer and the last verification.
+    /// It checks no derived field by itself: the record it builds must read out equal to `text`
+    /// byte for byte, else `text` is refused with the line and the member where the two first
+    /// differ. Beside that comparison it refuses a text that is not one JSON object of `version`
+    /// 0, a member or an entry's field of another name, a word or a moment of another form, a
+    /// request its reader refuses, and an empty `versions`, of which the read-out states the last.
+    /// The result of a reply not yet written is rebuilt and never read out, so the comparison
+    /// does not hold it.
     ///
     /// The rule has three limits. It cannot tell the read-out of one state from an edit that
     /// gives the read-out of another: the text of a pending reply with its one open item taken
@@ -397,7 +401,10 @@ impl Record {
         let Moment(accepted_at) = fields.require("accepted_at")?;
         let state = fields.string("state")?;
         let holder = fields.string("holder")?;
-        let versions = fields.require("versions")?;
+        let versions: Vec<Version> = fields.require("versions")?;
+        if versions.is_empty() {
+            return Err(refuse("versions", "expected the acceptance's version"));
+        }
         let open: Vec<Value> = listed(&mut fields, "open")?;
         let instructions = listed(&mut fields, "instructions")?;
         let answers: Vec<Answer> = listed(&mut fields, "answers")?;
@@ -412,20 +419,15 @@ impl Record {
             .iter()
             .filter_map(|item| item["kind"].as_str())
             .collect();
+        // The stage's rebuild inverts `open` and `Record::opening`, and changes with them.
         let opened = match state.as_str() {
             "closed" => None,
-            "held" if kinds.contains(&"apply") => Some(Opened::Application),
-            "held" if kinds.contains(&"verify") => Some(Opened::Verification),
-            "held" => Some(Opened::Assignment {
+            _ if kinds.contains(&"apply") => Some(Opened::Application),
+            _ if kinds.contains(&"verify") => Some(Opened::Verification),
+            _ => Some(Opened::Assignment {
                 to: holder.clone(),
                 laid: !kinds.contains(&"lay"),
             }),
-            other => {
-                return Err(refuse(
-                    "state",
-                    format!("expected held or closed, found {other:?}"),
-                ))
-            }
         };
         let counted = answers.iter().find(|a| a.verdict == "counted");
         let mut ends: Vec<(Stage, SystemTime)> = counted
@@ -435,12 +437,17 @@ impl Record {
         for action in &actions {
             let stage = match action.kind {
                 "apply" => Stage::Application,
-                _ => Stage::Verification,
+                "verify" => Stage::Verification,
+                other => {
+                    return Err(refuse(
+                        "actions",
+                        format!("no stage has the kind {other:?}"),
+                    ))
+                }
             };
             ends.extend(action.ended_at.map(|Moment(at)| (stage, at)));
         }
-        let verified = actions.iter().find(|a| a.kind == "verify");
-        let ended = match (counted, verified) {
+        let ended = match (counted, verification(&actions)) {
             (None, _) => Err((Stage::Assignment, None)),
             (Some(_), None) => Err((Stage::Application, None)),
             (Some(_), Some(action)) => match (action.outcome, &action.evidence) {
@@ -449,9 +456,11 @@ impl Record {
                 _ => Err((Stage::Verification, None)),
             },
         };
-        let replied = match (&opened, written, kinds.contains(&"reply")) {
-            (Some(_), ..) | (None, false, true) => None,
-            (None, written, _) => Some(written),
+        let replied = match (&opened, written) {
+            (Some(_), _) => None,
+            (None, true) => Some(true),
+            (None, false) if kinds.contains(&"reply") => None,
+            (None, false) => Some(false),
         };
         let record = Record {
             successor: request.successor().to_owned(),
@@ -469,18 +478,10 @@ impl Record {
             replied,
         };
         let out = record.read_out();
-        match out.lines().zip(text.lines()).position(|(a, b)| a != b) {
-            None if out == text => Ok(record),
-            line => {
-                let line = line.unwrap_or(out.lines().count().min(text.lines().count()));
-                let field = text.lines().take(line + 1).filter_map(member).last();
-                let problem = format!(
-                    "the record read in reads out otherwise at line {}",
-                    line + 1
-                );
-                Err(refuse(field.unwrap_or("version"), problem))
-            }
+        if out != text {
+            return Err(differ(&out, text));
         }
+        Ok(record)
     }
 
     /// The record whole as one JSON object of `version` 0 in the order of the parent's table
@@ -652,6 +653,32 @@ fn member(line: &str) -> Option<&str> {
     name.split_once('"').map(|(name, _)| name)
 }
 
+/// The refusal of `text`, which reads out as `out` once read in: the line of the first byte
+/// where the two differ, with the member of `text` that holds that line where one does. A
+/// difference at the end of either text, or ahead of the first member, names no member.
+fn differ(out: &str, text: &str) -> FormatError {
+    let first = out.bytes().zip(text.bytes()).position(|(a, b)| a != b);
+    let at = first.unwrap_or(out.len().min(text.len()));
+    let line = text.as_bytes()[..at]
+        .iter()
+        .filter(|b| **b == b'\n')
+        .count()
+        + 1;
+    let named = text.lines().take(line).filter_map(member).last();
+    match named.filter(|_| first.is_some()) {
+        Some(name) => refuse(
+            name,
+            format!("the record read in reads out otherwise at line {line}"),
+        ),
+        None => FormatError::ReadOut { line },
+    }
+}
+
+/// The last verification among `actions`: the one whose reading the record states.
+fn verification(actions: &[Action]) -> Option<&Action> {
+    actions.iter().rev().find(|action| action.kind == "verify")
+}
+
 /// The read-out's object, in the order of D1's table.
 #[derive(Serialize)]
 struct ReadOut<'a> {
@@ -792,21 +819,15 @@ pub fn open(record: &Record) -> Vec<Open> {
 /// other item it keeps open, or the first action that reads `open`.
 pub fn safe_pause(record: &Record) -> Result<(), String> {
     let open = open(record);
-    let held = |item: &&Open| !matches!(item, Open::Timer { .. } | Open::Answer);
-    if let Some(item) = open.iter().find(held) {
+    let blocks = |item: &&Open| !matches!(item, Open::Timer { .. } | Open::Answer);
+    if let Some(item) = open.iter().find(blocks) {
         return Err(format!("the record keeps open: {}", record.describe(item)));
     }
-    match record
-        .actions
-        .iter()
-        .find(|action| action.outcome == "open")
-    {
-        Some(action) => Err(format!(
-            "action {} ({}) reads open",
-            action.number, action.kind
-        )),
-        None => Ok(()),
+    if let Some(action) = record.actions.iter().find(|a| a.outcome == "open") {
+        let (number, kind) = (action.number, action.kind);
+        return Err(format!("action {number} ({kind}) reads open"));
     }
+    Ok(())
 }
 
 /// The record behind the events of one workflow task, which reached it together at the

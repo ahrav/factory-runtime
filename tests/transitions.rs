@@ -14,12 +14,12 @@
 //! handoff.
 //!
 //! Group 1 also holds the read-in and the safe pause at every record the walk reaches: the
-//! read-in of its read-out reads out equal byte for byte and keeps open what the record kept
-//! open, and [`record::safe_pause`] passes it exactly where the rule read from the read-out's own
-//! JSON does, where `open` holds timers and the answer alone and no `outcome` reads `open`. This
-//! relation is between two outputs of the code under test. Rejects a read-in that drops an
-//! entry or takes a derived field on trust, and a predicate that passes a closed duty with an
-//! entry that reads `open`.
+//! read-in of its read-out reads out equal byte for byte, keeps open what the record kept open
+//! and holds the same counted answer, result and reply, and [`record::safe_pause`] passes it
+//! exactly where the rule read from the read-out's own JSON does, where `open` holds timers and
+//! the answer alone and no `outcome` reads `open`. This relation is between two outputs of the
+//! code under test. Rejects a read-in that drops an entry or takes a derived field on trust,
+//! and a predicate that passes a closed duty with an entry that reads `open`.
 //!
 //! Group 2, one task's events: the owner's answer in the task of the duty's timer counts for
 //! nothing, and a stage's end in the task of the request's timer fails that stage. Rejects an
@@ -473,6 +473,16 @@ fn read_in_holds(record: &Record, out: &Value) -> Result<(), String> {
     if read.read_out() != text || record::open(&read) != record::open(record) {
         return Err("P1: the record read in reads out or keeps open otherwise".to_owned());
     }
+    let derived = |r: &Record| {
+        (
+            r.answered_by().map(str::to_owned),
+            r.result().cloned(),
+            r.replied(),
+        )
+    };
+    if derived(&read) != derived(record) {
+        return Err("P1: the record read in counts another answer, result or reply".to_owned());
+    }
     let kinds = out["open"].as_array().cloned().unwrap_or_default();
     let waits = kinds
         .iter()
@@ -600,6 +610,7 @@ fn every_order_of_events_holds_the_rules() {
     ends.sort_by_key(key);
     reached.sort_by_key(key);
     assert_eq!(reached, ends);
+    assert!(report.paused > 0, "the walk reaches a safe pause");
 }
 
 /// Group 2: the owner's answer in the task of the duty's timer counts for nothing, and the

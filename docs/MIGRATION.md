@@ -1,7 +1,7 @@
 # Migration
 
-A duty moves between installations by a checkpoint: a directory of plain files that a reader
-checks and reads with no engine. This document grows by one section with each change of the
+A checkpoint is a directory of plain files that holds one duty's record; `next` checks it and
+reads it with no engine. This document grows by one section with each change of the
 checkpoint's milestone (M3). Each sentence names the case that shows it; a case named by its
 function stands in `tests/checkpoint.rs` unless another file is named.
 
@@ -16,10 +16,11 @@ A checkpoint is one directory with three entries
   `version` 0 whose fields the README's section "The record" lists.
 - `files/`: a copy of each file the record names, each path once: the file of each entry of
   `instructions`, then the evidence of each entry of `actions` that states one.
-- `manifest.json`: one JSON object of `version` 0 with two fields and no other. `record` holds
-  the `bytes` and the `sha256` of `record.json`; `files` holds one entry for each copy, in the
-  order in which the record names the paths, with `path` (as the record names it), `copy` (one
-  file name under `files/`, with no separator), `bytes` and `sha256` (64 lower-case hex digits).
+- `manifest.json`: one JSON object with the fields `version`, `record` and `files` and no
+  other, of `version` 0. `record` holds the `bytes` and the `sha256` of `record.json`; `files`
+  holds one entry for each copy, in the order in which the record names the paths, with `path`
+  (as the record names it), `copy` (one file name under `files/`, with no separator), `bytes`
+  and `sha256` (64 lower-case hex digits).
 
 A set is whole where, checked in this order, the manifest reads, `record.json` has the length
 and the digest the manifest states and reads in as a record, the paths the record names are the
@@ -31,20 +32,20 @@ record only where the record it builds reads out equal to that text byte for byt
 `every_order_of_events_holds_the_rules`). The digest is SHA-256
 (`the_digest_is_nists_for_abc_and_sha256sums_for_a_long_file`).
 
-A checkpoint directory is the one its caller names, and it is trusted as
-[TRUST.md](TRUST.md) states: the digests catch an accident, and no party that can write the
-directory; a checkpoint is not signed
-(`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).
+A checkpoint directory is the one its caller names, trusted as [TRUST.md](TRUST.md) states.
+Its digests catch an accident, and no party that can write the directory; a checkpoint is not
+signed (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).
 
 ### What it carries, field by field
 
-Each item that a checkpoint carries stands in one field of `record.json`:
+Each item that a checkpoint carries stands in `record.json`, in the fields below:
 
 - The request: `request`, the request file's path and its whole text, which names the target by
   its path, the change, the owner, the successor, both deadlines and the result's path
   (`a_text_that_no_record_reads_out_as_is_refused`).
 - The target's revision: `target_revision`, the one the latest verification read; a duty that no
-  verification has read holds none (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`,
+  verification has read holds none
+  (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`,
   `an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`).
 - The owner and the authority version: the request's `owner`, `holder`, `authority_version` and
   `versions`, which reads 1 at this base
@@ -63,16 +64,17 @@ Each item that a checkpoint carries stands in one field of `record.json`:
   `tests/transitions.rs`, `every_order_of_events_holds_the_rules`).
 - The results: `result` once the reply wrote it, and the item `reply` of `open` while a fixed
   result waits for its reply
-  (`a_pending_reply_and_a_spent_one_are_each_read_in_as_what_they_are`).
+  (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`,
+  `a_pending_reply_and_a_spent_one_are_each_read_in_as_what_they_are`).
 - The evidence: the `evidence` of each entry of `actions`, with its copy under `files/`
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`).
 
-Carried, and so bound to their places: the paths the record names. A checkpoint holds each path
-as the record names it, and a copy beside it; it moves no file to another place
+Carried, and so bound to their places: the paths the record names; a checkpoint holds each path
+as the record names it, and a copy beside it, and moves no file to another place
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).
 
 Not carried: the target and the version stored beside it, the engine's history, a signature,
-and, at this base, each attempt of an action as an entry of its own, which issue 30 brings. The
+and, at this base, each attempt of an action as an entry of its own, which issue 30 brings; the
 reader reads the directory with no server standing and both connection variables unset, and a
 record or a manifest with a field of another name, such as `signed`, is refused
 (`a_text_that_no_record_reads_out_as_is_refused`,
@@ -83,12 +85,12 @@ record or a manifest with a field of another name, such as `signed`, is refused
 `sha256sum` checks `record.json` and each copy against the manifest, from the checkpoint's
 directory, with `jq` to write its list; it prints `OK` for each file whose digest holds, and ends
 above status 0 where one does not
-(`the_digest_is_nists_for_abc_and_sha256sums_for_a_long_file`):
+(`the_documents_hand_check_passes_a_whole_set_and_fails_a_changed_copy`):
 
-    jq -r '"\(.record.sha256)  record.json", (.files[] | "\(.sha256)  files/\(.copy)")' \
-        manifest.json | sha256sum -c
+    jq -r '"\(.record.sha256)  record.json", (.files[] | "\(.sha256)  files/\(.copy)")' manifest.json | sha256sum -c
 
-It checks the digests alone; `next` checks the set whole.
+It checks the digests alone; `next` checks the set whole
+(`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).
 
 ### The next safe action
 
@@ -98,29 +100,32 @@ It checks the digests alone; `next` checks the set whole.
 open item named: a record that keeps open anything but its timers and the awaited answer, or
 holds an action that reads `open`
 (`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`). It holds no timer: it
-takes each deadline that is due at `--at`, the request's first, as the workflow takes a timer
-whose due moment its task's time has reached. `--at` is a time of the record's form,
-`YYYY-MM-DDTHH:MM:SS.mmmZ`, and the present moment where none is given
+takes each deadline that is due at `--at` as the workflow takes a timer whose due moment its
+task's time has reached. `--at` is a time of the record's form, `YYYY-MM-DDTHH:MM:SS.mmmZ`, and
+the present moment where none is given
 (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`). It prints:
 
 - one line `next: ` with the next safe action: `answer` with the holder's name and the
   authority version; `lay` with the successor's name and the instruction's file, where the
-  duty's deadline is due; `reply` with the result's path and the outcome, where the request's
-  deadline is due (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`);
-  or `none` with the result's path, for a closed duty
+  duty's deadline is due; `reply` with the result's path and the failed stage, where the
+  request's deadline is due
+  (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`); or `none`
+  with the result's path, for a closed duty
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`);
 - one line `revision: ` with the target's revision, or `none read`
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`);
 - one line `open: ` for each item the record keeps open, in the order the workflow starts them
   (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`).
 
-`none` speaks of the read-out, which is what a checkpoint holds, and never of the disk. Where a
-closed duty's reply spent its attempts, the read-out holds no `result`, and the line says so;
-a file can stand at the result's path all the same, so the operator reads the result's path
+`none` speaks of the read-out, which is what a checkpoint holds, and never of the disk: where a
+closed duty's reply spent its attempts, the read-out holds no `result`, and the line says so
+also where a file stands at the result's path, since the writer publishes ahead of the
+acknowledgement that failed; the operator reads the result's path
 (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`).
 
 `next` ends at status 0 where it printed, at status 1 with one line on the error stream and
-nothing on the output where it refuses, and at status 2 with the usage. It calls no connection,
-starts nothing, changes no file and grants no use of the runtime
-(`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`,
-`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`).
+nothing on the output where it refuses, and at status 2 with the usage
+(`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`,
+`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). It calls no
+connection and changes no file
+(`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).

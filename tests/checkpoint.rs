@@ -181,6 +181,15 @@ fn awaiting() -> String {
     text("held", "ada", &[open, list("instructions", &[ADA_LAID])])
 }
 
+/// The duty passed to the successor at 20 s, whose instruction stands since 21 s, and whose
+/// answer is awaited.
+fn handed() -> String {
+    let awaited = AWAITED.replace("ada", "lin");
+    let open = list("open", &[REQUEST_TIMER, &awaited]);
+    let instructions = list("instructions", &[ADA_LAID, LIN_LAID]);
+    text("held", "lin", &[open, instructions])
+}
+
 /// The owner's instruction is not laid yet.
 fn unlaid() -> String {
     let open = list("open", &[REQUEST_TIMER, DUTY_TIMER, LAY, AWAITED]);
@@ -354,7 +363,16 @@ fn an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due
     printed(&next(dir.path(), &[]), reply);
     let usage = next(dir.path(), &["--at"]);
     assert_eq!(usage.status.code(), Some(2));
+    assert_eq!(String::from_utf8_lossy(&usage.stdout), "");
     assert!(String::from_utf8_lossy(&usage.stderr).starts_with("usage:"));
+    let offset = "2026-01-01T00:00:20.000+00:00";
+    let line =
+        format!("--at: expected a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, found {offset:?}");
+    refused(&next(dir.path(), &["--at", offset]), &line);
+    let dir = checkpoint(&handed(), &[ADA_MD, LIN_MD]);
+    let answer = "next: answer lin version 1\nrevision: none read\n\
+        open: timer request 2026-01-01T00:02:00.000Z\nopen: answer lin\n";
+    printed(&next(dir.path(), &at("2026-01-01T00:00:30.000Z")), answer);
 }
 
 /// Group 3: a closed duty whose reply wrote the result prints `none` with the result's path and
@@ -381,6 +399,20 @@ fn a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision(
     let spent = "next: none /updates/result.json; the reply spent its attempts, and the record \
         holds no result\nrevision: none read\n";
     printed(&next(dir.path(), &[]), spent);
+    // The same spent reply with its request in a directory of the test, where a file stands at
+    // the result's path: the line is the read-out's, and the same.
+    let place = TempDir::new();
+    let root = format!("{}/updates/", place.path().display());
+    fs::create_dir(place.path().join("updates")).expect("lay updates/");
+    place.write("updates/result.json", "a result that a reply published\n");
+    let moved = |text: &str| text.replace("/updates/", &root);
+    let copies = [ADA_MD, LIN_MD].map(|(path, copy, text)| (moved(path), copy, text));
+    let copies: Vec<(&str, &str, &str)> = copies
+        .iter()
+        .map(|(p, c, t)| (p.as_str(), *c, *t))
+        .collect();
+    let dir = checkpoint(&moved(&closed_in_the_assignment(None)), &copies);
+    printed(&next(dir.path(), &[]), &moved(spent));
 }
 
 /// Group 3: a record outside a safe pause is refused with the open item named: the owner's
@@ -436,6 +468,35 @@ fn the_digest_is_nists_for_abc_and_sha256sums_for_a_long_file() {
     assert_eq!(digest, sha256sum(&long));
 }
 
+/// The hand check that `docs/MIGRATION.md` gives, as its section "Checking a copy by hand" holds
+/// it on one line.
+const BY_HAND: &str = r#"jq -r '"\(.record.sha256)  record.json", (.files[] | "\(.sha256)  files/\(.copy)")' manifest.json | sha256sum -c"#;
+
+/// Group 2: the document's hand check prints `OK` for each file of a whole set and ends above
+/// status 0 where a copy is changed. Rejects a document whose command names a field of another
+/// name than the manifest's, or reads no copy.
+#[test]
+fn the_documents_hand_check_passes_a_whole_set_and_fails_a_changed_copy() {
+    let document = include_str!("../docs/MIGRATION.md");
+    assert!(
+        document.contains(&format!("\n    {BY_HAND}\n")),
+        "the document holds it"
+    );
+    let dir = checkpoint(&verified(), &[ADA_MD, APPLIED_MD, VERIFIED_MD]);
+    let by_hand = || {
+        let mut command = Command::new("sh");
+        command.args(["-c", BY_HAND]).current_dir(dir.path());
+        command.output().expect("run sh")
+    };
+    let whole = by_hand();
+    assert_eq!(whole.status.code(), Some(0));
+    let oks = "record.json: OK\nfiles/ada.md: OK\nfiles/apply.md: OK\nfiles/verify.md: OK\n";
+    assert_eq!(String::from_utf8_lossy(&whole.stdout), oks);
+    let changed = "- revision: 9e01\n- found: present\n";
+    fs::write(dir.path().join("files/verify.md"), changed).expect("change a copy");
+    assert_eq!(by_hand().status.code(), Some(1));
+}
+
 /// The checkpoint of the closed duty with three copies, behind `damage`, refused with `line`,
 /// in which `{dir}` stands for the checkpoint's directory.
 #[track_caller]
@@ -455,25 +516,22 @@ fn manifest(dir: &Path, change: impl FnOnce(&mut serde_json::Value)) {
     fs::write(&path, format!("{manifest:#}\n")).expect("write the manifest");
 }
 
-/// Each file of the checkpoint at `dir` with its bytes, in the order of their names.
-fn contents(dir: &Path) -> Vec<(String, Vec<u8>)> {
-    let mut files = Vec::new();
-    for name in ["manifest.json", "record.json", "files"] {
-        let path = dir.join(name);
+/// Each entry under `dir`, a file with its bytes and a directory with none, in the order of their
+/// paths.
+fn contents(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir).expect("list the directory") {
+        let path = entry.expect("an entry").path();
         if path.is_dir() {
-            for entry in fs::read_dir(&path).expect("list files/") {
-                let entry = entry.expect("an entry").path();
-                files.push((
-                    entry.display().to_string(),
-                    fs::read(&entry).expect("a copy"),
-                ));
-            }
+            entries.push((path.display().to_string(), None));
+            entries.extend(contents(&path));
         } else {
-            files.push((name.to_owned(), fs::read(&path).expect("a file")));
+            let bytes = fs::read(&path).expect("a file");
+            entries.push((path.display().to_string(), Some(bytes)));
         }
     }
-    files.sort();
-    files
+    entries.sort();
+    entries
 }
 
 /// Group 2: a whole set passes, and each damaged one is refused with the file named. The copy
@@ -506,7 +564,9 @@ fn a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named() {
     );
     damaged(
         |dir| {
-            let text = verified().replacen("\"4f2c\"", "\"4f2d\"", 1);
+            // An instruction laid a millisecond later: a record the read-in takes, which the
+            // digest alone refuses.
+            let text = verified().replacen("T00:00:01.000Z", "T00:00:01.001Z", 1);
             fs::write(dir.join("record.json"), text).expect("change the record")
         },
         "{dir}/record.json: its SHA-256 is not the one the manifest states",
@@ -588,6 +648,10 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
             "authority_version",
         ),
         (awaiting().replace(&format!(",\n{AWAITED}"), ""), "open"),
+        (
+            awaiting().replace(VERSIONS, "  \"versions\": []"),
+            "versions",
+        ),
         (
             awaiting().replace("  \"successor\"", "  \"signed\": true,\n  \"successor\""),
             "signed",
