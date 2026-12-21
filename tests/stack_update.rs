@@ -18,6 +18,12 @@ mod support;
 #[path = "stack/driver.rs"]
 mod driver;
 
+#[path = "stack/list.rs"]
+mod list;
+
+#[path = "stack/replay.rs"]
+mod replay;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -53,13 +59,14 @@ struct Process {
 }
 
 impl Process {
-    fn start(name: &str, dir: &Path, namespace: &str, args: &[&str]) -> Process {
+    /// Starts `program`, a build of the runtime, as the process `name`.
+    fn start(program: &Path, name: &str, dir: &Path, namespace: &str, args: &[&str]) -> Process {
         let log = fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(dir.join(format!("{name}.log")))
             .expect("open a log");
-        let child = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+        let child = Command::new(program)
             .current_dir(dir)
             .env("TEMPORAL_NAMESPACE", namespace)
             .args(args)
@@ -161,7 +168,8 @@ impl Case {
     }
 
     fn start(&self, name: &str, args: &[&str]) -> Process {
-        Process::start(name, self.dir.path(), &self.namespace, args)
+        let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+        Process::start(head, name, self.dir.path(), &self.namespace, args)
     }
 
     fn path(&self, name: &str) -> PathBuf {
