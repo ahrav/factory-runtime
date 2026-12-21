@@ -16,8 +16,9 @@
 //! two seconds of time, the longest span. Behind each event one task evaluates the rule for each
 //! key, and the world takes the rulings as the record would: each transfer a move, each ask that
 //! many asked leads under the key's next numbers, each retirement off the record, and the spare
-//! moment, the bound and the marks kept. The walk keeps one world for each state it meets and
-//! goes 7 events deep, the least that reaches every floor.
+//! moment, the bound and the marks kept. The factory's lead of a key stands while a duty's summary
+//! names it or an unsettled move names it as its target. The walk keeps one world for each state
+//! it meets and goes 7 events deep, the least that reaches every floor.
 //!
 //! At every evaluation the checker, with its own count of each lead's duties, its own room, its
 //! own moment of spare, kept by its own reading of D5 apart from the record's, and its own bound
@@ -870,7 +871,8 @@ impl World {
     }
 
     /// One workflow task behind its events: the record settles the moves its summaries pass and
-    /// enters or drops the factory's lead of each key by its duties' summaries; the rule is
+    /// enters or drops the factory's lead of each key, which stands while a duty's summary names
+    /// it or an unsettled move names it as its target; the rule is
     /// evaluated for each key and checked, once for each reading of the key that differs in
     /// what the rule and the checker read; the record takes the rulings.
     fn task(&mut self, floors: &mut Floors, read: &mut Readings) -> [Ruling; 2] {
@@ -883,10 +885,9 @@ impl World {
         };
         self.sent.retain(|s| !passed(s));
         for key in 0..2u8 {
-            let named = self
-                .duties
-                .iter()
-                .any(|d| d.told.holder == Who::Factory(key));
+            let lead = Who::Factory(key);
+            let named = self.duties.iter().any(|d| d.told.holder == lead)
+                || self.sent.iter().any(|s| s.to == lead);
             let stood = self.factory[key as usize];
             self.factory[key as usize] = named.then(|| stood.unwrap_or(self.now));
         }

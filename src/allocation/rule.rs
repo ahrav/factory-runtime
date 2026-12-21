@@ -108,7 +108,9 @@ pub struct Ruling {
 /// record `kept` of the last evaluation, the names that `others`, the other keys' open duties and
 /// unsettled moves, hold, and the task's time `at`. As the record gives them, `held_at_most` is 1
 /// or more (the limits' reader refuses 0), each lead's number and name stand once, each duty's
-/// request once, and each holder a summary names stands among `leads`.
+/// request once, and each holder a summary names and each lead a move names stands among `leads`:
+/// a lead the factory named stands while an open duty of the key names it or an unsettled move of
+/// the key names it as its target.
 ///
 /// A key with no limit gets no transfer and no ask, and each lead asked for it is leaving. With a
 /// limit, the rule first marks, where the bound fell below the one it last used, the asked leads
