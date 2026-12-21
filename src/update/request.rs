@@ -269,6 +269,16 @@ impl Request {
         &self.result
     }
 
+    /// Whether `path`, read against the working directory, names the result's entry: the parent
+    /// directories resolve to one, as [`Request::check_paths`] resolves them, and the final
+    /// names are equal. Neither entry need stand, and a link at `path` is not followed.
+    pub fn is_result(&self, path: &Path) -> bool {
+        std::path::absolute(path).is_ok_and(|path| {
+            path.file_name() == self.result.file_name()
+                && path.parent().map(resolved) == Some(resolved(self.beside()))
+        })
+    }
+
     /// The result's directory, in which the runtime lays its two trees.
     pub(crate) fn beside(&self) -> &Path {
         self.result.parent().unwrap_or(Path::new("/"))

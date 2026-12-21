@@ -136,8 +136,10 @@ JSON string, holds more than 1,048,576 bytes cannot be read out: where the refus
 `record`, it ends at status 1 with that size and the cap and writes nothing. A read that meets an
 open task travels, answer or refusal, in that task's message, and the update goes on where its
 own commands leave that room in the pinned stack's 4 MiB a message, with one query buffered for
-an update; `docs/DECISIONS.md` gives the measured sizes. A field that holds nothing is left out,
-every time is RFC 3339 in UTC to the millisecond, and every list keeps the order of its events:
+an update; `docs/DECISIONS.md` gives the measured sizes. If `--out` names this request's result
+entry, `record` exits with status 1 without writing a snapshot; choose a separate output file. A
+field that holds nothing is left out, every time is RFC 3339 in UTC to the millisecond, and every
+list keeps the order of its events:
 
 - `request`: the accepted request as the runtime carries it, its file's path and text.
 - `accepted_at`: the workflow's start time as the engine recorded it; both deadlines count from

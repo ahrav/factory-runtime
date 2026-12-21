@@ -742,6 +742,37 @@ fn a_result_through_a_directory_that_does_not_stand_is_refused() {
     }
 }
 
+/// `Request::is_result` tells the result's entry, `out/result.json` beside the request, in each
+/// spelling, while no result stands there: a path relative to the working directory, a doubled
+/// separator, a `..` behind a directory, and a `..` behind a link to that directory. A sibling
+/// file and the result's name in another directory are other entries. Rejects a comparison of the
+/// two paths as text, and one that folds a `..` without reading the link ahead of it.
+#[test]
+fn the_results_entry_is_told_in_each_spelling_and_a_sibling_is_not() {
+    let dir = TempDir::new();
+    fs::create_dir_all(dir.path().join("out/sub")).expect("lay out/sub");
+    std::os::unix::fs::symlink("out/sub", dir.path().join("link")).expect("link out/sub");
+    let request = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
+    let base = dir.path().to_str().expect("a UTF-8 path");
+    // From the working directory one `..` a level up to the root, then down to the case's.
+    let levels = std::env::current_dir().expect("a working directory");
+    let up = "../".repeat(levels.components().count() - 1);
+    let relative = format!("{up}{}/out/result.json", &base[1..]);
+    assert!(request.is_result(Path::new(&relative)), "{relative}");
+    for same in [
+        "out//result.json",
+        "out/sub/../result.json",
+        "link/../result.json",
+    ] {
+        let spelled = format!("{base}/{same}");
+        assert!(request.is_result(Path::new(&spelled)), "{same}");
+    }
+    for other in ["out/record.json", "result.json", "out/sub/result.json"] {
+        let spelled = format!("{base}/{other}");
+        assert!(!request.is_result(Path::new(&spelled)), "{other}");
+    }
+}
+
 /// `file`'s carried form as the JSON that travels, with its field `field` replaced by `value`.
 fn handed(file: &RequestFile, field: &str, value: &str) -> RequestFile {
     let mut carried = serde_json::to_value(file).expect("the carried form encodes");
