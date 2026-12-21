@@ -132,8 +132,9 @@ impl Activities {
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(input.file).map_err(classified)?;
         let tries = Tries::of(&ctx);
-        tries.carry(&ctx, take_path(&request, &tries))?;
-        application(&self.apply, &request, input.version)
+        let end = take_path(&request, &tries)
+            .and_then(|()| application(&self.apply, &request, input.version));
+        tries.carry(&ctx, end)
     }
 
     /// Returns what the verifier's evidence states, which a failure carries as well where the
@@ -232,14 +233,17 @@ fn replied(request: &Request, result: &UpdateResult) -> Result<(), ActivityError
 /// at the path ends it at once as well, since a holder that replied and released has left its
 /// result there. Behind that entry it first syncs the result's directory, so that the entry's
 /// name is durable, then releases only a hold that its own take linked, in this attempt or in an
-/// earlier attempt of its activity ([`Tries`]).
+/// earlier attempt of its activity ([`Tries`]); a take whose link stands notes it, also where the
+/// sync behind that link failed.
 fn take_path(request: &Request, tries: &Tries) -> Result<(), ActivityError> {
     holds_directory(request)?;
-    let linked = hold::take(request).map_err(|error| match error {
+    let taken = hold::take_noting(request, &tries.kept);
+    tries.kept.set(tries.kept.get() || tries.linked);
+    taken.map_err(|error| match error {
         FormatError::Stands { .. } => held_by(request),
         error => classified(error),
-    })? || tries.linked;
-    tries.kept.set(linked);
+    })?;
+    let linked = tries.kept.get();
     let path = request.result();
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1516,6 +1520,48 @@ mod tests {
             Hold::Of("update-7".into()),
             "the hold went ahead of the sync"
         );
+        assert_eq!(freed, Hold::Free, "the next attempt kept the hold");
+    }
+
+    /// A take whose link stands and whose sync of `holds` behind it fails ends its attempt, which
+    /// is tried again, and notes the hold as its own, so that the next attempt, handed the note
+    /// as the engine hands it the heartbeat, frees the hold at an entry at the result's path (the
+    /// hosted reviewer's thread, the lane's review's finding 2); a take that fails ahead of its
+    /// link notes nothing. Rejects a take that tells its link only behind that sync, under which
+    /// the next attempt reads the equal hold as not its own and the hold stays for good.
+    #[test]
+    fn a_take_whose_sync_behind_its_link_fails_notes_its_hold_for_the_next_attempt() {
+        let dir = hold_dir("take-sync");
+        let request = request_in(&dir, "result.json");
+        let (hold, holds) = (request.hold(), dir.join("holds"));
+        recorder::start(None, Some(&hold));
+        hold::take(&request).unwrap();
+        let calls = recorder::take();
+        let behind = calls.iter().position(|c| c.path == holds && c.stands);
+        let ahead = calls.iter().position(|c| c.held);
+        hold::release(&request).unwrap();
+        let notes = [ahead, behind].map(|at| {
+            recorder::start(Some(at.expect("a sync of the take")), None);
+            let t = Tries::default();
+            let again = super::take_path(&request, &t).map_err(|e| handed(e).0);
+            recorder::take();
+            (again, t.kept.get(), Hold::read(&hold))
+        });
+        fs::write(request.result(), "a result of another update\n").unwrap();
+        let next = Tries {
+            linked: notes[1].1,
+            ..Tries::default()
+        };
+        super::take_path(&request, &next).expect_err("a result stands");
+        let freed = Hold::read(&hold);
+        fs::remove_dir_all(&dir).unwrap();
+        let linked = (Err(true), true, Hold::Of("update-7".into()));
+        assert_eq!(
+            notes[0],
+            (Err(true), false, Hold::Free),
+            "ahead of the link"
+        );
+        assert_eq!(notes[1], linked, "a failed sync behind the link");
         assert_eq!(freed, Hold::Free, "the next attempt kept the hold");
     }
 

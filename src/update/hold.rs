@@ -8,7 +8,8 @@
 use super::durable::{deepest_standing, sync, Durable};
 use super::format::{check_id, FormatError};
 use super::request::{Request, MAX_NAME_BYTES};
-use super::result::{publish_once, sync_directory};
+use super::result::{publish_noting, sync_directory};
+use std::cell::Cell;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::Path;
@@ -60,6 +61,12 @@ impl Hold {
 /// where the hold already held a line equal to the request's line;
 /// [`FormatError::Stands`] where another entry stands there, which stays.
 pub(crate) fn take(request: &Request) -> Result<bool, FormatError> {
+    take_noting(request, &Cell::default())
+}
+
+/// As [`take`], and sets `linked` once this call's link made the hold, ahead of the sync of
+/// `holds` behind it, so that a caller whose take failed at that sync knows the hold as its own.
+pub(crate) fn take_noting(request: &Request, linked: &Cell<bool>) -> Result<bool, FormatError> {
     let path = request.hold();
     let line = format!("{}\n", request.id());
     if Hold::read(&path) != Hold::Of(request.id().to_owned()) {
@@ -72,7 +79,7 @@ pub(crate) fn take(request: &Request) -> Result<bool, FormatError> {
             upto: &stood,
         })?;
     }
-    publish_once(&path, &line, &|bytes| bytes == line.as_bytes())
+    publish_noting(&path, &line, &|bytes| bytes == line.as_bytes(), linked)
 }
 
 /// Removes the hold of `request`'s result path where its line is the request's own, then syncs

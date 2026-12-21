@@ -4,6 +4,7 @@ use super::durable::{sync, Durable};
 use super::format::{check_id, refuse, Fields, FormatError, VERSION};
 use super::record::Ended;
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -316,11 +317,23 @@ pub(crate) fn publish_once(
     text: &str,
     same: &dyn Fn(&[u8]) -> bool,
 ) -> Result<bool, FormatError> {
+    publish_noting(path, text, same, &Cell::default())
+}
+
+/// As [`publish_once`], and sets `linked` once this call's link made the file, ahead of the sync
+/// of its directory, so that a caller whose publication failed at that sync knows the file as
+/// its own.
+pub(crate) fn publish_noting(
+    path: &Path,
+    text: &str,
+    same: &dyn Fn(&[u8]) -> bool,
+    linked: &Cell<bool>,
+) -> Result<bool, FormatError> {
     if let Some(standing) = standing(path, same)? {
         return settle(&standing, path).map(|()| false);
     }
     let staged = stage(path, text)?;
-    publish(&staged, path, same)
+    publish(&staged, path, same, linked)
 }
 
 /// Puts `text` at `path` in the place of the entry that stands there: staged and synced beside
@@ -336,12 +349,21 @@ pub(crate) fn replace(path: &Path, text: &str) -> Result<(), FormatError> {
 
 /// Links the staged file to `path`, then removes the staging name on a best-effort basis.
 /// If another writer wins the link race, `publish` checks its file with `standing` and
-/// settles an equal one. `Ok(true)` where this call's link made the file at `path`.
-fn publish(staged: &Path, path: &Path, same: &dyn Fn(&[u8]) -> bool) -> Result<bool, FormatError> {
+/// settles an equal one. `Ok(true)` where this call's link made the file at `path`, which sets
+/// `made` ahead of the sync behind the link.
+fn publish(
+    staged: &Path,
+    path: &Path,
+    same: &dyn Fn(&[u8]) -> bool,
+    made: &Cell<bool>,
+) -> Result<bool, FormatError> {
     let linked = fs::hard_link(staged, path);
     let _ = fs::remove_file(staged);
     match linked {
-        Ok(()) => sync_directory(path).map(|()| true),
+        Ok(()) => {
+            made.set(true);
+            sync_directory(path).map(|()| true)
+        }
         Err(error) if error.kind() == ErrorKind::AlreadyExists => match standing(path, same)? {
             Some(standing) => settle(&standing, path).map(|()| false),
             None => Err(FormatError::io(path, error)),
@@ -485,7 +507,8 @@ mod tests {
         recorder::start(None, None);
         let staged = stage(&path, &result.render().unwrap()).unwrap();
         fs::write(&path, standing).unwrap();
-        let outcome = publish(&staged, &path, &|bytes| result.stands_in(bytes));
+        let made = Cell::default();
+        let outcome = publish(&staged, &path, &|bytes| result.stands_in(bytes), &made);
         let names = [(&staged, "<staging>"), (&path, "result.json"), (&dir, ".")];
         let synced = recorder::take()
             .iter()
@@ -553,7 +576,8 @@ mod tests {
             ..completed()
         };
         let second = stage(&path, &other.render().unwrap()).unwrap();
-        let outcome = publish(&first, &path, &|bytes| completed().stands_in(bytes));
+        let made = Cell::default();
+        let outcome = publish(&first, &path, &|bytes| completed().stands_in(bytes), &made);
         let linked = path.exists();
         let second_stands = second.exists();
         fs::remove_dir_all(&dir).unwrap();
