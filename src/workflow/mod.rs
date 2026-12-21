@@ -149,7 +149,14 @@ impl DashboardUpdate {
         let at = now(ctx)?;
         if let Some(accepted) = ctx.state_mut(|s| s.accepted.take()) {
             let file = accepted.request().file().clone();
-            for action in record::open(&record::task(accepted, Vec::new(), at)) {
+            // An install comes from the live record alone: where a message of this task moved
+            // the version on, the snapshot's install is one the record no longer names (panel
+            // finding C4).
+            let named = record::open(&record::task(accepted, Vec::new(), at));
+            for action in named
+                .into_iter()
+                .filter(|a| !matches!(a, Open::Install { .. }))
+            {
                 if action != Open::Answer {
                     waiting.push((action.clone(), begin(ctx, &file, &action, at)));
                 }
@@ -344,9 +351,9 @@ async fn next_task(
 }
 
 /// Starts `action` at the task's time `at` on the request's `file`, and returns its end as the
-/// record's event. An action on the target that ends with no report of its run ends `unknown`,
-/// a laying whose attempts are spent ends as failed, and the reply's failure
-/// stays an error, which ends the workflow.
+/// record's event. An action on the target that ends with no report of its run, or that the
+/// runner stopped at its bound, ends `unknown`, a laying whose attempts are spent ends as failed,
+/// and the reply's failure stays an error, which ends the workflow.
 fn begin<'a>(
     ctx: &'a WorkflowContext<DashboardUpdate>,
     file: &RequestFile,
@@ -405,9 +412,11 @@ fn begin<'a>(
             Box::pin(async move {
                 let ended = match verified.await {
                     Ok(reading) => Read::Passed(reading),
-                    Err(error) => match unreported(&error) {
-                        Some(reason) => Read::Unknown(reason),
-                        None => Read::Failed(reported(&error)),
+                    Err(error) => match (unreported(&error), reported(&error)) {
+                        (Some(reason), _) | (None, Some(Acted::Unknown(reason))) => {
+                            Read::Unknown(reason)
+                        }
+                        _ => Read::Failed(reported(&error)),
                     },
                 };
                 Ok(Event::Verified { number, ended })

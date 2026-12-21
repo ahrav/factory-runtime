@@ -65,15 +65,27 @@ namespace of its own, and the cases run side by side.
 The example's verifier reads the dashboard once and ends its evidence with the list item
 `- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with
 `- found: present` where it passes or `- found: absent` where no line of the dashboard ends with
-`(request <id>)`; it states no finding for any other reading.
+`(request <id>)`; it states no finding for any other reading, and it copies each line of the
+dashboard behind `> `. The worker's instruction to the
+verifier asks any `--verify` command for the same two items: `- found: absent` only where a
+complete read of the target finds no line that ends with `(request <id>)`, for every other
+reading no finding at all and a status above 0, and a revision only where the read gave one;
+and each line copied from the target behind `> `, since a line of the evidence that begins
+`- revision: ` or `- found: ` is read as that item.
+Behind an application that ended `failed` or `unknown`, and in the update's close, a pass that
+states `- found: present` and a failure that states `- found: absent` are the reads that count,
+and any other is inconclusive; a verification behind a completed application completes the
+update on any pass. The first line that begins with each item's name counts, up to 256 bytes
+with the name and the line's end; a first line longer than that states nothing, and no later
+line takes its place.
 
 Each run of the applier or the verifier is one attempt of up to 60 seconds, with a heartbeat
 each second and a heartbeat timeout of 3 seconds, and the engine retries none of them: the
 update counts up to 3 attempts of an install, of an application and of a read under each
 authority version, a read's behind the latest application; these are working values. Laying an
 instruction and replying each have up to 3 attempts of 60 seconds. An attempt that ends with
-no report of its run, past its bound, an application stopped at it, behind a missed heartbeat,
-never started,
+no report of its run, past its bound or stopped at it, behind a missed heartbeat, never
+started,
 or left open at a transfer or the update's end, ends `unknown`, and its later report counts for
 nothing. The worker kills the process group of an applier or a verifier that reaches its 60
 seconds, so a hung script holds the worker no longer; an applier stopped there can leave the
@@ -83,9 +95,10 @@ read: a read that finds the change present completes the update with no second a
 that finds it absent alone lets a further application start, and one that finds neither is
 read again. An application of unknown end that no later version's install fences can still
 write, so no further application starts behind it: the update closes. Where the update ends, at
-the request's deadline or otherwise, behind such an application, or with no such read behind
-the latest application over an action that is open or an application of unknown end,
-the update closes: it takes the next authority version, which no name holds, installs it at the
+the request's deadline or otherwise, behind such an application, over an action that is open,
+or over an action of unknown end with no read behind it that found the change present or
+absent, the update closes: it takes the next authority version, which no name holds,
+installs it at the
 target, which then refuses every action under an earlier version, reads the target and replies,
 the install and the read each in one attempt inside 5 seconds, a working value; the close's read
 alone states the effect. A result that
@@ -104,9 +117,46 @@ permissions and at the paths the request names, so its Temporal server admits tr
 alone. The local stack that `./check.sh` starts authenticates no client. The worker and the
 example's scripts act in the directories a request names with the worker's own permissions, so
 those directories are writable by the worker's user and by parties it trusts alone; a
-shared-writable directory is no place for a request, as [docs/TRUST.md](docs/TRUST.md) states. An
-update's files are written to survive a killed process; what a loss of power leaves of the
-evidence a result names and of an instruction's name is outside this increment.
+shared-writable directory is no place for a request, as [docs/TRUST.md](docs/TRUST.md) states.
+
+An update's files are written to survive a killed process. Behind a loss of power the runtime
+holds to the least that `fsync(2)` promises: a file's content is durable once the file was synced,
+and a name once the directory that holds it was synced behind the name's creation, and a sync that
+returned 0 is taken as kept. Four things are kept apart here: that a file is visible; that an
+activity's end acknowledged it to the worker; that the engine's history holds that end; and that
+the file is reachable behind a loss of power under that model. Each end an activity reports stands
+behind the syncs of what it asserts, ahead of the activity's return: a stage's evidence, then each
+directory from its attempt's up to the result's; each directory from `assignments` up to the
+result's, then the laid instruction and its directory; the result and its directory. A stage whose
+command leaves its evidence as a symbolic link fails its attempt ahead of every sync, since the
+walk reaches the link's name alone. The example's verifier syncs the dashboard's content ahead of
+its one read of it. So where every directory on the result's path stood, durable, ahead of the
+update, each file an end names is reachable behind a loss of power under the model.
+
+What is not held: no test cuts power, so the tests show the order of the calls, and the model is
+taken on trust for the host's file system and disk. A write that a loss of power cuts inside one
+call can leave part of its bytes; no end names such a file, since each end comes behind the sync
+that follows the write. A sync that fails fails its attempt with an error that names the path,
+and that failure names no file as its end; it can leave its file visible, with its durability
+unconfirmed, and a later sync of the same file or directory that returns 0, by an equal retry or
+a stage's next attempt, is taken as kept by the model, though Linux does not promise it. The
+stage's own rule decides a further attempt: in a new attempt's directory for a stage, and by the
+equal retry for an instruction or the result. A reply whose attempts all fail ends the update with
+no reply that was acknowledged, and `request` ends above status 0; a result file may stand that no
+end reported. Where the runtime creates a directory at or above the result's, that directory's name
+is durable once an attempt that synced its level has ended with success. It stays open where the
+creating attempt failed or was killed ahead of that walk or at a sync in it, and while a stage
+that created it has not reached its walk: a later attempt finds the directory standing and cannot
+tell, so the files below it, the result among them, can be unreachable behind a loss of power. A
+directory on the result's path that another update of the runtime makes while this one runs, by a
+laying, a stage or a result's writing, is open until that update's walk has ended with success,
+and an update that finds it standing cannot tell; so two requests that share a directory the
+runtime would have to make are covered only where the caller made it, and synced its parent,
+ahead of both. A caller that needs the promise makes the result's directory ahead of the request
+and syncs the parent of each level it made, up to a directory whose name is durable already; no
+update of the runtime syncs the name of a directory that stood ahead of it, so an update that ends
+there does not stand in for that sync, and the name of a directory that stood ahead of the update
+is the caller's.
 
 The live step stays outstanding. A live update needs a dashboard of a running factory as its
 target, an applier and a verifier for that dashboard, and the adopting factory's grant of one live
@@ -123,14 +173,19 @@ and names the holder in one step, so of two transfers that expect the same versi
 taken. It ends at status 0 once the record took the version and its holder, and the same command
 again returns that outcome; at status 1 with the reason in one line where the update refused it:
 another version stands, the duty is closed, `--to` holds the duty already or is no name of a
-request's form; and at status 3 where no outcome came: its call timeout of 15 seconds, a working
-value, passed, or the call ended with another error. The update is then taken when a worker
-returns, unless the server lost it, and the same command again or `record` settles it. Status 0
+request's form; and at status 3 where no outcome came: no connection to the server was made, its
+call timeout of 15 seconds, a working value, passed, or the call ended with another error. A sent
+update is then taken when a worker returns, unless the server lost it, and the same command
+again or `record` settles it. Status 0
 says nothing of the target. The duty's
 deadline hands the duty to the successor by the same step, once, at the first workflow task at or
 behind that deadline, where the assignment is open, no answer has counted under the present
 version and the successor does not hold it already;
-both deadlines stay as the acceptance set them through every transfer. `transfer` checks the
+both deadlines stay as the acceptance set them through every transfer. A transfer that expects
+the version the handoff would take, in a task ahead of the duty's deadline, is refused, and that
+refusal stays its outcome: once the handoff made that version stand, the same command returns it
+again, so the way round is a transfer to another name under the standing version, then one from
+that name. `transfer` checks the
 expected version and the name alone and grants no use of the runtime: who may call it is the
 adopting factory's to decide.
 
@@ -181,7 +236,9 @@ version anew in a file of its own, renames it onto `<id>.authority`, and syncs t
 name in the target directory ahead of its return, a failed write, rename or sync failing it, so a
 version the record shows as installed is one the disk holds; an
 install then ends at status 0, and an application appends its line unless a line of the request
-stands, and ends at status 0. An instruction with no version, or with no request or target,
+stands, and ends at status 0. A last line with no newline that ends with no marker and is a
+prefix of the application's line is an append that a kill cut, and the application completes it
+in place. An instruction with no version, or with no request or target,
 ends it at status 2 with no evidence. The names `dashboard.lock`, `<id>.authority` and those
 that begin `.authority-stage.` in the target directory are the applier's own: a request, its
 result and a file `record --out` writes take none of them. The example needs `flock` of
@@ -225,7 +282,7 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
   the verification with the directory of its evidence, and the reply with the result's file.
 - `instructions`: each instruction that stands: to whom, its version, its file and when it was
   laid. A laying that ends behind an answer that counted in an earlier task, or behind the
-  handoff or a transfer, is left to run and stands in no entry.
+  handoff or a transfer of an earlier task, is left to run and stands in no entry; one that ends in that task is listed.
 - `answers`: each answer the update read: the name and the version it named where it named
   them, when, and `counted`, or `refused` with the reason.
 - `actions`: each install, application and read of the verifier the workflow starts, each one
@@ -294,9 +351,9 @@ the commit hook on a scratch repository, so it needs `git`. Enable the commit ho
     git config core.hooksPath hooks
 
 Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of `git`, of
-`flock`, of the PostgreSQL programs and of the server. For these it needs the programs of the
-prerequisites' line that begins with `bash` (`bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`,
-`sed`, `grep` and `setsid`) and, for the test of the cache's lock, `flock` itself; it needs
+`flock`, of the PostgreSQL programs and of the server. For these it needs `bash`, `curl`, `tar`,
+`gzip`, `sha256sum`, `awk`, `sed`, `grep` and `setsid` of the prerequisites' line that begins
+with `bash` and, for the test of the cache's lock, `flock` itself; it needs
 neither PostgreSQL nor Temporal.
 
 The prerequisites of `./check.sh`:
@@ -309,8 +366,13 @@ The prerequisites of `./check.sh`:
 - `git`, for the test that the tree holds no Python, the test of the commit hook and the
   two-build runs. The plain tests run git, so on a host with no `git` the command fails at its
   three checks.
-- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`, `sed`, `grep` and `setsid` (util-linux), and
-  network access to crates.io and to the server's release archive on github.com.
+- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `sync` (GNU coreutils 8.24 or later, the first
+  release whose `sync FILE` syncs the named file and reports its failure; the example's verifier
+  runs it; an older `sync` ignores its operand: a run of a distribution's build of 8.22 on Linux
+  arm64 printed `ignoring all arguments`, called `sync(2)`, a sync of every file system, and no
+  `fsync(2)`, and ended at status 0 for an operand that does not exist as well), `awk`, `sed`,
+  `grep` and `setsid` (util-linux), and network access to crates.io and to the server's release
+  archive on github.com.
 - `flock` (util-linux), for the example's applier, for the two-build runs and for the plain test
   of the cache's lock, so on a host with no `flock` the command fails at its three checks; and
   for the two-build runs the earlier commit in the clone: a clone of depth 1 or a tree with no

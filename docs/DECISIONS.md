@@ -245,35 +245,6 @@ The price: the file's text stands in each payload of the workflow's history.
 **What would change it:** a request whose text is too large to stand in each
 payload of the history.
 
-## 2026-12-21: The update's control is a transition function, and the workflow its driver
-
-**Decision:** the dashboard update's control is one record and two pure
-functions in `src/update/record.rs`: `transition` gives the record behind one
-event at the task's time, and `open` names what a record keeps open (its
-timers with their due moments, the laying, the awaited answer, the stage's
-activity, the reply). Neither reads a clock, a file or an engine. The
-workflow's state is the record, which `transition` alone changes; the
-workflow starts what `open` names, hands each answer and each end to the
-record with the task's time, and waits for nothing else. The events of one
-task apply in one written order, the order in which the first increment's
-workflow polled its branches. The answers of a task wait in a list that the
-same task empties, since the engine runs a signal's handler ahead of the
-task's other events; the list is empty at every wait, which an assertion
-holds where the workflow waits. `tests/transitions.rs` walks every order of
-events that `open` lets reach an update and holds the first increment's rules
-at each step.
-
-**Reason:** what an update keeps open has one owner, a function of its
-record, so the checkpoint (M3) is a reading of the record, and the model of
-the transitions (M5) and the walk read the same two functions the workflow
-runs. The price: 659 changed production lines under `src/` and 746 test
-lines (510 of the walk, 236 of the driver's own stack cases), against the
-milestone's bound of 650 and 500.
-
-**What would change it:** an engine whose histories, read as the kinds of
-their events and what names each command, a driver of the two functions
-cannot keep equal to those of the workflow it replaces.
-
 ## 2026-12-20: The record's read-out at version 0, and the verifier's two items
 
 **Decision:** the update's record reads out as one JSON object of `version`
@@ -321,6 +292,66 @@ walk of `tests/transitions.rs` keys its records by their read-out with no
 **What would change it:** a reader that needs a time with no task behind it,
 or a record whose read-out outgrows a query's payload.
 
+## 2026-12-21: The update's control is a transition function, and the workflow its driver
+
+**Decision:** the dashboard update's control is one record and two pure
+functions in `src/update/record.rs`: `transition` gives the record behind one
+event at the task's time, and `open` names what a record keeps open (its
+timers with their due moments, the laying, the awaited answer, the stage's
+activity, the reply). Neither reads a clock, a file or an engine. The
+workflow's state is the record, which `transition` alone changes; the
+workflow starts what `open` names, hands each answer and each end to the
+record with the task's time, and waits for nothing else. The events of one
+task apply in one written order, the order in which the first increment's
+workflow polled its branches. The answers of a task wait in a list that the
+same task empties, since the engine runs a signal's handler ahead of the
+task's other events; the list is empty at every wait, which an assertion
+holds where the workflow waits. `tests/transitions.rs` walks every order of
+events that `open` lets reach an update and holds the first increment's rules
+at each step.
+
+**Reason:** what an update keeps open has one owner, a function of its
+record, so the checkpoint (M3) is a reading of the record, and the model of
+the transitions (M5) and the walk read the same two functions the workflow
+runs. The price: 659 changed production lines under `src/` and 746 test
+lines (510 of the walk, 236 of the driver's own stack cases), against the
+milestone's bound of 650 and 500.
+
+**What would change it:** an engine whose histories, read as the kinds of
+their events and what names each command, a driver of the two functions
+cannot keep equal to those of the workflow it replaces.
+
+## 2026-12-21: An end that names a file stands behind the syncs of that file and of its names
+
+**Decision:** the runtime holds to the least that `fsync(2)` promises: a
+file's content is durable once that file was synced, and a name once the
+directory that holds it was synced behind the name's creation; a sync that
+returned 0 is taken as kept. Ahead of an activity's return it syncs what the
+end asserts: a stage's evidence, then each directory from its attempt's up to
+the result's; each directory from `assignments` up to the result's, then the
+instruction's publication; the result's publication; and, where the attempt
+created the result's directory, each level above it up to the deepest that
+stood. One helper holds every sync, and a sync that fails fails its attempt
+with the path named. The example's verifier syncs the dashboard with
+`sync FILE` of GNU coreutils 8.24 or later ahead of its one read.
+
+**Reason:** an end reported to the engine is the first durable record that
+names a file, and a worker started again acts on it. A model that takes no
+more than `fsync(2)` promises holds on each host and file system that keeps
+that promise, beyond the one the tests run on, where a stronger reading of
+one file system would not.
+The cost, one update of the shipped example from the start of `request` to
+its end with the owner answering at once, 5 runs of each by turns on one
+local stack (debug builds, XFS): a median of 131 ms (127 to 138) with the
+syncs and 119 ms (118 to 127) with this change's syncs taken out, the
+verifier's among them; an outside read had put the ordered syncs at 7 to 8
+ms on an update of 117 ms.
+
+**What would change it:** a file system or a host whose sync promises less
+than `fsync(2)` states, an update whose syncs cost more than its budget once
+M6 sets one, or a test that cuts power and shows a state the model does not
+allow.
+
 ## 2026-12-21: A transfer is one update, and one task reads in one order
 
 **Decision:** a duty's authority version, 1 at the acceptance, changes by one
@@ -335,11 +366,16 @@ version a due handoff would take, which it lets through for want of the
 task's time; its handler, a plain function with no wait, reads its own
 task's deadlines, compares again and raises the version in the same step, or
 refuses by value: `Record::transfer` owns that verdict for the handler and
-for the walk. The limit of that door: a transfer that expects the next version
-where no handoff comes in its task is refused by value, and that refusal stays
-its id's outcome; the caller reads the record and sends a transfer that
-differs in the version it expects or in the name. The command ends at 0, at 1 with the reason or where the server
-holds no open update of that id, and at 3 where no outcome came: its call
+for the walk. The limit of that door: a transfer that expects the version a
+due handoff would take is refused by value where its task comes ahead of the
+duty's deadline, and that refusal is its update id's outcome from then on.
+Once the handoff has made that version stand, the same command (the same name,
+the same expected version) returns the first refusal and the record never
+judges it; a transfer that differs in the version or the name is another
+transfer, so the way round is a transfer to another name under the standing
+version, then one from that name. How such an id is freed is a later ticket's.
+The command ends at 0, at 1 with the reason or where the server
+holds no open update of that id, and at 3 where no outcome came: no connection, or its call
 timeout of 15 seconds passed, a working value, since a task can wait 10
 seconds on the sticky queue of a killed worker, the SDK's default and no
 lower bound on every call, or the call ended with another error. The
@@ -358,7 +394,7 @@ end in the same task lists its instruction and changes no control; so
 with one outcome. `record::task` writes that order and `Record::reckon` the
 deadlines, and the first task follows it as every other does; the driver
 starts in the first task what the record as the acceptance left it names at
-that task's time, so the owner's instruction is laid also where an answer of
+that task's time: the owner's instruction, or the successor's where a handoff is due, laid also where an answer of
 that task counts. The driver tells one task from the next by the task's time:
 were two tasks ever to carry one time, the record would lack the entry of a
 laying in its list of instructions, and nothing of the control. A timer wakes the workflow and
@@ -386,7 +422,7 @@ reference to external storage aside, as for the answer.
 An answer is judged by the parent's D3, whose rules its reasons name in this
 order: the duty is closed, the answer names nobody, it is another's name than
 the holder's, it names another version than the present one, or it names none
-where the present version is not the first its name holds. It counts
+where the present version is not the first its name holds, or, while a later stage is open, an answer counted already. It counts
 while the assignment is open, in the holder's name, under the present
 version, or with no version while that version is the first its name holds.
 A transfer over an open application or verification names the holder and
@@ -514,13 +550,14 @@ record counts up to 3 attempts of each kind under an authority version, a
 read's behind the latest application, and opens each attempt as an entry of
 its own, which the driver starts by its number. An entry ends once:
 `completed`, `refused` or `failed` by the runner's report, or `unknown` with
-the reason where no report came (its bound passed, the runner stopped an
-application there, its heartbeat missed, it never started, or the duty moved
+the reason where no report came (its bound passed, the runner stopped it
+there, its heartbeat missed, it never started, or the duty moved
 or ended while it was open); a later end counts for nothing. This changes the entry
 "A command is stopped at its attempt's timeout" on one point: the
-application no longer keeps one attempt, and a run that the worker stops at
-its 60 seconds ends `unknown`. An activity syncs the data of the evidence file
-it names ahead of its end; the file's directory entry is issue #17's. Laying
+application no longer keeps one attempt, and an install, an application or a
+read that the worker stops at its 60 seconds ends `unknown`. An activity
+syncs the evidence it names and its directories ahead of its end, as the
+entry on the syncs states. Laying
 an instruction and replying are the workflow's own writes
 and keep three engine attempts each.
 
@@ -537,9 +574,9 @@ and its evidence states `- found: present`, and absent where it failed and
 its evidence states `- found: absent`. A refusal is judged ahead of that rule
 and fails its stage at once. Where the duty ends, at the request's deadline
 or by spent attempts, a refusal or a failed laying, behind such an
-application, or with no read behind the
-latest application that found the change and over an action that is open or
-an application of unknown end, it is `closing` (E2): the record takes the
+application, over an action that is open, or over an install, an application or
+a read of unknown end with no read behind it that found the change, it is
+`closing` (E2): the record takes the
 next version with no holder, its install runs, then a read, each in one
 attempt inside 5 seconds from its schedule, and the read fixes the result;
 an install or a read that does not return inside that bound leaves it

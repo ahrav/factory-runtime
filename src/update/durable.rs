@@ -1,0 +1,186 @@
+//! Every sync of the runtime: one helper, [`sync`], and the model it holds to.
+//!
+//! The model is the least that `fsync(2)` promises. A file's content is durable once that file
+//! was synced, and a name once the directory that holds it was synced behind the name's creation.
+//! A sync that returned 0 is taken as kept. A sync that fails ends its caller with an error that
+//! names the path: the caller tries no later sync of that call, and the helper repeats no sync
+//! in place.
+
+use super::format::FormatError;
+use std::fs::File;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+
+/// What one call of [`sync`] makes durable.
+pub(crate) enum Durable<'a> {
+    /// The content of the file at `path`, through `handle` where the caller holds the handle that
+    /// wrote or read it, else through a handle opened at `path`.
+    File {
+        path: &'a Path,
+        handle: Option<&'a File>,
+    },
+    /// The names in each directory from `from` up to `upto`, both among them, in that order.
+    /// A `from` that does not lie at or below `upto`, as spelled, is refused with no sync.
+    Directories { from: &'a Path, upto: &'a Path },
+}
+
+/// Syncs what `what` names, and stops at the first sync that fails with that sync's path.
+pub(crate) fn sync(what: Durable<'_>) -> Result<(), FormatError> {
+    match what {
+        Durable::File { path, handle } => sync_one(path, handle),
+        Durable::Directories { from, upto } => {
+            if !from.starts_with(upto) {
+                let problem = format!("expected a directory at or below {}", upto.display());
+                let refused = io::Error::new(ErrorKind::InvalidInput, problem);
+                return Err(FormatError::io(from, refused));
+            }
+            for dir in from.ancestors().take_while(|dir| dir.starts_with(upto)) {
+                sync_one(dir, None)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The deepest directory on the path to `dir`, an absolute path, `dir` among them, that stands
+/// now: an attempt notes it at its start, and syncs each level up to it, so that the name of
+/// each directory it creates on the way to `dir` is durable. The name of the directory noted is
+/// the caller's.
+pub(crate) fn deepest_standing(dir: &Path) -> PathBuf {
+    dir.ancestors()
+        .find(|at| at.is_dir())
+        .unwrap_or(Path::new("/"))
+        .to_path_buf()
+}
+
+/// The runtime's one call of `sync_all`; in the crate's tests the recorder stands in for it.
+fn sync_one(path: &Path, handle: Option<&File>) -> Result<(), FormatError> {
+    let synced = |file: &File| {
+        #[cfg(test)]
+        if let Some(error) = recorder::note(path, handle.is_some()) {
+            return Err(error);
+        }
+        file.sync_all()
+    };
+    match handle {
+        Some(file) => synced(file),
+        None => File::open(path).and_then(|file| synced(&file)),
+    }
+    .map_err(|error| {
+        let failed = io::Error::new(error.kind(), format!("the sync failed: {error}"));
+        FormatError::io(path, failed)
+    })
+}
+
+/// The stand-in for the sync in the crate's own tests: set by a test for its thread, it notes
+/// each call's path, with whether the caller handed its own handle and whether a name the test
+/// watches stands at the call, and fails the call the test chooses in place of syncing it. A
+/// thread with no recorder syncs as the runtime does.
+#[cfg(test)]
+pub(crate) mod recorder {
+    use std::cell::RefCell;
+    use std::io;
+    use std::path::{Path, PathBuf};
+
+    /// One call of the helper: the path it syncs, whether the caller handed the handle that
+    /// wrote or read the file, and whether the watched name stood at it.
+    pub(crate) struct Call {
+        pub path: PathBuf,
+        pub held: bool,
+        pub stands: bool,
+    }
+
+    struct Recorder {
+        calls: Vec<Call>,
+        fail: Option<usize>,
+        watched: Option<PathBuf>,
+    }
+
+    thread_local! {
+        static RECORDER: RefCell<Option<Recorder>> = const { RefCell::new(None) };
+    }
+
+    /// Sets a new recorder for this thread. It fails the call of index `fail`, counted from 0,
+    /// with `EIO`, and notes for each call whether `watched` stands, read with no link followed.
+    pub(crate) fn start(fail: Option<usize>, watched: Option<&Path>) {
+        let recorder = Recorder {
+            calls: Vec::new(),
+            fail,
+            watched: watched.map(Path::to_path_buf),
+        };
+        RECORDER.with(|cell| *cell.borrow_mut() = Some(recorder));
+    }
+
+    /// Ends this thread's recorder and returns its calls in their order.
+    pub(crate) fn take() -> Vec<Call> {
+        RECORDER
+            .with(|cell| cell.borrow_mut().take())
+            .map(|recorder| recorder.calls)
+            .unwrap_or_default()
+    }
+
+    /// How many calls this thread's recorder has noted so far; 0 with no recorder.
+    pub(crate) fn noted() -> usize {
+        RECORDER.with(|cell| cell.borrow().as_ref().map_or(0, |r| r.calls.len()))
+    }
+
+    /// Notes a call of the helper at `path`, `held` where the caller handed its handle, and
+    /// returns the error it is to fail with.
+    pub(super) fn note(path: &Path, held: bool) -> Option<io::Error> {
+        RECORDER.with(|cell| {
+            let mut cell = cell.borrow_mut();
+            let recorder = cell.as_mut()?;
+            let stands = recorder
+                .watched
+                .as_deref()
+                .is_some_and(|name| name.symlink_metadata().is_ok());
+            let index = recorder.calls.len();
+            recorder.calls.push(Call {
+                path: path.to_path_buf(),
+                held,
+                stands,
+            });
+            (recorder.fail == Some(index)).then(|| rustix::io::Errno::IO.into())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A walk whose `from` lies outside `upto` is refused, with `from` named and no sync tried.
+    /// Rejects a walk that syncs nothing and returns `Ok`.
+    #[test]
+    fn a_walk_from_outside_its_top_is_refused_with_no_sync() {
+        recorder::start(None, None);
+        let (from, upto) = (Path::new("/a/b"), Path::new("/c"));
+        let refused = sync(Durable::Directories { from, upto });
+        assert!(recorder::take().is_empty(), "no sync was tried");
+        assert!(
+            matches!(&refused, Err(FormatError::Io { path, .. }) if path == from),
+            "{refused:?}"
+        );
+    }
+
+    /// With no recorder on the thread the helper asks the kernel. Linux, the README's platform,
+    /// refuses a sync of `/dev/null` with `EINVAL`, since that device has no sync of its own: the
+    /// helper ends with an error that names the path, through a handle its caller holds and
+    /// through one it opens. Rejects a helper that makes no sync call and one that drops the
+    /// call's error; the order tests' own syncs are the calls that pass. What this claims: that
+    /// the call is made and its failure kept; nothing of the disk behind a loss of power.
+    #[test]
+    fn a_sync_that_the_kernel_refuses_fails_with_its_path() {
+        let null = Path::new("/dev/null");
+        let held = File::open(null).unwrap();
+        for handle in [None, Some(&held)] {
+            let refused = sync(Durable::File { path: null, handle });
+            let Err(FormatError::Io { path, source }) = &refused else {
+                panic!("a handle held: {}: {refused:?}", handle.is_some());
+            };
+            assert_eq!(path, null);
+            assert_eq!(source.kind(), ErrorKind::InvalidInput, "{source}");
+            assert!(source.to_string().starts_with("the sync failed: "));
+        }
+    }
+}

@@ -193,6 +193,19 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
             .collect();
         assert_eq!(listed, items);
     }
+    let verify = verifier_instruction(&request);
+    for item in [
+        "`- revision: `",
+        "`- found: present`",
+        "`- found: absent`",
+        "passes with `present`",
+        "fails with `absent`",
+        "a complete read of the target finds no line",
+        "no later line takes its place",
+        "behind `> `",
+    ] {
+        assert!(verify.contains(item), "{item} is not stated: {verify}");
+    }
 }
 
 #[test]
@@ -222,6 +235,46 @@ fn the_assignment_gives_the_request_the_change_the_version_and_the_answer_in_its
             "{instruction}"
         );
     }
+}
+
+/// Group 5: the verifier syncs the dashboard's content ahead of its one read of it, with a
+/// stand-in `sync` first on the `PATH`. One that fails ends the verifier above status 0 with no
+/// evidence; one that takes the request's line out of the dashboard and ends at status 0 leaves
+/// the change stated absent. Rejects a read ahead of the sync, which states the line present,
+/// and an ignored status, which writes evidence. What this claims: that the verifier asked for
+/// the sync and read behind it; nothing of the disk behind a loss of power.
+#[test]
+fn the_verifier_reads_the_dashboard_behind_its_sync() {
+    let (dir, request) = shipped_request();
+    dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{LINE}\n"));
+    let bin = stub(&dir, "sync", "#!/bin/sh\nexit 1\n");
+    let failed = failure(run(
+        &script_with(&bin, &[], &example("verify.sh")),
+        &verifier_instruction(&request),
+        &dir.path().join("verify"),
+    ));
+    assert!(failed.status.code().is_some_and(|code| code > 0));
+    assert!(
+        !failed.evidence.exists(),
+        "no evidence behind a failed sync"
+    );
+
+    let removes =
+        "#!/bin/sh\nfor last; do :; done\nsed -i '/(request dashboard-update-1)$/d' \"$last\"\n";
+    let bin = stub(&dir, "sync", removes);
+    let read = failure(run(
+        &script_with(&bin, &[], &example("verify.sh")),
+        &verifier_instruction(&request),
+        &dir.path().join("verify"),
+    ));
+    assert_eq!(read.status.code(), Some(1));
+    assert_eq!(dashboard(&dir), DASHBOARD, "the stand-in took the line out");
+    let text = fs::read_to_string(&read.evidence).expect("read the verifier's evidence");
+    // The SHA-256 of `DASHBOARD`, as `sha256sum` gave it for those bytes when this was written:
+    // the revision and the finding both come from the read behind the sync.
+    let revision = "8428633962ea5c6949e1ac166fed1d862aa8a35d0896ebc70cf999d7b2956509";
+    let items = format!("\n- revision: {revision}\n- found: absent\n");
+    assert!(text.ends_with(&items), "{text}");
 }
 
 #[test]
@@ -489,6 +542,31 @@ fn a_line_of_the_request_that_ends_in_a_carriage_return_counts() {
     assert!(evidence.contains(&format!("> {LINE}\n")), "{evidence}");
 }
 
+/// An append that a kill cut leaves a prefix of its line with no newline and no marker; the next
+/// application, under a higher version, completes that line in place, so the dashboard holds the
+/// request's line once and whole (panel finding C31). A line that ends with the marker counts as
+/// the request's, cut or not, by the rule of the first increment's applier. Rejects an applier
+/// that appends its line beside the cut one, and one that extends a last line of another writer
+/// that holds no more than the list item's "- ".
+#[test]
+fn an_application_completes_an_append_that_a_kill_cut() {
+    let (dir, request) = shipped_request();
+    act(&dir, &install_instruction(&request, 2), "install").expect("the install passes");
+    let cuts = [&LINE[..20], &LINE[..LINE.len() - 1]];
+    for (cut, stage) in cuts.into_iter().zip(["apply", "apply-later"]) {
+        dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{cut}"));
+        act(&dir, &applier_instruction(&request, 2), stage).expect("the applier passes");
+        assert_eq!(dashboard(&dir), format!("{DASHBOARD}{LINE}\n"), "{cut}");
+        verify(&dir, &request).expect("the verifier passes");
+    }
+    // A last line that holds no more than the list item's "- " is no cut append: it stands.
+    for (tail, stage) in [("-", "apply-dash"), ("- ", "apply-item")] {
+        dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{tail}"));
+        act(&dir, &applier_instruction(&request, 2), stage).expect("the applier passes");
+        assert_eq!(dashboard(&dir), format!("{DASHBOARD}{tail}\n{LINE}\n"));
+    }
+}
+
 /// A writer that appends while the applier stands behind its scan keeps its line: an applier
 /// that wrote a copy taken ahead of the scan back over the dashboard would remove it.
 #[test]
@@ -544,6 +622,35 @@ fn a_failed_read_of_the_last_byte_leaves_the_dashboard_as_it_was() {
     assert_eq!(failure.status.code(), Some(1));
     assert!(!failure.evidence.exists());
     assert_eq!(dashboard(&dir), "# Dashboard");
+}
+
+/// A failed look at the stored version fails the applier with nothing written: behind an install
+/// of 2, an application under 1 whose listing of the target fails ends at status 1, not 3, with
+/// no evidence, and the dashboard and `2` stand (panel round 2, C34). Rejects a failed look read
+/// as version 0, which admits the application, stores 1 and appends its line.
+#[test]
+fn a_failed_look_at_the_stored_version_fails_with_nothing_written() {
+    let (dir, request) = shipped_request();
+    act(&dir, &install_instruction(&request, 2), "install").expect("the install passes");
+    let bin = stub(&dir, "ls", "#!/bin/sh\nexit 1\n");
+    let failed = failure(run(
+        &script_with(&bin, &[], &example("apply.sh")),
+        &applier_instruction(&request, 1),
+        &dir.path().join("apply"),
+    ));
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(!failed.evidence.exists());
+    assert_eq!(dashboard(&dir), DASHBOARD);
+    assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
+    // A caller's quoting of names in the listing hides no stored version.
+    let quoted = [("QUOTING_STYLE", Path::new("c"))];
+    let refused = failure(run(
+        &script_with(&dir.path().join("none"), &quoted, &example("apply.sh")),
+        &applier_instruction(&request, 1),
+        &dir.path().join("apply-quoted"),
+    ));
+    assert_eq!(refused.status.code(), Some(3));
+    assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
 }
 
 /// An instruction with no list, and one that lacks any one of its script's items, is refused:
@@ -1501,12 +1608,14 @@ fn an_applier_behind_the_kill_of_the_locks_holder_makes_its_change() {
 
 /// Stand-ins for a compare and a store at once: `mv` marks `$HELD` and holds the install between
 /// its write of the new version and its rename until `$ARRIVED` stands or the clock reaches
-/// `$BOUND`; `flock` marks `$ARRIVED` ahead of the real `flock`.
+/// `$BOUND`, and ends at status 7 with no rename where `$ARRIVED` never stood, so a run with no
+/// contention fails (panel round 2, C60); `flock` marks `$ARRIVED` ahead of the real `flock`.
 const HOLD_STORE: &str = "#!/bin/sh
 : >\"$HELD\"
 while [ ! -e \"$ARRIVED\" ] && [ \"$(date +%s)\" -lt \"$BOUND\" ]; do
     sleep 0.05
 done
+[ -e \"$ARRIVED\" ] || exit 7
 exec \"$REAL_MV\" \"$@\"
 ";
 const ARRIVE: &str = "#!/bin/sh

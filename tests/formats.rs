@@ -599,9 +599,10 @@ fn text_behind_the_object_is_refused_as_json() {
 }
 
 /// Group 3: each refusal that the second door alone held at the start stands in the reader,
-/// through `Request::read`, by the field's name: the owner and the successor as ids, the id and
-/// the result's file name at most 200 bytes, and `deadline_seconds` at most 100 years. The value
-/// at each bound reads. Rejects a door removed with a refusal lost.
+/// through `Request::read`, by the field's name: the owner and the successor as ids, the id, the
+/// owner, the successor and the result's file name at most 200 bytes, the bound of a transfer's
+/// name (panel finding C22), and `deadline_seconds` at most 100 years. The value at each bound
+/// reads. Rejects a door removed with a refusal lost.
 #[test]
 fn the_second_doors_refusals_stand_in_the_reader() {
     let dir = TempDir::new();
@@ -618,6 +619,8 @@ fn the_second_doors_refusals_stand_in_the_reader() {
         (r#""tomas""#, r#""to/mas""#, "successor"),
         (r#""tomas""#, r#""tomas ""#, "successor"),
         (r#""update-7""#, &long_id, "id"),
+        (r#""mira""#, &long_id, "owner"),
+        (r#""tomas""#, &long_id, "successor"),
         (r#""out/result.json""#, &long_result, "result"),
         (r#""out/result.json""#, &wide_result, "result"),
         (
@@ -637,6 +640,8 @@ fn the_second_doors_refusals_stand_in_the_reader() {
     }
     // The bounds: 200 bytes, and 100 years of 365 days, 3,153,600,000 seconds.
     read(&edited(REQUEST, r#""update-7""#, &id(200))).expect("an id of 200 bytes");
+    read(&edited(REQUEST, r#""mira""#, &id(200))).expect("an owner of 200 bytes");
+    read(&edited(REQUEST, r#""tomas""#, &id(200))).expect("a successor of 200 bytes");
     read(&edited(REQUEST, r#""out/result.json""#, &result(200))).expect("a name of 200 bytes");
     let largest = r#""deadline_seconds": 3153600000"#;
     read(&edited(REQUEST, r#""deadline_seconds": 30"#, largest)).expect("100 years");
