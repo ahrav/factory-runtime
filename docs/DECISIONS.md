@@ -624,8 +624,8 @@ in Rust test code beside the walk, written from the contract's table, its D2,
 D4, D5 and D6 and its catalog, and checked at every step the walk delivers,
 with counts (`docs/VERIFICATION.md`, "The two transitions"). Four readings of
 the ticket's statements hold, each where its words would refuse a step that the
-correct record takes, and each reported to the lead, who kept the first two as
-the maintainer's ruling on the statements:
+correct record takes, and each reported to the lead, who kept all four as the
+maintainer's ruling on the statements:
 
 - Statement 1, "each instruction ... a step adds is under the record's version
   and of a kind its state lets start": an instruction is a laying's end, and

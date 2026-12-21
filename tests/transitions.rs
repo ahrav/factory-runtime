@@ -501,6 +501,9 @@ struct Rules {
     unnamed: Option<(String, u64, SystemTime)>,
     /// The moment of the delivery that named the present laying.
     since: SystemTime,
+    /// The moment of the task that fixed the result, which the read-out keeps no moment of: the
+    /// walk hands it to the model beside the read-out.
+    fixed: Option<SystemTime>,
 }
 
 impl Rules {
@@ -520,6 +523,7 @@ impl Rules {
             actions: Vec::new(),
             unnamed: None,
             since: at(0),
+            fixed: None,
         }
     }
 
@@ -1455,6 +1459,7 @@ impl Seen {
         // `t` named the first, and the second only where `t` unnamed it.
         rules.since = if rules.since < t { at(0) } else { t };
         rules.unnamed = rules.unnamed.filter(|(.., at)| *at == t);
+        rules.fixed = rules.fixed.filter(|at| *at == t);
         let mut state = DefaultHasher::new();
         digest(out, true, &mut state);
         (t, &rules.versions).hash(&mut state);
@@ -1529,7 +1534,11 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
             let message = matches!(event, Event::Answer { .. } | Event::Transfer { .. });
             if !message && !awaited.contains(&event) && after != record {
                 // The model judges the step first, so it names the statement the step breaks.
-                let judged = model::Model::default().step(&out, (&event, now), &read_out(&after));
+                let judged = (model::Model::default()).step(
+                    (&out, was.fixed),
+                    (&event, now),
+                    &read_out(&after),
+                );
                 let waits = "an event the record does not wait for changed it";
                 let broken = judged
                     .err()
@@ -1545,6 +1554,9 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
             let after = record::transition(record.clone(), &event, t);
             let mut rules = was.clone();
             rules.read(&event, t);
+            if rules.ended.is_some() && was.ended.is_none() {
+                rules.fixed = Some(t);
+            }
             // The read-out is a function of the record alone.
             let read;
             let out_after = if after == record {
@@ -1566,7 +1578,7 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
             }
             let (_, due, out_due) = ahead.iter().find(|(at, ..)| *at == t).expect("kept");
             let delivery = (&event, t);
-            if let Err(broken) = model.step(&out, delivery, out_after) {
+            if let Err(broken) = model.step((&out, was.fixed), delivery, out_after) {
                 let behind = t.duration_since(at(0)).unwrap_or_default();
                 return Err(trace(
                     &nodes,

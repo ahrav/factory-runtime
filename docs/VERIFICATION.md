@@ -199,8 +199,10 @@ or no deadlines in its request, fails the check by the map.
 3. *An entry's end is written once.* An action keeps its number, kind and version; `open`
    becomes `completed`, `failed`, `refused` or `unknown` and stays, with the evidence it brought
    and, on a read, its finding and revision. An end other than `unknown` comes by the event of
-   that entry's end, as that event reports it; an entry becomes `unknown` by its own end, by a
-   version the step takes or by the step that fixes the result; an install's return stands on
+   that entry's end, as that event reports it, and a read's finding is the one its end states
+   (D5); an entry becomes `unknown` by its own end, by a version the step takes or by the fix,
+   and where its own end reports otherwise only behind a version the step takes or at or behind
+   the request's deadline; an install's return stands on
    its version. Behind a refused application no action starts under its version.
 4. *The close's order* (E2). The step that takes the close's version leaves the duty closing. The
    close's version holds its install first, and a read only behind that install's return. A
@@ -209,7 +211,8 @@ or no deadlines in its request, fails the check by the map.
    return, the read passed its bound or stated nothing, else what the read stated, with that
    read's evidence (D6). A result fixed with no close leaves no application that may still
    write: one open, or of unknown end, with no read behind it that found the change present, or
-   absent behind a returned install of a later version.
+   absent behind a returned install of a later version. A read that stands open writes nothing,
+   so a result fixed at the timer over an open read with no close is admitted.
 5. *The record's half of T2.* While v is the record's version and its install has not returned,
    a step adds no instruction under v and no action but that install; a further transfer
    supersedes v, and the install of v+1 may start. The first version takes no install, so this
@@ -222,7 +225,11 @@ its return, which the walk's own rule `read_before_retry` holds at every deliver
 ### The check
 
 At every delivery of the walk's two runs, ahead of the walk's own rules, the model judges the
-read-out ahead of the step and the one behind it, with the event and the moment of its task; it
+read-out ahead of the step and the one behind it, with the event and the moment of its task, and
+with the moment at which the record ahead was fixed, which the read-out keeps no moment of: the
+walk carries that moment in each node and in its node key, so the model judges one record a node
+with that moment beside it, and admits a laying's end to a closed duty in the task that fixed
+the result alone. It
 judges as well a step that an event the record does not wait for takes, ahead of the walk's
 rule that refuses it. A statement that does not hold fails the walk with its name and the
 deliveries that led there. The model counts the four states and five kinds of step: a move by an
@@ -267,7 +274,9 @@ reports it, inside its request's deadline from its start.
    and returns. Expected, by the read ahead of a retry: the write admitted under version 1; no
    instruction to the successor ahead of the install's return; one read that finds the change;
    no application under version 2; `completed` with the line once; the first application's
-   entry `unknown`, its effect read as applied; version 2 stored.
+   entry `unknown`, its effect read as applied; version 2 stored. The history shows the install
+   scheduled behind the transfer's accepted update, by the update's id, returning ahead of every
+   laying or read scheduled behind that acceptance, a read among them.
 2. *The worker killed between an effect's end and its acknowledgement, with no applier or
    verifier running*
    (`the_worker_killed_between_an_effects_end_and_its_acknowledgement_reads_once`). A made

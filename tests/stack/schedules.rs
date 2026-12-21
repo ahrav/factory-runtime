@@ -183,12 +183,12 @@ fn activity<A: ActivityDefinition>(activity: A) -> Entry {
     Entry::Activity(ActivityDefinition::name(&activity).to_string())
 }
 
-/// The history of `id` must hold a `verify` schedule behind the transfer's accepted update, and
-/// every `assign` or `verify` schedule behind that acceptance must follow the install's
-/// completion.
-async fn behind_the_install(case: &Case, id: &str) {
-    let events = driver::history(case, id).await;
-    let of = |event: &HistoryEvent, activity: &str| match &event.attributes {
+/// Holds, in `events`, a history, that the successor's work waits for the new version's
+/// install: behind the accepted update `update`, the first install scheduled returns ahead of
+/// every laying or read scheduled behind that acceptance, and a read is among them. Another
+/// order fails as "order not held".
+fn behind_the_install(events: &[HistoryEvent], update: &str) -> Result<(), String> {
+    let named = |event: &HistoryEvent, activity: &str| match &event.attributes {
         Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled)) => {
             (scheduled.activity_type.as_ref()).is_some_and(|kind| kind.name == activity)
         }
@@ -200,31 +200,109 @@ async fn behind_the_install(case: &Case, id: &str) {
         ActivityDefinition::name(&Activities::verify),
     ]
     .map(|name| name.to_string());
-    let accepted = |e: &&HistoryEvent| e.event_type() == EventType::WorkflowExecutionUpdateAccepted;
-    let accepted = events
-        .iter()
-        .find(accepted)
-        .expect("the transfer's accepted update");
-    let scheduled = (events.iter().find(|e| of(e, &install))).expect("the install's schedule");
+    let accepted = events.iter().find(|e| match &e.attributes {
+        Some(Attributes::WorkflowExecutionUpdateAcceptedEventAttributes(accepted)) => {
+            let meta = accepted
+                .accepted_request
+                .as_ref()
+                .and_then(|r| r.meta.as_ref());
+            meta.is_some_and(|meta| meta.update_id == update)
+        }
+        _ => false,
+    });
+    let accepted = accepted.ok_or(format!("order not held: no accepted update {update}"))?;
+    let behind: Vec<&HistoryEvent> = (events.iter())
+        .filter(|e| e.event_id > accepted.event_id)
+        .collect();
+    let scheduled = (behind.iter().find(|e| named(e, &install)))
+        .ok_or("order not held: no install behind the transfer")?;
     let returned = events.iter().find(|e| match &e.attributes {
         Some(Attributes::ActivityTaskCompletedEventAttributes(completed)) => {
             completed.scheduled_event_id == scheduled.event_id
         }
         _ => false,
     });
-    let returned = returned.expect("order not held: the install did not return");
-    let behind = |e: &&HistoryEvent| e.event_id > accepted.event_id;
-    let named: Vec<&HistoryEvent> = (events.iter().filter(behind))
-        .filter(|e| of(e, &lay) || of(e, &verify))
+    let returned = returned.ok_or("order not held: the install did not return")?;
+    let work: Vec<&&HistoryEvent> = (behind.iter())
+        .filter(|e| named(e, &lay) || named(e, &verify))
         .collect();
-    assert!(
-        named.iter().any(|e| of(e, &verify)),
-        "order not held: no read behind the transfer"
+    if !work.iter().any(|e| named(e, &verify)) {
+        return Err("order not held: no read behind the transfer".to_owned());
+    }
+    match work.iter().all(|e| e.event_id > returned.event_id) {
+        true => Ok(()),
+        false => Err("order not held: a laying or a read ahead of the install's return".to_owned()),
+    }
+}
+
+/// The rule of [`behind_the_install`] on histories written by hand. Rejects a driver that
+/// dispatches the read between the install's schedule and its return, whose activity ends later.
+#[test]
+fn a_read_dispatched_ahead_of_the_installs_return_is_no_order_held() {
+    use temporalio_common::protos::temporal::api::common::v1::ActivityType;
+    use temporalio_common::protos::temporal::api::history::v1::{
+        ActivityTaskCompletedEventAttributes, ActivityTaskScheduledEventAttributes,
+        WorkflowExecutionUpdateAcceptedEventAttributes,
+    };
+    use temporalio_common::protos::temporal::api::update::v1::{Meta, Request};
+    let event = |event_id, kind: EventType, attributes| HistoryEvent {
+        event_id,
+        event_type: kind as i32,
+        attributes,
+        ..Default::default()
+    };
+    let accepted = event(
+        5,
+        EventType::WorkflowExecutionUpdateAccepted,
+        Some(Attributes::WorkflowExecutionUpdateAcceptedEventAttributes(
+            WorkflowExecutionUpdateAcceptedEventAttributes {
+                accepted_request: Some(Request {
+                    meta: Some(Meta {
+                        update_id: "transfer-1-kai".to_owned(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )),
     );
-    assert!(
-        named.iter().all(|e| e.event_id > returned.event_id),
-        "order not held: a laying or a read scheduled ahead of the install's return"
-    );
+    let scheduled = |event_id, activity: String| {
+        let attributes = ActivityTaskScheduledEventAttributes {
+            activity_type: Some(ActivityType { name: activity }),
+            ..Default::default()
+        };
+        let attributes = Some(Attributes::ActivityTaskScheduledEventAttributes(attributes));
+        event(event_id, EventType::ActivityTaskScheduled, attributes)
+    };
+    let completed = |event_id, scheduled_event_id| {
+        let attributes = ActivityTaskCompletedEventAttributes {
+            scheduled_event_id,
+            ..Default::default()
+        };
+        let attributes = Some(Attributes::ActivityTaskCompletedEventAttributes(attributes));
+        event(event_id, EventType::ActivityTaskCompleted, attributes)
+    };
+    let name = |activity: &str| format!("Activities::{activity}");
+    let held = [
+        accepted.clone(),
+        scheduled(6, name("install")),
+        completed(7, 6),
+        scheduled(8, name("assign")),
+        scheduled(9, name("verify")),
+    ];
+    assert_eq!(behind_the_install(&held, "transfer-1-kai"), Ok(()));
+    let early = [
+        accepted,
+        scheduled(6, name("install")),
+        scheduled(7, name("verify")),
+        completed(8, 6),
+        completed(9, 7),
+    ];
+    let broken = behind_the_install(&early, "transfer-1-kai").expect_err("an early read");
+    assert!(broken.starts_with("order not held"), "{broken}");
+    let other = behind_the_install(&held, "transfer-2-lin").expect_err("another update");
+    assert!(other.starts_with("order not held"), "{other}");
 }
 
 /// Schedule 1, a former holder's write between a transfer and the install's store, in the order
@@ -309,7 +387,8 @@ async fn a_former_holders_write_between_a_transfer_and_the_installs_store_counts
         activity(Activities::verify),
     ];
     case.listed(id, &named).await;
-    behind_the_install(&case, id).await;
+    behind_the_install(&driver::history(&case, id).await, "transfer-1-kai")
+        .unwrap_or_else(|broken| panic!("{broken}"));
 }
 
 /// Schedule 2, the worker killed between an effect's end and its acknowledgement, with no

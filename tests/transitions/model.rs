@@ -99,15 +99,18 @@ fn report(event: &Event) -> Option<&'static str> {
 }
 
 impl Model {
-    /// Judges the step from the read-out `before` to `after` by `event` in a task at `t`, and
-    /// counts it; a statement that does not hold fails the step with its name.
+    /// Judges the step from the read-out `before`, whose result was fixed at `fixed` where it
+    /// stands (a fact the read-out keeps no moment of, which the walk carries beside it), to
+    /// `after` by `event` in a task at `t`, and counts it; a statement that does not hold fails
+    /// the step with its name.
     pub fn step(
         &mut self,
-        before: &Value,
+        (before, fixed): (&Value, Option<SystemTime>),
         (event, t): (&Event, SystemTime),
         after: &Value,
     ) -> Result<(), String> {
-        let (b, a) = (Duty::read(before)?, Duty::read(after)?);
+        let (mut b, a) = (Duty::read(before)?, Duty::read(after)?);
+        b.fixed = fixed;
         for (name, holds) in STATEMENTS {
             holds(&b, (event, t), &a).map_err(|why| format!("the model, {name}: {why}"))?;
         }
@@ -150,6 +153,8 @@ struct Duty<'a> {
     version: u64,
     accepted: &'a str,
     deadlines: (u64, u64),
+    /// The moment the result was fixed, where the walk hands it over.
+    fixed: Option<SystemTime>,
 }
 
 impl<'a> Duty<'a> {
@@ -184,6 +189,7 @@ impl<'a> Duty<'a> {
             version: out["authority_version"].as_u64().unwrap_or_default(),
             accepted,
             deadlines: (duty, deadline),
+            fixed: None,
         };
         let last = list(out, "versions").last().unwrap_or(&Value::Null);
         let (holder, held) = (duty.holder(), last["holder"].as_str());
@@ -302,7 +308,7 @@ impl<'a> Duty<'a> {
 /// transfer or a close"); an install's return stands on its version; behind a refused
 /// application no action starts under
 /// its version.
-fn ends_once(b: &Duty, (event, _): (&Event, SystemTime), a: &Duty) -> Result<(), &'static str> {
+fn ends_once(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'static str> {
     let (was, now) = (b.actions(), a.actions());
     let kept = |(w, n): (&Value, &Value)| {
         let brought: &[&str] = match w["kind"].as_str() {
@@ -332,9 +338,28 @@ fn ends_once(b: &Duty, (event, _): (&Event, SystemTime), a: &Duty) -> Result<(),
         if opened && e["outcome"] != "open" && !own && (reported(e) || !left) {
             return Err("an entry ends by another event than its own end, a move or the fix");
         }
-        let told = e["outcome"].as_str() == report(event) || left && e["outcome"] == "unknown";
+        let late = !a.added(b, "versions").is_empty() || fixed && b.due(t, b.deadlines.1);
+        let told = e["outcome"].as_str() == report(event) || late && e["outcome"] == "unknown";
         if opened && e["outcome"] != "open" && own && !told {
             return Err("an entry ends other than its own end reports");
+        }
+        if opened && own && e["kind"] == "verify" && e["outcome"] != "unknown" {
+            // D5: a read states the change present where it passed and says so, absent where
+            // it failed and says so, and nothing otherwise.
+            let stated = match event {
+                Event::Verified {
+                    ended: Read::Passed(r),
+                    ..
+                } => r.found.as_deref().filter(|f| *f == "present"),
+                Event::Verified {
+                    ended: Read::Failed(Some(r)),
+                    ..
+                } => r.found.as_deref().filter(|f| *f == "absent"),
+                _ => None,
+            };
+            if e["found"].as_str() != stated {
+                return Err("a read's finding is not the one its own end reports");
+            }
         }
         let version = e["version"].as_u64().unwrap_or_default();
         let returned = e["kind"] != "install" || e["outcome"] != "completed";
@@ -568,9 +593,6 @@ fn may_start(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
     let counted = |answer: &Value, to: &Value| {
         answer["verdict"] == "counted" && answer["at"] == now && answer["name"] == *to
     };
-    // A result fixed by an earlier step of the task leaves an entry at the task's moment.
-    let at_now = |field: &str, key: &str| list(b.out, field).iter().any(|e| e[key] == now);
-    let stamped = at_now("answers", "at") || at_now("actions", "ended_at");
     for instruction in a.added(b, "instructions") {
         let version = instruction["version"].as_u64().unwrap_or_default();
         let to = &instruction["to"];
@@ -582,7 +604,7 @@ fn may_start(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
             || list(a.out, "answers")
                 .iter()
                 .any(|answer| counted(answer, to))
-            || a.state == State::Closed && (b.state != State::Closed || stamped);
+            || a.state == State::Closed && (b.state != State::Closed || b.fixed == Some(t));
         let laid = own
             && a.entry(version)["holder"] == *to
             && a.installed(version)
@@ -720,7 +742,7 @@ mod steps {
         (event, t): (Event, u64),
         after: &Value,
     ) -> Result<(), String> {
-        model.step(before, (&event, at(t)), after)
+        model.step((before, None), (&event, at(t)), after)
     }
 
     /// The duty that `transfer` moved to `kai` at 5 seconds, held behind its install's return
@@ -787,6 +809,24 @@ mod steps {
             judge(&mut model, &before, step, &after).unwrap_or_else(|broken| panic!("{broken}"));
         }
         model.counted().unwrap_or_else(|zero| panic!("{zero}"));
+        // A laying that stands, in the task that fixed the result at the request's deadline,
+        // is listed: the walk hands the model the moment of the fix beside the read-out.
+        let failed = out(
+            "closed",
+            &[(ADA, "accepted", 0, None)],
+            &[],
+            &[("reply", None)],
+        );
+        let mut listed = failed.clone();
+        listed["instructions"] = json!([{ "to": "ada", "version": 1, "at": when(120) }]);
+        let lay = Event::Laid {
+            name: "ada".to_owned(),
+            version: 1,
+            ok: true,
+        };
+        let fixed = Some(at(120));
+        let step = model.step((&failed, fixed), (&lay, at(120)), &listed);
+        step.unwrap_or_else(|broken| panic!("{broken}"));
     }
 
     /// A step against each statement, each as the broken function of its statement leaves it,
@@ -891,6 +931,22 @@ mod steps {
             number: 1,
             ended: Acted::Unknown("it missed its heartbeat".to_owned()),
         };
+        let mut misfound = found.clone();
+        misfound["actions"][2]["found"] = json!("absent");
+        let verifying = out(
+            "held",
+            &[(ADA, "accepted", 0, None)],
+            &[("apply", 1, "completed", None), ("verify", 1, "open", None)],
+            &[("timer", None), ("verify", None)],
+        );
+        let mut dropped_end = verifying.clone();
+        dropped_end["state"] = json!("closed");
+        dropped_end["actions"][1]["outcome"] = json!("unknown");
+        dropped_end["open"] = json!([{ "kind": "reply" }]);
+        let own_read = match passed_read.clone() {
+            Event::Verified { ended, .. } => Event::Verified { number: 2, ended },
+            other => other,
+        };
         let refused = [
             (held(), (transfer(), 5), opens_apply, "statement 1"),
             (held(), (laid_by("kai"), 3), stranger, "statement 1"),
@@ -907,14 +963,26 @@ mod steps {
                 unreturned,
                 "statement 2",
             ),
-            (reading.clone(), (passed_read, 122), misread, "statement 4"),
+            (
+                reading.clone(),
+                (passed_read.clone(), 122),
+                misread,
+                "statement 4",
+            ),
             (
                 moving(KAI, "transfer", 5),
                 (timed_out, 6),
                 returned(),
                 "statement 3",
             ),
-            (reading, (verified(), 122), found.clone(), "statement 3"),
+            (
+                reading.clone(),
+                (verified(), 122),
+                found.clone(),
+                "statement 3",
+            ),
+            (reading, (passed_read.clone(), 122), misfound, "statement 3"),
+            (verifying, (own_read, 50), dropped_end, "statement 3"),
             (
                 found.clone(),
                 (Event::Replied { ok: true }, 123),
