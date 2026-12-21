@@ -26,3 +26,4 @@ tokio = { version = "1.54.2", features = ["time"] }
 # the test binaries and their links.
 [profile.dev]
 debug = "line-tables-only"
+[workspace]

@@ -49,7 +49,9 @@ Each of the four paths `contract`, `fixtures`, `reference_client` and `conforman
 relative to the tree's top directory and made of plain parts: it has no leading `/`, no empty
 part, and no part `.` or `..`, at its start or anywhere else. It names a regular file, or a
 directory that holds a regular file, inside the tree. The sum is of `Cargo.lock`, whose pins and
-`rust-toolchain.toml` beside it are the pinned build.
+`rust-toolchain.toml` beside it are the pinned build. `Cargo.toml` ends with an empty `[workspace]`
+table, which makes the package its own workspace root, so that a `--locked` command reads the
+tree's own `Cargo.lock` also in a checkout that stands inside another Cargo workspace.
 
 `cargo test --locked --test release` holds, wherever `cargo test` runs and with no stack, the
 manifest's members, each path to the rule above, `contract_version` to the accepted requests'
