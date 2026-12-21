@@ -32,6 +32,14 @@ worker's 1 second behind the kill, or behind its own scheduling where it
 was scheduled behind the kill, and the call timeout keeps its 15
 seconds as a margin over that, which is no lower bound on every call.
 
+This entry also replaces, in the entry of 2026-12-21 "SIGHUP stops the
+worker, a command's group ends with its leader, and what the stop relies
+on", the sentence "A workflow task handed to the worker in the moment of the
+signal still waits that task's timeout, 10 seconds by the server's default:
+the README states it, and shortening it is left to a ticket of the
+performance milestone (issue 14).": such a task waits that task's timeout,
+the 2 seconds that the update's start sets, which the README states.
+
 **Reason:** the workload's first baseline named the limit in the runtime's
 own options: behind a kill, an update's next task waited out the SDK's
 default on the killed worker's own queue, which the worker did not set; and
