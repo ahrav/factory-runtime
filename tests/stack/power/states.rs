@@ -92,10 +92,13 @@ impl Op {
     }
 }
 
+/// The record's lines on which a call started and ended, counted from 0.
+type Lines = (usize, usize);
+
 /// One whole call of the record: the lines on which it started and ended, its name, its
 /// arguments and what it returned.
 struct Call {
-    lines: (usize, usize),
+    lines: Lines,
     name: String,
     args: Vec<String>,
     ret: String,
@@ -376,12 +379,12 @@ fn unknown(call: &Call, root: &str) -> Result<Option<Op>, String> {
     }
 }
 
-/// The record's ops on the update's directory, in their order, each with the record's line on
-/// which it ended. Two calls on one entry that overlap are refused, and so is a change or a
-/// write that began ahead of a sync's return and ended behind it, whatever the sync names: it
-/// would be placed behind a sync that it may stand ahead of.
-fn ops(record: &str, root: &str) -> Result<Vec<(usize, Op)>, String> {
-    let mut ops: Vec<((usize, usize), Op)> = Vec::new();
+/// The record's ops on the update's directory, in their order, each with the record's lines on
+/// which it started and ended. Two calls on one entry that overlap are refused, and so is a
+/// change or a write that began ahead of a sync's return and ended behind it, whatever the sync
+/// names: it would be placed behind a sync that it may stand ahead of.
+fn ops(record: &str, root: &str) -> Result<Vec<(Lines, Op)>, String> {
+    let mut ops: Vec<(Lines, Op)> = Vec::new();
     for call in calls(record)? {
         let (from, to) = call.lines;
         let line = |error: String| format!("line {}: {error}", to + 1);
@@ -389,7 +392,7 @@ fn ops(record: &str, root: &str) -> Result<Vec<(usize, Op)>, String> {
             continue;
         };
         let change = !matches!(op, Op::Sync { .. });
-        let overlaps = |((start, end), other): &((usize, usize), Op)| {
+        let overlaps = |((start, end), other): &(Lines, Op)| {
             let around = change && matches!(other, Op::Sync { .. });
             *start <= to && from <= *end && (around || other.meets(&op))
         };
@@ -408,7 +411,7 @@ fn ops(record: &str, root: &str) -> Result<Vec<(usize, Op)>, String> {
         }
         ops.push((call.lines, op));
     }
-    Ok(ops.into_iter().map(|((_, to), op)| (to + 1, op)).collect())
+    Ok(ops)
 }
 
 /// `path` as the case prints it: `.` for the update's directory, and the process id in a
@@ -596,6 +599,19 @@ impl Model {
         }
     }
 
+    /// The file whose content `op` writes, cuts or syncs, under whatever name.
+    fn content(&self, op: &Op) -> Option<usize> {
+        let (Op::Append(path, _)
+        | Op::Open {
+            path, cut: true, ..
+        }
+        | Op::Sync { path, .. }) = op
+        else {
+            return None;
+        };
+        self.file(path).ok()
+    }
+
     fn point(&self) -> Point {
         Point {
             made: self.changes.len(),
@@ -704,8 +720,17 @@ pub fn replay(
     let mut model = Model::new(before)?;
     let (mut points, mut steps) = (vec![model.point()], Vec::new());
     let (mut links, mut syncs) = (Vec::new(), Vec::new());
-    for (line, op) in ops(record, root)? {
-        let Some(step) = model.apply(&op).map_err(|e| format!("line {line}: {e}"))? else {
+    let mut ended: HashMap<usize, usize> = HashMap::new();
+    for ((from, to), op) in ops(record, root)? {
+        let line = |error: String| format!("line {}: {error}", to + 1);
+        // The ops stand in the order of their ends, so two overlap where the later began ahead
+        // of the earlier's end: on one file's content, the record does not order them.
+        let content = model.content(&op).and_then(|node| ended.insert(node, to));
+        if content.is_some_and(|end| from <= end) {
+            let path = public(op.paths()[0]);
+            return Err(line(format!("two calls overlap on the content of {path}")));
+        }
+        let Some(step) = model.apply(&op).map_err(line)? else {
             continue;
         };
         match &op {
@@ -1089,6 +1114,13 @@ mod tests {
             "1 fsync(4</u/e> <unfinished ...>\n2 {link}) = 0\n1 <... fsync resumed>) = 0\n"
         );
         assert_eq!(refusal(&within, &both, &all), "replayed");
+        // A sync through one name of a file, around a write through its other name: the record
+        // does not say that the sync holds the written byte.
+        let names = "1 linkat(AT_FDCWD</u>, \"a\", AT_FDCWD</u>, \"b\", 0) = 0\n\
+                     1 fsync(4</u/b> <unfinished ...>\n2 write(3</u/a>, \"x\", 1) = 1\n\
+                     1 <... fsync resumed>) = 0\n";
+        let written = [("a", Some("x")), ("b", Some("x"))];
+        assert!(refusal(names, &a, &written).contains("line 4: two calls overlap on the content"));
         let written = Hand::new(ROOT).make("f").write("f", "x");
         assert!(refusal(&written.text, &[], &[("f", Some("y"))]).contains("does not replay"));
         // A string that the tracer cut, behind a removal that hides it from the round trip: by its

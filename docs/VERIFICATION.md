@@ -35,7 +35,8 @@ A record it cannot account for ends the replay, with the record's line. It refus
   removed, where that former name lies in the directory; outside it such a call is no op;
 - a write into the directory whose bytes the record cut: a string with the tracer's mark of a
   cut, or fewer bytes than the call returned;
-- two calls that overlap on one entry or on a directory and a name in it;
+- two calls that overlap on one entry or on a directory and a name in it, and two that overlap
+  on one file's content (a write, a cut or a sync) under whatever names;
 - a change or a write that began ahead of a sync's return and ended behind it, whatever the
   sync names: placed where it returned, it would stand behind a sync that it may stand ahead
   of;
