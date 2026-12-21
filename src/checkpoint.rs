@@ -527,6 +527,7 @@ mod tests {
     use crate::update::{recorder, Request};
     use std::time::Duration;
 
+    const EIO: &str = ": the sync failed: Input/output error (os error 5)";
     /// The read-out of a record at a safe pause that names two files, laid in `work`: `ada`'s
     /// instruction, and `lin`'s behind the duty's deadline.
     fn laid(work: &Path) -> String {
@@ -610,6 +611,37 @@ mod tests {
         assert_eq!([before, behind], ["00000110", "00000001"]);
     }
 
+    /// A failed sync of the staging directory ahead of the rename ends the export with its line
+    /// and no later sync, nothing at `<dir>`, and the staging directory gone. Rejects an export
+    /// that goes on behind the failure or leaves its staging directory.
+    #[test]
+    fn a_sync_that_fails_ahead_of_the_rename_leaves_nothing() {
+        let (work, ended, calls, _) = recorded("ahead", Some(6), "set", |_, _| false);
+        let staging = work.join(".set.export");
+        let left = [work.join("set").exists(), staging.exists()];
+        fs::remove_dir_all(&work).unwrap();
+        assert_eq!(ended, Err(format!("{}{EIO}", staging.display())));
+        assert_eq!((calls.len(), left), (7, [false, false]));
+    }
+
+    /// A failed sync of the directory of `<dir>` behind the rename ends the export with the line
+    /// that the set stands whole, the set at `<dir>` is whole, and a directory laid at the staging
+    /// name behind the rename still stands at the end (round 1's C5; the second review's C4 and
+    /// C5). Rejects a removal by the staging name behind a published set.
+    #[test]
+    fn a_sync_that_fails_behind_the_rename_leaves_the_set_whole() {
+        let lay =
+            |point, staging: &Path| point == Point::Renamed && fs::create_dir(staging).is_err();
+        let (work, ended, calls, _) = recorded("behind", Some(7), "set", lay);
+        let (to, staging) = (work.join("set"), work.join(".set.export"));
+        let (whole, laid) = (check(&to).map(|_| ()), staging.is_dir());
+        fs::remove_dir_all(&work).unwrap();
+        let failed = format!("{}{EIO}", work.display());
+        let line = format!("the set stands whole, and the sync of its name failed: {failed}");
+        assert_eq!(ended, Err(fault(&to, line)));
+        assert_eq!((calls.len(), whole, laid), (8, Ok(()), true));
+    }
+
     /// A copy of a file of 0640 gets 0600 where its group stays another, and 0640 carried, by hand
     /// (second round, C1); no run here makes a directory of a second group.
     #[test]
@@ -631,8 +663,8 @@ mod tests {
     /// gave up and says in its line that the set stands, a stop asks no removal, and each failure
     /// ahead of the rename asks one (round 1's C5, with W4). Rejects a cleanup by the staging name
     /// behind a published set, a line that leaves a published set unsaid, and `unsynced`
-    /// returning a failure ahead of the rename; that the sync's failure takes `unsynced` is read in
-    /// the code, since no run fails a directory's sync.
+    /// returning a failure ahead of the rename; the run that fails that sync is
+    /// `a_sync_that_fails_behind_the_rename_leaves_the_set_whole`.
     #[test]
     fn only_a_failure_ahead_of_the_rename_removes_the_staging_directory() {
         let ahead = Halt::from("a file the record names does not read".to_owned());
