@@ -362,6 +362,83 @@ mod tests {
         );
     }
 
+    /// A request read from a file in `dir` whose `result` is spelled `result`.
+    fn request_in(dir: &Path, result: &str) -> Request {
+        let file = dir.join("request.json");
+        let text = format!(
+            r#"{{"version": 0, "id": "update-7", "target": "board", "change": "Add a row",
+            "owner": "ada", "successor": "lin", "duty_deadline_seconds": 5,
+            "deadline_seconds": 30, "result": "{result}"}}"#
+        );
+        fs::write(&file, text).unwrap();
+        Request::read(&file).unwrap()
+    }
+
+    #[test]
+    fn a_runs_directory_that_is_a_link_fails_the_stage() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-runs-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir(dir.join("elsewhere")).unwrap();
+        let request = request_in(&dir, "result.json");
+        assert_eq!(
+            stage_directory(&request, APPLY).unwrap(),
+            dir.join("runs").join("update-7").join(APPLY)
+        );
+        std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("runs")).unwrap();
+        let refused = stage_directory(&request, APPLY).expect_err("a link at runs");
+        assert!(format!("{refused:?}").contains("is a link"), "{refused:?}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The instruction's path read as `<dir>/sub/../assignments` names nothing while `sub` does
+    /// not stand, so its link goes unseen until the instruction's write makes `sub`, and the write
+    /// then goes through the link. The request is refused ahead of the instruction instead.
+    #[test]
+    fn a_result_through_a_directory_that_does_not_stand_lays_no_instruction_through_a_link() {
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-through-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir(dir.join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("assignments")).unwrap();
+        let request = request_in(&dir, "sub/../result.json");
+        let laid = admit(request.file().clone())
+            .map_err(ActivityError::from)
+            .and_then(|_| {
+                let path = request.instruction("ada");
+                owner_directory(&path)?;
+                Ok(lay_instruction(&request, "ada")?)
+            });
+        let through = dir.join("elsewhere").join("ada").exists();
+        let made = dir.join("sub").exists();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            !through,
+            "the instruction was laid through the link: {laid:?}"
+        );
+        assert!(!made, "a directory sub was made");
+        let refused = laid.expect_err("a result through sub/..");
+        assert!(format!("{refused:?}").contains("result"), "{refused:?}");
+    }
+
+    /// The reply makes the result's directory as the path is spelled: through `sub/..` that makes
+    /// `sub`, which no write fills. The request is refused ahead of it, and no `sub` stands.
+    #[test]
+    fn a_result_through_a_directory_that_does_not_stand_leaves_no_directory_behind() {
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-behind-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, "sub/../result.json");
+        let made = admit(request.file().clone()).and_then(|_| {
+            let parent = request.result().parent().unwrap();
+            fs::create_dir_all(parent).map_err(|e| FormatError::io(parent, e))
+        });
+        let left = dir.join("sub").exists();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(!left, "an empty directory sub was left behind: {made:?}");
+        let refused = made.expect_err("a result through sub/..");
+        assert_eq!(refused.field(), Some("result"), "{refused}");
+    }
+
     /// When `<id>.md.tmp` is a symlink, `lay` preserves the target's contents.
     #[test]
     fn lay_leaves_a_link_at_a_fixed_temporary_name_alone() {
