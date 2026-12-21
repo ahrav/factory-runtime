@@ -370,7 +370,7 @@ for the walk. The limit of that door: a transfer that expects the next version
 where no handoff comes in its task is refused by value, and that refusal stays
 its id's outcome; the caller reads the record and sends a transfer that
 differs in the version it expects or in the name. The command ends at 0, at 1 with the reason or where the server
-holds no open update of that id, and at 3 where no outcome came: its call
+holds no open update of that id, and at 3 where no outcome came: no connection, or its call
 timeout of 15 seconds passed, a working value, since a task can wait 10
 seconds on the sticky queue of a killed worker, the SDK's default and no
 lower bound on every call, or the call ended with another error. The
