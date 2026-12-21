@@ -9,16 +9,23 @@
 //! itself, so a case is alone on the one task queue and the cases run
 //! side by side. Each wait of a case ends at the latest moment its expectation allows, counted
 //! from the request's start by the request's own deadlines; the cases set no time bound of their
-//! own, and the made delays are case 5's, ahead of its worker's start, and the second that case
-//! 9's applier takes, in which the signal reaches its worker.
+//! own, and the made delays are case 5's, ahead of its worker's start, the second that case 9's
+//! applier takes, in which the signal reaches its worker, and the two seconds that each load
+//! case gives its read-out's query to reach the server ahead of its worker's start.
 
 mod common;
 mod support;
 
+#[path = "stack/address.rs"]
+mod address;
 #[path = "stack/driver.rs"]
 mod driver;
+#[path = "stack/load.rs"]
+mod load;
 #[path = "stack/record.rs"]
 mod record;
+#[path = "stack/transfer.rs"]
+mod transfer;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -395,7 +402,8 @@ fn schedules(event: &HistoryEvent, activity: &str) -> bool {
 /// A request of a case's own, in the shipped request's form with its own id and deadlines.
 fn request(id: &str, duty_deadline_seconds: u64, deadline_seconds: u64) -> String {
     format!(
-        "{{\"version\": 0, \"id\": \"{id}\", \"target\": \"dashboard\", \"change\": \"{CHANGE}\", \
+        "{{\"version\": 0, \"id\": \"{id}\", \"scope\": \"reports\", \"responsibility\": \"board\", \
+         \"target\": \"dashboard\", \"change\": \"{CHANGE}\", \
          \"owner\": \"ada\", \"successor\": \"lin\", \
          \"duty_deadline_seconds\": {duty_deadline_seconds}, \
          \"deadline_seconds\": {deadline_seconds}, \"result\": \"result.json\"}}\n"
@@ -603,6 +611,58 @@ async fn a_failed_application_fails_the_update_with_one_application_started() {
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
     assert_eq!(result.evidence, None);
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+}
+
+const TALKING_APPLIER: &str = "#!/bin/sh
+echo a-marker-of-the-appliers-output >&2
+exit 3
+";
+
+/// What a failing applier prints stays in its attempt's directory (issue #81): the marker stands
+/// in the attempt's `output.log`, the applier's failure in the update's history is the exit
+/// status with that log's path, written out by hand here, and no event of the history holds the
+/// marker. The history is read as its events' debug text, which shows each string of an event
+/// whole and a payload's bytes in base64. Rejects an activity whose message carries the last
+/// lines of its command's output.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
+    let id = "talking-applier";
+    let case = Case::new(Some(&request(id, 20, 120)), Some(TALKING_APPLIER)).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.wait_for("assignments/ada/talking-applier.md", until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    assert!(!request.wait(until).await.success());
+
+    let log = case.path("runs/talking-applier/apply/attempt-1/output.log");
+    let printed = fs::read_to_string(&log).expect("read the attempt's log");
+    assert_eq!(printed, "a-marker-of-the-appliers-output\n");
+    let events = case
+        .client
+        .get_workflow_handle::<DashboardUpdate>(id)
+        .fetch_history(WorkflowFetchHistoryOptions::default())
+        .into_events()
+        .await
+        .expect("read the workflow's history");
+    let failed = |event: &HistoryEvent| match &event.attributes {
+        Some(Attributes::ActivityTaskFailedEventAttributes(failed)) => {
+            Some(failed.failure.as_ref()?.message.clone())
+        }
+        _ => None,
+    };
+    let failures: Vec<String> = events.iter().filter_map(failed).collect();
+    let end = "the process ended with exit status: 3 and wrote no evidence";
+    let expected = format!("{end}; its output stands in {}", log.display());
+    assert_eq!(failures, [expected]);
+    let history = format!("{events:?}");
+    assert!(
+        !history.contains("a-marker"),
+        "the history holds the marker"
+    );
 }
 
 /// Case 4, neither the owner nor the successor answers: the update fails at its assignment,
@@ -829,14 +889,23 @@ async fn a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_refused_request_file_fails_the_update_ahead_of_every_activity() {
-    let id = "refused-file";
-    let staging = ".result-staging-1-0";
-    let valid = request(id, 5, 30);
-    let mut case = Case::without_worker(Some(&valid), None).await;
+    let valid = request("refused-file", 5, 30);
+    let text = valid.replace("\"result.json\"", "\".result-staging-1-0\"");
+    refused_ahead_of_every_activity(&valid, "refused-file", &text, "result").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_request_started_under_another_id_fails_the_update_ahead_of_every_activity() {
+    let valid = request("own-id", 5, 30);
+    refused_ahead_of_every_activity(&valid, "other-id", &valid, "id").await;
+}
+
+async fn refused_ahead_of_every_activity(valid: &str, id: &str, text: &str, field: &str) {
+    let mut case = Case::without_worker(Some(valid), None).await;
     let (_, deadline) = case.deadlines();
-    let text = valid.replace("\"result.json\"", &format!("\"{staging}\""));
     let until = Instant::now() + deadline;
-    let file = case.start_carried(id, &text).await;
+    let file = case.start_carried(id, text).await;
     assert!(case.answer(id, "ada", until).await.success());
     case.start_worker();
 
@@ -860,9 +929,10 @@ async fn a_refused_request_file_fails_the_update_ahead_of_every_activity() {
             _ => None,
         })
         .expect("the history holds the failure");
-    assert!(failure.contains("field `result`"), "{failure}");
-    let refusal = Request::parse(file).expect_err("the reader refuses the text");
-    assert_eq!(failure, refusal.to_string());
+    assert!(failure.contains(&format!("field `{field}`")), "{failure}");
+    if let Err(refusal) = Request::parse(file) {
+        assert_eq!(failure, refusal.to_string());
+    }
     // The request's deadline counts from the server's acceptance, the history's first event.
     let at = |event: &HistoryEvent| {
         let time = event.event_time.as_ref().expect("an event's time");
@@ -881,7 +951,7 @@ async fn a_refused_request_file_fails_the_update_ahead_of_every_activity() {
         .filter(|event| event.event_type() == EventType::ActivityTaskScheduled)
         .count();
     assert_eq!(scheduled, 0, "activities were scheduled for a refused file");
-    for name in ["assignments", "runs", "result.json", staging] {
+    for name in ["assignments", "runs", "result.json", ".result-staging-1-0"] {
         assert!(!case.path(name).exists(), "{name} stands");
     }
     assert_eq!(case.dashboard(), DASHBOARD);

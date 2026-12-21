@@ -284,7 +284,7 @@ impl Owner {
                         let (client, id, name) = (client.clone(), due.id.clone(), due.name.clone());
                         let failing = failing.clone();
                         let answer = tokio::spawn(async move {
-                            let sent = workflow::answer(&client, &id, name.clone()).await;
+                            let sent = workflow::answer(&client, &id, name.clone(), None).await;
                             if let Some(why) = answer_failed(&id, &name, &sent) {
                                 let mut failed = failing.lock().expect("the owner's failure");
                                 failed.get_or_insert(why);
@@ -563,11 +563,11 @@ impl Driver {
                 .join(format!("{id}.md"));
             (name.to_owned(), path)
         };
+        let pair = request
+            .pair()
+            .ok_or_else(|| fault("its request names no pair".to_owned()))?;
         Ok(Prepared {
-            instructions: [
-                instruction(request.owner()),
-                instruction(request.successor()),
-            ],
+            instructions: [instruction(&pair.owner), instruction(&pair.successor)],
             after,
             update: Update {
                 id: id.to_owned(),
