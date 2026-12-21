@@ -312,7 +312,7 @@ async fn an_update_ends_under_the_other_build_with_its_history_replayed() {
 /// the case reads, or under none: the case would run the head alone and pass.
 #[test]
 fn the_command_hands_the_program_on_in_the_variable_the_case_reads() {
-    let command = Path::new(env!("CARGO_MANIFEST_DIR")).join("check.sh");
+    let command = common::tree().join("check.sh");
     let command = fs::read_to_string(command).expect("read check.sh");
     let handed = format!("export {EARLIER}=$scratch/earlier-factory-runtime\n");
     assert!(

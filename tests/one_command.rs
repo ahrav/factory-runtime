@@ -319,7 +319,7 @@ fn world(case: &str) -> World {
         symlink(&stand_in, dir.join("pack").join(name)).expect("a stand-in for the archive");
     }
 
-    let tree = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let tree = common::tree();
     let script = fs::read_to_string(tree.join("check.sh")).expect("check.sh");
     let pin = |name: &str| {
         let line = script.lines().find_map(|line| line.strip_prefix(name));
@@ -1063,7 +1063,7 @@ fn a_term_ends_the_command_by_it_and_leaves_nothing() {
 /// every host. Rejects the readings that the drop's case of `tests/workload.rs` names.
 #[test]
 fn the_teardown_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_it() {
-    let script = fs::read_to_string("check.sh").expect("the script");
+    let script = fs::read_to_string(common::tree().join("check.sh")).expect("the script");
     let start = script.find("\nunmounted() {\n").expect("the function");
     let end = start + script[start..].find("\n}\n").expect("its end") + 3;
     let dir = common::TempDir::new();

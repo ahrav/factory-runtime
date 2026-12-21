@@ -12,6 +12,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[allow(dead_code)]
+mod common;
+use common::tree;
+
 /// The two files that must name the command word to refuse it.
 const RULE_FILES: [&str; 2] = ["tests/no_python.rs", "hooks/pre-commit"];
 
@@ -164,14 +168,6 @@ fn findings(root: &Path, files: Vec<PathBuf>) -> Vec<String> {
     }
     found.sort();
     found
-}
-
-/// The tree under test: the package's directory as Cargo names it to the running test. Cargo
-/// reuses a test binary that was built from another copy of the tree, so the name compiled into
-/// the binary can be that copy's; it serves only a run outside Cargo, which names no tree.
-fn tree() -> PathBuf {
-    std::env::var_os("CARGO_MANIFEST_DIR")
-        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from)
 }
 
 #[test]
