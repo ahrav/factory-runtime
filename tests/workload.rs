@@ -1215,6 +1215,65 @@ fn bench_sh_keeps_the_trees_of_the_three_base_arms_used_last() {
     assert!(text.contains("The trees of 3 commits stay"), "the count");
 }
 
+/// `./bench.sh --against` runs no tree that stands under its commit's name in part. A tree laid
+/// with no mark of its commit, as a removal cut short by an earlier harness leaves one, is laid
+/// again; and a removal of the script's own that is cut short, by a stand-in of `rm` that takes
+/// one file of the tree and fails, leaves no tree under the commit's name, so the next comparison
+/// lays it whole. Rejects a script that reuses a tree by its name alone, and one that marks its
+/// trees but removes them in place, under which the tree cut short keeps its mark.
+#[test]
+fn bench_sh_runs_no_tree_that_stands_in_part() {
+    let git = "\"rev-parse --verify\") rev=${4%%^*}; printf '%040d\\n' 0 | tr 0 \"${rev#v}\" ;;\n\
+               \"cat-file -e\") exit 0 ;;\n\
+               \"archive \"*) tar -c -C \"$STAND_IN/source\" . ;;";
+    let bench = Bench::new(git);
+    let (at, trees) = (&bench.at, bench.at.join("cache/bench"));
+    fs::create_dir(at.join("source")).expect("the commits' tree");
+    for file in ["Cargo.toml", "rust-toolchain.toml"] {
+        fs::write(at.join("source").join(file), "").expect("a file of the tree");
+    }
+    let tree = |digit: u32| trees.join(digit.to_string().repeat(40));
+    let against = |digit: u32| bench.run(&["--against", &format!("v{digit}"), "--runs", "1"]);
+    // A tree of v1 with its first file alone and no mark.
+    fs::create_dir_all(tree(1)).expect("a tree in part");
+    fs::write(tree(1).join("Cargo.toml"), "").expect("its one file");
+    let (status, errors, calls) = against(1);
+    assert_eq!((status, errors.as_str()), (Some(0), ""), "against v1");
+    assert!(
+        calls.contains("git archive"),
+        "v1's tree was not laid again"
+    );
+    assert!(
+        tree(1).join("rust-toolchain.toml").exists(),
+        "v1's tree stands in part"
+    );
+    // A removal that takes the toolchain's file of the tree it removes, and fails.
+    let cut = "#!/bin/sh\ncase \" $* \" in *\" --one-file-system \"*)\n\
+               for dir; do :; done; PATH=${PATH#*:} rm -f -- \"$dir/rust-toolchain.toml\"; exit 1 ;;\n\
+               esac\nPATH=${PATH#*:} exec rm \"$@\"\n";
+    stand_in(&at.join("bin"), "rm", cut);
+    for digit in 2..=4 {
+        set_time(&tree(digit - 1), 1_000 * u64::from(digit));
+        let (status, _, _) = against(digit);
+        assert_eq!(status, Some(0), "against v{digit}");
+    }
+    assert!(
+        !tree(1).exists(),
+        "v1's tree stands under its name, cut short"
+    );
+    fs::remove_file(at.join("bin/rm")).expect("the stand-in of rm goes");
+    let (status, _, calls) = against(1);
+    assert_eq!(status, Some(0), "against v1 again");
+    assert!(
+        calls.contains("git archive"),
+        "v1's tree was not laid again"
+    );
+    assert!(
+        tree(1).join("rust-toolchain.toml").exists(),
+        "v1's tree stands in part"
+    );
+}
+
 /// Sets the modification time of the directory `dir`, in seconds of the epoch.
 fn set_time(dir: &Path, seconds: u64) {
     let at = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);

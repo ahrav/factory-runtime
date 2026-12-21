@@ -4,30 +4,48 @@
 # and prints its report. With --against it lays the commit REVISION resolves to under
 # bench/<commit>/ of the cache directory of ./check.sh, once, builds that tree's own workload
 # there, and the program runs the two arms by turns. A revision with no workload is refused.
-# The trees of TREES_KEPT base arms stay there with their builds, the ones used last.
+# The trees of TREES_KEPT base arms stay there with their builds, the ones used last. A tree
+# stands under its commit's name only whole: it is laid aside, marked and moved into place, and it
+# goes by a move aside ahead of its removal; one with no mark is laid again.
 set -euo pipefail
 
 # A working value: how many trees of base arms stay in the cache, this run's among them.
 TREES_KEPT=3
+
+# The file of a tree that marks it laid whole, holding its commit.
+MARK=.bench-laid
 
 fail() {
     echo "bench.sh: $*" >&2
     exit 1
 }
 
+# remove_tree moves the entry $1 of bench/ in the cache aside, to a name that is no commit's, and
+# removes it there without crossing a file system, so a removal cut short leaves no part of a tree
+# under a commit's name. An entry that is gone already is no fault.
+remove_tree() {
+    local aside=$CACHE/bench/.gone.$1.$$.$RANDOM
+    mv -T -- "$CACHE/bench/$1" "$aside" 2>/dev/null || [ ! -e "$CACHE/bench/$1" ] || return 1
+    [ ! -e "$aside" ] || rm -rf --one-file-system -- "$aside"
+}
+
 # keep_trees marks the tree of the commit $1 as used now, and removes each other commit's tree
 # under bench/ of the cache but the TREES_KEPT - 1 used last, with its build and without crossing
-# a file system. A directory there whose name is no commit's stays; a tree that does not go is
-# named, and the run goes on.
+# a file system, and what a removal cut short left aside. A directory there whose name is no
+# commit's stays; a tree that does not go is named, and the run goes on.
 keep_trees() {
     local name kept=1
     touch -- "$CACHE/bench/$1"
     while read -r _ name; do
+        if [[ $name == .gone.* ]]; then
+            rm -rf --one-file-system -- "$CACHE/bench/$name" 2>/dev/null || true
+            continue
+        fi
         [[ $name =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ && $name != "$1" ]] || continue
         if [ "$kept" -lt "$TREES_KEPT" ]; then
             kept=$((kept + 1))
         else
-            rm -rf --one-file-system -- "$CACHE/bench/$name" ||
+            remove_tree "$name" ||
                 echo "bench.sh: the tree of $name in $CACHE/bench was not removed" >&2
         fi
     done < <(find "$CACHE/bench" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' | sort -rn)
@@ -60,11 +78,16 @@ if [ "${1:-}" = --against ]; then
     git cat-file -e "$commit:benches/workload" 2>/dev/null ||
         fail "the revision $revision ($commit) holds no workload"
     tree=$CACHE/bench/$commit
+    # A tree that holds no mark of its commit is no whole tree of it: it goes, and is laid again.
+    if [ -e "$tree" ] && [ "$(cat -- "$tree/$MARK" 2>/dev/null)" != "$commit" ]; then
+        remove_tree "$commit" || fail "the tree of $commit stands with no mark and was not removed"
+    fi
     if [ ! -d "$tree" ]; then
         mkdir -p -- "$CACHE/bench"
         partial=$(mktemp -d "$tree.XXXXXX")
         trap 'rm -rf -- "$partial"' EXIT
         git archive "$commit" | tar -x -C "$partial"
+        printf '%s\n' "$commit" >"$partial/$MARK"
         # A run beside this one may have laid the tree first; its tree stands.
         mv -T -- "$partial" "$tree" 2>/dev/null || [ -d "$tree" ] ||
             fail "the tree of $commit was not laid"
