@@ -383,14 +383,16 @@ if [ -n "$earlier" ]; then
         rm -f -- "$replay/id"
         rm -rf --one-file-system -- "$replay/tree" || fail "$replay/tree was not removed"
         rm -f -- "$program"
+        # {lock}>&- closes the lock's descriptor for each child, so the command's shell alone holds
+        # the lock and no process the build leaves behind holds it on.
         CARGO_BUILD_BUILD_DIR=$replay/target run cargo clean --locked --manifest-path \
-            "$repo/Cargo.toml" --target-dir "$replay/target" --package factory-runtime
+            "$repo/Cargo.toml" --target-dir "$replay/target" --package factory-runtime {lock}>&-
         mkdir -- "$replay/tree"
-        run git archive --format=tar --output="$replay/tree.tar" "$earlier"
-        run tar -xmf "$replay/tree.tar" -C "$replay/tree"
+        run git archive --format=tar --output="$replay/tree.tar" "$earlier" {lock}>&-
+        run tar -xmf "$replay/tree.tar" -C "$replay/tree" {lock}>&-
         rm -f -- "$replay/tree.tar"
         CARGO_BUILD_BUILD_DIR=$replay/target run cargo build --locked --manifest-path \
-            "$replay/tree/Cargo.toml" --target-dir "$replay/target" --bin factory-runtime &&
+            "$replay/tree/Cargo.toml" --target-dir "$replay/target" --bin factory-runtime {lock}>&- &&
             [ -f "$program" ] ||
             fail "the earlier build of $earlier failed: its program factory-runtime was not built"
         printf '%s\n' "$earlier" >"$replay/id"

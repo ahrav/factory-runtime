@@ -48,6 +48,9 @@ const NO_WORKER: &str = "0000000000000000000000000000000000000000";
 const STAND_IN: &str = r#"#!/bin/sh
 name=$(basename "$0")
 echo "$name $*" >>"$STAND_IN_WORLD/calls"
+# Each program but flock records it where it holds the cache's lock open.
+[ "$name" = flock ] || ! ls -l "/proc/$$/fd" | grep -q 'replay\.lock$' ||
+    echo "$name holds the lock" >>"$STAND_IN_WORLD/calls"
 case "$name $*" in
 *" --version") echo "$name (PostgreSQL) $STAND_IN_MAJOR.0" ;;
 "initdb --show"*) echo "share_path=$STAND_IN_WORLD/share" >&2 ;;
@@ -685,6 +688,7 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         // The program holds the names of the files of the tree it was built from.
         let words = program.map(|commit| format!("commit of-{commit}"));
         assert_eq!(handed(&calls), words, "{case}: {calls}");
+        assert!(!calls.contains("holds the lock"), "{case}: {calls}");
         let id = fs::read_to_string(replay.join("id")).ok();
         assert_eq!(id, kept.map(|commit| format!("{commit}\n")), "{case}");
         let built = replay.join("target/debug/factory-runtime").exists();
