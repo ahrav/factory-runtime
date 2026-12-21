@@ -22,9 +22,12 @@
 //! path with no entry, a path in another spelling, an entry the record does not name, entries in
 //! another order, a digest in upper case and a `copy` with a separator are each refused at status
 //! 1 with the file named and nothing on the output; a set with its record and a copy damaged
-//! names the record. The record names a file once where two entries state it. The digest's
+//! names the record. The record names a file once where two entries state it. A refusal is one
+//! line with each control character escaped, whether a manifest's value, a path of the manifest
+//! or of the record, or the directory's own name holds it. The digest's
 //! function gives NIST's value for `abc` and `sha256sum`'s for a file longer than its piece.
-//! Rejects a check of names or lengths alone, and one in another order than D2's.
+//! Rejects a check of names or lengths alone, one in another order than D2's, and a refusal that
+//! prints a path or a file's text as it is.
 //!
 //! Group 3, the next safe action state by state (P3): by the built binary with both connection
 //! variables unset. An awaited answer prints `answer` with the holder and version 1; behind the
@@ -759,6 +762,57 @@ fn a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named() {
         "{dir}/manifest.json: field `files`: expected a copy that is one file name with no \
          separator, found \"../ada.md\"",
     );
+}
+
+/// Group 2: a refusal is one line whatever the set and its directory's name hold. A manifest
+/// whose `version` is an array over three lines, an entry's path and a path of the record that
+/// hold an escape and a line feed, and a directory whose own name holds both are each refused in
+/// one line, every control character escaped. Rejects a reader that escapes the JSON reader's
+/// message alone, and one that escapes what is wrong and prints the path as it is.
+#[test]
+fn a_refusal_is_one_line_with_each_control_character_escaped() {
+    damaged(
+        |dir| {
+            let path = dir.join("manifest.json");
+            let text = fs::read_to_string(&path).expect("read the manifest");
+            let spread = text.replacen("\"version\": 0", "\"version\": [\n0\n]", 1);
+            assert_ne!(spread, text, "the manifest states its version");
+            fs::write(&path, spread).expect("write the manifest")
+        },
+        "{dir}/manifest.json: field `version`: expected 0, found [\\n0\\n]",
+    );
+    damaged(
+        |dir| {
+            manifest(dir, |m| {
+                let extra = m["files"][0].clone();
+                m["files"].as_array_mut().unwrap().push(extra);
+                m["files"][3]["path"] = "/updates/\u{1b}[2J\nnotes.md".into();
+            })
+        },
+        "{dir}/manifest.json: an entry gives /updates/\\u{1b}[2J\\nnotes.md, which the record does \
+         not name",
+    );
+    // The record names its application's evidence with an escape and a line feed, as JSON
+    // writes them, and the manifest holds no entry for it.
+    let named = "/updates/runs/form-1/apply/\\u001b[2J\\nevidence.md";
+    let dir = checkpoint(
+        &verified().replace(APPLIED_MD.0, named),
+        &[ADA_MD, VERIFIED_MD],
+    );
+    refused(
+        &next(dir.path(), &[]),
+        "/updates/runs/form-1/apply/\\u{1b}[2J\\nevidence.md: the record names it, and no entry of \
+         the manifest gives it",
+    );
+    // A directory that holds no manifest, under a name with an escape and a line feed.
+    let parent = TempDir::new();
+    let dir = parent.path().join("\u{1b}[2J\nset");
+    fs::create_dir(&dir).expect("lay the directory");
+    let line = format!(
+        "{}/\\u{{1b}}[2J\\nset/manifest.json: No such file or directory (os error 2)",
+        parent.path().display()
+    );
+    refused(&next(&dir, &[]), &line);
 }
 
 /// Group 1: the read-outs of a pending reply and of a spent one differ by the one item `reply`
