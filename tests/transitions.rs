@@ -540,13 +540,22 @@ impl Rules {
     }
 
     /// The work state and `may_move` the rules give (W1 of the specification of scaling), from
-    /// the stage, whether the present instruction stands and whether a task read the duty's
-    /// deadline: an open application or verification is `active`; an open assignment is `queued`
-    /// while its laying is owed and `idle` once the instruction stands; a closed duty has none.
-    /// The duty may move in the assignment alone, until a task reads its own deadline.
+    /// the stage, whether the present instruction stands, whether a task read the duty's
+    /// deadline and whether the present version's install has returned, is open or is spent: a
+    /// moving duty is `active` while its install is open and `blocked` once its install's
+    /// attempts are spent, and may not move; an open application or verification is `active`;
+    /// an open assignment is `queued` while its laying is owed and `idle` once the instruction
+    /// stands; a closed duty has none. The duty may move in the assignment of a held duty alone,
+    /// until a task reads its own deadline.
     fn work(&self) -> (Option<WorkState>, bool) {
+        let version = self.version();
+        let installing = |a: &Act| (a.0, a.1, a.2) == ("install", version, "open");
         match self.stage() {
             None => (None, false),
+            Some(_) if !self.held() && self.acts.iter().any(installing) => {
+                (Some(WorkState::Active), false)
+            }
+            Some(_) if !self.held() => (Some(WorkState::Blocked), false),
             Some(Stage::Assignment) if self.laid => (Some(WorkState::Idle), !self.duty_read),
             Some(Stage::Assignment) => (Some(WorkState::Queued), !self.duty_read),
             Some(Stage::Application | Stage::Verification) => (Some(WorkState::Active), false),
@@ -1223,9 +1232,9 @@ fn every_order_of_events_holds_the_rules() {
         report.nodes, report.deliveries
     );
     // W1: each count fails at 0, so the walk reaches every word that a record at this base
-    // reaches, open records that may move and that may not, and an assignment whose own
-    // deadline a task read. No record here keeps timers alone open, so no count of `blocked`
-    // is asserted.
+    // reaches, open records that may move and that may not, an assignment whose own deadline
+    // a task read, and a moving duty whose install's attempts are spent, which keeps timers
+    // alone open.
     let count = |kept: &dyn Fn(WorkState, bool) -> bool| -> usize {
         let kept = |((word, may_move), _): &(&(WorkState, bool), &usize)| kept(*word, *may_move);
         report.worked.iter().filter(kept).map(|(_, n)| n).sum()
@@ -1235,6 +1244,7 @@ fn every_order_of_events_holds_the_rules() {
         ("active", count(&|word, _| word == WorkState::Active)),
         ("queued", count(&|word, _| word == WorkState::Queued)),
         ("idle", count(&|word, _| word == WorkState::Idle)),
+        ("blocked", count(&|word, _| word == WorkState::Blocked)),
         ("may move", count(&|_, may_move| may_move)),
         ("open, may not move", count(&|_, may_move| !may_move)),
         (
@@ -1708,20 +1718,30 @@ fn told(
 /// Group 4, the summary a duty tells the allocation (D1 and D7 of the specification of scaling),
 /// for a record of each word a record at this base reaches and for a closed one, each field
 /// written by hand from the case's request and events: the cause reads `accepted`, `deadline`
-/// and `transfer` in turn. A duty whose own deadline a task read while the successor held it
-/// keeps its version and may not move, and nor may one moved over an open application. A duty
+/// and `transfer` in turn. A duty moving to a version whose install has not returned reads
+/// `moving`, is `active` while that install is open and `blocked` once its attempts are spent,
+/// and may not move. A duty whose own deadline a task read while the successor held it
+/// keeps its version and may not move, and nor may one that a transfer moves over an open
+/// application, which issue 29 assigns anew: behind its install's return it is held and may
+/// move again where no task read its deadline. A duty
 /// whose address resolved has the holder and the successor the resolution returned. Rejects a
 /// word taken from the stage alone, a word on a closed record or on one whose reply is open, a
-/// `may_move` that holds behind a read deadline or over an open application, a cause of an
-/// earlier version, a holder or successor read from the request rather than the record, and a
-/// summary that carries a field of the record beyond its table.
+/// `may_move` that holds behind a read deadline, over an open application or while the duty
+/// moves, an install read as no action on the target, a spent install read as anything but
+/// timers alone, a cause of an earlier version, a holder or successor read from the request
+/// rather than the record, and a summary that carries a field of the record beyond its table.
 #[test]
 fn a_summary_states_the_duty_as_its_record_holds_it() {
-    let (queued, idle, active) = (
+    let (queued, idle, active, blocked) = (
         Some(WorkState::Queued),
         Some(WorkState::Idle),
         Some(WorkState::Active),
+        Some(WorkState::Blocked),
     );
+    let installed = |version| Event::Installed {
+        version,
+        ended: Acted::Completed(application()),
+    };
     let accepted_by_owner = Some((OWNER, 1, "accepted"));
     let waiting = accepted();
     assert_eq!(
@@ -1737,19 +1757,38 @@ fn a_summary_states_the_duty_as_its_record_holds_it() {
     let by_deadline = Some((SUCCESSOR, 2, "deadline"));
     assert_eq!(
         handed.summary(3),
-        told(3, by_deadline, "held", queued, false)
+        told(3, by_deadline, "moving", active, false)
+    );
+    let handed = record::transition(handed, &installed(2), at(DUTY_SECONDS));
+    assert_eq!(
+        handed.summary(4),
+        told(4, by_deadline, "held", queued, false)
     );
 
-    let moved = record::transition(accepted(), &transfer(SUCCESSOR, 1), at(1));
+    let moving = record::transition(accepted(), &transfer(SUCCESSOR, 1), at(1));
     let to_successor = Some((SUCCESSOR, 2, "transfer"));
     assert_eq!(
-        moved.summary(1),
-        told(1, to_successor, "held", queued, true)
+        moving.summary(1),
+        told(1, to_successor, "moving", active, false)
+    );
+    let spent = Event::Installed {
+        version: 2,
+        ended: Acted::Failed(None),
+    };
+    let spent = record::transition(moving.clone(), &spent, at(1));
+    assert_eq!(
+        spent.summary(2),
+        told(2, to_successor, "moving", blocked, false)
+    );
+    let moved = record::transition(moving, &installed(2), at(1));
+    assert_eq!(
+        moved.summary(2),
+        told(2, to_successor, "held", queued, true)
     );
     let read = record::task(moved, Vec::new(), at(DUTY_SECONDS));
     assert_eq!(
-        read.summary(2),
-        told(2, to_successor, "held", queued, false)
+        read.summary(3),
+        told(3, to_successor, "held", queued, false)
     );
 
     let applying = record::transition(laid_for_owner, &answer(OWNER), at(2));
@@ -1759,8 +1798,17 @@ fn a_summary_states_the_duty_as_its_record_holds_it() {
     );
     let over = record::transition(applying, &transfer(STRANGER, 1), at(3));
     let to_stranger = Some((STRANGER, 2, "transfer"));
-    assert_eq!(over.summary(4), told(4, to_stranger, "held", active, false));
-    let failed = record::transition(over, &Event::Applied(Err(None)), at(4));
+    assert_eq!(
+        over.summary(4),
+        told(4, to_stranger, "moving", active, false)
+    );
+    let anew = record::transition(over.clone(), &installed(2), at(4));
+    assert_eq!(anew.summary(5), told(5, to_stranger, "held", queued, true));
+    let refused = Event::Installed {
+        version: 2,
+        ended: Acted::Refused(None),
+    };
+    let failed = record::transition(over, &refused, at(4));
     assert!(matches!(record::open(&failed)[..], [Open::Reply { .. }]));
     assert_eq!(
         failed.summary(5),

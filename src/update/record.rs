@@ -199,14 +199,14 @@ pub enum Open {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WorkState {
-    /// An action on the target is open: the application or the verification.
+    /// An action on the target is open: the install, the application or the verification.
     Active,
     /// The runtime's own step toward the holder is owed: a laying, or the resolution of the
     /// address ahead of any holder.
     Queued,
     /// The holder's answer is awaited under an instruction that stands.
     Idle,
-    /// Timers alone are open.
+    /// Timers alone are open: a moving duty whose install's attempts are spent.
     Blocked,
 }
 
@@ -527,23 +527,28 @@ impl Record {
     }
 
     /// The record's state as its read-out names it: `closed` once the result is fixed, else
-    /// `unassigned` while no one holds the duty, else `held`.
+    /// `unassigned` while no one holds the duty, else `moving` while the install of the version
+    /// that stands has not returned, else `held`.
     fn state(&self) -> &'static str {
         match (&self.opened, &self.holder) {
             (None, _) => "closed",
             (Some(_), None) => "unassigned",
+            (Some(_), Some(_)) if self.moving() => "moving",
             (Some(_), Some(_)) => "held",
         }
     }
 
     /// The state of the duty's work (D7 of the specification of scaling), the first that holds of
-    /// what [`open`] names: an application or a verification, [`WorkState::Active`]; a laying or
-    /// the resolution, [`WorkState::Queued`]; the holder's answer, [`WorkState::Idle`]; timers
-    /// alone, [`WorkState::Blocked`]. A closed record has none, also while its reply is open.
+    /// what [`open`] names: an install, an application or a verification, [`WorkState::Active`];
+    /// a laying or the resolution, [`WorkState::Queued`]; the holder's answer,
+    /// [`WorkState::Idle`]; timers alone, [`WorkState::Blocked`], which a moving duty whose
+    /// install's attempts are spent keeps. A closed record has none, also while its reply is open.
     /// Each kind of open item has its arm, so a kind added later builds only with its own.
     pub fn work_state(&self) -> Option<WorkState> {
         let word = |item: &Open| match item {
-            Open::Apply | Open::Verify => Some(WorkState::Active),
+            // An install is an action on the target.
+            Open::Install { .. } => Some(WorkState::Active),
+            Open::Apply { .. } | Open::Verify { .. } => Some(WorkState::Active),
             Open::Lay { .. } | Open::Resolve => Some(WorkState::Queued),
             Open::Answer => Some(WorkState::Idle),
             Open::Timer { .. } => Some(WorkState::Blocked),
@@ -556,9 +561,10 @@ impl Record {
     }
 
     /// Whether the duty may move: it is held, no answer counted and no task read its own
-    /// deadline, which is where the record keeps the duty's timer open. It is false from the
-    /// task that reads that deadline on, whoever holds the duty then, and behind a transfer over
-    /// an open application.
+    /// deadline. It is false while the duty is moving, until the install of its version returns,
+    /// and from the task that reads that deadline on, whoever holds the duty then. A duty that a
+    /// transfer took over an open application is assigned anew, so it may move again once it is
+    /// held, where no task read its deadline.
     pub fn may_move(&self) -> bool {
         self.state() == "held" && self.answered_by.is_none() && !self.duty_read
     }
