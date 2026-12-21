@@ -338,10 +338,14 @@ fn ends_once(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
         if opened && e["outcome"] != "open" && !own && (reported(e) || !left) {
             return Err("an entry ends by another event than its own end, a move or the fix");
         }
-        let late = !a.added(b, "versions").is_empty() || fixed && b.due(t, b.deadlines.1);
+        let ended_by_deadline = fixed && b.state != State::Closing && b.due(t, b.deadlines.1);
+        let late = !a.added(b, "versions").is_empty() || ended_by_deadline;
         let told = e["outcome"].as_str() == report(event) || late && e["outcome"] == "unknown";
         if opened && e["outcome"] != "open" && own && !told {
             return Err("an entry ends other than its own end reports");
+        }
+        if e["kind"] == "verify" && e["outcome"] == "unknown" && !e["found"].is_null() {
+            return Err("a read of unknown end states a finding");
         }
         if opened && own && e["kind"] == "verify" && e["outcome"] != "unknown" {
             // D5: a read states the change present where it passed and says so, absent where
@@ -947,6 +951,13 @@ mod steps {
             Event::Verified { ended, .. } => Event::Verified { number: 2, ended },
             other => other,
         };
+        let install_returned = Event::Installed {
+            number: 2,
+            ended: passed(),
+        };
+        let mut install_lost = closing("unknown", None, None);
+        install_lost["state"] = json!("closed");
+        install_lost["open"] = json!([{ "kind": "reply" }]);
         let refused = [
             (held(), (transfer(), 5), opens_apply, "statement 1"),
             (held(), (laid_by("kai"), 3), stranger, "statement 1"),
@@ -982,6 +993,12 @@ mod steps {
                 "statement 3",
             ),
             (reading, (passed_read.clone(), 122), misfound, "statement 3"),
+            (
+                closing("open", None, None),
+                (install_returned, 121),
+                install_lost,
+                "statement 3",
+            ),
             (verifying, (own_read, 50), dropped_end, "statement 3"),
             (
                 found.clone(),
