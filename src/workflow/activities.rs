@@ -584,6 +584,9 @@ mod order;
 mod tests {
     use super::*;
     use crate::update::recorder;
+    use temporalio_common::data_converters::{DataConverter, SerializationContextData as Context};
+    use temporalio_common::error::OutgoingActivityError;
+    use temporalio_common::protos::temporal::api::failure::v1::failure::FailureInfo;
 
     #[test]
     fn an_assignments_directory_that_is_a_link_fails_the_instruction() {
@@ -734,11 +737,12 @@ mod tests {
 
     /// The verification's counts: a verifier that ended with no evidence did not judge and is
     /// tried again with nothing carried; a judged no is tried again with its reading until the
-    /// third, which ends it at once; over three judged attempts no verifier starts, and the end
-    /// carries a reading, behind the syncs of the last judged run's evidence and mark, the
-    /// fourth attempt's here. Rejects a count of runs in place of judged ones, a fourth run, a
-    /// verifier with no evidence that ends the verification, and an end over three judged noes
-    /// with another run's evidence than the last's, or with that evidence unsynced.
+    /// third, which ends it at once, also one at 2; over three judged attempts no verifier starts,
+    /// and the end carries the reading of the last judged run's evidence, the fourth attempt's
+    /// here, behind its syncs. Rejects a count of runs in place of judged ones, a fourth run, a
+    /// verifier with no evidence that ends the verification, a judged no at 1 alone, and an end
+    /// over three judged noes with another run's evidence than the last's, or with that evidence
+    /// unsynced (the later round).
     #[test]
     fn a_verifier_is_run_again_until_three_runs_judged_no() {
         let dir =
@@ -747,16 +751,28 @@ mod tests {
         let request = request_in(&dir, "result.json");
         let silent = vec!["sh".into(), "-c".into(), "exit 1".into()];
         let unjudged = handed(verification(&silent, &request).expect_err("no evidence"));
-        let judged: Vec<(bool, bool)> = (0..3)
-            .map(|_| handed(verification(&noted(&dir, 1), &request).expect_err("a no")))
-            .collect();
+        let judged: Vec<(bool, bool)> = [1, 1, 2]
+            .map(|status| handed(verification(&noted(&dir, status), &request).expect_err("a no")))
+            .into();
         let ran = starts(&dir);
         recorder::start(None, None);
-        let over = handed(verification(&noted(&dir, 0), &request).expect_err("three noes"));
+        let over = verification(&noted(&dir, 0), &request).expect_err("three noes");
         let synced: Vec<PathBuf> = recorder::take().into_iter().map(|c| c.path).collect();
         let later = starts(&dir);
         let last = request.runs().join("verify/attempt-4");
         fs::remove_dir_all(&dir).unwrap();
+        let ActivityError::Application(failure) = over else {
+            panic!("expected an application failure");
+        };
+        let (again, failure) = (
+            !failure.is_non_retryable(),
+            OutgoingActivityError::from(failure),
+        );
+        let failure = DataConverter::default().to_failure(&Context::None, failure.into());
+        let Some(FailureInfo::ApplicationFailureInfo(info)) = failure.failure_info else {
+            panic!("expected an application failure's details");
+        };
+        let carried = String::from_utf8(info.details.unwrap().payloads[0].data.clone());
         assert_eq!(unjudged, (true, false));
         assert_eq!(judged, [(true, true), (true, true), (false, true)]);
         assert_eq!(
@@ -764,8 +780,9 @@ mod tests {
             (3, 3),
             "a verifier started over three judged noes"
         );
-        assert_eq!(over, (false, true));
+        assert!(!again, "the end over three noes is tried again");
         let first = last.join("evidence.md");
+        assert!(carried.unwrap().contains(first.to_str().unwrap()));
         assert_eq!(synced.first(), Some(&first), "{synced:?}");
     }
 

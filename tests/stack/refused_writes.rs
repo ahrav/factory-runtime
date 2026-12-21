@@ -240,8 +240,9 @@ async fn an_owners_directory_closed_to_the_duty_deadline_hands_the_duty_to_the_s
 /// Group 2 behind a transfer (issue 28): with the owner's instruction laid, a transfer to a third
 /// name takes version 2, and the new holder's directory of instructions takes no name for 6
 /// seconds from the transfer on. The update stays open with the new holder's laying open in the
-/// record and no instruction of that name; once the directory takes names the instruction of
-/// version 2 is laid, and the new holder's answer under it completes the update, the applier
+/// record and no instruction of that name, and an attempt of its laying meets the closed
+/// directory; once the directory takes names a later attempt lays the instruction of
+/// version 2, and the new holder's answer under it completes the update, the applier
 /// started once for the install of version 2, which the transfer takes (issue 29), and once for
 /// the application. Rejects a laying of a transferred duty that a refused write ends early, which
 /// fails the update at `assignment` ahead of the duty's deadline.
@@ -283,6 +284,31 @@ async fn a_new_holders_directory_closed_for_6_seconds_behind_a_transfer_holds_th
     assert!(instruction.contains("- authority: 2\n"), "{instruction}");
     case.answer_as(id, "kai", 2, until).await;
     let status = request.wait(until).await;
+    // An attempt of the new holder's laying met the closed directory, and a later one laid it.
+    let events = history(&case, id).await;
+    let laying = events
+        .iter()
+        .filter(|e| schedules(e, ActivityDefinition::name(&Activities::assign)))
+        .nth(1)
+        .map(|e| e.event_id);
+    let started = events.iter().find_map(|event| match &event.attributes {
+        Some(Attributes::ActivityTaskStartedEventAttributes(started))
+            if Some(started.scheduled_event_id) == laying =>
+        {
+            Some(started)
+        }
+        _ => None,
+    });
+    let started = started.expect("the new holder's laying started");
+    let met = started
+        .last_failure
+        .as_ref()
+        .map(|failure| &failure.message);
+    assert!(started.attempt > 1, "{started:?}");
+    assert!(
+        met.is_some_and(|m| m.contains("assignments/kai")),
+        "{started:?}"
+    );
 
     let told = said(&case, "request.log");
     assert!(
