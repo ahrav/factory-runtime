@@ -327,9 +327,10 @@ run tar -xzf "$copy" -C "$scratch" temporal-server temporal-sql-tool
 rm -f -- "$copy"
 
 # 6. The earlier build, for the two-build runs (docs/VERIFICATION.md, "Replay across two
-# builds"): the commit that FACTORY_RUNTIME_REPLAY_BASE names, else the first parent of HEAD,
+# builds"): the commit that FACTORY_RUNTIME_REPLAY_BASE names, else the merge base of HEAD and
+# origin/main where it is another commit than HEAD, else the first parent of HEAD,
 # built by the pinned toolchain in one directory of the cache, with a copy of its program in the
-# scratch directory for the ignored tests. Where the variable is unset and no first parent stands
+# scratch directory for the ignored tests. Where the variable is unset and no such commit stands
 # in a repository whose top level is the tree, one line says that the two-build runs did not run.
 earlier=
 if [ -n "${FACTORY_RUNTIME_REPLAY_BASE:-}" ]; then
@@ -344,13 +345,17 @@ elif ! top=$(git rev-parse --show-toplevel 2>/dev/null) || [ ! "$top" -ef "$repo
     [ ! -e "$repo/.git" ] || fail "the tree holds .git, and git reads it as the top level of no" \
         "repository (git: $(git rev-parse --show-toplevel 2>&1 | head -n 1))"
     step "the two-build runs did not run: the tree is the top level of no repository"
-elif ! earlier=$(git rev-parse --verify -q 'HEAD^1^{commit}'); then
+elif ! { earlier=$(git merge-base HEAD origin/main 2>/dev/null) &&
+    [ "$earlier" != "$(git rev-parse --verify -q 'HEAD^{commit}')" ]; } &&
+    ! earlier=$(git rev-parse --verify -q 'HEAD^1^{commit}'); then
     step "the two-build runs did not run: HEAD has no first parent in this clone"
 fi
 if [ -n "$earlier" ]; then
     command -v flock >/dev/null || fail "the program flock is not on the PATH"
     replay=$CACHE/replay
-    step "the earlier build of $earlier"
+    step "the earlier build of $earlier, beside HEAD"
+    ! git diff --quiet "$earlier" HEAD -- src Cargo.toml Cargo.lock ||
+        step "the two builds' src, Cargo.toml and Cargo.lock are equal: the case shows the harness alone"
     mkdir -p -- "$CACHE"
     # The lock serializes access to $replay from the mark check through the lay, build, and copy.
     exec {lock}>>"$replay.lock"

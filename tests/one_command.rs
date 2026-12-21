@@ -134,10 +134,13 @@ case "$name $*" in
     # Where the world holds the file commits, git names the tree as a repository's top level and
     # each revision of the file as the commit beside it, and archives a commit as a tree of two
     # files, of which one is named for the commit, with a time of the year 2000, as a commit's
-    # time lies ahead of a build's.
+    # time lies ahead of a build's. Its line merge-base names HEAD's merge base with origin/main,
+    # and a line equal names a commit whose source diff finds equal to HEAD's.
     [ -f "$STAND_IN_WORLD/commits" ] || exit 0
     case "$1 $2" in
     "rev-parse --show-toplevel") pwd ;;
+    "merge-base HEAD") awk '$1 == "merge-base" { print $2; f = 1 } END { exit !f }' "$STAND_IN_WORLD/commits" ;;
+    "diff --quiet") grep -qx "equal $3" "$STAND_IN_WORLD/commits" ;;
     "rev-parse --verify")
         revision=${4%"^{commit}"} awk '
             $1 == ENVIRON["revision"] { print $2; found = 1 } END { exit !found }
@@ -693,6 +696,16 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         assert_eq!(id, kept.map(|commit| format!("{commit}\n")), "{case}");
         let built = replay.join("target/debug/factory-runtime").exists();
         assert_eq!(built, kept.is_some(), "{case}: the cache's program");
+    }
+    // Where origin/main resolves, the default is HEAD's merge base with it, unless that is HEAD;
+    // the stage names a pair of equal source.
+    let commits = format!("HEAD^1 {FIRST_PARENT}\nmerge-base {OTHER}\nequal {OTHER}\n");
+    for (head, built) in [(FIRST_PARENT, OTHER), (OTHER, FIRST_PARENT)] {
+        fs::write(world.dir.join("commits"), format!("{commits}HEAD {head}\n")).expect("commits");
+        let (status, output, calls) = world.next("built");
+        let words = format!("commit of-{built}");
+        assert_eq!((status, handed(&calls)), (Some(0), Some(words)), "{output}");
+        assert_eq!(output.contains("are equal"), built == OTHER, "{output}");
     }
     let last = world.start("pass", false);
     let run = world.end(last);

@@ -160,7 +160,7 @@ One command runs the checks and the tests on a local stack, from the top directo
     ./check.sh
 
 It runs the three plain checks, holds the tree's pins to [docs/VERSIONS.md](docs/VERSIONS.md),
-builds the commit the head stands on beside the head, starts the pinned Temporal server on a
+builds the head's base commit beside the head, starts the pinned Temporal server on a
 PostgreSQL cluster of its own, runs every test marked `#[ignore]` on them, among them the case
 that carries an update across the two builds both ways
 ([docs/VERIFICATION.md](docs/VERIFICATION.md)), and stops and removes what it started. Every
@@ -216,8 +216,9 @@ characters `A-Z a-z 0-9 / . _ + -`. Three variables move what it uses:
   an arm64 host, and more where commits of other dependencies were built there (2.4 GB behind
   two). A build behind a changed commit rebuilds the package alone (13 seconds), and the
   dependencies where they changed (56 seconds); a build of the same commit is kept.
-- `FACTORY_RUNTIME_REPLAY_BASE`: the commit of the earlier build, default `HEAD^1`; empty reads
-  as unset. A value that names no commit fails the command.
+- `FACTORY_RUNTIME_REPLAY_BASE`: the commit of the earlier build, default HEAD's merge base with
+  `origin/main` where it is not HEAD, else `HEAD^1`; empty reads as unset. A value that names no
+  commit fails the command.
 
 The platforms: Linux on arm64 or amd64.
 

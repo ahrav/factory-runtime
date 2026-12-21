@@ -8,7 +8,8 @@ what it shows, under which assumptions and bounds, and what it does not establis
 ### The stage and the case
 
 Ahead of the ignored tests, `./check.sh` builds a second build of the runtime beside the head:
-the commit that `FACTORY_RUNTIME_REPLAY_BASE` names, else `HEAD^1`, the commit the head stands
+the commit that `FACTORY_RUNTIME_REPLAY_BASE` names, else HEAD's merge base with `origin/main`
+where that is not HEAD, else `HEAD^1`, the commit the head stands
 on. It builds that commit in one directory of its cache, `replay` under `FACTORY_RUNTIME_CACHE`,
 under a lock that covers the lay, the build and the copy. The directory holds the commit's tree,
 a target directory that the stage sets itself, and the id of the commit whose build ended whole
@@ -20,8 +21,8 @@ the build directory both set to that directory, and writes the id last, once the
 at `debug/factory-runtime`. Where the id is the commit's and the program stands, the build is
 kept. Either way the stage copies the program into the command's scratch directory and hands the
 copy to the tests in `FACTORY_RUNTIME_REPLAY_PROGRAM`, so no test holds a path that a later stage
-for another commit writes again. The stage prints the commit, and the build's time or that the
-build is kept.
+for another commit writes again. The stage prints the commit, a line where the two builds' `src`,
+`Cargo.toml` and `Cargo.lock` are equal, and the build's time or that the build is kept.
 
 Plain `cargo test` holds the stage on stand-ins of `git` and `cargo`
 (`tests/one_command.rs`): in a world that is a repository the tests get a copy, in the scratch
@@ -82,11 +83,10 @@ Its rules are plain tests on rows written by hand, and the reader's on events wr
 At a landing the check runs on the combined commit, whose first parent is the base branch. Its
 pair is then the build that ran before the landing and the one that runs behind it: an update
 that the base's worker started ends under the landing's worker, which is the upgrade, and one
-that the landing's worker started ends under the base's, which is the rollback. At a pull
-request's head the pair is the head and its first parent, which is the base only where the head
-stands on the base directly; on a branch of several commits `HEAD^1` is the branch's own earlier
-commit, and a pull request that stands on another unlanded pull request runs on that commit too.
-The variable names the commit a reader wants beside the head, such as the base.
+that the landing's worker started ends under the base's, which is the rollback; there the earlier
+build is `HEAD^1`. At a pull request's head the pair is the head and its merge base with
+`origin/main`, so a change in any commit of the branch stands in the pair, where `HEAD^1` alone
+pairs the branch's last two commits. The variable names the commit a reader wants beside the head.
 
 ### The engine's rule, and what a contributor keeps
 
@@ -127,12 +127,12 @@ a result, and a change that the schedule does not reach.
   reach.
 - One host, one engine and one database.
 - A pair whose two workers do the same shows the harness alone, as the head's own pair does
-  where its first parent holds the same `src/`.
+  where its two commits hold the same `src/`.
 
 ### Where the two-build runs do not run
 
-Where `FACTORY_RUNTIME_REPLAY_BASE` is unset or empty and no commit stands at `HEAD^1` of a
-repository whose top level is the tree, as in a source archive or a clone of depth 1, the command
+Where `FACTORY_RUNTIME_REPLAY_BASE` is unset or empty and neither HEAD's merge base nor `HEAD^1`
+stands in a repository whose top level is the tree, as in an archive or a depth-1 clone, the command
 passes over the earlier build with one line, and the case runs the head alone:
 
     check.sh: the two-build runs did not run: <the reason>

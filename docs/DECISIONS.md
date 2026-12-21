@@ -321,10 +321,10 @@ walk of `tests/transitions.rs` keys its records by their read-out with no
 **What would change it:** a reader that needs a time with no task behind it,
 or a record whose read-out outgrows a query's payload.
 
-## 2026-12-21: Replay is held between a head and the commit it stands on
+## 2026-12-21: Replay is held between a head and its base
 
-**Decision:** from this entry's landing, `./check.sh` builds the commit the
-head stands on, `HEAD^1`, or the commit that `FACTORY_RUNTIME_REPLAY_BASE`
+**Decision:** from this entry's landing, `./check.sh` builds the head's merge
+base with `origin/main`, else `HEAD^1`, or the commit that `FACTORY_RUNTIME_REPLAY_BASE`
 names, beside the head, and runs one case that carries an update across the
 two builds both ways: each build's worker carries to its result an update that
 the other build's worker started, with its history replayed, and the four
