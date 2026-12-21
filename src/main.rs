@@ -228,7 +228,7 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         io::stderr(),
         &format!(
             "factory-runtime: request {} started; it waits for its reply from a worker of the \
-             namespace {}, and the owner's instruction will be laid at {}",
+             namespace {}, and where the owner's instruction is laid, it stands at {}",
             request.id(),
             target.namespace,
             request.instruction(request.owner()).display()

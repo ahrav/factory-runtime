@@ -519,10 +519,10 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
 
     assert!(status.success(), "request ended with {status}");
     // `request` said on its standard error that it started and where the owner's instruction
-    // is to stand, and its standard output holds the one outcome line.
+    // stands where it is laid, and its standard output holds the one outcome line.
     let waits = format!(
         "factory-runtime: request {id} started; it waits for its reply from a worker of the \
-         namespace {}, and the owner's instruction will be laid at {}\n",
+         namespace {}, and where the owner's instruction is laid, it stands at {}\n",
         case.namespace,
         case.path("assignments/ada/dashboard-update-1.md").display()
     );
