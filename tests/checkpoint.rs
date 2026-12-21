@@ -1279,6 +1279,15 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
             edited(&handed(), "/updates/assignments/lin/", "/elsewhere/lin/"),
             "instructions",
         ),
+        // The request's file in another spelling (the panel round's C5): compared as text.
+        (
+            edited(
+                &awaiting(),
+                "assignments/ada/form-1.md\",\n      \"at",
+                "assignments/ada//form-1.md\",\n      \"at",
+            ),
+            "instructions",
+        ),
         (
             edited(
                 &awaiting(),
@@ -1353,6 +1362,25 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
     let at = ["--at", "2026-01-01T00:00:30.000Z"];
     let line = format!("{}/{line}", dir.path().display());
     refused(&next(dir.path(), &at), &line);
+    // The owner's only instruction in another spelling, with an entry of that spelling, so no
+    // check of two spellings stands in for the read-in's.
+    let spelled = "/updates/assignments/ada//form-1.md";
+    let respelled = edited(
+        &awaiting(),
+        "assignments/ada/form-1.md\",\n      \"at",
+        "assignments/ada//form-1.md\",\n      \"at",
+    );
+    let dir = checkpoint(&respelled, &[(spelled, ADA_MD.1, ADA_MD.2)]);
+    let line = format!(
+        "{}/record.json: field `instructions`: an instruction to \"ada\" of the file {spelled}, \
+         where the request's for that name is {}",
+        dir.path().display(),
+        ADA_MD.0
+    );
+    refused(
+        &next(dir.path(), &["--at", "2026-01-01T00:00:10.000Z"]),
+        &line,
+    );
     // The successor took the duty by a transfer, and a task then read the duty's deadline, which
     // raised no version: the text holds no duty's timer and no version by the deadline.
     let taken = edited(&handed(), deadline, "\"cause\": \"transfer\"");

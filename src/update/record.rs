@@ -589,8 +589,11 @@ impl Record {
             );
             return Err(refuse("instructions", problem));
         }
-        // An instruction's file is the request's for its name, which the laying writes.
-        let misfiled = |laid: &&Instruction| laid.file != record.request.instruction(&laid.to);
+        // An instruction's file is the request's for its name, which the laying writes, compared as
+        // text, as the checkpoint's paths are.
+        let misfiled = |laid: &&Instruction| {
+            laid.file.as_os_str() != record.request.instruction(&laid.to).as_os_str()
+        };
         if let Some(laid) = instructions.iter().find(misfiled) {
             let problem = format!(
                 "an instruction to {:?} of the file {}, where the request's for that name is {}",
