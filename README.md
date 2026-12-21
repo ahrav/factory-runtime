@@ -94,7 +94,11 @@ instruction and replying each have up to 3 attempts of 60 seconds. An attempt th
 no report of its run, past its bound or stopped at it, behind a missed heartbeat, never
 started,
 or left open at a transfer or the update's end, ends `unknown`, and its later report counts for
-nothing. The worker kills the process group of an applier or a verifier that reaches its 60
+nothing. What an applier or a verifier prints stays in `output.log` in its attempt's directory,
+`runs/<id>/apply/attempt-<n>` or `runs/<id>/verify/attempt-<n>` beside the result. Where a
+command ends above status 0 or writes no evidence, its stage's failure in the engine's history
+holds the command's end and that file's path, and no line of the output.
+The worker kills the process group of an applier or a verifier that reaches its 60
 seconds, so a hung script holds the worker no longer; an applier stopped there can leave the
 target changed in part, and a process that left the script's group runs on. Behind an
 application that failed or ended `unknown`, the next action on the target is the verifier's
@@ -313,14 +317,20 @@ adapter boundaries.
 `record` writes the update's record whole at the file `--out` names, as one JSON object of
 `version` 0, while the update runs and after it ends. The record is the workflow's own state in
 Temporal, which a query of the workflow returns as it stands: the command keeps no copy, and
-reading a record changes nothing in the update and grants no use of the runtime. It writes a new
+reading a record changes nothing in the record and grants no use of the runtime. It writes a new
 file beside `--out` and renames it into place, so it replaces a file that stands there and keeps
 that file's access bits and, where the caller may give it, its group; a group it cannot give has
 no more access than others, and neither set-ID bits nor an ACL are carried. It ends at status 0
 once the file stands. A link at `--out` is replaced by a file with its target's bits, and an entry
 that is no regular file is refused. Where the server knows no update of that id it ends above
 status 0 at once; where no worker answers the query within its call timeout of 15 seconds it ends
-above status 0 then; in both cases it writes nothing. A field that holds nothing is left out,
+above status 0 then; in both cases it writes nothing. A record whose answer, the record as one
+JSON string, holds more than 1,048,576 bytes cannot be read out: where the refusal reaches
+`record`, it ends at status 1 with that size and the cap and writes nothing. A read that meets an
+open task travels, answer or refusal, in that task's message, and the update goes on where its
+own commands and the transfers that task takes leave that room in the pinned stack's 4 MiB a
+message, with one query buffered for an update; `docs/DECISIONS.md` gives the measured sizes. A
+field that holds nothing is left out,
 every time is RFC 3339 in UTC to the millisecond, and every list keeps the order of its events:
 
 - `request`: the accepted request as the runtime carries it, its file's path and text.

@@ -9,8 +9,10 @@
 //! itself, so a case is alone on the one task queue and the cases run
 //! side by side. Each wait of a case ends at the latest moment its expectation allows, counted
 //! from the request's start by the request's own deadlines; the cases set no time bound of their
-//! own, and the made delays are case 5's, ahead of its worker's start, and the second that case
-//! 9's applier takes, in which the signal reaches its worker. The outage's case of
+//! own, and the made delays are case 5's, ahead of its worker's start, the second that case 9's
+//! applier takes, in which the signal reaches its worker, and the two seconds that each load
+//! case gives its read-out's query to reach the server ahead of its worker's start.
+//! The outage's case of
 //! `stack/outage.rs` is the one that runs alone, in a step of its own behind the others, since it
 //! stops for 18 seconds the cluster they share and a case beside it would fail by that outage.
 
@@ -23,6 +25,8 @@ mod address;
 mod driver;
 #[path = "stack/effect.rs"]
 mod effect;
+#[path = "stack/load.rs"]
+mod load;
 #[path = "stack/outage.rs"]
 mod outage;
 #[path = "stack/record.rs"]
@@ -641,6 +645,74 @@ async fn a_failed_application_fails_the_update_with_the_change_read_absent() {
     let read = fs::read_to_string(&evidence).expect("read the read's evidence");
     assert!(read.contains("- found: absent\n"), "{read}");
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+}
+
+const TALKING_APPLIER: &str = "#!/bin/sh
+echo a-marker-of-the-appliers-output >&2
+exit 3
+";
+
+/// What a failing applier prints stays in its attempt's directory (issue #81): the marker stands
+/// in each attempt's `output.log`, each of the applier's three failures in the update's history
+/// is the exit status with that attempt's log's path, and each read behind it the verifier's
+/// status with its own log's path, written out by hand here, and no event of the history holds
+/// the marker. The history is read as its events' debug text, which shows each string of an event
+/// whole and a payload's bytes in base64. Rejects an activity whose message carries the last
+/// lines of its command's output.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
+    let id = "talking-applier";
+    let case = Case::new(Some(&request(id, 20, 120)), Some(TALKING_APPLIER)).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.wait_for("assignments/ada/talking-applier.md", until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    assert!(!request.wait(until).await.success());
+
+    let runs = case.path("runs/talking-applier");
+    let logs = [1, 2, 3].map(|n| {
+        let log = |stage| runs.join(format!("{stage}/attempt-{n}/output.log"));
+        (log("apply"), log("verify"))
+    });
+    for (log, _) in &logs {
+        let printed = fs::read_to_string(log).expect("read the attempt's log");
+        assert_eq!(printed, "a-marker-of-the-appliers-output\n");
+    }
+    let events = case
+        .client
+        .get_workflow_handle::<DashboardUpdate>(id)
+        .fetch_history(WorkflowFetchHistoryOptions::default())
+        .into_events()
+        .await
+        .expect("read the workflow's history");
+    let failed = |event: &HistoryEvent| match &event.attributes {
+        Some(Attributes::ActivityTaskFailedEventAttributes(failed)) => {
+            Some(failed.failure.as_ref()?.message.clone())
+        }
+        _ => None,
+    };
+    let failures: Vec<String> = events.iter().filter_map(failed).collect();
+    let end = "the process ended with exit status: 3 and wrote no evidence";
+    let read = "the process ended with exit status: 1";
+    let expected: Vec<String> = logs
+        .iter()
+        .flat_map(|(applied, verified)| {
+            [
+                format!("{end}; its output stands in {}", applied.display()),
+                format!("{read}; its output stands in {}", verified.display()),
+            ]
+        })
+        .collect();
+    assert_eq!(failures, expected);
+    let history = format!("{events:?}");
+    assert!(
+        !history.contains("a-marker"),
+        "the history holds the marker"
+    );
 }
 
 /// Case 4, neither the owner nor the successor answers: the update fails at its assignment,
