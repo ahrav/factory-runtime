@@ -126,14 +126,14 @@ impl std::error::Error for RunError {}
 /// The runner waits for the command process alone, and a command's work ends with it. Where the
 /// command ends inside `limit`, by an exit at any status or by a signal, the runner sends
 /// SIGKILL to its group ahead of reading its status, so each descendant that stayed in the
-/// group is killed there as at `limit` and takes no further step of its own: a process that
-/// must outlive its command leaves the group. The runner waits for no descendant's end, at the
-/// leader's end as at `limit`: a system call that a killed process was inside at the signal can
-/// still finish, so a write it had begun can reach `evidence.md`, `output.log` or the
-/// command's target behind the runner's read of them and behind the run's return. A descendant
-/// that left the group runs on: where it inherited the command's output handles it can write
-/// to `output.log` after `run` returns, and it can change `evidence.md` or `output.log`
-/// between the command's end and the runner's read of them.
+/// group is killed there as at `limit` and takes no further step of its own behind that
+/// signal: a process that must outlive its command leaves the group. The runner waits for no
+/// descendant's end, at the leader's end as at `limit`: a system call that a killed process was
+/// inside at the signal can still finish, so a write it had begun can reach `evidence.md`,
+/// `output.log` or the command's target behind the runner's read of them and behind the run's
+/// return. A descendant that left the group runs on: where it inherited the command's output
+/// handles it can write to `output.log` after `run` returns, and it can change `evidence.md`
+/// or `output.log` between the command's end and the runner's read of them.
 ///
 /// The runner and the command name every file of the attempt by its path, so the run holds
 /// while `dir` and the attempt directory stay where they are from the start of the run to its

@@ -52,13 +52,16 @@ at its start, as a capability of its namespace, so the key stands ahead of the w
 Without the key the worker ends its polls at the signal, and an activity task that the engine
 handed to one of them in that moment can be lost: the worker ends at status 0 with the task
 neither run nor given back, and the engine holds the attempt as started for its timeout, 60
-seconds for a script; behind it a verification takes its next attempt, and an application, which
-has one attempt, fails the update with no applier run. With the key the server ends the worker's
-polls, and the worker runs and reports a task that reached it through one of them. A task handed
-out in the moment in which the server ends the polls can still be lost, since the SDK takes the
-first poll that the server ended as the end of them all. With the key the worker ends once the
-server has ended its polls: while the server does not answer, a stopped worker does not end by
-itself, where without the key it ends in half a minute, and the stopper's kill ends it. The key
+seconds for a script; behind it a verification takes its next attempt where one is left, and an
+application, which has one attempt, fails the update with no applier run. With the key the
+server ends the worker's polls, and the worker runs and reports a task that reached it through
+one of them. A task handed out in the moment in which the server ends the polls can still be
+lost, since the SDK takes the first poll that the server ended as the end of them all. With the
+key the worker ends once the server has ended its polls, which the worker asks for in one call
+that the SDK does not repeat: where the server does not take that call, the polls stand until
+they expire by themselves, and a task handed to one of them meanwhile is run; and while the
+server does not answer at all, a stopped worker does not end by itself, where without the key
+one that runs no script ends in half a minute. The stopper's kill ends such a worker. The key
 does not reach a workflow task: one that the engine handed the worker in the moment of the signal
 is neither run nor given back, and the update stands until that task's timeout, 10 seconds by the
 server's default, which the runtime does not set, and a worker's next poll behind it, so an

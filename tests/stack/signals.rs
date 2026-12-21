@@ -67,9 +67,9 @@ echo \"the leader went on at status $?\" >> applications.log
 /// reply, so the target stays as it was when the case opens the child's gate. Rejects a runner
 /// that stops a command's group at its limit alone: the leader's end ends the run and its
 /// timer, the child runs on with a worker above it and no limit, and it changes the target
-/// behind a reply that reads `failed`. The leader waits for its gated child, so the id the case
-/// signals names the leader, and the case sees the leader and its child in the group ahead of
-/// the signal: a scan that sees no process fails the case.
+/// behind a reply that reads `failed`. The leader waits for its gated child, and the case sees
+/// the leader and its child in the group just ahead of its signal to the leader's id: a scan
+/// that sees no process fails the case.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_applier_ended_by_a_signal_leaves_no_process_to_change_the_target_behind_the_reply() {
