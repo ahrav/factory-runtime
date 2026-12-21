@@ -1483,12 +1483,13 @@ impl Seen {
 }
 
 /// What a walk that held every rule covered: its nodes, its deliveries, each result it fixed,
-/// and the most applications one record holds.
+/// and the most applications and the most installs one record holds under one version.
 struct Report {
     nodes: usize,
     deliveries: usize,
     results: Vec<Ended>,
     applications: usize,
+    installs: usize,
 }
 
 /// The deliveries from the accepted request to the node `node`, then `last`.
@@ -1614,19 +1615,27 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
         next += 1;
     }
     let mut results: Vec<Ended> = Vec::new();
-    let mut applications = 0;
+    let (mut applications, mut installs) = (0, 0);
     for (record, _, rules, _) in &nodes {
         if let Some(ended) = record.result().filter(|ended| !results.contains(ended)) {
             results.push(ended.clone());
         }
-        let applied = rules.actions.iter().filter(|e| e.kind == "apply").count();
-        applications = applications.max(applied);
+        for version in 1..=rules.version() {
+            let under = |kind: &str| {
+                let entries = rules.actions.iter();
+                let counted = |e: &&Entry| e.kind == kind && e.version == version;
+                entries.filter(counted).count()
+            };
+            applications = applications.max(under("apply"));
+            installs = installs.max(under("install"));
+        }
     }
     Ok(Report {
         nodes: nodes.len(),
         deliveries,
         results,
         applications,
+        installs,
     })
 }
 
@@ -1671,6 +1680,18 @@ fn every_order_of_events_holds_the_rules() {
     assert_eq!(reached, results());
 }
 
+/// Walks every order of the ends behind `course`, with no message, ahead of the request's
+/// deadline and at it, the ends that leave the target uncertain among them, a read's that state
+/// no presence by its one with no report, and holds the rules at each delivery.
+fn ends_behind(course: &[(Event, SystemTime)]) -> Report {
+    let walk = Walk {
+        messages: false,
+        moments: vec![ahead(DEADLINE_SECONDS), at(DEADLINE_SECONDS)],
+        retries: true,
+    };
+    self::walk(&walk, course).unwrap_or_else(|broken| panic!("{broken}"))
+}
+
 /// Group 1, the attempts: from the owner's counted answer every order of the ends, with no
 /// message, ahead of the request's deadline and at it, a read's that state no presence by its
 /// one with no report, holds the rules, reaches a record whose attempts of an application under
@@ -1679,15 +1700,81 @@ fn every_order_of_events_holds_the_rules() {
 /// ends early.
 #[test]
 fn every_order_of_the_ends_behind_the_counted_answer_holds_the_rules() {
-    let walk = Walk {
-        messages: false,
-        moments: vec![ahead(DEADLINE_SECONDS), at(DEADLINE_SECONDS)],
-        retries: true,
-    };
     let course = [(laid(OWNER, 1, true), at(0)), (answer(OWNER), at(0))];
-    let report = self::walk(&walk, &course).unwrap_or_else(|broken| panic!("{broken}"));
+    let report = ends_behind(&course);
     eprintln!(
         "the walk of the attempts: {} nodes, {} deliveries",
+        report.nodes, report.deliveries
+    );
+    assert_eq!(report.applications, ATTEMPTS);
+    let mut reached = report.results;
+    reached.sort_by_key(|ended| format!("{ended:?}"));
+    let behind = |ended: &Ended| !matches!(ended, Err((Stage::Assignment, _)));
+    assert_eq!(
+        reached,
+        results().into_iter().filter(behind).collect::<Vec<_>>()
+    );
+}
+
+/// Group 1, the attempts of an install: the owner's answer counts and a transfer to the
+/// successor comes over the open application, whose entry ends `unknown`; from there every order
+/// of the ends, with no message, holds the rules. The two walks above deliver an install's
+/// failure and its end with no report in a close alone; here they reach the install of version
+/// 2: it is attempted again to its count and then leaves the duty moving to the request's
+/// deadline (D4, D5), under version 2 nothing but its install starts until one returned (T2),
+/// and the read behind the application of unknown end comes behind that return (E1). The walk
+/// reaches a record whose installs under version 2 are spent, the update completed by the read
+/// behind the install, and each result of a failed application. Rejects a read ahead of a due
+/// install, an install past its count, and a spent install that ends the duty ahead of the
+/// request's deadline.
+#[test]
+fn every_order_of_the_ends_behind_a_transfer_over_the_application_holds_the_rules() {
+    let course = [
+        (laid(OWNER, 1, true), at(0)),
+        (answer(OWNER), at(0)),
+        (transfer(SUCCESSOR, 1), at(1)),
+    ];
+    let report = ends_behind(&course);
+    eprintln!(
+        "the walk of the installs: {} nodes, {} deliveries",
+        report.nodes, report.deliveries
+    );
+    assert_eq!(report.installs, ATTEMPTS);
+    let mut reached = report.results;
+    reached.sort_by_key(|ended| format!("{ended:?}"));
+    let behind = |ended: &Ended| match ended {
+        Ok(read) => *read == evidence("present"),
+        Err((stage, _)) => *stage == Stage::Application,
+    };
+    assert_eq!(
+        reached,
+        results().into_iter().filter(behind).collect::<Vec<_>>()
+    );
+}
+
+/// Group 1, the attempts under a later version: behind the owner's application of unknown end
+/// that the install of version 2 fenced and a read found absent, the successor's answer counts
+/// under version 2; from there every order of the ends, with no message, holds the rules. The
+/// successor's applications have a count of their own (D5: under each version), and behind one
+/// of them that ends `unknown`, which the install of its own version does not fence, a read of
+/// absent opens no further application: the duty closes (E1, E2). The walk reaches a record of
+/// as many applications under version 2 as a version allows, and each result of a failed
+/// application or verification. Rejects a count of attempts across versions, and a fence by
+/// the install of the application's own version.
+#[test]
+fn every_order_of_the_ends_behind_the_successors_counted_answer_holds_the_rules() {
+    let course = [
+        (laid(OWNER, 1, true), at(0)),
+        (answer(OWNER), at(0)),
+        (transfer(SUCCESSOR, 1), at(1)),
+        (installed(2, Acted::Completed(application())), at(2)),
+        (verified(3, reads()[2].clone()), at(3)),
+        (laid(SUCCESSOR, 2, true), at(3)),
+        (answer_as(SUCCESSOR, Some(2)), at(4)),
+    ];
+    let report = ends_behind(&course);
+    eprintln!(
+        "the walk of the attempts under version 2: {} nodes, {} deliveries",
         report.nodes, report.deliveries
     );
     assert_eq!(report.applications, ATTEMPTS);
