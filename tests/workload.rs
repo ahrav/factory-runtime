@@ -532,6 +532,29 @@ fn a_result_that_appeared_past_the_grace_leaves_the_run_with_no_figure() {
     );
 }
 
+/// An answer that did not go is a fault of the run whatever became of its update, as one that
+/// failed on its way under load while a handoff gave the update its result by the successor's
+/// answer; only the server's refusal of an answer to a workflow that had closed ahead of it
+/// owes nothing. Rejects an owner that forgives a failed answer where the update has its result.
+#[test]
+fn an_answer_that_did_not_go_is_a_fault_and_one_to_a_closed_workflow_is_none() {
+    use temporalio_client::errors::WorkflowInteractionError;
+    use temporalio_client::tonic::Status;
+    let failed = Err(WorkflowInteractionError::Rpc(Status::unavailable(
+        "overloaded",
+    )));
+    let why = drive::answer_failed("u-1", "ada", &failed).expect("a fault");
+    assert!(
+        why.starts_with("update u-1: the answer of ada did not go: "),
+        "{why}"
+    );
+    let closed = Err(WorkflowInteractionError::NotFound(Status::not_found(
+        "workflow execution already completed",
+    )));
+    assert_eq!(drive::answer_failed("u-1", "ada", &closed), None);
+    assert_eq!(drive::answer_failed("u-1", "ada", &Ok(())), None);
+}
+
 /// A `failed` result written at or behind its request's deadline is `timed out`, one written
 /// ahead of it `failed`, and a `completed` one is `completed` whenever it was written.
 #[test]

@@ -18,6 +18,7 @@ use factory_runtime::connection::Target;
 use factory_runtime::update::{Outcome, Request};
 use factory_runtime::workflow::{self, Activities, DashboardUpdate};
 use serde_json::{json, Map, Value};
+use temporalio_client::errors::WorkflowInteractionError;
 use temporalio_client::grpc::WorkflowService;
 use temporalio_client::{tonic, Client, RegisterNamespaceOptions, WorkflowFetchHistoryOptions};
 use temporalio_common::protos::temporal::api::enums::v1::EventType;
@@ -222,12 +223,29 @@ struct Due {
 
 /// The scripted owner: it answers in each name `after` behind that name's instruction file's
 /// appearance, its link into place, unless it is held; a held answer goes once the hold ends.
-/// An answer that does not go is kept, and the run that owes it faults.
+/// An answer that does not go is kept, by [`answer_failed`], and the run that owes it faults;
+/// each answer's task is joined ahead of the run's line, by [`Owner::settled`].
 struct Owner {
     dues: Arc<Mutex<Vec<Due>>>,
     held: Arc<AtomicBool>,
     failed: Arc<Mutex<Option<String>>>,
+    answers: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     task: tokio::task::JoinHandle<()>,
+}
+
+/// Why the answer of `name` to the update `id` that ended as `sent` did not go; none where it
+/// went, or where the server refused it because the update's workflow had closed ahead of it,
+/// which owes no answer. Whether the update has its result, by the successor's answer behind a
+/// handoff among others, forgives nothing.
+pub fn answer_failed(
+    id: &str,
+    name: &str,
+    sent: &Result<(), WorkflowInteractionError>,
+) -> Option<String> {
+    match sent {
+        Ok(()) | Err(WorkflowInteractionError::NotFound(_)) => None,
+        Err(e) => Some(format!("update {id}: the answer of {name} did not go: {e}")),
+    }
 }
 
 impl Owner {
@@ -235,7 +253,9 @@ impl Owner {
         let dues: Arc<Mutex<Vec<Due>>> = Arc::default();
         let held: Arc<AtomicBool> = Arc::default();
         let failed: Arc<Mutex<Option<String>>> = Arc::default();
+        let answers: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>> = Arc::default();
         let (looked, holding, failing) = (dues.clone(), held.clone(), failed.clone());
+        let going = answers.clone();
         let task = tokio::spawn(async move {
             loop {
                 tokio::time::sleep(POLL).await;
@@ -257,17 +277,15 @@ impl Owner {
                     if appeared.is_ok_and(|at| now >= at + due.after) {
                         due.answered = true;
                         let (client, id, name) = (client.clone(), due.id.clone(), due.name.clone());
-                        let (failing, result) = (failing.clone(), due.result.clone());
-                        tokio::spawn(async move {
-                            let sent = workflow::answer(&client, &id, name.clone());
-                            // An update that closed with its result ahead of the answer owes none.
-                            if let (Err(e), false) = (sent.await, result.exists()) {
+                        let failing = failing.clone();
+                        let answer = tokio::spawn(async move {
+                            let sent = workflow::answer(&client, &id, name.clone()).await;
+                            if let Some(why) = answer_failed(&id, &name, &sent) {
                                 let mut failed = failing.lock().expect("the owner's failure");
-                                let why =
-                                    format!("update {id}: the answer of {name} did not go: {e}");
                                 failed.get_or_insert(why);
                             }
                         });
+                        going.lock().expect("the owner's answers").push(answer);
                     }
                 }
             }
@@ -276,6 +294,7 @@ impl Owner {
             dues,
             held,
             failed,
+            answers,
             task,
         }
     }
@@ -305,11 +324,23 @@ impl Owner {
     fn failure(&self) -> Option<String> {
         self.failed.lock().expect("the owner's failure").clone()
     }
+
+    /// Joins every answer's task sent so far, and gives the first answer that did not go.
+    async fn settled(&self) -> Result<(), Fault> {
+        let answers = std::mem::take(&mut *self.answers.lock().expect("the owner's answers"));
+        for answer in answers {
+            (answer.await).map_err(|e| Fault(format!("an answer's task ended: {e}")))?;
+        }
+        self.failure().map_or(Ok(()), |why| Err(Fault(why)))
+    }
 }
 
 impl Drop for Owner {
     fn drop(&mut self) {
         self.task.abort();
+        for answer in self.answers.lock().expect("the owner's answers").iter() {
+            answer.abort();
+        }
     }
 }
 
@@ -651,6 +682,7 @@ impl Driver {
         start_one(self.client.clone(), warm.request.clone()).await?;
         let until = grace_end(Instant::now(), warm.update.deadline);
         self.wait(std::slice::from_ref(&warm.update), until).await?;
+        self.owner.settled().await?;
         if oracle(std::slice::from_ref(&warm.update))?.first() != Some(&Outcome::Completed) {
             return Err(Fault("update warm: it did not complete".into()));
         }
@@ -876,6 +908,7 @@ pub async fn load(
             figures.insert(format!("{group}_peak_mib"), json!(peak[at]));
         }
     }
+    driver.owner.settled().await?;
     driver.clocks_held()?;
     line(&Run {
         parameters,
@@ -950,6 +983,7 @@ pub async fn idle(
         figures.insert(format!("{group}_idle_cpu_s"), json!(cpu_ms[at] / 1e3));
         figures.insert(format!("{group}_peak_mib"), json!(peak[at]));
     }
+    driver.owner.settled().await?;
     driver.clocks_held()?;
     line(&Run {
         parameters,
@@ -1038,6 +1072,7 @@ pub async fn recovery(
     }
     driver.histories(&mut updates, until).await?;
     accepted_late(&updates, window.start, arrivals.interval)?;
+    driver.owner.settled().await?;
     driver.clocks_held()?;
     line(&Run {
         parameters,

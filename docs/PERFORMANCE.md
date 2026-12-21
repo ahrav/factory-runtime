@@ -31,8 +31,11 @@ shipped request's 20 and 120 seconds), and the run's parameters name them, so ar
 deadlines differ compare as differing workloads. The worker runs on copies of the example's
 scripts in the run's directory. A scripted owner answers each update by the signal that `answer`
 sends, a stated time behind its instruction file's appearance, read as the moment the runtime
-linked it into place (the file's change time), in the owner's name and, behind
-a handoff, in the successor's. Requests and answers go by the library calls behind `request`
+linked it into place (the file's change time), in the owner's name and, behind a handoff, in
+the successor's. An answer that does not go is a fault of the run, whatever became of its
+update, unless the server refused it because the update's workflow had closed ahead of it; the
+run joins every answer it sent ahead of its line. Requests and answers go by the library calls
+behind `request`
 and `answer` on one client. No agent and no model is called. A run works in a directory of its
 own under the scratch directory of `./check.sh`, which the teardown removes. Behind each worker's
 end the teardown stops every process of the run that outlived it, with the group each leads:
