@@ -35,12 +35,12 @@ The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPAC
 server holds the namespace already, since no command creates one. The two options of worker
 and of answer go in either order, ahead of the optional one.
 worker: each command is split into words at blank space and started with no shell, so no word
-of it holds a blank: name a script by a path free of blanks. The applier runs once for a
-request and the verifier up to 3 times, each run for up to 60 seconds; the worker kills the
-process group of a run that reaches its 60 seconds. On SIGTERM or SIGINT the worker takes no
-new task, waits for the commands it runs and ends at status 0. The worker reads the holders
-file once, at its start, and resolves from it the address of a request that names no owner
-and successor.
+of it holds a blank: name a script by a path free of blanks. The applier runs once for each
+application and up to 3 times for each install of a version, and the verifier up to 3 times,
+each run for up to 60 seconds; the worker kills the process group of
+a run that reaches its 60 seconds. On SIGTERM or SIGINT the worker takes no new task, waits
+for the commands it runs and ends at status 0. The worker reads the holders file once, at its
+start, and resolves from it the address of a request that names no owner and successor.
 request: waits for the update's reply and prints its outcome with the result's path. Beside
 the result, the files of a failed application or verification stand under runs/<id>/, and any
 instruction that a failed assignment laid under assignments/.
@@ -476,6 +476,27 @@ fn no_connection_names_its_cause_and_the_server_the_commands_need() {
          TEMPORAL_ADDRESS names\n"
     );
     assert_eq!(String::from_utf8_lossy(&output.stderr), told);
+}
+
+/// A request file far above the text's bound, a sparse file of 1 TiB, and a source with no end,
+/// `/dev/zero`: the command ends at status 1 with the text's refusal ahead of any connection,
+/// which states the file's whole size, and `more` where the source states none. Rejects a read of
+/// the whole file ahead of the bound, which takes the file's size in memory or does not end.
+#[test]
+fn request_refuses_a_file_far_above_the_texts_bound_with_no_read_of_it_whole() {
+    let dir = TempDir::new();
+    let sparse = dir.path().join("request.json");
+    let laid = fs::File::create(&sparse).and_then(|file| file.set_len(1 << 40));
+    laid.expect("lay a sparse file");
+    let sparse = sparse.to_str().expect("a UTF-8 path");
+    for (file, found) in [(sparse, "1099511627776"), ("/dev/zero", "more")] {
+        let output = run(&["request", file]);
+        assert_eq!(output.status.code(), Some(1), "{file}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let refusal =
+            format!("{file}: field `text`: expected at most 196608 bytes, found {found}\n");
+        assert_eq!(stderr, format!("factory-runtime: {refusal}"));
+    }
 }
 
 /// A service at the address that answers in another protocol than the server's gets the same

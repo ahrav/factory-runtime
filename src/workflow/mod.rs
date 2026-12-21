@@ -25,8 +25,9 @@
 //!
 //! The application has one attempt: an applier that failed, or that the worker stopped at its
 //! attempt's timeout, can have changed the target in part, so a timeout or an applier failure
-//! fails the application. Laying an instruction, verifying and replying have three attempts
-//! each; the resolution tries to the request's deadline, and a miss takes no second attempt. An
+//! fails the application. An install, laying an instruction, verifying and replying have three
+//! attempts each: an install that runs twice stores one version, and a refusal is not retried.
+//! The resolution tries to the request's deadline, and a miss takes no second attempt. An
 //! action that the record no longer names is left to run, and its end counts for nothing.
 //!
 //! The worker kills the process group of an applier or a verifier that runs to its attempt's
@@ -38,6 +39,7 @@ pub use activities::Activities;
 
 use std::error::Error;
 use std::future::{poll_fn, Future};
+use std::path::PathBuf;
 use std::pin::{pin, Pin};
 use std::task::Poll;
 use std::time::{Duration, SystemTime};
@@ -55,21 +57,40 @@ use temporalio_sdk::{
     WorkflowResult,
 };
 
-use crate::update::record::{self, Event, Open, Record};
+use crate::update::record::{self, Acted, Event, Open, Record};
 use crate::update::{Request, RequestFile};
-use activities::{Assignment, Reply};
+use activities::{Act, Assignment, Reply};
 
 /// The task queue on which the worker polls and the command starts the workflow.
 pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
 
-/// A working value: how long one attempt of an activity may run. `Activities::apply` and
-/// `Activities::verify` stop their command at it, counted from the command's start; the
-/// command line names it to its caller.
+/// A working value: how long one attempt of an activity may run. `Activities::install`,
+/// `Activities::apply` and `Activities::verify` stop their command at it, counted from the
+/// command's start; the command line names it to its caller.
 pub const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
-/// `assign`, `verify`, and `reply` share this attempt limit.
+/// `install`, `assign`, `verify`, and `reply` share this attempt limit.
 const ACTIVITY_ATTEMPTS: u32 = 3;
 const APPLY_ATTEMPTS: u32 = 1;
+
+/// The most bytes of a read-out as the query's answer carries it, one JSON string. The pinned
+/// server takes no message above 4 MiB, and an answer to a query that met an open task travels
+/// in that task's completion beside at most two commands with the request's file, each smaller
+/// than the read-out, which holds that file: three parts of 1 MiB leave 1 MiB to the framing
+/// and to the messages of the transfers that task takes.
+pub const READ_OUT_CAP: usize = 1024 * 1024;
+
+/// The read-out `text` as the query's answer, or the query's refusal where `text` as a JSON
+/// string, the answer as it travels, holds more bytes than [`READ_OUT_CAP`].
+pub fn capped(text: String) -> Result<String, String> {
+    let bytes = serde_json::to_string(&text).map_or(usize::MAX, |encoded| encoded.len());
+    if bytes > READ_OUT_CAP {
+        return Err(format!(
+            "the record's encoded answer holds {bytes} bytes, above the cap of {READ_OUT_CAP} bytes"
+        ));
+    }
+    Ok(text)
+}
 
 /// One dashboard update. Its id is the request's.
 #[workflow]
@@ -139,7 +160,14 @@ impl DashboardUpdate {
         let at = now(ctx)?;
         if let Some(accepted) = ctx.state_mut(|s| s.accepted.take()) {
             let file = accepted.request().file().clone();
-            for action in record::open(&record::task(accepted, Vec::new(), at)) {
+            // An install comes from the live record alone: where a message of this task moved
+            // the version on, the snapshot's install is one the record no longer names (panel
+            // finding C4).
+            let named = record::open(&record::task(accepted, Vec::new(), at));
+            for action in named
+                .into_iter()
+                .filter(|a| !matches!(a, Open::Install { .. }))
+            {
                 if action != Open::Answer {
                     waiting.push((action.clone(), begin(ctx, &file, &action, at)));
                 }
@@ -229,14 +257,16 @@ impl DashboardUpdate {
     }
 
     /// The record as it stands, read out whole; it reads the record alone and changes nothing.
-    /// Where the reader refused the request's file, it ends with the reader's message.
+    /// Where the reader refused the request's file, it ends with the reader's message, and where
+    /// [`capped`] refuses the read-out, with that refusal: the query's failure, not the task's,
+    /// though on an open task its bytes travel in that task's completion, as an answer's do.
     #[query]
     pub fn record(
         &self,
         _ctx: &WorkflowContextView,
     ) -> Result<String, Box<dyn Error + Send + Sync>> {
         match &self.record {
-            Ok(record) => Ok(record.read_out()),
+            Ok(record) => Ok(capped(record.read_out())?),
             Err(refused) => Err(refused.clone().into()),
         }
     }
@@ -395,20 +425,30 @@ fn begin<'a>(
                 })
             })
         }
-        Open::Apply => {
-            let options = options(ACTIVITY_TIMEOUT, APPLY_ATTEMPTS);
-            let applied = ctx.execute_activity(Activities::apply, file, options);
+        Open::Install { version } => {
+            let input = Act { file, version };
+            let options = options(ACTIVITY_TIMEOUT, ACTIVITY_ATTEMPTS);
+            let installed = ctx.execute_activity(Activities::install, input, options);
             Box::pin(async move {
-                let ended = applied.await.map_err(|e| reported(&e));
-                Ok(Event::Applied(ended))
+                let ended = acted(installed.await);
+                Ok(Event::Installed { version, ended })
             })
         }
-        Open::Verify => {
+        Open::Apply { version } => {
+            let input = Act { file, version };
+            let options = options(ACTIVITY_TIMEOUT, APPLY_ATTEMPTS);
+            let applied = ctx.execute_activity(Activities::apply, input, options);
+            Box::pin(async move {
+                let ended = acted(applied.await);
+                Ok(Event::Applied { version, ended })
+            })
+        }
+        Open::Verify { version } => {
             let options = options(ACTIVITY_TIMEOUT, ACTIVITY_ATTEMPTS);
             let verified = ctx.execute_activity(Activities::verify, file, options);
             Box::pin(async move {
                 let ended = verified.await.map_err(|e| reported(&e));
-                Ok(Event::Verified(ended))
+                Ok(Event::Verified { version, ended })
             })
         }
         Open::Reply { answered_by, ended } => {
@@ -428,8 +468,22 @@ fn begin<'a>(
     }
 }
 
-/// `reported` reads what the final attempt's application failure details carry: the evidence
-/// path, or what the verifier's evidence states.
+/// `acted` reads how an install or an application ended: its evidence where the activity
+/// returned, else what its final attempt's failure details carry, a refusal or a failure; a
+/// failure whose details carry nothing, or carry a completion, is a failure, with the evidence it
+/// names.
+fn acted(ended: Result<PathBuf, ActivityExecutionError>) -> Acted {
+    match ended {
+        Ok(evidence) => Acted::Completed(evidence),
+        Err(error) => match reported(&error) {
+            Some(Acted::Completed(evidence)) => Acted::Failed(Some(evidence)),
+            reported => reported.unwrap_or(Acted::Failed(None)),
+        },
+    }
+}
+
+/// `reported` reads what the final attempt's application failure details carry: how an install
+/// or an application ended, or what the verifier's evidence states.
 fn reported<T: DeserializeOwned + 'static>(error: &ActivityExecutionError) -> Option<T> {
     match error.cause()? {
         IncomingError::Application(failure) => failure.details::<T>().ok().flatten(),

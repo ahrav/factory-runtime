@@ -49,7 +49,7 @@ impl Case {
     }
 
     /// What the `transfer` command to `to` wrote: its standard output, then its standard error.
-    fn said(&self, to: &str) -> String {
+    pub(super) fn said(&self, to: &str) -> String {
         let name = format!("transfer-{to}");
         self.out(&name) + &self.log(&name)
     }
@@ -118,10 +118,12 @@ pub(super) fn owned(entries: &[(u64, &str, &str)]) -> Vec<(u64, String, String)>
 }
 
 /// Whether the read-out keeps open nothing that can still end, only timers and the awaited
-/// answer: two read-outs taken while a laying, a stage or the reply runs can straddle its end.
+/// answer, and its duty is not moving, which a failed install leaves it (the second review round,
+/// C18): two read-outs taken while a laying, a stage or the reply runs can straddle its end.
 fn at_rest(out: &Value) -> bool {
     let kinds = ["timer", "answer"].map(Value::from);
-    (out["open"].as_array().into_iter().flatten()).all(|entry| kinds.contains(&entry["kind"]))
+    let mut open = out["open"].as_array().into_iter().flatten();
+    out["state"] != "moving" && open.all(|entry| kinds.contains(&entry["kind"]))
 }
 
 /// The made delay of group 2, and of a laying's end in one task with a transfer: the transfers
@@ -531,6 +533,81 @@ async fn one_task_with_a_transfer_that_expects_the_handoffs_version() {
     assert_eq!(versions(&out), owned(&moved));
 }
 
+/// Group 6 beside the handoff, with no worker until the duty's deadline has passed: the first
+/// workflow task holds the handoff to `lin` and a transfer that expects version 2, so the duty
+/// stands at version 3 with `kai`, the task schedules the install of version 3 alone, and `kai`'s
+/// answer completes the update. Rejects a first task that also schedules the install its
+/// acceptance names, of version 2, which the record no longer names (panel finding C4). A run
+/// whose history does not show the transfer in the first task, which starts behind the duty's
+/// deadline and ahead of the request's, is reported on the error stream and passes with nothing
+/// more checked, as group 5's cases do: there the install of version 2 is the record's own.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_first_task_behind_the_handoff_installs_the_records_version_alone() {
+    let id = "first-task-behind-handoff";
+    let mut case = Case::without_worker(Some(&request(id, 2, 40)), None).await;
+    let (duty, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    case.sleep_behind_start(id, duty + Duration::from_secs(1), until)
+        .await;
+    let mut kai = case.transfer(id, "kai", 2);
+    tokio::time::sleep(AHEAD).await;
+    case.start_worker();
+    let status = kai.wait(until).await;
+    assert!(
+        status.success(),
+        "transfer ended with {status}: {}",
+        case.said("kai")
+    );
+    assert!(case.said("kai").contains("version 3, held by kai"));
+    case.instruction(id, "kai", until).await;
+    case.answer_as(id, "kai", 3, until).await;
+    let status = request.wait(until).await;
+    assert!(status.success(), "request ended with {status}");
+
+    let events = case.history(id).await;
+    let accepted = (events.iter())
+        .position(|e| e.event_type() == EventType::WorkflowExecutionUpdateAccepted)
+        .expect("the transfer's acceptance");
+    let first = (events.iter())
+        .find(|e| e.event_type() == EventType::WorkflowTaskStarted)
+        .map(time_of)
+        .expect("a started task");
+    let behind = first >= time_of(&events[0]) + duty && first < time_of(&events[0]) + deadline;
+    if events[..accepted].iter().filter(|e| completed(e)).count() != 1 || !behind {
+        eprintln!("{id}: the history does not show the transfer in the first task");
+        return;
+    }
+    let installs: Vec<Option<u64>> = (events.iter())
+        .filter_map(|e| match &e.attributes {
+            Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled))
+                if scheduled
+                    .activity_type
+                    .as_ref()
+                    .is_some_and(|kind| kind.name.contains("install")) =>
+            {
+                let input = scheduled.input.as_ref().and_then(|i| i.payloads.first());
+                let input = input.and_then(|i| serde_json::from_slice::<Value>(&i.data).ok());
+                Some(input.and_then(|i| i["version"].as_u64()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        installs,
+        [Some(3)],
+        "the versions of the scheduled installs"
+    );
+    let out = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let moved = [
+        (1, "ada", "accepted"),
+        (2, "lin", "deadline"),
+        (3, "kai", "transfer"),
+    ];
+    assert_eq!(versions(&out), owned(&moved));
+}
+
 /// Group 6, a transfer behind the handoff, then no answer: the transfer that expects version 2
 /// hands the duty to its name under version 3, with its instruction, and the update fails at its
 /// assignment at the request's deadline counted from the acceptance. Rejects a transfer that
@@ -872,10 +949,12 @@ exec sh \"$(dirname \"$0\")/apply.sh\" \"$@\"
 /// A transfer in one task with the end of the open application: the owner's answer opened the
 /// application, no worker takes workflow tasks while it runs, and a transfer to `kai` that
 /// expects version 1 reaches the update ahead of its end. The next workflow worker takes both in
-/// one task: the transfer ends at 0 with version 2, the application's end still counts, since
-/// the record still names it, no second application starts, the change stands once at the
-/// target and the update completes in the owner's name. Rejects a transfer that opens the
-/// assignment again over an open application.
+/// one task: the transfer ends at 0 with version 2 and reads ahead of the end (the parent's D4
+/// and D5, as issue #29 has them), so the application's entry stays `unknown` and its end counts
+/// for nothing; `kai`'s instruction stands behind the install, `kai`'s answer under version 2
+/// opens the second application, which finds the change at the target, and the update completes
+/// in `kai`'s name with the change once. Rejects a late completion that is counted, and a second
+/// application that changes the target again.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_transfer_in_one_task_with_the_applications_end_applies_once() {
@@ -905,6 +984,9 @@ async fn a_transfer_in_one_task_with_the_applications_end_applies_once() {
         case.said("kai")
     );
     assert!(case.said("kai").contains("version 2, held by kai"));
+    let instruction = case.instruction(id, "kai", until).await;
+    assert!(instruction.contains("- authority: 2\n"), "{instruction}");
+    case.answer_as(id, "kai", 2, until).await;
     let status = request.wait(until).await;
 
     assert!(status.success(), "request ended with {status}");
@@ -927,14 +1009,23 @@ async fn a_transfer_in_one_task_with_the_applications_end_applies_once() {
     );
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
     let result = case.result(id);
-    assert_eq!(result.answered_by.as_deref(), Some("ada"));
+    assert_eq!(result.answered_by.as_deref(), Some("kai"));
     let out = read_out(&case, id, |out| out["state"] == "closed", until).await;
     let taken = owned(&[(1, "ada", "accepted"), (2, "kai", "transfer")]);
     assert_eq!(versions(&out), taken);
-    let kinds: Vec<&Value> = (out["actions"].as_array().expect("the actions").iter())
-        .map(|action| &action["kind"])
-        .collect();
-    assert_eq!(kinds, ["apply", "verify"], "{out}");
+    let field = |key: &str| -> Vec<Value> {
+        let actions = out["actions"].as_array().expect("the actions");
+        actions.iter().map(|action| action[key].clone()).collect()
+    };
+    assert_eq!(
+        field("kind"),
+        ["apply", "install", "apply", "verify"],
+        "{out}"
+    );
+    assert_eq!(
+        field("outcome"),
+        ["unknown", "completed", "completed", "completed"]
+    );
 }
 
 /// The message a case sends in the task of the owner's laying's end.
