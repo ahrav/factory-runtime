@@ -27,7 +27,9 @@ use std::time::{Duration, Instant, SystemTime};
 use common::{example, TempDir};
 use factory_runtime::update::{Outcome, Request, RequestFile, Stage, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
-use rustix::process::{kill_process, kill_process_group, Pid, Signal};
+use rustix::process::{
+    kill_process, kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions,
+};
 use temporalio_client::{
     Client, WorkflowDescribeOptions, WorkflowExecutionStatus, WorkflowFetchHistoryOptions,
     WorkflowStartOptions,
@@ -982,6 +984,35 @@ fn made_in(tmp: &Path) -> Option<PathBuf> {
     entry.map(|entry| entry.path())
 }
 
+/// The script's shell, which leads a process group of its own. It is left unreaped until its
+/// group is signalled, so the group's id names its group and no later one, as the runner does;
+/// dropping an unreaped one kills its group and reaps it, on every end of the case.
+struct Leader(Option<Child>);
+
+impl Leader {
+    /// The shell's status once it has ended, read behind a KILL to its group. A failed look
+    /// counts as an end.
+    fn ended(&mut self) -> Option<ExitStatus> {
+        let group = Pid::from_child(self.0.as_ref()?);
+        let flags = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+        let exited = waitid(WaitId::Pid(group), flags).map_or(true, |found| found.is_some());
+        exited.then(|| self.end()).flatten()
+    }
+
+    /// Kills the shell's group and reaps the shell.
+    fn end(&mut self) -> Option<ExitStatus> {
+        let mut child = self.0.take()?;
+        let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
+        child.wait().ok()
+    }
+}
+
+impl Drop for Leader {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
 /// Runs the script `script` by `sh` from `root`, a stand-in of the repository's top, with
 /// `TMPDIR` at `tmp`, and returns its status and the example's copy that it made. The script
 /// leads a process group of its own: one that has not ended after `limit` is killed with its
@@ -999,7 +1030,7 @@ async fn run_readme_script(
     let log = tmp.with_extension("log");
     let output = fs::File::create(&log).expect("the script's log");
     let path = std::env::var("PATH").expect("a PATH");
-    let mut child = Command::new("sh")
+    let child = Command::new("sh")
         .arg(script)
         .current_dir(root)
         .env("PATH", format!("{}:{path}", root.join("bin").display()))
@@ -1010,12 +1041,12 @@ async fn run_readme_script(
         .process_group(0)
         .spawn()
         .expect("sh runs");
-    let group = Pid::from_child(&child);
+    let mut leader = Leader(Some(child));
     let started = Instant::now();
     let until = started + limit;
     let mut worker_ended = !end_the_worker;
     let status = loop {
-        if let Some(status) = child.try_wait().expect("look at the script") {
+        if let Some(status) = leader.ended() {
             break status;
         }
         // A poll a hundred times as often as the script's own, so that the worker ends well
@@ -1029,14 +1060,12 @@ async fn run_readme_script(
             }
         }
         if Instant::now() > until {
-            let _ = kill_process_group(group, Signal::KILL);
-            let _ = child.wait();
+            leader.end();
             let said = fs::read_to_string(&log).unwrap_or_default();
             panic!("the README's script did not end within {limit:?}: {said}");
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
-    let _ = kill_process_group(group, Signal::KILL);
     let said = fs::read_to_string(&log).expect("read the script's log");
     let took = started.elapsed();
     println!("the README's script ended with {status} in {took:.1?}: {said}");
