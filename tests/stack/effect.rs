@@ -62,14 +62,14 @@ const RESUME_AFTER: Duration = Duration::from_secs(6);
 
 impl Case {
     /// Writes the worker's process id where the made appliers read it.
-    fn record_worker(&self) {
+    pub(super) fn record_worker(&self) {
         let worker = self.worker.as_ref().expect("a worker runs");
         self.dir.write("worker.pid", &worker.child.id().to_string());
     }
 }
 
 /// The actions of a read-out as `(kind, outcome, found)`, `found` empty where it states none.
-fn entries(out: &Value) -> Vec<[String; 3]> {
+pub(super) fn entries(out: &Value) -> Vec<[String; 3]> {
     let entries = out["actions"].as_array().map_or(&[][..], Vec::as_slice);
     let text = |entry: &Value, name: &str| entry[name].as_str().unwrap_or_default().to_owned();
     (entries.iter())
@@ -77,7 +77,7 @@ fn entries(out: &Value) -> Vec<[String; 3]> {
         .collect()
 }
 
-fn entry(kind: &str, outcome: &str, found: &str) -> [String; 3] {
+pub(super) fn entry(kind: &str, outcome: &str, found: &str) -> [String; 3] {
     [kind, outcome, found].map(str::to_owned)
 }
 
@@ -93,7 +93,12 @@ fn read_present() -> [[String; 3]; 2] {
 /// owner's name with the line once and one result, and that its record holds one application of
 /// unknown end and a read that found the change, whose evidence the result names; returns the
 /// closed record.
-async fn completed_once(case: &Case, id: &str, request: &mut Process, until: Instant) -> Value {
+pub(super) async fn completed_once(
+    case: &Case,
+    id: &str,
+    request: &mut Process,
+    until: Instant,
+) -> Value {
     let status = request.wait(until).await;
     assert!(status.success(), "request ended with {status}");
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));

@@ -38,6 +38,8 @@
 //! in a task at or behind the request's deadline, a transfer read ahead of an answer of its task,
 //! and an end read ahead of a transfer. Beside them, the ends of the effect that no stack case
 //! forces, each as a course of its own.
+//!
+//! Group 3, in `transitions/model.rs`: the model's own steps, on read-outs written by hand.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -1527,11 +1529,14 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
             let message = matches!(event, Event::Answer { .. } | Event::Transfer { .. });
             if !message && !awaited.contains(&event) && after != record {
                 // The model judges the step first, so it names the statement the step breaks.
-                let model = model::Model::default().step(&out, (&event, now), &read_out(&after));
-                let broken = model.err().unwrap_or_else(|| {
-                    "an event the record does not wait for changed it".to_owned()
-                });
-                return Err(trace(&nodes, next, format!("{broken}: {event:?}")));
+                let judged = model::Model::default().step(&out, (&event, now), &read_out(&after));
+                let waits = "an event the record does not wait for changed it";
+                let broken = judged
+                    .err()
+                    .map_or(waits.to_owned(), |b| format!("{waits}: {b}"));
+                let behind = now.duration_since(at(0)).unwrap_or_default();
+                let last = format!("{event:?} at {behind:?}: {broken}");
+                return Err(trace(&nodes, next, last));
             }
         }
         let mut ahead: Vec<(SystemTime, Rules, Value)> = Vec::new();
