@@ -33,7 +33,8 @@ of the laid tree is newer than, as cargo does, and the stand-in of git archives 
 earlier time, so the tests get the named commit's program only where the stage cleans the
 package's artifacts or lays the tree with the time of its laying; it does both, and either
 alone is enough. One more test holds the cache's lock itself and shows the stage waiting for it
-with no directory made and nothing built; it runs the host's `flock`. The stage's reading of the
+with no directory made and nothing built, the stand-in of `flock` taking it by flock(2) as
+`flock` does. The stage's reading of the
 list of mounts is held by a plain test on lists written by hand; no test mounts a file system.
 
 The case, `replay::an_update_ends_under_the_other_build_with_its_history_replayed` in
@@ -138,8 +139,7 @@ The reasons: `the tree is the top level of no repository` and `HEAD has no first
 clone`. A host with no `git` fails the command at its three checks, ahead of the stage, since
 `cargo test` runs git for the test that the tree holds no Python and for the test of the commit
 hook; the stage's own check for `git` is a second guard, whose line reads `git is not on the
-PATH`, as a pass-over where the variable is unset and as a failure where it is set. A host with
-no `flock` fails at the three checks as well, by the plain test of the cache's lock. The command
+PATH`, as a pass-over where the variable is unset and as a failure where it is set. The command
 fails where the variable names no commit, or is set where the tree is the top level of no
 repository; where the tree holds `.git` and git reads no repository there; where `flock` is
 missing for a build; and where the variable or `HEAD^1` names a commit whose program

@@ -181,7 +181,7 @@ the commit hook on a scratch repository, so it needs `git`. Enable the commit ho
 Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of `git`, of
 `flock`, of the PostgreSQL programs and of the server. For these it needs the programs of the
 prerequisites' line that begins with `bash` (`bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`,
-`sed`, `grep` and `setsid`) and, for the test of the cache's lock, `flock` itself; it needs
+`sed`, `grep` and `setsid`); it needs
 neither PostgreSQL nor Temporal.
 
 The prerequisites of `./check.sh`:
@@ -196,8 +196,8 @@ The prerequisites of `./check.sh`:
   three checks.
 - `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`, `sed`, `grep` and `setsid` (util-linux), and
   network access to crates.io and to the server's release archive on github.com.
-- `flock` (util-linux), for the two-build runs and for the plain test of the cache's lock, so on
-  a host with no `flock` the command fails at its three checks; and for the two-build runs the
+- `flock` (util-linux), for the two-build runs, which fail ahead of the build on a host with no
+  `flock`; and for the two-build runs the
   earlier commit in the clone: a clone of depth 1 or a tree with no repository passes over them
   with one line. The stage checks for `git` once more ahead of the build, a second guard behind
   the three checks.

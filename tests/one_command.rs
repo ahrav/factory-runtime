@@ -122,6 +122,7 @@ case "$name $*" in
     [ "$STAND_IN_CASE" != platform ] || kill -TERM "$PPID"
     PATH=${PATH#*:} exec uname "$@"
     ;;
+"flock "*) STAND_IN_FLOCK="$*" exec "$STAND_IN_TEST" --exact stand_in_flock ;;
 "git "*)
     # The world names another repository by GIT_DIR and GIT_WORK_TREE, as a git hook's caller has
     # them; the call records each of them that reaches git.
@@ -168,6 +169,27 @@ fn stand_in_server() {
         let mut stream = stream.expect("a connection");
         let _ = stream.read(&mut [0; 1024]);
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+    }
+}
+
+/// The stand-in of `flock`: the script starts this test binary on this one test, which takes
+/// flock(2) on the descriptor that the last word names, as `flock` does, at once under `-n`,
+/// ending at 1 where it is held, and else waiting. Under `cargo test` it returns at once.
+#[test]
+fn stand_in_flock() {
+    let Ok(words) = std::env::var("STAND_IN_FLOCK") else {
+        return;
+    };
+    let fd = words.rsplit(' ').next().and_then(|fd| fd.parse().ok());
+    // SAFETY: the descriptor is the command's, open and owned by nothing else of this process;
+    // it is never closed here, so the command's shell goes on holding the lock.
+    let lock = std::mem::ManuallyDrop::new(unsafe {
+        <File as std::os::fd::FromRawFd>::from_raw_fd(fd.expect("a descriptor"))
+    });
+    if !words.starts_with("-n ") {
+        lock.lock().expect("the lock");
+    } else if lock.try_lock().is_err() {
+        std::process::exit(1);
     }
 }
 
@@ -670,13 +692,12 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     left_nothing("built", &run, 3);
 }
 
-/// D1: the stage works in the cache's directory under a lock. The test holds that lock, by
-/// flock(2) as the program `flock` takes it, so this case runs the host's `flock` and no
-/// stand-in. Rejects a stage that takes no lock, which lays and builds beside the holder.
+/// D1: the stage works in the cache's directory under a lock. The test holds that lock by
+/// flock(2), as the stand-in of `flock` takes it. Rejects a stage that takes no lock, which lays
+/// and builds beside the holder.
 #[test]
 fn the_earlier_build_waits_for_the_lock_of_the_caches_directory() {
     let world = world("locked");
-    fs::remove_file(world.dir.join("bin/flock")).expect("no stand-in of flock");
     fs::write(
         world.dir.join("commits"),
         format!("HEAD^1 {FIRST_PARENT}\n"),
