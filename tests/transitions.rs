@@ -29,6 +29,11 @@
 //! Group 3, a request with no pair (the parent's D8): the duty is unassigned until the
 //! resolution of its address returns. Rejects an answer counted while the duty is unassigned,
 //! and an unresolved address that waits for a deadline.
+//!
+//! Group 4, the bounds (issue 71): the due moment at which the tries of each action that a record
+//! keeps open end. Rejects a laying bound by its holder's name where the handoff that is due
+//! decides, and a bound on the reply. The walk holds beside its rules that no record a task
+//! leaves keeps an action open at or behind that moment, where the driver would start nothing.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -712,6 +717,14 @@ fn hold(
 ) -> Result<(), &'static str> {
     let open = record::open(after);
     let opens = |action: &Open| open.contains(action);
+    // Issue 71: the driver starts nothing for an action whose bound has come, so the record as
+    // a task leaves it, with its deadlines read behind a laying that stands, keeps no action
+    // open at or behind the moment that ends its tries.
+    let left = record::task(after.clone(), Vec::new(), t);
+    let come = |action: &Open| left.bound(action).is_some_and(|due| due <= t);
+    if record::open(&left).iter().any(come) {
+        return Err("an action is open at or behind the bound of its tries, where nothing starts");
+    }
     if let Event::Answer { name, authority } = event {
         let counts = due.counts(name.as_deref(), *authority);
         if !counts && acting(out_due) != acting(out_after) {
@@ -1606,5 +1619,100 @@ fn an_unassigned_duty_waits_for_its_resolution_alone() {
     let out = read_out(&over);
     for field in ["holder", "versions", "successor"] {
         assert!(out.get(field).is_none(), "{field}: {out}");
+    }
+}
+
+/// Group 4, the bounds (issue 71): a laying's tries end at the duty's deadline while that
+/// deadline would hand the duty on, as for the owner at the acceptance and for a third name that
+/// a transfer names ahead of it, and at the request's deadline otherwise: for the successor, by
+/// a transfer or by the handoff, and for every name behind the handoff, the owner's own among
+/// them, whose instruction of the new version is still to lay. Each laying of a later version
+/// is read behind that version's install, which returns a second behind the transfer or the
+/// handoff. The resolution's, an install's, the application's and the verification's tries end
+/// at the request's deadline, and the reply, the timers and the awaited answer have no bound.
+/// Each due moment is the walk's acceptance and the request's own seconds, 20 and 120. Rejects a
+/// laying bound by the first holder's name, under which an owner who takes the duty back behind
+/// the handoff has a bound that has come and gets no instruction; a laying of the successor's
+/// bound to the duty's deadline, which starts nothing behind the handoff; an application bound
+/// to the duty's deadline; and a reply bound to the request's, which a result's directory
+/// closed past that deadline leaves unwritten.
+#[test]
+fn each_open_action_ends_its_tries_at_the_deadline_that_the_record_names() {
+    let (duty, deadline) = (Some(at(DUTY_SECONDS)), Some(at(DEADLINE_SECONDS)));
+    let bound = |record: &Record, kind: fn(&Open) -> bool| {
+        let open = record::open(record);
+        let action = open.iter().find(|action| kind(action));
+        let action = action.expect("the record keeps the action open");
+        (action.clone(), record.bound(action))
+    };
+    let laying = |record: &Record| bound(record, |action| matches!(action, Open::Lay { .. }));
+    let installing = |record: &Record| bound(record, |a| matches!(a, Open::Install { .. }));
+    let installed = |moving: Record, version, seconds| {
+        let ended = Acted::Completed(application());
+        let returned = Event::Installed { version, ended };
+        record::task(moving, vec![returned], at(seconds))
+    };
+    let moved = |from: Record, to, expect, seconds| {
+        let moving = record::task(from, vec![transfer(to, expect)], at(seconds));
+        let version = expect + 1;
+        assert_eq!(installing(&moving), (Open::Install { version }, deadline));
+        installed(moving, version, seconds + 1)
+    };
+    let handing = record::task(accepted(), Vec::new(), at(DUTY_SECONDS));
+    assert_eq!(
+        installing(&handing),
+        (Open::Install { version: 2 }, deadline)
+    );
+    let handed = installed(handing, 2, DUTY_SECONDS + 1);
+    let layings = [
+        (accepted(), lay(OWNER, 1), duty),
+        (moved(accepted(), STRANGER, 1, 5), lay(STRANGER, 2), duty),
+        (
+            moved(accepted(), SUCCESSOR, 1, 5),
+            lay(SUCCESSOR, 2),
+            deadline,
+        ),
+        (handed.clone(), lay(SUCCESSOR, 2), deadline),
+        (
+            moved(handed.clone(), STRANGER, 2, DUTY_SECONDS + 2),
+            lay(STRANGER, 3),
+            deadline,
+        ),
+        (
+            moved(handed, OWNER, 2, DUTY_SECONDS + 2),
+            lay(OWNER, 3),
+            deadline,
+        ),
+    ];
+    for (record, action, due) in layings {
+        assert_eq!(laying(&record), (action, due));
+    }
+
+    let applying = record::transition(accepted(), &answer(OWNER), at(1));
+    let applied = Event::Applied {
+        version: 1,
+        ended: Acted::Completed(application()),
+    };
+    let verifying = record::task(applying.clone(), vec![applied], at(2));
+    let passed = Event::Verified {
+        version: 1,
+        ended: Ok(reading("attempt-1")),
+    };
+    let replying = record::task(verifying.clone(), vec![passed], at(3));
+    let stages = [
+        (unassigned(), Open::Resolve, deadline),
+        (applying, Open::Apply { version: 1 }, deadline),
+        (verifying, Open::Verify { version: 1 }, deadline),
+    ];
+    for (record, action, due) in stages {
+        assert_eq!(record.bound(&action), due, "{action:?}");
+        assert!(record::open(&record).contains(&action), "{action:?}");
+    }
+    let (reply, unbound) = bound(&replying, |action| matches!(action, Open::Reply { .. }));
+    assert_eq!(unbound, None, "{reply:?}");
+    for action in record::open(&accepted()) {
+        if !matches!(action, Open::Lay { .. }) {
+            assert_eq!(accepted().bound(&action), None, "{action:?}");
+        }
     }
 }
