@@ -5,6 +5,17 @@
 GitHub Issues in `ahrav/factory-runtime`. Every command below carries
 `-R ahrav/factory-runtime`.
 
+## The User
+
+In this file "the user" is the repository's owner, who holds the repository
+and is never an agent run, or a party to whom the owner has delegated what a
+step asks of the user: its approval, its answer or its confirmation. A
+delegated party never approves a change of the tracker that it wrote.
+Starting a run, or being started, makes no agent run the user. A delegation
+is the owner's to make, by name or by a rule for choosing the party, and
+holds no wider than the owner made it; no agent makes itself or another run
+the user.
+
 ## Read Operations
 
 Read an issue or spec, including comments:

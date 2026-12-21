@@ -9,11 +9,15 @@
 # of dashboard.lock beside them, which the kernel releases once no process of its holder holds
 # the file open, so a killed holder leaves no lock behind. Under that lock it compares the
 # instruction's version with the stored one: a lower one ends it at status 3, with evidence of
-# both versions, and leaves the target and the stored version as they were. Else it stores a
-# higher version, and syncs the stored file and its name in the target directory, a failed sync
-# failing the applier; an install then ends at status 0, and an application appends the line
+# both versions, and leaves the target and the stored version as they were. Else, for a version
+# above 0, it writes the version anew in a file of its own, renames it onto <id>.authority, and
+# syncs that file and its
+# name in the target directory, a failed write, rename or sync failing the applier; an install
+# then ends at status 0, and an application appends the line
 # "- <change> (request <id>)" to dashboard.md unless a line that ends with "(request <id>)"
-# stands there already, so applying twice changes the target once, and ends at status 0.
+# stands there already, so applying twice changes the target once, and ends at status 0. The
+# names dashboard.lock, <id>.authority and those that begin .authority-stage. in the target
+# directory are the applier's own: no request, result or record's file may take one.
 #
 # An instruction that names no request, target or version, a request id outside ASCII letters,
 # digits, - and _, a version that is no whole number of at most 18 digits, a target with no
@@ -83,13 +87,18 @@ if [ "$authority" -lt "$stored" ]; then
         "$id" "$authority" "$stored" >"$evidence"
     exit 3
 fi
-if [ "$authority" -gt "$stored" ]; then
-    # dd writes and syncs the new file through one descriptor, and ends above 0 where the sync
-    # fails.
-    printf '%s\n' "$authority" | dd of="$store_file.new" conv=fsync status=none
-    mv -f "$store_file.new" "$store_file"
+if [ "$authority" -gt 0 ]; then
+    # Each admitted run writes the version anew, in a file that mktemp makes for it alone, and
+    # renames that file onto the stored file's own name: the run's syncs cover a write it made,
+    # and no file this run did not make is written or moved. dd writes and syncs the new file
+    # through one descriptor, and ends above 0 where the sync fails.
+    staged=$(mktemp "$target/.authority-stage.XXXXXXXX")
+    trap 'rm -f -- "$staged"' EXIT
+    printf '%s\n' "$authority" | dd of="$staged" conv=fsync status=none
+    mv -fT -- "$staged" "$store_file"
+    trap - EXIT
+    sync "$store_file" "$target"
 fi
-[ ! -e "$store_file" ] || sync "$store_file" "$target"
 
 if [ -z "$change" ]; then
     printf '# Install\n\nThe target holds version %s for request %s.\n' "$authority" "$id" >"$evidence"

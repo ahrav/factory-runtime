@@ -1,0 +1,233 @@
+//! What reaches the driver in one workflow task. The first increment's cases send each answer
+//! into a task of its own, and none lets an answer meet a timer that fired, so they pass a driver
+//! that keeps one answer of a task, one that hands a task's answers to the record ahead of its
+//! timers or with the time of an earlier task, and one that starts again what it started or
+//! cancels what the record no longer names. Each case here withholds or stops the worker, so that
+//! the server holds several events for the next task.
+
+use super::*;
+
+/// The update's history as the server holds it.
+async fn history(case: &Case, id: &str) -> Vec<HistoryEvent> {
+    case.client
+        .get_workflow_handle::<DashboardUpdate>(id)
+        .fetch_history(WorkflowFetchHistoryOptions::default())
+        .into_events()
+        .await
+        .expect("read the workflow's history")
+}
+
+fn count(events: &[HistoryEvent], kind: EventType) -> usize {
+    let of_kind = |event: &&HistoryEvent| event.event_type() == kind;
+    events.iter().filter(of_kind).count()
+}
+
+/// The options of each start of `activity` in the history: the seconds one attempt may run, and
+/// the attempts it has.
+fn starts(events: &[HistoryEvent], activity: &str) -> Vec<(Option<i64>, Option<i32>)> {
+    let options = |event: &HistoryEvent| match &event.attributes {
+        Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled))
+            if schedules(event, activity) =>
+        {
+            let seconds = scheduled.start_to_close_timeout.as_ref().map(|t| t.seconds);
+            let attempts = scheduled.retry_policy.as_ref().map(|p| p.maximum_attempts);
+            Some((seconds, attempts))
+        }
+        _ => None,
+    };
+    events.iter().filter_map(options).collect()
+}
+
+/// Waits until the worker has read the end of the owner's laying and the history ends on a
+/// completed task, so that the worker holds no task, then stops the worker by SIGTERM and waits
+/// for its end. The case fails where either comes behind `until`.
+async fn stop_idle_worker(case: &mut Case, id: &str, until: Instant) {
+    case.accepted(id, until).await;
+    loop {
+        let events = history(case, id).await;
+        let last = events.last().map(HistoryEvent::event_type);
+        let laid = count(&events, EventType::ActivityTaskCompleted) > 0;
+        if laid && last == Some(EventType::WorkflowTaskCompleted) {
+            break;
+        }
+        assert!(Instant::now() < until, "the worker read no laying in time");
+        tokio::time::sleep(POLL).await;
+    }
+    let mut worker = case.worker.take().expect("the case's worker");
+    worker.terminate();
+    let ended = worker.wait(until).await;
+    assert!(ended.success(), "the worker ended with {ended}");
+}
+
+/// Waits for the update's history to hold `timers` fired timers, and fails the case where it
+/// does not at `until`. With the worker stopped, no task has read them.
+async fn fired(case: &Case, id: &str, timers: usize, until: Instant) {
+    while count(&history(case, id).await, EventType::TimerFired) < timers {
+        assert!(
+            Instant::now() < until,
+            "{timers} timers did not fire in time"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// Whether one task holds the answer and the timer that fired last: no task started between the
+/// history's last signal and its last fired timer.
+fn answer_and_timer_in_one_task(events: &[HistoryEvent]) -> bool {
+    let last = |kind| {
+        let of_kind = |event: &HistoryEvent| event.event_type() == kind;
+        events.iter().rposition(of_kind).expect("the event's kind")
+    };
+    let fired = last(EventType::TimerFired);
+    let answered = last(EventType::WorkflowExecutionSignaled);
+    count(
+        &events[fired.min(answered)..fired.max(answered)],
+        EventType::WorkflowTaskStarted,
+    ) == 0
+}
+
+/// Three answers wait with the start, the owner's between a stranger's and the successor's, and
+/// the worker starts ahead of the duty's deadline. The first is the holder's alone among them, so
+/// the update completes in the owner's name, with the owner's instruction laid in that first
+/// task; the record names two timers and four activities on the way, and the history starts each
+/// once, each activity under the options the first increment gave it: 60 seconds an attempt, one
+/// attempt of the application and three of the others. Rejects a driver that keeps the first or
+/// the last answer of a task, one whose signal hands its answer to the record ahead of the
+/// record's first actions, which lays no instruction, one that starts a named action again in a
+/// later step, one that cancels the duty's timer in the task that started it, which leaves one
+/// timer in the history, and an activity started under another bound or count of attempts.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn the_owners_answer_among_three_in_the_first_task_counts_and_each_action_starts_once() {
+    let id = "three-answers";
+    let mut case = Case::without_worker(Some(&request(id, 20, 60)), None).await;
+    let (duty, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.accepted(id, until).await;
+    for name in ["noor", "ada", "lin"] {
+        assert!(case.answer(id, name, until).await.success());
+    }
+    assert!(
+        started.elapsed() < duty,
+        "the answers went out behind the duty's deadline"
+    );
+    case.start_worker();
+    let status = request.wait(until).await;
+
+    assert!(status.success(), "request ended with {status}");
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some("ada"));
+    assert_eq!(case.assignments(), ["ada/three-answers.md"]);
+    let events = history(&case, id).await;
+    let first_task = events
+        .iter()
+        .position(|event| event.event_type() == EventType::WorkflowTaskStarted)
+        .expect("the history holds a task");
+    let waited = count(&events[..first_task], EventType::WorkflowExecutionSignaled);
+    assert_eq!(waited, 3, "an answer came behind the first task's start");
+    let timers = count(&events, EventType::TimerStarted);
+    assert_eq!(
+        timers, 2,
+        "the two deadlines' timers did not start once each"
+    );
+    let once = [
+        (ActivityDefinition::name(&Activities::assign), 3),
+        (ActivityDefinition::name(&Activities::apply), 1),
+        (ActivityDefinition::name(&Activities::verify), 3),
+        (ActivityDefinition::name(&Activities::reply), 3),
+    ];
+    for (activity, attempts) in once {
+        assert_eq!(
+            starts(&events, activity),
+            [(Some(60), Some(attempts))],
+            "{activity} did not start once under its options"
+        );
+    }
+}
+
+/// The owner's answer in the task of the duty's timer: the worker is stopped behind the owner's
+/// instruction, the owner answers ahead of the duty's deadline with no worker, the duty's timer
+/// fires, and a second worker's first task holds the answer and the fired timer. The answer
+/// counts for nothing: no application starts behind it, the successor's instruction is laid, and
+/// the successor's answer completes the update, with the request's timer left to run behind the
+/// result. Rejects a driver that hands a task's events to the record with the time of the task
+/// that began the wait, which takes the owner's answer, one that reads the worker's clock, whose
+/// second worker completes no task, and one that cancels a timer once the record names it no
+/// longer.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn the_owners_answer_in_the_task_of_the_fired_duty_timer_counts_for_nothing() {
+    let id = "answer-at-handoff";
+    let mut case = Case::new(Some(&request(id, 4, 30)), None).await;
+    let (duty, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    stop_idle_worker(&mut case, id, started + duty).await;
+    assert!(case.answer(id, "ada", until).await.success());
+    assert!(
+        started.elapsed() < duty,
+        "the owner's answer went out behind the duty's deadline"
+    );
+    fired(&case, id, 1, until).await;
+    case.start_worker();
+    assert!(
+        !case.applied_by_signal(id, 1, until).await,
+        "the owner's answer in the task of the duty's timer started a stage"
+    );
+    assert!(
+        answer_and_timer_in_one_task(&history(&case, id).await),
+        "the owner's answer and the duty's timer reached two tasks"
+    );
+    case.wait_for("assignments/lin/answer-at-handoff.md", until)
+        .await;
+    assert!(case.answer(id, "lin", until).await.success());
+    let status = request.wait(until).await;
+
+    assert!(status.success(), "request ended with {status}");
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some("lin"));
+    let cancelled = count(&history(&case, id).await, EventType::TimerCanceled);
+    assert_eq!(cancelled, 0, "the driver cancelled a timer it had started");
+}
+
+/// The holder's answer in the task of the request's timer: the worker is stopped behind the
+/// owner's instruction, both timers fire with no worker, the successor answers, and a second
+/// worker's first task holds the fired timers and the answer. The answer counts for nothing: the
+/// update fails at its assignment in no name, and no application starts. Rejects a driver that
+/// hands a task's answers to the record in a step of their own, ahead of the timers of that
+/// task, which fails the update at `application` in the successor's name behind a started
+/// applier.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_answer_in_the_task_of_the_fired_request_timer_fails_the_assignment() {
+    let id = "answer-at-deadline";
+    let mut case = Case::new(Some(&request(id, 2, 4)), None).await;
+    let (duty, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline + duty;
+
+    stop_idle_worker(&mut case, id, until).await;
+    fired(&case, id, 2, until).await;
+    assert!(case.answer(id, "lin", until).await.success());
+    case.start_worker();
+    let status = request.wait(until).await;
+
+    assert!(!status.success(), "request ended with {status}");
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
+    assert_eq!(result.answered_by, None);
+    assert!(
+        !case.path("runs").exists(),
+        "the answer in the deadline's task started a stage"
+    );
+    assert_eq!(case.dashboard(), DASHBOARD);
+    assert!(
+        answer_and_timer_in_one_task(&history(&case, id).await),
+        "the answer and the request's timer reached two tasks"
+    );
+}

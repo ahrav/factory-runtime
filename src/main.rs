@@ -1,7 +1,10 @@
 //! The binary `factory-runtime`: the worker, the request, the answer, the transfer and the record
 //! of one dashboard update.
 
-use std::fs;
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -21,6 +24,7 @@ use temporalio_common::data_converters::RawValue;
 use temporalio_common::protos::temporal::api::common::v1::Payload;
 use temporalio_common::worker::WorkerDeploymentOptions;
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
+use tokio::signal::unix::{signal, Signal, SignalKind};
 
 /// A working value: how long `record` waits for a worker to answer its query.
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
@@ -39,12 +43,13 @@ The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPAC
 command of the worker is split into words at blank space and started with no shell. Each run of
 the applier or the verifier is one attempt of up to 60 seconds with a heartbeat each second and
 a heartbeat timeout of 3 seconds, and the update counts up to 3 runs of each under an authority
-version; a run that outlives its attempt keeps running, and the runtime stops no process. Behind
-an application whose end the update did not see, the verifier reads the target before anything
-else runs on it, so the applier runs again only behind a read that found the change absent.
-`transfer` ends at 0 where the record took the next version and its holder, at 1 where the
-update refused it, and at 3 where no outcome came in 15 seconds. `record` writes the update's
-record as a worker returns it, and waits up to 15 seconds for one.";
+version; the worker kills the process group of a run that reaches its 60 seconds. Behind an
+application whose end the update did not see, the verifier reads the target before anything
+else runs on it, so the applier runs again only behind a read that found the change absent. On
+SIGTERM or SIGINT the worker takes no new task, waits for its running activities and ends at
+status 0. `transfer` ends at 0 where the record took the next version and its holder, at 1
+where the update refused it, and at 3 where no outcome came in 15 seconds. `record` writes the
+update's record as a worker returns it, and waits up to 15 seconds for one.";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -83,13 +88,23 @@ async fn main() -> ExitCode {
     }
 }
 
-/// Registers the workflow and its activities on the task queue and runs until it is
-/// terminated. Where the namespace is missing it ends with the worker's message: the runtime
-/// creates no namespace.
+/// Registers the workflow and its activities on the task queue and runs until SIGTERM or SIGINT
+/// reaches it. It then polls for no new task, waits for the activities it runs, each of which
+/// ends inside its attempt's timeout, reports them and ends at status 0, so a stopped worker
+/// loses the outcome of no command it started. Where the namespace is missing it ends with the
+/// worker's message: the runtime creates no namespace.
 async fn worker(apply: &str, verify: &str) -> Result<ExitCode, String> {
     let apply = words("--apply", apply)?;
     let verify = words("--verify", verify)?;
     let client = connect().await?;
+    let mut terminate = stop_signal(SignalKind::terminate())?;
+    let mut interrupt = stop_signal(SignalKind::interrupt())?;
+    let stop = async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    };
     let runtime = Runtime::from_current_tokio(Default::default())
         .map_err(|e| format!("no worker runtime: {e}"))?;
     let options = WorkerOptions::new(TASK_QUEUE)
@@ -103,13 +118,17 @@ async fn worker(apply: &str, verify: &str) -> Result<ExitCode, String> {
             env!("CARGO_PKG_VERSION").to_owned(),
         ))
         .build();
-    let mut worker =
-        Worker::new(&runtime, client, options).map_err(|e| format!("no worker: {e}"))?;
-    worker
-        .run()
+    Worker::new(&runtime, client, options)
+        .map_err(|e| format!("no worker: {e}"))?
+        .run_until(stop)
         .await
         .map_err(|e| format!("the worker stopped: {e}"))?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Takes the signal `kind` from its default, which ends the process at once.
+fn stop_signal(kind: SignalKind) -> Result<Signal, String> {
+    signal(kind).map_err(|e| format!("no handler of a stop signal: {e}"))
 }
 
 /// `request` reads the file once, holds its paths to the runtime's directories and rejects an
@@ -259,16 +278,12 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
 }
 
 /// Writes the record of the request `id`, as a query of its workflow returns it, whole at `out`:
-/// to a new file beside `out`, which a rename puts in the place of any file standing there.
+/// to a new file beside `out`, which is linked at `out` where nothing stood there, and renamed
+/// over the file that stood there otherwise.
 /// Where the server knows no such id, where no worker answers within `RECORD_TIMEOUT`, or where
 /// the update refused its request, it ends above status 0 and writes nothing.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
-    let mut staged = out
-        .file_name()
-        .ok_or("the --out path names no file")?
-        .to_owned();
-    staged.push(format!(".{}.tmp", std::process::id()));
-    let staged = out.with_file_name(staged);
+    let name = out.file_name().ok_or("the --out path names no file")?;
     let client = connect().await?;
     let handle = client.get_workflow_handle::<DashboardUpdate>(id);
     let query = handle.query(DashboardUpdate::record, (), WorkflowQueryOptions::default());
@@ -276,13 +291,106 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
         .await
         .map_err(|_| format!("no worker gave the record of request {id} in {RECORD_TIMEOUT:?}"))?
         .map_err(|e| format!("no record of request {id}: {e}"))?;
-    let written = fs::write(&staged, text)
+    replace(out, name, &text).map(|()| ExitCode::SUCCESS)
+}
+
+/// How many lookups [`replace`] makes of `out`, where an entry comes to stand behind each.
+const TRIES: usize = 3;
+
+/// Writes `text` to a file it creates beside `out`, under the first free name
+/// `<name>.<pid>-<n>.tmp`, and renames that file over `out`, or links it at `out` where nothing
+/// stood there at the lookup; where an entry stands there by then, the staged file goes and the
+/// lookup runs again, `TRIES` times at most, with nothing replaced. An entry at a staging name
+/// stays as it is, and a failed write or rename removes only the file this call created.
+/// Where a file stands at `out`, or a link to one, the new file is created owner-only and given
+/// that file's access bits ahead of the write, by [`carry`], and a link is itself replaced; where
+/// nothing stands there, the caller's umask decides. An entry that is no regular file, such as a
+/// directory or a socket, is refused.
+fn replace(out: &Path, name: &OsStr, text: &str) -> Result<(), String> {
+    for _ in 0..TRIES {
+        if publish(out, name, text)? {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "{}: an entry came to stand there behind each of {TRIES} lookups; nothing was replaced",
+        out.display()
+    ))
+}
+
+/// One try of [`replace`]: `false` where an entry came to stand at `out` behind its lookup.
+fn publish(out: &Path, name: &OsStr, text: &str) -> Result<bool, String> {
+    let kept = match fs::metadata(out) {
+        Ok(meta) if meta.is_file() => Some(meta),
+        Ok(_) => return Err(format!("{}: no regular file", out.display())),
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("{}: {e}", out.display())),
+        Err(_) => None,
+    };
+    let (staged, mut file) = (0..)
+        .find_map(|n: u64| {
+            let mut staged = name.to_owned();
+            staged.push(format!(".{}-{n}.tmp", std::process::id()));
+            let staged = out.with_file_name(staged);
+            let mut options = File::options();
+            options.write(true).create_new(true);
+            if kept.is_some() {
+                options.mode(0o600);
+            }
+            match options.open(&staged) {
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => None,
+                created => Some(
+                    created
+                        .map(|file| (staged.clone(), file))
+                        .map_err(|e| (staged, e)),
+                ),
+            }
+        })
+        .expect("some staging name is free")
+        .map_err(|(staged, e)| format!("{}: {e}", staged.display()))?;
+    #[cfg(test)]
+    tests::rival(out);
+    let renamed = kept.is_some();
+    let written = kept
+        .map_or(Ok(()), |kept| carry(&file, &kept))
+        .and_then(|()| file.write_all(text.as_bytes()))
         .map_err(|e| format!("{}: {e}", staged.display()))
-        .and_then(|()| fs::rename(&staged, out).map_err(|e| format!("{}: {e}", out.display())));
-    if written.is_err() {
+        .and_then(|()| {
+            let published = if renamed {
+                fs::rename(&staged, out)
+            } else {
+                fs::hard_link(&staged, out)
+            };
+            match published {
+                Err(e) if !renamed && e.kind() == ErrorKind::AlreadyExists => Ok(false),
+                published => published.map(|()| true),
+            }
+            .map_err(|e| format!("{}: {e}", out.display()))
+        });
+    if !renamed || written.is_err() {
         let _ = fs::remove_file(&staged);
     }
-    written.map(|()| ExitCode::SUCCESS)
+    written
+}
+
+/// Gives the staged `file` the access bits of `kept`, the file it replaces, and its group where
+/// the caller may give it; where the group stays another, that group has no more access than
+/// others have. Set-ID and sticky bits are left off, and an ACL is not carried.
+fn carry(file: &File, kept: &fs::Metadata) -> std::io::Result<()> {
+    if file.metadata()?.gid() != kept.gid() {
+        let _ = std::os::unix::fs::fchown(file, None, Some(kept.gid()));
+    }
+    let carried = file.metadata()?.gid() == kept.gid();
+    file.set_permissions(fs::Permissions::from_mode(access(kept.mode(), carried)))
+}
+
+/// The access bits of `mode`, its group's held to its others' where its group is not `carried`.
+fn access(mode: u32, carried: bool) -> u32 {
+    let bits = mode & 0o777;
+    if carried {
+        bits
+    } else {
+        bits & (!0o070 | bits << 3)
+    }
 }
 
 async fn connect() -> Result<Client, String> {
@@ -305,4 +413,146 @@ fn words(flag: &str, command: &str) -> Result<Vec<String>, String> {
         return Err(format!("the command of {flag} holds no word"));
     }
     Ok(words)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local!(static RIVAL: Cell<Option<u32>> = const { Cell::new(None) });
+
+    /// Lays another call's record at `out`, at the mode a test set for it, once.
+    pub(super) fn rival(out: &Path) {
+        if let Some(mode) = RIVAL.take() {
+            fs::write(out, "another record\n").unwrap();
+            fs::set_permissions(out, fs::Permissions::from_mode(mode)).unwrap();
+        }
+    }
+
+    /// Where another call's record comes to stand at `out` between this call's lookup, which saw
+    /// none, and its publication, the output keeps that first record's mode and holds one whole
+    /// record: for a first record of mode 400, owner-only and narrower than any usual umask gives,
+    /// and for one of mode 666, wider than any umask but 000 gives; with no such record, the mode
+    /// is a new file's at the umask. Rejects a rename over the record that came to stand, at this
+    /// call's umask (round 2's panel finding C6).
+    #[test]
+    fn replace_keeps_the_mode_of_a_record_that_came_to_stand_after_the_lookup() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-race-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let out = dir.join("record.json");
+        fs::write(&out, "").unwrap();
+        let umask = fs::metadata(&out).unwrap().mode() & 0o7777;
+        fs::remove_file(&out).unwrap();
+        let found = [Some(0o400), Some(0o666), None].map(|mode| {
+            RIVAL.set(mode);
+            replace(&out, OsStr::new("record.json"), "{}\n").unwrap();
+            let (meta, written) = (fs::metadata(&out).unwrap(), fs::read_to_string(&out));
+            let count = fs::read_dir(&dir).unwrap().count();
+            fs::remove_file(&out).unwrap();
+            (meta.mode() & 0o7777, written.unwrap(), count)
+        });
+        fs::remove_dir_all(&dir).unwrap();
+        for ((mode, written, count), first) in found.into_iter().zip([0o400, 0o666, umask]) {
+            assert_eq!(mode, first);
+            assert!(["{}\n", "another record\n"].contains(&written.as_str()));
+            assert_eq!(count, 1, "no staging file stays");
+        }
+    }
+
+    /// Files that stand at the first two staging names, the process's own, stay as they were, and
+    /// the record replaces the file at `out`. Rejects a staging write that truncates or renames
+    /// a file it did not create (panel finding C1).
+    #[test]
+    fn replace_leaves_an_entry_at_a_staging_name_alone() {
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-replace-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let out = dir.join("record.json");
+        fs::write(&out, "an earlier record\n").unwrap();
+        let pid = std::process::id();
+        let standing = [
+            format!("record.json.{pid}.tmp"),
+            format!("record.json.{pid}-0.tmp"),
+        ];
+        for name in &standing {
+            fs::write(dir.join(name), "a file of another writer\n").unwrap();
+        }
+        replace(&out, OsStr::new("record.json"), "{}\n").unwrap();
+        let kept: Vec<String> = standing
+            .iter()
+            .map(|name| fs::read_to_string(dir.join(name)).unwrap())
+            .collect();
+        let written = fs::read_to_string(&out).unwrap();
+        let count = fs::read_dir(&dir).unwrap().count();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(written, "{}\n");
+        assert_eq!(kept, ["a file of another writer\n"; 2]);
+        assert_eq!(count, 3, "the staging file of this call is gone");
+    }
+
+    /// The record that replaces an owner-only file at `out` stays owner-only. Rejects a new file
+    /// left at the caller's umask, which no usual umask makes read-only for its owner alone
+    /// (panel finding C3).
+    #[test]
+    fn replace_keeps_the_permission_bits_of_the_file_it_replaces() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-mode-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let out = dir.join("record.json");
+        fs::write(&out, "an earlier record\n").unwrap();
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o400)).unwrap();
+        replace(&out, OsStr::new("record.json"), "{}\n").unwrap();
+        let mode = fs::metadata(&out).unwrap().permissions().mode() & 0o7777;
+        let written = fs::read_to_string(&out).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(written, "{}\n");
+        assert_eq!(mode, 0o400);
+    }
+
+    /// A link at `out` to an owner-only record is replaced by a file of its target's bits, and
+    /// a socket at `out` is refused and stays. Rejects a link or a special file taken for no file
+    /// and replaced at the caller's umask (round 2's panel finding C5).
+    #[test]
+    fn replace_takes_a_link_s_target_bits_and_refuses_a_special_file() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-link-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let (target, out) = (dir.join("kept.json"), dir.join("record.json"));
+        fs::write(&target, "an earlier record\n").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o400)).unwrap();
+        std::os::unix::fs::symlink(&target, &out).unwrap();
+        replace(&out, OsStr::new("record.json"), "{}\n").unwrap();
+        let meta = fs::symlink_metadata(&out).unwrap();
+        let kept = fs::read_to_string(&target).unwrap();
+        let socket = dir.join("socket");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let refused = replace(&socket, OsStr::new("socket"), "{}\n");
+        let stays = fs::symlink_metadata(&socket).unwrap().file_type();
+        let count = fs::read_dir(&dir).unwrap().count();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(meta.is_file());
+        assert_eq!(meta.permissions().mode() & 0o7777, 0o400);
+        assert_eq!(kept, "an earlier record\n");
+        assert!(refused.is_err());
+        assert!(std::os::unix::fs::FileTypeExt::is_socket(&stays));
+        assert_eq!(count, 3, "no staging file stays");
+    }
+
+    /// A replaced file of mode 1640 comes back 0640 in its group, and a group that cannot be
+    /// carried gets no more than others, by hand: 640 to 600, 674 to 644. Rejects a mode copied
+    /// whole, its sticky bit with it, or group bits kept for another group (round 2's C3).
+    #[test]
+    fn replace_carries_access_bits_alone_and_a_group_no_wider() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-bits-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let out = dir.join("record.json");
+        fs::write(&out, "an earlier record\n").unwrap();
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o1640)).unwrap();
+        let group = fs::metadata(&out).unwrap().gid();
+        replace(&out, OsStr::new("record.json"), "{}\n").unwrap();
+        let meta = fs::metadata(&out).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((meta.mode() & 0o7777, meta.gid()), (0o640, group));
+        assert_eq!([access(0o640, false), access(0o674, false)], [0o600, 0o644]);
+        assert_eq!(access(0o2664, true), 0o664);
+    }
 }

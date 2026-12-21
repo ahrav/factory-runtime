@@ -18,7 +18,9 @@
 //! the target by the applier's command ahead of anything else under it. Until that install has
 //! returned the duty is moving: no instruction is laid, no answer counts and nothing else
 //! starts under the version. A refusal at the target ends its entry `refused` and is never
-//! retried; one under the present version fails its stage.
+//! retried; one under the present version fails its stage. An install whose attempts are spent
+//! leaves the duty moving, with nothing started under its version, until the request's deadline
+//! fails it, unless a transfer or the handoff takes a further version first.
 //!
 //! Each install, application and read of the verifier is one entry of the record, one engine
 //! attempt, and the record counts them (D5): [`ATTEMPTS`] of each kind under a version, a read
@@ -34,13 +36,15 @@
 //! fix the result. A result that failed at the application or the verification states the
 //! effect the read gave, or `unread` (D6).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize, Serializer};
+use serde_json::value::RawValue;
 
 use super::format::{check_id, rfc3339, VERSION};
-use super::request::{APPLY, INSTALL, VERIFY};
+use super::request::{APPLY, INSTALL, MAX_NAME_BYTES, VERIFY};
 use super::{Effect, Request, RequestFile, Stage, UpdateResult};
 
 /// How an update ended: the evidence of the verifier's read that completed it, or the failed
@@ -162,28 +166,38 @@ pub enum Event {
 }
 
 impl Event {
-    /// The answer that the JSON value `input` carries: an object with a string `name` and,
-    /// where it holds one, a whole-number `authority` answers in that name; any other value,
-    /// an unknown field aside, is an answer in nobody's name.
-    pub fn answer_of(input: &serde_json::Value) -> Event {
-        let authority = input.get("authority").map(serde_json::Value::as_u64);
-        let name = input.get("name").and_then(|name| name.as_str());
+    /// The answer that the JSON text `input` carries: an object with a string `name` and, where
+    /// it holds one, a whole-number `authority` answers in that name. The two known fields alone
+    /// are read, so another field of any JSON value is passed over; any other input is an answer
+    /// in nobody's name.
+    pub fn answer_of(input: &[u8]) -> Event {
+        type Fields = BTreeMap<String, Box<RawValue>>;
+        let fields = serde_json::from_slice::<Fields>(input).unwrap_or_default();
+        let field = |key: &str| {
+            let raw = fields.get(key)?;
+            Some(serde_json::from_str::<serde_json::Value>(raw.get()).ok())
+        };
+        let authority = field("authority").map(|value| value.as_ref().and_then(|v| v.as_u64()));
+        let name = field("name").flatten();
+        let name = name.as_ref().and_then(|name| name.as_str());
         let name = name.filter(|_| authority != Some(None)).map(str::to_owned);
         let authority = authority.flatten().filter(|_| name.is_some());
         Event::Answer { name, authority }
     }
 
     /// The place of an event among the events of one workflow task, which [`task`] applies in
-    /// this order, behind the deadlines that the task's time reaches: the answers, the transfers,
-    /// each in the order of its arrival, then the ends of what the record keeps open. The
-    /// workflow judges each answer and transfer in its handler, in the order the engine hands
-    /// them over, and the ends behind them, which is this order where the engine hands a task's
-    /// answers over ahead of its transfers.
+    /// this order: the end of a laying that stands, ahead of the deadlines that the task's time
+    /// reaches, so the record lists that instruction and the control is unchanged; then behind
+    /// those deadlines the answers, the transfers, each in the order of its arrival, and the other
+    /// ends of what the record keeps open. The workflow judges each answer and transfer in its
+    /// handler, in the order the engine hands them over, and the ends behind them, which is this
+    /// order where the engine hands a task's answers over ahead of its transfers.
     fn place(&self) -> u8 {
         match self {
-            Event::Answer { .. } => 0,
-            Event::Transfer { .. } => 1,
-            _ => 2,
+            Event::Laid { ok: true, .. } => 0,
+            Event::Answer { .. } => 1,
+            Event::Transfer { .. } => 2,
+            _ => 3,
         }
     }
 }
@@ -341,11 +355,20 @@ pub struct Record {
     duty_read: bool,
     /// The name whose answer counted last, once one did.
     answered_by: Option<String>,
+    /// The laying the record last stopped naming ahead of its end, with the moment of the task
+    /// that stopped naming it: its end in that same task, which the workflow reads behind the
+    /// task's messages, still lists its instruction, as a laying that stands is read first.
+    unnamed: Option<(String, u64, SystemTime)>,
+    /// The moment of the task whose step named the present holder's laying: the acceptance, or
+    /// the return of the present version's install.
+    named_since: SystemTime,
     /// The stage that is open; none once the result is fixed.
     opened: Option<Opened>,
     /// Each stage that ended, with the moment it ended, in the order of the stages.
     ends: Vec<(Stage, SystemTime)>,
-    /// Each instruction that stands, in the order of the layings' ends.
+    /// Each instruction that stands, in the order of the layings' ends. A laying whose end
+    /// reaches the record behind the answer that counted in an earlier task, or behind the
+    /// handoff, is left to run as an action the record no longer names, and stands in no entry.
     instructions: Vec<Instruction>,
     /// Each answer read, in the order of their reading.
     answers: Vec<Answer>,
@@ -377,6 +400,8 @@ impl Record {
             request,
             accepted_at,
             answered_by: None,
+            unnamed: None,
+            named_since: accepted_at,
             ends: Vec::new(),
             instructions: Vec::new(),
             answers: Vec::new(),
@@ -595,6 +620,7 @@ impl Record {
     /// application gives way to an assignment of `to`, an open assignment waits for the
     /// instruction of `to`, and an open verification reads again once the install returned.
     fn raise(&mut self, to: String, cause: &'static str, at: SystemTime) {
+        self.unname(at);
         match self.opened {
             Some(Opened::Application) => {
                 self.ends.push((Stage::Application, at));
@@ -651,6 +677,12 @@ impl Record {
             ))
         } else if Some(to) == self.holder.as_deref() {
             Some(format!("{to} holds the duty at version {version}"))
+        } else if to.len() > MAX_NAME_BYTES {
+            // The name becomes a directory of its instruction's path.
+            Some(format!(
+                "a name of {} bytes: expected at most {MAX_NAME_BYTES}",
+                to.len()
+            ))
         } else {
             check_id("to", to).err().map(|refused| refused.to_string())
         }
@@ -694,6 +726,7 @@ impl Record {
             (Some(_), ..) => Some("an answer counted already".to_owned()),
         };
         if reason.is_none() {
+            self.unname(at);
             self.answered_by = name.map(str::to_owned);
             self.ends.push((Stage::Assignment, at));
             self.opened = Some(Opened::Application);
@@ -710,6 +743,37 @@ impl Record {
             },
             reason,
         });
+    }
+
+    /// Keeps the laying the record names, where it names one and a task ahead of `at` named it,
+    /// as the one it stops naming at `at`, unless a step of the same task stopped naming another
+    /// first: that one was named at the task's start, so the workflow started it.
+    fn unname(&mut self, at: SystemTime) {
+        let earlier = matches!(self.unnamed, Some((.., t)) if t == at);
+        let started = self.named_since < at && !self.moving();
+        let laying = self.opened == Some(Opened::Assignment { laid: false });
+        if let (true, false, true, Some(holder)) = (laying, earlier, started, &self.holder) {
+            self.unnamed = Some((holder.clone(), self.version(), at));
+        }
+    }
+
+    /// Lists the instruction of `name` under `version`, whose laying ended at `at`.
+    fn list(&mut self, name: &str, version: u64, at: SystemTime) {
+        self.instructions.push(Instruction {
+            file: self.request.instruction(name),
+            to: name.to_owned(),
+            version,
+            at: Moment(at),
+        });
+    }
+
+    /// Whether a task at or behind the duty's deadline would hand the duty to the successor
+    /// ahead of its messages: the assignment is open, no task read that deadline, and another
+    /// than the successor holds the duty.
+    pub fn handoff_due(&self) -> bool {
+        matches!(self.opened, Some(Opened::Assignment { .. }))
+            && !self.duty_read
+            && self.holder.as_deref() != Some(&self.successor)
     }
 
     /// Opens an entry of `kind` at `at` under the holder and the present version.
@@ -778,6 +842,7 @@ impl Record {
     /// install, and the close's read fixes the result (E2). Else the result states what that
     /// read stated, or unread.
     fn fail(&mut self, at: SystemTime) {
+        self.unname(at);
         let stage = match &self.opened {
             Some(Opened::Assignment { .. }) if self.latest_apply().is_some() => Stage::Application,
             Some(opened) if self.running() => opened.stage(),
@@ -802,6 +867,7 @@ impl Record {
     /// Fixes the result at `at` and ends the stage that is open, where the duty was not closing;
     /// an entry still open ends `unknown`.
     fn fix(&mut self, ended: Ended, at: SystemTime) {
+        self.unname(at);
         if let Some(opened) = self.opened.take() {
             if !matches!(opened, Opened::Closing(_)) {
                 self.ends.push((opened.stage(), at));
@@ -834,6 +900,8 @@ impl Record {
                 }
                 if closing {
                     self.open_action("verify", at);
+                } else {
+                    self.named_since = at;
                 }
             }
             _ if closing => self.closed(Stated::Unread, at),
@@ -955,13 +1023,17 @@ struct Opening {
 }
 
 /// The record behind `event`, which reached it in a task at the workflow's time `at`, read behind
-/// the deadlines that `at` reaches. An answer is kept with its verdict; a refused one changes
-/// nothing else. A transfer that [`Record::refusal`] takes raises the version for its holder,
-/// and a refused one changes nothing. Any other event the record does not wait for leaves it
-/// equal: the end of a laying of another name or version than the one to lay, or one laid while
-/// the duty moves, the end of an entry that is not open, a timer, a second reply's end.
+/// the deadlines that `at` reaches; the end of a laying that stands is read ahead of them, which
+/// lists its instruction and changes no control. An answer is kept with its verdict; a refused
+/// one changes nothing else. A transfer that [`Record::refusal`] takes raises the version for its
+/// holder, and a refused one changes nothing. Any other event the record does not wait for
+/// leaves it equal: the end of a laying of another name or version than the one to lay, or one
+/// laid while the duty moves, the end of an entry that is not open, a timer, a second reply's
+/// end.
 pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
-    record.reckon(at);
+    if !matches!(event, Event::Laid { ok: true, .. }) {
+        record.reckon(at);
+    }
     let opened = record.opened.clone();
     match (opened, event) {
         (_, Event::Answer { name, authority }) => record.judge(name.as_deref(), *authority, at),
@@ -974,16 +1046,21 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
                 && !record.moving() =>
         {
             if *ok {
-                record.instructions.push(Instruction {
-                    file: record.request.instruction(name),
-                    to: name.clone(),
-                    version: *version,
-                    at: Moment(at),
-                });
+                record.list(name, *version, at);
                 record.opened = Some(Opened::Assignment { laid: true });
             } else {
                 record.fail(at);
             }
+        }
+        (
+            _,
+            Event::Laid {
+                name,
+                version,
+                ok: true,
+            },
+        ) if record.unnamed == Some((name.clone(), *version, at)) => {
+            record.list(name, *version, at);
         }
         (_, Event::Installed { number, ended }) => record.installed(*number, ended, at),
         (_, Event::Applied { number, ended }) => record.applied(*number, ended, at),
@@ -993,6 +1070,14 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
         }
         _ => {}
     }
+    // A laying ends once: its end, whichever, leaves no laying the record stopped naming.
+    if let Event::Laid { name, version, .. } = event {
+        let ended = |(n, v, t): &(String, u64, SystemTime)| n == name && v == version && *t == at;
+        if record.unnamed.as_ref().is_some_and(ended) {
+            record.unnamed = None;
+        }
+    }
+    record.reckon(at);
     record
 }
 
@@ -1055,14 +1140,14 @@ pub fn open(record: &Record) -> Vec<Open> {
 }
 
 /// The record behind the events of one workflow task, which reached it together at the
-/// workflow's time `at`: the deadlines that `at` reaches first, then each event through
-/// [`transition`] in the order [`Event`] writes for one task. So an answer or a stage's end in a
-/// task at or behind the request's deadline counts for nothing, an answer in a task at or behind
-/// the duty's deadline meets the handoff, and an end comes behind the answers and transfers.
-pub fn task(mut record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
-    record.reckon(at);
+/// workflow's time `at`: each event through [`transition`] in the order [`Event`] writes for one
+/// task, with the deadlines that `at` reaches read behind a laying that stands and ahead of the
+/// rest. So an answer or a stage's end in a task at or behind the request's deadline counts for
+/// nothing, an answer in a task at or behind the duty's deadline meets the handoff, and an end
+/// comes behind the answers and transfers.
+pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
     events.sort_by_key(Event::place);
-    events
-        .iter()
-        .fold(record, |record, event| transition(record, event, at))
+    let mut record = (events.iter()).fold(record, |record, event| transition(record, event, at));
+    record.reckon(at);
+    record
 }

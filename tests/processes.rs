@@ -5,10 +5,10 @@ mod common;
 
 use common::{example, TempDir};
 use factory_runtime::update::{
-    applier_instruction, assignment_instruction, install_instruction, run, verifier_instruction,
+    self, applier_instruction, assignment_instruction, install_instruction, verifier_instruction,
     Failure, Request, RunError,
 };
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -20,6 +20,23 @@ const DASHBOARD: &str = "# Dashboard\n\n- Show the open incidents (request earli
 
 /// The line the shipped request's change adds.
 const LINE: &str = "- Show the count of builds that passed this week (request dashboard-update-1)";
+
+/// A limit that no run of these tests reaches where the run is to end on its own.
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// The runner's `run` under [`LIMIT`].
+fn run<S: AsRef<OsStr>>(command: &[S], instruction: &str, dir: &Path) -> Result<PathBuf, RunError> {
+    update::run(command, instruction, dir, LIMIT)
+}
+
+/// Whether the process `pid` runs. One that has ended and waits for its parent to read its
+/// status does not.
+fn runs(pid: &str) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(") ")
+            .is_some_and(|(_, state)| !state.starts_with('Z'))
+    })
+}
 
 /// A temporary copy of the shipped request, beside a dashboard target written by hand.
 fn shipped_request() -> (TempDir, Request) {
@@ -321,15 +338,19 @@ fn verify_fails_over_a_target_that_holds_the_line_twice_or_without_the_change() 
 
 /// The verifier's two items, run through the runner: over a dashboard with the request's line,
 /// `- found: present` and the revision that `sha256sum` gives for the file; with no such line,
-/// `- found: absent` and status 1; with the line twice, a line of the request that is not the
-/// change, or a NUL byte in the request's line, status 1 and no finding. Rejects a revision that
-/// is not the file's checksum, and a finding stated for an unclear target.
+/// also where the marker stands inside a line or the dashboard holds no byte, `- found: absent`
+/// and status 1; with the line twice, a line of the request that is not the change, or a NUL
+/// byte in the request's line, status 1 and no finding. Rejects a revision that is not the
+/// file's checksum, a finding stated for an unclear target, and no finding where no line ends
+/// with the marker.
 #[test]
 fn the_verifier_states_the_dashboards_revision_and_what_it_found() {
     let other = "- Hide the builds (request dashboard-update-1)";
     let targets = [
         (format!("{DASHBOARD}{LINE}\n"), None, Some("present")),
         (DASHBOARD.to_owned(), Some(1), Some("absent")),
+        (format!("{DASHBOARD}{MID_LINE}\n"), Some(1), Some("absent")),
+        (String::new(), Some(1), Some("absent")),
         (format!("{DASHBOARD}{LINE}\n{LINE}\n"), Some(1), None),
         (format!("{DASHBOARD}{other}\n"), Some(1), None),
         // A NUL byte in the line of the request: a dashboard the verifier cannot read as text.
@@ -360,6 +381,39 @@ fn the_verifier_states_the_dashboards_revision_and_what_it_found() {
             .filter(|line| line.starts_with("- revision: ") || line.starts_with("- found: "))
             .collect();
         assert_eq!(items, expected, "{target:?}");
+    }
+}
+
+/// A relative `TMPDIR` that awk reads as an assignment, `x=y`, or that awk, cmp and rm read as
+/// an option, `-scratch`, leaves the verifier's scan and checksum on its copy of the dashboard,
+/// which holds the request's line, and the copy is removed. Rejects a copy handed to awk as an
+/// operand, which awk takes as `x=y/...` and reads nothing, so the verifier states `absent`, and a
+/// relative copy that rm takes as an option and leaves behind.
+#[test]
+fn a_relative_tmpdir_that_reads_as_an_assignment_leaves_the_scan_on_the_copy() {
+    for tmp in ["x=y", "-scratch"] {
+        let (dir, request) = shipped_request();
+        let path = dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{LINE}\n"));
+        fs::create_dir(dir.path().join(tmp)).unwrap();
+        let mut words: Vec<OsString> = vec!["env".into(), "-C".into(), dir.path().into()];
+        words.push(format!("TMPDIR={tmp}").into());
+        words.extend(script(&example("verify.sh")));
+        let evidence = run(
+            &words,
+            &verifier_instruction(&request),
+            &dir.path().join("verify"),
+        )
+        .expect("the verifier passes");
+        let text = fs::read_to_string(evidence).expect("read the verifier's evidence");
+        let sum = std::process::Command::new("sha256sum")
+            .arg(&path)
+            .output()
+            .expect("run sha256sum");
+        let sum = String::from_utf8(sum.stdout).expect("a checksum in UTF-8");
+        let items = format!("\n- revision: {}\n- found: present\n", &sum[..64]);
+        assert!(text.ends_with(&items), "{tmp}: {text}");
+        let left = fs::read_dir(dir.path().join(tmp)).unwrap().count();
+        assert_eq!(left, 0, "{tmp}: the copy stays");
     }
 }
 
@@ -1231,6 +1285,78 @@ fn a_request_under_version_1_is_admitted_beside_another_at_2() {
     assert_eq!(stored(&dir, b.id()).as_deref(), Some("1\n"));
 }
 
+/// The store writes no file it did not make: a caller's file at the name a fixed staging file
+/// would take, `<id>.authority.new`, keeps its bytes through an install and a second one under
+/// the same version (panel finding C1), and a directory at `<id>.authority` fails the install
+/// with no evidence and holds nothing of it (C61). Rejects a fixed staging name that is
+/// truncated and renamed, and a rename into a directory that stands at the stored name.
+#[test]
+fn the_store_writes_no_file_it_did_not_make() {
+    let (dir, request) = shipped_request();
+    let caller = dir.write("dashboard/dashboard-update-1.authority.new", "a result\n");
+    for stage in ["install", "install-again"] {
+        act(&dir, &install_instruction(&request, 2), stage).expect("the install passes");
+    }
+    assert_eq!(fs::read_to_string(&caller).unwrap(), "a result\n");
+    assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
+
+    let b = other_request(&dir, "dashboard-update-2");
+    let held = dir.path().join("dashboard/dashboard-update-2.authority");
+    let real_mv = on_path("mv");
+    let vars = [("HELD", held.as_path()), ("REAL_MV", real_mv.as_path())];
+    let make_dir = "#!/bin/sh\nmkdir \"$HELD\"\nexec \"$REAL_MV\" \"$@\"\n";
+    let command = standing_in(&dir, "dir-bin", &[("mv", make_dir)], &vars);
+    let instruction = install_instruction(&b, 1);
+    let failed = failure(run(&command, &instruction, &dir.path().join("install-b")));
+    assert_ne!(failed.status.code(), Some(0));
+    assert!(!failed.evidence.exists());
+    assert_eq!(
+        fs::read_dir(&held).unwrap().count(),
+        0,
+        "the version went into the directory"
+    );
+}
+
+/// Each admitted run writes the version anew (panel finding C6): behind an install whose sync of
+/// the stored version fails, an install under the same version publishes a file of its own at
+/// the stored name, syncs that file and the target directory, and ends at status 0. Rejects an
+/// equal-version run that skips its write and takes a later bare sync for the failed one, and
+/// one that skips the sync of the file or of its name.
+#[test]
+fn an_install_behind_a_failed_sync_writes_the_version_anew() {
+    use std::os::unix::fs::MetadataExt;
+    let (dir, request) = shipped_request();
+    let (failed_once, real_sync) = (dir.path().join("failed-once"), on_path("sync"));
+    let synced = dir.path().join("synced");
+    let vars = [
+        ("FAILED", failed_once.as_path()),
+        ("SYNCED", synced.as_path()),
+        ("REAL_SYNC", real_sync.as_path()),
+    ];
+    let fail_once = "#!/bin/sh\n[ -e \"$FAILED\" ] || { : >\"$FAILED\"; exit 1; }\n\
+                     echo \"$@\" >>\"$SYNCED\"\nexec \"$REAL_SYNC\" \"$@\"\n";
+    let command = standing_in(&dir, "sync-bin", &[("sync", fail_once)], &vars);
+    let instruction = install_instruction(&request, 2);
+    let failed = failure(run(&command, &instruction, &dir.path().join("install")));
+    assert_ne!(failed.status.code(), Some(0));
+    let store = dir.path().join("dashboard/dashboard-update-1.authority");
+    let first = fs::metadata(&store).expect("the first rename stands").ino();
+    run(&command, &instruction, &dir.path().join("install-again")).expect("the second passes");
+    let target = dir.path().join("dashboard");
+    let named = format!("{} {}\n", store.display(), target.display());
+    assert_eq!(
+        fs::read_to_string(&synced).unwrap(),
+        named,
+        "the second install synced less"
+    );
+    assert_ne!(
+        fs::metadata(&store).unwrap().ino(),
+        first,
+        "the second install wrote nothing"
+    );
+    assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
+}
+
 /// The whole second `secs` seconds from now, a stand-in's bound.
 fn bound(secs: u64) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
@@ -1421,4 +1547,65 @@ fn an_application_that_meets_an_install_at_the_lock_is_refused() {
     assert_eq!(failure(ended).status.code(), Some(3));
     assert_eq!(dashboard(&dir), DASHBOARD);
     assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
+}
+
+/// A command that runs past the run's limit is stopped with the descendants of its process
+/// group, and the run returns at the limit. Rejects a runner that waits for the command with no
+/// bound, and one that stops the command alone and leaves a descendant running.
+#[test]
+fn a_command_that_outlives_its_limit_is_stopped_with_its_descendants() {
+    let dir = TempDir::new();
+    let script = format!(
+        "echo $$ >'{marks}/command'; sleep 3 & echo $! >'{marks}/descendant'; wait; \
+         : >'{marks}/late'; printf 'Late.\\n' >\"$1\"",
+        marks = dir.path().display(),
+    );
+    let limit = Duration::from_millis(300);
+    let began = Instant::now();
+    let stopped = update::run(
+        &words(&script),
+        "# Hang\n",
+        &dir.path().join("stage"),
+        limit,
+    );
+    let took = began.elapsed();
+
+    assert!(
+        matches!(stopped, Err(RunError::Stopped { limit: at }) if at == limit),
+        "{stopped:?} behind {took:?}"
+    );
+    assert!(
+        took >= limit,
+        "the run returned ahead of its limit: {took:?}"
+    );
+    assert!(
+        took < Duration::from_secs(2),
+        "the run returned {took:?} behind its start"
+    );
+    for name in ["command", "descendant"] {
+        let pid = fs::read_to_string(dir.path().join(name)).expect("the process's id");
+        let ended = Instant::now();
+        while runs(pid.trim()) {
+            assert!(
+                ended.elapsed() < Duration::from_secs(2),
+                "the {name} runs behind the stopped run"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    assert!(!dir.path().join("late").exists(), "the command ran on");
+    assert!(!dir.path().join("stage/attempt-1/evidence.md").exists());
+}
+
+/// A stopped run reads as one in the error's text, with its limit.
+#[test]
+fn a_stopped_run_names_its_limit() {
+    let dir = TempDir::new();
+    let limit = Duration::from_millis(100);
+    let stopped = update::run(&words("sleep 3"), "# Hang\n", dir.path(), limit)
+        .expect_err("the run is stopped");
+    assert_eq!(
+        stopped.to_string(),
+        "the process ran past its limit of 100ms and was stopped"
+    );
 }

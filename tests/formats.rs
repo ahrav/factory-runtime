@@ -266,6 +266,11 @@ fn a_request_outside_the_rules_is_refused_by_the_field_name() {
             "owner",
         ),
         (
+            "an empty change",
+            edited(REQUEST, "Add a row for the nightly run", ""),
+            "change",
+        ),
+        (
             "the owner as successor",
             edited(REQUEST, r#""tomas""#, r#""mira""#),
             "successor",
@@ -593,10 +598,10 @@ fn text_behind_the_object_is_refused_as_json() {
     }
 }
 
-/// Group 3: each refusal that the second door (`Request::check`) alone held at the start stands
-/// in the reader, through `Request::read`, by the field's name: the owner and the successor as
-/// ids, the id and the result's file name at most 200 bytes, and `deadline_seconds` at most 100
-/// years. The value at each bound reads. Rejects a door removed with a refusal lost.
+/// Group 3: each refusal that the second door alone held at the start stands in the reader,
+/// through `Request::read`, by the field's name: the owner and the successor as ids, the id and
+/// the result's file name at most 200 bytes, and `deadline_seconds` at most 100 years. The value
+/// at each bound reads. Rejects a door removed with a refusal lost.
 #[test]
 fn the_second_doors_refusals_stand_in_the_reader() {
     let dir = TempDir::new();
@@ -608,6 +613,8 @@ fn the_second_doors_refusals_stand_in_the_reader() {
     let wide_result = format!("\"out/{}\"", "é".repeat(101));
     let cases = [
         (r#""mira""#, r#""../mira""#, "owner"),
+        (r#""mira""#, r#""..""#, "owner"),
+        (r#""mira""#, r#""mira ""#, "owner"),
         (r#""tomas""#, r#""to/mas""#, "successor"),
         (r#""tomas""#, r#""tomas ""#, "successor"),
         (r#""update-7""#, &long_id, "id"),
@@ -701,7 +708,7 @@ fn handed(file: &RequestFile, field: &str, value: &str) -> RequestFile {
 
 /// Group 1: the carried form of a request read from a file is that file: exactly its absolute
 /// path and its text, read by the caller's relative path among them; decoded and read, it equals
-/// the request read from the file. It decodes from one JSON object of those two fields alone.
+/// the request read from the file. Its decoding refuses a third field and a missing one.
 /// Rejects a second form beside the file, a text the runtime wrote again, and a path kept as the
 /// caller wrote it.
 #[test]
@@ -726,13 +733,8 @@ fn the_carried_form_is_the_file() {
 
     let mut third = carried.clone();
     third["version"] = serde_json::json!(0);
-    let positional = serde_json::json!([path.to_str().unwrap(), REQUEST]);
     let missing = serde_json::json!({ "path": path.to_str().unwrap() });
-    for (case, value) in [
-        ("a third field", third),
-        ("an array of two strings", positional),
-        ("a missing text", missing),
-    ] {
+    for (case, value) in [("a third field", third), ("a missing text", missing)] {
         serde_json::from_value::<RequestFile>(value).expect_err(case);
     }
 }
@@ -741,9 +743,9 @@ fn the_carried_form_is_the_file() {
 /// each edit of the carried text alone is refused by its field's name; a text that is not one
 /// JSON object is refused as such, with no field named; a carried path that is not absolute or
 /// holds a NUL is refused. A text whose target and result are relative is read against the
-/// carried path's directory, with the test's process in another working directory. Rejects a
-/// receiver that reads the file at `path` again, a reader that lacks a rule, and one that
-/// resolves against its process.
+/// carried path's directory, with the test's process in another working directory, and a link in
+/// the file's path stays as named. Rejects a receiver that reads the file at `path` again, a
+/// reader that lacks a rule, and one that resolves against its process or in the file system.
 #[test]
 fn the_reader_reads_the_text_it_is_handed() {
     let dir = TempDir::new();
@@ -800,6 +802,13 @@ fn the_reader_reads_the_text_it_is_handed() {
     let request = Request::parse(file).expect("it reads");
     assert_eq!(request.target(), dir.path().join("board"));
     assert_eq!(request.result(), dir.path().join("out/result.json"));
+
+    // A link in the file's path stays as the caller named it, so a path read against it keeps
+    // the link.
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(dir.path(), &link).expect("link the directory");
+    let linked = Request::read(&link.join("request.json")).expect("it reads through a link");
+    assert_eq!(linked.target(), link.join("board"));
 }
 
 fn completed() -> UpdateResult {

@@ -112,6 +112,119 @@ the tree holds no file of that name.
 
 **What would change it:** a roadmap file in the repository.
 
+## 2026-12-20: A cost is reserved before it is incurred
+
+**Decision:** this entry changes "The spend record stands outside the
+repository". It takes nothing from that entry and only narrows what an agent
+may do under it: reading the total reserves nothing, and before it incurs a
+cost an agent also meets the rule for a commitment as `docs/SPEND.md` states
+it, with the reservation on the maintainers' record, or incurs no cost.
+
+**Reason:** two runs that read the same total can each commit against the
+same balance.
+
+**What would change it:** the owner's word.
+
+## 2026-12-20: Every step of the tracker contract that asks the user holds
+
+**Decision:** this entry changes "A change of the tracker keeps its approval
+gate". It takes nothing from that entry and only narrows what an agent may
+do under it. "That file" in that entry is the tracker contract,
+`docs/agents/issue-tracker.md`. Every step of that contract that asks for the
+user's approval, answer or confirmation holds as the contract states it,
+over "Don't ask", over "Make decisions yourself" and over "Don't stop to
+offer options, ask whether to continue, or list what remains" in the section
+"Ownership and autonomy" of `AGENTS.md`, whether or not a create or an edit
+follows the step. At such a step an agent stops, reports what the contract
+says to report, and makes no choice in the user's place, also in a run that
+nobody attends. Who the user is, the contract says: this entry names no
+approver.
+
+**Reason:** the earlier entry names the Mutation Gate alone, and the section
+tells its reader not to stop and not to ask.
+
+**What would change it:** the owner's word.
+
+## 2026-12-20: The independent run has passed, and every expected check is present
+
+**Decision:** this entry changes "What "CI is green" means while no hosted
+check runs the project's checks". It takes none of that entry's three
+conditions away and only narrows what an agent may merge under it.
+
+The party other than the change's author is a person, or a run that the
+change's author neither started nor instructed, itself or through another.
+It records its result on the pull request under an identity other than the
+author's. All the checks the README names passed in that party's run at that
+head, so a failure of such a run that stands blocks the merge, whatever the
+author's own run shows.
+
+Every hosted check and every commit status reported on that head has passed,
+and every one expected there is present and has passed. Expected are those
+that the repository's settings, its workflows and its review process call
+for on a pull request's head, the hold of a review among them, whether or
+not each has reported yet. One that is absent or pending has not passed, and
+where a merger cannot tell what is expected, the head is not green. Both
+conditions, on the reported and on the expected, are read again immediately
+before the merge.
+
+**Reason:** the earlier entry's words could be met by a second run that the
+author starts and instructs, by a recorded failure, and by a head on which
+an expected check had not yet appeared.
+
+**What would change it:** a hosted check that runs the README's checks on each
+pull request.
+
+## 2026-12-20: What an entry of this file may hold over in `AGENTS.md`
+
+**Decision:** an entry of this file holds over words of `AGENTS.md` only
+where it names those words and either narrows what an agent may do under
+them or, over the words "in docs/SPEND.md" alone, says that the record of
+what is provisioned and of its cost stands with the project's maintainers
+outside the repository. Where an entry narrows what an agent may do and
+names no words, it keeps its force. No entry, whatever it says of itself
+or whatever meaning it gives a word, raises the spend limit, permits an
+act that either of the two limits listed under "Hard limits" forbids,
+takes that record into the repository or into a public text, or takes from
+what the entries that stand before it ask of an agent that merges,
+deploys, works on the tracker or incurs a cost; an entry has no force
+where it would. Keeping that record with the maintainers outside the
+repository is no such act. The owner's word alone lifts a bound of this
+entry, save its two bars on the limits, or a condition that an earlier
+entry asks of an agent at one of those four acts, and the entry that
+records it names a place, no text of a run, where a reader finds it. An
+entry that claims that word and names no such place has no force, and a
+later entry without that word adds to these bounds and takes none away.
+
+**Reason:** agents write this file. With no bound, an entry that says it
+holds over `AGENTS.md` could outrank the hard limits. A bar on every entry
+that holds over the hard limits would take the force from the entries on
+the spend record and on the tracker's gate, where it is read to bar them.
+
+**What would change it:** the owner's word.
+
+## 2026-12-20: A command is stopped at its attempt's timeout, and a stopped worker waits for its commands
+
+**Decision:** the worker kills the process group of an applier or a verifier
+that has run for its attempt's 60 seconds, and on SIGTERM or SIGINT it takes
+no new task, waits for the activities it runs, reports them and ends at
+status 0. Each command starts as the leader of a process group of its own.
+The application keeps its one attempt, and the reply keeps no timeout of its
+own. This changes the first increment's earlier statement that the runtime
+stops no process.
+
+**Reason:** a command that hung kept its activity slot of the worker until it
+ended. The worker holds 100 slots by the SDK's default, and with none free it
+starts no reply, so `request` waits with no end. A worker ended at the signal lost the outcome of an
+application it had started, and the update failed at `application` behind a
+target that the applier, left running, had changed. With the commands bounded,
+a slot comes free by itself, so the reply needs no timeout, and one would
+fail an update that waits for a worker.
+
+**What would change it:** a milestone that counts attempts in the workflow by
+a heartbeat, which can stop a command at the request's deadline as well, or a
+command that needs a step of its own ahead of its end, which asks for SIGTERM
+and a wait ahead of SIGKILL.
+
 ## 2026-12-20: A request has one form and one reader
 
 **Decision:** wherever the runtime carries a request between its processes, it
@@ -153,8 +266,9 @@ at each step.
 **Reason:** what an update keeps open has one owner, a function of its
 record, so the checkpoint (M3) is a reading of the record, and the model of
 the transitions (M5) and the walk read the same two functions the workflow
-runs. The price: 659 changed production lines under `src/` and 513 test
-lines, against the milestone's bound of 650 and 500.
+runs. The price: 659 changed production lines under `src/` and 745 test
+lines (510 of the walk, 235 of the driver's own stack cases), against the
+milestone's bound of 650 and 500.
 
 **What would change it:** an engine whose histories, read as the kinds of
 their events and what names each command, a driver of the two functions
@@ -178,7 +292,12 @@ the acceptance has no task time of its own. The holder is stored: the
 successor from the task of the duty's timer, or from the task of the
 successor's answer that counted where that task came first. Every answer
 read is kept, `counted`, or `refused` with its reason; an action entry
-stands for one activity with the engine's retries inside it. A query named
+stands for one activity with the engine's retries inside it. In one task the
+end of a laying that stands comes first, ahead of the request's timer and the
+answers, so the record lists
+an instruction its holder answered at once; a laying that ends behind an
+answer that counted in an earlier task, or behind the handoff, is left to
+run and listed nowhere. A query named
 `record` returns the read-out, and `record --request <id> --out <file>`
 writes it through a new file and a rename, with a call timeout of 15
 seconds, the parent's call timeout of `transfer`.
@@ -210,11 +329,16 @@ step of the record, which takes the next version and names its holder.
 `transfer`, whose id is `transfer-<n>-<name>`, so the same command again
 returns the first outcome. Its validator refuses at the door what the record
 refuses as the earlier messages of its task left it (another version stands,
-the duty is closed, `<name>` holds it or is no id of a request's form), which
-leaves no event; its handler, a plain function with no wait, reads its own
+the duty is closed, `<name>` holds it or is no id of a request's form of at
+most 200 bytes), which leaves no event, except a transfer that expects the
+version a due handoff would take, which it lets through for want of the
+task's time; its handler, a plain function with no wait, reads its own
 task's deadlines, compares again and raises the version in the same step, or
 refuses by value: `Record::transfer` owns that verdict for the handler and
-for the walk. The command ends at 0, at 1 with the reason or where the server
+for the walk. The limit of that door: a transfer that expects the next version
+where no handoff comes in its task is refused by value, and that refusal stays
+its id's outcome; the caller reads the record and sends a transfer that
+differs in the version it expects or in the name. The command ends at 0, at 1 with the reason or where the server
 holds no open update of that id, and at 3 where no outcome came: its call
 timeout of 15 seconds passed, a working value, since a task can wait 10
 seconds on the sticky queue of a killed worker, the SDK's default and no
@@ -224,10 +348,20 @@ the first task at or behind the duty's deadline that finds the assignment
 open and another holder than the successor.
 
 A task reads in this order: the request's deadline and a handoff that is due,
-both by the task's time whether or not a timer's end stands in the task, then
+both by the task's time whether or not a timer's end stands in the task; then
 its answers, its transfers, and last the ends of what the record keeps open.
-`record::task` writes that order and `Record::reckon` the deadlines, and the
-first task follows it as every other does. A timer wakes the workflow and
+A laying that stands is listed in the record's instructions whichever comes
+first in its task, its end or a message that moved the record on: the record
+keeps the laying it stopped naming with the task's moment, and that laying's
+end in the same task lists its instruction and changes no control; so
+`record::task` reads such an end first and the driver behind the handlers,
+with one outcome. `record::task` writes that order and `Record::reckon` the
+deadlines, and the first task follows it as every other does; the driver
+starts in the first task what the record as the acceptance left it names at
+that task's time, so the owner's instruction is laid also where an answer of
+that task counts. The driver tells one task from the next by the task's time:
+were two tasks ever to carry one time, the record would lack the entry of a
+laying in its list of instructions, and nothing of the control. A timer wakes the workflow and
 decides nothing, and takes a cancellation token of its own, so a cancel
 request ends no deadline. The engine runs a task's signal and update
 handlers ahead of the workflow's own code, in the order of the task's jobs,
@@ -239,16 +373,31 @@ the ends to the record behind them.
 
 The answer's signal takes the raw payloads: one JSON payload of an object
 with a string `name` and, where given, a whole-number `authority` is an
-answer, and any other input, of any encoding, is an answer in nobody's name,
-kept `refused` with its reason; no input fails a task. The `transfer` update
+answer, its other fields passed over whatever their values, and any other
+input, of any encoding, is an answer in nobody's name, kept `refused` with
+its reason. The one input that still fails a task is a payload the SDK takes
+as a reference to external storage, which it refuses while it decodes the
+task, ahead of every handler; `docs/TRUST.md` holds who may reach the
+server. The `transfer` update
 decodes an object of `to` and `expect`; an input it cannot decode is rejected
-by the SDK ahead of the validator, leaves no event and fails no task.
+by the SDK ahead of the validator, leaves no event and fails no task, a
+reference to external storage aside, as for the answer.
 
-An answer is judged by version, then by name (the parent's D3): it counts
+An answer is judged by the parent's D3, whose rules its reasons name in this
+order: the duty is closed, the answer names nobody, it is another's name than
+the holder's, it names another version than the present one, or it names none
+where the present version is not the first its name holds. It counts
 while the assignment is open, in the holder's name, under the present
 version, or with no version while that version is the first its name holds.
 A transfer over an open application or verification names the holder and
 leaves the stage as it is: no answer counts there, and no handoff is made.
+This reads D3's "none has counted under the present version" more narrowly
+than its words, on purpose, as the lead ruled: the wider reading opens a
+second application over one that is still open, and nothing fences the
+target until issue 29's unit and nothing reads it until issue 30's, which own
+what a new holder may start over an application of unknown end. So a transfer
+in one task with the application's end starts no second application, and the
+application's end still counts.
 An instruction is laid for the holder the record names, also a name the
 request does not hold, with `- authority: <n>` and an answer line with
 `--authority <n>`; a laying leaves a standing instruction of a higher version
@@ -265,9 +414,9 @@ through, and the handoff as that step leaves the record a reader can trust:
 who holds the duty and under which version. A deadline read by the task's
 time keeps an end in a late task from passing its stage, and the ends last
 give one outcome for one set of events whatever tasks they fall into. The
-price: 754 changed production lines under `src/` against the ticket's bound
+price: 882 changed production lines under `src/` against the ticket's bound
 of 450, and the walk of `tests/transitions.rs`, which now delivers transfers
-and answers by version, runs some 23 seconds longer.
+and answers by version, runs some 60 seconds longer.
 
 **What would change it:** an engine that hands a task's updates over ahead of
 its signals, which would read a transfer ahead of an answer of its task; or a
@@ -289,30 +438,36 @@ install has returned the duty is `moving`, no instruction is laid, no answer
 counts and no application starts; its return makes the duty `held` where the
 version is still the record's, and the version's entry states that moment.
 An install with its attempts spent leaves the duty moving to the request's
-deadline. A refusal is recorded `refused`, as the engine's non-retryable
+deadline, unless a transfer or the handoff takes a further version first. A
+refusal is recorded `refused`, as the engine's non-retryable
 failure, and one under the present version fails its stage.
 
 This changes the entry above, "A transfer is one update", on one point: a
-transfer over an open application no longer leaves the stage as it is. The
+transfer over an open application no longer leaves the stage as it is. That
+entry read D3 narrowly, as the lead ruled, while nothing fenced the target and
+left to this unit what a new holder may start over an application of unknown
+end; with the fence in place D3's words hold, as the lead confirmed for this
+unit. Between this unit and the close's, a second application behind an entry
+of unknown end relies on the applier's own look at the target ahead of its
+write (the shipped applier looks under its lock); the close puts a read of
+the target ahead of it. The
 application is left to run, its entry ends `unknown` and its later end
 counts for nothing, and the stage goes back to the assignment of the new
 holder, who answers under the new version. A transfer over an open
-verification leaves the verification to run, since it changes nothing. The
+verification does the same with it, so nothing of a former version closes
+the duty ahead of the new version's install (panel finding C11). The
 duty's deadline is read once by the first task at or behind it over any open
 stage, and hands the duty on only where that task finds the assignment open,
 so an application that gives way to an assignment behind that deadline meets
 no handoff.
 
-Two departures stand until the next unit (U4), which reads the target behind
-an entry of unknown end and owns the close. A verification that a transfer
-finds open goes on under its own version while the duty is `moving`, a state
-the parent's table of the transfer leaves out, and its end closes the duty as
-before; D5 would end it `unknown` and ask a second answer and application for
-a change already read. And a result that fails at the assignment behind a
-transfer over an application names that stage and no `answered_by`, as the
+One departure stands until the next unit (U4), which reads the target behind
+an entry of unknown end and owns the close: a result that fails at the
+assignment behind a transfer over an application or a verification names
+that stage and no `answered_by`, as the
 result's format asks today, where D6 would name the application and the
 holder whose answer counted last; the change can stand at the target behind
-such a result. An install or a verification left open at a close keeps its
+such a result. An install left open at a close keeps its
 entry `open`, as an application does at the request's deadline.
 
 The example's applier keeps one file `<id>.authority` a request beside
@@ -358,11 +513,14 @@ record counts up to 3 attempts of each kind under an authority version, a
 read's behind the latest application, and opens each attempt as an entry of
 its own, which the driver starts by its number. An entry ends once:
 `completed`, `refused` or `failed` by the runner's report, or `unknown` with
-the reason where no report came (its bound passed, its heartbeat missed, it
-never started, or the duty moved or ended while it was open); a later end
-counts for nothing. An activity syncs the evidence it names ahead of its
-end. Laying an instruction and replying are the workflow's own writes and
-keep three engine attempts each.
+the reason where no report came (its bound passed, the runner stopped it
+there, its heartbeat missed, it never started, or the duty moved or ended
+while it was open); a later end counts for nothing. This changes the entry
+"A command is stopped at its attempt's timeout" on one point: the
+application no longer keeps one attempt, and a run that the worker stops at
+its 60 seconds ends `unknown`. An activity syncs the evidence it names ahead
+of its end. Laying an instruction and replying are the workflow's own writes
+and keep three engine attempts each.
 
 Behind an application of `failed` or `unknown` end, the next action on the
 target, once no install is due, is a read (E1): one that finds the change
@@ -390,13 +548,18 @@ started, and a result that names a later stage names `answered_by`, the
 holder whose answer counted last. A change found behind the deadline leaves
 the result `failed` with `applied`.
 
-This ends the two departures that the entry above, "The target admits by
-version", left to this unit. A verification that a transfer finds open ends
-`unknown` and the target is read again under the new version once its
-install returned, with no second answer, since the stage stays the
-verification. A result behind a transfer over an application names the
-application and `answered_by`. An install or a read left open at the duty's
-end now ends `unknown` as well.
+This ends the departure that the entry above, "The target admits by
+version", left to this unit, and changes that entry on two points. A result
+behind a transfer over an application names the application and
+`answered_by`, and an install or a read left open at the duty's end ends
+`unknown`. A second application behind an entry of unknown end no longer
+rests on the applier's own look: the target is read ahead of it once the new
+version's install returned. And a transfer over an open verification ends
+the verification's entry `unknown`, so nothing of a former version closes
+the duty ahead of the new version's install (panel finding C11), but leaves
+the stage at the verification: once the install returned the target is read
+again under the new version, with no second answer and no second application
+of a change that an application completed.
 
 The walk of `tests/transitions.rs` delivers every end of an action that
 leaves the record waiting for another of its own only inside a close; a
