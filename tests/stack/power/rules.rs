@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use factory_runtime::update::{run, verifier_instruction, Outcome, Request, UpdateResult};
@@ -96,8 +96,14 @@ impl Judge {
             .expect("the request's names lie in its directory")
     }
 
+    /// `path` relative to the update's directory: `None` outside it, and through a `..`, which
+    /// can name a file outside the laid state.
     fn relative(&self, path: &Path) -> Option<String> {
-        Some(path.strip_prefix(&self.root).ok()?.to_str()?.to_owned())
+        let rest = path.strip_prefix(&self.root).ok()?;
+        if rest.components().any(|part| part == Component::ParentDir) {
+            return None;
+        }
+        Some(rest.to_str()?.to_owned())
     }
 
     pub fn judge(&self, replay: &Replay) -> Judged {
@@ -275,11 +281,7 @@ mod tests {
     fn evidence_breaks_where_the_evidence_a_result_names_has_no_text() {
         let written = |synced: bool| {
             move |root: &str| {
-                let result = format!(
-                    "{{\"version\": 0, \"id\": \"rules\", \"outcome\": \"failed\", \
-                     \"failed_stage\": \"verification\", \"answered_by\": \"ada\", \
-                     \"evidence\": \"{root}/evidence.md\", \"live_adoption\": \"pending\"}}\n"
-                );
+                let result = failed_verification(&format!("{root}/evidence.md"));
                 let hand = Hand::new(root)
                     .make("evidence.md")
                     .write("evidence.md", "# Evidence\n");
@@ -299,6 +301,30 @@ mod tests {
         // make, write, sync ., make, write, sync, link: the result stands behind op 7.
         assert_eq!(broken(written(false)), BTreeMap::from([("evidence", 7)]));
         assert!(broken(written(true)).is_empty());
+    }
+
+    /// A result that names its evidence through a `..` out of the update's directory breaks
+    /// `evidence` behind its link, op 4, though a file with text stands at that path: the judge
+    /// reads the laid state alone. Rejects a judge that takes a path's spelling for its place.
+    #[test]
+    fn evidence_breaks_where_the_evidence_lies_outside_the_laid_state() {
+        let outside = |root: &str| {
+            let path = format!("{root}/../evidence.md");
+            fs::write(&path, "# Evidence\n").expect("evidence outside the directory");
+            let result = failed_verification(&path);
+            let hand = Hand::new(root).publish(STAGING, "result.json", &result, true);
+            (hand.sync(""), tree_of(&[("result.json", Some(&*result))]))
+        };
+        assert_eq!(broken(outside), BTreeMap::from([("evidence", 4)]));
+    }
+
+    /// A result failed at its verification that names the evidence at `evidence`.
+    fn failed_verification(evidence: &str) -> String {
+        format!(
+            "{{\"version\": 0, \"id\": \"rules\", \"outcome\": \"failed\", \
+             \"failed_stage\": \"verification\", \"answered_by\": \"ada\", \
+             \"evidence\": \"{evidence}\", \"live_adoption\": \"pending\"}}\n"
+        )
     }
 
     /// An instruction whose staging file was not synced breaks `published` behind its
