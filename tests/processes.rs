@@ -2160,14 +2160,31 @@ fn overlapping_appliers_of_two_requests_leave_both_lines() {
     assert_eq!(stored(&dir, b.id()).as_deref(), Some("1\n"));
 }
 
-/// Group 3, a check and a write at once: an application under version 1 is held at its rename
-/// of the dashboard, behind its check and its store of the version, until the install of
-/// version 2 has reached the lock, and from there until that install has ended, or for the
-/// case's one made delay of 1 second where the lock keeps the install out. Both end at status
-/// 0, and the dashboard as the install's end finds it holds the line: the install returned
-/// behind the former holder's write. Rejects a store under one lock and a write under another,
-/// such as a lock a request for the version beside the target's for the dashboard: the install
-/// returns while the application is held, and the line is written behind it.
+/// A stand-in for the last step of a store: `sync` of the stored version marks `$HELD` and holds
+/// the applier behind its check and its store, with the version renamed into place, until
+/// `$ARRIVED` stands or the clock reaches `$BOUND`, and then for 0.2 seconds, in which the one
+/// that arrived reaches its wait for the lock.
+const HOLD_SYNC: &str = "#!/bin/sh
+case $* in *.authority*)
+    : >\"$HELD\"
+    while [ ! -e \"$ARRIVED\" ] && [ \"$(date +%s)\" -lt \"$BOUND\" ]; do
+        sleep 0.05
+    done
+    sleep 0.2
+    ;;
+esac
+exec \"$REAL_SYNC\" \"$@\"
+";
+
+/// Group 3, a check and a write at once: an application under version 1 is held at the sync of
+/// its store, behind its check, until the install of version 2 has reached the lock and for the
+/// case's first made delay of 0.2 seconds, and again at its rename of the dashboard until that
+/// install has ended, or for the second made delay of 1 second where the lock keeps the
+/// install out. Both end at status 0, and the dashboard as the install's end finds it holds
+/// the line: the install returned behind the former holder's write. Rejects a store under one
+/// lock and a write under another, such as a lock a request for the version beside the
+/// target's for the dashboard, and a lock released behind the store and taken again for the
+/// write: the install returns between the two, and the line is written behind it.
 #[test]
 fn an_install_that_meets_an_application_behind_its_check_returns_behind_its_write() {
     let (dir, request) = shipped_request();
@@ -2175,14 +2192,17 @@ fn an_install_that_meets_an_application_behind_its_check_returns_behind_its_writ
     let ended = dir.path().join("ended");
     let bound = bound(5);
     let (real_mv, real_flock) = (on_path("mv"), on_path("flock"));
+    let real_sync = on_path("sync");
     let marks = [
         ("HELD", held.as_path()),
         ("ARRIVED", &arrived),
         ("ENDED", &ended),
         ("BOUND", Path::new(&bound)),
     ];
-    let vars = [&marks[..], &[("REAL_MV", real_mv.as_path())]].concat();
-    let apply = standing_in(&dir, "apply-bin", &[("mv", HOLD_RENAME)], &vars);
+    let reals = [("REAL_MV", real_mv.as_path()), ("REAL_SYNC", &real_sync)];
+    let vars = [&marks[..], &reals[..]].concat();
+    let stand_ins = [("sync", HOLD_SYNC), ("mv", HOLD_RENAME)];
+    let apply = standing_in(&dir, "apply-bin", &stand_ins, &vars);
     let vars = [&marks[..], &[("REAL_FLOCK", real_flock.as_path())]].concat();
     let install = standing_in(&dir, "install-bin", &[("flock", ARRIVE)], &vars);
 
