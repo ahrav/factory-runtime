@@ -192,7 +192,7 @@ reference workload on a host of 16 cores, as working values.
 - Peak memory: 64 MiB for the worker, 1,024 MiB for the server, 512 MiB for the database.
 - CPU time over the idle window of 60 seconds: 0.1 s for the worker, 2 s for the server, 0.5 s
   for the database.
-- Recovery: 15 seconds to the first workflow task behind the kill, 20 seconds to the last result.
+- Recovery: 3 seconds to the first workflow task behind the kill, 4 seconds to the last result.
 
 ## The ladder
 

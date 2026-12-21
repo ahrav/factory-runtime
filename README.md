@@ -34,7 +34,14 @@ repository's root, the commands stop at the first one that fails and stop the wo
 
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
 it starts the scripts in its own working directory. On SIGTERM or SIGINT it takes no new task,
-waits for the scripts it runs, reports them and ends at status 0. `request` starts the update and
+waits for the scripts it runs, reports them and ends at status 0. Behind a worker's end, by a stop
+or a kill, an update's next workflow task waits at most 1 second from its scheduling where it
+stood on the ended worker's own queue, and at most 2 seconds from its start where the ended
+worker had taken it, before a worker that runs takes it up: the worker's options set the first
+bound and the update's start the second. A worker that holds a task longer than 2 seconds, as the
+replay of a long history behind a restart can, sees the task timed out and handed out again; the
+engine takes at most 10,000 answers for one update, and an update that keeps that many still
+goes on behind a worker's restart, behind such a timeout. `request` starts the update and
 waits for its reply. The owner `ada` finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
 with the third command once it stands; the wait ends the script where the worker or `request`
 ends first. Where no answer in the owner's name comes by the duty's deadline, the instruction goes
@@ -45,7 +52,7 @@ with the failed stage otherwise. `./check.sh` runs these commands as its whole-r
 cases of a stopped lead, of a reported success over an unchanged target, of no answer at all, of
 a failed application, of a request that waits for its worker, of a worker that starts behind the
 request's deadline, of a linked `assignments` directory, of a worker stopped over an open
-application, of a request file that the reader refuses, which fails the update ahead of every
+application, of an answer inside its duty across a stop of the worker over the answer's task, of a request file that the reader refuses, which fails the update ahead of every
 activity, of a result named as the runtime's directory `runs`, which the activities refuse, of
 an answer that waits with the start, and of the record read out at three moments; each case runs
 in a namespace of its own, and the cases run side by side.

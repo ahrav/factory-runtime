@@ -407,3 +407,56 @@ ms on an update of 117 ms.
 than `fsync(2)` states, an update whose syncs cost more than its budget once
 M6 sets one, or a test that cuts power and shows a state the model does not
 allow.
+
+## 2026-12-21: An update's next task behind its worker's end, by two of the engine's timers
+
+**Decision:** the worker's options set the wait of a workflow task on the
+worker's own queue (`sticky_queue_schedule_to_start_timeout`) to 1 second,
+where the pinned SDK's default is 10, and hold 20 polls for workflow tasks,
+where the SDK's default holds 5; the update's one start sets the workflow
+task's timeout to 2 seconds, where the engine's default is 10. Each is a
+constant of the code with its reason, a working value that the maintainer
+adopts or sets otherwise; no command-line option and no environment variable
+sets one. Both waits stay the engine's: two settings of its own timers, and
+no scheduler, timer or store of the runtime's. Both timers run from the
+task's scheduling or its start, so 1 and 2 seconds, as 10 before them, are
+upper bounds on what an update's next task waits behind a worker's end: 1
+where the task stood on the ended worker's own queue, 2 where the engine had
+handed it to that worker. Neither value authorizes a use of the runtime.
+This entry replaces, in the entry of issue #28 on its call timeout, the
+words that a task can wait 10 seconds on the sticky queue of a killed
+worker, the SDK's default: such a task waits at most the worker's 1 second,
+and the call timeout keeps its 15 seconds as a margin over it.
+
+**Reason:** the workload's first baseline named the limit in the runtime's
+own options: behind a kill, an update's next task waited out the SDK's
+default on the killed worker's own queue, which the worker did not set; and
+a worker stopped by SIGTERM over a task the engine had handed it ends at
+status 0 without giving the task back, so the update stood until the
+engine's task timeout, and an answer sent inside a short duty was read
+behind the duty's end and refused. The trades, each stated where the
+change was measured: the engine's timer does not ask whether the worker
+lives, so a task that waits longer than 1 second on a busy worker's own
+queue moves to the task queue as well. With the SDK's 5 polls, 1 of which
+serves the task queue, a burst of thousands of duty deadlines due together
+was then handed out mostly by that one poll and ended later than at the
+base; with 20 polls, 4 serve it and the burst ends sooner than at the base,
+at no cost at rest beyond the threshold of a comparison. Past the stack's
+limit tasks move all the same, and the cost under saturation is not
+measured. A task that a worker holds longer than 2 seconds, as the replay
+of a long history behind a restart can, times out and is tried again: an
+update that keeps the most answers the engine takes goes on behind a
+restart, behind one such timeout. Measured, by runs whose figures stand in
+the pull request's body alone: the recovery scenario, a healthy load, a
+stop over a task in the worker's hands, a burst of duty deadlines due
+together, the idle cost, and one restart of an update that keeps some
+10,000 answers. Not measured: the cost under saturation, the load at which
+the first bound fires and the size of a replay that passes the second as
+the values move, and counts of polls other than the SDK's and 20 beyond
+one trial. A stopped worker still gives no task in hand back; issue #87
+holds that, and its registered case expects the failure until then.
+
+**What would change it:** a healthy run whose tasks time out under the
+shorter bounds, a replay that does not go on behind a restart, a burst or a
+load that reads slower than its base, an SDK or a worker whose stop gives a
+task in hand back, or the maintainer's other values.
