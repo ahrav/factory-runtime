@@ -1209,13 +1209,16 @@ fn resolved(owner: &str, successor: &str) -> Event {
 /// Group 3, a request that names no pair (the parent's D8): the duty is unassigned, the
 /// resolution alone is open beside the request's timer, and an answer or a transfer counts for
 /// nothing until the resolution returns. The return names the holder and the successor under
-/// version 1, with the holder's laying; a return at or behind the duty's deadline hands the duty
-/// to the successor in the same task; a return in a task at the request's deadline counts for
+/// version 1, with the duty's timer, the holder's laying and the awaited answer; a return at or
+/// behind the duty's deadline hands the duty to the successor in the same task, and the
+/// successor stays the record's; a return in a task at the request's deadline counts for
 /// nothing, as every other end there; a resolution that finds no holder fails the assignment at
 /// once, and the duty it closes refuses a transfer as closed. Rejects an answer counted while
 /// the duty is unassigned, a holder taken from a default, an unresolved address that waits for
 /// the deadline, a return read ahead of the request's deadline, which names a holder on a duty
-/// that is closed, and a closed duty that still reads as unassigned to a transfer.
+/// that is closed, a closed duty that still reads as unassigned to a transfer, a resolved
+/// holder whose silence wakes nobody at the duty's deadline, and a successor that a version
+/// above 1 takes from the request's pair, which a resolved duty has not.
 #[test]
 fn an_unassigned_duty_waits_for_its_resolution_alone() {
     let waiting = unassigned();
@@ -1255,7 +1258,13 @@ fn an_unassigned_duty_waits_for_its_resolution_alone() {
         { "version": 1, "holder": STRANGER, "cause": "accepted", "at": rfc3339(at(2)) }
     ]);
     assert_eq!(out["versions"], first);
-    assert!(record::open(&held).contains(&lay(STRANGER, 1)));
+    let named = [
+        timer(Deadline::Request),
+        timer(Deadline::Duty),
+        lay(STRANGER, 1),
+        Open::Answer,
+    ];
+    assert_eq!(record::open(&held), named);
     let counted = record::transition(held, &answer(STRANGER), at(3));
     assert_eq!(counted.answered_by(), Some(STRANGER));
 
@@ -1265,6 +1274,7 @@ fn an_unassigned_duty_waits_for_its_resolution_alone() {
         at(DUTY_SECONDS),
     );
     assert_eq!((late.holder(), late.version()), (Some(SUCCESSOR), 2));
+    assert_eq!(read_out(&late)["successor"], SUCCESSOR);
 
     let missing = record::transition(unassigned(), &Event::Resolved(None), at(1));
     assert_eq!(missing.result(), Some(&Err((Stage::Assignment, None))));
