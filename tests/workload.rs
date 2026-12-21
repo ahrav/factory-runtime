@@ -648,6 +648,58 @@ fn an_activity_scheduled_and_not_completed_by_a_moment_stands_open_at_it() {
     assert_eq!(open, [true, false, true, false]);
 }
 
+/// An activity that was canceled, failed or timed out by a moment has ended by it, as the
+/// owner's assignment that a handoff cancels while the successor's completes. Rejects a reading
+/// that ends an activity on its completion alone, under which such an assignment stands open
+/// for good.
+#[test]
+fn an_activity_canceled_failed_or_timed_out_by_a_moment_has_ended_by_it() {
+    use temporalio_common::protos::temporal::api::enums::v1::EventType;
+    use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
+    use temporalio_common::protos::temporal::api::history::v1::*;
+    let t = |s: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 + s);
+    // An event at `s` that schedules the activity `event_id`, or that ends one as `end` says.
+    let event = |event_id, s, end: Option<Attributes>| HistoryEvent {
+        event_id,
+        event_time: Some(t(s).into()),
+        event_type: end
+            .as_ref()
+            .map_or(EventType::ActivityTaskScheduled, |_| EventType::Unspecified)
+            as i32,
+        attributes: end,
+        ..Default::default()
+    };
+    let completed =
+        Attributes::ActivityTaskCompletedEventAttributes(ActivityTaskCompletedEventAttributes {
+            scheduled_event_id: 9,
+            ..Default::default()
+        });
+    let ends = [
+        Attributes::ActivityTaskCanceledEventAttributes(ActivityTaskCanceledEventAttributes {
+            scheduled_event_id: 5,
+            ..Default::default()
+        }),
+        Attributes::ActivityTaskFailedEventAttributes(ActivityTaskFailedEventAttributes {
+            scheduled_event_id: 5,
+            ..Default::default()
+        }),
+        Attributes::ActivityTaskTimedOutEventAttributes(ActivityTaskTimedOutEventAttributes {
+            scheduled_event_id: 5,
+            ..Default::default()
+        }),
+    ];
+    for end in ends {
+        let events = [
+            event(5, 0, None),
+            event(7, 1, Some(end.clone())),
+            event(9, 3, None),
+            event(11, 5, Some(completed.clone())),
+        ];
+        let open: Vec<bool> = [0, 2, 4, 6].map(|s| drive::open_at(&events, t(s))).into();
+        assert_eq!(open, [true, false, true, false], "{end:?}");
+    }
+}
+
 /// An update's times are read from its history as the stack recorded one of the short form's
 /// updates, its moments rounded to the millisecond: the acceptance is the start event, the
 /// tasks are the workflow tasks started, at 6, 29, 123, 153, 183 and 205 ms, and the reply is

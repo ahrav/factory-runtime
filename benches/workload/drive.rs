@@ -617,16 +617,19 @@ fn completed(events: &[HistoryEvent], activity: &str) -> Option<SystemTime> {
         .next_back()
 }
 
-/// Whether an activity of the history stood open at `when`: scheduled by then and not completed
-/// by then.
+/// Whether an activity of the history stood open at `when`: scheduled by then and not ended by
+/// then, by its completion, its failure, its timeout or its cancellation.
 pub fn open_at(events: &[HistoryEvent], when: SystemTime) -> bool {
     let by: Vec<_> = (events.iter())
         .filter(|e| at(e).is_some_and(|t| t <= when))
         .collect();
     let done = |id| {
-        by.iter().any(|e| {
-            matches!(&e.attributes,
-            Some(Attributes::ActivityTaskCompletedEventAttributes(d)) if d.scheduled_event_id == id)
+        by.iter().any(|e| match &e.attributes {
+            Some(Attributes::ActivityTaskCompletedEventAttributes(d)) => d.scheduled_event_id == id,
+            Some(Attributes::ActivityTaskFailedEventAttributes(d)) => d.scheduled_event_id == id,
+            Some(Attributes::ActivityTaskTimedOutEventAttributes(d)) => d.scheduled_event_id == id,
+            Some(Attributes::ActivityTaskCanceledEventAttributes(d)) => d.scheduled_event_id == id,
+            _ => false,
         })
     };
     (by.iter()).any(|e| e.event_type() == EventType::ActivityTaskScheduled && !done(e.event_id))
