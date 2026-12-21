@@ -831,12 +831,25 @@ fn a_comparison_compares_no_arms_whose_workloads_differ() {
     ));
 }
 
+/// A program `name` in `dir` that runs the shell script `script`. The program is copied by a
+/// process of its own, so no process of the tests holds it open when it starts.
+fn stand_in(dir: &Path, name: &str, script: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let (text, program) = (dir.join(format!("{name}.text")), dir.join(name));
+    fs::write(&text, script).expect("write the script");
+    let copied = std::process::Command::new("cp")
+        .arg(text)
+        .arg(&program)
+        .status();
+    assert!(copied.is_ok_and(|status| status.success()), "copy {name}");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("its mode");
+    program
+}
+
 /// An arm's stand-in in `dir`: a program that records its words in the file `calls` and prints
 /// the line of its run, the n-th of `lines` at its n-th call; a run that has none ends at
-/// status 1 and prints nothing. The program is copied by a process of its own, so no process
-/// of the tests holds it open when it starts.
+/// status 1 and prints nothing.
 fn arm(dir: &TempDir, name: &str, lines: &[Option<Value>]) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     for (n, line) in (1..).zip(lines) {
         if let Some(line) = line {
             dir.write(&format!("{name}.{n}"), &format!("{line}\n"));
@@ -845,14 +858,7 @@ fn arm(dir: &TempDir, name: &str, lines: &[Option<Value>]) -> std::path::PathBuf
     let script = "#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 2\nname=$(basename \"$0\")\n\
                   echo \"$name $*\" >>calls\n\
                   exec cat \"$name.$(grep -c \"^$name \" calls)\" 2>/dev/null\n";
-    let (text, program) = (dir.write("arm.sh", script), dir.path().join(name));
-    let copied = std::process::Command::new("cp")
-        .arg(text)
-        .arg(&program)
-        .status();
-    assert!(copied.is_ok_and(|status| status.success()), "copy the arm");
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("its mode");
-    program
+    stand_in(dir.path(), name, script)
 }
 
 /// The line of a load run with the figures `figures`.
@@ -992,6 +998,60 @@ fn a_comparison_runs_its_arms_by_turns_and_reports_no_arms_whose_workloads_diffe
         why.starts_with("the arms' workloads differ (base runs "),
         "{why}"
     );
+}
+
+/// `./bench.sh` hands `./check.sh` the workload's command with the caller's arguments, an
+/// example's relative path read against the caller's directory, and refuses a revision whose
+/// commit holds no workload by its name, ahead of any tree laid and any stack started. The
+/// script runs in a copy of its own beside a stand-in of `check.sh`, with a stand-in of `git`
+/// that resolves the revision and finds no workload in its commit. Rejects a command that goes
+/// on to lay and build such a revision.
+#[test]
+fn bench_sh_hands_the_workload_to_check_sh_and_refuses_a_revision_with_no_workload() {
+    let dir = TempDir::new();
+    let at = fs::canonicalize(dir.path()).expect("the directory's path");
+    for sub in ["tree", "bin"] {
+        fs::create_dir(at.join(sub)).expect("a directory");
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("bench.sh");
+    fs::copy(script, at.join("tree/bench.sh")).expect("copy bench.sh");
+    let record = "#!/bin/sh\necho \"$(basename \"$0\") $*\" >>\"$STAND_IN/calls\"\n";
+    stand_in(&at.join("tree"), "check.sh", record);
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let git = format!(
+        "{record}case \"$1 $2\" in\n\"rev-parse --verify\") echo {commit} ;;\n\
+         \"cat-file -e\") exit 1 ;;\n*) exit 2 ;;\nesac\n"
+    );
+    stand_in(&at.join("bin"), "git", &git);
+    let path = std::env::var("PATH").expect("a PATH");
+    let run = |args: &[&str]| {
+        let mut bench = std::process::Command::new("bash");
+        let bench = bench.arg(at.join("tree/bench.sh")).args(args);
+        let bench = bench.current_dir(&at).env("STAND_IN", &at);
+        let bench = bench.env("PATH", format!("{}:{path}", at.join("bin").display()));
+        let output = bench
+            .env("FACTORY_RUNTIME_CACHE", at.join("cache"))
+            .output();
+        let output = output.expect("bash runs");
+        let calls = fs::read_to_string(at.join("calls")).unwrap_or_default();
+        let _ = fs::remove_file(at.join("calls"));
+        let errors = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.code(), errors, calls)
+    };
+    let handed = format!(
+        "check.sh cargo bench --locked --bench workload -- --runs 1 --example {}/copy\n",
+        at.display()
+    );
+    let passed = run(&["--runs", "1", "--example", "copy"]);
+    assert_eq!(passed, (Some(0), String::new(), handed));
+    let (status, errors, calls) = run(&["--against", "v0"]);
+    let refusal = format!("bench.sh: the revision v0 ({commit}) holds no workload\n");
+    assert_eq!((status, errors), (Some(1), refusal));
+    assert!(
+        !calls.contains("check.sh"),
+        "the stack was started: {calls}"
+    );
+    assert!(!at.join("cache/bench").exists(), "a tree was laid");
 }
 
 /// Each value that `docs/PERFORMANCE.md` states stands on the line that names it, as the
