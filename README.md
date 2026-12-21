@@ -5,6 +5,14 @@ and durability that the factory's work runs on. The project is under constructio
 the parts of the runtime built so far, and each release is cut as
 [docs/RELEASING.md](docs/RELEASING.md) says and recorded under [release/notes/](release/notes/).
 
+## What stands today
+
+The tree holds these parts of the runtime: the five commands of one dashboard update with its
+record and its transfer, the request, result, record and holders files, the local process runner,
+and the local stack with its checks. The sections
+"What the runtime owns" and "Design" state what the runtime is built toward, and
+[docs/DECISIONS.md](docs/DECISIONS.md) gives the order in which the rest follows.
+
 ## First outcome
 
 The runtime delivers one dashboard update from request through assignment, application, independent
@@ -13,9 +21,24 @@ responding.
 
 The binary `factory-runtime` runs it by three commands on a Temporal server that serves the
 namespace, here on a copy of the shipped example in a fresh directory, whose dashboard target is
-the file `dashboard/dashboard.md` beside its request. Saved as a script and run by `sh` from the
-repository's root, the commands stop at the first one that fails and stop the worker and
-`request` on exit:
+the file `dashboard/dashboard.md` beside its request. The commands need a server that listens at
+the address `TEMPORAL_ADDRESS` names and holds the namespace `TEMPORAL_NAMESPACE` names, and no
+command of the runtime starts a server or registers a namespace. The prerequisites of
+`./check.sh` under "Checks" below are the example's as well. In one shell, from the repository's
+root,
+
+    ./check.sh stack
+
+starts the stack of the checks, registers the namespace `default` and serves until an interrupt,
+which stops and removes the stack. Its one line on the standard output names the server and the
+namespace to a second shell; with `FACTORY_RUNTIME_PORT_BASE` unset it reads
+
+    export TEMPORAL_ADDRESS=127.0.0.1:17231 TEMPORAL_NAMESPACE=default
+
+and with another base the printed line takes the place of the script's own line of the server.
+In the second shell, saved as a script and run by `sh` from the repository's root, the commands
+stop at the first one that fails and stop the worker and `request` on exit, an interrupt among
+them:
 
     set -e
     cargo build
@@ -25,49 +48,67 @@ repository's root, the commands stop at the first one that fails and stop the wo
     cd "$demo"
     mkdir dashboard
     printf '# Dashboard\n' > dashboard/dashboard.md
-    export TEMPORAL_ADDRESS=127.0.0.1:7233 TEMPORAL_NAMESPACE=default
+    export TEMPORAL_ADDRESS=127.0.0.1:17231 TEMPORAL_NAMESPACE=default
     factory-runtime worker --apply "sh apply.sh" --verify "sh verify.sh" & worker=$!
     factory-runtime request request.json & request=$!
     trap 'kill $worker $request 2>/dev/null || true' EXIT
-    until [ -f assignments/ada/dashboard-update-1.md ]; do kill -0 $worker $request; sleep 1; done
+    trap 'exit 1' HUP INT TERM
+    until [ -f assignments/ada/dashboard-update-1.md ]; do kill -0 $worker; kill -0 $request; sleep 1; done
     factory-runtime answer --request dashboard-update-1 --as ada
+    while kill -0 $request 2>/dev/null; do kill -0 $worker; sleep 1; done
     wait $request
 
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
-it starts the scripts in its own working directory. On SIGTERM or SIGINT it takes no new task,
+it starts the scripts in its own working directory. It splits each command into words at blank
+space, so a script is named by a path free of blanks. On SIGTERM or SIGINT it takes no new task,
 waits for the scripts it runs, reports them and ends at status 0. `request` starts the update and
 waits for its reply. It refuses, ahead of any start, a request file whose text is larger than
 196,608 bytes (192 KiB) of UTF-8, since each carried form escapes the text again and the engine
 refuses a payload above its limit: measured on a quote-dense request, at 256 KiB the record's
 encoded read-out at acceptance already exceeded 1 MiB, the cap on it, and at 192 KiB it
-was 786,757 bytes, leaving 261,819 bytes of that 1 MiB for other record data. The owner `ada`
-finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
-with the third command once it stands; the wait ends the script where the worker or `request`
-ends first. Where the assignment is still open when the duty's deadline takes effect in a
-worker's task, the deadline hands the duty to the successor `lin` under the next authority
-version, with an instruction of its own. Both deadlines count from the moment the server accepts
-the request. One
-process applies the change, another reads the target and verifies it, and `request` ends at
-status 0 once `result.json` reads `completed` with the verifier's evidence, and above status 0
-with the failed stage otherwise. `./check.sh` runs these commands as its whole-run case, beside
-cases of a stopped lead, of a reported success over an unchanged target, of no answer at all, of
-a failed application, of a request that waits for its worker, of a worker that starts behind the
-request's deadline, of a linked `assignments` directory, of a worker stopped over an open
-application, of a request file that the reader refuses, which fails the update ahead of every
-activity, of a result named as the runtime's directory `runs`, which the activities refuse, of
-an answer that waits with the start, and of the record read out at three moments, and beside the
-cases of the authority version: two competing transfers, one answer delivered twice, a worker
-killed and started again behind the duty's deadline, one workflow task that holds a transfer
-with an answer and timers in four ways, a transfer in one task with an application's end, a
-transfer behind the handoff, a transfer that no worker takes within its call timeout, a message
-that is no answer of the present form, a failed laying in the task of the duty's timer, a
-former holder's late application, which the target refuses behind a transfer, and an install
-that fails at each attempt, which fails the update at the request's deadline; the case of the
-stopped lead also runs the shipped applier under the former version behind the handoff, which
-the target refuses. Beside them stand the cases of the address: a request with no pair, resolved
-from a holders file and scanned for the engine's names, a pair that the file contradicts, and an
-address that the file lacks; each case runs in a namespace of its own, and the cases run side by
-side.
+was 786,757 bytes, leaving 261,819 bytes of that 1 MiB for other record data. An update goes on
+where its `request` ends ahead of the reply, and its result
+stands at the request's `result` path once a worker has replied. The owner `ada` finds an
+instruction in `assignments/ada/dashboard-update-1.md` and answers with the third command once it
+stands. While it waits for the instruction and while it waits for the reply, the script ends where
+the worker or `request` ends first: it asks for each of the two by a `kill -0` of its own, since a
+shell's `kill` of two processes can succeed while one of them lives. Its second trap turns a HUP,
+an INT or a TERM into an exit, since a shell such as dash ends on such a signal without its EXIT
+trap, and `request`, started in the background, takes no INT. Where the assignment is still open
+when the duty's deadline takes effect in a worker's task, the deadline hands the duty to the
+successor `lin` under the next authority version, with an instruction of its own. Both deadlines
+count from the moment the server accepts the request. One process applies the change, another
+reads the target and verifies it, and
+`request` ends at status 0 once `result.json` reads `completed` with the verifier's evidence, and
+above status 0 with the failed stage otherwise. The result names the failed stage, and the stages
+leave their files: a failed application or verification leaves each run's instruction and output,
+and the evidence where the run wrote one, under `runs/<id>/` beside the result, and a failed
+assignment leaves the laid instructions under `assignments/` and no `runs/<id>/`.
+
+`./check.sh` runs these commands as its whole-run case, beside cases of a stopped lead, of a
+reported success over an unchanged target, of no answer at all, of a failed application, of a
+request that waits for its worker, of a worker that starts behind the request's deadline, of a
+linked `assignments` directory, of a worker stopped over an open application, of a request file
+that the reader refuses, which fails the update ahead of every activity, of a result named as the
+runtime's directory `runs`, which the activities refuse, of an answer that waits with the start,
+and of the record read out at three moments, and beside the cases of the authority version: two
+competing transfers, one answer delivered twice, a worker killed and started again behind the
+duty's deadline, one workflow task that holds a transfer with an answer and timers in four ways, a
+transfer in one task with an application's end, a transfer behind the handoff, a transfer that no
+worker takes within its call timeout, a message that is no answer of the present form, a failed
+laying in the task of the duty's timer, a former holder's late application, which the target
+refuses behind a transfer, and an install that fails at each attempt, which fails the update at
+the request's deadline; the case of the stopped lead also runs the shipped applier under the
+former version behind the handoff, which the target refuses. Beside them stand the cases of the
+address: a request with no pair, resolved from a holders file and scanned for the engine's names,
+a pair that the file contradicts, and an address that the file lacks; each case runs in
+namespaces of its own, and the cases run side by side. One more case
+runs the script above as its text stands, but for the line that names the server and the
+namespace: its first run completes the example, a second run of the same id ends at status 1
+where `request` ends first, a run whose worker the case ends behind the assignment ends above
+status 0, a run that the case sends a TERM behind the assignment ends at status 1, and a run
+whose worker ends ahead of the assignment ends above status 0; behind each run the worker and
+`request` have ended.
 
 The example's verifier reads the dashboard once and ends its evidence with the list item
 `- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with
@@ -85,11 +126,13 @@ seconds, so a hung script holds the worker no longer; an applier stopped there c
 target changed in part, and a process that left the script's group runs on. Where the request's
 deadline takes effect over an open application or verification, the reply names that stage, and the
 stage's script runs on until it ends or reaches its 60 seconds, so the target can still change
-behind the reply. A rerun of the example in the
-same namespace takes a new id in `request.json`, in the instruction's path that the script waits
-for and in the `answer` command: `request` refuses an id whose `runs/<id>` its lookup finds beside
-the result; a lookup that fails other than on a missing entry does not refuse, so `runs` must be
-searchable by the user that runs `request`.
+behind the reply. A rerun of the example in the same namespace takes a new id in `request.json`,
+in the instruction's path that the script waits for and in the `answer` command. A rerun meets
+three refusals: the server refuses an id that the namespace has seen, for as long as the
+namespace keeps the closed update, and `request` refuses a result that stands at the request's
+`result` path and an id whose `runs/<id>` its lookup finds beside the result; a lookup that fails
+other than on a missing entry does not refuse, so `runs` must be searchable by the user that runs
+`request`.
 
 The worker runs every update that a client of its namespace starts, with the worker's own
 permissions and at the paths the request names, so its Temporal server admits trusted clients
@@ -389,7 +432,12 @@ address. What the runtime trusts on its host stands in [docs/TRUST.md](docs/TRUS
 status 0 where every step passed, and above status 0 with the failed step named. Where a process
 of a step's job stands behind the stop's KILL, it names the job, keeps its scratch and tests'
 directories and ends above 0; a process that has ended, which no signal reaches, counts as
-stopped. The three plain checks run alone with no stack:
+stopped. With the pins and ahead of the three checks and of every build, it checks the
+toolchain's version, the programs of the last three of the prerequisites below, the PostgreSQL
+major and `btree_gin`, and that its ports are free, so a missing one or a taken port is named
+first. With the word `stack` it runs none of the three plain checks and no test, and serves the
+stack of the example above until a HUP, an INT or a TERM. The three plain checks run alone with
+no stack:
 
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -402,7 +450,7 @@ the commit hook on a scratch repository, so it needs `git`. Enable the commit ho
     git config core.hooksPath hooks
 
 Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of the PostgreSQL
-programs, of `strace` and of the server. For these it needs the programs of the last line of the
+programs, of `strace` and of the server. For these it needs the programs of the last two of the
 prerequisites below and `mkfifo`, and neither PostgreSQL, Temporal nor `strace`.
 
 One stack case checks what a loss of power leaves of an update: it records the file system calls
@@ -415,22 +463,25 @@ The prerequisites of `./check.sh`:
 
 - The Rust toolchain that `rust-toolchain.toml` names, with rustfmt and clippy; rustup installs
   it on first use. A C compiler and linker for the build of the dependencies; no `protoc`.
-- The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
-  `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
-  `postgresql17-server` and `postgresql17-contrib`).
 - `strace` 6.6 or later (LGPL-2.1-or-later) on the `PATH`, with a kernel that lets a process
   trace its children, for the stack case of a loss of power: where it is absent, older or cannot
   trace a child, `./check.sh` fails at its step "the tracer", naming it; where it traces a
   child and refuses the case's filter of calls alone, the case fails.
+- The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
+  `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
+  `postgresql17-server` and `postgresql17-contrib`).
 - `git`, for the test that the tree holds no Python and the test of the commit hook.
 - `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `sync` (GNU coreutils 8.24 or later, the first
   release whose `sync FILE` syncs the named file and reports its failure; the example's verifier
   runs it; an older `sync` ignores its operand: a run of a distribution's build of 8.22 on Linux
   arm64 printed `ignoring all arguments`, called `sync(2)`, a sync of every file system, and no
   `fsync(2)`, and ended at status 0 for an operand that does not exist as well), `awk`, `sed`,
-  `grep`, `find`, `head`, `readlink`, and `setsid` and `flock` (util-linux), `env` (GNU coreutils
-  8.28 or later, the first release whose `env -C` runs a program in another directory; the plain
-  tests use it), and network access to crates.io and to the server's release archive on github.com.
+  `grep`, `head`, `readlink`, and `setsid` and `flock` (util-linux), `find` (findutils; the
+  command finds the server's listener by it), `cmp` (diffutils; the example's applier and verifier
+  find a NUL byte in the dashboard by it), `env` (GNU coreutils 8.28 or later, the first release
+  whose `env -C` runs a program in another directory; the plain tests use it), the other programs
+  of GNU coreutils that the command and the example call, and network access to crates.io and to
+  the server's release archive on github.com.
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
 runtime and no system service. It reads `TMPDIR` for its scratch directory, a path that, with its
