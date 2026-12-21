@@ -101,7 +101,11 @@ holds each entry to the others, and refuses a text by the field where one does n
   millisecond (`a_history_inside_the_deadlines_millisecond_reads_back_in`). A duty that the
   request's deadline closed over an open application or an open verification reads in
   (`a_records_actions_are_held_to_the_counted_answer_and_to_each_other`,
-  `an_install_and_its_return_are_held_to_the_versions_and_to_what_they_admit`).
+  `an_install_and_its_return_are_held_to_the_versions_and_to_what_they_admit`). A transfer
+  during an application ends its entry `unknown` and gives the stage back to the assignment, and
+  an install or an application that the target refused closes the duty at its stage; each reads
+  in as its history writes it
+  (`each_kind_of_issue_29s_entries_reads_in_as_its_history_writes_it`).
 - `open`: an open assignment keeps the duty's timer exactly until a task has read the duty's
   deadline, which leaves the duty with the successor or a later holder: the timer stands beside
   no version by the deadline and no entry behind the deadline, and it is gone only beside a
@@ -202,7 +206,8 @@ It checks the digests alone; `next` checks the set whole
 open item named: a record that keeps open anything but its timers and the awaited answer, the
 resolution of an unassigned duty's address and an install among them, or
 holds an action that reads `open`, or `unknown`: the parent's D4 passes an `unknown` end only
-behind a later read of its effect, and no such read stands at this base (issue 30 brings it)
+behind a later read of its effect, and no such read stands at this base, so the rule opens for
+such an end when issue 30's read lands
 (`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`,
 `a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open`). Of what the transfer
 brings, the install of the raised version and then the laying of the new holder's instruction

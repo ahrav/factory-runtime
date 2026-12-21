@@ -212,7 +212,8 @@ pub fn check(dir: &Path) -> Result<Record, String> {
 /// the authority version it is laid under, `install` with the holder, the install's directory and
 /// the version a due handoff took (issue 29),
 /// or `reply` with the result's path and the failed stage; and `none` with the result's path
-/// where nothing stays open. It refuses an open duty that keeps nothing but timers open. `none` speaks of the read-out: where the reply spent its attempts,
+/// where nothing stays open. It refuses an open duty that keeps nothing but timers open. `none`
+/// speaks of the read-out: where the reply spent its attempts,
 /// the read-out holds no result, and the line says so and nothing of the disk. The line
 /// `revision:` gives the target's revision, or that none was read, and one line `open:` follows
 /// for each item the record keeps open, in the order of [`record::open`]. The record's texts in

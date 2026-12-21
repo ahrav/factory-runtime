@@ -24,7 +24,9 @@
 //! deadline's millisecond reads back in. Issue 29's entries are held: an install's return to its
 //! version's step and the next one's, an instruction and a counted answer to that return, and an
 //! install, an `unknown` end and a verification's outcome to the versions and to each other; a
-//! moving duty whose install failed reads in. Four known kinds of text that no history writes are
+//! moving duty whose install failed reads in, and so do a transfer during an application and a
+//! refusal at the target of an install and of an application, each as its history writes it.
+//! Four known kinds of text that no history writes are
 //! read in today, and the case lists them. The walk of
 //! `tests/transitions.rs` holds the round trip at every record it reaches.
 //!
@@ -586,6 +588,9 @@ fn an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due
         open: timer request 2026-01-01T00:02:00.000Z\n\
         open: timer duty 2026-01-01T00:00:20.000Z\nopen: answer ada\n";
     printed(&next(dir.path(), &at("2026-01-01T00:00:19.999Z")), answer);
+    // Under issue 29 the handoff opens the install of the successor's version ahead of its
+    // laying, so the next safe action is that install, in the successor's name; ahead of issue
+    // 29 this line was `lay` for the successor.
     let install = "next: install lin /updates/runs/form-1/install version 2\nrevision: none read\n\
         open: timer request 2026-01-01T00:02:00.000Z\n\
         open: install /updates/runs/form-1/install\n";
@@ -680,6 +685,8 @@ fn the_present_moment_is_read_behind_the_check_of_the_set() {
         moment("2026-01-01T00:00:20.000Z")
     };
     let lines = checkpoint::next(dir.path(), clock).expect("the check ran ahead of the clock");
+    // Under issue 29 the handoff opens the install of the successor's version ahead of its
+    // laying, so the next safe action is that install, in the successor's name.
     let install = "next: install lin /updates/runs/form-1/install version 2\nrevision: none read\n\
         open: timer request 2026-01-01T00:02:00.000Z\n\
         open: install /updates/runs/form-1/install\n";
@@ -2281,4 +2288,126 @@ fn a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open() {
         dir.path().display()
     );
     refused(&next(dir.path(), &at("2026-01-01T00:00:10.000Z")), &line);
+}
+
+/// Group 1, each kind of issue 29's entries read in from a text written by hand, each text also
+/// what the transition function writes from the history the comment states, and each read-in's
+/// stage, holder, version, counted answer and result held to the record's rules, worked by hand.
+/// A transfer at 5 s during the owner's application, which counted at 2 s: the application's
+/// entry ends `unknown` at 5 s, `kai`'s install returns at 5.25 s and `kai`'s instruction stands
+/// at 6 s, so the stage is the assignment again, in `kai`'s name under version 2, with no counted
+/// answer standing; rejects a read-in that keeps the application open behind the transfer, or the
+/// owner's answer as the counted one. `kai`'s install refused at the target at 5.25 s: the duty
+/// closes at the assignment, its reply written; rejects a read-in that leaves a refused install
+/// open, or fails the duty at the application. The owner's application refused at 3 s: the duty
+/// closes at the application in the owner's name; rejects one that takes a refused application
+/// for a passed one.
+#[test]
+fn each_kind_of_issue_29s_entries_reads_in_as_its_history_writes_it() {
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let step = |record, (event, at): &(Event, &str)| record::transition(record, event, moment(at));
+    let answered = (
+        Event::answer_of(br#"{"name": "ada"}"#),
+        "2026-01-01T00:00:02.000Z",
+    );
+    let transfer = (
+        Event::Transfer {
+            to: "kai".to_owned(),
+            expect: 1,
+        },
+        "2026-01-01T00:00:05.000Z",
+    );
+    let installed = |ended| {
+        let event = Event::Installed { version: 2, ended };
+        (event, "2026-01-01T00:00:05.250Z")
+    };
+    let kai_laid = Event::Laid {
+        name: "kai".to_owned(),
+        version: 2,
+        ok: true,
+    };
+    let install = || INSTALLED_MD.0.into();
+    // The application that the transfer gave back to the assignment.
+    let unknown = APPLY_OPEN.replace(
+        "\"outcome\": \"open\"",
+        "\"ended_at\": \"2026-01-01T00:00:05.000Z\",\n      \"outcome\": \"unknown\"",
+    );
+    let second = KAI_INSTALLED.replace("\"number\": 1", "\"number\": 2");
+    let awaited = AWAITED.replace("ada", "kai");
+    let given_back = text(
+        "held",
+        "kai",
+        &[
+            list("open", &[REQUEST_TIMER, DUTY_TIMER, &awaited]),
+            list("instructions", &[ADA_LAID, KAI_LAID]),
+            ADA_COUNTED.into(),
+            list("actions", &[&unknown, &second]),
+        ],
+    );
+    let history = [
+        answered.clone(),
+        transfer.clone(),
+        installed(Acted::Completed(install())),
+        (kai_laid, "2026-01-01T00:00:06.000Z"),
+    ];
+    let built = history.iter().fold(start.clone(), step);
+    assert_eq!(built.read_out(), given_back);
+    let read = Record::read_in(&given_back).unwrap_or_else(|e| panic!("{e}\n{given_back}"));
+    assert_eq!(read.read_out(), given_back);
+    assert_eq!(read.stage(), Some(Stage::Assignment));
+    assert_eq!((read.holder(), read.version()), (Some("kai"), 2));
+    assert_eq!(read.answered_by(), None);
+    assert_eq!(read.result(), None);
+    // The install that the target refused.
+    let refused = KAI_INSTALLED.replace("\"completed\"", "\"refused\"");
+    let returned = ",\n      \"installed_at\": \"2026-01-01T00:00:05.250Z\"";
+    let at_the_target = text(
+        "closed",
+        "kai",
+        &[
+            list("instructions", &[ADA_LAID]),
+            list("actions", &[&refused]),
+            FAILED_ASSIGNMENT.into(),
+        ],
+    )
+    .replace(returned, "");
+    let history = [
+        transfer,
+        installed(Acted::Refused(Some(install()))),
+        (Event::Replied { ok: true }, "2026-01-01T00:00:05.250Z"),
+    ];
+    let built = history.iter().fold(start.clone(), step);
+    assert_eq!(built.read_out(), at_the_target);
+    let read = Record::read_in(&at_the_target).unwrap_or_else(|e| panic!("{e}\n{at_the_target}"));
+    assert_eq!(read.read_out(), at_the_target);
+    assert_eq!(read.stage(), None);
+    assert_eq!(read.result(), Some(&Err((Stage::Assignment, None))));
+    assert_eq!((read.answered_by(), read.replied()), (None, Some(true)));
+    // The application that the target refused.
+    let refused = APPLIED.replace("\"completed\"", "\"refused\"");
+    let application = text(
+        "closed",
+        "ada",
+        &[
+            list("instructions", &[ADA_LAID]),
+            ADA_COUNTED.into(),
+            list("actions", &[&refused]),
+            FAILED_APPLICATION.into(),
+        ],
+    );
+    let applied = Event::Applied {
+        version: 1,
+        ended: Acted::Refused(Some(APPLIED_MD.0.into())),
+    };
+    let history = [
+        answered,
+        (applied, "2026-01-01T00:00:03.000Z"),
+        (Event::Replied { ok: true }, "2026-01-01T00:00:03.000Z"),
+    ];
+    let built = history.iter().fold(start, step);
+    assert_eq!(built.read_out(), application);
+    let read = Record::read_in(&application).unwrap_or_else(|e| panic!("{e}\n{application}"));
+    assert_eq!(read.read_out(), application);
+    assert_eq!(read.result(), Some(&Err((Stage::Application, None))));
+    assert_eq!(read.answered_by(), Some("ada"));
 }
