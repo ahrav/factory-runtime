@@ -131,9 +131,10 @@ owns() {
 
 # stands tells whether the job $1, started at $3, runs, or, where $2 names its process group,
 # whether a signal 0 reaches a process of that group while its id is the job's, since a job's
-# leader can return while its group runs on. A member that has ended stands until its parent
-# reaps it, so on a host whose first process reaps no adopted child the stop waits its
-# STOP_WAIT_SECONDS for it. With $2 session it asks members_of, while the id is the job's.
+# leader can return while its group runs on. A member that has ended answers the signal until its
+# parent reaps it, so on a host whose first process reaps no adopted child the stop waits out its
+# TERM and its KILL for it and then counts it as stopped. With $2 session it asks members_of,
+# while the id is the job's.
 stands() {
     [ "$2" != session ] || { owns "$1" "$3" && members_of "$1"; return $?; }
     running "$1" "$3" || { [ "$2" = "-$1" ] && owns "$1" "$3" && kill -0 -- "$2" 2>/dev/null; }
@@ -141,14 +142,14 @@ stands() {
 
 # members_of sets members to the processes of the session $1, from the records that record reads,
 # past each that is gone or holds too few fields and each that has ended: no signal reaches an
-# ended one, and it works in no directory. It tells if any.
+# ended one, and it works in no directory. It tells if any. With $2 2 it reads the group $1.
 members_of() {
     local stat fields
     members=()
     for stat in /proc/[0-9]*; do
         record "${stat#/proc/}" 4 || continue
         read -ra fields <<<"${stat##*) }"
-        [ "${fields[0]}" = Z ] || [ "${fields[3]}" != "$1" ] || members+=("${stat%% *}")
+        [ "${fields[0]}" = Z ] || [ "${fields[${2:-3}]}" != "$1" ] || members+=("${stat%% *}")
     done
     [ "${#members[@]}" -gt 0 ]
 }
@@ -162,13 +163,15 @@ members_of() {
 # through the ids up to pid_max and lead a group whose leader has ended. It waits by probes, not
 # by wait: the shell's job table can list a job that the shell has reaped, and a wait on it would
 # not end; run has waited for its job, and the cleanup's shell exits behind it. It returns above 0
-# where the job stands behind the KILL's wait. Behind a group it stops what is left of the job's
-# session the same way: the commands that the job started in groups of their own.
+# where the job or a member of its group that has not ended stands behind the KILL's wait. Behind
+# a group it stops what is left of the job's session the same way: the commands that the job
+# started in groups of their own.
 stop() {
     local deadline name grace
     for name in TERM KILL ''; do
         stands "$1" "$2" "$3" || break
-        [ -n "$name" ] || return 1
+        [ -n "$name" ] || { [ "$2" = "-$1" ] && ! running "$1" "$3" && ! members_of "$1" 2 &&
+            break; } || return 1
         [ "$2" != session ] || kill -"$name" -- "${members[@]}" 2>/dev/null || true
         [ "$2" = session ] || kill -"$name" -- "$2" 2>/dev/null ||
             ! running "$1" "$3" || kill -"$name" -- "$1" 2>/dev/null || true

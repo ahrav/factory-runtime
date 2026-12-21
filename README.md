@@ -303,8 +303,10 @@ It runs the three plain checks, holds the tree's pins to [docs/VERSIONS.md](docs
 starts the pinned Temporal server on a PostgreSQL cluster of its own, runs every test marked
 `#[ignore]` on them, and stops and removes what it started. Every listener binds the loopback
 address. What the runtime trusts on its host stands in [docs/TRUST.md](docs/TRUST.md). It ends at
-status 0 where every step passed, and above status 0 with the failed step named. The three plain
-checks run alone with no stack:
+status 0 where every step passed, and above status 0 with the failed step named. Where a process
+of a step's job stands behind the stop's KILL, it names the job, keeps its scratch and tests'
+directories and ends above 0; a process that has ended, which no signal reaches, counts as
+stopped. The three plain checks run alone with no stack:
 
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings

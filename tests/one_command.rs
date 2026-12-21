@@ -120,11 +120,18 @@ case "$name $*" in
         while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
         ;;
     stands)
-        # A member of this group that its parent never reaps stands through any signal: the
-        # parent goes to a session of its own and runs sleep, which waits on no child.
-        sh -c 'sleep 1 & exec setsid sleep 600' >/dev/null 2>&1 &
-        until read -r comm <"/proc/$!/comm" && [ "$comm" = sleep ]; do sleep 0.05; done
+        # A member of this group outlives the stop's TERM and KILL, which the world's kill
+        # swallows for this group; this process leads it.
+        echo $$ >"$STAND_IN_WORLD/stands"
+        sleep 600 >/dev/null 2>&1 &
         exit 101
+        ;;
+    ended)
+        # A member of this group that has ended and that its parent never reaps: the parent goes
+        # to a session of its own and runs sleep, which waits on no child.
+        sh -c 'sleep 1 & exec setsid sleep 600' >/dev/null 2>&1 &
+        echo "the parent $!" >>"$STAND_IN_WORLD/calls"
+        until read -r comm <"/proc/$!/comm" && [ "$comm" = sleep ]; do sleep 0.05; done
         ;;
     esac
     ;;
@@ -637,6 +644,20 @@ fn lay(world: &mut World, case: &str) {
             grown(&fetched);
         }
         "archive" => grown(&world.archive),
+        "stands" => {
+            // The world's kill, a function that the command's shell takes ahead of its builtin,
+            // swallows each signal but 0 to the group that the stand-in names.
+            let kill = r#"kill() {
+    local group=
+    { read -r group <"$STAND_IN_WORLD/stands"; } 2>/dev/null || true
+    [ -z "$group" ] || [ "$1" = -0 ] || [ "${*: -1}" != "-$group" ] || return 0
+    builtin kill "$@"
+}
+"#;
+            let shadow = world.dir.join("kill.sh");
+            fs::write(&shadow, kill).expect("the world's kill");
+            world.vars.push(("BASH_ENV", shadow.into()));
+        }
         "high-base" => world.base = 32759,
         "top-base" => world.base = 32758,
         "fifo" => {
@@ -1212,9 +1233,9 @@ fn a_job_whose_name_holds_a_line_break_is_stopped_behind_a_term() {
     ends_by_term("named", Some("a name with a line break"), 1);
 }
 
-/// The stand-in of cargo's ignored tests ends at 101 and leaves a member of its group that
-/// stands through the stop's KILL. The command names it, keeps its two directories and ends
-/// above 0; the process that never reaps the member left the job's session and runs on.
+/// The stand-in of cargo's ignored tests ends at 101 and leaves a member of its group that runs
+/// on through the stop's KILL, which the world's kill swallows. The command names the job, keeps
+/// its two directories and ends above 0; the member is listed as left.
 #[test]
 fn a_job_that_stands_behind_its_kill_is_named_and_its_directories_stay() {
     let run = run("stands", false);
@@ -1229,6 +1250,22 @@ fn a_job_that_stands_behind_its_kill_is_named_and_its_directories_stay() {
         assert!(stays, "{kept} went: {:?}", run.left);
     }
     assert_eq!(run.left.len(), 3, "{:?}", run.left);
+}
+
+/// The stand-in of cargo's ignored tests ends at 0 and leaves a member of its group that has
+/// ended and that its parent, gone to a session of its own, never reaps. The step passes and the
+/// command leaves nothing of its own; the parent, outside the job's session, is listed as left.
+#[test]
+fn a_job_that_leaves_an_ended_member_in_its_group_passes_its_step() {
+    let mut run = run("ended", false);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    let mut lines = run.calls.lines();
+    let called = lines.find_map(|line| line.strip_prefix("the parent "));
+    let parent = format!("the process {}: ", called.expect("the parent's id"));
+    let left = run.left.len();
+    run.left.retain(|left| !left.starts_with(&parent));
+    assert_eq!(run.left.len() + 1, left, "the parent: {:?}", run.left);
+    left_nothing("ended", &run, 1);
 }
 
 /// setsid's stand-in sends the TERM to the command, then 10 s or more later starts the real
