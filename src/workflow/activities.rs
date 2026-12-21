@@ -104,13 +104,14 @@ impl Activities {
 /// it; where the result's directory did not stand at the start, it syncs on up to the deepest
 /// directory that did. The publication then syncs the instruction's content and its directory.
 /// `Ok` means that the instruction was visible and that each of those syncs returned 0 in this
-/// call. The directories take the request's directory mode as it reads at their creation, and the
-/// instruction its file mode as it reads behind the syncs, at the publication.
+/// call. The directories it creates take the request's directory mode as one lookup ahead of
+/// their create call reads it, and the instruction its file mode as a lookup behind the syncs,
+/// ahead of the publication, reads it.
 fn lay_instruction(request: &Request, name: &str) -> Result<(), FormatError> {
-    let (_, dirs) = request.modes();
     let stood = deepest_standing(request.beside());
     let path = request.instruction(name);
     let owner = path.parent().unwrap_or(Path::new("/"));
+    let (_, dirs) = request.modes();
     let made = DirBuilder::new().mode(dirs).recursive(true).create(owner);
     made.map_err(|e| FormatError::io(owner, e))?;
     let assignments = owner.parent().unwrap_or(owner);
@@ -128,9 +129,9 @@ fn lay_instruction(request: &Request, name: &str) -> Result<(), FormatError> {
 /// visible and that each of those syncs returned 0 in this call. The modes are looked up as
 /// [`lay_instruction`] looks them up.
 fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatError> {
-    let (_, dirs) = request.modes();
     let beside = request.beside();
     let stood = deepest_standing(beside);
+    let (_, dirs) = request.modes();
     let made = DirBuilder::new().mode(dirs).recursive(true).create(beside);
     made.map_err(|e| FormatError::io(beside, e))?;
     if let Some(above) = beside.parent().filter(|_| stood != beside) {
@@ -499,7 +500,9 @@ mod tests {
                     left.extend(fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
                 }
                 if !path.ends_with("evidence.md") {
-                    made[usize::from(entry.is_dir())].push(entry.permissions().mode() & 0o777);
+                    // A directory can take a set-group-ID bit from the one above it.
+                    let read = if entry.is_dir() { 0o777 } else { 0o7777 };
+                    made[usize::from(entry.is_dir())].push(entry.permissions().mode() & read);
                 }
             }
             fs::remove_dir_all(&dir).unwrap();
@@ -516,9 +519,9 @@ mod tests {
     }
 
     /// A request file that its owner narrows while a reply or a laying syncs its directories
-    /// narrows the file that the write then creates: by hand, a request at 640 at the start and at
-    /// 600 from the write's first sync on leaves a result and an instruction of 600, less the
-    /// umask's bits. Rejects a file mode looked up ahead of the syncs, 640 there at umask 022 (the
+    /// narrows the file that the write then creates: by hand, a request at 600 at the start and at
+    /// 400 from the write's first sync on leaves a result and an instruction of 400, at any umask
+    /// that masks no owner bit. Rejects a file mode looked up ahead of the syncs, 600 there (the
     /// panel's finding C8).
     #[test]
     fn a_request_narrowed_while_a_write_syncs_narrows_the_file_the_write_creates() {
@@ -539,13 +542,13 @@ mod tests {
             let at = move |bits| {
                 fs::set_permissions(&file, fs::Permissions::from_mode(bits)).unwrap();
             };
-            at(0o640);
-            crate::update::recorder::at_next_call(move || at(0o600));
+            at(0o600);
+            crate::update::recorder::at_next_call(move || at(0o400));
             writes[n]().unwrap();
             fs::metadata(&made[n]).unwrap().permissions().mode() & 0o777
         });
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(modes, [0o600 & kept; 2]);
+        assert_eq!(modes, [0o400 & kept; 2]);
     }
 
     /// The instruction's path read as `<dir>/sub/../assignments` names nothing while `sub` does

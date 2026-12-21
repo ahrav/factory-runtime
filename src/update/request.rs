@@ -308,12 +308,18 @@ pub fn modes(request: &Path) -> (u32, u32) {
     let entry = fs::metadata(request).ok();
     let entry = entry.filter(|entry| request.is_absolute() && entry.is_file());
     let bits = entry.map_or(0o600, |entry| entry.mode() & 0o777 | 0o400);
-    let status = fs::read_to_string("/proc/thread-self/status").unwrap_or_default();
-    let umask = status.lines().find_map(|line| line.strip_prefix("Umask:"));
-    let umask = umask.and_then(|mask| u32::from_str_radix(mask.trim(), 8).ok());
-    let kept = !umask.unwrap_or(0o077);
+    let status = fs::read("/proc/thread-self/status").unwrap_or_default();
+    let kept = !umask_in(&status).unwrap_or(0o077);
     let dirs = 0o700 | bits & 0o077 | (bits & 0o044) >> 2;
     (bits & kept, dirs & kept)
+}
+
+/// The umask that the text of a task's `/proc` status states, read as bytes, since the task's
+/// name in it need not be UTF-8; `None` where no `Umask:` line holds an octal number.
+fn umask_in(status: &[u8]) -> Option<u32> {
+    let mut lines = status.split(|byte| *byte == b'\n');
+    let mask = lines.find_map(|line| line.strip_prefix(b"Umask:"))?;
+    u32::from_str_radix(std::str::from_utf8(mask).ok()?.trim(), 8).ok()
 }
 
 /// `resolved` canonicalizes the longest prefix for which `canonicalize` succeeds, then appends
@@ -337,4 +343,20 @@ fn resolved(path: &Path) -> PathBuf {
         }
     }
     path.to_path_buf()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::umask_in;
+
+    /// By hand: a status whose task name is no UTF-8 gives the umask its own line states, 022,
+    /// and one with no such line, or with a line that holds no octal number, gives none. Rejects
+    /// a reading of the whole text as UTF-8, which gives none for the first (the panel's C1).
+    #[test]
+    fn a_status_whose_task_name_is_no_utf8_still_gives_its_umask() {
+        let status = b"Name:\t\xff\xfe\nUmask:\t0022\nState:\tR (running)\n";
+        assert_eq!(umask_in(status), Some(0o022));
+        assert_eq!(umask_in(b"Name:\tworker\nState:\tR (running)\n"), None);
+        assert_eq!(umask_in(b"Name:\tworker\nUmask:\t0o22\n"), None);
+    }
 }

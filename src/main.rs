@@ -363,8 +363,8 @@ mod tests {
     /// (issue #83).
     #[test]
     fn replace_keeps_the_mode_of_a_record_that_came_to_stand_after_the_lookup() {
-        let root =
-            std::env::temp_dir().join(format!("factory-runtime-race-{}", std::process::id()));
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let root = base.join(format!("factory-runtime-race-{}", std::process::id()));
         let (dir, request) = (root.join("out"), root.join("request.json"));
         fs::create_dir(&root)
             .and_then(|()| fs::create_dir(&dir))
@@ -398,15 +398,16 @@ mod tests {
 
     /// A new record whose text names no request file that an absolute path reaches is its owner's
     /// alone, 600 less the umask's bits, and holds the text whole: for a relative path to a file
-    /// of the working directory, the manifest; a device; a path to nothing; a text with no path;
-    /// and one that is no JSON. Rejects a mode taken from the working directory's file or from an
-    /// entry that is no regular file, each 644 at umask 022 (the panel's findings C5 and C32).
+    /// of the working directory, the check's script at 755; a device; a directory; a path to
+    /// nothing; a text with no path; and one that is no JSON. Rejects a mode taken from the
+    /// working directory's file or from an entry that is no regular file: the script and the
+    /// directory give an owner's execute bit at any umask (the panel's findings C5 and C32).
     #[test]
     fn a_new_record_is_its_owners_alone_where_its_text_names_no_request_file() {
         let dir = std::env::temp_dir().join(format!("factory-runtime-none-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let out = dir.join("record.json");
-        let named = ["Cargo.toml", "/dev/null", "/no/such/request.json"]
+        let named = ["check.sh", "/dev/null", "/", "/no/such/request.json"]
             .map(|path| format!("{}\n", serde_json::json!({ "request": { "path": path } })));
         let texts = named
             .iter()

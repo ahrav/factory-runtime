@@ -82,7 +82,8 @@ The mode of the request file decides who else on the host reads what the runtime
 request: a new file takes the request file's access bits, and a new directory takes them with
 owner `rwx` and with search where read stands, each less what the creating process's umask
 masks; a file that a command writes keeps the command's mode. Where the request file's path
-names no regular file when an entry is created, the entry is its owner's alone, 600 or 700.
+names no regular file when an entry is created, the entry is its owner's alone: 600 or 700,
+less the umask's bits.
 
 An update's files are written to survive a killed process. Behind a loss of power the runtime
 holds to the least that `fsync(2)` promises: a file's content is durable once the file was synced,
