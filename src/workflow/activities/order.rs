@@ -1,12 +1,11 @@
 //! Groups 1 to 4 of the order of an update's syncs, on the recorder that stands in for the sync.
 //! Each list is worked by hand from the order that ticket 42 states ("The order" and "Above the
-//! result's directory"): a stage syncs its
-//! evidence, then each directory from its attempt's up to the result's, and on up to the
-//! deepest directory that stood where it created the result's; `assign` syncs each directory
-//! from `assignments` up to the result's ahead of the publication, and `reply` the levels above
-//! the result's directory that it created; the publication syncs, fresh, the staging file, then
-//! (behind the link) its directory, and for an equal file that stands, that file, then its
-//! directory.
+//! result's directory"): a stage syncs its evidence, then each directory from its attempt's up
+//! to the result's, and on up to the deepest directory that stood where it created the result's;
+//! `assign` syncs each directory from `assignments` up to the result's ahead of the publication,
+//! and `reply` the levels above the result's directory that it created; the publication syncs,
+//! fresh, the staging file, then (behind the link) its directory, and for an equal file that
+//! stands, that file, then its directory.
 //!
 //! What these tests claim: that each sync was called, in that order, ahead of the function's
 //! return, and that a failed sync fails the function. They claim nothing of the disk behind a
@@ -256,7 +255,10 @@ fn a_failed_sync_fails_the_stage_and_its_next_attempt_syncs_every_level_again() 
                 let named = format!("{}: ", end.calls[k].path.display());
                 match end.ended {
                     Err(failed) if !failed.carries_evidence => {
-                        assert!(failed.message.starts_with(&named), "{case}")
+                        assert!(failed.message.starts_with(&named), "{case}");
+                        assert!(failed.message.contains("the sync failed"), "{case}");
+                        let run = "; the run: the process ended with";
+                        assert_eq!(failed.message.contains(run), status == 1, "{case}");
                     }
                     other => panic!("{case}: {other:?}"),
                 }

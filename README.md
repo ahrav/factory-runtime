@@ -91,9 +91,9 @@ What is not held: no test cuts power, so the tests show the order of the calls, 
 taken on trust for the host's file system and disk. A write that a loss of power cuts inside one
 call can leave part of its bytes; no end names such a file, since each end comes behind the sync
 that follows the write. A sync that fails fails its attempt with an error that names the path,
-and that failure carries no path; it can leave its file visible, with its durability unconfirmed,
-and an equal retry that returns behind it is taken as kept by the model, though Linux does not
-promise it. The
+and that failure names no file as its end; it can leave its file visible, with its durability
+unconfirmed, and a later sync of the same file or directory that returns 0, by an equal retry or
+a stage's next attempt, is taken as kept by the model, though Linux does not promise it. The
 stage's own rule decides a further attempt: in a new attempt's directory for a stage, and by the
 equal retry for an instruction or the result. A reply whose attempts all fail ends the update with
 no reply that was acknowledged, and `request` ends above status 0; a result file may stand that no

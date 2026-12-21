@@ -134,3 +134,22 @@ pub(crate) mod recorder {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A walk whose `from` lies outside `upto` is refused, with `from` named and no sync tried.
+    /// Rejects a walk that syncs nothing and returns `Ok`.
+    #[test]
+    fn a_walk_from_outside_its_top_is_refused_with_no_sync() {
+        recorder::start(None, None);
+        let (from, upto) = (Path::new("/a/b"), Path::new("/c"));
+        let refused = sync(Durable::Directories { from, upto });
+        assert!(recorder::take().is_empty(), "no sync was tried");
+        assert!(
+            matches!(&refused, Err(FormatError::Io { path, .. }) if path == from),
+            "{refused:?}"
+        );
+    }
+}
