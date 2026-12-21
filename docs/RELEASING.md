@@ -255,11 +255,14 @@ tag and no release.
 - A reader's build by the line of step 1 of "Behind the landing", on the record's platform and
   with its two compilers, the `rustc` and the `cc` that the record names, has the record's sum.
 - From the cut after v0.1.0, `release/evidence/v<version>/records.tsv` stands at the tag's
-  commit, and its rows name the commit the records name. Where the tag stands at the cut's
-  landing, a merge commit, and `main` did not move under the cut, the two trees differ by the
-  records alone, so this command prints paths under `release/evidence/v<version>/` alone:
+  commit, and its rows name the commit the records name. For each such commit, the hold of step 1
+  of "Behind the landing" ends at status 0 in a clone of the tag, with the tag's commit as
+  `<commit>`:
 
-      git diff --name-only --no-renames <the commit the records name> 'v<version>^{commit}'
+      git merge-base --is-ancestor <the commit the records name> 'v<version>^{commit}' &&
+          git merge-base --is-ancestor 'v<version>^{commit}' origin/main &&
+          git diff --name-only --no-renames <the commit the records name> 'v<version>^{commit}' |
+          awk -v dir='release/evidence/v<version>/' 'index($0, dir) != 1 { bad = 1 } END { exit bad || NR == 0 }'
 
   The tag of v0.1.0 holds no records: its records are written behind the tag, on `main`. The
   records of local checks and of recovery name the tag's commit; a record whose command the
