@@ -117,8 +117,9 @@ one input that still fails a workflow task is a payload the SDK takes as a refer
 external storage, which it refuses ahead of every handler. A
 delivered answer or transfer, or a laid instruction, completes nothing by itself. An
 instruction is laid for whoever holds the duty, also a name the request does not hold; a laying
-leaves a standing instruction of a higher version as it is and replaces one of a lower version,
-and one that fails to its attempts' end fails the update at once at `assignment`. A workflow
+replaces a standing file only where its bytes are exactly this request's own instruction for that
+holder at a lower version, and is refused by any other, one of a higher version among them; one
+that fails to its attempts' end fails the update at once at `assignment`. A workflow
 task reads, in this order, the request's deadline and a handoff that is due, both by the task's
 time, then its answers, its transfers, and last the ends of what the update waits for; an end of
 something the record no longer names counts for nothing. The target holds no version, so an
