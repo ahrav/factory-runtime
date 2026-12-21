@@ -447,9 +447,11 @@ async fn an_answer_inside_the_duty_counts_across_a_stop_of_the_worker() {
     let until = started + deadline;
 
     let (ended, ..) = stop_over_the_answers_task(&mut case, id, until).await;
+    // The task dropped at the stop is given out again 2 seconds behind its start, and the second
+    // worker takes it up a poll behind that, ahead of the duty's deadline.
     assert!(
-        started.elapsed() < duty,
-        "the stop came behind the duty's deadline"
+        started.elapsed() + Duration::from_secs(3) < duty,
+        "the stop came too late in the duty for the task given out again to be read inside it"
     );
     let status = request.wait(until + duty).await;
 
