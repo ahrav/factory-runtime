@@ -24,6 +24,7 @@ use crate::update::{
 
 /// The applier's status for a refusal at the target (the parent's D4).
 const REFUSED: i32 = 3;
+const UNSTOPPED: &str = "its group can run on behind an error of its run";
 
 /// The activities, with the two commands the worker runs them on and the holders file it read
 /// at its start, the default where it was given none.
@@ -285,7 +286,7 @@ fn stopped_at_bound(stopped: RunError) -> ActivityError {
 /// `run_applier` runs the applier's `command` for the stage as [`run_stage`] does, with the same
 /// syncs of its evidence, and returns its evidence where it passed. A failure's details are the
 /// run's [`Acted`]: a refusal at the target, status 3 with evidence, another failure with the
-/// evidence it wrote, or a run the runner stopped at its limit, of unknown end.
+/// evidence it wrote, or a run stopped at its limit or an application unstopped, of unknown end.
 fn run_applier(
     command: &[String],
     request: &Request,
@@ -301,12 +302,18 @@ fn run_applier(
                 Some(evidence) if failure.status.code() == Some(REFUSED) => {
                     Acted::Refused(Some(evidence))
                 }
+                _ if failure.unkilled.is_some() && stage == APPLY => {
+                    Acted::Unknown(UNSTOPPED.into())
+                }
                 evidence => Acted::Failed(evidence),
             };
             let message = format!("{failure}; its output stands in {}", failure.log.display());
             (message, ended)
         }
         Err(stopped @ RunError::Stopped { .. }) => return Err(stopped_at_bound(stopped)),
+        Err(error @ RunError::Unstopped(_)) if stage == APPLY => {
+            (error.to_string(), Acted::Unknown(UNSTOPPED.into()))
+        }
         Err(error) => return Err(error.into()),
     };
     let refused = matches!(ended, Acted::Refused(_));
@@ -369,7 +376,7 @@ fn staged(
             }
             Ok(Err(RunError::Failed(failure)))
         }
-        Err(stopped @ RunError::Stopped { .. }) => Ok(Err(stopped)),
+        Err(ran @ (RunError::Stopped { .. } | RunError::Unstopped(_))) => Ok(Err(ran)),
         Err(error) => Err(error.into()),
     }
 }

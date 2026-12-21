@@ -38,9 +38,11 @@ const EVIDENCE_BYTES: usize = 64 * 1024;
 pub enum RunError {
     /// The runner returns `Io` if the command or `dir` is empty, or any of these steps fails:
     /// making `dir` absolute, creating `dir`, reading it, creating the attempt directory,
-    /// writing the instruction, creating the output file, starting the process, starting the
-    /// limit's timer, or waiting for the process.
+    /// writing the instruction, creating the output file or starting the process.
     Io(io::Error),
+    /// The process started, and then the runner's look at its end, the start of the limit's
+    /// timer, its signal at the limit or its wait failed: the group can run on.
+    Unstopped(io::Error),
     /// The process ended without a passed run.
     Failed(Failure),
     /// The process ran to the run's `limit`, and the runner killed its process group. The
@@ -68,6 +70,9 @@ pub struct Failure {
     pub output: String,
     /// The absolute path of `output.log` in the attempt's directory, which keeps the whole output.
     pub log: PathBuf,
+    /// The error of the runner's signal to the group at the process's own end, where the host
+    /// refused it: the group can run on, and an exit at 0 then names no evidence.
+    pub unkilled: Option<io::Error>,
 }
 
 /// The run's end and no line of its output: the status, and evidence that was not written.
@@ -77,6 +82,9 @@ impl fmt::Display for Failure {
         if !self.evidence_written {
             f.write_str(" and wrote no evidence")?;
         }
+        if let Some(error) = &self.unkilled {
+            write!(f, ", and its group took no signal: {error}")?;
+        }
         Ok(())
     }
 }
@@ -85,6 +93,7 @@ impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RunError::Io(error) => write!(f, "the run failed: {error}"),
+            RunError::Unstopped(error) => write!(f, "the run failed behind its start: {error}"),
             RunError::Failed(failure) => {
                 write!(f, "{failure}")?;
                 if !failure.output.is_empty() {
@@ -161,7 +170,7 @@ impl std::error::Error for RunError {}
 /// The caller leaves the command waitable by this call alone: no other waiter of the process
 /// reaps the command, and SIGCHLD is not ignored in the process, where the kernel reaps it. Where
 /// that does not hold, the runner's look at the command's end finds no child, the run sends no
-/// signal behind that look and returns [`RunError::Io`], and the command's group runs on.
+/// signal behind that look and returns [`RunError::Unstopped`], and the command's group runs on.
 ///
 /// The runner and the command name every file of the attempt by its path, so the run holds
 /// while `dir` and the attempt directory stay where they are from the start of the run to its
@@ -214,11 +223,11 @@ pub fn run<S: AsRef<OsStr>>(
         .process_group(0)
         .spawn()
         .map_err(RunError::Io)?;
-    let (status, stopped) = wait_within(&mut child, limit).map_err(RunError::Io)?;
-    if stopped {
+    let (status, stopped) = wait_within(&mut child, limit).map_err(RunError::Unstopped)?;
+    if stopped == Ok(true) {
         return Err(RunError::Stopped { limit });
     }
-    let evidence_written = holds_text(&evidence);
+    let evidence_written = (stopped.is_ok() || !status.success()) && holds_text(&evidence);
     if status.success() && evidence_written {
         Ok(evidence)
     } else {
@@ -228,20 +237,24 @@ pub fn run<S: AsRef<OsStr>>(
             evidence_written,
             output: tail(&output_path),
             log: output_path,
+            unkilled: stopped.err().map(io::Error::from),
         }))
     }
 }
 
 /// Waits for `child`, the leader of a process group of its own, to end, kills what is left of
 /// its group and reads its status. Where it runs to `limit`, the process group is killed
-/// there, and the second value is true.
+/// there, and the second value is `Ok(true)`; it is the error of a refused signal at the end.
 ///
 /// The main thread waits for the end with the child left unread, so where `run`'s caller leaves
 /// the child to this wait alone, the child's id names the child's group, and no later one, for
 /// as long as the timer or the main thread can signal the group: the status is read behind the
 /// timer's end and the signal at the child's end. Behind a look that found no child, neither
 /// signals. The wait wakes at the child's end, and at no interval.
-fn wait_within(child: &mut Child, limit: Duration) -> io::Result<(ExitStatus, bool)> {
+fn wait_within(
+    child: &mut Child,
+    limit: Duration,
+) -> io::Result<(ExitStatus, Result<bool, Errno>)> {
     let group = Pid::from_child(child);
     let (ended, timer_wait) = mpsc::channel::<()>();
     let unwaitable = &Mutex::new(false);
@@ -250,10 +263,9 @@ fn wait_within(child: &mut Child, limit: Duration) -> io::Result<(ExitStatus, bo
             let outlived = timer_wait.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);
             let unwaitable = unwaitable.lock().unwrap_or_else(PoisonError::into_inner);
             if outlived && !*unwaitable {
-                // The group is gone where its last process ended in this moment.
-                let _ = kill_process_group(group, Signal::KILL);
+                return kill_process_group(group, Signal::KILL).map(|()| true);
             }
-            outlived
+            Ok(outlived)
         });
         let timer = match timer {
             Ok(timer) => timer,
@@ -267,17 +279,19 @@ fn wait_within(child: &mut Child, limit: Duration) -> io::Result<(ExitStatus, bo
         *unwaitable.lock().unwrap_or_else(PoisonError::into_inner) = exited.is_err();
         // The timer is told first, so the signal below takes none of the command's limit.
         drop(ended);
-        if exited.is_ok() {
+        let killed = match &exited {
+            Err(error) if error.raw_os_error() == Some(Errno::CHILD.raw_os_error()) => Ok(()),
             // A command's work ends with its leader, at any status: what is left of its group
             // is killed here as at the limit, and where nothing is left the signal reaches no
             // process.
-            let _ = kill_process_group(group, Signal::KILL);
-        }
+            _ => kill_process_group(group, Signal::KILL),
+        };
         let stopped = timer.join().expect("the timer does not panic");
-        exited.map(|()| stopped)
+        exited?;
+        Ok(killed.and(Ok(stopped?)))
     });
-    let status = child.wait()?;
-    Ok((status, waited?))
+    let status = child.wait();
+    waited.and_then(|stopped| Ok((status?, stopped)))
 }
 
 /// Blocks until the child `pid` has ended, and leaves its status unread.

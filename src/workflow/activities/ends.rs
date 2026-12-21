@@ -6,10 +6,18 @@
 //! application and `read` for a read of the verifier. The expected ends are D5's, written here by
 //! hand. The stack case of a delayed reply holds the same reading of a missed heartbeat on the
 //! server's own failure.
+//!
+//! The cases of a refusing host (issue #126) run the runner, an applier or a verifier in a thread
+//! under a filter of the kernel's that fails one system call of the runner: the look at the
+//! leader (`waitid`), the wait that reads its status (`wait4`), the signal to its group (`kill`)
+//! or the start of the limit's timer, a thread's start (`clone`). Each reads what the run returns
+//! or what the workflow reads of its end; the expected values are the issue's decisions.
 
 use super::*;
-use crate::update::record::Read;
+use crate::update::record::{self, Event, Open, Read, Record};
 use crate::workflow::{acted, read};
+use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
+use std::time::{Instant, SystemTime};
 use temporalio_common::data_converters::{
     ActivityExecutionDecodeHint, DataConverter, SerializationContextData,
 };
@@ -151,5 +159,442 @@ fn a_run_the_runner_stops_at_its_bound_ends_unknown() {
     assert_eq!(
         read(Err(reported_by(verified))),
         Read::Unknown(stopped.to_owned())
+    );
+}
+
+/// The numbers of the system calls that the cases of a refusing host refuse, and the
+/// architecture the kernel's filter checks them under.
+#[cfg(target_arch = "aarch64")]
+mod calls {
+    pub const ARCH: u32 = 0xC000_00B7;
+    pub const WAITID: u32 = 95;
+    pub const WAIT4: u32 = 260;
+    pub const KILL: u32 = 129;
+    pub const CLONE: u32 = 220;
+    pub const CLONE3: u32 = 435;
+}
+#[cfg(target_arch = "x86_64")]
+mod calls {
+    pub const ARCH: u32 = 0xC000_003E;
+    pub const WAITID: u32 = 247;
+    pub const WAIT4: u32 = 61;
+    pub const KILL: u32 = 62;
+    pub const CLONE: u32 = 56;
+    pub const CLONE3: u32 = 435;
+}
+
+/// The errors the filter returns: a refusal, no child, no resource, a bad argument, no call.
+const EPERM: u32 = 1;
+const ECHILD: u32 = 10;
+const EAGAIN: u32 = 11;
+const EINVAL: u32 = 22;
+const ENOSYS: u32 = 38;
+
+/// One instruction of a program of the kernel's packet filter, as seccomp reads it.
+#[repr(C)]
+struct Instruction {
+    code: u16,
+    jt: u8,
+    jf: u8,
+    k: u32,
+}
+
+#[repr(C)]
+struct Program {
+    len: u16,
+    filter: *const Instruction,
+}
+
+extern "C" {
+    fn prctl(option: i32, ...) -> i32;
+}
+
+/// Runs `work` in a thread of its own under a filter of the kernel's (seccomp) that fails each
+/// call of `refused` with its error and, with `threads`, each start of a thread with EAGAIN: a
+/// host that refuses a system call of the runner, as a sandbox or a service's policy does. The
+/// filter holds for that thread and for each thread and process it starts, and for no other.
+fn refusing<T: Send>(refused: &[(u32, u32)], threads: bool, work: impl FnOnce() -> T + Send) -> T {
+    let op = |code, jt, jf, k| Instruction { code, jt, jf, k };
+    let (load, equal, set, ret) = (0x20, 0x15, 0x45, 0x06);
+    let (allow, errno) = (0x7fff_0000, 0x0005_0000);
+    let mut filter = vec![
+        op(load, 0, 0, 4),
+        op(equal, 1, 0, calls::ARCH),
+        op(ret, 0, 0, allow),
+        op(load, 0, 0, 0),
+    ];
+    for &(call, error) in refused {
+        filter.extend([op(equal, 0, 1, call), op(ret, 0, 0, errno | error)]);
+    }
+    if threads {
+        // clone3 hands its flags behind a pointer that the filter cannot read: refused as
+        // missing, it gives way to clone, whose flags name a thread's start.
+        filter.extend([
+            op(equal, 0, 1, calls::CLONE3),
+            op(ret, 0, 0, errno | ENOSYS),
+            op(equal, 0, 3, calls::CLONE),
+            op(load, 0, 0, 16),
+            op(set, 0, 1, 0x0001_0000),
+            op(ret, 0, 0, errno | EAGAIN),
+        ]);
+    }
+    filter.push(op(ret, 0, 0, allow));
+    std::thread::scope(|scope| {
+        let refusing = scope.spawn(move || {
+            let program = Program {
+                len: u16::try_from(filter.len()).expect("a short program"),
+                filter: filter.as_ptr(),
+            };
+            // SAFETY: the first call takes plain words; the second reads `program` and the
+            // instructions it points at, which stand until the thread's end.
+            let taken = unsafe {
+                prctl(38, 1u64, 0u64, 0u64, 0u64) == 0
+                    && prctl(22, 2u64, &program as *const Program as u64) == 0
+            };
+            assert!(taken, "no filter: {}", std::io::Error::last_os_error());
+            work()
+        });
+        refusing.join().expect("the refusing thread ends")
+    })
+}
+
+/// Runs the shell's `script` by the runner in `dir` under `limit`, through a link to the shell
+/// named `name` in `dir`, which the kernel keeps as the leader's name: the instruction's path is
+/// the script's `$1` and the evidence's its `$2`.
+fn run_in(dir: &Path, name: &str, script: &str, limit: Duration) -> Result<PathBuf, RunError> {
+    let shell = dir.join(name);
+    std::os::unix::fs::symlink("/bin/sh", &shell).expect("link the shell");
+    let command = [
+        shell.as_os_str(),
+        "-c".as_ref(),
+        script.as_ref(),
+        "run".as_ref(),
+    ];
+    run(&command, "# Run\n", dir, limit, (0o600, 0o700))
+}
+
+/// The id of the child of the case's process whose name is `name`, the leader of the case's
+/// run, which the run left unread or running.
+fn leader(name: &str) -> Pid {
+    let own = rustix::process::getpid().as_raw_nonzero().to_string();
+    let named = |entry: fs::DirEntry| {
+        let stat = fs::read_to_string(entry.path().join("stat")).ok()?;
+        let (id, rest) = stat.split_once(" (")?;
+        let (comm, fields) = rest.rsplit_once(") ")?;
+        let parent = fields.split(' ').nth(1)?;
+        (comm == name && parent == own)
+            .then(|| id.parse().ok())
+            .flatten()
+    };
+    let found = fs::read_dir("/proc").expect("list the processes");
+    let id = found.filter_map(|entry| named(entry.ok()?)).next();
+    Pid::from_raw(id.expect("the leader stands")).expect("an id above 0")
+}
+
+/// Whether `leader` has ended inside 5 seconds: it ran to its end, or a signal ended it, and its
+/// status waits to be read or was read. Its state is the field behind the command's name.
+fn ended(leader: Pid) -> bool {
+    let stat = format!("/proc/{}/stat", leader.as_raw_nonzero());
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let state = fs::read_to_string(&stat).ok();
+        let state = state
+            .as_deref()
+            .and_then(|s| s.rsplit_once(") "))
+            .map(|(_, s)| &s[..1]);
+        if matches!(state, None | Some("Z")) {
+            return true;
+        }
+        if Instant::now() > until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Ends the group of `leader` where it runs and reads the leader's status, out of the refusing
+/// thread.
+fn reap(leader: Pid) {
+    let _ = kill_process_group(leader, Signal::KILL);
+    let _ = waitid(WaitId::Pid(leader), WaitIdOptions::EXITED);
+}
+
+/// The I/O error that a run returned behind its command's start, or the case's failure with what
+/// it returned.
+fn unstopped(ran: Result<PathBuf, RunError>) -> std::io::Error {
+    match ran {
+        Err(RunError::Unstopped(error)) => error,
+        other => panic!("the run returned {other:?}, not an I/O error behind its start"),
+    }
+}
+
+/// Decision 1 of issue #126: where the runner's look at the leader fails by another error than
+/// no child (`waitid` refused here with EPERM) while the leader lives, the runner kills the
+/// group ahead of its wait for the leader and returns the look's error, also where that wait
+/// fails as well (`wait4` refused here with EINVAL). The leader sleeps 30 seconds under a limit
+/// of 60: it ends in time by the runner's signal alone. Rejects a runner that skips the signal on
+/// a failed look, whose wait then has no bound, and one whose wait's error replaces the look's.
+#[test]
+fn a_failed_look_kills_the_group_ahead_of_the_wait_and_returns_the_looks_error() {
+    let (dir, _) = request_in_a_directory("look");
+    let script = "sleep 30; true";
+    let refused = [(calls::WAITID, EPERM), (calls::WAIT4, EINVAL)];
+    let ran = refusing(&refused, false, || {
+        run_in(&dir, "look", script, ACTIVITY_TIMEOUT)
+    });
+    let leader = leader("look");
+    let killed = ended(leader);
+    reap(leader);
+    fs::remove_dir_all(&dir).unwrap();
+    let error = unstopped(ran);
+    assert!(killed, "the leader runs on behind the failed look");
+    assert_eq!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied,
+        "the run returned another error than the look's: {error}"
+    );
+}
+
+/// Decision 1 of issue #126: where the look finds no child (`waitid` refused here with ECHILD),
+/// the runner sends no signal in answer to it, since the leader's id can name a later group: the
+/// leader's shell sleeps a second and writes its end, and the run returns the look's error. This
+/// case passes on the code ahead of the change; it rejects a repair that kills the group behind
+/// every failed look.
+#[test]
+fn a_look_that_finds_no_child_signals_no_group() {
+    let (dir, _) = request_in_a_directory("no-child");
+    let end = dir.join("end");
+    let script = format!("sleep 1; echo ended > '{}'", end.display());
+    let ran = refusing(&[(calls::WAITID, ECHILD)], false, || {
+        run_in(&dir, "no-child", &script, ACTIVITY_TIMEOUT)
+    });
+    let ended = fs::read_to_string(&end);
+    fs::remove_dir_all(&dir).unwrap();
+    unstopped(ran);
+    assert_eq!(
+        ended.ok().as_deref(),
+        Some("ended\n"),
+        "the group was signalled"
+    );
+}
+
+/// Decision 2 of issue #126, at the leader's end: where the runner's signal to the group behind
+/// the leader's own end is refused (`kill` refused here with EPERM), the run fails and names the
+/// signal's error, also where its command ended at 0 with evidence, which it then does not name.
+/// An application ends there `unknown` (the issue's second addition: its group can still write),
+/// unless it ended at 3 with evidence, a refusal at the target, which stays `refused`, not run
+/// again, with the signal's error in its message; status 3 with no evidence is no refusal. A read
+/// fails, and names the evidence of a command that ended above 0 and none of one that ended at 0.
+/// Rejects a refused signal read as a sent one, a refusal that loses its outcome or the signal's
+/// error, and a read at 0 that names its evidence.
+#[test]
+fn a_refused_signal_at_the_leaders_end_fails_the_run() {
+    let refused = [(calls::KILL, EPERM)];
+    let (dir, _) = request_in_a_directory("refused-at-end");
+    let ran = refusing(&refused, false, || {
+        run_in(&dir, "at-end", "echo done > \"$2\"", ACTIVITY_TIMEOUT)
+    });
+    fs::remove_dir_all(&dir).unwrap();
+    let Err(RunError::Failed(failure)) = ran else {
+        panic!("the run returned {ran:?}, not a failure")
+    };
+    assert!(failure.status.success(), "{failure:?}");
+    assert!(!failure.evidence_written, "an exit at 0 named its evidence");
+    let error = failure.unkilled.expect("the run names the signal's error");
+    assert_eq!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied,
+        "{error}"
+    );
+
+    let evidence = |status: u8, item: &str| {
+        let script = format!("printf -- '- found: {item}\\n' > \"$2\"; exit {status}");
+        vec!["sh".to_owned(), "-c".to_owned(), script, "stage".to_owned()]
+    };
+    let silent = ["sh", "-c", "exit 3"].map(str::to_owned).to_vec();
+    let cases = [
+        ("passed", evidence(0, "present")),
+        ("refused", evidence(3, "absent")),
+    ];
+    for (name, command) in cases.into_iter().chain([("silent", silent)]) {
+        let (dir, request) = request_in_a_directory(&format!("applied-{name}"));
+        let applied = refusing(&refused, false, || {
+            run_applier(&command, &request, APPLY, "# Apply\n", ACTIVITY_TIMEOUT)
+        });
+        fs::remove_dir_all(&dir).unwrap();
+        let Err(ActivityError::Application(failure)) = applied else {
+            panic!("{name}: the application ended with {applied:?}")
+        };
+        let message = failure.source_error().to_string();
+        let non_retryable = failure.is_non_retryable();
+        let ended = acted(Err(reported_by(ActivityError::Application(failure))));
+        let written = request
+            .runs()
+            .join(APPLY)
+            .join("attempt-1")
+            .join("evidence.md");
+        if name == "refused" {
+            assert_eq!(ended, Acted::Refused(Some(written)), "{name}");
+            assert!(non_retryable, "{name}: the refusal is run again");
+            assert!(message.contains("os error 1"), "{name}: {message}");
+        } else {
+            assert!(matches!(ended, Acted::Unknown(_)), "{name}: {ended:?}");
+        }
+    }
+
+    for (status, item) in [(0, "present"), (1, "absent")] {
+        let (dir, request) = request_in_a_directory(&format!("read-{status}"));
+        let command = evidence(status, item);
+        let verified = refusing(&refused, false, || {
+            run_stage(
+                &command,
+                &request,
+                VERIFY,
+                "# Verify\n",
+                ACTIVITY_TIMEOUT,
+                reading,
+            )
+        });
+        fs::remove_dir_all(&dir).unwrap();
+        let verified = verified.expect_err("the read's signal was refused");
+        let written = request
+            .runs()
+            .join(VERIFY)
+            .join("attempt-1")
+            .join("evidence.md");
+        let named = (status != 0).then(|| Reading {
+            revision: None,
+            found: Some(item.to_owned()),
+            evidence: written,
+        });
+        assert_eq!(
+            read(Err(reported_by(verified))),
+            Read::Failed(named),
+            "{status}"
+        );
+    }
+}
+
+/// Decision 2 of issue #126, at the limit: where the timer's signal to the group is refused, the
+/// command that ends by itself behind the limit (a sleep of 2 seconds under a limit of 1) ends
+/// the run as an I/O error, not as one stopped at its limit. Rejects a refused signal at the
+/// limit read as a sent one.
+#[test]
+fn a_refused_signal_at_the_limit_is_no_stop() {
+    let (dir, _) = request_in_a_directory("refused-at-limit");
+    let ran = refusing(&[(calls::KILL, EPERM)], false, || {
+        run_in(&dir, "at-limit", "sleep 2", Duration::from_secs(1))
+    });
+    fs::remove_dir_all(&dir).unwrap();
+    let error = unstopped(ran);
+    assert_eq!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied,
+        "{error}"
+    );
+}
+
+/// Decision 1 of issue #126, where the limit's timer does not start (a thread's start refused
+/// here with EAGAIN): the runner kills the group ahead of its wait for the leader and returns
+/// the start's error, also where the wait fails (`wait4` refused with EINVAL) and where the
+/// signal is refused as well (`kill` refused with EPERM). Rejects a runner whose wait's error
+/// replaces the start's.
+#[test]
+fn a_timer_that_does_not_start_leaves_its_error_first() {
+    let waits = [(calls::WAIT4, EINVAL)];
+    let both = [(calls::WAIT4, EINVAL), (calls::KILL, EPERM)];
+    for (case, refused) in [("killed", &waits[..]), ("unkilled", &both[..])] {
+        let (dir, _) = request_in_a_directory(&format!("no-timer-{case}"));
+        let name = format!("timer-{case}");
+        let script = "sleep 30; true";
+        let ran = refusing(refused, true, || {
+            run_in(&dir, &name, script, ACTIVITY_TIMEOUT)
+        });
+        let leader = leader(&name);
+        let killed = case == "unkilled" || ended(leader);
+        reap(leader);
+        fs::remove_dir_all(&dir).unwrap();
+        let error = unstopped(ran);
+        assert!(killed, "{case}: the leader runs on with no timer");
+        assert_eq!(
+            error.kind(),
+            std::io::ErrorKind::WouldBlock,
+            "{case}: {error}"
+        );
+    }
+}
+
+/// The issue's second addition: an application whose run met an I/O error behind its command's
+/// start (the look at the leader refused here with EPERM) ends `unknown`, since its group can
+/// have gone on writing; the record's rule then opens no further application behind a read that
+/// states the change absent, and the duty closes, while a later version's install fences it and
+/// lets one start under that version. The expected ends are the record's rule as the module of
+/// [`crate::update::record`] states it. Rejects such an application ended `failed`, behind which
+/// the read of absent opens a second application beside the first group.
+#[test]
+fn an_application_with_an_error_behind_its_start_ends_unknown_and_holds_back_another() {
+    let (dir, request) = request_in_a_directory("look-at-apply");
+    let command = ["sh", "-c", "echo done > \"$2\""].map(str::to_owned);
+    let applied = refusing(&[(calls::WAITID, EPERM)], false, || {
+        run_applier(&command, &request, APPLY, "# Apply\n", ACTIVITY_TIMEOUT)
+    });
+    fs::remove_dir_all(&dir).unwrap();
+    let ended = acted(Err(reported_by(applied.expect_err("the look failed"))));
+    assert!(matches!(ended, Acted::Unknown(_)), "{ended:?}");
+
+    let at = |millis: u64| SystemTime::UNIX_EPOCH + Duration::from_millis(1_000_000_000 + millis);
+    let answer = |name: &str, authority| Event::Answer {
+        name: Some(name.to_owned()),
+        authority,
+    };
+    let absent = |number| Event::Verified {
+        number,
+        ended: Read::Failed(Some(Reading {
+            revision: None,
+            found: Some("absent".to_owned()),
+            evidence: PathBuf::from("evidence.md"),
+        })),
+    };
+    let applies = |record: &Record| {
+        let opened = record::open(record);
+        let apply = |action: &Open| matches!(action, Open::Apply { .. });
+        opened
+            .iter()
+            .filter(|a| apply(a))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let applying = record::task(
+        Record::accept(request, at(0)),
+        vec![answer("ada", None)],
+        at(0),
+    );
+    let lost = record::transition(applying, &Event::Applied { number: 1, ended }, at(1));
+    let unfenced = record::transition(lost.clone(), &absent(2), at(2));
+    assert_eq!(
+        applies(&unfenced),
+        [],
+        "an application behind one that can still write"
+    );
+    let transfer = Event::Transfer {
+        to: "lin".to_owned(),
+        expect: 1,
+    };
+    let moved = record::task(lost, vec![transfer], at(2));
+    let fence = Event::Installed {
+        number: 3,
+        ended: Acted::Completed(PathBuf::from("installed.md")),
+    };
+    let fenced = record::transition(moved, &fence, at(3));
+    let read = record::transition(fenced, &absent(4), at(4));
+    let answered = record::task(read, vec![answer("lin", Some(2))], at(5));
+    let further = Open::Apply {
+        number: 5,
+        version: 2,
+    };
+    assert_eq!(
+        applies(&answered),
+        [further],
+        "no application behind the fence"
     );
 }
