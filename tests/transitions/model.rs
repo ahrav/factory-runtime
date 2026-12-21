@@ -347,6 +347,24 @@ fn ends_once(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
         if e["kind"] == "verify" && e["outcome"] == "unknown" && !e["found"].is_null() {
             return Err("a read of unknown end states a finding");
         }
+        if opened && own && e["outcome"] != "open" {
+            let path = |p: &std::path::PathBuf| Value::from(p.to_string_lossy().into_owned());
+            let brought = match event {
+                _ if e["outcome"] == "unknown" => Value::Null,
+                Event::Installed { ended, .. } | Event::Applied { ended, .. } => match ended {
+                    Acted::Completed(p) | Acted::Refused(p) | Acted::Failed(Some(p)) => path(p),
+                    _ => Value::Null,
+                },
+                Event::Verified {
+                    ended: Read::Passed(r) | Read::Failed(Some(r)),
+                    ..
+                } => path(&r.evidence),
+                _ => Value::Null,
+            };
+            if e["evidence"] != brought {
+                return Err("an entry's evidence is not what its own end brought");
+            }
+        }
         if opened && own && e["kind"] == "verify" && e["outcome"] != "unknown" {
             // D5: a read states the change present where it passed and says so, absent where
             // it failed and says so, and nothing otherwise.
@@ -665,8 +683,13 @@ mod steps {
             .collect();
         let actions: Vec<Value> = (actions.iter().enumerate())
             .map(|(at, (kind, version, outcome, found))| {
+                let brought = match (*kind, *outcome) {
+                    (_, "open" | "unknown") => None,
+                    ("verify", _) => Some("read.md"),
+                    _ => Some("evidence.md"),
+                };
                 json!({ "number": at + 1, "kind": kind, "version": version, "outcome": outcome,
-                    "found": found })
+                    "found": found, "evidence": brought })
             })
             .collect();
         let open: Vec<Value> = (open.iter())
@@ -937,6 +960,8 @@ mod steps {
         };
         let mut misfound = found.clone();
         misfound["actions"][2]["found"] = json!("absent");
+        let mut elsewhere = found.clone();
+        elsewhere["actions"][2]["evidence"] = json!("elsewhere.md");
         let verifying = out(
             "held",
             &[(ADA, "accepted", 0, None)],
@@ -992,7 +1017,18 @@ mod steps {
                 found.clone(),
                 "statement 3",
             ),
-            (reading, (passed_read.clone(), 122), misfound, "statement 3"),
+            (
+                reading.clone(),
+                (passed_read.clone(), 122),
+                misfound,
+                "statement 3",
+            ),
+            (
+                reading.clone(),
+                (passed_read.clone(), 122),
+                elsewhere,
+                "statement 3",
+            ),
             (
                 closing("open", None, None),
                 (install_returned, 121),
