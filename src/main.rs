@@ -401,7 +401,7 @@ mod tests {
     /// of the working directory, the check's script at 755; a device; a directory; a path to
     /// nothing; a text with no path; and one that is no JSON. Rejects a mode taken from the
     /// working directory's file or from an entry that is no regular file: the script and the
-    /// directory give an owner's execute bit at any umask (the panel's findings C5 and C32).
+    /// directory give an owner's execute bit at umask 022 and at 077 (the panel's C5 and C32).
     #[test]
     fn a_new_record_is_its_owners_alone_where_its_text_names_no_request_file() {
         let dir = std::env::temp_dir().join(format!("factory-runtime-none-{}", std::process::id()));
