@@ -1155,6 +1155,11 @@ mod tests {
         assert!(refusal(names, &a, &written).contains("line 4: two calls overlap on the content"));
         let written = Hand::new(ROOT).make("f").write("f", "x");
         assert!(refusal(&written.text, &[], &[("f", Some("y"))]).contains("does not replay"));
+        // The round trip reads both directories: a name behind the reply that no call made, and
+        // a name that a call made and that is gone behind the reply.
+        assert!(refusal("", &[], &f).contains("does not replay"));
+        let made = Hand::new(ROOT).make("f");
+        assert!(refusal(&made.text, &[], &[]).contains("does not replay"));
         // A string that the tracer cut, behind a removal that hides it from the round trip: by its
         // length, and by its mark where a later part fills the count. A short write replays.
         let gone = "1 unlinkat(AT_FDCWD</u>, \"f\", 0) = 0\n";
