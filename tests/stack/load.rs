@@ -2,6 +2,7 @@
 //! that task's completion, beside the task's commands, and the server takes no message above
 //! 4 MiB: with no cap on the answer the engine terminates the update, which leaves no result.
 
+use super::transfer::{owned, versions};
 use super::*;
 use factory_runtime::update::record::{self, Event, Record};
 
@@ -96,4 +97,53 @@ async fn a_read_out_on_the_first_task_beside_a_waiting_answer_leaves_the_update_
     case.accepted(id, until).await;
     assert!(case.answer(id, "ada", until).await.success());
     refused_read(case, request, vec![owners_answer()], None, until).await;
+}
+
+/// The read meets the first task, where the owner's answer and a `transfer` to `kai` wait with
+/// the start. The request is plain, its carried form some 8,000 bytes under the cap: that task's
+/// completion holds an answer near the cap, two commands of the request's size and the
+/// transfer's messages. The read is given with the transfer's version 2, the transfer ends at 0,
+/// and the update completes. Rejects a read refused, or an update ended, by the transfer in its
+/// task, and a read answered ahead of that transfer.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_read_out_on_the_first_task_beside_a_waiting_transfer_is_given() {
+    let id = "read-beside-transfer";
+    let text = request(id, 120, 240).replace(CHANGE, &"x".repeat(1_040_000));
+    let mut case = Case::without_worker(Some(&text), None).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    case.accepted(id, until).await;
+    assert!(case.answer(id, "ada", until).await.success());
+    let mut transfer = case.transfer(id, "kai", 1);
+    let args = ["record", "--request", id, "--out", "record.json"];
+    let mut reader = case.start("record", &args);
+    tokio::time::sleep(QUERY_WAIT).await;
+    case.start_worker();
+    assert_eq!(reader.wait(until).await.code(), Some(0));
+    let status = transfer.wait(until).await;
+    assert!(status.success(), "transfer ended with {status}");
+    let read = fs::read_to_string(case.path("record.json")).expect("the record's file stands");
+    let out = serde_json::from_str(&read).expect("the record is one JSON object");
+    let taken = owned(&[(1, "ada", "accepted"), (2, "kai", "transfer")]);
+    assert_eq!(versions(&out), taken);
+    let status = request.wait(until).await;
+    assert!(status.success(), "request ended with {status}");
+    assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+    let result = case.result(id);
+    let ended = (result.outcome, result.answered_by.as_deref());
+    assert_eq!(ended, (Outcome::Completed, Some("ada")));
+    let history = case.history(id).await;
+    let at = |kind| history.iter().position(|e| e.event_type() == kind);
+    let first = at(EventType::WorkflowTaskCompleted).expect("a task completed");
+    let signal = at(EventType::WorkflowExecutionSignaled);
+    assert!(signal.is_some_and(|at| at < first));
+    let transfer = at(EventType::WorkflowExecutionUpdateAccepted);
+    assert_eq!(transfer, Some(first + 1));
+    let accepted = Request::read(&case.path("request.json")).expect("the request reads");
+    let carried = serde_json::to_string(accepted.file()).map_or(0, |s| s.len());
+    let answer = serde_json::to_string(&read).map_or(0, |s| s.len());
+    let record = read.len();
+    println!("{id}: carried form {carried} bytes, record {record}, answer {answer}");
 }
