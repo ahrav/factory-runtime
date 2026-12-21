@@ -452,11 +452,14 @@ fn public(path: &str) -> String {
     path.split('/').map(part).collect::<Vec<_>>().join("/")
 }
 
-/// A node of the model: a directory, or a file with its content whole and as last synced.
+/// A node of the model: a directory, or a file with its content whole, as last synced, and each
+/// content it held behind a cut or a write since, in order, the last whole.
+#[derive(Default)]
 struct Node {
     dir: bool,
     whole: Vec<u8>,
     synced: Vec<u8>,
+    between: Vec<Vec<u8>>,
 }
 
 /// A change of an entry: the name `name` in the directory `dir` comes to name the node `to`, or
@@ -468,12 +471,12 @@ struct Change {
     open: bool,
 }
 
-/// A crash point: how many changes were made ahead of it, the open ones, and each node's content
-/// whole and as last synced.
+/// A crash point: how many changes were made ahead of it, the open ones, and each node's contents
+/// there: as last synced, then each it held since, the last whole.
 struct Point {
     made: usize,
     open: BTreeSet<usize>,
-    contents: Vec<(Vec<u8>, Vec<u8>)>,
+    contents: Vec<Vec<Vec<u8>>>,
 }
 
 /// The directory as the ops leave it: its nodes, node 0 its top, the names that stood ahead of
@@ -547,9 +550,15 @@ impl Model {
     }
 
     fn add(&mut self, dir: bool) -> usize {
-        let (whole, synced) = (Vec::new(), Vec::new());
-        self.nodes.push(Node { dir, whole, synced });
+        let node = Node::default();
+        self.nodes.push(Node { dir, ..node });
         self.nodes.len() - 1
+    }
+
+    /// Keeps the content that a cut or a write left as one the file held since its last sync.
+    fn wrote(&mut self, node: usize) {
+        let node = &mut self.nodes[node];
+        node.between.push(node.whole.clone());
     }
 
     /// Applies `op`, and describes it where it changes the directory.
@@ -566,6 +575,7 @@ impl Model {
             Op::Open { path, create, cut } => match self.entry(path)? {
                 (_, _, Some(node)) if *cut && !self.nodes[node].dir => {
                     self.nodes[node].whole.clear();
+                    self.wrote(node);
                     format!("cut {}", public(path))
                 }
                 (_, _, Some(_)) => return Ok(None),
@@ -579,6 +589,7 @@ impl Model {
             Op::Append(path, bytes) => {
                 let node = self.file(path)?;
                 self.nodes[node].whole.extend(bytes);
+                self.wrote(node);
                 format!("write {}", public(path))
             }
             Op::Link(from, to) => {
@@ -608,6 +619,7 @@ impl Model {
                     format!("sync the directory {}", public(path))
                 } else {
                     self.nodes[node].synced = self.nodes[node].whole.clone();
+                    self.nodes[node].between.clear();
                     format!("sync {}", public(path))
                 }
             }
@@ -647,18 +659,19 @@ impl Model {
             contents: self
                 .nodes
                 .iter()
-                .map(|n| (n.whole.clone(), n.synced.clone()))
+                .map(|n| [&n.synced].into_iter().chain(&n.between).cloned().collect())
                 .collect(),
         }
     }
 
     /// The tree at `point` with each closed change and each open one that `with` takes, and each
-    /// file whole where `whole` takes it, else as last synced.
+    /// file with its content at the place `version` gives among its contents there, the last
+    /// beyond them.
     fn tree(
         &self,
         point: &Point,
         with: &dyn Fn(usize) -> bool,
-        whole: &dyn Fn(usize) -> bool,
+        version: &dyn Fn(usize) -> usize,
     ) -> Tree {
         let mut names = self.base.clone();
         for (at, change) in self.changes[..point.made].iter().enumerate() {
@@ -681,13 +694,13 @@ impl Model {
                     "" => name.clone(),
                     _ => format!("{prefix}/{name}"),
                 };
-                let (content, synced) = &point.contents[node];
+                let contents = &point.contents[node];
                 let file = match self.nodes[node].dir {
                     true => {
                         dirs.push((node, path.clone()));
                         None
                     }
-                    false => Some(if whole(node) { content } else { synced }.clone()),
+                    false => Some(contents[version(node).min(contents.len() - 1)].clone()),
                 };
                 tree.insert(path, file);
             }
@@ -698,21 +711,27 @@ impl Model {
     /// The states that the model names at `point`.
     fn states(&self, point: &Point) -> Vec<Tree> {
         let (none, all) = (|_| false, |_| true);
+        let (synced, whole) = (|_| 0, |_| usize::MAX);
         let mut states = vec![
-            self.tree(point, &none, &none),
-            self.tree(point, &none, &all),
-            self.tree(point, &all, &none),
-            self.tree(point, &all, &all),
+            self.tree(point, &none, &synced),
+            self.tree(point, &none, &whole),
+            self.tree(point, &all, &synced),
+            self.tree(point, &all, &whole),
         ];
         for &open in &point.open {
             let with = self.makers(point, open);
-            states.push(self.tree(point, &|c| with.contains(&c), &none));
-            states.push(self.tree(point, &|c| c != open, &all));
+            states.push(self.tree(point, &|c| with.contains(&c), &synced));
+            states.push(self.tree(point, &|c| c != open, &whole));
         }
-        for (node, (content, synced)) in point.contents.iter().enumerate() {
-            if content != synced {
-                states.push(self.tree(point, &none, &|n| n == node));
-                states.push(self.tree(point, &all, &|n| n != node));
+        // Each content held since the last sync, on the least end and on the most end.
+        for (node, contents) in point.contents.iter().enumerate() {
+            for at in 1..contents.len() {
+                let at = |n| if n == node { at } else { 0 };
+                states.push(self.tree(point, &none, &at));
+            }
+            for at in 0..contents.len() - 1 {
+                let at = |n| if n == node { at } else { usize::MAX };
+                states.push(self.tree(point, &all, &at));
             }
         }
         states
@@ -771,7 +790,7 @@ pub fn replay(
         points.push(model.point());
     }
     let last = points.len() - 1;
-    let replayed = model.tree(&points[last], &|_| true, &|_| true);
+    let replayed = model.tree(&points[last], &|_| true, &|_| usize::MAX);
     let differs = |path: &&String| replayed.get(*path) != after.get(*path);
     if let Some(path) = replayed.keys().chain(after.keys()).filter(differs).min() {
         let path = public(path);
@@ -935,10 +954,11 @@ mod tests {
     }
 
     /// A file whose name is durable is cut, written by two parts and synced by `fdatasync`: at
-    /// each crash point it holds its content as last synced or whole as they stood there, so
-    /// the cut leaves the old bytes or none, the write the old bytes or the new, and the sync
+    /// each crash point it holds its content as last synced or any it held since there, so
+    /// the cut leaves the old bytes or none, the write those or the new, and the sync
     /// the new alone. Rejects a model that reads each content as it stands at the record's end,
-    /// a cut that forgets the synced bytes, and a write that drops or swaps a part.
+    /// a cut that forgets the synced bytes, a write that drops or swaps a part, and a model
+    /// that keeps no content between, or takes equal bytes for synced (written again below).
     #[test]
     fn a_content_stands_at_a_crash_point_as_it_stood_there() {
         let record = "1 openat(AT_FDCWD</u>, \"f\", O_WRONLY|O_TRUNC) = 3</u/f>\n\
@@ -956,8 +976,19 @@ mod tests {
         };
         assert_eq!(states(0), BTreeSet::from([file("old")]));
         assert_eq!(states(1), BTreeSet::from([file("old"), file("")]));
-        assert_eq!(states(2), BTreeSet::from([file("old"), file("new")]));
+        assert_eq!(
+            states(2),
+            BTreeSet::from([file("old"), file(""), file("new")])
+        );
         assert_eq!(states(3), BTreeSet::from([file("new")]));
+        let again = "1 openat(AT_FDCWD</u>, \"f\", O_WRONLY|O_TRUNC) = 3</u/f>\n\
+                     1 write(3</u/f>, \"\\x6f\\x6c\\x64\", 3) = 3\n";
+        let again = replay(again, ROOT, &file("old"), &file("old"), &[]).expect("it replays");
+        let last = again.points[2].iter().map(|&s| again.states[s].clone());
+        assert_eq!(
+            last.collect::<BTreeSet<_>>(),
+            BTreeSet::from([file("old"), file("")])
+        );
     }
 
     /// Three open names give every subset of them, the ends, each alone and each pair; three

@@ -55,10 +55,10 @@ A record it cannot account for ends the replay, with the record's line. It refus
 The recorder's filter and its string length are no promise of a whole record, so a record that
 fails that comparison is refused ahead of any state.
 
-**The model** is the least that `fsync(2)` promises. A file is one object with its content and
-its content as last synced, whatever names it has. A change of an entry (a name comes to name an
+**The model** is the least that `fsync(2)` promises. A file is one object with its content as last
+synced and each it held since, whatever names it has. A change of an entry (a name comes to name an
 object, or goes) is open from its call until a sync of its directory behind it; a content is open
-while it differs from its content as last synced; a sync of a content makes no name durable, and
+from a cut or a write until a sync of it; a sync of a content makes no name durable, and
 an `fdatasync` of a directory, which promises no entry, is refused. The
 directory as it stood ahead of the worker is durable. A crash point stands ahead of the first op
 and behind each, and its states are:
@@ -66,14 +66,14 @@ and behind each, and its states are:
 - four ends: no open change or every one, each with every content as synced or whole;
 - for each open change, the least end with it and with the open changes that made the
   directories on its path, and the most end without it;
-- for each open content, the least end with that file whole, and the most end with it as
-  synced.
+- for each content a file held since its last sync, the least end with the file holding it, and
+  the most end with it holding each content ahead of its whole one, its synced one among them.
 
 A state is the tree reachable from the update's directory, so a name under a directory whose own
 name is lost falls with it. Each distinct state is laid at the update's own directory in turn and
 judged there by the runtime's own readers. Plain tests hold the model's rules on records written
 by hand: a content's sync makes no name durable, a directory's sync makes its entries durable and
-no content, a content stands at a crash point as it was whole and as it was last synced there,
+no content, a content stands at a crash point as last synced and as each content held since there,
 a crash point's states are its ends and the states one choice away from them, a
 name under an open directory falls with it, a staging file with its link and its removal leaves
 one file under one name, and a split call is joined. Plain tests hold each of the four rules
