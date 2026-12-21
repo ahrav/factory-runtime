@@ -215,6 +215,8 @@ struct Run {
     left: Vec<String>,
     /// The count of the cache's entries.
     cached: usize,
+    /// The file `keep` under the cache's `replay/tree`, as it stands behind the command's end.
+    kept: String,
     url: String,
     /// The directory of the world's PostgreSQL extensions.
     share: String,
@@ -453,6 +455,7 @@ impl World {
             .expect("the cache")
             .count();
         let share = self.dir.join("share/extension").display().to_string();
+        let kept = read("cache/replay/tree/keep");
         let _ = fs::remove_dir_all(&self.dir);
         let _ = fs::remove_dir_all(&self.tmp);
         let Some(status) = ended else {
@@ -465,6 +468,7 @@ impl World {
             passwords,
             left,
             cached,
+            kept,
             url: self.url,
             share,
             base: self.base,
@@ -773,6 +777,13 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         let tested = run.calls.contains("--ignored --show-output");
         assert_eq!(tested, started, "{case}: {}", run.calls);
         left_nothing(case, &run, cached);
+        // An unmarked `replay` keeps the caller's file whole.
+        let kept = if case == "unmarked" {
+            "the caller's"
+        } else {
+            ""
+        };
+        assert_eq!(run.kept, kept, "{case}: {}", run.output);
     }
 }
 
