@@ -399,16 +399,19 @@ fn publish(out: &Path, name: &OsStr, text: &str) -> Result<bool, String> {
 }
 
 /// Prints the next safe action of the checkpoint at `dir` at the moment `at`, the present moment
-/// where none is given. It reads the directory alone: it calls no connection, starts nothing and
-/// changes no file.
+/// where none is given, read behind the check of the set. It reads the directory alone: it calls
+/// no connection, starts nothing and changes no file.
 fn next(dir: &Path, at: Option<&str>) -> Result<ExitCode, String> {
-    let at = match at {
-        Some(text) => parse_rfc3339(text).ok_or_else(|| {
+    let parsed = |text: &str| {
+        parse_rfc3339(text).ok_or_else(|| {
             format!("--at: expected a time of the form {MOMENT_FORM}, found {text:?}")
-        })?,
-        None => SystemTime::now(),
+        })
     };
-    print!("{}", checkpoint::next(dir, at)?);
+    let at = at.map(parsed).transpose()?;
+    print!(
+        "{}",
+        checkpoint::next(dir, || at.unwrap_or_else(SystemTime::now))?
+    );
     Ok(ExitCode::SUCCESS)
 }
 

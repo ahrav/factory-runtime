@@ -611,6 +611,25 @@ fn next_starts_no_runtime() {
     printed(&run(&["--at", "2026-01-01T00:00:19.999Z"]), answer);
 }
 
+/// Without `--at`, the present moment is read behind the check of the set (round 1's C2), so a
+/// deadline that falls due during the check counts. The clock given to `checkpoint::next` here
+/// removes the manifest as it is read and gives the duty's deadline, and the successor's laying
+/// prints: the check ran ahead of the clock. Rejects a reader that reads its moment ahead of the
+/// check, which then finds no manifest.
+#[test]
+fn the_present_moment_is_read_behind_the_check_of_the_set() {
+    let dir = checkpoint(&awaiting(), &[ADA_MD]);
+    let clock = || {
+        fs::remove_file(dir.path().join("manifest.json")).expect("remove the manifest");
+        moment("2026-01-01T00:00:20.000Z")
+    };
+    let lines = checkpoint::next(dir.path(), clock).expect("the check ran ahead of the clock");
+    let lay = "next: lay lin /updates/assignments/lin/form-1.md version 2\nrevision: none read\n\
+        open: timer request 2026-01-01T00:02:00.000Z\n\
+        open: lay lin /updates/assignments/lin/form-1.md\nopen: answer lin\n";
+    assert_eq!(lines, lay);
+}
+
 /// Group 3: a closed duty whose reply wrote the result prints `none` with the result's path and
 /// the revision its verification read, a passed one and a failed one alike; one that the
 /// request's deadline closed ahead of any verification prints that no revision was read; and one

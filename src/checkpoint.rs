@@ -201,9 +201,10 @@ pub fn check(dir: &Path) -> Result<Record, String> {
     Ok(record)
 }
 
-/// The lines that `next` prints for the checkpoint at `dir` at the moment `at` (the parent's
-/// D6). It checks the set by [`check`] and refuses a record outside a safe pause by
-/// [`record::safe_pause`]. It takes each deadline that is due at `at` by the transition
+/// The lines that `next` prints for the checkpoint at `dir` at the moment that `at` gives (the
+/// parent's D6). It checks the set by [`check`] and refuses a record outside a safe pause by
+/// [`record::safe_pause`]; only then does it read `at`, so a deadline that falls due during the
+/// check counts. It takes each deadline that is due at `at` by the transition
 /// function, the request's first, as a driver takes a timer whose due moment its task's time has
 /// reached. Then it states the first item the record keeps open that is no timer: `answer` with
 /// the holder's name and the authority version, `lay` with the name, the instruction's file and
@@ -214,10 +215,11 @@ pub fn check(dir: &Path) -> Result<Record, String> {
 /// `revision:` gives the target's revision, or that none was read, and one line `open:` follows
 /// for each item the record keeps open, in the order of [`record::open`]. The record's texts in
 /// these lines show each control character escaped, so a revision or a path opens no line.
-pub fn next(dir: &Path, at: SystemTime) -> Result<String, String> {
+pub fn next(dir: &Path, at: impl FnOnce() -> SystemTime) -> Result<String, String> {
     let refused = |problem: String| fault(&dir.join("record.json"), problem);
     let mut record = check(dir)?;
     record::safe_pause(&record).map_err(refused)?;
+    let at = at();
     let due = |record: &Record| {
         record::open(record).iter().find_map(|item| match item {
             Open::Timer { deadline, due } if *due <= at => Some(*deadline),
