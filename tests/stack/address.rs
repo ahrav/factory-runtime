@@ -269,9 +269,10 @@ async fn a_resolution_whose_worker_was_lost_is_taken_again_inside_the_duty_deadl
     case.dir.write("holders.json", HOLDERS);
     let (duty, deadline) = case.deadlines();
     let _workflows = Part::start(&case.namespace, None);
-    let (mut request, started, _) = case.request();
+    let (mut request, started, at) = case.request();
     let until = started + deadline;
-    case.accepted(id, until).await;
+    let accepted = case.accepted(id, until).await;
+    let duty_due = started + accepted.duration_since(at).unwrap_or_default() + duty;
 
     // The case stands for a lost worker by leaving the first `resolve` attempt pending.
     let poll = PollActivityTaskQueueRequest {
@@ -296,7 +297,7 @@ async fn a_resolution_whose_worker_was_lost_is_taken_again_inside_the_duty_deadl
     assert_eq!(kind.as_deref(), Some(resolve), "the attempt taken");
     case.worker = Some(case.start("worker", &WORKER));
 
-    let first = case.instruction(id, "noor", started + duty).await;
+    let first = case.instruction(id, "noor", duty_due).await;
     assert!(first.contains("- authority: 1\n"), "{first}");
     case.answer_as(id, "noor", 1, until).await;
     let status = request.wait(until).await;

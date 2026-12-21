@@ -132,8 +132,8 @@ and the successor of version 1, and the instruction is laid for that holder; a r
 returns at or behind the duty's deadline hands the duty to the successor in the same step. Where
 the file names no holder of the address, or the worker was given no file, the update fails at
 once at `assignment`, well inside its deadlines. The resolution has up to 3 attempts of 5
-seconds each, a working value, so the engine takes again an attempt that a lost worker held some
-5 seconds behind its start.
+seconds each, a working value: an attempt that a lost worker held ends at its 5 seconds, and the
+engine's next attempt goes to the next worker that polls, behind the engine's retry interval.
 
 The holders file is one JSON object of `version` 0, read by the request's rules: the version
 first, and a missing, unknown or repeated field, or a value outside the rules, refused by the
@@ -147,17 +147,21 @@ field's name, an entry's field by its place, `holders[<n>].<field>`:
     }
 
 Each name is an id, the successor differs from the owner, and an address stands at most once.
-The worker reads the file once, at its start: a change of the file takes effect at the worker's
+The worker reads the file once, at its start: a change of the file takes effect at each worker's
 next start, and a file it cannot read by these rules ends the worker above status 0 at its
 start, ahead of its first task. The resolution runs on whichever worker of the namespace takes
-it, so every worker of a namespace is started with the same file. The file is the caller's; the
+it, so workers of one namespace that loaded different contents can assign one request with no
+pair differently: every worker of a namespace is started with the same file, and an operator
+stops every worker of the namespace ahead of a change of the file. The file is the caller's; the
 runtime reads it and grants no use by it.
 
 The request's id is the workflow's: an update started under another id fails with the field `id`
 ahead of its first activity. The request's id stands, equal, in the request, the record, each
 instruction and the result
 through every transfer, and the runtime writes no namespace, task queue's name or run id into a
-file an update lays or reads out; text that a request itself carries is the requester's. The
+file an update lays or reads out. The request's text, a holder's name from the holders file and
+what an adapter's command writes into its evidence are the caller's, and the runtime copies them
+as they stand. The
 instruction with its `answer` command and the process runner with its two commands stay the two
 adapter boundaries.
 

@@ -295,10 +295,13 @@ waiting changes nothing.
 
 The worker takes an optional `--holders <file>`, read by the request's rules
 as the README states its form. It reads the file once, at its start, ahead of
-its connection: a change of the file takes effect at the worker's next start,
+its connection: a change of the file takes effect at each worker's next start,
 and a file it cannot read ends the worker above status 0 ahead of its first
 task. Every worker of a namespace takes the same file, since the resolution
-runs on whichever worker takes it. The file is the caller's; the runtime
+runs on whichever worker takes it: workers of one namespace that loaded
+different contents can assign one request with no pair differently, so an
+operator stops every worker of the namespace ahead of a change of the file.
+The file is the caller's; the runtime
 reads it and grants no use by it, keeps no copy of it in a store, and has no
 second source of who holds a duty: the resolution's result stands in the
 workflow's history and its holder in the record.
@@ -308,7 +311,9 @@ a file an update lays or reads out holds. No new trait: the instruction with
 its `answer` command, and the process runner with its two commands, stay the
 two adapter boundaries, and the runtime writes no namespace, task queue's
 name or run id into an instruction, an evidence file, the result or the
-record's read-out; text that a request itself carries is the requester's.
+record's read-out. The request's text, a holder's name from the holders file
+and what an adapter's command writes into its evidence are the caller's, and
+the runtime copies them as they stand.
 
 **Reason:** an address resolved at assignment lets a requester name the work
 and leave who does it to the caller's file, and the pair's precedence keeps
