@@ -139,8 +139,15 @@ impl Judge {
     /// Lays `tree` at the update's directory and reads it by the four rules' readers.
     fn read(&self, tree: &Tree) -> Read {
         self.lay(tree);
+        self.read_laid(tree)
+    }
+
+    /// Reads the state `tree` where it is laid. Whether a result stands is the state's own fact:
+    /// a lookup would read its own failure as no result, which holds `whole`.
+    fn read_laid(&self, tree: &Tree) -> Read {
         let path = self.request.result();
-        let stands = path.symlink_metadata().is_ok();
+        let name = self.relative(path);
+        let stands = name.is_some_and(|name| tree.contains_key(&name));
         let read = UpdateResult::read(path);
         let whole = !stands || read.is_ok();
         let result = read.ok();
@@ -238,10 +245,9 @@ mod tests {
 
     const STAGING: &str = ".result-staging-1-0";
 
-    /// The broken rules of the record that `hand` writes on an update's directory that holds the
-    /// request alone ahead of it, with the directory behind it that `hand` gives beside the
-    /// request.
-    fn broken(hand: impl Fn(&str) -> (Hand, Tree)) -> BTreeMap<&'static str, usize> {
+    /// A judge of an update's directory that holds the request alone, with the case's directory
+    /// and the tree of that request.
+    fn judge() -> (TempDir, Judge, Tree) {
         let dir = TempDir::new();
         let out = dir.path().canonicalize().expect("the directory's path");
         let root = out.join("update");
@@ -249,7 +255,14 @@ mod tests {
         let request = crate::request("rules", 5, 30);
         fs::write(root.join("request.json"), &request).expect("the request");
         let judge = Judge::new(root, out.join("judge"));
-        let before = tree_of(&[("request.json", Some(&*request))]);
+        (dir, judge, tree_of(&[("request.json", Some(&*request))]))
+    }
+
+    /// The broken rules of the record that `hand` writes on an update's directory that holds the
+    /// request alone ahead of it, with the directory behind it that `hand` gives beside the
+    /// request.
+    fn broken(hand: impl Fn(&str) -> (Hand, Tree)) -> BTreeMap<&'static str, usize> {
+        let (_dir, judge, before) = judge();
         let (hand, mut after) = hand(judge.root.to_str().expect("a UTF-8 path"));
         after.extend(before.clone());
         let replayed = judge
@@ -273,6 +286,18 @@ mod tests {
             (hand.sync(""), tree_of(&[("result.json", Some(NOBODY))]))
         };
         assert!(broken(staged).is_empty());
+    }
+
+    /// A state that holds a result, read where no result is laid, breaks `whole`; laid, it holds
+    /// it. Rejects a judge that looks the result up and reads a failed lookup as no result.
+    #[test]
+    fn whole_breaks_where_a_states_result_cannot_be_read() {
+        let (_dir, judge, _) = judge();
+        let state = tree_of(&[("result.json", Some(NOBODY))]);
+        let unlaid = judge.read_laid(&state);
+        assert!(unlaid.stands && !unlaid.whole);
+        let laid = judge.read(&state);
+        assert!(laid.stands && laid.whole);
     }
 
     /// The evidence's name is durable ahead of the result, so the breaking record leaves its
