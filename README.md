@@ -88,8 +88,10 @@ and of the record read out at three moments; each case runs in namespaces of its
 cases run side by side. One more case
 runs the script above as its text stands, but for the line that names the server and the
 namespace: its first run completes the example, a second run of the same id ends at status 1
-where `request` ends first, and a run whose worker the case ends behind the assignment ends above
-status 0.
+where `request` ends first, a run whose worker the case ends behind the assignment ends above
+status 0, a run that the case sends a TERM behind the assignment ends at status 1, and a run
+whose worker ends ahead of the assignment ends above status 0; behind each run the worker and
+`request` have ended.
 
 The example's verifier reads the dashboard once and ends its evidence with the list item
 `- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with

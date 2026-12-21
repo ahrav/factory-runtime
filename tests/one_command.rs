@@ -94,7 +94,8 @@ esac
 
 /// The server's stand-in: the archive's script starts this test binary on this one test, which
 /// listens on the frontend's two ports and answers each HTTP request. Under `cargo test` the
-/// ports are unset and it returns at once.
+/// ports are unset and it returns at once. The registration is the one POST: the case
+/// `namespace` refuses it, and in the case `ended` the server ends at status 0 behind its answer.
 #[test]
 fn stand_in_server() {
     let port = |name| std::env::var(name).ok().and_then(|port| port.parse().ok());
@@ -104,12 +105,23 @@ fn stand_in_server() {
     ) else {
         return;
     };
+    let case = std::env::var("STAND_IN_CASE").unwrap_or_default();
     let listen = |port: u16| TcpListener::bind(("127.0.0.1", port)).expect("a free port");
     let _frontend = listen(grpc);
     for stream in listen(http).incoming() {
         let mut stream = stream.expect("a connection");
-        let _ = stream.read(&mut [0; 1024]);
-        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}");
+        let mut request = [0; 1024];
+        let _ = stream.read(&mut request);
+        let registration = request.starts_with(b"POST");
+        let answer: &[u8] = if registration && case == "namespace" {
+            b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 2\r\n\r\n{}"
+        } else {
+            b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"
+        };
+        let _ = stream.write_all(answer);
+        if registration && case == "ended" {
+            return;
+        }
     }
 }
 
@@ -286,11 +298,13 @@ impl World {
         let stdout = File::create(self.dir.join("stdout")).expect("the standard output's file");
         let output = File::create(self.dir.join("output")).expect("the output's file");
         let path = std::env::var("PATH").expect("a PATH");
-        // In the case git, the caller's PATH less the program git.
-        let path = if case == "git" {
-            self.without("git", &path)
-        } else {
-            path
+        // In a case `no-<program>`, the caller's PATH less that program, and no stand-in of it.
+        let path = match case.strip_prefix("no-") {
+            Some(program) => {
+                let _ = fs::remove_file(self.dir.join("bin").join(program));
+                self.without(program, &path)
+            }
+            None => path,
         };
         let mut command = Command::new("bash");
         if trace {
@@ -337,15 +351,16 @@ impl World {
         links.display().to_string()
     }
 
-    /// Sends the command a TERM once the world's file `file` holds `text`, and tells whether it
-    /// did. A command that ends ahead of the text gets none, and one that runs 60 s without it is
-    /// killed, so that the world's end follows in each case.
-    fn term_when(&self, command: &mut Child, file: &str, text: &str) -> bool {
+    /// Sends the command the signal `signal` once the world's file `file` holds `text`, and
+    /// tells whether it did. A command that ends ahead of the text gets none, and one that runs
+    /// 60 s without it is killed, so that the world's end follows in each case.
+    fn signal_when(&self, command: &mut Child, signal: &str, file: &str, text: &str) -> bool {
         let deadline = Instant::now() + Duration::from_secs(60);
         while command.try_wait().expect("the command's state").is_none() {
             let held = fs::read_to_string(self.dir.join(file)).unwrap_or_default();
             if held.contains(text) {
-                output(Command::new("kill").args(["-TERM", &command.id().to_string()]));
+                let signal = format!("-{signal}");
+                output(Command::new("kill").args([&signal, &command.id().to_string()]));
                 return true;
             }
             if Instant::now() > deadline {
@@ -445,6 +460,19 @@ fn left_nothing(case: &str, run: &Run, cached: usize) {
     );
 }
 
+/// Asserts that the last of the command's own lines on its error stream ends with `line`.
+fn ends_on(case: &str, run: &Run, line: &str) {
+    let last = run
+        .output
+        .lines()
+        .rfind(|line| line.starts_with("check.sh: "));
+    assert!(
+        last.is_some_and(|last| last.ends_with(line)),
+        "{case} does not end on {line:?}: {}",
+        run.output
+    );
+}
+
 /// A postmaster that has ended stays in the kernel's table until its parent reaps it. The
 /// stand-in's own postmaster outlives `pg_ctl`, so its parent is the host's first process, or a
 /// container's, which may reap no process it did not start. Here the test is the parent and
@@ -528,7 +556,6 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("server", 1, "the server ended during the tests", true, 1),
         ("major", 1, "initdb is of PostgreSQL 16, where the pin is 17", false, 1),
         ("extension", 1, "btree_gin is not installed under SHARE", false, 1),
-        ("git", 1, "the program git is not on the PATH; the README lists the prerequisites", false, 1),
         ("port", 1, "the port PORT is taken; name the first of 10 free ports in FACTORY_RUNTIME_PORT_BASE", false, 1),
         ("fetched", 1, "is not at its pinned sha256", false, 0),
         ("archive", 1, "is not at its pinned sha256; it is removed", false, 0),
@@ -539,15 +566,7 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         // The first PORT alone: the port's line names a variable with the word in it as well.
         let line = line.replacen("PORT", &(run.base + 5).to_string(), 1);
         let line = line.replace("SHARE", &run.share);
-        let last = run
-            .output
-            .lines()
-            .rfind(|line| line.starts_with("check.sh: "));
-        assert!(
-            last.is_some_and(|last| last.ends_with(&line)),
-            "{case} does not end on {line:?}: {}",
-            run.output
-        );
+        ends_on(case, &run, &line);
         assert_eq!(
             run.calls.contains("initdb -D"),
             started,
@@ -556,12 +575,57 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         );
         let tested = run.calls.contains("--ignored --show-output");
         assert_eq!(tested, started, "{case}: {}", run.calls);
-        // A missing or wrong prerequisite is named ahead of the three checks and every build.
+        // A wrong prerequisite is named ahead of the three checks and every build.
         // Rejects a command that runs the checks ahead of the prerequisites.
-        if matches!(case, "major" | "extension" | "git") {
+        if matches!(case, "major" | "extension") {
             assert!(!run.calls.contains("cargo "), "{case}: {}", run.calls);
         }
         left_nothing(case, &run, cached);
+    }
+}
+
+/// The programs that the last three of the README's prerequisites name: each word between
+/// backquotes that is made of small letters, digits and `_` alone, less `bash`, the shell that
+/// runs the command, and `btree_gin`, the module.
+fn listed_programs(readme: &str) -> Vec<&str> {
+    let (_, list) = readme
+        .split_once("\nThe prerequisites of `./check.sh`:\n\n")
+        .expect("the README lists the prerequisites");
+    let (list, _) = list.split_once("\n\n").expect("a blank line ends the list");
+    let items: Vec<&str> = list.split("\n- ").collect();
+    let last = &items[items.len().saturating_sub(3)..];
+    let words = last
+        .iter()
+        .flat_map(|item| item.split('`').skip(1).step_by(2));
+    let program = |word: &&str| {
+        let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+        !word.is_empty() && word.chars().all(plain) && !["bash", "btree_gin"].contains(word)
+    };
+    let mut programs: Vec<&str> = words.filter(program).collect();
+    programs.sort_unstable();
+    programs.dedup();
+    programs
+}
+
+/// Each program of the README's list: on a PATH without it the command names it and the next
+/// step, ahead of the three checks and every build. Rejects a command whose two first steps
+/// leave a program of the list unchecked, and one that runs the checks first.
+#[test]
+fn each_missing_program_of_the_readmes_list_is_named_ahead_of_every_build() {
+    let readme = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md"))
+        .expect("read the README");
+    let programs = listed_programs(&readme);
+    // The list of the ticket that moved the step named 12, and a later one names no fewer.
+    assert!(programs.len() >= 12, "the README names {programs:?}");
+    for program in programs {
+        let case = format!("no-{program}");
+        let run = run(&case, false);
+        assert_eq!(run.status.code(), Some(1), "{case}: {}", run.output);
+        let line =
+            format!("the program {program} is not on the PATH; the README lists the prerequisites");
+        ends_on(&case, &run, &line);
+        assert!(!run.calls.contains("cargo "), "{case}: {}", run.calls);
+        left_nothing(&case, &run, 1);
     }
 }
 
@@ -602,7 +666,7 @@ fn a_term_ends_the_command_by_it_and_leaves_nothing() {
     for case in ["interrupt", "platform"] {
         let world = world(case);
         let mut command = world.start(case, false, &[]);
-        let sent = case == "platform" || world.term_when(&mut command, "calls", "\non ");
+        let sent = case == "platform" || world.signal_when(&mut command, "TERM", "calls", "\non ");
         let run = world.end(command);
         assert!(sent, "{case}: the tests did not start: {}", run.output);
         assert_eq!(run.status.signal(), Some(15), "{case}: {}", run.output);
@@ -616,40 +680,129 @@ fn a_term_ends_the_command_by_it_and_leaves_nothing() {
     }
 }
 
+/// Whether this process ignores the signal of number `signal`. The command it starts then
+/// ignores the signal as well, since a shell cannot trap a signal that it was started to
+/// ignore: `./check.sh` starts `cargo test` in the background, where an INT is ignored.
+fn ignored(signal: i32) -> bool {
+    let status = fs::read_to_string("/proc/self/status").expect("this process's status");
+    let mask = status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .expect("the status names the ignored signals");
+    let mask = u64::from_str_radix(mask.trim(), 16).expect("a mask of signals");
+    mask >> (signal - 1) & 1 == 1
+}
+
 /// With the first word `stack` the command checks the prerequisites, starts the stack, registers
 /// the namespace `default` by one call on the frontend's HTTP port, prints the README's line for
 /// another shell as its one line on the standard output, and serves: it calls no cargo, and a
-/// TERM ends it by the signal with nothing left. Rejects a command that ends behind the line, one
-/// that prints anything else on the standard output, one that runs the checks or the tests, one
-/// that skips the prerequisites or registers no namespace, and one that leaves the stack behind
-/// the signal.
+/// HUP, an INT or a TERM ends it by the signal with nothing left. The line is the one that the
+/// README shows and that the README's script holds. Rejects a command that ends behind the
+/// line, one that prints anything else on the standard output, one that runs the checks or the
+/// tests, one that skips the prerequisites or registers no namespace, one that leaves the stack
+/// behind a signal, one that ignores one of the three while it serves, and a README whose script names
+/// another server than the line.
 #[test]
-fn the_word_stack_serves_the_stack_alone_until_a_term_and_leaves_nothing() {
-    let world = world("stack");
-    // The README's line for the second shell, at the world's port base for the README's default.
+fn the_word_stack_serves_the_stack_alone_until_a_signal_and_leaves_nothing() {
     let readme = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md"))
         .expect("read the README");
-    let printed = readme
+    let lines = readme
         .lines()
-        .find_map(|line| line.strip_prefix("    export TEMPORAL_ADDRESS="))
-        .expect("the README shows the line");
-    let port = (world.base + 1).to_string();
-    let line = format!(
-        "export TEMPORAL_ADDRESS={}\n",
-        printed.replace("17231", &port)
-    );
-    let registered = format!("http://127.0.0.1:{}/api/v1/namespaces\n", world.base + 3);
-    let mut command = world.start("stack", false, &["stack"]);
-    let served = world.term_when(&mut command, "stdout", &line);
-    let run = world.end(command);
-    assert!(served, "the command did not serve: {}", run.output);
-    assert_eq!(run.status.signal(), Some(15), "{}", run.output);
-    assert_eq!(run.stdout, line, "{}", run.output);
-    assert!(run.calls.contains("initdb --show"), "{}", run.calls);
-    assert!(run.calls.contains("initdb -D"), "{}", run.calls);
-    assert!(run.calls.contains(&registered), "{}", run.calls);
-    let body = r#"{"namespace":"default","workflowExecutionRetentionPeriod":"86400s"}"#;
-    assert!(run.calls.contains(body), "{}", run.calls);
-    assert!(!run.calls.contains("cargo "), "{}", run.calls);
-    left_nothing("stack", &run, 1);
+        .filter_map(|line| line.strip_prefix("    export TEMPORAL_ADDRESS="));
+    let [shown, scripts] = lines.collect::<Vec<_>>()[..] else {
+        panic!("the README holds the line once where it shows it and once in its script");
+    };
+    assert_eq!(shown, scripts, "the script's line is the line shown");
+    for (signal, number) in [("HUP", 1), ("INT", 2), ("TERM", 15)] {
+        if ignored(number) {
+            println!("this process ignores {signal}, and so would the command: left out");
+            continue;
+        }
+        let world = world(&format!("stack-{signal}"));
+        // The README's line, at the world's port base for the README's default.
+        let port = (world.base + 1).to_string();
+        let line = format!(
+            "export TEMPORAL_ADDRESS={}\n",
+            shown.replace("17231", &port)
+        );
+        let registered = format!("http://127.0.0.1:{}/api/v1/namespaces\n", world.base + 3);
+        let mut command = world.start("stack", false, &["stack"]);
+        let served = world.signal_when(&mut command, signal, "stdout", &line);
+        let run = world.end(command);
+        assert!(
+            served,
+            "{signal}: the command did not serve: {}",
+            run.output
+        );
+        assert_eq!(run.status.signal(), Some(number), "{}", run.output);
+        assert_eq!(run.stdout, line, "{}", run.output);
+        assert!(run.calls.contains("initdb --show"), "{}", run.calls);
+        assert!(run.calls.contains("initdb -D"), "{}", run.calls);
+        assert!(run.calls.contains(&registered), "{}", run.calls);
+        let body = r#"{"namespace":"default","workflowExecutionRetentionPeriod":"86400s"}"#;
+        assert!(run.calls.contains(body), "{}", run.calls);
+        assert!(!run.calls.contains("cargo "), "{}", run.calls);
+        left_nothing(signal, &run, 1);
+    }
+}
+
+/// With the first word `stack` a step that fails ends the command above 0 with its line last and
+/// nothing left, and the line for another shell is printed behind the registration alone. The
+/// pins are held: a moved pin ends the command ahead of the stack. A registration that the
+/// server refuses ends it at curl's status of an HTTP error, 22, with nothing on the standard
+/// output. A server that ends by itself behind the line, here at status 0, ends the command at
+/// status 1. Rejects a command that holds no pin with the word, one that passes over a failed
+/// registration, one that prints the line ahead of the registration, and one that ends at
+/// status 0 where its server ended.
+#[test]
+fn the_word_stack_ends_above_0_where_a_step_fails_and_leaves_nothing() {
+    // The case, its status, the end of its line, and whether the stack started and the line for
+    // another shell stands on the standard output.
+    let cases = [
+        (
+            "pin",
+            1,
+            "the pin `postgresql 17` is not in docs/VERSIONS.md",
+            false,
+            false,
+        ),
+        (
+            "namespace",
+            22,
+            "the namespace default was not registered",
+            true,
+            false,
+        ),
+        ("ended", 1, "the server ended", true, true),
+    ];
+    for (case, status, line, started, printed) in cases {
+        let world = world(case);
+        if case == "pin" {
+            let versions = world.dir.join("tree/docs/VERSIONS.md");
+            let text = fs::read_to_string(&versions).expect("the copy's pins");
+            assert!(text.contains("`postgresql 17`"), "the pin stands: {text}");
+            fs::write(versions, text.replace("`postgresql 17`", "`postgresql 16`"))
+                .expect("a moved pin");
+        }
+        let command = world.start(case, false, &["stack"]);
+        let run = world.end(command);
+        assert_eq!(run.status.code(), Some(status), "{case}: {}", run.output);
+        ends_on(case, &run, line);
+        assert_eq!(
+            run.calls.contains("initdb -D"),
+            started,
+            "{case}: {}",
+            run.calls
+        );
+        let shown = run.stdout.starts_with("export TEMPORAL_ADDRESS=");
+        assert_eq!(shown, printed, "{case}: {}", run.stdout);
+        assert_eq!(
+            run.stdout.lines().count(),
+            usize::from(printed),
+            "{case}: {}",
+            run.stdout
+        );
+        assert!(!run.calls.contains("cargo "), "{case}: {}", run.calls);
+        left_nothing(case, &run, 1);
+    }
 }

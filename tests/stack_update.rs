@@ -9,8 +9,9 @@
 //! itself, so a case is alone on the one task queue and the cases run
 //! side by side. Each wait of a case ends at the latest moment its expectation allows, counted
 //! from the request's start by the request's own deadlines; the cases set no time bound of their
-//! own, save the 30 seconds of the README script's second and third runs, which no request
-//! bounds, and the made delays are case 5's, ahead of its worker's start, and the second that case
+//! own, save the 30 seconds of the README script's runs behind its first, which no request
+//! bounds, and the 10 seconds in which the script's processes end behind it, and the made delays
+//! are case 5's, ahead of its worker's start, and the second that case
 //! 9's applier takes, in which the signal reaches its worker.
 
 mod common;
@@ -941,9 +942,13 @@ async fn an_answer_that_waits_with_the_start_counts() {
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
 }
 
-/// A working value: how long the README's script may run in its second and third runs, which
+/// A working value: how long the README's script may run in its runs behind the first, which
 /// end well ahead of the request's deadline, within a second or two on a quiet host.
 const SCRIPT_END: Duration = Duration::from_secs(30);
+
+/// A working value: how long the script's worker and `request` may take to end once the script
+/// has ended, where the worker ends a TERM within a second on a quiet host.
+const STOPPED: Duration = Duration::from_secs(10);
 
 /// The README's example script as the README holds it, the block that begins with `set -e`,
 /// with its one line that names the server and the namespace naming the stack's address and
@@ -971,18 +976,24 @@ fn readme_script_in(namespace: &str) -> String {
     script.join("\n") + "\n"
 }
 
-/// The example's worker that works in `demo`, found by its directory and its subcommand. The
-/// kernel names a process's directory by its path without symbolic links, as `demo` is named.
-fn worker_in(demo: &Path) -> Option<Pid> {
-    fs::read_dir("/proc").ok()?.flatten().find_map(|entry| {
-        let pid = entry.file_name().to_str()?.parse().ok()?;
+/// The processes that work in `demo`, each with its command line, its words apart by a NUL. The
+/// kernel names a process's directory by its path without symbolic links, as `demo` is named,
+/// and names none for a process that has ended.
+fn working_in(demo: &Path) -> Vec<(Pid, String)> {
+    let entries = fs::read_dir("/proc").into_iter().flatten().flatten();
+    let found = entries.filter_map(|entry| {
+        let pid = Pid::from_raw(entry.file_name().to_str()?.parse().ok()?)?;
         let cwd = fs::read_link(entry.path().join("cwd")).ok()?;
         let line = fs::read(entry.path().join("cmdline")).ok()?;
-        let worker = line.split(|byte| *byte == 0).nth(1) == Some(b"worker".as_slice());
-        (cwd == demo && worker)
-            .then(|| Pid::from_raw(pid))
-            .flatten()
-    })
+        (cwd == demo).then(|| (pid, String::from_utf8_lossy(&line).into_owned()))
+    });
+    found.collect()
+}
+
+/// The example's worker that works in `demo`, found by its directory and its subcommand.
+fn worker_in(demo: &Path) -> Option<Pid> {
+    let mut working = working_in(demo).into_iter();
+    working.find_map(|(pid, line)| (line.split('\0').nth(1) == Some("worker")).then_some(pid))
 }
 
 /// The one directory that the script made in its `TMPDIR`, the example's copy.
@@ -1000,13 +1011,14 @@ fn made_in(tmp: &Path) -> Option<PathBuf> {
 struct Leader(Option<Child>);
 
 impl Leader {
-    /// The shell's status once it has ended, read behind a KILL to its group. A failed look
-    /// counts as an end.
-    fn ended(&mut self) -> Option<ExitStatus> {
-        let group = Pid::from_child(self.0.as_ref()?);
+    /// Whether the shell has ended, by a look that reaps nothing. A failed look counts as an
+    /// end.
+    fn has_ended(&self) -> bool {
+        let Some(child) = self.0.as_ref() else {
+            return true;
+        };
         let flags = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
-        let exited = waitid(WaitId::Pid(group), flags).map_or(true, |found| found.is_some());
-        exited.then(|| self.end()).flatten()
+        waitid(WaitId::Pid(Pid::from_child(child)), flags).map_or(true, |found| found.is_some())
     }
 
     /// Kills the shell's group and reaps the shell.
@@ -1023,17 +1035,28 @@ impl Drop for Leader {
     }
 }
 
+/// What the case does to a run of the script once the owner's instruction stands.
+#[derive(Clone, Copy, PartialEq)]
+enum Once {
+    Nothing,
+    /// Kills the script's worker.
+    EndTheWorker,
+    /// Sends the script's shell a TERM.
+    Term,
+}
+
 /// Runs the script `script` by `sh` from `root`, a stand-in of the repository's top, with
 /// `TMPDIR` at `tmp`, and returns its status and the example's copy that it made. The script
 /// leads a process group of its own: one that has not ended after `limit` is killed with its
-/// group and fails the case, and the group is killed behind every end. With `end_the_worker`
-/// the case kills the script's worker once the owner's instruction stands.
+/// group and fails the case, and the group is killed behind every end. Once the script has
+/// ended, a process that still works in the example's copy after [`STOPPED`] fails the case:
+/// that rejects a script whose exit leaves its worker or `request` running.
 async fn run_readme_script(
     root: &Path,
     script: &Path,
     tmp: PathBuf,
     limit: Duration,
-    end_the_worker: bool,
+    once: Once,
 ) -> (ExitStatus, PathBuf) {
     use std::os::unix::process::CommandExt;
     fs::create_dir(&tmp).expect("the script's TMPDIR");
@@ -1051,22 +1074,24 @@ async fn run_readme_script(
         .process_group(0)
         .spawn()
         .expect("sh runs");
+    let shell = Pid::from_child(&child);
     let mut leader = Leader(Some(child));
     let started = Instant::now();
     let until = started + limit;
-    let mut worker_ended = !end_the_worker;
-    let status = loop {
-        if let Some(status) = leader.ended() {
-            break status;
-        }
+    let mut acted = once == Once::Nothing;
+    while !leader.has_ended() {
         // A poll a hundred times as often as the script's own, so that the worker ends well
-        // ahead of the update's end where the script answers at once.
-        if !worker_ended {
+        // ahead of the update's end where the script answers at once. The shell took its traps
+        // ahead of the instruction, and it stands unreaped, so its id names it.
+        if !acted {
             let laid = made_in(&tmp)
                 .filter(|demo| demo.join("assignments/ada/dashboard-update-1.md").exists());
             if let Some(worker) = laid.and_then(|demo| worker_in(&demo)) {
-                let _ = kill_process(worker, Signal::KILL);
-                worker_ended = true;
+                let _ = match once {
+                    Once::Term => kill_process(shell, Signal::TERM),
+                    _ => kill_process(worker, Signal::KILL),
+                };
+                acted = true;
             }
         }
         if Instant::now() > until {
@@ -1075,28 +1100,45 @@ async fn run_readme_script(
             panic!("the README's script did not end within {limit:?}: {said}");
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
-    };
-    let said = fs::read_to_string(&log).expect("read the script's log");
+    }
     let took = started.elapsed();
-    println!("the README's script ended with {status} in {took:.1?}: {said}");
-    assert!(
-        worker_ended,
-        "the script ended ahead of its worker's end: {said}"
-    );
+    let said = fs::read_to_string(&log).expect("read the script's log");
     let demo = made_in(&tmp).unwrap_or_else(|| panic!("the script made no copy: {said}"));
+    // The shell stays unreaped, and its group unkilled, while the script's processes end.
+    let stopped_by = Instant::now() + STOPPED;
+    let mut left = working_in(&demo);
+    while !left.is_empty() && Instant::now() < stopped_by {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        left = working_in(&demo);
+    }
+    let stopped = STOPPED - stopped_by.saturating_duration_since(Instant::now());
+    let status = leader.end().expect("the shell's status");
+    println!("the README's script ended with {status} in {took:.1?}, its processes {stopped:.1?} behind it: {said}");
+    assert!(
+        left.is_empty(),
+        "the script's exit left {left:?} running: {said}"
+    );
+    assert!(acted, "the script ended ahead of the case's act: {said}");
     (status, demo)
 }
 
 /// The README's example script, run as its text stands but for its line that names the server
 /// and the namespace. Its first run completes the example at status 0. A second run of the same
-/// id ends at status 1, where `request` ends first, and a run in another namespace whose worker
-/// the case ends behind the assignment ends above status 0. Rejects a script whose waits ask
-/// for the worker and for `request` by one `kill -0`, which succeeds while one of them lives, and
-/// one that waits behind the answer for `request` alone: each fails a run at its [`SCRIPT_END`]. The
+/// id ends at status 1, where `request` ends first, a run in another namespace whose worker
+/// the case ends behind the assignment ends above status 0, a run in a third that the case
+/// sends a TERM behind the assignment ends at status 1, and a run in a fourth whose
+/// worker ends at its start, ahead of the assignment, ends above status 0. Rejects a script
+/// whose waits ask
+/// for the worker and for `request` by one `kill -0`, which succeeds while one of them lives,
+/// one that waits behind the answer for `request` alone, one whose first wait asks for
+/// `request` alone, each of which fails a run at its [`SCRIPT_END`], and one with no trap of
+/// the signals, which a TERM ends by the signal. The
 /// first run is bounded by the shipped request's deadline.
 ///
 /// The repository's top is a stand-in: the shipped example, the built binary at `target/debug`,
-/// and a `cargo` on the `PATH` that builds nothing, since the binary under test is built.
+/// and a `cargo` on the `PATH` that builds nothing, since the binary under test is built. In
+/// the fifth run the stand-in's binary ends its `worker` at once and is the built binary in
+/// every other command.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn the_readmes_script_completes_and_ends_where_either_of_its_processes_ends() {
@@ -1111,30 +1153,49 @@ async fn the_readmes_script_completes_and_ends_where_either_of_its_processes_end
         fs::copy(example(name), copy).expect("copy the example");
     }
     let binary = root.join("target/debug/factory-runtime");
-    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_factory-runtime"), binary).expect("the binary");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_factory-runtime"), &binary).expect("the binary");
     let cargo = dir.write("bin/cargo", "#!/bin/sh\n");
-    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("its mode");
+    let runs = |file: &Path| {
+        fs::set_permissions(file, fs::Permissions::from_mode(0o755)).expect("its mode");
+    };
+    runs(&cargo);
     let mut scripts = Vec::new();
-    for case in ["readme-script", "readme-script-worker-ended"] {
+    for case in [
+        "readme-script",
+        "readme-script-worker-ended",
+        "readme-script-term",
+        "readme-script-worker-ended-first",
+    ] {
         let namespace = support::namespace(case);
         support::client(&namespace).await;
         scripts.push(dir.write(&format!("{case}.sh"), &readme_script_in(&namespace)));
     }
-    let run = |script, tmp: &str, limit, end_the_worker| {
-        run_readme_script(root, script, root.join(tmp), limit, end_the_worker)
+    let run = |script, tmp: &str, limit, once| {
+        run_readme_script(root, script, root.join(tmp), limit, once)
     };
 
     let request = Request::read(&example("request.json")).expect("the shipped request");
     let deadline = Duration::from_secs(request.deadline_seconds());
-    let (first, demo) = run(&scripts[0], "tmp-1", deadline, false).await;
+    let (first, demo) = run(&scripts[0], "tmp-1", deadline, Once::Nothing).await;
     assert_eq!(first.code(), Some(0), "the first run");
     let result = UpdateResult::read(&demo.join("result.json")).expect("the first run's result");
     assert_eq!(result.outcome, Outcome::Completed);
 
-    let (second, _) = run(&scripts[0], "tmp-2", SCRIPT_END, false).await;
+    let (second, _) = run(&scripts[0], "tmp-2", SCRIPT_END, Once::Nothing).await;
     assert_eq!(second.code(), Some(1), "the second run of the id");
 
-    let (third, _) = run(&scripts[1], "tmp-3", SCRIPT_END, true).await;
+    let (third, _) = run(&scripts[1], "tmp-3", SCRIPT_END, Once::EndTheWorker).await;
     let above_0 = third.code().is_some_and(|code| code > 0);
     assert!(above_0, "the run whose worker ended: {third}");
+
+    let (fourth, _) = run(&scripts[2], "tmp-4", SCRIPT_END, Once::Term).await;
+    assert_eq!(fourth.code(), Some(1), "the run that a TERM ended");
+
+    // The stand-in's binary now ends its worker at once, while `request` waits for its reply.
+    fs::rename(&binary, binary.with_extension("built")).expect("move the binary");
+    let ends = "#!/bin/sh\n[ \"$1\" != worker ] || exit 1\nexec \"$0.built\" \"$@\"\n";
+    runs(&dir.write("target/debug/factory-runtime", ends));
+    let (fifth, _) = run(&scripts[3], "tmp-5", SCRIPT_END, Once::Nothing).await;
+    let above_0 = fifth.code().is_some_and(|code| code > 0);
+    assert!(above_0, "the run whose worker ended first: {fifth}");
 }
