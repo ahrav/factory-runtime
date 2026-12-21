@@ -175,13 +175,19 @@ fn failed<T: Serialize + Send + Sync + 'static>(
 }
 
 /// Format-rule refusals and occupied publication paths are terminal. The activity marks I/O
-/// errors other than `InvalidFilename` as retryable.
+/// errors that time can cure, by [`curable`], as retryable.
 fn classified(error: FormatError) -> ActivityError {
     let again = match &error {
-        FormatError::Io { source, .. } => source.kind() != std::io::ErrorKind::InvalidFilename,
+        FormatError::Io { source, .. } => curable(source),
         _ => false,
     };
     failed::<()>(error.to_string(), again, None)
+}
+
+/// Whether a system error is tried again, as time can cure it: every one but a name too long for
+/// the file system, at the activities' own files and at the runner's alike.
+fn curable(error: &std::io::Error) -> bool {
+    error.kind() != std::io::ErrorKind::InvalidFilename
 }
 
 /// The attempts that the runs in `dir` left; a failed read is a system error, tried again.
@@ -282,8 +288,8 @@ enum Unpassed<T> {
     /// No command started, for a system error on the runtime's own files or for want of a
     /// resource, or the wait for the command failed.
     Again(String),
-    /// The command cannot start: it holds no word, or its program does not stand or may not be
-    /// run.
+    /// The command cannot start: it holds no word, its program does not stand or may not be run,
+    /// or a path of its attempt is a name too long for the file system.
     Unstartable(String),
     /// The command started and did not pass: it ran to its limit, it ended with a failure, or a
     /// sync behind it failed. `read` holds what its evidence states where it failed with
@@ -407,6 +413,7 @@ fn unpassed<T>(error: RunError) -> Unpassed<T> {
             code: None,
         },
         RunError::Unstartable(_) => Unpassed::Unstartable(message),
+        RunError::Io(error) if !curable(&error) => Unpassed::Unstartable(message),
         _ => Unpassed::Again(message),
     }
 }
@@ -1076,9 +1083,47 @@ mod tests {
         };
         assert!(tried(RunError::Unavailable(busy()), false));
         assert!(tried(RunError::Io(busy()), false));
+        let long = std::io::Error::from(std::io::ErrorKind::InvalidFilename);
+        assert!(!tried(RunError::Io(long), false), "a name too long");
         assert!(!tried(RunError::Unstartable(busy()), true));
         assert!(tried(stopped(), true), "a stopped verifier");
         assert!(!tried(stopped(), false), "a stopped applier");
+    }
+
+    /// A result's directory at the boundary of the longest path that the runner derives under a
+    /// stage, `runs/<id>/<stage>/attempt-1/instruction.md`, which no laying and no check of the
+    /// request's meets: at 4,095 bytes the stage's command runs, and a byte more ends the stage
+    /// at once with no start, for the application and the verification. A system error that time
+    /// cures is still tried again, as the case of a run that never started holds. Rejects a name
+    /// too long tried again to the request's deadline with no start (the later round).
+    #[test]
+    fn a_name_too_long_for_a_runs_own_path_ends_the_stage_at_once() {
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let base = base.join(format!("factory-runtime-path-{}", std::process::id()));
+        fs::create_dir(&base).unwrap();
+        let mut ends = Vec::new();
+        for (stage, over) in [(APPLY, 0), (APPLY, 1), (VERIFY, 0), (VERIFY, 1)] {
+            let dir = base.join(format!("{stage}-{over}"));
+            let tail = format!("/runs/update-7/{stage}/attempt-1/instruction.md").len();
+            let (mut beside, mut need) = (dir.clone(), 4095 + over - tail - dir.as_os_str().len());
+            while need > 201 {
+                beside.push("d".repeat(100));
+                need -= 101;
+            }
+            beside.push("d".repeat(need - 1));
+            fs::create_dir_all(&beside).unwrap();
+            let request = request_in(&dir, beside.join("result.json").to_str().unwrap());
+            let ran = match stage {
+                APPLY => application(&noted(&dir, 0), &request, 1).map(|_| ()),
+                _ => verification(&noted(&dir, 0), &request).map(|_| ()),
+            };
+            ends.push((ran.map_err(|e| handed(e).0), starts(&dir)));
+        }
+        fs::remove_dir_all(&base).unwrap();
+        assert_eq!(
+            ends,
+            [(Ok(()), 1), (Err(false), 0), (Ok(()), 1), (Err(false), 0)]
+        );
     }
 
     #[test]
