@@ -162,7 +162,8 @@ fn calls(record: &str) -> Result<Vec<Call>, String> {
 
 /// Splits a call's arguments at each comma outside a string and outside `<>`, `[]` and `{}`;
 /// none where a string or a bracket does not close. Under `-xx` a string holds no quote of its
-/// own, which `strace` writes as `\x22`.
+/// own, which `strace` writes as `\x22`; the `=>` between a value as it was given and as it
+/// came back is no bracket.
 fn split(args: &str) -> Option<Vec<String>> {
     let (mut parts, mut part) = (Vec::new(), String::new());
     let (mut depth, mut quoted) = (0i32, false);
@@ -170,6 +171,7 @@ fn split(args: &str) -> Option<Vec<String>> {
         match c {
             '"' => quoted = !quoted,
             '<' | '[' | '{' if !quoted => depth += 1,
+            '>' if !quoted && part.ends_with('=') => {}
             '>' | ']' | '}' if !quoted => depth -= 1,
             ',' if !quoted && depth == 0 => {
                 parts.push(std::mem::take(&mut part).trim().to_owned());
@@ -1176,6 +1178,8 @@ mod tests {
         assert!(refusal(cut, &f, &f).contains("does not know"));
         let copy = "1 copy_file_range(5</v/x>, NULL, 6</u/f>, NULL, 0, 0) = 0\n";
         assert!(refusal(copy, &f, &f).contains("does not know"));
+        let out = "1 copy_file_range(5</u/f>, [0] => [1], 6</v/x>, NULL, 1, 0) = 1\n";
+        assert_eq!(refusal(out, &f, &f), "replayed");
         let unplaced = "1 copy_file_range(5</v/x>, NULL, 6, NULL, 0, 0) = 0\n";
         assert!(refusal(unplaced, &[], &[]).contains("cannot place"));
         let sent = "1 sendfile(6</u/f>, 5</v/x>, NULL, 0) = 0\n";
