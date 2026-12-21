@@ -4,12 +4,14 @@
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -116,7 +118,9 @@ impl std::error::Error for RunError {}
 /// reads `dir` for the numbers, so `dir` must be readable. It writes `instruction.md` in the
 /// attempt directory and appends two words to the command: the paths of `instruction.md` and
 /// `evidence.md`, both in the attempt directory. Standard output and standard error go to
-/// `output.log` in the attempt directory; it keeps the whole output, and the attempt
+/// `output.log` in the attempt directory; it keeps the whole output, and where a command of at
+/// least one word does not start, the runner writes there, as it can, one line of the program
+/// and the cause, with no argument, and returns [`RunError::Io`]. The attempt
 /// directories stay after the run: bounding and removing them are the caller's. The runner
 /// syncs none of the attempt's files or directories; making the evidence durable is the
 /// caller's as well, ahead of the return of the activity that reports it. The run
@@ -126,6 +130,12 @@ impl std::error::Error for RunError {}
 /// `run` returns the evidence path. `run` resolves a relative `dir` against the working
 /// directory. Both paths appended to `command`, the path `run` returns, and
 /// [`Failure::evidence`] are absolute.
+///
+/// Each directory the runner creates takes the mode `dirs`, and `instruction.md` and
+/// `output.log` the mode `files`, in the create call and as the caller hands them: the kernel
+/// masks them by the umask, but not under a default ACL of the parent, so a caller hands modes
+/// with no bit it masks, as [`modes`](super::modes) gives a request's. The runner creates in
+/// its directories and reads its files back, so `dirs` keeps owner `rwx` and `files` owner read.
 ///
 /// The command starts with the caller's environment but for `TEMPORAL_ADDRESS` and
 /// `TEMPORAL_NAMESPACE`, the caller's connection to the engine, which no command receives.
@@ -138,11 +148,22 @@ impl std::error::Error for RunError {}
 /// left the group runs on. A command that ends in the moment of `limit` can read as stopped.
 /// A signal that the caller's own process group receives does not reach the command.
 ///
-/// The runner waits for the command process alone. Where the command exits inside `limit`, the
-/// runner signals nothing: descendants that inherit its output handles can write to
-/// `output.log` after `run` returns, and stopping them is the caller's. A descendant that is
-/// still running when the command exits can also change `evidence.md` or `output.log` between
-/// that exit and the runner's read of them.
+/// The runner waits for the command process alone, and a command's work ends with it. Where the
+/// command ends inside `limit`, by an exit at any status or by a signal, the runner sends
+/// SIGKILL to its group ahead of reading its status, so each descendant that stayed in the
+/// group is killed there as at `limit` and takes no further step of its own behind that
+/// signal: a process that must outlive its command leaves the group. The runner waits for no
+/// descendant's end, at the leader's end as at `limit`: a system call that a killed process was
+/// inside at the signal can still finish, so a write it had begun can reach `evidence.md`,
+/// `output.log` or the command's target behind the runner's read of them and behind the run's
+/// return. A descendant that left the group runs on: where it inherited the command's output
+/// handles it can write to `output.log` after `run` returns, and it can change `evidence.md`
+/// or `output.log` between the command's end and the runner's read of them.
+///
+/// The caller leaves the command waitable by this call alone: no other waiter of the process
+/// reaps the command, and SIGCHLD is not ignored in the process, where the kernel reaps it. Where
+/// that does not hold, the runner's look at the command's end finds no child, the run sends no
+/// signal behind that look and returns [`RunError::Io`], and the command's group runs on.
 ///
 /// The runner and the command name every file of the attempt by its path, so the run holds
 /// while `dir` and the attempt directory stay where they are from the start of the run to its
@@ -157,6 +178,7 @@ pub fn run<S: AsRef<OsStr>>(
     instruction: &str,
     dir: &Path,
     limit: Duration,
+    (files, dirs): (u32, u32),
 ) -> Result<PathBuf, RunError> {
     let (program, words) = command.split_first().ok_or_else(|| {
         RunError::Io(io::Error::new(
@@ -165,17 +187,21 @@ pub fn run<S: AsRef<OsStr>>(
         ))
     })?;
     let dir = std::path::absolute(dir).map_err(RunError::Io)?;
-    fs::create_dir_all(&dir).map_err(RunError::Io)?;
-    let attempt = create_attempt(&dir).map_err(RunError::Io)?;
+    let made = DirBuilder::new().mode(dirs).recursive(true).create(&dir);
+    made.map_err(RunError::Io)?;
+    let attempt = create_attempt(&dir, dirs).map_err(RunError::Io)?;
     let instruction_path = attempt.join(INSTRUCTION);
     let evidence = attempt.join(EVIDENCE);
     let output_path = attempt.join(OUTPUT);
-    File::create_new(&instruction_path)
+    let mut new = File::options();
+    new.write(true).create_new(true).mode(files);
+    new.open(&instruction_path)
         .and_then(|mut file| file.write_all(instruction.as_bytes()))
         .map_err(RunError::Io)?;
     let output = OpenOptions::new()
         .append(true)
         .create_new(true)
+        .mode(files)
         .open(&output_path)
         .map_err(RunError::Io)?;
     let mut child = Command::new(program)
@@ -186,10 +212,15 @@ pub fn run<S: AsRef<OsStr>>(
         .env_remove(NAMESPACE_VAR)
         .stdin(Stdio::null())
         .stdout(output.try_clone().map_err(RunError::Io)?)
-        .stderr(output)
+        .stderr(output.try_clone().map_err(RunError::Io)?)
         .process_group(0)
         .spawn()
-        .map_err(RunError::Io)?;
+        .map_err(|error| {
+            // No process wrote the output, so the runner writes there why none started.
+            let program = Path::new(program).display();
+            let _ = writeln!(&output, "the runner did not start {program}: {error}");
+            RunError::Io(error)
+        })?;
     let (status, stopped) = wait_within(&mut child, limit).map_err(RunError::Io)?;
     if stopped {
         return Err(RunError::Stopped { limit });
@@ -208,19 +239,24 @@ pub fn run<S: AsRef<OsStr>>(
     }
 }
 
-/// Waits for `child`, the leader of a process group of its own, to end, and reads its status.
-/// Where it runs to `limit`, the process group is killed first, and the second value is true.
+/// Waits for `child`, the leader of a process group of its own, to end, kills what is left of
+/// its group and reads its status. Where it runs to `limit`, the process group is killed
+/// there, and the second value is true.
 ///
-/// The main thread waits for the end with the child left unread, so the child's id names the
-/// child, and no later process, for as long as the timer can signal the group: the status is
-/// read behind the timer's end. The wait wakes at the child's end, and at no interval.
+/// The main thread waits for the end with the child left unread, so where `run`'s caller leaves
+/// the child to this wait alone, the child's id names the child's group, and no later one, for
+/// as long as the timer or the main thread can signal the group: the status is read behind the
+/// timer's end and the signal at the child's end. Behind a look that found no child, neither
+/// signals. The wait wakes at the child's end, and at no interval.
 fn wait_within(child: &mut Child, limit: Duration) -> io::Result<(ExitStatus, bool)> {
     let group = Pid::from_child(child);
     let (ended, timer_wait) = mpsc::channel::<()>();
+    let unwaitable = &Mutex::new(false);
     let waited = thread::scope(|scope| {
         let timer = thread::Builder::new().spawn_scoped(scope, move || {
             let outlived = timer_wait.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);
-            if outlived {
+            let unwaitable = unwaitable.lock().unwrap_or_else(PoisonError::into_inner);
+            if outlived && !*unwaitable {
                 // The group is gone where its last process ended in this moment.
                 let _ = kill_process_group(group, Signal::KILL);
             }
@@ -235,7 +271,15 @@ fn wait_within(child: &mut Child, limit: Duration) -> io::Result<(ExitStatus, bo
             }
         };
         let exited = exited_unread(group);
+        *unwaitable.lock().unwrap_or_else(PoisonError::into_inner) = exited.is_err();
+        // The timer is told first, so the signal below takes none of the command's limit.
         drop(ended);
+        if exited.is_ok() {
+            // A command's work ends with its leader, at any status: what is left of its group
+            // is killed here as at the limit, and where nothing is left the signal reaches no
+            // process.
+            let _ = kill_process_group(group, Signal::KILL);
+        }
         let stopped = timer.join().expect("the timer does not panic");
         exited.map(|()| stopped)
     });
@@ -257,14 +301,14 @@ fn exited_unread(pid: Pid) -> io::Result<()> {
     }
 }
 
-fn create_attempt(dir: &Path) -> io::Result<PathBuf> {
+fn create_attempt(dir: &Path, mode: u32) -> io::Result<PathBuf> {
     let mut n = highest_attempt(dir)?;
     loop {
         n = n.checked_add(1).ok_or_else(|| {
             io::Error::other("no attempt number stands past the highest in the directory")
         })?;
         let attempt = dir.join(format!("{ATTEMPT}{n}"));
-        match fs::create_dir(&attempt) {
+        match DirBuilder::new().mode(mode).create(&attempt) {
             Ok(()) => return Ok(attempt),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),

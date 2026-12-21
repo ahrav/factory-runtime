@@ -151,7 +151,8 @@ pub(super) fn expired_authority_is_refused(case: &Case, id: &str) {
     let command = [PathBuf::from("sh"), case.path("apply.sh")];
     let instruction = applier_instruction(&request, 1);
     let limit = Duration::from_secs(60);
-    match run(&command, &instruction, &case.path("former-holder"), limit) {
+    let stage = case.path("former-holder");
+    match run(&command, &instruction, &stage, limit, request.modes()) {
         Err(RunError::Failed(failure)) => assert_eq!(failure.status.code(), Some(3)),
         other => panic!("the former version's application was not refused: {other:?}"),
     }
