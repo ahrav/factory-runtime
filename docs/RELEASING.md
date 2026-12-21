@@ -105,8 +105,8 @@ tag and no release.
    issue, states the commit, the platform, the first line of `rustc --version` and of
    `cc --version`, each command, its status and its counts: tests passed and ignored, and stack
    cases run, the whole-run stack case
-   `the_whole_run_completes_behind_the_owners_one_answer` among them, and the binary's sha256 as
-   the line's last command prints it. Its build and its check:
+   `the_whole_run_completes_behind_the_owners_one_answer` among them, and the binary's sha256, the
+   64 hex digits that the line's last command prints. Its build and its check:
 
        git clone https://github.com/ahrav/factory-runtime <dir> && cd <dir> &&
            git checkout --detach <commit> && export CARGO_TARGET_DIR="$(mktemp -d)" &&
@@ -114,7 +114,11 @@ tag and no release.
            export CFLAGS="-ffile-prefix-map=$PWD=/factory-runtime -ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}=/cargo -ffile-prefix-map=$CARGO_TARGET_DIR=/factory-runtime/target" &&
            cargo build --locked && ./check.sh &&
            objcopy --strip-debug --remove-section=.note.gnu.build-id "$CARGO_TARGET_DIR/debug/factory-runtime" "$CARGO_TARGET_DIR/factory-runtime.stripped" &&
-           sha256sum "$CARGO_TARGET_DIR/factory-runtime.stripped"
+           sha256sum <"$CARGO_TARGET_DIR/factory-runtime.stripped"
+
+   The line needs `objcopy` of GNU binutils, and a path of the clone, of the cargo home and of the
+   target directory with no white space, since Cargo splits `RUSTFLAGS` and the C build splits
+   `CFLAGS` at it.
 
    The binary holds the paths of its tree, of the cargo home and of the target directory, and
    `mktemp -d` names the third anew at every run: `RUSTFLAGS` maps the three to fixed names for
