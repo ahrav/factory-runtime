@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The one command: runs the README's three checks, holds the tree's pins to docs/VERSIONS.md,
-# builds the commit the head stands on beside the head, starts the pinned Temporal server on a
+# builds an earlier commit beside the head, by default its merge base with refs/remotes/origin/main
+# or else its first parent, starts the pinned Temporal server on a
 # PostgreSQL cluster of its own as processes of the caller, runs every test marked #[ignore] on
 # them, and stops and removes what it started, also behind a failed step or an interrupt. Its
 # status is that of its first failed step.

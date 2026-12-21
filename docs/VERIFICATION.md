@@ -167,7 +167,7 @@ PATH`, as a pass-over where the variable is unset and as a failure where it is s
 fails where the variable names no commit, or is set where the tree is the top level of no
 repository; where the tree holds `.git` and git reads no repository there; where `flock` or
 `setpriv` is
-missing for a build; and where the variable or `HEAD^1` names a commit whose program
+missing for a build; and where the variable or the default names a commit whose program
 `factory-runtime` cannot be built, or is built outside `debug/` of the target directory, as under
 a caller's build target. Where the kernel's list of the command's mounts names a mount point at
 `replay` or below it, its target directory as well, the stage reads it ahead of a rebuild's first
