@@ -491,21 +491,17 @@ impl Record {
     /// It checks no derived field by itself: the record it builds must read out equal to `text`
     /// byte for byte, else `text` is refused with the line and the member where the two first
     /// differ. Beside that comparison it refuses a text that is not one JSON object of `version`
-    /// 0, a member or an entry's field of another name, a word or a moment of another form, a
-    /// request its reader refuses, `versions` whose first entry is neither the one the request's
-    /// pair takes at the acceptance nor, for a request that names no pair, a holding by the
-    /// pair's rules with the `successor` beside it, or whose later entry is not the next number
-    /// by a transfer to another name that a transfer takes or by the duty's deadline to the successor, once and at or
-    /// behind that deadline, each at no moment ahead of the one before and none behind the
-    /// request's deadline, an instruction under a version that its name did not hold at its
-    /// moment, a counted answer that is not one alone, in the name of a version that stood at its
-    /// moment and naming that version or none where it is the first its name holds, behind any
-    /// version by the deadline, a held assignment whose duty's
-    /// timer stands beside a version by the deadline or is gone though the successor never held
-    /// the duty, and an action that states an end
-    /// moment while it reads `open`, or none while it reads an end, or an end ahead of its start
-    /// or behind the request's deadline. A moment of the deadline's own millisecond reads in, since
-    /// the form cannot tell it from one just ahead of a deadline that falls inside that millisecond.
+    /// 0, a member or an entry's field of another name, a word or a moment of another form, or a
+    /// request its reader refuses, and it holds the entries to one another, each refusal by its
+    /// field, as `docs/MIGRATION.md` states them one by one: `versions` to the first holding and
+    /// then the next number by a transfer to a name that a transfer takes or by the duty's
+    /// deadline to the successor, at moments that follow one another; each instruction to a
+    /// version its name held at its moment and to the request's file for that name, as text; one
+    /// counted answer to a version that stood at its moment, under the version it counts under; the
+    /// actions to that answer, to each other, to that line of versions and to what each wrote; and
+    /// a held assignment's duty's timer to the versions and to the moments of its entries. A moment
+    /// of the request's deadline's own millisecond reads in, since the form cannot tell it from one
+    /// just ahead of a deadline that falls inside that millisecond.
     /// The result of a reply not yet written is rebuilt and never read out, so the comparison
     /// does not hold it.
     ///
