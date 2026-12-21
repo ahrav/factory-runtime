@@ -47,9 +47,9 @@ task has read the duty's deadline, which leaves the duty with the successor or a
 and each action states an end moment exactly where its outcome is an end
 (`a_text_that_no_record_reads_out_as_is_refused`; in `tests/transitions.rs`,
 `every_order_of_events_holds_the_rules`). Beyond that the read-in holds no entry to the history
-that wrote it: fifteen kinds of text that no history of the record writes read in, such as an
+that wrote it: thirteen kinds of text that no history of the record writes read in, such as an
 action's `number` other than its place or an instruction's `file` other than the request's
-(`the_read_in_takes_fifteen_kinds_of_text_that_no_history_writes`). Each makes `next` print
+(`the_read_in_takes_thirteen_kinds_of_text_that_no_history_writes`). Each makes `next` print
 lines that some record the transitions build also prints, and what holds a record
 against such an edit is the manifest's digest
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). The digest is SHA-256

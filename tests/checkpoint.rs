@@ -12,12 +12,13 @@
 //! `successor` than the request's, an awaited answer whose entries give another stage, a holder
 //! other than the last version's, versions that the first holding and the next numbers do not
 //! make, a successor that the resolution could not have returned,
-//! an instruction under a version its name does not hold, the duty's timer of an open assignment
+//! an instruction under a version its name did not hold at its moment or of another file than the
+//! request's for its name, the duty's timer of an open assignment
 //! against its versions, an action whose end
 //! and end moment disagree, and an action that reads `unknown`. Rejects a read-in that takes a
 //! derived field on trust, and a comparison that is not byte for byte. A duty that a transfer gave
 //! to another name reads out as its history writes it and reads in as itself, and each refusal
-//! holds in the form that the transfer's record gives it. Fifteen kinds of text that
+//! holds in the form that the transfer's record gives it. Thirteen kinds of text that
 //! no history writes are read in today, and the case lists them. The walk of
 //! `tests/transitions.rs` holds the round trip at every record it reaches.
 //!
@@ -1159,6 +1160,20 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
         (renamed, "holder"),
         (returned, "open"),
         (early.clone(), "instructions"),
+        // An instruction of another file than the request's for its name (the second round's
+        // C8): the owner's, and the successor's, which counted as the laying ahead of the rule.
+        (
+            edited(
+                &awaiting(),
+                "\"file\": \"/updates/assignments/ada/",
+                "\"file\": \"/elsewhere/ada/",
+            ),
+            "instructions",
+        ),
+        (
+            edited(&handed(), "/updates/assignments/lin/", "/elsewhere/lin/"),
+            "instructions",
+        ),
         (
             edited(
                 &awaiting(),
@@ -1450,13 +1465,13 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
     }
 }
 
-/// Group 1, the limit of the read-in: fifteen kinds of text that no history of the transition
+/// Group 1, the limit of the read-in: thirteen kinds of text that no history of the transition
 /// function writes are read in today, since the read-out writes each back as read and the one
 /// comparison holds it to nothing; what holds a record against such an edit is the manifest's
 /// digest. The three that keep the application open are outside a safe pause, and `next`
 /// refuses them. A change that refuses one of these kinds takes it out of this list on purpose.
 #[test]
-fn the_read_in_takes_fifteen_kinds_of_text_that_no_history_writes() {
+fn the_read_in_takes_thirteen_kinds_of_text_that_no_history_writes() {
     let open = list("open", &[REQUEST_TIMER, APPLY]);
     let laid = list("instructions", &[ADA_LAID]);
     let actions = |entries: &[&str]| list("actions", entries);
@@ -1468,7 +1483,7 @@ fn the_read_in_takes_fifteen_kinds_of_text_that_no_history_writes() {
         )
     };
     let closed = [laid.clone(), actions(&[APPLIED]), FAILED_ASSIGNMENT.into()];
-    let (verified, awaiting) = (verified(), awaiting());
+    let verified = verified();
     let acting = "\"holder\": \"ada\",\n      \"version\": 1,\n      \"started_at\"";
     let evidence = "apply/attempt-1/evidence.md\"\n";
     let kinds = [
@@ -1527,26 +1542,12 @@ fn the_read_in_takes_fifteen_kinds_of_text_that_no_history_writes() {
             true,
         ),
         (
-            "an instruction's file other than the request's",
-            edited(
-                &awaiting,
-                "\"file\": \"/updates/assignments/ada/",
-                "\"file\": \"/elsewhere/ada/",
-            ),
-            true,
-        ),
-        (
             "a counted answer that states a reason",
             edited(
                 &verified,
                 "\"verdict\": \"counted\"",
                 "\"verdict\": \"counted\",\n      \"reason\": \"why\"",
             ),
-            true,
-        ),
-        (
-            "an instruction to the holder of another file, which counts as the laying",
-            edited(&handed(), "/updates/assignments/lin/", "/elsewhere/lin/"),
             true,
         ),
         (

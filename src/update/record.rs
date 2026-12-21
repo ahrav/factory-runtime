@@ -580,6 +580,17 @@ impl Record {
             );
             return Err(refuse("instructions", problem));
         }
+        // An instruction's file is the request's for its name, which the laying writes.
+        let misfiled = |laid: &&Instruction| laid.file != record.request.instruction(&laid.to);
+        if let Some(laid) = instructions.iter().find(misfiled) {
+            let problem = format!(
+                "an instruction to {:?} of the file {}, where the request's for that name is {}",
+                laid.to,
+                laid.file.display(),
+                record.request.instruction(&laid.to).display()
+            );
+            return Err(refuse("instructions", problem));
+        }
         let kinds: Vec<&str> = open
             .iter()
             .filter_map(|item| item["kind"].as_str())
