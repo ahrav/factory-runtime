@@ -429,6 +429,22 @@ fn record_faults(tree: &Path, at: &str, record: &str, version: &str, commit: &st
     text_faults(&text, &format!("{at}/{record}"), version, commit)
 }
 
+/// `record_paths` returns the paths under `release/evidence` ending in `.md` that `text` names.
+/// A path runs from `release/evidence` across ASCII letters, digits, `/`, `.`, `_` and `-`, and
+/// ends ahead of every trailing `.` and `_`: a sentence's end and Markdown's underscore emphasis.
+fn record_paths(text: &str) -> Vec<&str> {
+    text.match_indices(EVIDENCE)
+        .map(|(start, _)| {
+            let rest = &text[start..];
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c)))
+                .unwrap_or(rest.len());
+            rest[..end].trim_end_matches(['.', '_'])
+        })
+        .filter(|path| path.ends_with(".md"))
+        .collect()
+}
+
 /// `text_faults` validates the text of the record `name` against its row's version and commit.
 fn text_faults(text: &str, name: &str, version: &str, commit: &str) -> Vec<String> {
     let sections = HEADINGS.map(|heading| section(text, heading));
@@ -564,16 +580,9 @@ fn each_record_the_document_of_uses_names_is_one_a_table_names() {
                 .collect::<Vec<_>>()
         })
         .collect();
-    let unnamed: Vec<&str> = text
-        .match_indices(EVIDENCE)
-        .map(|(start, _)| {
-            let rest = &text[start..];
-            let end = rest
-                .find(|c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c)))
-                .unwrap_or(rest.len());
-            rest[..end].trim_end_matches('.')
-        })
-        .filter(|path| path.ends_with(".md") && !named.iter().any(|record| record == path))
+    let unnamed: Vec<&str> = record_paths(&text)
+        .into_iter()
+        .filter(|path| !named.iter().any(|record| record == path))
         .collect();
     assert!(
         unnamed.is_empty(),
@@ -659,5 +668,25 @@ fn a_records_readers_find_its_private_paths_and_its_first_version_and_commit() {
         fenced,
     ] {
         assert_eq!(faults(&text).len(), 1, "{text:?} fails the record once");
+    }
+}
+
+#[test]
+fn the_document_of_uses_names_a_record_in_plain_text_and_in_emphasis() {
+    let checks = "release/evidence/v0.1.0/checks.md";
+    for text in [
+        "The run stands in release/evidence/v0.1.0/checks.md.",
+        "| local checks | `release/evidence/v0.1.0/checks.md` |",
+        "The run stands in *release/evidence/v0.1.0/checks.md*.",
+        "The run stands in _release/evidence/v0.1.0/checks.md_.",
+        "The run stands in __release/evidence/v0.1.0/checks.md__, behind the tag.",
+    ] {
+        assert_eq!(record_paths(text), [checks], "{text:?} names one record");
+    }
+    for text in [
+        "The table is release/evidence/v0.1.0/records.tsv.",
+        "Each cut writes release/evidence/v<version>/ once.",
+    ] {
+        assert!(record_paths(text).is_empty(), "{text:?} names no record");
     }
 }
