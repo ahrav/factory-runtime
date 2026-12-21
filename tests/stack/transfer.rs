@@ -534,7 +534,9 @@ async fn one_task_with_a_transfer_that_expects_the_handoffs_version() {
 /// workflow task holds the handoff to `lin` and a transfer that expects version 2, so the duty
 /// stands at version 3 with `kai`, the task schedules the install of version 3 alone, and `kai`'s
 /// answer completes the update. Rejects a first task that also schedules the install its
-/// acceptance names, of version 2, which the record no longer names (panel finding C4).
+/// acceptance names, of version 2, which the record no longer names (panel finding C4). A run
+/// whose history does not show the transfer in the first task is reported and does not count,
+/// as in group 5: there the install of version 2 is the record's own.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_first_task_behind_the_handoff_installs_the_records_version_alone() {
@@ -568,18 +570,33 @@ async fn a_first_task_behind_the_handoff_installs_the_records_version_alone() {
         eprintln!("{id}: the history does not show the transfer in the first task");
         return;
     }
-    let installs: Vec<u64> = (events.iter())
+    let installs: Vec<Option<u64>> = (events.iter())
         .filter_map(|e| match &e.attributes {
             Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled))
-                if scheduled.activity_type.as_ref()?.name.contains("install") =>
+                if scheduled
+                    .activity_type
+                    .as_ref()
+                    .is_some_and(|kind| kind.name.contains("install")) =>
             {
-                let input = scheduled.input.as_ref()?.payloads.first()?;
-                serde_json::from_slice::<Value>(&input.data).ok()?["version"].as_u64()
+                let input = scheduled.input.as_ref().and_then(|i| i.payloads.first());
+                let input = input.and_then(|i| serde_json::from_slice::<Value>(&i.data).ok());
+                Some(input.and_then(|i| i["version"].as_u64()))
             }
             _ => None,
         })
         .collect();
-    assert_eq!(installs, [3], "the versions of the scheduled installs");
+    assert_eq!(
+        installs,
+        [Some(3)],
+        "the versions of the scheduled installs"
+    );
+    let out = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let moved = [
+        (1, "ada", "accepted"),
+        (2, "lin", "deadline"),
+        (3, "kai", "transfer"),
+    ];
+    assert_eq!(versions(&out), owned(&moved));
 }
 
 /// Group 6, a transfer behind the handoff, then no answer: the transfer that expects version 2
