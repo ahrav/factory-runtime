@@ -214,6 +214,31 @@ fn request_refuses_a_runs_directory_that_is_a_link() {
     assert!(stderr.contains(&named), "{stderr}");
 }
 
+/// A `runs` the caller cannot search hides whether the runs of the id stand beside the result, so
+/// the command refuses the id with the path and the system's error, ahead of its connection.
+/// Rejects a look that reads that failure as absence, which goes on to the unset address.
+#[test]
+fn request_refuses_an_id_whose_runs_it_cannot_look_up() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        eprintln!("skipped: the caller is root, whom no directory's mode keeps from searching it");
+        return;
+    }
+    let (dir, file) = request(r#""ada""#, r#""ada""#);
+    let tree = dir.path().join("runs");
+    fs::create_dir(&tree).expect("lay the runs directory");
+    let mode = |bits| fs::set_permissions(&tree, fs::Permissions::from_mode(bits));
+    mode(0o600).expect("take the search bits");
+    let output = run(&["request", &file]);
+    mode(0o755).expect("give the search bits back");
+    let told = format!(
+        "factory-runtime: {}: Permission denied (os error 13)\n",
+        tree.join("dashboard-update-1").display()
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stderr), told);
+    assert_eq!(output.status.code(), Some(1));
+}
+
 /// A `result` spelled `sub/../result.json`, with no directory `sub` beside the request, reads to
 /// nothing until a write makes `sub`, and to `result.json` from then: the command refuses it by
 /// its field ahead of any connection, where a result stands at `result.json`, and makes no `sub`.

@@ -248,7 +248,16 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
             return Err(format!("{}: the runs directory is a link", tree.display()));
         }
     }
-    if runs.symlink_metadata().is_ok() {
+    // Absence alone lets the start go on, as at the result's path.
+    let looked = runs.symlink_metadata();
+    if let Some(e) = looked
+        .as_ref()
+        .err()
+        .filter(|e| e.kind() != ErrorKind::NotFound)
+    {
+        return Err(format!("{}: {e}", runs.display()));
+    }
+    if looked.is_ok() {
         // Made from the files ahead of the connection, so it states no more than they show.
         return Err(format!(
             "{}: the runs of this id stand beside the result: an update of this id ran or runs \
