@@ -201,8 +201,7 @@ fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatEr
 /// that wrote no evidence, ran to its limit or failed to run syncs nothing. The command runs in
 /// the worker's working directory, and the stage's directory holds the attempt's files. The
 /// limit `limit`, which the activities give as `ACTIVITY_TIMEOUT`, bounds the command alone: the
-/// runner stops it there. The syncs
-/// behind the command have no bound of their own.
+/// runner stops it there. The syncs behind the command have no bound of their own.
 ///
 /// When the evidence path is a symbolic link, `sync_evidence` returns a `FormatError::io` that
 /// names the evidence path.

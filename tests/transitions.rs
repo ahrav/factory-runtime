@@ -11,15 +11,18 @@
 //! failed or unreported install or application and a read that states no presence, are the
 //! close's alone in this walk; a second walk delivers every end from the counted answer but a
 //! read's that state no presence and carry a report, with no message, ahead of the request's
-//! deadline and at it, so the counted attempts run out. Beside
+//! deadline and at it, so the counted attempts run out; two walks more deliver those ends from a
+//! transfer over the owner's open application, where they reach the install of a version, and
+//! from the successor's counted answer under version 2. Beside
 //! each record it keeps [`Rules`], what the parent specification's D2 to D6 make of the events so
 //! far, read from the events alone and never from the two functions, and it holds the rules
 //! behind every delivery. Each other event leaves the record equal. An answer that does not count
 //! leaves the fields the two functions act on equal, which the walk reads as the record's
 //! read-out with no `answers`, and adds one entry to `answers`, `refused` with its reason; a
 //! refused transfer leaves the whole read-out equal. Behind every delivery the read-out's `state`,
-//! `open`, `target_revision`, `result` and each action's evidence and revision are what the rules
-//! give, and its actions hold E1, an application behind one of failed or unknown end only behind
+//! `open`, `target_revision`, `result` and each action's reason, evidence and revision are what
+//! the rules give, each action's start and end are the moment of the task that made them, and
+//! its actions hold E1, an application behind one of failed or unknown end only behind
 //! a read that found the change absent, and E2, a close that installs its version ahead of its
 //! read, and a result over an application of unknown end with no read behind it only behind a
 //! close. Rejects a handoff that raises no version, a judgement of an answer by name alone, a

@@ -31,7 +31,7 @@ debug = "line-tables-only"
 [profile.dev.package.serde_json]
 opt-level = 3
 
-# The two walks of tests/transitions.rs run their own code and the record's for every delivery;
+# The walks of tests/transitions.rs run their own code and the record's for every delivery;
 # the package built optimized keeps the plain checks' run near what it was before the walk of
 # the attempts.
 [profile.dev.package.factory-runtime]
