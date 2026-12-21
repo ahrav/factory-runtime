@@ -17,6 +17,8 @@ pub(crate) const RUNS: &str = "runs";
 pub(crate) const APPLY: &str = "apply";
 /// The name of the verification's directory under `runs/<id>/`, numbered as the application's.
 pub(crate) const VERIFY: &str = "verify";
+/// The name of the installs' directory under `runs/<id>/`, numbered as the application's.
+pub(crate) const INSTALL: &str = "install";
 /// The reader refuses `deadline_seconds` values above 100 years of 365 days each.
 const MAX_DEADLINE_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
 pub(crate) const MAX_NAME_BYTES: usize = 200;
@@ -115,7 +117,8 @@ impl Request {
     /// of text; `owner` and `successor`, where given, are ids, since each names a directory, and
     /// they differ; `duty_deadline_seconds` is below `deadline_seconds`, which is
     /// at most 100 years; the `result` path ends with a file name outside the writer's staging
-    /// names, not with `/` or `/.`; the id and the result's file name hold at most 200 bytes.
+    /// names, not with `/` or `/.`; the id, the owner, the successor and the result's file name
+    /// hold at most 200 bytes, the bound a transfer's name holds to.
     ///
     /// It reads the path and the text alone: no file, no clock and no working directory, so it
     /// gives one answer in every process and on every replay. The paths' relation to the
@@ -210,8 +213,11 @@ impl Request {
         if !holds_result(&self.result) {
             return Err(refuse("result", RESULT_RULE));
         }
+        let pair = self.pair.as_ref();
         let named = [
             ("id", self.id.len()),
+            ("owner", pair.map_or(0, |p| p.owner.len())),
+            ("successor", pair.map_or(0, |p| p.successor.len())),
             ("result", self.result.file_name().map_or(0, |n| n.len())),
         ];
         for (field, length) in named {
