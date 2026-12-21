@@ -2,8 +2,8 @@
 
 factory-runtime is a portable runtime for a software factory. It provides the orchestration, scaling
 and durability that the factory's work runs on. The project is under construction: its crate holds
-the parts of the runtime built so far, and each release is recorded in
-[docs/RELEASING.md](docs/RELEASING.md) and under [release/notes/](release/notes/).
+the parts of the runtime built so far, and each release is cut as
+[docs/RELEASING.md](docs/RELEASING.md) says and recorded under [release/notes/](release/notes/).
 
 ## First outcome
 
