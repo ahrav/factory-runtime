@@ -12,15 +12,14 @@ use std::time::Duration;
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::update::{FormatError, Holders, Outcome, Request, UpdateResult};
-use factory_runtime::workflow::{Activities, DashboardUpdate, Transfer, Transferred, TASK_QUEUE};
+use factory_runtime::workflow::{
+    self, Activities, DashboardUpdate, Transfer, Transferred, TASK_QUEUE,
+};
 use temporalio_client::errors::{WorkflowQueryError, WorkflowUpdateError};
 use temporalio_client::tonic::Code;
 use temporalio_client::{
-    Client, WorkflowExecuteUpdateOptions, WorkflowGetResultOptions, WorkflowIdReusePolicy,
-    WorkflowQueryOptions, WorkflowSignalOptions, WorkflowStartOptions,
+    Client, WorkflowExecuteUpdateOptions, WorkflowGetResultOptions, WorkflowQueryOptions,
 };
-use temporalio_common::data_converters::RawValue;
-use temporalio_common::protos::temporal::api::common::v1::Payload;
 use temporalio_common::worker::WorkerDeploymentOptions;
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 use tokio::signal::unix::{signal, Signal, SignalKind};
@@ -176,11 +175,7 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         ));
     }
     let client = connect().await?;
-    let options = WorkflowStartOptions::new(TASK_QUEUE, request.id())
-        .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
-        .build();
-    let handle = client
-        .start_workflow(DashboardUpdate::run, request.file().clone(), options)
+    let handle = workflow::start(&client, request.clone())
         .await
         .map_err(|e| format!("request {} did not start: {e}", request.id()))?;
     handle
@@ -220,23 +215,8 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
 /// the update of the request `id`. The server's taking it completes nothing: the record judges
 /// it, and the result's `answered_by` names whose answer counted.
 async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode, String> {
-    let mut input = serde_json::json!({ "name": name });
-    if let Some(n) = authority {
-        input["authority"] = n.into();
-    }
-    let payload = Payload {
-        metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
-        data: input.to_string().into_bytes(),
-        ..Default::default()
-    };
     let client = connect().await?;
-    client
-        .get_workflow_handle::<DashboardUpdate>(id)
-        .signal(
-            DashboardUpdate::answer,
-            RawValue::new(vec![payload]),
-            WorkflowSignalOptions::default(),
-        )
+    workflow::answer(&client, id, name.to_owned(), authority)
         .await
         .map_err(|e| format!("no answer was delivered to request {id}: {e}"))?;
     Ok(ExitCode::SUCCESS)

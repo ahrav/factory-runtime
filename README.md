@@ -535,8 +535,9 @@ uses:
 
 - `FACTORY_RUNTIME_PORT_BASE`: the first of its 10 ports on 127.0.0.1, default 17230, from 1024
   to 32758, since the server keeps each membership port in a column of PostgreSQL's `smallint`.
-- `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, a directory of the caller's
-  own outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
+- `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive and, under `bench/`, of
+  the trees that `./bench.sh --against` lays, a directory of the caller's own outside the tree;
+  default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
 
 The platforms: Linux on arm64 or amd64; no run of the checks stands on amd64, as the notes and
 [docs/VERSIONS.md](docs/VERSIONS.md) have it.
@@ -553,6 +554,21 @@ the worker's holders file stand in this release, and a caller relies on none of 
 statuses or fields until a release of the duty contract states them (part 7 of the contract).
 The pinned stack and its licenses stand in [docs/VERSIONS.md](docs/VERSIONS.md); the code is
 under the MIT License, in [LICENSE](LICENSE). "What stands today" says what the tree holds.
+
+## Performance
+
+One command measures the runtime under the workload that
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md) defines, on the stack that `./check.sh` starts, and
+prints one report over 5 runs:
+
+    ./bench.sh
+
+`./bench.sh --scenario idle` and `./bench.sh --scenario recovery` measure the idle cost and the
+recovery time, and `./bench.sh --against REVISION` compares the tree with the commit REVISION
+names. It needs the prerequisites of `./check.sh`. A comparison lays its commit's tree with a
+release build of it under `bench/<commit>/` of the cache directory, and keeps there the trees of
+the 3 commits compared against last; removing `bench/` clears them, and the next comparison
+lays and builds its own again.
 
 ## Public text
 
