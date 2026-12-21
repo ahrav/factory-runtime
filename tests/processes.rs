@@ -611,14 +611,15 @@ fn a_last_line_with_no_newline_that_is_a_prefix_of_the_line_stays_whole() {
     }
 }
 
-/// A change of 204,800 bytes on a dashboard whose last line has no newline is written whole, on
-/// a line of its own, and the dashboard keeps its mode (the second review round, C3). Rejects a
-/// line passed as one argument of a program, which the bound of an argument stops, and a staged
-/// file left with `mktemp`'s mode.
+/// A change of 190,000 bytes, inside the request's bound and above the bound of one argument, on
+/// a dashboard whose last line has no newline is written whole, on a line of its own, and the
+/// dashboard keeps its mode (the second review round, C3). Rejects a line passed as one argument
+/// of a program, which the bound of an argument stops, and a staged file left with `mktemp`'s
+/// mode.
 #[test]
 fn a_change_longer_than_an_argument_is_written_whole() {
     let (dir, _) = shipped_request();
-    let change = "x".repeat(204_800);
+    let change = "x".repeat(190_000);
     let request = request_with(&dir, "long", &change);
     let path = dir.write("dashboard/dashboard.md", "# Dashboard");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).expect("set the mode");
