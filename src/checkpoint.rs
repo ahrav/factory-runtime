@@ -412,7 +412,7 @@ async fn stage_and_rename(
     let parent = parent.unwrap_or(Path::new("."));
     let parent = File::open(parent).map_err(|e| fault(parent, e))?;
     stop_at(Point::Renaming)?;
-    fs::rename(staging, to).map_err(|e| fault(to, e))?;
+    publish(staging, to)?;
     stop_at(Point::Renamed)?;
     parent.sync_all().map_err(|e| {
         let problem = format!("the set stands whole, and the sync of its name failed: {e}");
@@ -465,6 +465,15 @@ fn durable(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|e| fault(path, e))
 }
 
+/// Renames `staging` to `to` by a rename that replaces nothing: an entry that stands at `to`, an
+/// empty directory among them, ends it with `to` named, and both stay as they were. Where the file
+/// system refuses the flag, the error is named, and no rename that replaces follows.
+fn publish(staging: &Path, to: &Path) -> Result<(), String> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    renameat_with(CWD, staging, CWD, to, RenameFlags::NOREPLACE)
+        .map_err(|e| fault(to, io::Error::from(e)))
+}
+
 /// Syncs the directory `dir`, so the names in it stand behind a crash.
 fn synced(dir: &Path) -> Result<(), String> {
     File::open(dir)
@@ -486,5 +495,36 @@ mod tests {
         assert!(ahead.removes_staging());
         assert!(!behind.removes_staging());
         assert!(!Halt::Stopped(Point::Renamed).removes_staging());
+    }
+
+    /// An empty directory that stands at `to` at the rename is refused with `to` named, and it and
+    /// the staged set stay as they were; with nothing there the set takes its place (round 1's C3,
+    /// with W3). Rejects a rename that replaces an empty directory.
+    #[test]
+    fn the_rename_replaces_no_empty_directory() {
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-publish-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let (staging, to) = (dir.join(".set.export"), dir.join("set"));
+        fs::create_dir(&staging).unwrap();
+        fs::write(staging.join("record.json"), "{}\n").unwrap();
+        fs::create_dir(&to).unwrap();
+        let refused = publish(&staging, &to);
+        let kept = (
+            fs::read_dir(&to).unwrap().count(),
+            fs::read_to_string(staging.join("record.json")).ok(),
+        );
+        fs::remove_dir(&to).unwrap();
+        let published = publish(&staging, &to);
+        let placed = fs::read_to_string(to.join("record.json")).ok();
+        let left = staging.exists();
+        fs::remove_dir_all(&dir).unwrap();
+        let line = format!("{}: File exists (os error 17)", to.display());
+        assert_eq!(refused, Err(line));
+        assert_eq!(kept, (0, Some("{}\n".to_owned())));
+        assert_eq!(
+            (published, placed, left),
+            (Ok(()), Some("{}\n".to_owned()), false)
+        );
     }
 }

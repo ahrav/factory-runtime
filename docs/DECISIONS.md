@@ -378,7 +378,9 @@ byte for byte. It writes in a staging directory beside `<dir>`, new for each
 export and refused where its name stands: `record.json`, then the copies,
 each copied in pieces and synced, then `files/` and the staging directory,
 then the manifest, and the staging directory is synced again ahead of the
-one rename that puts it at `<dir>`, with `<dir>`'s directory, opened ahead
+one rename, which replaces nothing (`RENAME_NOREPLACE` by the crate `rustix`
+the build holds, with its `fs` feature), that puts it at `<dir>`, with
+`<dir>`'s directory, opened ahead
 of the rename, synced behind it. A refusal or a failed step removes the
 staging directory it made; a stopped export leaves it, and a later export
 takes another name.

@@ -204,7 +204,11 @@ list from 1, a hyphen and the path's file name, and then the manifest; it checks
 `next` does, and refuses a copy that does not hold
 (`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`), takes
 the record a second time, and renames the staging directory to `<dir>`
-(`an_export_stopped_at_each_point_leaves_no_set_or_a_whole_one`). Each copy takes its file's
+(`an_export_stopped_at_each_point_leaves_no_set_or_a_whole_one`), by a rename that replaces
+nothing: an entry that stands at `<dir>` at the rename, an empty directory among them, ends the
+export with `<dir>` named, and the entry stays as it was (in `src/checkpoint.rs`,
+`the_rename_replaces_no_empty_directory`); where the file system refuses the rename's flag, the
+export ends with that error named and renames nothing (no case shows it). Each copy takes its file's
 access bits with the owner's read and write added, less the caller's umask, so the copy of an
 owner-only file stays owner-only (`a_copy_of_an_owner_only_file_is_owner_only`); `record.json`
 and the manifest take the caller's umask, as a new file of `record --out` does (no case shows
