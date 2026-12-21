@@ -107,9 +107,11 @@ One pull request cuts a release, on `main`:
    the three plain checks and `./check.sh`, each with its status and its counts (tests passed and
    ignored, stack cases run), in the pull request's body.
 6. The records. Once the branch holds `main`'s head with the version, the notes and the manifest,
-   each kind's command runs at that head from an anonymous clone, `./check.sh` for local checks
-   and recovery, and the records of "The records" are the branch's last commit, which changes
-   files under `release/evidence/v<version>/` alone. Where `main` moves under the cut, the branch
+   each kind's command runs at that head from an anonymous clone, for local checks and recovery
+   the clean checkout's build and check of "Behind the landing" (a detached checkout, a new and
+   empty `CARGO_TARGET_DIR`, `cargo build --locked` and `./check.sh`), and the records of "The
+   records" are the branch's last commit, which changes files under `release/evidence/v<version>/`
+   alone. Where `main` moves under the cut, the branch
    takes it in, the author's run of step 5 and each kind's command run again at the new head, and
    the records are written again ahead of the landing.
    The cut leaves `docs/ADOPTION.md` as it stands; a change of its own behind the landing brings
