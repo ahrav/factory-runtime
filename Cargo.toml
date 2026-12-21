@@ -1,9 +1,10 @@
 [package]
 name = "factory-runtime"
-version = "0.0.0"
+version = "0.1.0"
 edition = "2021"
 description = "A portable runtime for a software factory: durable execution, routing, deadlines, handoffs and recovery"
 repository = "https://github.com/ahrav/factory-runtime"
+license = "MIT"
 publish = false
 
 [dependencies]
@@ -30,3 +31,4 @@ debug = "line-tables-only"
 # at full optimization takes its run from 135 to 99 seconds, measured on an aarch64 machine.
 [profile.dev.package.serde_json]
 opt-level = 3
+[workspace]

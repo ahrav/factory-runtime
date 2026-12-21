@@ -1,8 +1,9 @@
 # factory-runtime
 
 factory-runtime is a portable runtime for a software factory. It provides the orchestration, scaling
-and durability that the factory's work runs on. The project is under construction: it has published 0
-releases, and its crate holds the parts of the runtime built so far.
+and durability that the factory's work runs on. The project is under construction: its crate holds
+the parts of the runtime built so far, and each release is cut as
+[docs/RELEASING.md](docs/RELEASING.md) says and recorded under [release/notes/](release/notes/).
 
 ## First outcome
 
@@ -37,9 +38,10 @@ it starts the scripts in its own working directory. On SIGTERM or SIGINT it take
 waits for the scripts it runs, reports them and ends at status 0. `request` starts the update and
 waits for its reply. The owner `ada` finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
 with the third command once it stands; the wait ends the script where the worker or `request`
-ends first. Where no answer in the owner's name counts by the duty's deadline, the duty goes to
-the successor `lin` under the next authority version, with an instruction of its own. Both
-deadlines count from the moment the server accepts the request. One
+ends first. Where the assignment is still open when the duty's deadline takes effect in a
+worker's task, the deadline hands the duty to the successor `lin` under the next authority
+version, with an instruction of its own. Both deadlines count from the moment the server accepts
+the request. One
 process applies the change, another reads the target and verifies it, and `request` ends at
 status 0 once `result.json` reads `completed` with the verifier's evidence, and above status 0
 with the failed stage otherwise. `./check.sh` runs these commands as its whole-run case, beside
@@ -76,12 +78,13 @@ holds the command's end and that file's path, and no line of the output.
 The worker kills the process group of an applier or a verifier that reaches its 60
 seconds, so a hung script holds the worker no longer; an applier stopped there can leave the
 target changed in part, and a process that left the script's group runs on. Where the request's
-deadline passes over an open application or verification, the reply names that stage, and the
+deadline takes effect over an open application or verification, the reply names that stage, and the
 stage's script runs on until it ends or reaches its 60 seconds, so the target can still change
 behind the reply. A rerun of the example in the
 same namespace takes a new id in `request.json`, in the instruction's path that the script waits
-for and in the `answer` command: `request` refuses an id whose `runs/<id>` stands beside the
-result.
+for and in the `answer` command: `request` refuses an id whose `runs/<id>` its lookup finds beside
+the result; a lookup that fails other than on a missing entry does not refuse, so `runs` must be
+searchable by the user that runs `request`.
 
 The worker runs every update that a client of its namespace starts, with the worker's own
 permissions and at the paths the request names, so its Temporal server admits trusted clients
@@ -405,6 +408,18 @@ characters `A-Z a-z 0-9 / . _ + -`. Two variables move what it uses:
   own outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
 
 The platforms: Linux on arm64 or amd64.
+
+## Releases
+
+The package's version, `0.1.0`, names the release `v0.1.0`, whose tag a maintainer makes behind
+its landing and whose notes stand in [release/notes/v0.1.0.md](release/notes/v0.1.0.md);
+[docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked. The request and
+result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
+promises nothing from one release to the next, so a party pins a release. The pinned stack and
+its licenses stand in [docs/VERSIONS.md](docs/VERSIONS.md); the code is under the MIT License, in
+[LICENSE](LICENSE). "First outcome", "The authority version and the transfer", "The address and
+the holders file", "The record", "Checks" and "Public text" state what the tree holds today;
+"What the runtime owns", "What the factory owns" and "Design" state an aim the tree holds in part.
 
 ## Public text
 

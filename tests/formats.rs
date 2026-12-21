@@ -1455,6 +1455,167 @@ fn a_result_outside_the_rules_is_refused_by_the_field_name() {
     }
 }
 
+/// The contract's fixtures, `docs/contract/v0`, beside the contract's document.
+fn fixtures(kind: &str, class: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("docs/contract/v0")
+        .join(kind)
+        .join(class)
+}
+
+/// The entries of the fixtures' directory `dir`, by name; the directory holds at least one.
+fn entries(dir: &Path) -> Vec<PathBuf> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    entries.sort();
+    assert!(!entries.is_empty(), "{} holds no fixture", dir.display());
+    entries
+}
+
+/// The name of a fixture, or of a field's directory, as text.
+fn name(path: &Path) -> &str {
+    path.file_name().and_then(|name| name.to_str()).unwrap()
+}
+
+/// The reader's refusal of the fixture at `path`, a request or a result by its `kind`.
+fn refusal(kind: &str, path: &Path) -> FormatError {
+    let read = match kind {
+        "request" => Request::read(path).map(drop),
+        _ => UpdateResult::read(path).map(drop),
+    };
+    read.expect_err(&format!("{} is refused", path.display()))
+}
+
+/// Each fixture of the contract reads as its place says: a file under `accepted` reads, to the
+/// value written by hand here; a file under `refused/<field>` is refused by that field's name;
+/// a file under `not-an-object` is refused as no JSON object, with no field named. An accepted
+/// result is, byte for byte, what the writer lays for the value read from it, so the fixtures
+/// hold the indentation, the order of the fields and the line feed at the end that the
+/// contract states. The six accepted results are the bytes of results that runs on the local
+/// stack left, with the names and the directory replaced.
+#[test]
+fn each_fixture_of_the_contract_reads_as_its_place_says() {
+    let evidence = |attempt: u8| {
+        let runs = "/srv/factory/replies/runs/dashboard-update-1";
+        Some(PathBuf::from(format!(
+            "{runs}/verify/attempt-{attempt}/evidence.md"
+        )))
+    };
+    let failed = Outcome::Failed;
+    let results = [
+        ("completed", Outcome::Completed, Some("ada"), evidence(1)),
+        (
+            "completed-behind-the-handoff",
+            Outcome::Completed,
+            Some("lin"),
+            evidence(1),
+        ),
+        (
+            "failed-at-application",
+            failed(Stage::Application),
+            Some("ada"),
+            None,
+        ),
+        (
+            "failed-at-assignment",
+            failed(Stage::Assignment),
+            None,
+            None,
+        ),
+        (
+            "failed-at-verification",
+            failed(Stage::Verification),
+            Some("ada"),
+            None,
+        ),
+        (
+            "failed-at-verification-with-evidence",
+            failed(Stage::Verification),
+            Some("ada"),
+            evidence(3),
+        ),
+    ];
+    let accepted = fixtures("result", "accepted");
+    assert_eq!(
+        entries(&accepted).len(),
+        results.len(),
+        "each accepted result has its value here"
+    );
+    let dir = TempDir::new();
+    for (case, outcome, answered_by, evidence) in results {
+        let path = &accepted.join(format!("{case}.json"));
+        let read = UpdateResult::read(path).expect(case);
+        let value = UpdateResult {
+            id: "dashboard-update-1".into(),
+            outcome,
+            answered_by: answered_by.map(Into::into),
+            evidence,
+        };
+        assert_eq!(read, value, "{case}");
+        let written = dir.path().join(format!("{case}.json"));
+        read.write(&written).expect(case);
+        assert_eq!(
+            fs::read_to_string(&written).unwrap(),
+            fs::read_to_string(path).unwrap(),
+            "{case}: the writer lays the fixture's bytes"
+        );
+    }
+
+    // (the id's bytes, the duty's deadline, the request's deadline, the owner of its pair) of
+    // each accepted request; each names the address of scope `dashboards` and responsibility
+    // `build-report`, and a pair's successor is `lin`.
+    let requests = [
+        ("absolute-paths", 18, 20, 120, Some("ada")),
+        ("at-the-bounds", 200, 0, 3_153_600_000, Some("ada")),
+        ("fields-in-another-order", 18, 20, 120, Some("ada")),
+        ("no-pair", 18, 20, 120, None),
+    ];
+    let accepted = fixtures("request", "accepted");
+    assert_eq!(
+        entries(&accepted).len(),
+        requests.len(),
+        "each accepted request has its values here"
+    );
+    for (case, id_bytes, duty, deadline, owner) in requests {
+        let read = Request::read(&accepted.join(format!("{case}.json"))).expect(case);
+        let values = (
+            read.id().len(),
+            read.duty_deadline_seconds(),
+            read.deadline_seconds(),
+        );
+        assert_eq!(values, (id_bytes, duty, deadline), "{case}");
+        let address = (read.scope(), read.responsibility());
+        assert_eq!(address, ("dashboards", "build-report"), "{case}");
+        let pair = read
+            .pair()
+            .map(|pair| (pair.owner.as_str(), pair.successor.as_str()));
+        assert_eq!(pair, owner.map(|owner| (owner, "lin")), "{case}");
+    }
+    let absolute = Request::read(&accepted.join("absolute-paths.json")).unwrap();
+    assert_eq!(absolute.target(), Path::new("/srv/dashboards/builds"));
+    let reply = "/srv/factory/replies/dashboard-update-1.json";
+    assert_eq!(absolute.result(), Path::new(reply));
+
+    for kind in ["request", "result"] {
+        for field in entries(&fixtures(kind, "refused")) {
+            for path in entries(&field) {
+                let case = path.display().to_string();
+                assert_refused(refusal(kind, &path), name(&field), &case);
+            }
+        }
+        for path in entries(&fixtures(kind, "not-an-object")) {
+            let error = refusal(kind, &path);
+            assert!(
+                matches!(error, FormatError::Json(_)),
+                "{}: {error}",
+                path.display()
+            );
+        }
+    }
+}
+
 /// The lines of `REQUEST` that the address and the pair stand on.
 const SCOPE: &str = "  \"scope\": \"reports\",\n";
 const RESPONSIBILITY: &str = "  \"responsibility\": \"nightly-board\",\n";
