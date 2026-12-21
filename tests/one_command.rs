@@ -145,7 +145,8 @@ case "$name $*" in
         end=$((${up%.*} + 2))
         while read -r up _ </proc/uptime && [ "${up%.*}" -lt "$end" ]; do :; done
     fi
-    PATH=${PATH#*:} exec setsid "$@"
+    # The real setsid starts the program on the case's PATH.
+    setsid=$(PATH=${PATH#*:} command -v setsid) && exec "$setsid" "$@"
     ;;
 "mktemp "*)
     # The call that the case names creates its entry, signals the command's group and then prints
