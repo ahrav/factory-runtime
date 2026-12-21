@@ -2,7 +2,8 @@
 
 How a release of factory-runtime is cut and checked: its steps and its checks alone. A release
 grants no use: an adopting factory's own check decides each use of the runtime, and every result
-file reads `live_adoption` as `pending`.
+file reads `live_adoption` as `pending`. Nothing that builds or checks the runtime runs on a
+release of it.
 
 ## What a release holds
 
@@ -18,9 +19,9 @@ A release holds, by path, at its tag:
 
 ## Two numbers
 
-- The package's version, in `Cargo.toml`, names a release: `0.1.0`, the tag `v0.1.0` and the
-  notes `release/notes/v0.1.0.md`. It is also the build id that a worker registers, so each
-  release changes that id.
+- The package's version, in `Cargo.toml`, names a release: `<version>`, such as `0.1.0`, the tag
+  `v<version>` and the notes `release/notes/v<version>.md`. It is also the build id that a worker
+  registers, so each release changes that id.
 - The contract's version names what the request and result files hold: their `version`, 0,
   which `docs/contract/v0.md` states.
 
@@ -47,8 +48,10 @@ part, and no part `.` or `..`, at its start or anywhere else. It names a regular
 directory that holds a regular file, inside the tree. The sum is of `Cargo.lock`, whose pins and
 `rust-toolchain.toml` beside it are the pinned build.
 
-`cargo test --test release` holds the manifest to these rules on every commit, with no stack, and
-prints the sum that `sha256sum Cargo.lock` gives, which is the one to write.
+`cargo test --test release` holds, wherever `cargo test` runs and with no stack, the manifest's
+members, each path to the rule above, `contract_version` to the shipped request's `version`, and
+the sum to `Cargo.lock` as the program `sha256sum` reads it; it prints that sum, which is the one
+to write. A reviewer reads each path's value against this list.
 
 **The lock rule.** A pull request that changes `Cargo.lock` changes `build.sha256` in the same
 change. The test fails on a sum left behind.
@@ -66,7 +69,8 @@ One pull request cuts a release, on `main`:
    Until it runs, a command with `--locked` ends above status 0.
 3. The manifest's sum: `cargo test --test release` prints the sum to write in `build.sha256`;
    behind the edit it passes.
-4. The notes: `release/notes/v<version>.md`, as the section below has them.
+4. The notes, `release/notes/v<version>.md`, as the section below has them, and the README's
+   section "Releases", which names the release's version, its tag and its notes.
 5. The author's run at the pull request's head: the commit, the platform, the three plain checks
    and `./check.sh`, each with its status and its counts (tests passed and ignored, stack cases
    run), in the pull request's body.
@@ -110,10 +114,8 @@ tag and no release.
 
 ## How a reader checks a release
 
-- The tag `v<version>` names the commit that the clean checkout's record names: in a clone,
-  `git rev-parse v<version>^{commit}` prints it.
+- The tag `v<version>` names the commit that the clean checkout's record names.
 - At that commit, `cargo test --test release` passes, and the files of "What a release holds"
   stand.
 - A tag is made once and never moved. A release that needs a change is a new release, with its
   own number, notes and tag.
-- A release grants no use. Nothing that builds or checks the runtime runs on a release of it.

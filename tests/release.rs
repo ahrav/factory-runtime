@@ -9,15 +9,22 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const MANIFEST: &str = "release/contract-release.json";
-/// The manifest's members, in its order: the contract's version, then the four parts, then the
-/// pinned build.
+/// The four parts, each a path in the tree.
 const PARTS: [&str; 4] = [
     "contract",
     "fixtures",
     "reference_client",
     "conformance_tests",
 ];
-const BUILD: [&str; 2] = ["path", "sha256"];
+/// The manifest's six members: the contract's version, the four parts and the pinned build.
+const MEMBERS: [&str; 6] = [
+    "contract_version",
+    "contract",
+    "fixtures",
+    "reference_client",
+    "conformance_tests",
+    "build",
+];
 /// The file whose sum pins the build.
 const LOCK: &str = "Cargo.lock";
 
@@ -29,48 +36,38 @@ fn tree() -> PathBuf {
         .expect("the package's directory resolves")
 }
 
-/// The faults of a part's path: one that is not relative, or holds an empty part or a part `.`
-/// or `..` anywhere, or that resolves outside the tree, or names neither a regular file nor a
-/// directory that holds one.
-fn path_faults(name: &str, value: &Value) -> Vec<String> {
+/// The fault of a part's path, where it has one: a path that is not relative, or holds an empty
+/// part or a part `.` or `..` anywhere, or resolves outside the tree, or names neither a regular
+/// file nor a directory that holds one.
+fn path_fault(tree: &Path, name: &str, value: &Value) -> Option<String> {
     let Some(path) = value.as_str() else {
-        return vec![format!(
+        return Some(format!(
             "{name}: expected a path as a string, found {value}"
-        )];
+        ));
     };
     let plain = path
         .split('/')
         .all(|part| !part.is_empty() && part != "." && part != "..");
     if !plain {
-        return vec![format!(
+        return Some(format!(
             "{name}: {path:?} is not a relative path of plain parts: no leading /, no empty part, \
              no part . or .."
-        )];
+        ));
     }
-    let tree = tree();
     let resolved = match tree.join(path).canonicalize() {
         Ok(resolved) => resolved,
-        Err(error) => return vec![format!("{name}: {path} names nothing in the tree: {error}")],
+        Err(error) => return Some(format!("{name}: {path} names nothing in the tree: {error}")),
     };
-    if !resolved.starts_with(&tree) {
-        return vec![format!("{name}: {path} resolves outside the tree")];
+    if !resolved.starts_with(tree) {
+        return Some(format!("{name}: {path} resolves outside the tree"));
     }
-    if resolved.is_file() || holds_a_file(&resolved) {
-        Vec::new()
-    } else {
-        vec![format!(
-            "{name}: {path} is neither a file nor a directory that holds one"
-        )]
-    }
-}
-
-/// Whether `dir` is a directory with a regular file directly in it.
-fn holds_a_file(dir: &Path) -> bool {
-    fs::read_dir(dir).is_ok_and(|entries| {
+    let holds_a_file = fs::read_dir(&resolved).is_ok_and(|entries| {
         entries
             .filter_map(Result::ok)
             .any(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-    })
+    });
+    (!resolved.is_file() && !holds_a_file)
+        .then(|| format!("{name}: {path} is neither a file nor a directory that holds one"))
 }
 
 /// The members of `object` other than `names`, and the names that `object` lacks, each a fault.
@@ -86,17 +83,15 @@ fn member_faults(object: &Map<String, Value>, names: &[&str], at: &str) -> Vec<S
     unknown.chain(missing).collect()
 }
 
-/// The sum of `file` in lower-case hex, as the program `sha256sum` prints it.
-fn sha256(file: &Path) -> String {
+/// The sum of the lock file in lower-case hex, as the program `sha256sum` prints it; the file is
+/// named relative to the tree, so no character of the tree's own path reaches the output.
+fn lock_sum(tree: &Path) -> String {
     let output = Command::new("sha256sum")
-        .arg(file)
+        .arg(LOCK)
+        .current_dir(tree)
         .output()
         .expect("the program sha256sum, a prerequisite in the README, runs");
-    assert!(
-        output.status.success(),
-        "sha256sum {}: {output:?}",
-        file.display()
-    );
+    assert!(output.status.success(), "sha256sum {LOCK}: {output:?}");
     let text = String::from_utf8(output.stdout).expect("sha256sum prints text");
     text.split_whitespace()
         .next()
@@ -106,46 +101,37 @@ fn sha256(file: &Path) -> String {
 
 /// Whether `sum` is 64 lower-case hex digits.
 fn is_sum(sum: &str) -> bool {
-    sum.len() == 64
-        && sum
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    sum.len() == 64 && sum.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// The manifest of the tree: exactly its six members; each of the four parts a plain relative
-/// path to a file, or to a directory that holds one, inside the tree; `contract_version` the
-/// `version` of the shipped request that `fixtures` names; `build` the lock file with its sum,
-/// 64 lower-case hex digits, which `sha256sum` prints for it. Every fault is listed, with the sum
-/// to write where the sum is the fault.
+/// Every fault of the manifest is listed, with the sum to write where the sum is the fault.
 #[test]
 fn the_manifest_names_parts_that_stand_and_the_lock_file_at_its_sum() {
     let tree = tree();
+    // The sum comes first, so a manifest that does not parse still shows the sum to write.
+    let sum = lock_sum(&tree);
+    println!("the sum of {LOCK} to write in build.sha256: {sum}");
     let text = fs::read_to_string(tree.join(MANIFEST)).expect("the manifest reads");
     let manifest: Value = serde_json::from_str(&text).expect("the manifest is one JSON value");
     let manifest = manifest
         .as_object()
         .expect("the manifest is one JSON object");
-    let mut names = vec!["contract_version"];
-    names.extend(PARTS);
-    names.push("build");
-    let mut faults = member_faults(manifest, &names, "");
+    let mut faults = member_faults(manifest, &MEMBERS, "");
 
-    let mut readable = Vec::new();
+    let mut fixtures_stands = false;
     for part in PARTS {
         if let Some(value) = manifest.get(part) {
-            let found = path_faults(part, value);
-            if found.is_empty() {
-                readable.push(part);
-            }
-            faults.extend(found);
+            let fault = path_fault(&tree, part, value);
+            fixtures_stands |= part == "fixtures" && fault.is_none();
+            faults.extend(fault);
         }
     }
 
     // The shipped request is read only where its path passed, so no read leaves the tree.
-    let shipped = readable
-        .contains(&"fixtures")
-        .then(|| manifest.get("fixtures").and_then(Value::as_str))
-        .flatten()
+    let shipped = manifest
+        .get("fixtures")
+        .and_then(Value::as_str)
+        .filter(|_| fixtures_stands)
         .and_then(|path| fs::read_to_string(tree.join(path)).ok())
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .and_then(|request| request.get("version").cloned());
@@ -162,13 +148,10 @@ fn the_manifest_names_parts_that_stand_and_the_lock_file_at_its_sum() {
         )),
     }
 
-    let lock = tree.join(LOCK);
-    let sum = sha256(&lock);
-    println!("the sum of {LOCK} to write in build.sha256: {sum}");
     match manifest.get("build").and_then(Value::as_object) {
         None => faults.push("build: expected an object of path and sha256".to_owned()),
         Some(build) => {
-            faults.extend(member_faults(build, &BUILD, "build."));
+            faults.extend(member_faults(build, &["path", "sha256"], "build."));
             if build.get("path").and_then(Value::as_str) != Some(LOCK) {
                 faults.push(format!("build.path: expected {LOCK:?}"));
             }

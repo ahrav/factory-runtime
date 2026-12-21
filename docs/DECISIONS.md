@@ -280,8 +280,7 @@ cannot keep equal to those of the workflow it replaces.
 it". A release is cut for each capability once it is ready for assessment,
 and the first, `v0.1.0`, of one dashboard update from the request to the
 reply on the local stack, comes ahead of the duty contract. The order of the
-rest stays as that entry has it. `docs/RELEASING.md` says how a release is
-cut and checked, and a release grants no use.
+rest stays as that entry has it.
 
 **Reason:** a pinned release and its evidence are asked for as soon as a
 capability is ready for assessment, and the first capability is.
