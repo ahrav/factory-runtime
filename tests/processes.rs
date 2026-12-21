@@ -533,7 +533,8 @@ fn a_line_of_the_request_that_ends_in_a_carriage_return_counts() {
 /// application, under a higher version, completes that line in place, so the dashboard holds the
 /// request's line once and whole (panel finding C31). A line that ends with the marker counts as
 /// the request's, cut or not, by the rule of the first increment's applier. Rejects an applier
-/// that appends its line beside the cut one.
+/// that appends its line beside the cut one, and one that extends a last line of another writer
+/// that holds no more than the list item's "- ".
 #[test]
 fn an_application_completes_an_append_that_a_kill_cut() {
     let (dir, request) = shipped_request();
@@ -544,6 +545,12 @@ fn an_application_completes_an_append_that_a_kill_cut() {
         act(&dir, &applier_instruction(&request, 2), stage).expect("the applier passes");
         assert_eq!(dashboard(&dir), format!("{DASHBOARD}{LINE}\n"), "{cut}");
         verify(&dir, &request).expect("the verifier passes");
+    }
+    // A last line that holds no more than the list item's "- " is no cut append: it stands.
+    for (tail, stage) in [("-", "apply-dash"), ("- ", "apply-item")] {
+        dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{tail}"));
+        act(&dir, &applier_instruction(&request, 2), stage).expect("the applier passes");
+        assert_eq!(dashboard(&dir), format!("{DASHBOARD}{tail}\n{LINE}\n"));
     }
 }
 
