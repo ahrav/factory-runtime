@@ -398,10 +398,10 @@ may do under it.
 This entry holds over the words "editing any file in this repo" and "If an
 instruction here is outdated, rewrite it and say why in the commit" of the
 section "Ownership and autonomy" of `AGENTS.md`: a change of `README.md`,
-`docs/SPEND.md`, `docs/agents/issue-tracker.md` or `AGENTS.md` that takes
-from what an entry of this file asks of an agent that merges, deploys, works
-on the tracker or incurs a cost has no force without the owner's word,
-recorded as the entry this one changes asks.
+`docs/DECISIONS.md`, `docs/SPEND.md`, `docs/agents/issue-tracker.md` or
+`AGENTS.md` that takes from what an entry of this file asks of an agent that
+merges, deploys, works on the tracker or incurs a cost has no force without
+the owner's word, recorded as the entry this one changes asks.
 
 That entry's sentence on the owner's word reads one way: the owner's word
 alone lifts a bound of that entry other than its two bars on the limits, and
