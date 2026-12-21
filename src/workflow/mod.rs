@@ -201,9 +201,12 @@ impl DashboardUpdate {
             [payload] => json(payload),
             _ => None,
         };
-        if let (Ok(record), Some(at)) = (&self.record, ctx.workflow_time()) {
+        if let Some(at) = ctx.workflow_time() {
             let event = Event::answer_of(&data.unwrap_or_default());
-            self.record = Ok(record::transition(record.clone(), &event, at));
+            self.record = match std::mem::replace(&mut self.record, Err(String::new())) {
+                Ok(record) => Ok(record::transition(record, &event, at)),
+                refused => refused,
+            };
         }
     }
 
@@ -268,12 +271,14 @@ fn now(ctx: &WorkflowContext<DashboardUpdate>) -> WorkflowResult<SystemTime> {
         .ok_or_else(|| ApplicationFailure::new("the engine gave the task no time").into())
 }
 
-/// Changes the record by `change`, which the transition function makes.
+/// Changes the record by `change`, which the transition function makes, on the record itself:
+/// the state holds a placeholder only while `change` runs, and a refusal stays as it stood.
 fn update(ctx: &WorkflowContext<DashboardUpdate>, change: impl FnOnce(Record) -> Record) {
     ctx.state_mut(|s| {
-        if let Ok(record) = &s.record {
-            s.record = Ok(change(record.clone()));
-        }
+        s.record = match std::mem::replace(&mut s.record, Err(String::new())) {
+            Ok(record) => Ok(change(record)),
+            refused => refused,
+        };
     });
 }
 

@@ -230,7 +230,9 @@ adapter boundaries.
 `record` writes the update's record whole at the file `--out` names, as one JSON object of
 `version` 0, while the update runs and after it ends. The record is the workflow's own state in
 Temporal, which a query of the workflow returns as it stands: the command keeps no copy, and
-reading a record changes nothing in the record and grants no use of the runtime. It writes a new
+reading a record changes nothing in the record and grants no use of the runtime. The read-out of a
+closed update replays the update's whole history, so its time grows with the answers the update
+kept. It writes a new
 file beside `--out` and renames it into place, so it replaces a file that stands there and keeps
 that file's access bits and, where the caller may give it, its group; a group it cannot give has
 no more access than others, and neither set-ID bits nor an ACL are carried. It ends at status 0
