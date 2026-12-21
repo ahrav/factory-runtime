@@ -1,9 +1,10 @@
 //! The record read out by the `record` command at three moments of one update, against what
 //! stands outside it: the engine's start time, the instruction files, the evidence files, the
 //! result file and the dashboard's checksum. At each moment two read-outs are equal byte for
-//! byte, and the request, the acceptance's time, the versions and the successor are equal at all
-//! three. With the worker stopped, `record` writes nothing. Rejects a record kept beside the
-//! acting state, a time taken at the read, and a file written with no worker.
+//! byte, and the request, the acceptance's time and the successor are equal at all three; the
+//! handoff takes version 2, which the closed record keeps. With the worker stopped, `record`
+//! writes nothing. Rejects a record kept beside the acting state, a time taken at the read, and a
+//! file written with no worker.
 
 use super::*;
 use factory_runtime::update::rfc3339;
@@ -13,7 +14,12 @@ use serde_json::Value;
 /// `again.json`, and returns the read-out, which the second read gives byte for byte, as no
 /// event reaches the update between the two ahead of `until`. The case fails where `ready` does
 /// not hold at `until`.
-async fn read_out(case: &Case, id: &str, ready: impl Fn(&Value) -> bool, until: Instant) -> Value {
+pub(super) async fn read_out(
+    case: &Case,
+    id: &str,
+    ready: impl Fn(&Value) -> bool,
+    until: Instant,
+) -> Value {
     loop {
         let (status, bytes) = case.record(id, "record.json", until).await;
         assert!(status.success(), "record ended with {status}");
@@ -47,9 +53,9 @@ fn laid(out: &Value, name: &str) -> bool {
     instructions.is_some_and(|laid| laid.iter().any(|instruction| instruction["to"] == name))
 }
 
-/// Holds that the read-out's instruction to `name` is under the first version and names the
-/// instruction file of the case's directory, which stands.
-fn instruction(case: &Case, out: &Value, name: &str, id: &str) {
+/// Holds that the read-out's instruction to `name` is under `version` and names the instruction
+/// file of the case's directory, which stands.
+fn instruction(case: &Case, out: &Value, (name, version): (&str, u64), id: &str) {
     let laid = out["instructions"].as_array().expect("the instructions");
     let instruction = laid
         .iter()
@@ -57,7 +63,7 @@ fn instruction(case: &Case, out: &Value, name: &str, id: &str) {
         .expect("an instruction");
     let file = case.path(&format!("assignments/{name}/{id}.md"));
     assert_eq!(instruction["file"], file.to_str().expect("a UTF-8 path"));
-    assert_eq!(instruction["version"], 1);
+    assert_eq!(instruction["version"], version);
     assert!(file.is_file(), "the instruction's file does not stand");
 }
 
@@ -93,7 +99,7 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
         { "version": 1, "holder": "ada", "cause": "accepted", "at": accepted }
     ]);
     assert_eq!(owner["versions"], versions);
-    instruction(&case, &owner, "ada", id);
+    instruction(&case, &owner, ("ada", 1), id);
     let file = case.path("request.json");
     assert_eq!(
         owner["request"]["path"],
@@ -111,9 +117,14 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
         "the duty moved ahead of its deadline"
     );
     assert_eq!(successor["state"], "held");
-    assert_eq!(successor["authority_version"], 1);
-    instruction(&case, &successor, "ada", id);
-    instruction(&case, &successor, "lin", id);
+    assert_eq!(successor["authority_version"], 2);
+    let handoff = serde_json::json!({ "version": 2, "holder": "lin", "cause": "deadline" });
+    let taken = successor["versions"].as_array().expect("the versions");
+    let mut fields = taken[1].clone();
+    fields.as_object_mut().expect("an object").remove("at");
+    assert_eq!((taken[0].clone(), fields), (versions[0].clone(), handoff));
+    instruction(&case, &successor, ("ada", 1), id);
+    instruction(&case, &successor, ("lin", 2), id);
     let awaited = serde_json::json!({ "kind": "answer", "name": "lin" });
     let open = successor["open"].as_array().expect("what is open");
     assert!(open.contains(&awaited), "{successor}");
@@ -141,10 +152,11 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
     assert_eq!(actions[1]["revision"], revision);
     assert_eq!(closed["target_revision"], revision);
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
-    for field in ["request", "accepted_at", "versions", "successor"] {
+    for field in ["request", "accepted_at", "successor"] {
         assert_eq!(owner[field], successor[field], "{field}");
         assert_eq!(owner[field], closed[field], "{field}");
     }
+    assert_eq!(successor["versions"], closed["versions"]);
 
     // With no worker, `record` ends above status 0 and writes nothing.
     case.worker = None;

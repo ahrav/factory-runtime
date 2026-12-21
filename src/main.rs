@@ -8,27 +8,35 @@ use std::time::Duration;
 
 use factory_runtime::connection::Target;
 use factory_runtime::update::{FormatError, Outcome, Request, UpdateResult};
-use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
+use factory_runtime::workflow::{Activities, DashboardUpdate, Transfer, Transferred, TASK_QUEUE};
+use temporalio_client::errors::WorkflowUpdateError;
 use temporalio_client::{
-    Client, WorkflowGetResultOptions, WorkflowIdReusePolicy, WorkflowQueryOptions,
-    WorkflowSignalOptions, WorkflowStartOptions,
+    Client, WorkflowExecuteUpdateOptions, WorkflowGetResultOptions, WorkflowIdReusePolicy,
+    WorkflowQueryOptions, WorkflowSignalOptions, WorkflowStartOptions,
 };
 use temporalio_common::worker::WorkerDeploymentOptions;
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 
 /// A working value: how long `record` waits for a worker to answer its query.
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
+/// A working value: how long `transfer` waits for its outcome. A workflow task can wait 10
+/// seconds on the sticky queue of a killed worker, the SDK's default, before another worker
+/// takes it; that default bounds no other call.
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
 
 const USAGE: &str = "usage:
   factory-runtime worker --apply <command> --verify <command>
   factory-runtime request <file>
-  factory-runtime answer --request <id> --as <name>
+  factory-runtime answer --request <id> --as <name> [--authority <n>]
+  factory-runtime transfer --request <id> --to <name> --expect <n>
   factory-runtime record --request <id> --out <file>
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names. Each
 command of the worker is split into words at blank space and started with no shell. The applier
 runs once for a request and the verifier up to 3 times, each run for up to 60 seconds; a run
-that outlives its 60 seconds keeps running, and the runtime stops no process. `record` writes the
-update's record as a worker returns it, and waits up to 15 seconds for one.";
+that outlives its 60 seconds keeps running, and the runtime stops no process. `transfer` ends at
+0 where the record took the next version and its holder, at 1 where the update refused it, and
+at 3 where no outcome came in 15 seconds. `record` writes the update's record as a worker
+returns it, and waits up to 15 seconds for one.";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -41,10 +49,17 @@ async fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let version = |n: &str| n.parse::<u64>().ok();
     let ran = match args.as_slice() {
         ["worker", "--apply", apply, "--verify", verify] => worker(apply, verify).await,
         ["request", file] => request(Path::new(file)).await,
-        ["answer", "--request", id, "--as", name] => answer(id, name).await,
+        ["answer", "--request", id, "--as", name] => answer(id, name, None).await,
+        ["answer", "--request", id, "--as", name, "--authority", n] if version(n).is_some() => {
+            answer(id, name, version(n)).await
+        }
+        ["transfer", "--request", id, "--to", name, "--expect", n] if version(n).is_some() => {
+            transfer(id, name, version(n).unwrap_or_default()).await
+        }
         ["record", "--request", id, "--out", out] => record(id, Path::new(out)).await,
         _ => {
             eprintln!("{USAGE}");
@@ -163,20 +178,58 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
     }
 }
 
-/// Sends one answer in the name `name` to the update of the request `id`. The server's taking
-/// it completes nothing: the result's `answered_by` names whose answer counted.
-async fn answer(id: &str, name: &str) -> Result<ExitCode, String> {
+/// Sends one answer in the name `name`, naming the authority version `authority` where given, to
+/// the update of the request `id`. The server's taking it completes nothing: the record judges
+/// it, and the result's `answered_by` names whose answer counted.
+async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode, String> {
+    let mut input = serde_json::json!({ "name": name });
+    if let Some(n) = authority {
+        input["authority"] = n.into();
+    }
     let client = connect().await?;
     client
         .get_workflow_handle::<DashboardUpdate>(id)
         .signal(
             DashboardUpdate::answer,
-            name.to_owned(),
+            input,
             WorkflowSignalOptions::default(),
         )
         .await
         .map_err(|e| format!("no answer was delivered to request {id}: {e}"))?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Hands the duty of the request `id` to `to` where it stands at the version `expect`, by one
+/// update whose id is made of the two, so the same command again returns the first outcome. It
+/// ends at 0 where the record took the next version and its holder, at 1 with the one-line
+/// reason where the update refused it, and at 3 where no outcome came in `TRANSFER_TIMEOUT`.
+/// Status 0 says nothing of the target.
+async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
+    let client = connect().await?;
+    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
+    let input = Transfer {
+        to: to.to_owned(),
+        expect,
+    };
+    let options = WorkflowExecuteUpdateOptions::builder()
+        .update_id(format!("transfer-{expect}-{to}"))
+        .build();
+    let sent = handle.execute_update(DashboardUpdate::transfer, input, options);
+    let Ok(outcome) = tokio::time::timeout(TRANSFER_TIMEOUT, sent).await else {
+        eprintln!("factory-runtime: no outcome of the transfer of request {id} in {TRANSFER_TIMEOUT:?}; the same command again or record settles it");
+        return Ok(ExitCode::from(3));
+    };
+    let reason = match outcome {
+        Ok(Transferred::Accepted { version, holder }) => {
+            println!("request {id}: version {version}, held by {holder}");
+            return Ok(ExitCode::SUCCESS);
+        }
+        Ok(Transferred::Refused { reason }) => reason,
+        Err(WorkflowUpdateError::Failed(failure)) => failure.message,
+        Err(e) => format!("no transfer was delivered to request {id}: {e}"),
+    };
+    eprintln!("factory-runtime: request {id}: {reason}");
+    Ok(ExitCode::FAILURE)
 }
 
 /// Writes the record of the request `id`, as a query of its workflow returns it, whole at `out`:

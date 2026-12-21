@@ -201,3 +201,64 @@ walk of `tests/transitions.rs` keys its records by their read-out with no
 
 **What would change it:** a reader that needs a time with no task behind it,
 or a record whose read-out outgrows a query's payload.
+
+## 2026-12-21: A transfer is one update, and one task reads in one order
+
+**Decision:** a duty's authority version, 1 at the acceptance, changes by one
+step of the record, `raise`, which takes the next version and names its
+holder. `transfer --request <id> --to <name> --expect <n>` sends one workflow
+update, `transfer`, whose id is `transfer-<n>-<name>`, so the same command
+again returns the first outcome. Its validator refuses at the door what the
+record as of the last task refuses (another version stands, the duty is
+closed, `<name>` holds it or is no name of a request's form), which leaves no
+event; its handler, a plain function with no wait, reads its own task's
+deadlines, compares again and raises the version in the same step, or refuses
+by value. The command ends at 0, at 1 with the reason, and at 3 where its
+call timeout of 15 seconds passes: a working value, since a task can wait 10
+seconds on the sticky queue of a killed worker, the SDK's default, which
+bounds no other call. The deadline's handoff is the same step with the cause
+`deadline`, made once by the first task at or behind the duty's deadline that
+finds the assignment open and another holder than the successor.
+
+A task reads in this order: the request's deadline and a handoff that is due,
+both by the task's time whether or not a timer's end stands in the task, then
+its answers, its transfers, and last the ends of what the record keeps open.
+The order stands in one place, `record::task` with `Record::reckon`, and the
+first task follows it as every other does. A timer wakes the workflow and
+decides nothing. The engine runs a task's signal and update handlers ahead of
+the workflow's own code and hands a task's signals over ahead of its updates,
+so each answer and each transfer is judged in its handler at the task's time,
+and the driver hands the ends to the record behind them. The answer's signal
+takes any JSON value: an object with a string `name` and, where given, a
+whole number `authority` is an answer; any other input is an answer in
+nobody's name, kept `refused` with its reason, and fails no task. The
+`transfer` update decodes an object of `to` and `expect`; an input it cannot
+decode is rejected by the SDK ahead of the validator and fails no task.
+
+An answer is judged by version, then by name (the parent's D3): it counts
+while the assignment is open, in the holder's name, under the present
+version, or with no version while that version is the first its name holds.
+A transfer over an open application or verification names the holder and
+leaves the stage as it is. An instruction is laid for the holder the record
+names, also a name the request does not hold, with `- authority: <n>` and an
+answer line with `--authority <n>`; a laying leaves a standing instruction of
+a higher version and replaces one of a lower version.
+
+The accepted cost (D3): an answer sent in time is refused where no worker ran
+across the duty's deadline, since the first task behind it hands the duty on
+ahead of the answer.
+
+**Reason:** a compare and a raise in one step of one handler, with no wait
+between them, let exactly one of two transfers that expect one version
+through, and the handoff as that step leaves the record a reader can trust:
+who holds the duty and under which version. A deadline read by the task's
+time keeps an end in a late task from passing its stage, and the ends last
+give one outcome for one set of events whatever tasks they fall into. The
+price: 450 to 500 changed production lines, and the walk of
+`tests/transitions.rs`, which now delivers transfers and answers by version,
+runs some 12 seconds longer.
+
+**What would change it:** an engine that hands a task's updates over ahead of
+its signals, which would read a transfer ahead of an answer of its task; or a
+target that installs the version, which adds the state `moving` between the
+raise and the holder's actions.

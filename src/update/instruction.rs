@@ -4,13 +4,15 @@
 
 use super::request::Request;
 
-/// The instruction of `name`, the duty's present owner: the request, the change and the command
-/// that answers in that name.
-pub fn assignment_instruction(request: &Request, name: &str) -> String {
+/// The instruction of `name`, the duty's holder under the authority version `version`: the
+/// request, the change, the version in the list item `- authority: <n>`, and the command that
+/// answers in that name under that version.
+pub fn assignment_instruction(request: &Request, name: &str, version: u64) -> String {
     format!(
         "# Assignment\n\nYou own the dashboard update of request {id}. Answer once you take the \
-         duty; the update goes on behind your answer.\n\n- request: {id}\n- change: {change}\n\n\
-         The answer:\n\n    factory-runtime answer --request {id} --as {name}\n",
+         duty; the update goes on behind your answer.\n\n- request: {id}\n- change: {change}\n\
+         - authority: {version}\n\nThe answer:\n\n    factory-runtime answer --request {id} --as \
+         {name} --authority {version}\n",
         id = request.id(),
         change = request.change(),
     )

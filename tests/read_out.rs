@@ -173,13 +173,14 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
     let request = Request::parse(file).expect("the request reads");
     let laid = Event::Laid {
         name: "ada".to_owned(),
+        version: 1,
         ok: true,
     };
-    let course = [
-        (laid, 1000),
-        (Event::Answer("noor".to_owned()), 1500),
-        (Event::Answer("ada".to_owned()), 2000),
-    ];
+    let answer = |name: &str| Event::Answer {
+        name: Some(name.to_owned()),
+        authority: None,
+    };
+    let course = [(laid, 1000), (answer("noor"), 1500), (answer("ada"), 2000)];
     let step =
         |record, (event, millis): &(Event, u64)| record::transition(record, event, at(*millis));
     let applying = course.iter().fold(Record::accept(request, at(0)), step);

@@ -4,18 +4,23 @@
 //! the events of one workflow task in their one written order, and [`Record::read_out`] writes a
 //! record whole as one JSON object.
 //!
-//! The rules are the first increment's: the first answer in the holder's name counts, and the
-//! holder is the owner ahead of the duty's deadline and the successor from then on, by the
-//! task's time; the duty's timer with no counted answer hands the instruction to the successor
-//! and leaves the request's deadline as it stands; a stage fails where its activity fails or the
-//! request's timer fires over it; one result is fixed once, and one reply writes it.
+//! The rules are the parent specification's D2 and D3. A duty has an authority version, 1 at the
+//! acceptance, and a holder; a transfer that expects the present version raises it by one and
+//! names the holder, and the duty's deadline hands the duty to the successor by the same step,
+//! once. A task reads in this order: the request's deadline and a handoff that is due, both by
+//! the task's time, then the task's answers, its transfers, and last the ends of what the
+//! record keeps open; an end of an action the record no longer names counts for nothing. An
+//! answer counts where the assignment is open, it is in the holder's name, and it names the
+//! present version, or names none while that version is the first its name holds; any other
+//! answer changes nothing beyond its own entry. A stage fails where its activity fails or the
+//! request's deadline comes over it; one result is fixed once, and one reply writes it.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize, Serializer};
 
-use super::format::{rfc3339, VERSION};
+use super::format::{check_id, rfc3339, VERSION};
 use super::request::{APPLY, VERIFY};
 use super::{Request, RequestFile, Stage, UpdateResult};
 
@@ -23,8 +28,8 @@ use super::{Request, RequestFile, Stage, UpdateResult};
 /// verifier's last attempt reported, where it reported one.
 pub type Ended = Result<PathBuf, (Stage, Option<PathBuf>)>;
 
-/// The authority version of every duty of this increment, which nothing raises.
-const AUTHORITY: u64 = 1;
+/// The authority version a duty takes at its acceptance.
+const FIRST: u64 = 1;
 
 /// What the verifier's evidence states: the target's revision, in a list item
 /// `- revision: <value>`, and whether it found the request's change, in a list item
@@ -46,13 +51,24 @@ pub enum Deadline {
     Request,
 }
 
-/// What reaches a record: an answer, or the end of something it keeps open.
+/// What reaches a record: an answer, a transfer, or the end of something it keeps open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// An answer in this name.
-    Answer(String),
-    /// The laying of this name's instruction ended: it stands, or its attempts are spent.
-    Laid { name: String, ok: bool },
+    /// An answer in this name, naming this version where it names one; an answer that is no
+    /// message of the present form is in nobody's name.
+    Answer {
+        name: Option<String>,
+        authority: Option<u64>,
+    },
+    /// A transfer of the duty to `to` that expects the version `expect`.
+    Transfer { to: String, expect: u64 },
+    /// The laying of this name's instruction under this version ended: it stands, or its
+    /// attempts are spent.
+    Laid {
+        name: String,
+        version: u64,
+        ok: bool,
+    },
     /// The application ended: it passed with its evidence, or its attempt failed, with the
     /// evidence it wrote where it wrote one.
     Applied(Result<PathBuf, Option<PathBuf>>),
@@ -61,24 +77,20 @@ pub enum Event {
     Verified(Result<Reading, Option<Reading>>),
     /// The reply ended: the result is written, or the reply's attempts are spent.
     Replied { ok: bool },
-    /// The timer of this deadline fired.
+    /// The timer of this deadline fired. It wakes the workflow and decides nothing: a deadline
+    /// counts by the task's time.
     Due(Deadline),
 }
 
 impl Event {
     /// The place of an event among the events of one workflow task, which [`task`] applies in
-    /// this order: the request's timer, the answers in the order of their arrival, the end of a
-    /// laying, the duty's timer, then the ends of the application, the verification and the
-    /// reply. It is the order in which the first increment's workflow polled its branches.
+    /// this order, behind the deadlines that the task's time reaches: the answers, the transfers,
+    /// each in the order of its arrival, then the ends of what the record keeps open.
     fn place(&self) -> u8 {
         match self {
-            Event::Due(Deadline::Request) => 0,
-            Event::Answer(_) => 1,
-            Event::Laid { .. } => 2,
-            Event::Due(Deadline::Duty) => 3,
-            Event::Applied(_) => 4,
-            Event::Verified(_) => 5,
-            Event::Replied { .. } => 6,
+            Event::Answer { .. } => 0,
+            Event::Transfer { .. } => 1,
+            _ => 2,
         }
     }
 }
@@ -91,10 +103,12 @@ pub enum Open {
         deadline: Deadline,
         due: SystemTime,
     },
-    /// Lay the instruction of this name.
-    Lay(String),
-    /// An answer is awaited: the one in the name that [`Record::holder_at`] gives at the task's
-    /// time. It starts nothing; the read-out names the stored holder.
+    /// Lay the instruction of this name under this version.
+    Lay {
+        name: String,
+        version: u64,
+    },
+    /// An answer is awaited: the one in the holder's name. It starts nothing.
     Answer,
     Apply,
     Verify,
@@ -155,10 +169,14 @@ struct Instruction {
     at: Moment,
 }
 
-/// An answer the record read: its name, when, and `counted`, or `refused` with the reason.
+/// An answer the record read: its name and the version it named where it names them, when, and
+/// `counted`, or `refused` with the reason.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct Answer {
-    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<u64>,
     at: Moment,
     verdict: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -193,14 +211,14 @@ pub struct Record {
     request: Request,
     /// The workflow's start time as the engine recorded it; both deadlines count from it.
     accepted_at: SystemTime,
-    /// The duty's holder as the read-out states it: the owner, and the successor from the task
-    /// of the duty's timer, or from the task of the successor's answer that counted where that
-    /// task came first. [`Record::holder_at`] judges answers by the task's time.
+    /// The duty's holder: the holder of the version that stands.
     holder: String,
     /// Each authority version in the order the record took them; the last one stands.
     versions: Vec<Version>,
     /// Whom the duty's deadline hands the duty to.
     successor: String,
+    /// Whether a task at or behind the duty's deadline has read it, which it does once.
+    duty_read: bool,
     /// The name whose answer counted, once one did.
     answered_by: Option<String>,
     /// The stage that is open; none once the result is fixed.
@@ -227,12 +245,13 @@ impl Record {
         Record {
             holder: owner.clone(),
             versions: vec![Version {
-                version: AUTHORITY,
+                version: FIRST,
                 holder: owner.clone(),
                 cause: "accepted",
                 at: Moment(accepted_at),
             }],
             successor: request.successor().to_owned(),
+            duty_read: false,
             opened: Some(Opened::Assignment {
                 to: owner,
                 laid: false,
@@ -259,6 +278,11 @@ impl Record {
 
     pub fn answered_by(&self) -> Option<&str> {
         self.answered_by.as_deref()
+    }
+
+    /// Who holds the duty.
+    pub fn holder(&self) -> &str {
+        &self.holder
     }
 
     /// The stage that is open; none once the result is fixed.
@@ -333,7 +357,9 @@ impl Record {
                 due: Some(Moment(*due)),
                 ..named("timer", None, None)
             },
-            Open::Lay(name) => named("lay", Some(name), Some(self.request.instruction(name))),
+            Open::Lay { name, .. } => {
+                named("lay", Some(name), Some(self.request.instruction(name)))
+            }
             Open::Answer => named("answer", Some(&self.holder), None),
             Open::Apply => named("apply", None, Some(self.request.runs().join(APPLY))),
             Open::Verify => named("verify", None, Some(self.request.runs().join(VERIFY))),
@@ -342,8 +368,8 @@ impl Record {
     }
 
     /// The authority version that stands: the last one the record took.
-    fn version(&self) -> u64 {
-        self.versions.last().map_or(AUTHORITY, |v| v.version)
+    pub fn version(&self) -> u64 {
+        self.versions.last().map_or(FIRST, |v| v.version)
     }
 
     /// The due moment of `deadline`: the acceptance plus the request's whole seconds.
@@ -355,39 +381,100 @@ impl Record {
         self.accepted_at + Duration::from_secs(seconds)
     }
 
-    /// Whose answer counts at the task's time `at`: the owner's ahead of the duty's deadline,
-    /// the successor's from then on.
-    fn holder_at(&self, at: SystemTime) -> &str {
-        if at < self.due(Deadline::Duty) {
-            self.request.owner()
-        } else {
-            &self.successor
+    /// Reads the deadlines that the task's time `at` reaches, in D2's order: the request's
+    /// deadline ends the open stage, and the duty's, read once, hands the duty to the successor
+    /// where the assignment is open and the holder is another.
+    fn reckon(&mut self, at: SystemTime) {
+        if self.opened.is_some() && at >= self.due(Deadline::Request) {
+            self.close(Err(None), at);
+        }
+        let assigning = matches!(self.opened, Some(Opened::Assignment { .. }));
+        if assigning && !self.duty_read && at >= self.due(Deadline::Duty) {
+            self.duty_read = true;
+            if self.holder != self.successor {
+                self.raise(self.successor.clone(), "deadline", at);
+            }
         }
     }
 
-    /// Reads an answer in `name` at `at` and keeps it with its verdict. It counts in the
-    /// assignment in the name that [`Record::holder_at`] gives, and that name holds the duty
-    /// from then on; any other answer is refused with its reason and changes nothing else.
-    fn judge(&mut self, name: &str, at: SystemTime) {
-        let holder = self.holder_at(at).to_owned();
-        let (verdict, reason) = match &self.opened {
-            None => ("refused", Some("the duty is closed".to_owned())),
-            Some(Opened::Assignment { .. }) if name != holder => {
-                ("refused", Some(format!("the duty is {holder}'s")))
+    /// Takes the next version at `at` for `to` by `cause`; an open assignment goes to `to`.
+    fn raise(&mut self, to: String, cause: &'static str, at: SystemTime) {
+        self.versions.push(Version {
+            version: self.version() + 1,
+            holder: to.clone(),
+            cause,
+            at: Moment(at),
+        });
+        if let Some(Opened::Assignment { .. }) = self.opened {
+            self.opened = Some(Opened::Assignment {
+                to: to.clone(),
+                laid: false,
+            });
+        }
+        self.holder = to;
+    }
+
+    /// Why the record as it stands refuses a transfer to `to` that expects `expect`, in one
+    /// line, or none where it takes it. A transfer's validator reads the record as of the last
+    /// task, and its handler again behind the deadlines of its own task.
+    pub fn refusal(&self, to: &str, expect: u64) -> Option<String> {
+        let version = self.version();
+        if self.opened.is_none() {
+            Some("the duty is closed".to_owned())
+        } else if expect != version {
+            Some(format!(
+                "expected version {expect}, the duty stands at version {version}"
+            ))
+        } else if to == self.holder {
+            Some(format!("{to} holds the duty at version {version}"))
+        } else if check_id("to", to).is_err() {
+            Some(format!(
+                "{to:?} is no name: a name is ASCII letters, digits, - and _"
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// Reads an answer in `name` that names `authority` at `at`, and keeps it with its verdict.
+    /// It counts where D3 lets it, and then opens the application; any other answer is refused
+    /// with its reason and changes nothing else.
+    fn judge(&mut self, name: Option<&str>, authority: Option<u64>, at: SystemTime) {
+        let version = self.version();
+        let first = |name: &str| self.versions.iter().find(|v| v.holder == name);
+        let reason = match (&self.opened, name, authority) {
+            (None, ..) => Some("the duty is closed".to_owned()),
+            (_, None, _) => Some("the answer is no message of the present form".to_owned()),
+            (Some(Opened::Assignment { .. }), Some(name), _) if name != self.holder => {
+                Some(format!("the duty is {}'s", self.holder))
             }
-            Some(Opened::Assignment { .. }) => ("counted", None),
-            Some(_) => ("refused", Some("an answer counted already".to_owned())),
+            (Some(Opened::Assignment { .. }), _, Some(named)) if named != version => Some(format!(
+                "the answer names version {named}, and the duty stands at version {version}"
+            )),
+            (Some(Opened::Assignment { .. }), Some(name), None)
+                if first(name).is_some_and(|v| v.version != version) =>
+            {
+                Some(format!(
+                    "the answer names no version, and {name} held the duty ahead of version \
+                     {version}"
+                ))
+            }
+            (Some(Opened::Assignment { .. }), ..) => None,
+            (Some(_), ..) => Some("an answer counted already".to_owned()),
         };
         if reason.is_none() {
-            self.holder = holder;
-            self.answered_by = Some(name.to_owned());
+            self.answered_by = name.map(str::to_owned);
             self.pass(Opened::Application, "apply", at);
         }
-        let (name, at) = (name.to_owned(), Moment(at));
         self.answers.push(Answer {
-            name,
-            at,
-            verdict,
+            name: name.map(str::to_owned),
+            version: authority,
+            at: Moment(at),
+            verdict: if reason.is_none() {
+                "counted"
+            } else {
+                "refused"
+            },
             reason,
         });
     }
@@ -478,34 +565,36 @@ struct Opening {
     evidence: Option<PathBuf>,
 }
 
-/// The record behind `event`, which reached it in a task at the workflow's time `at`. An answer
-/// is kept with its verdict; a refused one changes nothing else. Any other event the record
-/// does not wait for leaves it equal: the end of a laying of another name than the one to lay,
-/// the end of a stage that is not open, a timer whose deadline nothing waits for, a second
-/// reply's end.
+/// The record behind `event`, which reached it in a task at the workflow's time `at`, read behind
+/// the deadlines that `at` reaches. An answer is kept with its verdict; a refused one changes
+/// nothing else. A transfer that [`Record::refusal`] takes raises the version for its holder,
+/// and a refused one changes nothing. Any other event the record does not wait for leaves it
+/// equal: the end of a laying of another name or version than the one to lay, the end of a stage
+/// that is not open, a timer, a second reply's end.
 pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
+    record.reckon(at);
     let opened = record.opened.clone();
     match (opened, event) {
-        (_, Event::Answer(name)) => record.judge(name, at),
-        (Some(Opened::Assignment { to, laid: false }), Event::Laid { name, ok }) if *name == to => {
+        (_, Event::Answer { name, authority }) => record.judge(name.as_deref(), *authority, at),
+        (_, Event::Transfer { to, expect }) => {
+            if record.refusal(to, *expect).is_none() {
+                record.raise(to.clone(), "transfer", at);
+            }
+        }
+        (Some(Opened::Assignment { to, laid: false }), Event::Laid { name, version, ok })
+            if *name == to && *version == record.version() =>
+        {
             if *ok {
                 record.instructions.push(Instruction {
                     file: record.request.instruction(&to),
                     to: to.clone(),
-                    version: record.version(),
+                    version: *version,
                     at: Moment(at),
                 });
                 record.opened = Some(Opened::Assignment { to, laid: true });
             } else {
                 record.close(Err(None), at);
             }
-        }
-        (Some(Opened::Assignment { to, .. }), Event::Due(Deadline::Duty))
-            if to == record.request.owner() =>
-        {
-            record.holder = record.successor.clone();
-            let to = record.successor.clone();
-            record.opened = Some(Opened::Assignment { to, laid: false });
         }
         (Some(Opened::Application), Event::Applied(ended)) => {
             let evidence = match ended {
@@ -530,7 +619,6 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
             };
             record.close(ended, at);
         }
-        (Some(_), Event::Due(Deadline::Request)) => record.close(Err(None), at),
         (None, Event::Replied { ok }) if record.result.is_some() && record.replied.is_none() => {
             record.replied = Some(*ok);
         }
@@ -540,9 +628,10 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
 }
 
 /// What `record` keeps open, in the order a driver starts it: the request's timer while a stage
-/// is open, the duty's timer while the owner's instruction is the one to lay, the laying while
-/// the instruction does not stand, the awaited answer, the stage's activity; once the result is
-/// fixed, the reply alone until it ends; then nothing.
+/// is open; in the assignment, the duty's timer until a task reads the duty's deadline, the
+/// holder's laying under the present version while its instruction does not stand, and the
+/// awaited answer; the stage's activity; once the result is fixed, the reply alone until it
+/// ends; then nothing. A timer names a moment the task that named it has not reached.
 pub fn open(record: &Record) -> Vec<Open> {
     let Some(opened) = &record.opened else {
         return match (&record.result, record.replied) {
@@ -560,11 +649,12 @@ pub fn open(record: &Record) -> Vec<Open> {
     let mut open = vec![timer(Deadline::Request)];
     match opened {
         Opened::Assignment { to, laid } => {
-            if to == record.request.owner() {
+            if !record.duty_read {
                 open.push(timer(Deadline::Duty));
             }
             if !laid {
-                open.push(Open::Lay(to.clone()));
+                let (name, version) = (to.clone(), record.version());
+                open.push(Open::Lay { name, version });
             }
             open.push(Open::Answer);
         }
@@ -575,10 +665,12 @@ pub fn open(record: &Record) -> Vec<Open> {
 }
 
 /// The record behind the events of one workflow task, which reached it together at the
-/// workflow's time `at`: each goes through [`transition`] in the order [`Event`] writes for one
-/// task, so an answer or a stage's end in the task of the request's timer counts for nothing,
-/// and an answer comes ahead of the end of its instruction's laying and of the duty's timer.
-pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
+/// workflow's time `at`: the deadlines that `at` reaches first, then each event through
+/// [`transition`] in the order [`Event`] writes for one task. So an answer or a stage's end in a
+/// task at or behind the request's deadline counts for nothing, an answer in a task at or behind
+/// the duty's deadline meets the handoff, and an end comes behind the answers and transfers.
+pub fn task(mut record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
+    record.reckon(at);
     events.sort_by_key(Event::place);
     events
         .iter()
