@@ -339,6 +339,17 @@ async fn an_application_past_the_heartbeat_timeout_completes_while_it_heartbeats
     assert_eq!(entries(&closed), ran, "{closed}");
 }
 
+/// A made applier: it appends the line with no look and writes its evidence; an instruction with
+/// no change is an install, which it takes at once.
+const BLIND: &str = "#!/bin/sh
+set -eu
+field() { sed -n \"s/^- $1: //p\" \"$2\"; }
+change=$(field change \"$1\")
+[ -z \"$change\" ] || printf -- '- %s (request %s)\\n' \"$change\" \"$(field request \"$1\")\" \\
+    >>\"$(field target \"$1\")/dashboard.md\"
+printf '# Done\\n' >\"$2\"
+";
+
 /// The most whole seconds the case's verifier waits on its first run for the case's release, so
 /// a case that fails ends.
 const RELEASE_WITHIN: u64 = 20;
@@ -348,8 +359,9 @@ const RELEASE_WITHIN: u64 = 20;
 /// `kai`, behind whose success the case releases the read. That read's entry ends
 /// `unknown`; behind the install of version 2 the target is read again under version 2, and
 /// the update completes in the owner's name with the change once, with no second answer and no
-/// second application. Rejects a transfer that sends a completed change back to the assignment,
-/// whose second application over an applier with no look would leave the change twice, and a
+/// second application, and the reply names the evidence of the read under version 2. The made
+/// applier [`BLIND`] has no look. Rejects a transfer that sends a completed change back to the
+/// assignment, whose second application would leave the change twice, and a
 /// read of the former version that closes the duty ahead of the new version's install. Each
 /// install, application and read is scheduled for one attempt of 60 seconds under the heartbeat
 /// timeout.
@@ -357,7 +369,7 @@ const RELEASE_WITHIN: u64 = 20;
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_transfer_while_the_verifier_runs_reads_again_with_no_second_application() {
     let id = "transfer-over-verification";
-    let mut case = Case::without_worker(Some(&request(id, 20, 30)), None).await;
+    let mut case = Case::without_worker(Some(&request(id, 20, 30)), Some(BLIND)).await;
     fs::rename(case.path("verify.sh"), case.path("shipped-verify.sh")).expect("keep the verifier");
     let waiting = format!("#!/bin/sh\n[ -e verifying ] || {{ : >verifying; n=0; while [ ! -e released ] && [ $n -lt {RELEASE_WITHIN} ]; do sleep 1; n=$((n + 1)); done; }}\nexec sh shipped-verify.sh \"$@\"\n");
     case.dir.write("verify.sh", &waiting);
@@ -401,4 +413,11 @@ async fn a_transfer_while_the_verifier_runs_reads_again_with_no_second_applicati
     );
     let options = ["apply", "verify", "install", "verify"].map(|kind| (kind, "action"));
     assert_eq!(scheduled(&case, id).await, options, "{closed}");
+    let read = closed["actions"][3]["evidence"].as_str().map(PathBuf::from);
+    let second = format!("runs/{id}/verify/attempt-2/evidence.md");
+    assert_eq!(read, Some(case.path(&second)), "{closed}");
+    assert_eq!(
+        result.evidence, read,
+        "the reply names another read: {closed}"
+    );
 }
