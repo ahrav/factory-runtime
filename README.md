@@ -294,7 +294,9 @@ delivered answer or transfer, or a laid instruction, completes nothing by itself
 the name and the version alone and holds no credential of a holder: whoever reaches the namespace
 and types the holder's name answers for the holder. Who may call it is the adopting factory's to
 decide, as part 8 of the contract has it for the server. An
-instruction is laid for whoever holds the duty, also a name the request does not hold; a laying
+instruction is laid for whoever holds the duty, also a name the request does not hold, save a
+holder that a transfer named over an open verification, who holds the duty under the new version
+with no answer due while the target is read again; a laying
 replaces a standing file only where its bytes are exactly this request's own instruction for that
 holder at a lower version, and is refused by any other, one of a higher version among them; one
 that fails to its attempts' end fails the update at once at `assignment`. A workflow
@@ -309,7 +311,9 @@ the list item `- authority: <n>`, and one with no change is an install. A versio
 or the handoff takes is installed at the target by the applier's command first: until that
 install has returned the duty is `moving`, and no instruction is laid, no answer counts and no
 application starts under the version; behind its return the duty is `held` and the holder's
-instruction is laid, or, where the version moved meanwhile, the present version's install runs.
+instruction is laid, or, where the version moved meanwhile, the present version's install runs;
+behind a transfer over an open verification no instruction is laid, and the new holder holds the
+duty under that version, with no answer due, while the target is read again.
 An application or a verification that is open when the duty moves is left to run: its entry in
 the record ends `unknown` and stays so, and its files stand in its own attempt directory. Over an
 application the next holder is assigned anew and answers under the new version, and behind the
