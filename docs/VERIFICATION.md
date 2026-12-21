@@ -128,4 +128,6 @@ repository; where the tree holds `.git` and git reads no repository there; where
 missing for a build; and where the variable or `HEAD^1` names a commit whose program
 `factory-runtime` cannot be built, or is built outside `debug/` of the target directory, as under
 a caller's build target. Where a file system is mounted at or below the stage's tree, the stage
-leaves that file system as it stands and fails.
+leaves that file system as it stands and fails. Where `replay` stands without the stage's mark,
+the file `mark` that the stage writes in the directory it makes, the stage names it, removes
+nothing and fails.

@@ -95,6 +95,11 @@ case "$name $*" in
     # them; the call records each of them that reaches git.
     [ -z "${GIT_DIR+set}${GIT_WORK_TREE+set}" ] ||
         echo "git reads GIT_DIR=${GIT_DIR-} GIT_WORK_TREE=${GIT_WORK_TREE-}" >>"$STAND_IN_WORLD/calls"
+    # In the case unmarked, git names the tree as a repository's top level and HEAD^1 a commit.
+    case "$STAND_IN_CASE $*" in
+    "unmarked rev-parse --show-toplevel") pwd ;;
+    "unmarked rev-parse --verify"*) echo 0123456789abcdef0123456789abcdef01234567 ;;
+    esac
     ;;
 esac
 "#;
@@ -393,6 +398,11 @@ fn run(case: &str, trace: bool) -> Run {
         }
         "fetch" | "fetched" => fs::rename(&world.archive, &fetched).expect("an empty cache"),
         "dot-git" => fs::create_dir(world.dir.join("tree/.git")).expect("a .git"),
+        "unmarked" => {
+            let caller = world.dir.join("cache/replay/tree");
+            fs::create_dir_all(&caller).expect("a replay directory of the caller's");
+            fs::write(caller.join("keep"), "the caller's").expect("a file of the caller's");
+        }
         _ => {}
     }
     if case == "archive" || case == "fetched" {
@@ -533,6 +543,7 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("archive", 1, "is not at its pinned sha256; it is removed", false, 0),
         ("replay-base", 1, "FACTORY_RUNTIME_REPLAY_BASE is set, and the tree is the top level of no repository", false, 1),
         ("dot-git", 1, "the tree holds .git, and git reads it as the top level of no repository (git: )", false, 1),
+        ("unmarked", 1, "/cache/replay stands without the mark of the earlier build's directory; it is left as it stands", false, 3),
     ];
     for (case, status, line, started, cached) in cases {
         let run = run(case, false);

@@ -334,14 +334,22 @@ if [ -n "$earlier" ]; then
     command -v flock >/dev/null || fail "the program flock is not on the PATH"
     replay=$CACHE/replay
     step "the earlier build of $earlier"
-    mkdir -p -- "$replay"
-    # The lock covers the lay, the build and the copy, so that no other command's stage changes
-    # the directory between them.
-    exec {lock}>>"$replay/lock"
+    mkdir -p -- "$CACHE"
+    # The lock serializes access to $replay from the mark check through the lay, build, and copy.
+    exec {lock}>>"$replay.lock"
     flock -n "$lock" || {
         step "the earlier build waits for the lock of $replay"
         run flock "$lock"
     }
+    # A matching $replay/mark identifies an existing directory that the earlier build may reuse.
+    mark="factory-runtime check.sh: the earlier build's directory"
+    if [ ! -e "$replay" ] && [ ! -L "$replay" ]; then
+        mkdir -- "$replay"
+        printf '%s\n' "$mark" >"$replay/mark"
+    fi
+    [ "$(cat -- "$replay/mark" 2>/dev/null)" = "$mark" ] ||
+        fail "$replay stands without the mark of the earlier build's directory; it is left as it" \
+            "stands"
     program=$replay/target/debug/factory-runtime
     built_at=$(now)
     if [ "$(cat -- "$replay/id" 2>/dev/null)" = "$earlier" ] && [ -f "$program" ]; then
