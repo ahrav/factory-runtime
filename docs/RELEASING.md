@@ -115,7 +115,8 @@ tag and no release.
 2. **The tag.** The annotated tag at the commit that the passed record names, made only where the
    id names that commit, and pushed only where it was made:
 
-       test "$(git rev-parse --verify '<commit>^{commit}')" = <record> &&
+       test "$(git remote get-url origin)" = https://github.com/ahrav/factory-runtime &&
+           test "$(git rev-parse --verify '<commit>^{commit}')" = <record> &&
            git tag -a v<version> <commit> -m "factory-runtime v<version>" &&
            git push origin refs/tags/v<version>
 
@@ -124,7 +125,10 @@ tag and no release.
    names no commit or another than the record's leaves no local tag;
    where `git tag -a` refuses, as it does where a tag of that name stands already, nothing is
    pushed. A local tag that was never pushed is removed with `git tag -d v<version>` ahead of a
-   retry, and "never moved" binds the pushed tag.
+   retry, and "never moved" binds the pushed tag. The first `test` holds `origin` to the release's
+   repository, the one the notes name, so the tag goes to no other remote; an `origin` spelled
+   otherwise, as with `.git` at its end, fails it and is set to that name by `git remote set-url`
+   ahead of a retry.
 3. **The clone of the tag.** One anonymous clone of the tag shows the commit the tag names, which
    is the record's, and the manifest is checked there by `cargo test --locked --test release`; a
    maintainer may hold the same rules by a check of its own as well. Where the clone shows another
@@ -141,9 +145,12 @@ tag and no release.
 4. **The release on the review host**, from the tag that stands, with the notes' text and the
    record's commands, statuses and counts:
 
-       gh release create v<version> --verify-tag --title "factory-runtime v<version>" --notes-file <file>
+       gh release create v<version> -R ahrav/factory-runtime --verify-tag \
+           --title "factory-runtime v<version>" --notes-file <file>
 
-   where `<file>` holds the notes' text and the record's runs.
+   where `<file>` holds the notes' text and the record's runs. `-R` names the release's repository,
+   whatever remote the working directory holds, and `--verify-tag` makes nothing where the tag
+   does not stand there.
 
 ## How a reader checks a release
 
