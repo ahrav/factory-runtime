@@ -38,6 +38,18 @@ const RUN_WAIT: Duration = Duration::from_secs(120);
 const STAND_IN: &str = r#"#!/bin/sh
 name=$(basename "$0")
 echo "$name $*" >>"$STAND_IN_WORLD/calls"
+# What a case makes go wrong on the stack, for the ignored tests and for a command in their place.
+on_the_stack() {
+    echo "on $TEMPORAL_ADDRESS $TEMPORAL_NAMESPACE" >>"$STAND_IN_WORLD/calls"
+    case $STAND_IN_CASE in
+    test) exit 101 ;;
+    interrupt) sleep 600 & wait ;;
+    server)
+        pid=$(cat "$STAND_IN_WORLD/server.pid") && kill "$pid"
+        while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
+        ;;
+    esac
+}
 case "$name $*" in
 *" --version") echo "$name (PostgreSQL) $STAND_IN_MAJOR.0" ;;
 "initdb --show"*) echo "share_path=$STAND_IN_WORLD/share" >&2 ;;
@@ -52,6 +64,8 @@ case "$name $*" in
     cd "$2" && { sleep 600 >/dev/null 2>&1 & echo $! >postmaster.pid; }
     ;;
 "pg_ctl "*" stop")
+    # In the case teardown the stop fails and its postmaster runs on.
+    [ "$STAND_IN_CASE" != teardown ] || exit 1
     pid=$(head -n 1 "$2/postmaster.pid") && kill "$pid" && rm "$2/postmaster.pid"
     # A postmaster that has ended and that no process has reaped works in no directory, where
     # kill -0 finds it for as long as it stands unreaped.
@@ -59,16 +73,14 @@ case "$name $*" in
     ;;
 "cargo "*--list*) echo "a_stack_test: test" ;;
 "cargo clippy"*) [ "$STAND_IN_CASE" != check ] || exit 101 ;;
-"cargo "*--ignored*)
-    echo "on $TEMPORAL_ADDRESS $TEMPORAL_NAMESPACE" >>"$STAND_IN_WORLD/calls"
-    case $STAND_IN_CASE in
-    test) exit 101 ;;
-    interrupt) sleep 600 & wait ;;
-    server)
-        pid=$(cat "$STAND_IN_WORLD/server.pid") && kill "$pid"
-        while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
-        ;;
-    esac
+"cargo "*--ignored*) on_the_stack ;;
+"cargo bench"*)
+    # A command in the place of the ignored tests records what the script handed it, and leaves
+    # a file of its own in its temporary directory.
+    echo "handed $FACTORY_RUNTIME_SERVER_PID $FACTORY_RUNTIME_CLUSTER $TMPDIR, where the server" \
+        "is $(cat "$STAND_IN_WORLD/server.pid")" >>"$STAND_IN_WORLD/calls"
+    : >"$TMPDIR/a-file-of-the-command"
+    on_the_stack
     ;;
 "temporal-server "*)
     echo $$ >"$STAND_IN_WORLD/server.pid"
@@ -277,8 +289,9 @@ fn remaining(world: &World) -> Vec<String> {
 
 impl World {
     /// Starts the command where `case` names what goes wrong, with its output in a file, so that
-    /// a process it leaves holds no pipe of the test's.
-    fn start(&self, case: &str, trace: bool) -> Child {
+    /// a process it leaves holds no pipe of the test's. The words of `given` are the command's
+    /// arguments: none for the gate, else the command it runs in the place of the ignored tests.
+    fn start(&self, case: &str, trace: bool, given: &[&str]) -> Child {
         let output = File::create(self.dir.join("output")).expect("the output's file");
         let path = std::env::var("PATH").expect("a PATH");
         let mut command = Command::new("bash");
@@ -287,6 +300,7 @@ impl World {
         }
         command
             .arg(self.dir.join("tree/check.sh"))
+            .args(given)
             .env_remove("RUSTC")
             .env("PATH", format!("{}:{path}", self.dir.join("bin").display()))
             .env("TMPDIR", &self.tmp)
@@ -392,7 +406,7 @@ fn run(case: &str, trace: bool) -> Run {
             .write_all(b"x")
             .expect("one more byte");
     }
-    let command = world.start(case, trace);
+    let command = world.start(case, trace, &[]);
     world.end(command)
 }
 
@@ -561,7 +575,7 @@ fn a_term_ends_the_command_by_it_and_leaves_nothing() {
     // sends it while the command reads the platform, ahead of the stack (platform).
     for case in ["interrupt", "platform"] {
         let world = world(case);
-        let mut command = world.start(case, false);
+        let mut command = world.start(case, false, &[]);
         let sent = case == "platform" || world.term_at_the_tests(&mut command);
         let run = world.end(command);
         assert!(sent, "{case}: the tests did not start: {}", run.output);
@@ -573,5 +587,85 @@ fn a_term_ends_the_command_by_it_and_leaves_nothing() {
             run.calls
         );
         left_nothing(case, &run, 1);
+    }
+}
+
+/// The command that `./bench.sh` hands the script, which the stand-in of `cargo` runs.
+const GIVEN: [&str; 5] = ["cargo", "bench", "--locked", "--bench", "workload"];
+
+/// Runs the script with the command [`GIVEN`] to its end in a new world, where `case` names
+/// what goes wrong.
+fn run_given(case: &str) -> Run {
+    let world = world(&format!("given-{case}"));
+    let command = world.start(case, false, &GIVEN);
+    world.end(command)
+}
+
+/// The last line of the script's own in the output of `run`.
+fn last_line(run: &Run) -> &str {
+    let own = |line: &&str| line.starts_with("check.sh: ");
+    let last = run.output.lines().rfind(own);
+    last.unwrap_or_else(|| panic!("the script printed no line: {}", run.output))
+}
+
+/// Given a command, the script runs it on the stack in the place of the ignored tests, with
+/// the address and the namespace they get, the server's process id, the cluster's directory and
+/// the scratch directory as its temporary directory, and its status is the script's. Rejects a
+/// seam that runs the ignored tests as well, one that hands the command another process id or
+/// directory, and one that leaves the command the caller's temporary directory, where the file
+/// it leaves would stay.
+#[test]
+fn a_command_given_runs_on_the_stack_in_the_place_of_the_ignored_tests_and_leaves_nothing() {
+    let run = run_given("pass");
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    assert_eq!(last_line(&run), "check.sh: passed");
+    let tests = "--ignored --show-output";
+    assert!(!run.calls.contains(tests), "{}", run.calls);
+    let address = format!("\non 127.0.0.1:{} factory-runtime-check\n", run.base + 1);
+    assert!(run.calls.contains(&address), "{}", run.calls);
+    let line = |start: &str| {
+        let line = run.calls.lines().find(|line| line.starts_with(start));
+        line.unwrap_or_else(|| panic!("no call {start}: {}", run.calls))
+    };
+    // The cluster is the directory that pg_ctl started, and the scratch directory its parent.
+    let cluster = line("pg_ctl -D ").split(' ').nth(2).expect("the cluster");
+    let scratch = cluster.strip_suffix("/cluster").expect("the scratch");
+    let handed: Vec<&str> = line("handed ").split(' ').collect();
+    let server = handed.last().expect("the server's process id");
+    let expected = format!("handed {server} {cluster} {scratch}, where the server is {server}");
+    assert_eq!(line("handed "), expected);
+    left_nothing("a command given", &run, 1);
+}
+
+/// Behind a command given the script ends with the first that failed of the command's status,
+/// the server's end and the teardown. Rejects a seam that passes behind a command that
+/// failed, one that passes where the server ended behind a command that passed, and a teardown
+/// whose failure behind both leaves the script at status 0.
+#[test]
+fn behind_a_command_given_the_script_ends_with_the_first_failure_of_command_server_and_teardown() {
+    // The case, its status and the end of the script's last line.
+    #[rustfmt::skip]
+    let cases = [
+        ("test", 101, "the command cargo bench failed"),
+        ("server", 1, "the server ended during the command cargo bench"),
+        ("teardown", 1, "did not stop; its directory stays"),
+    ];
+    for (case, status, line) in cases {
+        let run = run_given(case);
+        assert_eq!(run.status.code(), Some(status), "{case}: {}", run.output);
+        let last = last_line(&run);
+        assert!(
+            last.ends_with(line),
+            "{case} ends on {last:?}: {}",
+            run.output
+        );
+        if case == "teardown" {
+            // The command passed and the server ran on; the cluster that did not stop stays.
+            assert!(run.output.contains("check.sh: passed"), "{}", run.output);
+            let stays = |left: &String| left.starts_with("the scratch entry");
+            assert!(run.left.iter().any(stays), "{case} left {:?}", run.left);
+        } else {
+            left_nothing(case, &run, 1);
+        }
     }
 }
