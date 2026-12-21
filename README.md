@@ -1,15 +1,19 @@
 # factory-runtime
 
-factory-runtime is a portable runtime for a software factory. It provides the orchestration, scaling
-and durability that the factory's work runs on. The project is under construction: its crate holds
+factory-runtime is a portable runtime for a software factory. Its aim is the orchestration,
+scaling and durability that the factory's work runs on; the tree holds today one dashboard update
+on a local stack and no scaling, and "Releases" names the sections that state what the tree holds.
+The project is under construction: its crate holds
 the parts of the runtime built so far, and each release is cut as
 [docs/RELEASING.md](docs/RELEASING.md) says and recorded under [release/notes/](release/notes/).
 
 ## First outcome
 
 The runtime delivers one dashboard update from request through assignment, application, independent
-verification and a reply to the requester. The update finishes when the lead loses context or stops
-responding.
+verification and a reply to the requester. The update ends with a result also where the duty's
+owner, the lead of this update, loses context or stops responding: the duty's deadline hands the
+duty to the successor, and the request's deadline fails the update, each in a task of a running
+worker.
 
 The binary `factory-runtime` runs it by three commands on a Temporal server that serves the
 namespace, here on a copy of the shipped example in a fresh directory, whose dashboard target is
@@ -36,7 +40,9 @@ repository's root, the commands stop at the first one that fails and stop the wo
 
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
 it starts the scripts in its own working directory. On SIGTERM or SIGINT it takes no new task,
-waits for the scripts it runs, reports them and ends at status 0. `request` starts the update and
+waits for the scripts it runs, reports them and ends at status 0. A worker that ends by another
+cause than SIGTERM or SIGINT starts nothing again by itself: until a worker of the namespace runs,
+the update stays open. `request` starts the update and
 waits for its reply. It refuses, ahead of any start, a request file whose text is larger than
 196,608 bytes (192 KiB) of UTF-8, since each carried form escapes the text again and the engine
 refuses a payload above its limit: measured on a quote-dense request, at 256 KiB the record's
@@ -119,7 +125,10 @@ result's, then the laid instruction and its directory; the result and its direct
 command leaves its evidence as a symbolic link fails its attempt ahead of every sync, since the
 walk reaches the link's name alone. The example's verifier syncs the dashboard's content ahead of
 its one read of it. So where every directory on the result's path stood, durable, ahead of the
-update, each file an end names is reachable behind a loss of power under the model.
+update, each file an end names is reachable behind a loss of power under the model. The update's
+own state, who holds the duty and what is open, is the engine's history, whose durability is the
+Temporal server's and its database's and no promise of the runtime; the stack that `./check.sh`
+starts is removed when the command ends.
 
 What is not held: no test cuts power, so the tests show the order of the calls, and the model is
 taken on trust for the host's file system and disk. A write that a loss of power cuts inside one
@@ -302,8 +311,10 @@ adapter boundaries.
     factory-runtime record --request dashboard-update-1 --out record.json
 
 `record` writes the update's record whole at the file `--out` names, as one JSON object of
-`version` 0, while the update runs and after it ends. The record is the workflow's own state in
-Temporal, which a query of the workflow returns as it stands: the command keeps no copy, and
+`version` 0, while the update runs and after it ends. How long an ended update can be read is the
+namespace's retention, which the party that makes the namespace sets. The record is the
+workflow's own state in Temporal, which a query of the workflow returns as it stands: the command
+keeps no copy, and
 reading a record changes nothing in the record and grants no use of the runtime. It writes a new
 file beside `--out` and renames it into place, so it replaces a file that stands there and keeps
 that file's access bits and, where the caller may give it, its group; a group it cannot give has
@@ -463,7 +474,8 @@ uses:
 - `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, a directory of the caller's
   own outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
 
-The platforms: Linux on arm64 or amd64.
+The platforms: Linux on arm64 or amd64; no run of the checks stands on amd64, as the notes and
+[docs/VERSIONS.md](docs/VERSIONS.md) have it.
 
 ## Releases
 
@@ -471,8 +483,11 @@ The package's version, `0.1.0`, names the release `v0.1.0`, whose tag a maintain
 its landing and whose notes stand in [release/notes/v0.1.0.md](release/notes/v0.1.0.md);
 [docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked. The request and
 result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
-promises nothing from one release to the next, so a party pins a release. The pinned stack and
-its licenses stand in [docs/VERSIONS.md](docs/VERSIONS.md); the code is under the MIT License, in
+promises nothing from one release to the next, so a party pins a release. Of the binary's
+commands that contract holds three, `worker`, `request` and `answer`; `transfer`, `record` and
+the worker's holders file stand in this release, and a caller relies on none of their forms,
+statuses or fields until a release of the duty contract states them (part 7 of the contract).
+The pinned stack and its licenses stand in [docs/VERSIONS.md](docs/VERSIONS.md); the code is under the MIT License, in
 [LICENSE](LICENSE). "First outcome", "The authority version and the transfer", "The address and
 the holders file", "The record", "Checks" and "Public text" state what the tree holds today;
 "What the runtime owns", "What the factory owns" and "Design" state an aim the tree holds in part.
