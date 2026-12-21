@@ -48,6 +48,9 @@ use factory_runtime::update::record::{
 use factory_runtime::update::{rfc3339, Request, RequestFile, Stage};
 use serde_json::{json, Map, Value};
 
+#[path = "transitions/model.rs"]
+mod model;
+
 const OWNER: &str = "ada";
 const SUCCESSOR: &str = "lin";
 /// A name that is neither the owner's nor the successor's.
@@ -1466,12 +1469,13 @@ impl Seen {
 }
 
 /// What a walk that held every rule covered: its nodes, its deliveries, each result it fixed,
-/// and the most applications one record holds.
+/// the most applications one record holds, and the model with what it counted.
 struct Report {
     nodes: usize,
     deliveries: usize,
     results: Vec<Ended>,
     applications: usize,
+    model: model::Model,
 }
 
 /// The deliveries from the accepted request to the node `node`, then `last`.
@@ -1503,6 +1507,7 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
     let mut seen = Seen::default();
     seen.insert(&read_out(&nodes[0].0), now, &nodes[0].2);
     let (mut deliveries, mut next) = (0, 0);
+    let mut model = model::Model::default();
     while next < nodes.len() {
         let (record, now, was, _) = nodes[next].clone();
         let out = seen.keys[next].0.clone();
@@ -1549,6 +1554,14 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
             }
             let (_, due, out_due) = ahead.iter().find(|(at, ..)| *at == t).expect("kept");
             let delivery = (&event, t);
+            if let Err(broken) = model.step(&out, delivery, out_after) {
+                let behind = t.duration_since(at(0)).unwrap_or_default();
+                return Err(trace(
+                    &nodes,
+                    next,
+                    format!("{event:?} at {behind:?}: {broken}"),
+                ));
+            }
             if let Err(rule) = hold(
                 (&record, &out),
                 &was,
@@ -1581,6 +1594,7 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
         deliveries,
         results,
         applications,
+        model,
     })
 }
 
@@ -1623,6 +1637,11 @@ fn every_order_of_events_holds_the_rules() {
     let mut reached = report.results;
     reached.sort_by_key(|ended| format!("{ended:?}"));
     assert_eq!(reached, results());
+    let counted = report
+        .model
+        .counted()
+        .unwrap_or_else(|zero| panic!("{zero}"));
+    eprintln!("the model counted {counted}");
 }
 
 /// Group 1, the attempts: from the owner's counted answer every order of the ends, with no

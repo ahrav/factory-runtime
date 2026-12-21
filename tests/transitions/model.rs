@@ -1,0 +1,755 @@
+//! The model of the two transitions (docs/VERIFICATION.md, "The two transitions"): the transfer
+//! of authority and the boundary between an effect and its acknowledgement, written from the
+//! parent specification's table "The two transitions for M5", its D2, D4, D5 and its catalog,
+//! and not from the two functions, which it never calls. It reads a record by its read-out alone
+//! and an event by its kind and what it names, and it judges one step: the read-outs ahead of a
+//! delivery and behind it, with the event and the moment of its task. A duty stands in one of
+//! four states from its first holding, which the read-out's `state`, `authority_version` and
+//! `holder` map to: held under v by a holder, moving to v, closing under v with no holder, and
+//! closed. Five statements hold of every step:
+//!
+//! 1. *What may start.* Held under v: the holder's laying, an application and a read. Moving to
+//!    v: the install of v alone. Closing under v: the install of v, then a read. Closed: the reply
+//!    alone. Timers and the awaited answer start nothing. Each instruction and action a step adds,
+//!    and each activity the read-out's `open` names, is under the record's version and of a kind
+//!    its state lets start.
+//! 2. *The guards.* The version rises by one at a move or a close, or stays. A duty moves by a
+//!    transfer that expected the standing version, or by its timer at or behind the duty's
+//!    deadline with no answer counted under that version and a holder other than the successor.
+//!    Only the return of the standing version's install makes `moving` `held`. `closing` is
+//!    entered under the next version with no holder, only over an action open or of unknown end
+//!    that no read behind it settled. A fixed result enters `closed`, which is never left.
+//! 3. *An entry's end is written once*: `open` becomes `completed`, `failed`, `refused` or
+//!    `unknown` and stays; behind a refused application no action starts under its version.
+//! 4. *The close's order* (E2). A close starts the next version's install; the read starts behind
+//!    that install's return; the result is fixed behind the read's end, or behind the install's
+//!    end other than its return, and reads `unread` where one of the two passed its bound. No
+//!    result is fixed over an application that may still write, other than by a close.
+//! 5. *The record's half of T2.* While v is the record's version and its install has not
+//!    returned, a step adds no instruction and no action but that install; a further transfer
+//!    supersedes v, and the install of v+1 may start.
+//!
+//! A read settles an action of open or unknown end where it stands behind it and found the
+//! change present, or found it absent where the action can no longer write: it is no
+//! application, or a returned install of a later version stands between the two (D4, D5). A
+//! laying's end that the record lists under a former version, in the very task that took the
+//! version that stands, is that former laying's end and starts nothing (docs/DECISIONS.md).
+//!
+//! The model counts the four states and the five kinds of step (a move by an explicit transfer,
+//! one by the deadline's handoff, the install's return, a close and a fixed result), and
+//! [`Model::counted`] fails by name where a count is 0.
+
+use std::time::{Duration, SystemTime};
+
+use factory_runtime::update::record::Event;
+use factory_runtime::update::rfc3339;
+use serde_json::Value;
+
+/// A duty's state from its first holding, in the order of [`COUNTED`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum State {
+    Held,
+    Moving,
+    Closing,
+    Closed,
+}
+
+/// What the model counts: the four states, then the five kinds of step.
+const COUNTED: [&str; 9] = [
+    "held",
+    "moving",
+    "closing",
+    "closed",
+    "a move by an explicit transfer",
+    "a move by the deadline's handoff",
+    "the install's return",
+    "a close",
+    "a fixed result",
+];
+
+/// The model, with what it counted of the steps it judged.
+#[derive(Debug, Default)]
+pub struct Model {
+    counts: [usize; 9],
+}
+
+/// One statement: the step from the first read-out to the last by the event at its moment.
+type Statement = fn(&Duty, (&Event, SystemTime), &Duty) -> Result<(), &'static str>;
+
+/// The statements in the order the model reads them: an end and the guards first, so a step
+/// that breaks one of them is named by it ahead of what it starts.
+const STATEMENTS: [(&str, Statement); 5] = [
+    ("statement 3, an entry's end is written once", ends_once),
+    ("statement 2, the guards", guards),
+    ("statement 4, the close's order", close_order),
+    ("statement 5, the record's half of T2", record_half),
+    ("statement 1, what may start", may_start),
+];
+
+fn list<'a>(out: &'a Value, field: &str) -> &'a [Value] {
+    out[field].as_array().map_or(&[], Vec::as_slice)
+}
+
+impl Model {
+    /// Judges the step from the read-out `before` to `after` by `event` in a task at `t`, and
+    /// counts it; a statement that does not hold fails the step with its name.
+    pub fn step(
+        &mut self,
+        before: &Value,
+        (event, t): (&Event, SystemTime),
+        after: &Value,
+    ) -> Result<(), String> {
+        let (b, a) = (Duty::read(before)?, Duty::read(after)?);
+        for (name, holds) in STATEMENTS {
+            holds(&b, (event, t), &a).map_err(|why| format!("the model, {name}: {why}"))?;
+        }
+        self.counts[a.state as usize] += 1;
+        for version in &list(a.out, "versions")[list(b.out, "versions").len()..] {
+            let kind = match version["cause"].as_str() {
+                Some("transfer") => 4,
+                Some("deadline") => 5,
+                _ => 7,
+            };
+            self.counts[kind] += 1;
+        }
+        self.counts[6] += usize::from(b.state == State::Moving && a.state == State::Held);
+        self.counts[8] += usize::from(b.state != State::Closed && a.state == State::Closed);
+        Ok(())
+    }
+
+    /// What the model counted, each count named, or the names of those counted 0 times.
+    pub fn counted(&self) -> Result<String, String> {
+        let named = COUNTED.iter().zip(self.counts);
+        let none: Vec<&str> = (named.clone())
+            .filter(|(_, count)| *count == 0)
+            .map(|(name, _)| *name)
+            .collect();
+        match none.is_empty() {
+            true => Ok(named
+                .map(|(name, count)| format!("{name}: {count}"))
+                .collect::<Vec<_>>()
+                .join(", ")),
+            false => Err(format!("the model counted 0 of: {}", none.join(", "))),
+        }
+    }
+}
+
+/// A read-out as the model reads it: its state and the version that stands.
+struct Duty<'a> {
+    out: &'a Value,
+    state: State,
+    version: u64,
+}
+
+impl<'a> Duty<'a> {
+    /// Maps the read-out `out` to a state of the model; a read-out that names a state outside
+    /// the four, or whose version and holder fit another state, fails by the map.
+    fn read(out: &'a Value) -> Result<Duty<'a>, String> {
+        let state = match out["state"].as_str() {
+            Some("held") => State::Held,
+            Some("moving") => State::Moving,
+            Some("closing") => State::Closing,
+            Some("closed") => State::Closed,
+            other => {
+                return Err(format!(
+                    "the model's map: the state {other:?} is none of four"
+                ))
+            }
+        };
+        let duty = Duty {
+            out,
+            state,
+            version: out["authority_version"].as_u64().unwrap_or_default(),
+        };
+        let last = list(out, "versions").last().unwrap_or(&Value::Null);
+        let (holder, held) = (duty.holder(), last["holder"].as_str());
+        let installed = duty.installed(duty.version);
+        let mapped = last["version"] == duty.version
+            && match state {
+                State::Held => holder.is_some() && held == holder && installed,
+                State::Moving => holder.is_some() && held == holder && !installed,
+                State::Closing => holder.is_none() && last["cause"] == "close",
+                State::Closed => true,
+            };
+        match mapped {
+            true => Ok(duty),
+            false => Err(format!(
+                "the model's map: {state:?} does not fit the version or holder"
+            )),
+        }
+    }
+
+    fn holder(&self) -> Option<&'a str> {
+        self.out["holder"].as_str()
+    }
+
+    fn actions(&self) -> &'a [Value] {
+        list(self.out, "actions")
+    }
+
+    /// The action of `number`, where the record holds it.
+    fn action(&self, number: usize) -> Option<&'a Value> {
+        self.actions()
+            .iter()
+            .find(|action| action["number"] == number)
+    }
+
+    /// The entries of `field` that this read-out holds behind those of `before`.
+    fn added(&self, before: &Duty, field: &str) -> &'a [Value] {
+        let entries = list(self.out, field);
+        &entries[list(before.out, field).len().min(entries.len())..]
+    }
+
+    /// The entry of the version `version`.
+    fn entry(&self, version: u64) -> &'a Value {
+        let mut versions = list(self.out, "versions").iter();
+        versions
+            .find(|v| v["version"] == version)
+            .unwrap_or(&Value::Null)
+    }
+
+    /// Whether the install of `version` returned: the first version takes none.
+    fn installed(&self, version: u64) -> bool {
+        version == 1 || self.entry(version)["installed_at"].is_string()
+    }
+
+    /// Whether a task at `t` stands at or behind the duty's deadline, which the request's text
+    /// counts from `accepted_at`, to the millisecond the read-out keeps.
+    fn due(&self, t: SystemTime) -> bool {
+        let text = self.out["request"]["text"].as_str().unwrap_or_default();
+        let request: Value = serde_json::from_str(text).unwrap_or_default();
+        let seconds = request["duty_deadline_seconds"]
+            .as_u64()
+            .unwrap_or(u64::MAX);
+        let from = t.checked_sub(Duration::from_secs(seconds)).map(rfc3339);
+        from.is_some_and(|from| Some(from.as_str()) >= self.out["accepted_at"].as_str())
+    }
+
+    /// Whether an answer counted under `version` (D3): it names that version, or it names none
+    /// and that version is the first its name holds.
+    fn counted_under(&self, version: u64) -> bool {
+        let first = |name: &Value| {
+            let mut versions = list(self.out, "versions").iter();
+            versions
+                .find(|v| v["holder"] == *name)
+                .map(|v| &v["version"])
+        };
+        list(self.out, "answers").iter().any(|answer| {
+            answer["verdict"] == "counted"
+                && match answer.get("version") {
+                    Some(named) => *named == version,
+                    None => first(&answer["name"]).is_some_and(|v| *v == version),
+                }
+        })
+    }
+
+    /// Whether a read behind the action at `at` settled it: it found the change present, or,
+    /// where `absent` holds, found it absent where the action can no longer write (the module's
+    /// text).
+    fn settled(&self, at: usize, absent: bool) -> bool {
+        let (actions, action) = (self.actions(), &self.actions()[at]);
+        let fenced = |behind: &[Value]| {
+            let later = |e: &Value| e["version"].as_u64() > action["version"].as_u64();
+            let installed = |e: &Value| e["kind"] == "install" && e["outcome"] == "completed";
+            action["kind"] != "apply" || behind.iter().any(|e| installed(e) && later(e))
+        };
+        (at + 1..actions.len()).any(|read| {
+            let found = &actions[read]["found"];
+            let behind = &actions[at + 1..read];
+            actions[read]["kind"] == "verify"
+                && (found == "present" || absent && found == "absent" && fenced(behind))
+        })
+    }
+
+    /// Whether an action of open or unknown end stands under a version below `below` with no
+    /// read behind it that settled it: where `writes` holds, an application that a read of the
+    /// change absent or present settles; else an action of any kind, which a read of the change
+    /// present alone settles.
+    fn unsettled(&self, below: u64, writes: bool) -> bool {
+        (self.actions().iter().enumerate()).any(|(at, action)| {
+            matches!(action["outcome"].as_str(), Some("open" | "unknown"))
+                && action["version"].as_u64() < Some(below)
+                && (!writes || action["kind"] == "apply")
+                && !self.settled(at, writes)
+        })
+    }
+}
+
+/// Statement 3: each entry keeps its number, kind and version, and an end once written; behind a
+/// refused application no action starts under its version.
+fn ends_once(b: &Duty, _: (&Event, SystemTime), a: &Duty) -> Result<(), &'static str> {
+    let (was, now) = (b.actions(), a.actions());
+    let kept = |(w, n): (&Value, &Value)| {
+        ["number", "kind", "version"].iter().all(|k| w[*k] == n[*k])
+            && (w["outcome"] == "open" || w["outcome"] == n["outcome"])
+    };
+    if now.len() < was.len() || !was.iter().zip(now).all(kept) {
+        return Err("an entry's end changed, or an entry left the record");
+    }
+    let ends = ["open", "completed", "failed", "refused", "unknown"];
+    if !now
+        .iter()
+        .all(|e| ends.iter().any(|end| e["outcome"] == *end))
+    {
+        return Err("an entry ends other than completed, failed, refused or unknown");
+    }
+    let refused = |e: &Value| e["kind"] == "apply" && e["outcome"] == "refused";
+    for (at, e) in now.iter().enumerate().filter(|(_, e)| refused(e)) {
+        if now[at + 1..]
+            .iter()
+            .any(|later| later["version"] == e["version"])
+        {
+            return Err("an action starts under the version of a refused application");
+        }
+    }
+    Ok(())
+}
+
+/// Statement 2: each version a step adds rises by one in the step's task, by a transfer that
+/// expected the standing version, by the duty's due handoff or by an owed close; `moving` becomes
+/// `held` by its install's return alone; `closing` is left for `closed` alone, and `closed`
+/// never.
+fn guards(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'static str> {
+    let (was, now) = (list(b.out, "versions"), list(a.out, "versions"));
+    let kept = |(w, n): (&Value, &Value)| {
+        ["version", "holder", "cause", "at"]
+            .iter()
+            .all(|k| w[*k] == n[*k])
+    };
+    if now.len() < was.len() || !was.iter().zip(now).all(kept) {
+        return Err("a version changed or left the record");
+    }
+    let (mut standing, mut holder) = (b.version, b.holder());
+    let successor = b.out["successor"].as_str();
+    let added = a.added(b, "versions");
+    for (at, version) in added.iter().enumerate() {
+        let to = version["holder"].as_str();
+        if version["version"] != standing + 1 || version["at"] != rfc3339(t) {
+            return Err("a version does not rise by one, in the step's task");
+        }
+        let moved = match (version["cause"].as_str(), event) {
+            (Some("transfer"), Event::Transfer { to: named, expect }) => {
+                *expect == standing && to == Some(named.as_str())
+            }
+            (Some("deadline"), _) => {
+                b.due(t) && !b.counted_under(standing) && holder != successor && to == successor
+            }
+            (Some("close"), _) => {
+                let last = at + 1 == added.len() && a.state == State::Closing;
+                to.is_none() && last && a.unsettled(standing + 1, false)
+            }
+            _ => false,
+        };
+        if !moved {
+            return Err(
+                "a version rises by no transfer of the standing version, due handoff or owed close",
+            );
+        }
+        (standing, holder) = (standing + 1, to);
+    }
+    let returned = match event {
+        Event::Installed { number, .. } => a.action(*number).is_some_and(|install| {
+            install["kind"] == "install"
+                && install["version"] == a.version
+                && install["outcome"] == "completed"
+                && a.entry(a.version)["installed_at"] == rfc3339(t)
+        }),
+        _ => false,
+    };
+    if b.state == State::Moving && a.state == State::Held && !(added.is_empty() && returned) {
+        return Err("a moving duty becomes held other than by its version's install's return");
+    }
+    let left = match b.state {
+        State::Closing => !matches!(a.state, State::Closing | State::Closed),
+        State::Closed => a.state != State::Closed,
+        _ => false,
+    };
+    match left {
+        true => {
+            Err("a closing duty is left for another state than closed, or a closed one is left")
+        }
+        false => Ok(()),
+    }
+}
+
+/// Statement 4: the close's version holds its install first and a read only behind that
+/// install's return; a closing duty is closed at its read's end or its install's end other than
+/// its return, and its result reads `unread` where one of the two passed its bound, else what the
+/// read stated; a result fixed with no close leaves no application that may still write.
+fn close_order(b: &Duty, (event, _): (&Event, SystemTime), a: &Duty) -> Result<(), &'static str> {
+    let last = list(a.out, "versions").last().unwrap_or(&Value::Null);
+    let close = last["cause"] == "close";
+    let under: Vec<&Value> = (a.actions().iter())
+        .filter(|e| close && e["version"] == a.version)
+        .collect();
+    let kinds: Vec<&Value> = under.iter().map(|e| &e["kind"]).collect();
+    let ordered = kinds == ["install"]
+        || kinds == ["install", "verify"] && under[0]["outcome"] == "completed";
+    if close && !ordered {
+        return Err(
+            "the close starts no install, a read with no install returned, or another action",
+        );
+    }
+    let numbered = |at: usize, n: usize| under.get(at).is_some_and(|e| e["number"] == n);
+    if b.state == State::Closing && a.state == State::Closed {
+        let ended = match event {
+            Event::Installed { number, .. } => {
+                numbered(0, *number) && under[0]["outcome"] != "completed"
+            }
+            Event::Verified { number, .. } => numbered(1, *number),
+            _ => false,
+        };
+        if !ended {
+            return Err(
+                "the close fixes its result other than behind its read's end or its install's",
+            );
+        }
+    }
+    let fixed = a.state == State::Closed && !matches!(b.state, State::Closing | State::Closed);
+    if fixed && a.unsettled(u64::MAX, true) {
+        return Err("a result is fixed over an application that may still write, with no close");
+    }
+    let result = &a.out["result"];
+    if close && !result.is_null() && b.out["result"].is_null() {
+        let read = under.get(1).copied().unwrap_or(&Value::Null);
+        let lost = under[0]["outcome"] != "completed" || read["outcome"] == "unknown";
+        let effect = match read["found"].as_str() {
+            _ if lost => Some("unread"),
+            Some("present") => Some("applied"),
+            Some("absent") => Some("absent"),
+            _ => None,
+        };
+        let evidence = if lost {
+            &Value::Null
+        } else {
+            &read["evidence"]
+        };
+        if effect.is_some_and(|e| result["effect"] != e || result["evidence"] != *evidence) {
+            return Err("the close's result states another effect than its install and read give");
+        }
+    }
+    Ok(())
+}
+
+/// Statement 5: while the record's version waits for its install, a step adds no instruction and
+/// no action but that install, or the install of a version the step took behind it.
+fn record_half(b: &Duty, _: (&Event, SystemTime), a: &Duty) -> Result<(), &'static str> {
+    if a.installed(a.version) {
+        return Ok(());
+    }
+    let version = |e: &Value| e["version"].as_u64().unwrap_or_default();
+    let install = |e: &Value| {
+        let v = version(e);
+        e["kind"] == "install" && (v == a.version || v > b.version && v <= a.version)
+    };
+    if !a.added(b, "actions").iter().all(install) {
+        return Err("an action other than the install starts while the version waits for it");
+    }
+    if (a.added(b, "instructions").iter()).any(|i| i["version"] == a.version) {
+        return Err("an instruction is laid under a version that waits for its install");
+    }
+    Ok(())
+}
+
+/// Statement 1: what the read-out's `open` names, other than timers and the awaited answer, and
+/// each action and instruction the step adds, is of a kind the state lets start and under the
+/// record's version.
+fn may_start(b: &Duty, (_, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'static str> {
+    let kinds: &[&str] = match a.state {
+        State::Held => &["lay", "apply", "verify"],
+        State::Moving => &["install"],
+        State::Closing => &["install", "verify"],
+        State::Closed => &["reply"],
+    };
+    let lets = |kind: &Value| kinds.iter().any(|k| kind.as_str() == Some(k));
+    let open = |kind: &Value| {
+        let open = |e: &&Value| e["kind"] == *kind && e["outcome"] == "open";
+        a.actions()
+            .iter()
+            .filter(open)
+            .any(|e| e["version"] == a.version)
+    };
+    for named in list(a.out, "open") {
+        let kind = &named["kind"];
+        let under = match kind.as_str() {
+            Some("timer" | "answer") => continue,
+            Some("lay") => named["name"].as_str() == a.holder(),
+            Some("reply") => true,
+            _ => open(kind),
+        };
+        if !lets(kind) || !under {
+            return Err(
+                "open names an activity its state does not let start, or under another version",
+            );
+        }
+    }
+    for action in a.added(b, "actions") {
+        let v = action["version"].as_u64().unwrap_or_default();
+        let superseded = action["kind"] == "install" && v > b.version && v < a.version;
+        if !(v == a.version && lets(&action["kind"]) || superseded) {
+            return Err("an action the step adds is of a kind its state does not let start");
+        }
+    }
+    for instruction in a.added(b, "instructions") {
+        let version = instruction["version"].as_u64().unwrap_or_default();
+        let laid = a.entry(version)["holder"] == instruction["to"]
+            && a.installed(version)
+            && instruction["at"] == rfc3339(t);
+        if !laid {
+            return Err(
+                "an instruction the step adds is no laying's end under a version its name held",
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Group 3, the model's own steps, on read-outs written by hand from the parent's table: an
+/// allowed step of each kind is accepted and counted, and a step against each statement is
+/// refused by that statement's name, as is a state outside the four and a count of 0. Rejects a
+/// model that allows everything, and one that counts what it never judged.
+mod steps {
+    use super::*;
+    use factory_runtime::update::record::{Acted, Deadline, Read, Reading};
+    use serde_json::json;
+    use std::path::PathBuf;
+    use std::time::UNIX_EPOCH;
+
+    const ADA: Option<&str> = Some("ada");
+    const KAI: Option<&str> = Some("kai");
+    const LIN: Option<&str> = Some("lin");
+
+    fn at(seconds: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(1_000_000 + seconds)
+    }
+
+    fn when(seconds: u64) -> Value {
+        json!(rfc3339(at(seconds)))
+    }
+
+    /// A version as (holder, cause, taken at, its install's return), in seconds.
+    type Version = (Option<&'static str>, &'static str, u64, Option<u64>);
+
+    /// A read-out with the duty's deadline at 20 seconds and the successor `lin`: its state, its
+    /// versions, its actions as (kind, version, outcome, found) numbered from 1, and what is open
+    /// as (kind, name).
+    fn out(
+        state: &str,
+        versions: &[Version],
+        actions: &[(&str, u64, &str, Option<&str>)],
+        open: &[(&str, Option<&str>)],
+    ) -> Value {
+        let versions: Vec<Value> = (versions.iter().enumerate())
+            .map(|(at, (holder, cause, taken, installed))| {
+                let installed = installed.map(when).unwrap_or_default();
+                json!({ "version": at + 1, "holder": holder, "cause": cause, "at": when(*taken),
+                    "installed_at": installed })
+            })
+            .collect();
+        let actions: Vec<Value> = (actions.iter().enumerate())
+            .map(|(at, (kind, version, outcome, found))| {
+                json!({ "number": at + 1, "kind": kind, "version": version, "outcome": outcome,
+                    "found": found })
+            })
+            .collect();
+        let open: Vec<Value> = (open.iter())
+            .map(|(kind, name)| json!({ "kind": kind, "name": name }))
+            .collect();
+        let text = r#"{"duty_deadline_seconds": 20}"#;
+        json!({ "request": { "text": text }, "accepted_at": when(0), "state": state,
+            "holder": versions.last().map(|v| v["holder"].clone()),
+            "authority_version": versions.len(), "versions": versions, "successor": "lin",
+            "open": open, "actions": actions })
+    }
+
+    fn passed() -> Acted {
+        Acted::Completed(PathBuf::from("evidence.md"))
+    }
+
+    fn transfer() -> Event {
+        Event::Transfer {
+            to: "kai".to_owned(),
+            expect: 1,
+        }
+    }
+
+    fn held() -> Value {
+        out("held", &[(ADA, "accepted", 0, None)], &[], &[("lay", ADA)])
+    }
+
+    fn applying() -> Value {
+        let open = [("timer", None), ("apply", None)];
+        out(
+            "held",
+            &[(ADA, "accepted", 0, None)],
+            &[("apply", 1, "open", None)],
+            &open,
+        )
+    }
+
+    fn moving(holder: Option<&'static str>, cause: &'static str, taken: u64) -> Value {
+        let versions = [(ADA, "accepted", 0, None), (holder, cause, taken, None)];
+        out(
+            "moving",
+            &versions,
+            &[("install", 2, "open", None)],
+            &[("install", None)],
+        )
+    }
+
+    /// The close of the application of `applying` at the request's deadline, 120 seconds, with
+    /// `then` behind the close's install where given, and `install` that install's outcome.
+    fn closing(install: &str, returned: Option<u64>, then: Option<(&str, Option<&str>)>) -> Value {
+        let versions = [(ADA, "accepted", 0, None), (None, "close", 120, returned)];
+        let mut actions = vec![("apply", 1, "unknown", None), ("install", 2, install, None)];
+        let mut open = vec![("install", None)];
+        if let Some((outcome, found)) = then {
+            actions.push(("verify", 2, outcome, found));
+            open = vec![("verify", None)];
+        }
+        let state = if then.is_some_and(|(outcome, _)| outcome != "open") {
+            "closed"
+        } else {
+            "closing"
+        };
+        if state == "closed" {
+            open = vec![("reply", None)];
+        }
+        out(state, &versions, &actions, &open)
+    }
+
+    fn judge(
+        model: &mut Model,
+        before: &Value,
+        (event, t): (Event, u64),
+        after: &Value,
+    ) -> Result<(), String> {
+        model.step(before, (&event, at(t)), after)
+    }
+
+    #[test]
+    fn an_allowed_step_of_each_kind_is_taken_and_counted() {
+        let returned = out(
+            "held",
+            &[(ADA, "accepted", 0, None), (KAI, "transfer", 5, Some(6))],
+            &[("install", 2, "completed", None)],
+            &[("lay", KAI)],
+        );
+        let installed = |number| Event::Installed {
+            number,
+            ended: passed(),
+        };
+        let read = Reading {
+            evidence: PathBuf::from("read.md"),
+            revision: None,
+            found: Some("present".to_owned()),
+        };
+        let read = Event::Verified {
+            number: 3,
+            ended: Read::Passed(read),
+        };
+        let mut model = Model::default();
+        let steps = [
+            (held(), (transfer(), 5), moving(KAI, "transfer", 5)),
+            (moving(KAI, "transfer", 5), (installed(1), 6), returned),
+            (
+                held(),
+                (Event::Due(Deadline::Duty), 20),
+                moving(LIN, "deadline", 20),
+            ),
+            (
+                applying(),
+                (Event::Due(Deadline::Request), 120),
+                closing("open", None, None),
+            ),
+            (
+                closing("open", None, None),
+                (installed(2), 121),
+                closing("completed", Some(121), Some(("open", None))),
+            ),
+            (
+                closing("completed", Some(121), Some(("open", None))),
+                (read, 122),
+                closing("completed", Some(121), Some(("completed", Some("present")))),
+            ),
+        ];
+        for (before, step, after) in steps {
+            judge(&mut model, &before, step, &after).unwrap_or_else(|broken| panic!("{broken}"));
+        }
+        model.counted().unwrap_or_else(|zero| panic!("{zero}"));
+    }
+
+    /// A step against each statement, each as the broken function of its statement leaves it,
+    /// is refused by that statement; a state outside the four is refused by the map.
+    #[test]
+    fn a_step_against_each_statement_is_refused_by_its_name() {
+        let mut opens_apply = moving(KAI, "transfer", 5);
+        opens_apply["open"] = json!([{ "kind": "install" }, { "kind": "apply" }]);
+        let mut answered = applying();
+        answered["answers"] = json!([{ "name": "ada", "verdict": "counted" }]);
+        let handed = out(
+            "moving",
+            &[(ADA, "accepted", 0, None), (LIN, "deadline", 20, None)],
+            &[("apply", 1, "unknown", None), ("install", 2, "open", None)],
+            &[("install", None)],
+        );
+        let mut late = handed.clone();
+        late["actions"][0]["outcome"] = json!("completed");
+        let replied = out(
+            "closed",
+            &[(ADA, "accepted", 0, None)],
+            &[("apply", 1, "unknown", None)],
+            &[("reply", None)],
+        );
+        let mut laid = moving(KAI, "transfer", 5);
+        laid["instructions"] = json!([{ "to": "kai", "version": 2, "at": when(5) }]);
+        let mut unassigned = held();
+        unassigned["state"] = json!("unassigned");
+        let applied = Event::Applied {
+            number: 1,
+            ended: passed(),
+        };
+        let refused = [
+            (held(), (transfer(), 5), opens_apply, "statement 1"),
+            (
+                answered,
+                (Event::Due(Deadline::Duty), 20),
+                handed.clone(),
+                "statement 2",
+            ),
+            (handed, (applied, 21), late, "statement 3"),
+            (
+                applying(),
+                (Event::Due(Deadline::Request), 120),
+                replied,
+                "statement 4",
+            ),
+            (held(), (transfer(), 5), laid, "statement 5"),
+            (held(), (transfer(), 5), unassigned, "the model's map"),
+        ];
+        for (before, step, after, name) in refused {
+            let broken = judge(&mut Model::default(), &before, step, &after).expect_err(name);
+            assert!(
+                broken.contains(name),
+                "refused by another name than {name}: {broken}"
+            );
+        }
+    }
+
+    /// A walk with no explicit transfer, here its one handoff, fails by its count of transfers,
+    /// though the handoff reaches `moving`.
+    #[test]
+    fn a_count_of_0_fails_by_its_name() {
+        let mut model = Model::default();
+        judge(
+            &mut model,
+            &held(),
+            (Event::Due(Deadline::Duty), 20),
+            &moving(LIN, "deadline", 20),
+        )
+        .expect("the handoff");
+        let zero = model.counted().expect_err("a count of 0");
+        assert!(zero.contains("a move by an explicit transfer"), "{zero}");
+        assert!(!zero.contains("moving"), "{zero}");
+    }
+}
