@@ -1128,11 +1128,14 @@ mod tests {
         assert!(refusal(&hand().sync("f").text, &[], &[]).contains("nothing at f"));
     }
 
-    /// Unknown calls on the directory (a rename, a cut by a relative path, a copy into it), a
-    /// copy whose destination cannot be placed, two
-    /// calls that overlap on one entry or on a directory and a name in it, and a record that
-    /// does not replay to the directory behind it are refused; a rename outside is dropped.
-    /// Rejects a parser that drops what it does not know.
+    /// The calls that the replay cannot account for are refused: an unknown call on the directory
+    /// (a rename, a cut by a relative path, a copy into it), a copy whose destination cannot be
+    /// placed, an `fdatasync` of a directory, calls that overlap (on one name, on a directory and
+    /// a name in it, a change around a sync, on one file under two names), a write whose bytes
+    /// the record cut, a call through a removed name, an operand that cannot be read, a call
+    /// whose return the record does not show, and a record that does not replay to the directory
+    /// behind it. The same calls outside the directory, a short write and a sync around a change
+    /// of another entry replay. Rejects a parser that drops what it does not know.
     #[test]
     fn the_replay_refuses_what_it_cannot_account_for() {
         let (a, b, f) = ([("a", Some(""))], [("b", Some(""))], [("f", Some(""))]);

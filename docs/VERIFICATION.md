@@ -117,3 +117,6 @@ cannot pass for one that holds. The case fails on the tree ahead of the ordered 
   back to a worker, and no rule speaks of what the engine was told.
 - One scenario of the shipped example, on one host, shell, kernel and file system; a handoff, a
   failed verification and a result directory that the runtime creates are not recorded.
+- The replay reads the call forms that some platforms alone have (`open`, `creat`, `mkdir`,
+  `unlink`, `rmdir`, `link`), and no record holds them, recorded or written by hand: the
+  tracer of the one platform the case ran on prints none of them.
