@@ -293,9 +293,10 @@ reports it, inside its request's deadline from its start.
    and returns. Expected, by the read ahead of a retry: the write admitted under version 1; no
    instruction to the successor ahead of the install's return; one read that finds the change;
    no application under version 2; `completed` with the line once; the first application's
-   entry `unknown`, its effect read as applied; version 2 stored. The history shows the install
-   scheduled behind the transfer's accepted update, by the update's id, returning ahead of every
-   laying or read scheduled behind that acceptance, a read among them.
+   entry `unknown`, its effect read as applied; version 2 stored. The history shows an install
+   of version 2, by the version its input names, scheduled behind the transfer's accepted
+   update, by the update's id, and returning, by its first attempt or a later one, ahead of
+   every laying under version 2 and of every read of the history, which holds a read.
 2. *The worker killed between an effect's end and its acknowledgement, with no applier or
    verifier running*
    (`the_worker_killed_between_an_effects_end_and_its_acknowledgement_reads_once`). A made

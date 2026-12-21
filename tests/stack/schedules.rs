@@ -186,8 +186,9 @@ fn activity<A: ActivityDefinition>(activity: A) -> Entry {
 /// Holds, in `events`, a history, that the successor's work waits for the install of
 /// `version`, the one the transfer took: behind the accepted update `update`, an install of
 /// that version scheduled there returns, by its first attempt or by a later one, ahead of
-/// every laying under that version and every read scheduled behind that acceptance, and a
-/// read is among them. A laying or an install whose input names another version is neither:
+/// every laying under that version and every read of the history, those scheduled ahead of
+/// the acceptance among them, and the history holds a read: schedule 1 starts no read ahead
+/// of its transfer. A laying or an install whose input names another version is neither:
 /// a former holder's laying may stand behind the acceptance. Another order fails as "order
 /// not held".
 fn behind_the_install(events: &[HistoryEvent], update: &str, version: u64) -> Result<(), String> {
@@ -239,11 +240,11 @@ fn behind_the_install(events: &[HistoryEvent], update: &str, version: u64) -> Re
         _ => false,
     });
     let returned = returned.ok_or("order not held: the install did not return")?;
-    let work: Vec<&&HistoryEvent> = (behind.iter())
+    let work: Vec<&HistoryEvent> = (events.iter())
         .filter(|e| versioned(e, &lay) || named(e, &verify))
         .collect();
     if !work.iter().any(|e| named(e, &verify)) {
-        return Err("order not held: no read behind the transfer".to_owned());
+        return Err("order not held: no read in the history".to_owned());
     }
     match work.iter().all(|e| e.event_id > returned.event_id) {
         true => Ok(()),
@@ -338,13 +339,37 @@ mod written {
 /// attempt did not return and whose later one did (D4), or admits a read ahead of that return;
 /// and a check that takes a laying or an install by its activity's name alone, which refuses a
 /// former holder's laying behind the acceptance and admits a read behind another version's
-/// install.
+/// install; and a check that reads the work behind the acceptance alone, which admits a read
+/// or the successor's laying dispatched ahead of it.
 #[test]
 fn a_read_dispatched_ahead_of_the_installs_return_is_no_order_held() {
     use written::{accepted, completed, scheduled, under};
     let transfer = "transfer-1-kai";
     let early = "order not held: a laying or a read ahead of the install's return";
-    let histories: [(&str, Vec<HistoryEvent>, Result<(), &str>); 12] = [
+    let histories: [(&str, Vec<HistoryEvent>, Result<(), &str>); 14] = [
+        (
+            "a read ahead of the transfer's acceptance, then the order held",
+            vec![
+                scheduled(3, "verify"),
+                accepted(5, transfer),
+                under(6, "install", 2),
+                completed(7, 6),
+                under(8, "assign", 2),
+                scheduled(9, "verify"),
+            ],
+            Err(early),
+        ),
+        (
+            "a laying under the new version ahead of the transfer's acceptance",
+            vec![
+                under(3, "assign", 2),
+                accepted(5, transfer),
+                under(6, "install", 2),
+                completed(7, 6),
+                scheduled(8, "verify"),
+            ],
+            Err(early),
+        ),
         (
             "the owner's laying under version 1 behind the acceptance, ahead of the return",
             vec![
@@ -448,7 +473,7 @@ fn a_read_dispatched_ahead_of_the_installs_return_is_no_order_held() {
                 completed(7, 6),
                 under(8, "assign", 2),
             ],
-            Err("order not held: no read behind the transfer"),
+            Err("order not held: no read in the history"),
         ),
         (
             "an install that did not return",
