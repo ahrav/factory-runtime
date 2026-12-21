@@ -2,16 +2,18 @@
 //! here: the JSON texts of a record brought through a scripted course by the transition
 //! function, and the moments as RFC 3339 text, worked from the calendar.
 //!
-//! Group 1, the file is whole: the read-out with the application open and closed, against a
-//! text written by hand, byte for byte. Rejects a field left out, a field written as `null`,
-//! and fields in another order. Each hand-written text reads in as the record the course built,
-//! equal in every field, the name whose answer counted behind a refused one and the stages' ends
-//! among them. Rejects a read-in that takes the first answer for the counted one.
+//! Group 1, the file is whole: the read-out at the acceptance, with the application open, with
+//! the reply open and closed, against a text written by hand, byte for byte. Rejects a field left
+//! out, a field written as `null` or as an empty list, and fields in another order. Each
+//! hand-written text of the application open and of the reply closed reads in as the record the
+//! course built, equal in every field, the name whose answer counted behind a refused one and the
+//! stages' ends among them. Rejects a read-in that takes the first answer for the counted one.
 //!
 //! Group 2, the times: the formatter against instants worked by hand, leap days, a century that
-//! is no leap year, the last millisecond of a year and a moment ahead of 1970 among them, and
-//! the reader of that form, which gives each whole millisecond back and refuses another form or
-//! a date outside the calendar. Rejects wrong calendar arithmetic either way.
+//! is no leap year, the first and the last day of each month, the last millisecond of a year and
+//! a moment ahead of 1970 among them, and the reader of that form, which gives each whole
+//! millisecond back and refuses another form or a date outside the calendar. Rejects wrong
+//! calendar arithmetic either way.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -162,6 +164,43 @@ const CLOSED: &str = r#"{
   }
 }
 "#;
+/// What the read-out at the acceptance holds behind `successor`, where [`APPLYING`] holds its
+/// own `open` and its lists: both timers, the laying and the awaited answer, and no list that
+/// holds nothing.
+const ACCEPTED_OPEN: &str = r#"  "open": [
+    {
+      "kind": "timer",
+      "deadline": "request",
+      "due": "2027-01-01T00:02:00.000Z"
+    },
+    {
+      "kind": "timer",
+      "deadline": "duty",
+      "due": "2027-01-01T00:00:20.000Z"
+    },
+    {
+      "kind": "lay",
+      "name": "ada",
+      "evidence": "/updates/assignments/ada/form-1.md"
+    },
+    {
+      "kind": "answer",
+      "name": "ada"
+    }
+  ]
+}
+"#;
+/// What the read-out holds in the place of [`CLOSED`]'s `target_revision` while the reply is
+/// open, behind the verification that passed at 4.25 s: the revision, then the open reply with
+/// the result's file.
+const REPLY_OPEN: &str = r#"  "target_revision": "4f2c",
+  "open": [
+    {
+      "kind": "reply",
+      "evidence": "/updates/result.json"
+    }
+  ],
+"#;
 
 /// The moment `millis` behind the course's acceptance, 2027-01-01T00:00:00.000Z: 20819 days of
 /// 86400 seconds behind 1970-01-01, for 57 years of 365 days and 14 leap days.
@@ -185,7 +224,12 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
     ];
     let step =
         |record, (event, millis): &(Event, u64)| record::transition(record, event, at(*millis));
-    let applying = course.iter().fold(Record::accept(request, at(0)), step);
+    let accepted = Record::accept(request, at(0));
+    let (head, _) = APPLYING
+        .split_once("  \"open\": [")
+        .expect("the open of APPLYING");
+    assert_eq!(accepted.read_out(), format!("{head}{ACCEPTED_OPEN}"));
+    let applying = course.iter().fold(accepted, step);
     assert_eq!(applying.read_out(), APPLYING);
     let read = Record::read_in(APPLYING).expect("the read-out reads in");
     assert_eq!(read, applying, "the read-in rebuilds the record whole");
@@ -203,7 +247,15 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
         (Event::Verified(Ok(read)), 4250),
         (Event::Replied { ok: true }, 5000),
     ];
-    let closed = course.iter().fold(applying, step);
+    // While the reply is open the read-out is CLOSED with no result, and with the open reply
+    // behind the revision.
+    let replying = course[..2].iter().fold(applying, step);
+    let (head, _) = CLOSED
+        .split_once(",\n  \"result\": {")
+        .expect("the result of CLOSED");
+    let head = head.replace("  \"target_revision\": \"4f2c\",\n", REPLY_OPEN);
+    assert_eq!(replying.read_out(), format!("{head}\n}}\n"));
+    let closed = step(replying, &course[2]);
     assert_eq!(closed.read_out(), CLOSED);
     let read = Record::read_in(CLOSED).expect("the read-out reads in");
     assert_eq!(read, closed, "the read-in rebuilds the record whole");
@@ -255,5 +307,30 @@ fn a_moment_reads_as_rfc_3339_in_utc_to_the_millisecond() {
     ];
     for text in other {
         assert_eq!(parse_rfc3339(text), None, "{text}");
+    }
+    // Each month of 2027, which is no leap year, by the count of days ahead of it in the year
+    // and by its length: its first day's first second and its last day's last.
+    let months = [
+        (0, 31),
+        (31, 28),
+        (59, 31),
+        (90, 30),
+        (120, 31),
+        (151, 30),
+        (181, 31),
+        (212, 31),
+        (243, 30),
+        (273, 31),
+        (304, 30),
+        (334, 31),
+    ];
+    for (month, (ahead, length)) in (1..).zip(months) {
+        let first = at((20_819 + ahead) * 86_400, 0);
+        let last = first + Duration::from_secs(length * 86_400 - 1);
+        assert_eq!(rfc3339(first), format!("2027-{month:02}-01T00:00:00.000Z"));
+        assert_eq!(
+            rfc3339(last),
+            format!("2027-{month:02}-{length}T23:59:59.000Z")
+        );
     }
 }
