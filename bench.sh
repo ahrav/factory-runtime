@@ -32,11 +32,20 @@ remove_tree() {
 # keep_trees marks the tree of the commit $1 as used now, and removes each other commit's tree
 # under bench/ of the cache but the TREES_KEPT - 1 used last, with its build and without crossing
 # a file system, and what a removal cut short left aside. A directory there whose name is no
-# commit's stays; a tree that does not go is named, and the run goes on.
+# commit's stays; a tree that does not go is named, and the run goes on. The listing is read by
+# whole names, and where it fails no tree is pruned.
 keep_trees() {
-    local name kept=1
+    local entry name kept=1 list entries=()
     touch -- "$CACHE/bench/$1"
-    while read -r _ name; do
+    list=$(mktemp) && find "$CACHE/bench" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\0' |
+        sort -zrn >"$list" && mapfile -t -d '' entries <"$list" || {
+        rm -f -- "$list"
+        echo "bench.sh: the trees in $CACHE/bench were not pruned" >&2
+        return 0
+    }
+    rm -f -- "$list"
+    for entry in "${entries[@]}"; do
+        name=${entry#* }
         if [[ $name == .gone.* ]]; then
             rm -rf --one-file-system -- "$CACHE/bench/$name" 2>/dev/null || true
             continue
@@ -48,7 +57,7 @@ keep_trees() {
             remove_tree "$name" ||
                 echo "bench.sh: the tree of $name in $CACHE/bench was not removed" >&2
         fi
-    done < <(find "$CACHE/bench" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' | sort -rn)
+    done
 }
 
 # The caller's relative paths are read against the caller's directory, before the cd, and
@@ -87,6 +96,9 @@ if [ "${1:-}" = --against ]; then
         partial=$(mktemp -d "$tree.XXXXXX")
         trap 'rm -rf -- "$partial"' EXIT
         git archive "$commit" | tar -x -C "$partial"
+        # A path of the revision's own where the mark goes would be overwritten, or followed.
+        [ ! -e "$partial/$MARK" ] && [ ! -L "$partial/$MARK" ] ||
+            fail "the revision $revision ($commit) holds the path $MARK"
         printf '%s\n' "$commit" >"$partial/$MARK"
         # A run beside this one may have laid the tree first; its tree stands.
         mv -T -- "$partial" "$tree" 2>/dev/null || [ -d "$tree" ] ||

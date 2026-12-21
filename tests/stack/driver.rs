@@ -57,7 +57,7 @@ pub(super) async fn idle(case: &Case, id: &str, until: Instant) {
 
 /// Waits until the worker holds no task, by [`idle`], then stops the worker by SIGTERM and waits
 /// for its end. The case fails where either comes behind `until`.
-async fn stop_idle_worker(case: &mut Case, id: &str, until: Instant) {
+pub(super) async fn stop_idle_worker(case: &mut Case, id: &str, until: Instant) {
     idle(case, id, until).await;
     let mut worker = case.worker.take().expect("the case's worker");
     worker.terminate();

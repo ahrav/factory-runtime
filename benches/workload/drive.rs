@@ -284,7 +284,7 @@ impl Owner {
                         let (client, id, name) = (client.clone(), due.id.clone(), due.name.clone());
                         let failing = failing.clone();
                         let answer = tokio::spawn(async move {
-                            let sent = workflow::answer(&client, &id, name.clone()).await;
+                            let sent = workflow::answer(&client, &id, name.clone(), None).await;
                             if let Some(why) = answer_failed(&id, &name, &sent) {
                                 let mut failed = failing.lock().expect("the owner's failure");
                                 failed.get_or_insert(why);
@@ -563,11 +563,11 @@ impl Driver {
                 .join(format!("{id}.md"));
             (name.to_owned(), path)
         };
+        let pair = request
+            .pair()
+            .ok_or_else(|| fault("its request names no pair".to_owned()))?;
         Ok(Prepared {
-            instructions: [
-                instruction(request.owner()),
-                instruction(request.successor()),
-            ],
+            instructions: [instruction(&pair.owner), instruction(&pair.successor)],
             after,
             update: Update {
                 id: id.to_owned(),
@@ -830,12 +830,26 @@ pub fn closed(events: &[HistoryEvent]) -> bool {
 }
 
 /// Whether the history holds no timer that fired and no activity scheduled behind `from` and at
-/// or ahead of `to`: the workflow waited, as it does on an answer, over that time.
+/// or ahead of `to`: the workflow waited, as it does on an answer, over that time. The owner's
+/// assignment, the history's first scheduling of an assignment, laid the instruction whose
+/// appearance is `from`, so its scheduling is ahead of the window whatever its stamp reads: a
+/// file's change time is the kernel's coarse clock, which can stand up to a tick ahead of the
+/// server's stamp of that scheduling. A history with no assignment scheduled is not quiet.
 pub fn quiet(events: &[HistoryEvent], from: SystemTime, to: SystemTime) -> bool {
+    let assign = ActivityDefinition::name(&Activities::assign);
+    let owners = events.iter().find(|event| {
+        matches!(&event.attributes,
+            Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled))
+            if scheduled.activity_type.as_ref().is_some_and(|kind| kind.name == assign))
+    });
+    let Some(owners) = owners else {
+        return false;
+    };
     !events.iter().any(|event| {
         let kind = event.event_type();
         let inside = at(event).is_some_and(|t| t > from && t <= to);
         inside
+            && event.event_id != owners.event_id
             && matches!(
                 kind,
                 EventType::TimerFired | EventType::ActivityTaskScheduled
@@ -912,16 +926,28 @@ pub fn ended_by_kill(status: ExitStatus) -> bool {
     status.signal() == Some(rustix::process::Signal::KILL.as_raw())
 }
 
-/// An update's times from its history: its acceptance, its workflow tasks and its reply.
+/// An update's times from its history: its acceptance, its workflow tasks, those of them a
+/// worker completed, and its reply.
 pub fn times(events: &[HistoryEvent]) -> Option<Times> {
     let of = |kind| {
         events
             .iter()
             .filter(move |event| event.event_type() == kind)
     };
+    let done: Vec<i64> = (events.iter())
+        .filter_map(|event| match &event.attributes {
+            Some(Attributes::WorkflowTaskCompletedEventAttributes(d)) => Some(d.started_event_id),
+            _ => None,
+        })
+        .collect();
+    let completed_tasks = of(EventType::WorkflowTaskStarted)
+        .filter(|event| done.contains(&event.event_id))
+        .filter_map(at)
+        .collect();
     Some(Times {
         accepted: of(EventType::WorkflowExecutionStarted).find_map(at)?,
         tasks: of(EventType::WorkflowTaskStarted).filter_map(at).collect(),
+        completed_tasks,
         replied: completed(events, ActivityDefinition::name(&Activities::reply)),
     })
 }

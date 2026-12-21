@@ -88,6 +88,7 @@ fn times(update: &Update, queue_ms: u64, latency_ms: u64) -> Times {
     Times {
         accepted,
         tasks: vec![accepted + ms(queue_ms), accepted + ms(latency_ms - 1)],
+        completed_tasks: vec![accepted + ms(queue_ms), accepted + ms(latency_ms - 1)],
         replied: Some(written(update)),
     }
 }
@@ -193,6 +194,7 @@ fn faulted(outcome: Option<Outcome>, held: usize) -> Fault {
         update.times = Some(Times {
             accepted: now,
             tasks: vec![now],
+            completed_tasks: vec![now],
             replied: Some(now),
         });
     }
@@ -303,6 +305,7 @@ fn a_recovery_reads_its_times_from_the_kill_and_needs_its_open_updates_completed
     done.times = Some(Times {
         accepted: kill - s(2),
         tasks: vec![kill - s(1), kill + s(2)],
+        completed_tasks: vec![kill - s(1), kill + s(2)],
         replied: Some(written(&done)),
     });
     let mut later = update(&dir, "u-2", Some(Outcome::Completed), 1);
@@ -310,6 +313,7 @@ fn a_recovery_reads_its_times_from_the_kill_and_needs_its_open_updates_completed
     later.times = Some(Times {
         accepted: kill - s(1),
         tasks: vec![kill + s(3)],
+        completed_tasks: vec![kill + s(3)],
         replied: Some(written(&later)),
     });
     let mut failed = update(&dir, "u-3", Some(Outcome::Failed(Stage::Application)), 0);
@@ -321,6 +325,7 @@ fn a_recovery_reads_its_times_from_the_kill_and_needs_its_open_updates_completed
     closed.times = Some(Times {
         accepted: kill - s(3),
         tasks: vec![kill - s(2), kill + s(1)],
+        completed_tasks: vec![kill - s(2), kill + s(1)],
         replied: Some(kill - s(1)),
     });
     let window = Window {
@@ -481,6 +486,7 @@ fn a_start_accepted_past_the_bound_behind_its_moment_makes_the_run_invalid() {
                 one.times = Some(Times {
                     accepted,
                     tasks: vec![accepted],
+                    completed_tasks: vec![accepted],
                     replied: Some(accepted),
                 });
                 one
@@ -902,6 +908,7 @@ fn a_census_that_a_reap_cuts_across_gives_no_cpu_time() {
         ticks,
         children_ticks,
         started: 1,
+        flags: 0,
     };
     let table = |stats: &[(u32, meter::Stat)]| stats.iter().copied().collect::<HashMap<_, _>>();
     let roots = [10, 20, 30];
@@ -952,6 +959,32 @@ fn a_member_whose_memory_does_not_read_leaves_the_group_with_no_memory_figure() 
         fault.0.starts_with("the memory of process 7 does not read"),
         "{fault}"
     );
+}
+
+/// In the worker's group a member other than its root that bears the kernel's mark of a process
+/// created and not yet executing a program, 0x40 in its flags word, is left out of the memory
+/// sum, as a child the worker spawned shares its address space until its exec; in another group
+/// the mark keeps its member, as a database server process forked with an address space of its
+/// own. From a made process directory: the worker 1 of 100 KiB with a marked child 2 of 100 KiB
+/// and a child 3 of 30 KiB without the mark sums 130, and the server 4 of 50 KiB with a marked
+/// child 5 of 7 KiB sums 57. Rejects a sum over every member, which reads 230 for the worker,
+/// and one that leaves the mark out in every group, which reads 50 for the server.
+#[test]
+fn a_child_of_the_worker_that_has_not_executed_is_left_out_of_its_memory() {
+    let dir = TempDir::new();
+    let process = |pid: u32, parent: u32, flags: u64, kib: u64| {
+        let at = dir.path().join(pid.to_string());
+        fs::create_dir(&at).expect("a process's directory");
+        let stat = format!("{pid} (p) S {parent} 0 0 0 -1 {flags} 0 0 0 0 0 0 0 0 20 0 1 0 9\n");
+        fs::write(at.join("stat"), stat).expect("its record");
+        fs::write(at.join("smaps_rollup"), format!("Pss: {kib} kB\n")).expect("its memory");
+    };
+    process(1, 0, 0x400100, 100);
+    process(2, 1, 0x400140, 100);
+    process(3, 1, 0x400100, 30);
+    process(4, 0, 0x400100, 50);
+    process(5, 4, 0x400040, 7);
+    assert_eq!(meter::pss_kib(dir.path(), [1, 4, 9]), Ok([130, 57, 0]));
 }
 
 /// Whether this process runs the test `test` alone. Where it does not, it runs the test in a
@@ -1107,6 +1140,7 @@ fn a_processs_record_is_read_whatever_bytes_its_name_holds() {
         ticks: 11,
         children_ticks: 15,
         started: 999,
+        flags: 4194560,
     };
     assert_eq!(table.get(&42), Some(&expected));
     assert_eq!(table.len(), 1);
@@ -1211,14 +1245,19 @@ fn a_meters_window_ends_at_its_end_and_not_at_its_finish() {
 
 /// The warm update's workflow has closed where its history records the close, and not at its
 /// reply's completion; and the idle window is quiet where no timer fired and no activity was
-/// scheduled inside it, as the duty deadline's handoff to the successor does. Rejects a warm
-/// update taken as done at its result, whose workflow's last task still runs into the readings,
-/// and an idle window that a handoff falls inside and is read all the same.
+/// scheduled inside it, as the duty deadline's handoff to the successor does, the owner's
+/// assignment that laid the instruction aside. Rejects a warm update taken as done at its
+/// result, whose workflow's last task still runs into the readings, an idle window that a
+/// handoff falls inside and is read all the same, and one refused for the owner's assignment
+/// where the instruction's coarse change time reads ahead of its scheduling.
 #[test]
 fn a_workflow_closes_at_its_close_and_an_idle_window_holds_no_timer_or_activity() {
+    use temporalio_common::protos::temporal::api::common::v1::ActivityType;
     use temporalio_common::protos::temporal::api::enums::v1::EventType::{self, *};
-    use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
+    use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
+    use temporalio_common::protos::temporal::api::history::v1::*;
     let t = |s: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 + s);
+    // Each activity scheduled is an assignment, by the name the stack records.
     let history = |kinds: &[(EventType, u64)]| -> Vec<HistoryEvent> {
         (1..)
             .zip(kinds)
@@ -1226,6 +1265,16 @@ fn a_workflow_closes_at_its_close_and_an_idle_window_holds_no_timer_or_activity(
                 event_id,
                 event_time: Some(t(*s).into()),
                 event_type: *kind as i32,
+                attributes: (*kind == ActivityTaskScheduled).then(|| {
+                    Attributes::ActivityTaskScheduledEventAttributes(
+                        ActivityTaskScheduledEventAttributes {
+                            activity_type: Some(ActivityType {
+                                name: "Activities::assign".into(),
+                            }),
+                            ..Default::default()
+                        },
+                    )
+                }),
                 ..Default::default()
             })
             .collect()
@@ -1273,6 +1322,22 @@ fn a_workflow_closes_at_its_close_and_an_idle_window_holds_no_timer_or_activity(
             "{kind:?} behind the window"
         );
     }
+    // The instruction's change time, on the kernel's coarse clock, reads 5 ms ahead of the
+    // server's stamp of the owner's assignment that laid it: the window is quiet all the same,
+    // and a successor's assignment or a timer inside it still is not.
+    let mut coarse = history(&waiting);
+    coarse[2].event_time = Some((t(2) + Duration::from_millis(5)).into());
+    assert!(drive::quiet(&coarse, t(2), t(62)), "the owner's assignment");
+    for (kind, s) in [(TimerFired, 22), (ActivityTaskScheduled, 22)] {
+        let mut handoff = history(&[&waiting[..], &[(kind, s)]].concat());
+        handoff[2].event_time = coarse[2].event_time;
+        let inside = !drive::quiet(&handoff, t(2), t(62));
+        assert!(inside, "{kind:?} behind the owner's assignment");
+    }
+    // A history that schedules no assignment does not show the owner's, so it is not quiet.
+    let mut other = history(&waiting);
+    other[2].attributes = None;
+    assert!(!drive::quiet(&other, t(2), t(62)), "no assignment");
 }
 
 /// An activity stands open at a moment where the history schedules it by then and completes it
@@ -1463,6 +1528,95 @@ fn an_updates_times_are_read_from_its_history_as_the_stack_records_it() {
     let cut = drive::times(&events[..30]).expect("the times of a history cut");
     assert_eq!(cut.replied, None);
     assert_eq!(drive::times(&events[1..]), None);
+}
+
+/// A recovery's first task is the first task behind the kill that a worker completed, as its
+/// update's history names it by its start's id. An update open at the kill has a task started
+/// 1 s behind it that timed out, as one the server handed to the killed worker's poll ahead of
+/// its drop does, and one started 2 s behind it that a worker completed: they give 2 s. The
+/// same history with the completed task taken out holds no task behind the kill that a worker
+/// completed, and is refused. Rejects a first task read over every task started, which reads
+/// 1 s and gives the second history a figure.
+#[test]
+fn a_recoverys_first_task_is_the_first_behind_the_kill_that_a_worker_completed() {
+    use temporalio_common::protos::temporal::api::common::v1::ActivityType;
+    use temporalio_common::protos::temporal::api::enums::v1::EventType::{self, *};
+    use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
+    use temporalio_common::protos::temporal::api::history::v1::*;
+    let dir = TempDir::new();
+    let open = update(&dir, "u-1", Some(Outcome::Completed), 1);
+    let s = Duration::from_secs;
+    // The history's first moment, a second ahead of the kill; its result appears 4 s behind.
+    let base = written(&open) - s(4);
+    let kill = base + s(1);
+    let reply =
+        Attributes::ActivityTaskScheduledEventAttributes(ActivityTaskScheduledEventAttributes {
+            activity_type: Some(ActivityType {
+                name: "Activities::reply".into(),
+            }),
+            ..Default::default()
+        });
+    let replied =
+        Attributes::ActivityTaskCompletedEventAttributes(ActivityTaskCompletedEventAttributes {
+            scheduled_event_id: 6,
+            ..Default::default()
+        });
+    let task_done =
+        Attributes::WorkflowTaskCompletedEventAttributes(WorkflowTaskCompletedEventAttributes {
+            started_event_id: 4,
+            ..Default::default()
+        });
+    // Each event's type, its moment in ms behind the first, and its attributes; its id is its
+    // place, from 1.
+    let recorded: [(EventType, u64, Option<Attributes>); 7] = [
+        (WorkflowExecutionStarted, 0, None),
+        (WorkflowTaskStarted, 2_000, None),
+        (WorkflowTaskTimedOut, 2_500, None),
+        (WorkflowTaskStarted, 3_000, None),
+        (WorkflowTaskCompleted, 3_100, Some(task_done)),
+        (ActivityTaskScheduled, 3_100, Some(reply)),
+        (ActivityTaskCompleted, 4_000, Some(replied)),
+    ];
+    let events: Vec<HistoryEvent> = (1..)
+        .zip(recorded)
+        .map(|(event_id, (kind, ms, attributes))| HistoryEvent {
+            event_id,
+            event_time: Some((base + Duration::from_millis(ms)).into()),
+            event_type: kind as i32,
+            attributes,
+            ..Default::default()
+        })
+        .collect();
+    let run = |events: &[HistoryEvent]| {
+        let mut open = open.clone();
+        open.times = drive::times(events);
+        let window = Window {
+            start: kill - s(10),
+            end: kill,
+        };
+        line(&Run {
+            parameters: json!({}),
+            kind: Kind::Recovery {
+                window,
+                kill,
+                open: vec![0],
+            },
+            updates: vec![open],
+            figures: Map::new(),
+        })
+    };
+    let read = run(&events).expect("a recovery with a task completed behind the kill");
+    let read: Value = serde_json::from_str(&read).expect("the line is JSON");
+    assert_eq!(read["figures"]["recovery_first_task_s"], 2.0);
+    let timed_out: Vec<HistoryEvent> = (events.iter())
+        .filter(|event| ![4, 5].contains(&event.event_id))
+        .cloned()
+        .collect();
+    let fault = run(&timed_out).expect_err("no task behind the kill completed");
+    assert_eq!(
+        fault.0,
+        "no workflow task started behind the kill was completed"
+    );
 }
 
 /// An update's request is the example's with its id, its deadlines moved, and its target and
@@ -1935,6 +2089,73 @@ fn bench_sh_runs_no_tree_that_stands_in_part() {
     );
 }
 
+/// `./bench.sh --against` refuses a revision whose tree holds the path of the mark, as a file
+/// or as a link: the mark would overwrite a file of the tree, which then differs from its
+/// commit, or write through a link outside the tree. Each refusal names the revision and the
+/// path, leaves the link's target as it was, and leaves nothing under `bench/` of the cache.
+/// Rejects a script that writes the mark over what the revision holds at its path.
+#[test]
+fn bench_sh_refuses_a_revision_that_holds_the_path_of_the_mark() {
+    let git = "\"rev-parse --verify\") rev=${4%%^*}; printf '%040d\\n' 0 | tr 0 \"${rev#v}\" ;;\n\
+               \"cat-file -e\") exit 0 ;;\n\
+               \"archive \"*) tar -c -C \"$STAND_IN/source\" . ;;";
+    let bench = Bench::new(git);
+    let (at, trees) = (&bench.at, bench.at.join("cache/bench"));
+    fs::create_dir(at.join("source")).expect("the commits' tree");
+    fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
+    fs::write(at.join("outside"), "as it was\n").expect("a file outside the tree");
+    let mark = at.join("source/.bench-laid");
+    fs::write(&mark, "a file of the commit\n").expect("a file at the mark's path");
+    for digit in [1u32, 2] {
+        if digit == 2 {
+            fs::remove_file(&mark).expect("the file at the mark's path goes");
+            std::os::unix::fs::symlink(at.join("outside"), &mark).expect("a link out");
+        }
+        let commit = digit.to_string().repeat(40);
+        let (status, errors, _) = bench.run(&["--against", &format!("v{digit}"), "--runs", "1"]);
+        let refusal =
+            format!("bench.sh: the revision v{digit} ({commit}) holds the path .bench-laid\n");
+        assert_eq!((status, errors), (Some(1), refusal), "against v{digit}");
+        let standing: Vec<_> = fs::read_dir(&trees).expect("the trees").collect();
+        assert!(standing.is_empty(), "against v{digit}: {standing:?}");
+    }
+    let outside = fs::read_to_string(at.join("outside")).expect("the link's target");
+    assert_eq!(
+        outside, "as it was\n",
+        "the mark was written through the link"
+    );
+}
+
+/// `./bench.sh --against` reads the listing of `bench/` by whole names. A directory there whose
+/// name holds a line break ahead of `0 ` and the 40 hex digits of v1's commit, as a listing by
+/// lines reads a tree of v1 used at the epoch's start, is no commit's and stays, and the trees of
+/// v1, v2 and v3 the rule keeps stay with it. Rejects a pruning that reads the listing by lines,
+/// under which v1's tree goes.
+#[test]
+fn bench_sh_prunes_by_whole_names_that_hold_a_line_break() {
+    let git = "\"rev-parse --verify\") rev=${4%%^*}; printf '%040d\\n' 0 | tr 0 \"${rev#v}\" ;;\n\
+               \"cat-file -e\") exit 0 ;;\n\
+               \"archive \"*) tar -c -C \"$STAND_IN/source\" . ;;";
+    let bench = Bench::new(git);
+    let (at, trees) = (&bench.at, bench.at.join("cache/bench"));
+    fs::create_dir(at.join("source")).expect("the commits' tree");
+    fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
+    let commit = |digit: u32| digit.to_string().repeat(40);
+    let stray = format!("stray\n0 {}", commit(1));
+    for digit in 1..=3 {
+        let (status, errors, _) = bench.run(&["--against", &format!("v{digit}"), "--runs", "1"]);
+        assert_eq!((status, errors.as_str()), (Some(0), ""), "against v{digit}");
+        set_time(&trees.join(commit(digit)), 1_000 * u64::from(digit));
+        if digit == 2 {
+            fs::create_dir(trees.join(&stray)).expect("a name with a line break");
+            set_time(&trees.join(&stray), 500);
+        }
+    }
+    for name in [commit(1), commit(2), commit(3), stray] {
+        assert!(trees.join(&name).is_dir(), "{name:?} was removed");
+    }
+}
+
 /// Sets the modification time of the directory `dir`, in seconds of the epoch.
 fn set_time(dir: &Path, seconds: u64) {
     let at = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
@@ -2118,6 +2339,36 @@ async fn five_updates_at_once_complete_with_their_lines_once() {
     left.retain(works_in_it);
     assert_eq!(left, [0u32; 0], "processes of the run run on");
     assert!(!dir.exists(), "the run's directory stands");
+}
+
+/// A request that names no `owner` and `successor` ends the run with the fault that names its
+/// update, the warm one laid first, and starts no update. Rejects a driver that starts it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_request_that_names_no_pair_ends_the_run_and_starts_no_update() {
+    use factory_runtime::workflow::DashboardUpdate;
+    use temporalio_client::{errors::WorkflowInteractionError as Error, WorkflowDescribeOptions};
+    let mut target = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
+    target.namespace = format!("{}-no-pair-{}", target.namespace, std::process::id());
+    let (dir, shipped) = (TempDir::new(), common::example(""));
+    let example = dir.path().join("example");
+    drive::copy_example(&shipped, &example).expect("the copy");
+    let text = fs::read_to_string(example.join("request.json")).expect("read");
+    let mut request: Value = serde_json::from_str(&text).expect("the request is JSON");
+    let fields = request.as_object_mut().expect("an object");
+    assert!(fields.remove("owner").is_some() && fields.remove("successor").is_some());
+    dir.write("example/request.json", &request.to_string());
+    let zero = Duration::ZERO;
+    #[rustfmt::skip]
+    let arrivals = drive::Arrivals { count: 1, interval: zero, window: zero, answer: zero };
+    let ran = drive::load(&target.namespace, &example, &arrivals, None, json!({})).await;
+    let fault = ran.expect_err("a run of a request with no pair").0;
+    assert_eq!(fault, "update warm: its request names no pair");
+    let client = target.connect().await.expect("a client");
+    let handle = client.get_workflow_handle::<DashboardUpdate>("warm");
+    let described = handle.describe(WorkflowDescribeOptions::default()).await;
+    let not_found = matches!(described.err(), Some(Error::NotFound(_)));
+    assert!(not_found, "an update started");
 }
 
 /// Where a file system stands mounted below the run's work directory, its drop leaves the file

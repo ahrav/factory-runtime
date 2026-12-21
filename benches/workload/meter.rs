@@ -62,6 +62,8 @@ pub struct Stat {
     pub children_ticks: u64,
     /// The start time, in ticks behind the host's boot.
     pub started: u64,
+    /// The kernel's flags word of the process.
+    pub flags: u64,
 }
 
 /// Reads a `stat` record. The command's name, the second field, stands in parentheses and holds
@@ -71,8 +73,9 @@ pub struct Stat {
 pub fn parse_stat(record: &[u8]) -> Option<Stat> {
     let close = record.iter().rposition(|byte| *byte == b')')?;
     let rest = std::str::from_utf8(&record[close + 1..]).ok()?;
-    // The fields from the state on: the parent's id is the second, utime, stime, cutime and
-    // cstime the twelfth to the fifteenth, the start time the twentieth.
+    // The fields from the state on: the parent's id is the second, the flags word the seventh,
+    // utime, stime, cutime and cstime the twelfth to the fifteenth, the start time the
+    // twentieth.
     let fields: Vec<&str> = rest.split_whitespace().collect();
     let number = |at: usize| fields.get(at)?.parse::<u64>().ok();
     Some(Stat {
@@ -80,6 +83,7 @@ pub fn parse_stat(record: &[u8]) -> Option<Stat> {
         ticks: number(11)? + number(12)?,
         children_ticks: number(13)? + number(14)?,
         started: number(19)?,
+        flags: number(6)?,
     })
 }
 
@@ -242,14 +246,26 @@ pub fn pss_of(root: &Path, pid: u32) -> Result<u64, Fault> {
     kib.ok_or_else(|| Fault(format!("the memory of process {pid} states no size")))
 }
 
-/// The summed proportional set size of each group in KiB, every member read; a fault where a
-/// member's does not read.
-fn pss_kib(roots: [u32; 3]) -> Result<[u64; 3], Fault> {
-    let table = processes()?;
+/// The kernel's mark in a process's flags word of a process created that has not executed a
+/// program, `PF_FORKNOEXEC`.
+const FORK_NO_EXEC: u64 = 0x40;
+
+/// The summed proportional set size of each group in KiB, from the process directory `root`,
+/// every member read; a fault where a member's does not read. In the worker's group, the first,
+/// a member other than its root that bears [`FORK_NO_EXEC`] is left out: the worker starts each
+/// command by `posix_spawn`, whose child shares the worker's address space until its exec and
+/// states the worker's memory a second time. The database's server processes are forked, never
+/// execute and each has an address space of its own, so the other groups keep every member.
+pub fn pss_kib(root: &Path, roots: [u32; 3]) -> Result<[u64; 3], Fault> {
+    let table = processes_at(root)?;
     let mut kib = [0; 3];
-    for (at, root) in roots.into_iter().enumerate() {
-        for pid in members(&table, root) {
-            kib[at] += pss_of(Path::new("/proc"), pid)?;
+    for (at, group) in roots.into_iter().enumerate() {
+        for pid in members(&table, group) {
+            let unexecuted = table[&pid].flags & FORK_NO_EXEC != 0;
+            if at == 0 && pid != group && unexecuted {
+                continue;
+            }
+            kib[at] += pss_of(root, pid)?;
         }
     }
     Ok(kib)
@@ -306,7 +322,7 @@ impl Meter {
                     ));
                 }
                 if Instant::now() >= sample {
-                    for (peak, now) in peak.iter_mut().zip(pss_kib(roots)?) {
+                    for (peak, now) in peak.iter_mut().zip(pss_kib(Path::new("/proc"), roots)?) {
                         *peak = (*peak).max(now);
                     }
                     sample += Duration::from_secs(1);

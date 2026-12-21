@@ -85,9 +85,13 @@ or sets another.
   its instruction's with no answer sent, so every update open at the kill is open in its
   assignment and no activity is open on the worker; then the worker is killed by its process
   id, the next one starts at once, and the owner answers again. The run reads the times from
-  the kill to the first workflow task started behind it and to the last result of the updates
-  open at the kill, each of which must end `completed` with its line once. The report states
-  how many stood open, and a run with none open is invalid. So is a run whose worker had ended
+  the kill to the first workflow task started behind it that a worker completed, as the
+  update's history names it by its start, and to the last result of the updates open at the
+  kill, each of which must end `completed` with its line once. A task the server handed to the
+  killed worker's poll in the moment ahead of the poll's drop is stamped behind the kill and
+  times out, so it does not count, and a run with no task behind the kill that a worker
+  completed is invalid. The report states how many stood open, and a run with none open is
+  invalid. So is a run whose worker had ended
   ahead of its kill, or ended by another cause than the kill, and one in which the history of
   any update, one with its reply or its result as well, shows an activity open at the kill: a
   retried activity counts open until the start-to-close timeout behind its last attempt's
@@ -134,12 +138,16 @@ moment the run sees the last result, whatever the starts' replies do, and also f
 completion, that is each `completed` update; in `idle` over the window, from the run's sight of
 the instruction, which must come within 50 ms of its appearance, to the window's end. A timer
 that fires or an activity scheduled inside the idle window, as a duty deadline shorter than the
-instruction's latency gives, makes the run invalid.
+instruction's latency gives, makes the run invalid; the owner's assignment, which laid the
+instruction, is ahead of the window whatever its stamp reads, since a file's change time is the
+kernel's coarse clock and can stand up to a tick ahead of the server's stamp of it.
 Each reading of it comes from a census of `/proc` that the census behind it agrees with, each
 member standing in both with the same time of its reaped children, so a process reaped while
 the census reads is counted once; where no pair agrees within 100 censuses the run has no
 figure. Memory is the peak of the group's summed proportional set size, sampled each second,
-every member's read: a member whose record does not read leaves the run with no figure. One stack
+every member's read: a member whose record does not read leaves the run with no figure. A child
+of the worker that has not yet executed its program, which shares the worker's address space
+until then, is not counted in a memory sample. One stack
 serves every run of a command, so a report states the order of its runs.
 
 ## The report
@@ -192,7 +200,8 @@ reference workload on a host of 16 cores, as working values.
 - Peak memory: 64 MiB for the worker, 1,024 MiB for the server, 512 MiB for the database.
 - CPU time over the idle window of 60 seconds: 0.1 s for the worker, 2 s for the server, 0.5 s
   for the database.
-- Recovery: 3 seconds to the first workflow task behind the kill, 4 seconds to the last result.
+- Recovery: 3 seconds to the first workflow task behind the kill that a worker completed, 4
+  seconds to the last result.
 
 ## The ladder
 
