@@ -83,9 +83,10 @@ where the runtime expects its directory; a name neither the owner's nor the succ
 program that does not stand or may not be run, with its reason in the attempt's `output.log`;
 and an applier that started and did not pass, which fails the update at `application`, also
 where it passed and a sync of its evidence failed. A verifier that ends above status 0 with
-evidence judges no, and the verification fails at the third run whose attempt directory holds
-evidence: the runner keeps no other mark of a judgement, so a run stopped at its limit behind
-its evidence, and one that passed and whose syncs failed, count among the three. Where the engine ends a stage's tries at its deadline, the deadline's timer ends the stage,
+evidence judges no, and the verification fails at its third judged no: the runner writes each
+run's exit code to `status` beside its evidence, and a run that passed, also one whose
+completion never reached the engine, and a run stopped at its limit, which has no `status`,
+count for nothing. Where the engine ends a stage's tries at its deadline, the deadline's timer ends the stage,
 so no refused write ends a stage early, and an owner's instruction refused to the duty's deadline
 hands the duty to the successor. The worker kills the process group of an applier or a verifier
 that reaches its 60 seconds, so a hung script holds the worker no longer; an applier stopped
@@ -103,7 +104,11 @@ disk the duty is outside a safe pause. Read in the engine's source and not run: 
 an earlier build started with an owner's or a successor's name of over 200 bytes does not replay
 on this build, whose reader refuses it; and a write ahead of an applier's start that hangs past
 its attempt's timeout of 70 seconds lets the engine start the next attempt, which finds no log
-and can start a second applier: each attempt starts at most one, and that case stays open.
+and can start a second applier: each attempt starts at most one, and that case stays open. An
+applier that passed and whose completion did not reach the engine, as where a sync of its
+evidence failed or its worker died behind its exit, fails the update at `application` over a
+target it changed, since the next attempt starts nothing over its log; reading the target ahead
+of a further application or a reply is issue #30's, and this limit stands until it lands.
 
 The worker runs every update that a client of its namespace starts, with the worker's own
 permissions and at the paths the request names, so its Temporal server admits trusted clients

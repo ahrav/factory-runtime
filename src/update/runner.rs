@@ -20,6 +20,8 @@ const ATTEMPT: &str = "attempt-";
 const INSTRUCTION: &str = "instruction.md";
 const EVIDENCE: &str = "evidence.md";
 const OUTPUT: &str = "output.log";
+/// The mark of a run that ended by itself: its exit code, or `signal`, behind the wait.
+pub(crate) const STATUS: &str = "status";
 
 /// How many of the process's last lines of output a failure carries.
 const OUTPUT_LINES: usize = 20;
@@ -125,7 +127,10 @@ impl std::error::Error for RunError {}
 /// directories stay after the run: bounding and removing them are the caller's. The runner
 /// creates `output.log` last ahead of the start: where the start fails for want of a resource
 /// it removes the log, and for any other cause it writes there the program's name and why, so
-/// a log that stands names an attempt whose command started or cannot start. The runner
+/// a log that stands names an attempt whose command started or cannot start. Behind the wait for
+/// a command that ended by itself, it writes the exit code, or `signal`, to `status` in the
+/// attempt directory, the mark by which a later run tells a judged run; a stopped run has none.
+/// The runner
 /// syncs none of the attempt's files or directories; making the evidence durable is the
 /// caller's as well, ahead of the return of the activity that reports it. The run
 /// passes where the process ends at status 0 and the evidence file holds text. The runner reads
@@ -202,6 +207,10 @@ pub fn run<S: AsRef<OsStr>>(
     if stopped {
         return Err(RunError::Stopped { limit });
     }
+    let code = status
+        .code()
+        .map_or("signal".to_owned(), |code| code.to_string());
+    fs::write(attempt.join(STATUS), format!("{code}\n")).map_err(RunError::Io)?;
     let evidence_written = holds_text(&evidence);
     if status.success() && evidence_written {
         Ok(evidence)
@@ -320,10 +329,11 @@ fn number(name: &OsStr) -> Option<u64> {
 }
 
 /// What one attempt directory holds of a run: its output log, which stands where a start was
-/// tried, and its evidence, where it holds text by the runner's judgement of a run.
+/// tried, and, where the run judged no, its evidence: the mark `status` reads an exit above 0,
+/// and the evidence holds text. A run the runner stopped has no mark.
 pub(crate) struct Attempt {
     pub log: Option<PathBuf>,
-    pub evidence: Option<PathBuf>,
+    pub judged: Option<PathBuf>,
 }
 
 /// The attempts of the runs in `dir`, in the order of their numbers; none where `dir` does not
@@ -350,8 +360,10 @@ pub(crate) fn attempts(dir: &Path) -> io::Result<Vec<Attempt>> {
             Err(error) if error.kind() == ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
-        let evidence = holds_text(&evidence).then_some(evidence);
-        found.push(Attempt { log, evidence });
+        let code = fs::read_to_string(attempt.join(STATUS)).ok();
+        let no = code.and_then(|code| code.trim().parse::<i32>().ok()) > Some(0);
+        let judged = (no && holds_text(&evidence)).then_some(evidence);
+        found.push(Attempt { log, judged });
     }
     Ok(found)
 }

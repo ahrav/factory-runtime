@@ -21,8 +21,10 @@
 //! a refusal of the request's rules, an entry that stands at a publication's name, a link where
 //! the runtime expects its directory, a command that cannot start, and an applier that started,
 //! so that one update starts its applier at most once. A system error on the runtime's own
-//! files, a start refused for want of a resource, and a verifier that wrote no evidence, which
-//! did not judge, are tried again; a verifier that judged no is run up to three times. Where the
+//! files, a start refused for want of a resource, and a verifier that did not judge no (it wrote
+//! no evidence, was stopped at its limit, or passed and its end did not reach the engine) are
+//! tried again; a verifier whose run's mark reads an exit above 0 beside its evidence judged no,
+//! and is run up to three times. Where the
 //! engine ends an activity's tries at its bound, the driver hands the record no end: the timer
 //! of that bound ends the stage or the owner's turn. An action that the record no longer names
 //! is left to run to its bound, and its end counts for nothing.
