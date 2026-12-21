@@ -535,8 +535,9 @@ async fn one_task_with_a_transfer_that_expects_the_handoffs_version() {
 /// stands at version 3 with `kai`, the task schedules the install of version 3 alone, and `kai`'s
 /// answer completes the update. Rejects a first task that also schedules the install its
 /// acceptance names, of version 2, which the record no longer names (panel finding C4). A run
-/// whose history does not show the transfer in the first task is reported and does not count,
-/// as in group 5: there the install of version 2 is the record's own.
+/// whose history does not show the transfer in the first task, which starts behind the duty's
+/// deadline and ahead of the request's, is reported on the error stream and passes with nothing
+/// more checked, as group 5's cases do: there the install of version 2 is the record's own.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_first_task_behind_the_handoff_installs_the_records_version_alone() {
@@ -566,7 +567,12 @@ async fn a_first_task_behind_the_handoff_installs_the_records_version_alone() {
     let accepted = (events.iter())
         .position(|e| e.event_type() == EventType::WorkflowExecutionUpdateAccepted)
         .expect("the transfer's acceptance");
-    if events[..accepted].iter().filter(|e| completed(e)).count() != 1 {
+    let first = (events.iter())
+        .find(|e| e.event_type() == EventType::WorkflowTaskStarted)
+        .map(time_of)
+        .expect("a started task");
+    let behind = first >= time_of(&events[0]) + duty && first < time_of(&events[0]) + deadline;
+    if events[..accepted].iter().filter(|e| completed(e)).count() != 1 || !behind {
         eprintln!("{id}: the history does not show the transfer in the first task");
         return;
     }
