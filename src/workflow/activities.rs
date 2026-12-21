@@ -77,7 +77,7 @@ impl Activities {
     }
 
     /// Returns what the verifier's evidence states, which a failure carries as well where the
-    /// verifier wrote evidence.
+    /// evidence is a regular file whose syncs passed.
     #[activity]
     pub fn verify(
         self: Arc<Self>,
@@ -134,16 +134,17 @@ fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatEr
     result.write(request.result())
 }
 
-/// `run_stage` runs `command` in the directory of `stage` under `runs/<id>` beside the result of
+/// `run_stage` runs `command` for the stage at `runs/<id>/<stage>` beside the result of
 /// `request`, and returns what `read` makes of the evidence; it includes that in the application
 /// failure's details only when `failure.evidence_written` is true. Wherever the command wrote
 /// evidence, it first syncs the evidence's content and then each directory from the attempt's up
 /// to the result's directory, and on up to the deepest directory that stood when the call began:
 /// a stage's end that names evidence stands behind those syncs. A sync that fails ends the call
 /// with a retryable failure whose message names the path and that carries no evidence. A run
-/// that wrote no evidence, ran to its limit or failed to run syncs nothing. The command runs for
-/// `ACTIVITY_TIMEOUT` at most: the runner stops it there, so the activity returns and frees its
-/// slot of the worker.
+/// that wrote no evidence, ran to its limit or failed to run syncs nothing. The command runs in
+/// the worker's working directory, and the stage's directory holds the attempt's files. The
+/// limit, `ACTIVITY_TIMEOUT`, bounds the command alone: the runner stops it there. The syncs
+/// behind the command have no bound of their own.
 ///
 /// When the evidence path is a symbolic link, `sync_evidence` returns a `FormatError::io` that
 /// names the evidence path.

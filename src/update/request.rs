@@ -269,7 +269,7 @@ impl Request {
         &self.result
     }
 
-    /// The result's directory, beside which the runtime lays its two trees.
+    /// The result's directory, in which the runtime lays its two trees.
     pub(crate) fn beside(&self) -> &Path {
         self.result.parent().unwrap_or(Path::new("/"))
     }

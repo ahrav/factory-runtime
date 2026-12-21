@@ -106,10 +106,12 @@ tell, so the files below it, the result among them, can be unreachable behind a 
 directory on the result's path that another update of the runtime makes while this one runs, by a
 laying, a stage or a result's writing, is open until that update's walk has ended with success,
 and an update that finds it standing cannot tell; so two requests that share a directory the
-runtime would have to make are covered only where the caller made it ahead of both. A
-caller that needs the promise makes the result's directory ahead of the request, and where it made
-a level of it, syncs that level's parent or lets one update end there first; the name of a
-directory that stood ahead of the update is the caller's.
+runtime would have to make are covered only where the caller made it, and synced its parent,
+ahead of both. A caller that needs the promise makes the result's directory ahead of the request
+and syncs the parent of each level it made, up to a directory whose name is durable already; no
+update of the runtime syncs the name of a directory that stood ahead of it, so an update that ends
+there does not stand in for that sync, and the name of a directory that stood ahead of the update
+is the caller's.
 
 The live step stays outstanding. A live update needs a dashboard of a running factory as its
 target, an applier and a verifier for that dashboard, and the adopting factory's grant of one live
