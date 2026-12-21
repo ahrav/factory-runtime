@@ -24,9 +24,10 @@ resolution of the address, `queued`; the holder's answer, `idle`; timers
 alone, `blocked`. A closed record has none, also while its reply is open. A
 record whose assignment keeps the resolution open has no holder yet and reads
 `queued`: the runtime's own step stands ahead of any holder's turn, as a laying
-does. `may_move` holds where the record is held, no answer counted and no task
-read the duty's own deadline. A duty's summary is made from its record and
-the count of its tells alone; it reads the address from the record's request.
+does. `may_move` holds where the record is held, no answer counted in its
+present assignment and no task read the duty's own deadline. A duty's summary
+is made from its record and the count of its tells alone; it reads the address
+from the record's request.
 
 An open install, the kind the transfer of authority added, reads `active`: an
 install is an action on the target. A record in the state `moving` whose
@@ -34,6 +35,16 @@ install's attempts are spent keeps timers alone and reads `blocked`.
 `may_move` is false in the state `moving`: a moving duty is not held. A duty
 that a transfer took over an open application is assigned anew, so it may
 move again once its install returns, where no task read its deadline.
+
+A close's install and a close's read, which the read ahead of a retry added,
+read `active`: each is an action on the target. The state `closing` reads its
+own word, ahead of `unassigned`, `moving` and `held`, and `may_move` is false
+in it: a closing duty is not held. An application or a verification that an
+answer made due, while the driver's step of its task has not started it,
+keeps the request's timer alone and reads `blocked`, as the first sentence
+that holds names it. The answer that counted ahead of a transfer over an open
+application stays named for the result, so `may_move` reads the open
+assignment rather than that name.
 
 **Reason:** the file is the one input of the budget, read by the one set of
 rules every file of the runtime is read by, and the four words are what the

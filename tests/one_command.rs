@@ -12,6 +12,7 @@ use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -52,54 +53,8 @@ const QUICK: [&str; 4] = ["stands", "ended", "orphan-term", "orphan-101"];
 const STAND_IN: &str = r#"#!/bin/sh
 name=$(basename "$0")
 echo "$name $*" >>"$STAND_IN_WORLD/calls"
-case "$name $*" in
-*" --version") echo "$name (PostgreSQL) $STAND_IN_MAJOR.0" ;;
-"initdb --show"*) echo "share_path=$STAND_IN_WORLD/share" >&2 ;;
-"initdb "*)
-    for arg; do
-        case $arg in --pwfile=*) password=$(cat "${arg#--pwfile=}") ;; esac
-    done
-    printf '%s\n' "$password" >>"$STAND_IN_WORLD/passwords"
-    if [ "$STAND_IN_CASE" = log ]; then
-        # A line of 1 MiB, then the password with 16,360 bytes behind it, and a failure: masked
-        # ahead of the cut, the second line is printed whole.
-        head -c 1048576 /dev/zero | tr '\0' x
-        echo
-        printf %s "$password"
-        head -c 16360 /dev/zero | tr '\0' x
-        echo
-        exit 1
-    fi
-    mkdir "$2" && : >"$2/postgresql.conf"
-    ;;
-"pg_ctl "*" start")
-    # The postmaster's stand-in works in the cluster's directory, leads a session of its own as
-    # the real one does, and outlives pg_ctl.
-    cd "$2" || exit
-    if [ "$STAND_IN_CASE" = pidlate ]; then
-        # It lays an empty record in its own session and writes its id there 2 s later, inside
-        # the cleanup's 5 s; the TERM, marked in the calls, reaches the command in between.
-        setsid sh -c ': >postmaster.pid; sleep 2; echo $$ >postmaster.pid; exec sleep 600' \
-            >/dev/null 2>&1 &
-        until [ -e postmaster.pid ]; do :; done
-        echo "the late record's TERM" >>"$STAND_IN_WORLD/calls"
-        kill -TERM "$PPID"
-    else
-        setsid sleep 600 >/dev/null 2>&1 &
-        echo $! >postmaster.pid
-    fi
-    ;;
-"pg_ctl "*" stop")
-    pid=$(head -n 1 "$2/postmaster.pid") && kill "$pid" && rm "$2/postmaster.pid"
-    # A postmaster that has ended and that no process has reaped works in no directory, where
-    # kill -0 finds it for as long as it stands unreaped.
-    while [ -d "/proc/$pid/cwd" ]; do sleep 0.05; done
-    ;;
-"cargo "*--list*) echo "a_stack_test: test" ;;
-"strace -V") echo "strace -- version 6.$([ "$STAND_IN_CASE" != older ] && echo 12 || echo 5)" ;;
-"strace "*) [ "$STAND_IN_CASE" != refused ] || exit 1 ;;
-"cargo clippy"*) [ "$STAND_IN_CASE" != check ] || exit 101 ;;
-"cargo "*--ignored*)
+# What a case makes go wrong on the stack, for the ignored tests and for a command in their place.
+on_the_stack() {
     echo "on $TEMPORAL_ADDRESS $TEMPORAL_NAMESPACE" >>"$STAND_IN_WORLD/calls"
     case $STAND_IN_CASE in
     test) exit 101 ;;
@@ -142,6 +97,75 @@ case "$name $*" in
         until read -r comm <"/proc/$!/comm" && [ "$comm" = sleep ]; do sleep 0.05; done
         ;;
     esac
+}
+case "$name $*" in
+*" --version") echo "$name (PostgreSQL) $STAND_IN_MAJOR.0" ;;
+"initdb --show"*) echo "share_path=$STAND_IN_WORLD/share" >&2 ;;
+"initdb "*)
+    for arg; do
+        case $arg in --pwfile=*) password=$(cat "${arg#--pwfile=}") ;; esac
+    done
+    printf '%s\n' "$password" >>"$STAND_IN_WORLD/passwords"
+    if [ "$STAND_IN_CASE" = log ]; then
+        # A line of 1 MiB, then the password with 16,360 bytes behind it, and a failure: masked
+        # ahead of the cut, the second line is printed whole.
+        head -c 1048576 /dev/zero | tr '\0' x
+        echo
+        printf %s "$password"
+        head -c 16360 /dev/zero | tr '\0' x
+        echo
+        exit 1
+    fi
+    mkdir "$2" && : >"$2/postgresql.conf"
+    ;;
+"pg_ctl "*" start")
+    # The postmaster's stand-in works in the cluster's directory, leads a session of its own as
+    # the real one does, and outlives pg_ctl.
+    cd "$2" || exit
+    if [ "$STAND_IN_CASE" = pidlate ]; then
+        # It lays an empty record in its own session and writes its id there 2 s later, inside
+        # the cleanup's 5 s; the TERM, marked in the calls, reaches the command in between.
+        setsid sh -c ': >postmaster.pid; sleep 2; echo $$ >postmaster.pid; exec sleep 600' \
+            >/dev/null 2>&1 &
+        until [ -e postmaster.pid ]; do :; done
+        echo "the late record's TERM" >>"$STAND_IN_WORLD/calls"
+        kill -TERM "$PPID"
+    else
+        setsid sleep 600 >/dev/null 2>&1 &
+        echo $! >postmaster.pid
+    fi
+    ;;
+"pg_ctl "*" stop")
+    # In the case teardown the stop fails and its postmaster runs on.
+    [ "$STAND_IN_CASE" != teardown ] || exit 1
+    pid=$(head -n 1 "$2/postmaster.pid") && kill "$pid" && rm "$2/postmaster.pid"
+    # A postmaster that has ended and that no process has reaped works in no directory, where
+    # kill -0 finds it for as long as it stands unreaped.
+    while [ -d "/proc/$pid/cwd" ]; do sleep 0.05; done
+    ;;
+"cargo "*--list*) echo "a_stack_test: test" ;;
+"strace -V") echo "strace -- version 6.$([ "$STAND_IN_CASE" != older ] && echo 12 || echo 5)" ;;
+"strace "*) [ "$STAND_IN_CASE" != refused ] || exit 1 ;;
+"cargo clippy"*) [ "$STAND_IN_CASE" != check ] || exit 101 ;;
+"cargo "*--exact*)
+    # The outage's case stops and starts the cluster by what its stage hands it, and marks the
+    # TMPDIR it runs in.
+    echo "the outage's TMPDIR $TMPDIR" >>"$STAND_IN_WORLD/calls"
+    pg_ctl -D "$STACK_CLUSTER" -m fast -w stop &&
+        pg_ctl -D "$STACK_CLUSTER" -l "$STACK_CLUSTER_LOG" -w -t 60 start
+    [ "$STAND_IN_CASE" != outage ] || exit 101
+    ;;
+"cargo "*--ignored*) on_the_stack ;;
+"cargo bench"*)
+    # A command in the place of the ignored tests records what the script handed it, and leaves
+    # a file of its own in its temporary directory.
+    echo "handed $FACTORY_RUNTIME_SERVER_PID $FACTORY_RUNTIME_CLUSTER $TMPDIR, where the server" \
+        "is $(cat "$STAND_IN_WORLD/server.pid")" >>"$STAND_IN_WORLD/calls"
+    : >"$TMPDIR/a-file-of-the-command"
+    # In the case mount it leaves a file system mounted below that directory, with a file in it.
+    [ "$STAND_IN_CASE" != mount ] ||
+        { mkdir "$TMPDIR/m" && mount -t tmpfs t "$TMPDIR/m" && : >"$TMPDIR/m/f"; }
+    on_the_stack
     ;;
 "cargo test"*)
     if [ "$STAND_IN_CASE" = testdir ]; then
@@ -564,7 +588,7 @@ impl World {
     /// starts no command. The command stays in the test's process group, so that a
     /// `./check.sh` that runs these tests and is interrupted stops this command with its own
     /// jobs. The words of `given` are the command's arguments: none for the gate, `stack` for
-    /// the stack alone.
+    /// the stack alone, else the command it runs in the place of the ignored tests.
     fn start(&self, case: &str, trace: bool, given: &[&str]) -> Child {
         let stdout = File::create(self.dir.join("stdout")).expect("the standard output's file");
         let output = File::create(self.dir.join("output")).expect("the output's file");
@@ -577,7 +601,8 @@ impl World {
             }
             None => path,
         };
-        let mut command = Command::new("sh");
+        let mut command = Command::new(if case == "mount" { "unshare" } else { "sh" });
+        command.args(IN_A_NAMESPACE.iter().filter(|_| case == "mount"));
         let exec = r#"echo $$ >"$STAND_IN_WORLD/command.pid" && exec bash "$@""#;
         command.args(["-c", exec, "sh"]);
         if trace {
@@ -883,6 +908,47 @@ fn a_passing_run_ends_at_0_with_the_ignored_tests_run_and_leaves_nothing() {
     left_nothing("pass", &run, 1);
 }
 
+/// The outage's stage on a passing run: behind the ignored tests the command starts one case by
+/// its exact name, which a test of `tests/stack/outage.rs` bears, and hands it the cluster's
+/// directory and the log of its start. The case's stand-in stops the cluster and starts it by
+/// them, in the words of the command's own start, and the cleanup stops the cluster that the
+/// case started. It runs in the tests' own TMPDIR, the command's `factory-runtime-tests.` entry
+/// under the caller's, which the cleanup removes. Rejects a stage that names no case of the
+/// tree, which passes with no test run, one that hands on nothing or another cluster, and one
+/// that runs in the caller's TMPDIR.
+#[test]
+fn the_outage_stage_runs_its_one_case_behind_the_ignored_tests_on_the_commands_cluster() {
+    let run = run("stage", false);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    let case = "an_outage_of_the_database_over_an_ending_applier_is_read_and_completes_once";
+    let cases = include_str!("stack/outage.rs");
+    assert!(cases.contains(&format!("async fn {case}(")), "no {case}");
+    let stage = format!(
+        "on 127.0.0.1:{} factory-runtime-check\n\
+         cargo test --workspace --all-features --locked --test stack_update -- --ignored --exact \
+         --show-output outage::{case}\n",
+        run.base + 1
+    );
+    assert!(run.calls.contains(&stage), "{}", run.calls);
+    let mark = "the outage's TMPDIR ";
+    let marked = run.calls.lines().find_map(|l| l.strip_prefix(mark));
+    let tmpdir = Path::new(marked.expect("the case marks its TMPDIR"));
+    let world = format!("factory-runtime-one_command-{}-stage", std::process::id());
+    let parent = tmpdir.parent().and_then(Path::file_name);
+    assert_eq!(parent, Some(world.as_ref()), "{}", run.calls);
+    let name = tmpdir.file_name().map(|n| n.to_string_lossy());
+    let ours = name.is_some_and(|n| n.starts_with("factory-runtime-tests."));
+    assert!(ours, "{}", run.calls);
+    let ending = |end: &'static str| {
+        let ends = move |line: &&str| line.starts_with("pg_ctl -D ") && line.ends_with(end);
+        run.calls.lines().filter(ends).collect::<Vec<_>>()
+    };
+    let (starts, stops) = (ending(" start"), ending(" stop"));
+    assert_eq!((starts.len(), stops.len()), (2, 2), "{}", run.calls);
+    assert_eq!(starts[0], starts[1], "the case starts another cluster");
+    left_nothing("stage", &run, 1);
+}
+
 #[test]
 fn a_run_on_an_empty_cache_fetches_the_archive_from_its_release_and_caches_it() {
     let run = run("fetch", false);
@@ -907,6 +973,7 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("refused", 1, "strace refused the trace of a child with the recorder's options", false, 1),
         ("test", 101, "the ignored tests failed", true, 1),
         ("server", 1, "the server ended during the tests", true, 1),
+        ("outage", 101, "the outage's case failed", true, 1),
         ("major", 1, "initdb is of PostgreSQL 16, where the pin is 17", false, 1),
         ("extension", 1, "btree_gin is not installed under SHARE", false, 1),
         ("port", 1, "the port PORT is taken; name the first of 10 free ports in FACTORY_RUNTIME_PORT_BASE", false, 1),
@@ -1664,4 +1731,235 @@ fn a_hup_or_an_int_between_mktemp_s_entry_and_its_name_leaves_no_entry() {
 fn a_test_s_directory_goes_with_the_cleanup_behind_an_interrupt() {
     ends_by_term("testdir", Some("a test's directory"), 1);
     ends_by_term("testdir-ignored", Some("an ignored test's directory"), 1);
+}
+
+/// The command that `./bench.sh` hands the script, which the stand-in of `cargo` runs.
+const GIVEN: [&str; 5] = ["cargo", "bench", "--locked", "--bench", "workload"];
+
+/// Runs the script with the command [`GIVEN`] to its end in a new world, where `case` names
+/// what goes wrong.
+fn run_given(case: &str) -> Run {
+    let world = world(&format!("given-{case}"));
+    let command = world.start(case, false, &GIVEN);
+    world.end(command)
+}
+
+/// A first word that starts with `-` is refused as no command's name, behind the stack's
+/// start and ahead of `setsid`, which would take it as an option of its own: the script ends at
+/// status 1 on the refusal and leaves nothing. Rejects a seam that hands `setsid` the word,
+/// whose `--version` ends the script at status 0 with no command run.
+#[test]
+fn a_command_given_whose_first_word_starts_with_a_dash_is_refused() {
+    let world = world("given-option");
+    let command = world.start("pass", false, &["--version"]);
+    let run = world.end(command);
+    assert_eq!(run.status.code(), Some(1), "{}", run.output);
+    let refusal = "check.sh: the command --version starts with -, which no command's name does";
+    assert_eq!(last_line(&run), refusal);
+    left_nothing("an option given", &run, 1);
+}
+
+/// The last line of the script's own in the output of `run`.
+fn last_line(run: &Run) -> &str {
+    let own = |line: &&str| line.starts_with("check.sh: ");
+    let last = run.output.lines().rfind(own);
+    last.unwrap_or_else(|| panic!("the script printed no line: {}", run.output))
+}
+
+/// Given a command, the script runs it on the stack in the place of the ignored tests, with
+/// the address and the namespace they get, the server's process id, the cluster's directory and
+/// the scratch directory as its temporary directory, and its status is the script's. Rejects a
+/// seam that runs the ignored tests as well, one that hands the command another process id or
+/// directory, and one that leaves the command the caller's temporary directory, where the file
+/// it leaves would stay.
+#[test]
+fn a_command_given_runs_on_the_stack_in_the_place_of_the_ignored_tests_and_leaves_nothing() {
+    let run = run_given("pass");
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    assert_eq!(last_line(&run), "check.sh: passed");
+    let tests = "--ignored --show-output";
+    assert!(!run.calls.contains(tests), "{}", run.calls);
+    let address = format!("\non 127.0.0.1:{} factory-runtime-check\n", run.base + 1);
+    assert!(run.calls.contains(&address), "{}", run.calls);
+    let line = |start: &str| {
+        let line = run.calls.lines().find(|line| line.starts_with(start));
+        line.unwrap_or_else(|| panic!("no call {start}: {}", run.calls))
+    };
+    // The cluster is the directory that pg_ctl started, and the scratch directory its parent.
+    let cluster = line("pg_ctl -D ").split(' ').nth(2).expect("the cluster");
+    let scratch = cluster.strip_suffix("/cluster").expect("the scratch");
+    let handed: Vec<&str> = line("handed ").split(' ').collect();
+    let server = handed.last().expect("the server's process id");
+    let expected = format!("handed {server} {cluster} {scratch}, where the server is {server}");
+    assert_eq!(line("handed "), expected);
+    left_nothing("a command given", &run, 1);
+}
+
+/// Given a command, the script runs it in the place of the outage's case as well: no call of the
+/// case's exact name stands behind the command, the case's stand-in marks no TMPDIR, and the
+/// cluster is started once. Rejects a seam that runs the outage's step behind a command given,
+/// whose stand-in stops and starts the cluster a second time.
+#[test]
+fn a_command_given_runs_in_the_place_of_the_outage_s_case_as_well() {
+    let world = world("given-outage");
+    let command = world.start("pass", false, &GIVEN);
+    let run = world.end(command);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    assert_eq!(last_line(&run), "check.sh: passed");
+    assert!(
+        !run.calls.contains("--exact --show-output"),
+        "{}",
+        run.calls
+    );
+    assert!(!run.calls.contains("the outage's TMPDIR "), "{}", run.calls);
+    let starts = run
+        .calls
+        .lines()
+        .filter(|l| l.starts_with("pg_ctl -D ") && l.ends_with(" start"));
+    assert_eq!(starts.count(), 1, "{}", run.calls);
+    assert!(
+        !run.output.contains("the outage's case alone"),
+        "{}",
+        run.output
+    );
+}
+
+/// Behind a command given the script ends with the first that failed of the command's status,
+/// the server's end and the teardown. Rejects a seam that passes behind a command that
+/// failed, one that passes where the server ended behind a command that passed, and a teardown
+/// whose failure behind both leaves the script at status 0.
+#[test]
+fn behind_a_command_given_the_script_ends_with_the_first_failure_of_command_server_and_teardown() {
+    // The case, its status and the end of the script's last line.
+    #[rustfmt::skip]
+    let cases = [
+        ("test", 101, "the command cargo bench failed"),
+        ("server", 1, "the server ended during the command cargo bench"),
+        ("teardown", 1, "did not stop; its directory stays"),
+    ];
+    for (case, status, line) in cases {
+        let run = run_given(case);
+        assert_eq!(run.status.code(), Some(status), "{case}: {}", run.output);
+        let last = last_line(&run);
+        assert!(
+            last.ends_with(line),
+            "{case} ends on {last:?}: {}",
+            run.output
+        );
+        if case == "teardown" {
+            // The command passed and the server ran on; the cluster that did not stop stays.
+            assert!(run.output.contains("check.sh: passed"), "{}", run.output);
+            let stays = |left: &String| left.starts_with("the scratch entry");
+            assert!(run.left.iter().any(stays), "{case} left {:?}", run.left);
+        } else {
+            left_nothing(case, &run, 1);
+        }
+    }
+}
+
+/// The script in a user namespace with a mount namespace of its own, where a shell behind it says
+/// on the error stream, the case's output, whether the file under the case's mount stands, and
+/// unmounts it ahead of the namespace's end.
+#[rustfmt::skip]
+const IN_A_NAMESPACE: [&str; 7] = ["--user", "--map-root-user", "--mount", "bash", "-c", r#"
+bash "$@"; status=$? mount=$(echo "$TMPDIR"/*/m)
+[ ! -f "$mount/f" ] || echo "the file under the mount stands" >&2
+umount "$mount"; exit $status"#, "bash"];
+
+/// Where the command given leaves a file system mounted below the scratch directory, the
+/// teardown removes nothing of the directory, names it, and ends the script at 1, and the file
+/// under the mount stands behind it; passed over where the host refuses the namespace. Rejects a
+/// teardown that removes the directory across the mount, deleting the file.
+#[test]
+fn a_scratch_directory_with_a_mount_below_it_is_left_and_named() {
+    let run = run_given("mount");
+    if run.output.starts_with("unshare: ") {
+        return eprintln!("passed over, the host refuses it: {}", run.output);
+    }
+    assert_eq!(run.status.code(), Some(1), "{}", run.output);
+    let named = "was not removed, since a file system is mounted at it or below it";
+    assert!(last_line(&run).ends_with(named), "{}", run.output);
+    let stands = run.output.contains("the file under the mount stands");
+    assert!(stands, "{}", run.output);
+}
+
+/// The teardown's reading of the list of mounts, the function `unmounted` as it stands in the
+/// script, over the lists of `common::mount_lists` on its input, for directories it makes, and over
+/// a mount below a directory spelled with two leading slashes; on every host. Rejects the readings
+/// that the drop's case of `tests/workload.rs` names, and one that compares the directory as bash
+/// spells it, with the two slashes the kernel's list never writes.
+#[test]
+fn the_teardown_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_it() {
+    let script = fs::read_to_string("check.sh").expect("the script");
+    let start = script.find("\nunmounted() {\n").expect("the function");
+    let end = start + script[start..].find("\n}\n").expect("its end") + 3;
+    let dir = common::TempDir::new();
+    let base = fs::canonicalize(dir.path()).expect("the case's directory");
+    let named_as = |at: &str, list: &str| {
+        let list_file = File::open(dir.write("list", list)).expect("the list");
+        let read = format!("{}unmounted \"$1\"", &script[start..end]);
+        let mut shell = Command::new("bash");
+        shell.args(["-c", &read, "bash", at]).stdin(list_file);
+        shell.status().expect("bash runs").code()
+    };
+    let lists = common::mount_lists(base.to_str().expect("a path in UTF-8"));
+    for (at, list, named) in &lists {
+        fs::create_dir_all(at).expect("the directory");
+        assert_eq!(named_as(at, list), Some(*named as i32), "{at} in\n{list}");
+    }
+    let (at, list) = (format!("/{}", lists[1].0), &lists[1].1);
+    assert_eq!(named_as(&at, list), Some(1), "{at} in\n{list}");
+}
+
+/// The same function under a locale of UTF-8, which the script hands it from its caller, over a
+/// list that names a mount at a directory whose name holds the byte E9, no character of UTF-8,
+/// beside the character `é` of two bytes: it reads the directory as mounted, since the kernel's
+/// list writes those bytes as they stand; passed over where the host holds no locale of UTF-8.
+/// Rejects a reading that builds the kernel's spelling of the name one character of the caller's
+/// locale at a time.
+#[test]
+fn the_teardown_reads_a_name_outside_the_callers_locale_as_mounted() {
+    let locales = Command::new("locale").arg("-a").output();
+    let locales = locales.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+    let utf8 = |name: &&str| {
+        let name = name.to_ascii_lowercase();
+        name.ends_with(".utf8") || name.ends_with(".utf-8")
+    };
+    let Some(locale) = locales
+        .as_deref()
+        .unwrap_or("")
+        .lines()
+        .find(utf8)
+        .map(str::to_owned)
+    else {
+        return eprintln!("passed over, the host holds no locale of UTF-8");
+    };
+    let script = fs::read_to_string("check.sh").expect("the script");
+    let start = script.find("\nunmounted() {\n").expect("the function");
+    let end = start + script[start..].find("\n}\n").expect("its end") + 3;
+    let dir = common::TempDir::new();
+    let base = fs::canonicalize(dir.path()).expect("the case's directory");
+    let at = base.join(std::ffi::OsStr::from_bytes(b"x\xe9\xc3\xa9y"));
+    fs::create_dir(&at).expect("the directory");
+    let mut list =
+        b"22 1 259:1 / / rw,relatime shared:1 - ext4 /dev/root rw\n36 22 0:40 / ".to_vec();
+    list.extend_from_slice(at.as_os_str().as_bytes());
+    list.extend_from_slice(b" rw - tmpfs t rw\n");
+    let list_path = dir.path().join("list");
+    fs::write(&list_path, &list).expect("the list");
+    let read = format!("{}unmounted \"$1\"", &script[start..end]);
+    let mut shell = Command::new("bash");
+    shell
+        .args(["-c", &read, "bash"])
+        .arg(&at)
+        .env("LC_ALL", &locale);
+    let status = shell
+        .stdin(File::open(&list_path).expect("the list"))
+        .status();
+    let shown = String::from_utf8_lossy(&list);
+    assert_eq!(
+        status.expect("bash runs").code(),
+        Some(1),
+        "{locale}: {shown}"
+    );
 }

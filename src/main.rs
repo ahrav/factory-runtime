@@ -12,15 +12,14 @@ use std::time::Duration;
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::update::{FormatError, Holders, Outcome, Request, UpdateResult};
-use factory_runtime::workflow::{Activities, DashboardUpdate, Transfer, Transferred, TASK_QUEUE};
+use factory_runtime::workflow::{
+    self, Activities, DashboardUpdate, Transfer, Transferred, HEARTBEAT_INTERVAL, TASK_QUEUE,
+};
 use temporalio_client::errors::{WorkflowQueryError, WorkflowUpdateError};
 use temporalio_client::tonic::Code;
 use temporalio_client::{
-    Client, WorkflowExecuteUpdateOptions, WorkflowGetResultOptions, WorkflowIdReusePolicy,
-    WorkflowQueryOptions, WorkflowSignalOptions, WorkflowStartOptions,
+    Client, WorkflowExecuteUpdateOptions, WorkflowGetResultOptions, WorkflowQueryOptions,
 };
-use temporalio_common::data_converters::RawValue;
-use temporalio_common::protos::temporal::api::common::v1::Payload;
 use temporalio_common::worker::WorkerDeploymentOptions;
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 use tokio::signal::unix::{signal, Signal, SignalKind};
@@ -39,15 +38,20 @@ const USAGE: &str = "usage:
   factory-runtime transfer --request <id> --to <name> --expect <n>
   factory-runtime record --request <id> --out <file>
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names. Each
-command of the worker is split into words at blank space and started with no shell. The applier
-runs once for each application and up to 3 times for each install of a version, and the
-verifier up to 3 times, each run for up to 60 seconds; the worker kills the process group of a
-run that reaches its 60 seconds. On SIGTERM or SIGINT the worker takes no new task, waits for its
-running activities and ends at status 0. `transfer` ends at 0 where the record took the next
-version and its holder, at 1 where the update refused it, and at 3 with no connection or no outcome in 15
-seconds. `record` writes the update's record as a worker returns it, and waits up to 15 seconds
-for one. The worker reads the holders file once,
-at its start, and resolves from it the address of a request that names no owner and successor.";
+command of the worker is split into words at blank space and started with no shell. Each run of
+the applier or the verifier is one attempt of up to 60 seconds with a heartbeat each second and
+a heartbeat timeout of 3 seconds, and the update counts up to 3 runs of each under an authority
+version; the worker kills the process group of a run that reaches its 60 seconds. Behind an
+application that failed or whose end the update did not see, the verifier reads the target once
+any install that is due has run and ahead of any further application, which runs only behind a
+read that found the change absent, and not at all behind an application of unknown end that no
+install fenced. On
+SIGTERM or SIGINT the worker takes no new task, waits for its running activities and ends at
+status 0. `transfer` ends at 0 where the record took the next version and its holder, at 1
+where the update refused it, and at 3 with no connection or no outcome in 15 seconds. `record`
+writes the update's record as a worker returns it, and waits up to 15 seconds for one. The worker
+reads the holders file once, at its start, and resolves from it the address of a request that
+names no owner and successor.";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -118,6 +122,8 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         .register_workflow::<DashboardUpdate>()
         .map_err(|e| format!("the workflow did not register: {e}"))?
         .register_activities(Activities::new(apply, verify, holders))
+        // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
+        .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
         // A named build id: without one the SDK checksums the whole executable at each start.
         .deployment_options(WorkerDeploymentOptions::from_build_id(
             env!("CARGO_PKG_VERSION").to_owned(),
@@ -172,11 +178,7 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         ));
     }
     let client = connect().await?;
-    let options = WorkflowStartOptions::new(TASK_QUEUE, request.id())
-        .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
-        .build();
-    let handle = client
-        .start_workflow(DashboardUpdate::run, request.file().clone(), options)
+    let handle = workflow::start(&client, request.clone())
         .await
         .map_err(|e| format!("request {} did not start: {e}", request.id()))?;
     handle
@@ -201,10 +203,12 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Outcome::Failed(stage) => {
+            let effect = result.effect.map(|e| format!(", effect {}", e.name()));
             println!(
-                "request {}: failed at {}; result {}",
+                "request {}: failed at {}{}; result {}",
                 result.id,
                 stage.name(),
+                effect.unwrap_or_default(),
                 path.display()
             );
             Ok(ExitCode::FAILURE)
@@ -216,23 +220,8 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
 /// the update of the request `id`. The server's taking it completes nothing: the record judges
 /// it, and the result's `answered_by` names whose answer counted.
 async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode, String> {
-    let mut input = serde_json::json!({ "name": name });
-    if let Some(n) = authority {
-        input["authority"] = n.into();
-    }
-    let payload = Payload {
-        metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
-        data: input.to_string().into_bytes(),
-        ..Default::default()
-    };
     let client = connect().await?;
-    client
-        .get_workflow_handle::<DashboardUpdate>(id)
-        .signal(
-            DashboardUpdate::answer,
-            RawValue::new(vec![payload]),
-            WorkflowSignalOptions::default(),
-        )
+    workflow::answer(&client, id, name.to_owned(), authority)
         .await
         .map_err(|e| format!("no answer was delivered to request {id}: {e}"))?;
     Ok(ExitCode::SUCCESS)

@@ -15,7 +15,7 @@ use std::{error, fmt, io};
 /// The value promises nothing from one release to the next. commentlint: allow(JUDGE)
 pub(crate) const VERSION: u64 = 0;
 
-/// Why a request, holders or result file was refused, or could not be read or written.
+/// Why a request, holders, limits' or result file was refused, or could not be read or written.
 #[derive(Debug)]
 pub enum FormatError {
     /// The file could not be read or written, or its path names no result: a path that ends
