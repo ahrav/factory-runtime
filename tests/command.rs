@@ -88,8 +88,8 @@ fn request_refuses_a_runs_directory_that_is_a_link() {
 }
 
 /// An instruction of the request's id that stands under `assignments/` beside the result, under
-/// another name than the request's owner, with no runs, is refused with the file named, ahead of
-/// any connection. Rejects a `request` with no look at the instructions, which goes on to its
+/// another name than the request's owner, with no runs, is refused with the file named and
+/// nothing started. Rejects a `request` with no look at the instructions, which goes on to its
 /// connection, where an earlier update's instruction would have an owner answer for this change.
 #[test]
 fn request_refuses_an_id_whose_instruction_stands_beside_the_result() {
@@ -124,6 +124,24 @@ fn request_names_a_hold_that_reads_as_no_hold() {
     );
     assert!(stderr.contains(&named), "{stderr}");
     assert!(!dir.path().join("assignments").exists());
+}
+
+/// The hold of the request's own id on its result's path refuses it as a later `request` of the
+/// file, with the hold named and nothing started. Rejects a `request` that reads its own hold as
+/// a free path, which would start an update over a hold it reads.
+#[test]
+fn request_refuses_a_path_its_own_id_holds() {
+    let (dir, file) = request(r#""ada""#, r#""ada""#);
+    fs::create_dir(dir.path().join("holds")).expect("lay the holds directory");
+    let hold = dir.write("holds/result.json", "dashboard-update-1\n");
+    let output = run(&["request", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let named = format!(
+        "{}: the hold of this id stands on the result's path, so this request starts nothing",
+        hold.display()
+    );
+    assert!(stderr.contains(&named), "{stderr}");
 }
 
 /// A `result` spelled `sub/../result.json`, with no directory `sub` beside the request, reads to

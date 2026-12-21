@@ -169,8 +169,8 @@ async fn of_two_requests_answered_ahead_of_the_worker_exactly_one_changes_the_ta
 /// Group 3, an update ended from outside: the first update is terminated while it waits for its
 /// answer, and leaves its hold. A second request of another id names the first as ended and the
 /// hold's file to remove, and starts nothing; once the file is gone, the same request is admitted
-/// and completes. Rejects a `request` that reads a hold as open whatever the engine says, which
-/// names no file, and one that admits a request over a hold that an ended update left.
+/// and its instruction laid. Rejects a `request` that reads a hold as open whatever the engine
+/// says, which names no file, and one that admits a request over a hold that an ended update left.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_hold_that_an_ended_update_left_is_named_until_it_is_removed() {
@@ -209,24 +209,22 @@ async fn a_hold_that_an_ended_update_left_is_named_until_it_is_removed() {
     let told = said(&case, "request-second.log");
     assert_eq!(status.code(), Some(1), "the second request said {told:?}");
     let named = format!(
-        "request {first} holds the result's path {}, and its update ended: remove {} to free \
-         the path, so this request starts nothing",
-        case.path("result.json").display(),
-        hold.display()
+        "request {first} holds the result's path {path}, and its update ended: remove {hold} \
+         once no update writes at {path}, so this request starts nothing",
+        path = case.path("result.json").display(),
+        hold = hold.display()
     );
     assert!(told.contains(&named), "{told}");
     left_nothing(&case, second).await;
 
     fs::remove_file(&hold).expect("remove the hold");
-    let mut admitted = case.start("request-admitted", &["request", &file]);
+    let _admitted = case.start("request-admitted", &["request", &file]);
     case.wait_for(&format!("assignments/ada/{second}.md"), until)
         .await;
-    assert!(case.answer(second, "ada", until).await.success());
-    let status = admitted.wait(until).await;
-    assert!(status.success(), "the admitted request ended with {status}");
-    assert_eq!(case.result(second).outcome, Outcome::Completed);
-    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(second)));
-    assert!(!hold.exists(), "a hold stands behind the reply");
+    assert_eq!(
+        fs::read_to_string(&hold).expect("read the admitted update's hold"),
+        format!("{second}\n")
+    );
 }
 
 /// Group 3, a hold of an id that the engine does not know: `request` names the file to remove

@@ -352,7 +352,7 @@ fn a_failed_sync_fails_the_stage_and_its_next_attempt_syncs_every_level_again() 
 }
 
 /// A result of `update-7` with evidence; the reply does not read the evidence.
-fn completed() -> UpdateResult {
+pub(super) fn completed() -> UpdateResult {
     UpdateResult {
         id: "update-7".into(),
         outcome: Outcome::Completed,

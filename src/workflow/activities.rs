@@ -61,7 +61,7 @@ impl Activities {
     /// Starts the applier at most once across the attempts of one update: an attempt that finds
     /// a log in a directory of the application, behind an applier that started, also one whose
     /// worker died behind its start, starts nothing and ends at once. Ahead of it the attempt
-    /// takes the hold of the result's path, as the laying does.
+    /// takes the hold and looks at the result's path by [`take_path`], as the laying does.
     #[activity]
     pub fn apply(
         self: Arc<Self>,
@@ -69,7 +69,7 @@ impl Activities {
         file: RequestFile,
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(file).map_err(classified)?;
-        held(&request)?;
+        take_path(&request)?;
         application(&self.apply, &request)
     }
 
@@ -97,8 +97,8 @@ impl Activities {
 }
 
 /// The laying's steps for `name`: a name neither the owner's nor the successor's and a link at
-/// the instructions' directories end it at once; then it takes the hold by [`held`] and lays the
-/// instruction.
+/// the instructions' directories end it at once; then it takes the hold and looks at the result's
+/// path by [`take_path`], and lays the instruction.
 fn assigned(request: &Request, name: &str) -> Result<(), ActivityError> {
     if name != request.owner() && name != request.successor() {
         let refused = format!("{name} is neither the owner nor the successor");
@@ -107,16 +107,18 @@ fn assigned(request: &Request, name: &str) -> Result<(), ActivityError> {
         ));
     }
     owner_directory(&request.instruction(name))?;
-    held(request)?;
+    take_path(request)?;
     lay_instruction(request, name).map_err(classified)
 }
 
-/// The reply's steps: it takes the hold as the laying does, since an update laid under an
-/// earlier build, one whose deadline was spent at its first task and one whose hold an operator
-/// removed hold nothing until then. Under another's hold it writes nothing and ends at once,
-/// unless an equal result of its request stands at the path, which it settles. Behind its
-/// result's publication, and behind an end at once at another entry at the result's path, it
-/// removes its own hold; a write that is tried again leaves the hold standing.
+/// The reply's steps: it takes the hold by [`hold::take`], as the laying does, since an update
+/// laid under an earlier build, one whose deadline was spent at its first task and one whose hold
+/// an operator removed hold nothing until then; it does not end at an entry at the result's path
+/// the way the laying does, since its own equal result there settles. Under another's hold it
+/// writes nothing and ends at once, unless an equal result of its request stands at the path,
+/// which it settles. Behind its result's publication, and behind an end at once at another entry
+/// at the result's path, it removes its own hold; a write that is tried again leaves the hold
+/// standing.
 fn replied(request: &Request, result: &UpdateResult) -> Result<(), ActivityError> {
     holds_directory(request)?;
     match hold::take(request) {
@@ -137,10 +139,13 @@ fn replied(request: &Request, result: &UpdateResult) -> Result<(), ActivityError
     written.map_err(classified)
 }
 
-/// Takes the hold of the request's result path, then looks at that path, behind every take,
-/// linked or equal: another's hold, and an entry at the path, end the activity at once, since a
-/// holder that replied and released has left its result there; a system error is tried again.
-fn held(request: &Request) -> Result<(), ActivityError> {
+/// Takes the hold of the request's result path, then looks at that path behind every take,
+/// linked or equal: another's hold ends the activity at once with the holder named, and an entry
+/// at the path ends it at once as well, since a holder that replied and released has left its
+/// result there. Behind that entry it first removes its own hold, which it may have linked behind
+/// its own update's reply, so that no hold stays behind an update that ended; a system error is
+/// tried again.
+fn take_path(request: &Request) -> Result<(), ActivityError> {
     holds_directory(request)?;
     hold::take(request).map_err(|error| match error {
         FormatError::Stands { .. } => held_by(request),
@@ -151,6 +156,7 @@ fn held(request: &Request) -> Result<(), ActivityError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(classified(FormatError::io(path, error))),
         Ok(_) => {
+            hold::release(request).map_err(classified)?;
             let ended = format!(
                 "{}: an entry stands at the result's path, so this update lays, applies and \
                  writes nothing there",
@@ -166,19 +172,14 @@ fn held_by(request: &Request) -> ActivityError {
     let path = request.hold();
     let by = match Hold::read(&path) {
         Hold::Of(holder) => format!("request {holder} holds the result's path"),
-        _ => "an entry that is no hold of this request stands there".to_owned(),
+        Hold::Free => "the hold of another request stood there".to_owned(),
+        Hold::Unread => "an entry that is no hold of this request stands there".to_owned(),
     };
     let ended = format!(
         "{}: {by}, so this update lays, applies and writes nothing at that path",
         path.display()
     );
     failed::<()>(ended, false, None)
-}
-
-/// The activity reports a non-retryable failure if `holds` beside the result is a link.
-fn holds_directory(request: &Request) -> Result<(), ActivityError> {
-    let hold = request.hold();
-    refuse_link(hold.parent().unwrap_or(&hold))
 }
 
 /// How many runs of the verifier whose directory holds evidence end the verification.
@@ -480,6 +481,12 @@ fn stage_directory(request: &Request, stage: &str) -> Result<PathBuf, ActivityEr
     let runs = request.runs();
     refuse_link(runs.parent().unwrap_or(&runs))?;
     Ok(runs.join(stage))
+}
+
+/// The activity reports a non-retryable failure if `holds` beside the result is a link.
+fn holds_directory(request: &Request) -> Result<(), ActivityError> {
+    let hold = request.hold();
+    refuse_link(hold.parent().unwrap_or(&hold))
 }
 
 /// `lay` publishes the instruction once, by the result writer's publication: an existing file at
@@ -878,15 +885,7 @@ mod tests {
         );
     }
 
-    /// The result of `update-7` as its reply writes it, completed in the owner's name.
-    fn completed() -> UpdateResult {
-        UpdateResult {
-            id: "update-7".into(),
-            outcome: crate::update::Outcome::Completed,
-            answered_by: Some("ada".into()),
-            evidence: Some("/evidence.md".into()),
-        }
-    }
+    use super::order::completed;
 
     /// A directory of its own for a case of the hold, under the system's temporary directory.
     fn hold_dir(name: &str) -> PathBuf {
@@ -910,7 +909,7 @@ mod tests {
         fs::create_dir(hold.parent().unwrap()).unwrap();
         fs::write(&hold, "update-9\n").unwrap();
         let refused = replied(&request, &completed()).expect_err("another's hold");
-        let (message, ended) = (format!("{refused:?}"), handed(refused).0);
+        let (message, again) = (format!("{refused:?}"), handed(refused).0);
         let unwritten = result.exists();
         completed().write(&result).unwrap();
         let settled = replied(&request, &completed()).map_err(|e| format!("{e:?}"));
@@ -919,9 +918,9 @@ mod tests {
         fs::remove_file(&result).unwrap();
         let unheld = replied(&request, &completed()).map_err(|e| format!("{e:?}"));
         let written = UpdateResult::read(&result).map_err(|e| e.to_string());
-        let freed = hold.exists();
+        let standing = hold.exists();
         fs::remove_dir_all(&dir).unwrap();
-        assert!(!ended, "a reply under another's hold is tried again");
+        assert!(!again, "a reply under another's hold is tried again");
         assert!(
             message.contains("request update-9 holds the result's path"),
             "{message}"
@@ -931,7 +930,7 @@ mod tests {
         assert_eq!(kept, "update-9\n");
         assert_eq!(unheld, Ok(()), "a reply that held nothing wrote no result");
         assert_eq!(written, Ok(completed()));
-        assert!(!freed, "the reply left its hold");
+        assert!(!standing, "the reply left its hold");
     }
 
     /// The order of the result's link and the release: with the result's directory closed to new
@@ -952,9 +951,9 @@ mod tests {
         let held = Hold::read(&request.hold());
         mode(0o755);
         let opened = replied(&request, &completed()).map_err(|e| format!("{e:?}"));
-        let (written, freed) = (request.result().is_file(), request.hold().exists());
+        let (written, standing) = (request.result().is_file(), request.hold().exists());
         fs::write(request.result(), "another entry\n").unwrap();
-        let other = replied(&request, &other_result()).expect_err("another entry stands");
+        let other = replied(&request, &completed()).expect_err("another entry stands");
         let left = request.hold().exists();
         fs::remove_dir_all(&dir).unwrap();
         assert!(
@@ -979,35 +978,38 @@ mod tests {
             "the hold went ahead of the result"
         );
         assert_eq!(opened, Ok(()));
-        assert!(written && !freed, "result {written}, hold standing {freed}");
-    }
-
-    /// A result of `update-7` other than [`completed`].
-    fn other_result() -> UpdateResult {
-        UpdateResult {
-            outcome: crate::update::Outcome::Failed(Stage::Verification),
-            ..completed()
-        }
+        assert!(
+            written && !standing,
+            "result {written}, hold standing {standing}"
+        );
     }
 
     /// A laying under another's hold, and one that finds an entry at the result's path behind
-    /// its take, end at once and lay nothing. Rejects a laying with no take, and one with no look
-    /// at the result's path, under which a request whose holder replied lays its instruction.
+    /// its take, end at once and lay nothing, and the second leaves no hold that it took. Rejects
+    /// a laying with no take, one with no look at the result's path, under which a request whose
+    /// holder replied lays its instruction, and one that keeps a hold it linked behind its own
+    /// update's reply, which no later reply removes.
     #[test]
     fn a_laying_under_another_hold_or_behind_a_result_lays_nothing() {
         let dir = hold_dir("laying-held");
         let request = request_in(&dir, "result.json");
         fs::create_dir(dir.join("holds")).unwrap();
         fs::write(request.hold(), "update-9\n").unwrap();
-        let held = handed(assigned(&request, "ada").expect_err("another's hold")).0;
+        let held_again = handed(assigned(&request, "ada").expect_err("another's hold")).0;
         let laid_held = dir.join("assignments").exists();
         fs::remove_file(request.hold()).unwrap();
         fs::write(request.result(), "a result of another update\n").unwrap();
-        let behind = handed(assigned(&request, "ada").expect_err("a result stands")).0;
+        let behind_again = handed(assigned(&request, "ada").expect_err("a result stands")).0;
         let laid_behind = dir.join("assignments").exists();
+        let left = request.hold().exists();
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!((held, behind), (false, false), "a laying is tried again");
+        assert_eq!(
+            (held_again, behind_again),
+            (false, false),
+            "a laying is tried again"
+        );
         assert!(!laid_held, "an instruction was laid under another's hold");
         assert!(!laid_behind, "an instruction was laid behind a result");
+        assert!(!left, "the laying left the hold it took behind a result");
     }
 }

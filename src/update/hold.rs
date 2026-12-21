@@ -1,14 +1,15 @@
 //! The hold of a result's path: one file, `holds/<the result's file name>` beside the result,
 //! whose one line is the id of the request whose update holds the path, and no name of the
 //! engine's. An update takes it ahead of its laying, its application and its reply, by the
-//! writer's once-only publication, so that of two takers one links; its reply removes it. It is
-//! no store of the workflow's state: `request` reads it and asks the engine whether the update of
-//! its id is open.
+//! writer's once-only publication, so that of two takers one links. Its own update removes it: the
+//! reply behind its result, and a laying or an application that finds an entry at the result's
+//! path behind its take. It is no store of the workflow's state: `request` reads it and asks the
+//! engine whether the update of its id is open.
 
 use super::durable::{deepest_standing, sync, Durable};
 use super::format::{check_id, FormatError};
-use super::request::Request;
-use super::result::publish_once;
+use super::request::{Request, MAX_NAME_BYTES};
+use super::result::{publish_once, sync_directory};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::Path;
@@ -25,9 +26,9 @@ pub enum Hold {
     Unread,
 }
 
-/// The most bytes of a hold: a line of an id of 200 bytes, the most a request's id holds, and its
-/// end. [`Hold::read`] reads one more, so that a longer file reads as no hold.
-const LINE_BYTES: u64 = 201;
+/// The most bytes of a hold: a line of an id of the most bytes a request's id holds, and its end.
+/// [`Hold::read`] reads one more, so that a longer file reads as no hold.
+const LINE_BYTES: u64 = MAX_NAME_BYTES as u64 + 1;
 
 impl Hold {
     /// Reads the hold at `path`, with no link followed at the look and a bound on the read.
@@ -51,17 +52,19 @@ impl Hold {
     }
 }
 
-/// Takes the hold of `request`'s result path for its id. Where `holds` beside the result does
-/// not stand it makes it, and syncs each directory from the result's up to the deepest that stood
-/// at the start, so that the name `holds` is durable; it publishes the line by the writer's
-/// once-only publication: of two takers one links, and the other reads what stands. `Ok` where
-/// the hold is the request's own, linked by this call or standing with an equal line, as for a
-/// retry and for the successor's laying; [`FormatError::Stands`] where another entry stands
-/// there, which stays.
+/// Takes the hold of `request`'s result path for its id. Where the request's own line does not
+/// stand there yet, it makes `holds` beside the result where it is missing and syncs each
+/// directory from the result's up to the deepest that stood at the start, whether or not this
+/// call made `holds`, so that behind every link of a hold the name `holds` is durable; it then
+/// publishes the line by the writer's once-only publication: of two takers one links, and the
+/// other reads what stands. `Ok` where the hold is the request's own, linked by this call or
+/// standing with an equal line, as for a retry and for the successor's laying;
+/// [`FormatError::Stands`] where another entry stands there, which stays.
 pub(crate) fn take(request: &Request) -> Result<(), FormatError> {
     let path = request.hold();
-    let holds = path.parent().unwrap_or(Path::new("/"));
-    if !holds.is_dir() {
+    let line = format!("{}\n", request.id());
+    if Hold::read(&path) != Hold::Of(request.id().to_owned()) {
+        let holds = path.parent().unwrap_or(Path::new("/"));
         let beside = request.beside();
         let stood = deepest_standing(beside);
         fs::create_dir_all(holds).map_err(|error| FormatError::io(holds, error))?;
@@ -70,7 +73,6 @@ pub(crate) fn take(request: &Request) -> Result<(), FormatError> {
             upto: &stood,
         })?;
     }
-    let line = format!("{}\n", request.id());
     publish_once(&path, &line, &|bytes| bytes == line.as_bytes())
 }
 
@@ -82,14 +84,10 @@ pub(crate) fn release(request: &Request) -> Result<(), FormatError> {
         return Ok(());
     }
     match fs::remove_file(&path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        removed => removed.map_err(|error| FormatError::io(&path, error))?,
-    }
-    let holds = path.parent().unwrap_or(Path::new("/"));
-    sync(Durable::Directories {
-        from: holds,
-        upto: holds,
-    })
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        removed => removed.map_err(|error| FormatError::io(&path, error)),
+    }?;
+    sync_directory(&path)
 }
 
 #[cfg(test)]
@@ -173,24 +171,29 @@ mod tests {
                 let (barrier, request) = (barrier.clone(), request(&dir, &format!("taker-{n}")));
                 std::thread::spawn(move || {
                     barrier.wait();
-                    take(&request).is_ok().then(|| request.id().to_owned())
+                    take(&request).map(|()| request.id().to_owned())
                 })
             })
             .collect();
-        let linked: Vec<String> = takers
-            .into_iter()
-            .filter_map(|taker| taker.join().unwrap())
-            .collect();
+        let (mut linked, mut refused) = (Vec::new(), 0);
+        for taker in takers {
+            match taker.join().unwrap() {
+                Ok(id) => linked.push(id),
+                Err(FormatError::Stands { .. }) => refused += 1,
+                Err(other) => panic!("a taker failed for another cause: {other}"),
+            }
+        }
         let stands = Hold::read(&dir.join("holds/result.json"));
         fs::remove_dir_all(&dir).unwrap();
         let [winner] = linked.as_slice() else {
             panic!("not one taker linked: {linked:?}");
         };
+        assert_eq!(refused, 15);
         assert_eq!(stands, Hold::Of(winner.clone()));
     }
 
     /// A hold reads as the id of its one line; a line with no end, an id of another form, a
-    /// directory and a file of over 200 bytes read as no hold.
+    /// directory and a line of an id of over 200 bytes read as no hold.
     #[test]
     fn a_hold_reads_as_one_id_and_its_end() {
         let dir = unit_dir("read");

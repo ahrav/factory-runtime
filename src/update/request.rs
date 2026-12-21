@@ -19,7 +19,7 @@ pub(crate) const APPLY: &str = "apply";
 pub(crate) const VERIFY: &str = "verify";
 /// The reader refuses `deadline_seconds` values above 100 years of 365 days each.
 const MAX_DEADLINE_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
-const MAX_NAME_BYTES: usize = 200;
+pub(crate) const MAX_NAME_BYTES: usize = 200;
 
 /// The rule of the request's `result` field, which a refusal states.
 const RESULT_RULE: &str =

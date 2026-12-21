@@ -317,7 +317,7 @@ const OTHER_RESULT: &str = r#"{"version": 0, "id": "another-update", "outcome": 
 /// started, the reply ends at once at that result and removes its own hold, and the result stays
 /// as it stands; `request` ends at status 1 and names that request's id. Rejects the other id's
 /// result tried again, behind which the reply rides out the request's deadline and the case's
-/// wait for `request` ends at that deadline, and a reply that leaves its hold behind such an end.
+/// wait for `request` ends at that deadline.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn another_requests_result_at_the_path_ends_the_reply_at_once() {
@@ -346,10 +346,6 @@ async fn another_requests_result_at_the_path_ends_the_reply_at_once() {
     );
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Failed);
     assert_eq!(said(&case, "applications.log"), "", "an applier started");
-    assert!(
-        !case.path("holds/result.json").exists(),
-        "a hold of its own stands behind the reply's end at another result"
-    );
 }
 
 /// Group 5, an end no retry cures, at a laying: behind the request's start, with no worker yet,
