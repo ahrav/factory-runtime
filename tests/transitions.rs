@@ -31,14 +31,17 @@
 //! request's deadline, a holder that stays the owner's behind the handoff, a read-out that states
 //! a result ahead of its file or drops what a failed end brought, an instruction, an answer or an
 //! action under a version whose install has not returned, a late end of an action left open that
-//! counts, a retry with no read, and a reply with no install.
-//! At every record it reaches the walk also holds W1 of the
-//! specification of scaling: an open record has the one work state and the `may_move` that the
-//! rules give from the stage, whether the present instruction stands and whether a task read the
-//! duty's deadline, and a closed one has none and may not move; and the walk counts the open
-//! records of each word, those that may move and those that may not, each count failing at 0.
-//! Rejects a duty counted under no word or a word other than the rules', a closed duty with a
-//! word, and `may_move` behind a read deadline or over an open application.
+//! counts, a retry with no read, and a reply with no install. At every record it reaches each
+//! walk also holds W1 of the specification of scaling: an open record has the one work state and
+//! the `may_move` that the rules give from the stage, whether the present instruction stands,
+//! whether a task read the duty's deadline and whether an install, an application or a read is
+//! open, the present version's install open, returned or spent among them and a close's install
+//! and read as well; a closed one has none and may not move, and a closing one that keeps nothing
+//! open is refused, since its word waits for the lead. The first walk counts the open records of
+//! each word, those that may move and those that may not, each count failing at 0. Rejects a
+//! duty counted under no word or a word other than the rules', a closed duty with a word, an
+//! install or a close's read read as no action on the target, and `may_move` behind a read
+//! deadline, over an open application, while the duty is `moving` or while it is `closing`.
 //!
 //! Group 2, one task's events: the deadlines first by the task's time, then the answers, the
 //! transfers, and last the ends. Rejects an answer taken ahead of a due handoff, an end counted
