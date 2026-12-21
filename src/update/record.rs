@@ -432,15 +432,16 @@ impl Record {
             .collect();
         let counted = answers.iter().find(|a| a.verdict == "counted");
         // The stage's rebuild reads the entries, and the comparison below holds `open` to it: an
-        // instruction stands for the holder once laid, and a counted answer opened an action.
-        let opened = match (state.as_str(), counted, actions.last()) {
+        // instruction stands for the holder once laid, and an action is its stage's, as a
+        // counted answer's is the application.
+        let opened = match (state.as_str(), actions.last(), counted) {
             ("closed", ..) => None,
-            (_, None, _) => Some(Opened::Assignment {
+            (_, Some(action), _) if action.kind == "verify" => Some(Opened::Verification),
+            (_, Some(_), _) | (_, None, Some(_)) => Some(Opened::Application),
+            (_, None, None) => Some(Opened::Assignment {
                 laid: instructions.iter().any(|laid| laid.to == holder),
                 to: holder.clone(),
             }),
-            (_, Some(_), Some(action)) if action.kind == "verify" => Some(Opened::Verification),
-            (_, Some(_), _) => Some(Opened::Application),
         };
         let mut ends: Vec<(Stage, SystemTime)> = counted
             .map(|answer| (Stage::Assignment, answer.at.0))

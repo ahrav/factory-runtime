@@ -738,7 +738,8 @@ fn a_pending_reply_and_a_spent_one_are_each_read_in_as_what_they_are() {
 /// Group 1: a text that no record reads out as is refused, with the field where it differs:
 /// `closed` over an open stage, an `authority_version` that no entry of `versions` gives, the
 /// awaited answer taken out of `open`, an unknown field, and a time with an offset in place of
-/// `Z`; and an awaited answer with no instruction to the holder, or beside an answer that counted.
+/// `Z`; and an awaited answer with no instruction to the holder, beside an answer that counted,
+/// or beside an action.
 /// Rejects a read-in that takes `state`, `authority_version`, `open` or the stage on trust.
 /// A duty handed to a name that is neither the request's owner nor its successor is refused at
 /// `holder`, and one whose acceptance took version 2 at `versions`. An ended action with no end
@@ -764,6 +765,8 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
     let unlaid_awaited =
         awaiting().replace(&format!(",\n{}", list("instructions", &[ADA_LAID])), "");
     let counted_awaited = awaiting().replace("\n}\n", &format!(",\n{ADA_COUNTED}\n}}\n"));
+    let applied = format!(",\n{}\n}}\n", list("actions", &[APPLIED]));
+    let applied_awaited = awaiting().replace("\n}\n", &applied);
     let cases = [
         (
             awaiting().replace(&format!("{state},\n{holder}"), &swapped),
@@ -780,6 +783,7 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
         ),
         (unlaid_awaited, "open"),
         (counted_awaited, "open"),
+        (applied_awaited, "open"),
         (stranger, "holder"),
         (second, "versions"),
         (verified().replacen(ended_at, "", 1), "actions"),
