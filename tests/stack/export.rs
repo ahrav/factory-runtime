@@ -4,7 +4,7 @@
 //! request's file, the files on the disk, the engine's start time, the result as its reader reads
 //! it and issue 13's table of the read-out; none is the export's output. Rejects an export that
 //! leaves an item of the list out, a set written over an open action, and an export that waits
-//! for a worker past the call timeout.
+//! for a worker past the call timeout, or that panics where its success line cannot be written.
 
 use super::record::{laid, read_out, sha256};
 use super::*;
@@ -223,6 +223,26 @@ async fn an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an
     for field in ["request", "accepted_at", "versions", "successor"] {
         assert_eq!(awaited[field], closed[field], "{field}");
     }
+
+    // Behind the duty's end, with the output a pipe whose reader has closed.
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    drop(reader);
+    let output = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+        .args(["export", "--request", id, "--to", "piped"])
+        .current_dir(case.dir.path())
+        .env("TEMPORAL_NAMESPACE", &case.namespace)
+        .stdout(writer)
+        .output()
+        .expect("run export");
+    let printed = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{printed}");
+    let failed = "/piped: the set stands whole, and its line could not be written: Broken pipe";
+    assert!(
+        printed.ends_with(&format!("{failed} (os error 32)\n")),
+        "{printed}"
+    );
+    assert!(printed.starts_with("factory-runtime: /") && printed.lines().count() == 1);
+    factory_runtime::checkpoint::check(&case.path("piped")).expect("the set at piped is whole");
 
     // An update the server does not know.
     let before = names(&case);

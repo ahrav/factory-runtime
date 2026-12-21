@@ -304,14 +304,18 @@ directory the export created is removed
 (`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`); where
 the removal fails, the line names the staging directory as well
 (`a_staging_directory_that_does_not_go_is_named_in_the_line`, passed over where a directory's
-mode does not hold its entries, as for root). One step
-fails behind the rename: the sync of `<dir>`'s directory, where the line says that the set
+mode does not hold its entries, as for root). Two steps
+fail behind the rename. One is the sync of `<dir>`'s directory, where the line says that the set
 stands whole at `<dir>` and its name is not shown durable, and the export touches the staging
 name it gave up no more (in `src/checkpoint.rs`,
 `a_sync_that_fails_behind_the_rename_leaves_the_set_whole`, which fails that sync by the
 recorder, reads the set at `<dir>` whole by `check`, and finds a directory it laid at the
 staging name behind the rename still standing at the end; and
-`only_a_failure_ahead_of_the_rename_removes_the_staging_directory`). An
+`only_a_failure_ahead_of_the_rename_removes_the_staging_directory`). The other is the write of
+the success line, as to a pipe whose reader has closed: the export ends at status 1 with a line
+that says the set stands whole at `<dir>` and its line could not be written, with the write's
+error, and removes nothing (`a_success_line_that_cannot_be_written_says_the_set_stands`, and the
+export's stack case). An
 export stopped ahead of the creation of its staging directory leaves nothing (none of the cases
 stops one there; the refusals show the steps ahead of it leave nothing). One stopped behind it
 and ahead of its rename leaves no `<dir>` and its staging directory, which no command reads

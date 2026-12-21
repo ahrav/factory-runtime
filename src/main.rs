@@ -249,8 +249,16 @@ async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
         record_text(client.as_ref().expect("a connection"), id).await
     };
     checkpoint::export(&resolved, &staging, read, |_| false).await?;
-    println!("request {id}: checkpoint {}", to.display());
+    let line = format!("request {id}: checkpoint {}", to.display());
+    announce(std::io::stdout().lock(), &line, &resolved)?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Writes `line` and flushes it; where either fails, the error says that the set stands at `to`.
+fn announce(mut out: impl Write, line: &str, to: &Path) -> Result<(), String> {
+    let failed = "the set stands whole, and its line could not be written";
+    let written = writeln!(out, "{line}").and_then(|()| out.flush());
+    written.map_err(|e| format!("{}: {failed}: {e}", to.display()))
 }
 
 /// How many lookups [`replace`] makes of `out`, where an entry comes to stand behind each.
@@ -509,5 +517,32 @@ mod tests {
         assert_eq!(access(0o640, false, false), 0o600);
         assert_eq!(access(0o674, false, false), 0o644);
         assert_eq!(access(0o2664, true, false), 0o664);
+    }
+
+    /// A writer that refuses its writes, or its flush alone, as a pipe whose reader has closed.
+    struct Closed(bool);
+
+    impl Write for Closed {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let refused = Err(ErrorKind::BrokenPipe.into());
+            (!self.0).then_some(bytes.len()).map_or(refused, Ok)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    /// The success line is written whole; where its write or its flush fails, the error names the
+    /// directory and says the set stands. Rejects `println!`, which panics, and a line not flushed.
+    #[test]
+    fn a_success_line_that_cannot_be_written_says_the_set_stands() {
+        let mut written = Vec::new();
+        announce(&mut written, "request a: checkpoint d", Path::new("/x/d")).unwrap();
+        assert_eq!(written, b"request a: checkpoint d\n");
+        let line = "/x/d: the set stands whole, and its line could not be written: broken pipe";
+        for writes in [false, true] {
+            let failed = announce(Closed(writes), "request a: checkpoint d", Path::new("/x/d"));
+            assert_eq!(failed, Err(line.to_owned()));
+        }
     }
 }
