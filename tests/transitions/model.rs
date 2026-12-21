@@ -1,7 +1,8 @@
 //! The model of the two transitions (docs/VERIFICATION.md, "The two transitions", which states
 //! the map, the five statements, the assumptions and the bounds): the transfer of authority and
 //! the boundary between an effect and its acknowledgement, written from the duty contract's
-//! table "The two transitions for M5", its D2, D4, D5 and its catalog, whose sentences each
+//! table "The two transitions for M5", its D1, D2, D4, D5, D6 and D7 and its catalog, whose
+//! sentences each
 //! statement quotes, and from no function of the runtime: it calls neither of the two functions.
 //! It reads a record by its read-out alone and an event by its kind and what it names (a
 //! transfer's name and expected version, whether a laying stood, and how an install, an

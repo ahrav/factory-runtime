@@ -172,7 +172,7 @@ nothing and fails.
 
 The duty contract names two high-risk transitions: the transfer of authority, and the boundary
 between an effect and its acknowledgement. One model states both, written from the contract's
-table "The two transitions for M5", its D2, D4, D5 and D6 and its property catalog, whose
+table "The two transitions for M5", its D1, D2, D4, D5, D6 and D7 and its property catalog, whose
 sentences each statement quotes. It is test code, a module of the walk's test binary
 (`tests/transitions/model.rs`, declared in `tests/transitions.rs`), and no second store; it
 calls neither of the two functions, reads a record by its read-out alone and an event by its
@@ -284,7 +284,8 @@ explicit transfer, one by the deadline's handoff, the install's return, a close,
 result. Behind the walk of every order of events a count of 0 fails by name, so a walk with no
 explicit transfer fails though its handoff reaches `moving`. Plain tests hold the model's own
 steps on read-outs written by hand: an allowed step of each kind, and, for each refusal the
-model states and each condition of it, a step that the model refuses by that statement's name
+model states and each condition of it that no other statement holds first, a step that the
+model refuses by that statement's name
 and that reason, a read-out that fits no state among them, and a count of 0. A step that
 passes, or that another check refuses, fails the test with its label.
 
