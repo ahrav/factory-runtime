@@ -367,6 +367,10 @@ if [ -n "$earlier" ]; then
         fail "the program setpriv is not on the PATH, or refuses --pdeathsig"
     replay=$CACHE/replay
     step "the earlier build of $earlier, beside HEAD"
+    # A tree that tracks a symbolic link can lead the build out of the commit, so none is built.
+    link=$(git ls-tree -r "$earlier" | awk '$1 == "120000" && !n++ { sub(/^[^\t]*\t/, ""); print }') ||
+        fail "git lists no tree of $earlier"
+    [ -z "$link" ] || fail "the earlier commit $earlier tracks the symbolic link $link"
     ! git diff --quiet "$earlier" HEAD -- src Cargo.toml Cargo.lock ||
         step "the two builds' src, Cargo.toml and Cargo.lock are equal: the case shows the harness alone"
     # The record of a build: the commit, the machine and the compiler's version line, one line. The

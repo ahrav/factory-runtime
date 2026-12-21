@@ -147,9 +147,11 @@ case "$name $*" in
     # refs/remotes/origin/main, asked for by that word, and a line equal names a commit whose
     # source diff finds equal to HEAD's. A line whose third
     # word is tree names a tree, also behind ^{commit}, as git reads it behind a colon as the
-    # path's; git peels an id of a commit's line, and of no tree's, to a commit.
+    # path's; git peels an id of a commit's line, and of no tree's, to a commit. A line link names
+    # a commit and the symbolic link its tree tracks.
     [ -f "$STAND_IN_WORLD/commits" ] || exit 0
     case "$1 $2" in
+    "ls-tree -r") awk -v c="$3" '$1 == "link" && $2 == c { print "120000 blob 0\t" $3 }' "$STAND_IN_WORLD/commits" ;;
     "rev-parse --show-toplevel") pwd ;;
     "merge-base HEAD") [ "$3" = refs/remotes/origin/main ] &&
         awk '$1 == "merge-base" { print $2; f = 1 } END { exit !f }' "$STAND_IN_WORLD/commits" ;;
@@ -728,6 +730,8 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     let commits = format!("HEAD^1 {FIRST_PARENT}\nother {OTHER}\nno-worker {NO_WORKER}\n");
     // A revision behind a colon that names a tree.
     let commits = format!("{commits}HEAD:sample 3333333333333333333333333333333333333333 tree\n");
+    let linked = "4".repeat(40);
+    let commits = format!("{commits}linked {linked}\nlink {linked} sample\n");
     fs::write(world.dir.join("commits"), commits).expect("the commits");
     // The variable's commit by the case's name, the status, the start of the step's line, the
     // commit whose program the tests get, and the commit whose id and program the cache holds.
@@ -741,6 +745,7 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         ("base-missing", 1, "FACTORY_RUNTIME_REPLAY_BASE names no commit: missing".to_owned(), None, Some(FIRST_PARENT)),
         ("base-^other", 1, "FACTORY_RUNTIME_REPLAY_BASE names no commit: ^other".to_owned(), None, Some(FIRST_PARENT)),
         ("base-HEAD:sample", 1, "FACTORY_RUNTIME_REPLAY_BASE names no commit: HEAD:sample".to_owned(), None, Some(FIRST_PARENT)),
+        ("base-linked", 1, format!("the earlier commit {linked} tracks the symbolic link sample"), None, Some(FIRST_PARENT)),
     ];
     for (case, code, start, program, kept) in steps {
         let (status, output, calls) = world.next(case);

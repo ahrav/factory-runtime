@@ -176,3 +176,5 @@ the file `mark` that the stage writes in the directory it makes, the stage names
 nothing and fails.
 Where `replay` is a symbolic link, or `replay.lock`, `mark` or `id` is a link or no plain file,
 the stage names that entry, removes nothing and fails, ahead of any open that could wait.
+An earlier commit whose tree tracks a symbolic link, which can lead the build out of the commit,
+fails the command with the link named.
