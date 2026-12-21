@@ -366,11 +366,16 @@ version a due handoff would take, which it lets through for want of the
 task's time; its handler, a plain function with no wait, reads its own
 task's deadlines, compares again and raises the version in the same step, or
 refuses by value: `Record::transfer` owns that verdict for the handler and
-for the walk. The limit of that door: a transfer that expects the next version
-where no handoff comes in its task is refused by value, and that refusal stays
-its id's outcome; the caller reads the record and sends a transfer that
-differs in the version it expects or in the name. The command ends at 0, at 1 with the reason or where the server
-holds no open update of that id, and at 3 where no outcome came: its call
+for the walk. The limit of that door: a transfer that expects the version a
+due handoff would take is refused by value where its task comes ahead of the
+duty's deadline, and that refusal is its update id's outcome from then on.
+Once the handoff has made that version stand, the same command (the same name,
+the same expected version) returns the first refusal and the record never
+judges it; a transfer that differs in the version or the name is another
+transfer, so the way round is a transfer to another name under the standing
+version, then one from that name. How such an id is freed is a later ticket's.
+The command ends at 0, at 1 with the reason or where the server
+holds no open update of that id, and at 3 where no outcome came: no connection, or its call
 timeout of 15 seconds passed, a working value, since a task can wait 10
 seconds on the sticky queue of a killed worker, the SDK's default and no
 lower bound on every call, or the call ended with another error. The
