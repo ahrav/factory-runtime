@@ -9,8 +9,9 @@
 //! itself, so a case is alone on the one task queue and the cases run
 //! side by side. Each wait of a case ends at the latest moment its expectation allows, counted
 //! from the request's start by the request's own deadlines; the cases set no time bound of their
-//! own, and the made delays are case 5's, ahead of its worker's start, and the second that case
-//! 9's applier takes, in which the signal reaches its worker.
+//! own, and the made delays are case 5's, ahead of its worker's start, the second that case 9's
+//! applier takes, in which the signal reaches its worker, and the two seconds that each load
+//! case gives its read-out's query to reach the server ahead of its worker's start.
 
 mod common;
 mod support;
@@ -19,6 +20,8 @@ mod support;
 mod address;
 #[path = "stack/driver.rs"]
 mod driver;
+#[path = "stack/load.rs"]
+mod load;
 #[path = "stack/record.rs"]
 mod record;
 #[path = "stack/transfer.rs"]
