@@ -350,7 +350,11 @@ another order fails the case as "order not held"; a gate not met fails it inside
 ### Assumptions
 
 - The task's time is the engine's, and no host clock enters a record: clock faults are outside.
-  The model reads the deadlines to the millisecond that the read-out keeps.
+  The model reads the deadlines to the millisecond that the read-out keeps: the read-out
+  writes the acceptance to the millisecond, so where an acceptance stands off a whole
+  millisecond, a task less than one millisecond ahead of a deadline reads as at it. The walk's
+  acceptance stands on a whole millisecond, where the model's reading is exact, and the walk's
+  own rules read each deadline from the events' moments, to the nanosecond.
 - One task's events apply in the order of the duty contract's D2, the request's deadline, a
   handoff that is due, the task's answers, its transfers, and then the ends of what the record
   keeps open, as the walk's group 2 holds them.
