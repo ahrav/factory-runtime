@@ -76,7 +76,7 @@ case "$name $*" in
     # kill -0 finds it for as long as it stands unreaped.
     while [ -d "/proc/$pid/cwd" ]; do sleep 0.05; done
     ;;
-"cargo "*--list*) echo "a_stack_test: test" ;;
+"cargo "*" --list") echo "a_stack_test: test" ;;
 "cargo clippy"*) [ "$STAND_IN_CASE" != check ] || exit 101 ;;
 "cargo clean "* | "cargo build "*)
     # In the case orphan the build writes its process id and waits, as one that a kill cuts.
