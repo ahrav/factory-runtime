@@ -856,13 +856,13 @@ fn edited(text: &str, from: &str, to: &str) -> String {
     text.replacen(from, to, 1)
 }
 
-/// Group 1, the limit of the read-in: thirteen kinds of text that no history of the transition
+/// Group 1, the limit of the read-in: sixteen kinds of text that no history of the transition
 /// function writes are read in today, since the read-out writes each back as read and the one
 /// comparison holds it to nothing; what holds a record against such an edit is the manifest's
 /// digest. The three that keep the application open are outside a safe pause, and `next`
 /// refuses them. A change that refuses one of these kinds takes it out of this list on purpose.
 #[test]
-fn the_read_in_takes_thirteen_kinds_of_text_that_no_history_writes() {
+fn the_read_in_takes_sixteen_kinds_of_text_that_no_history_writes() {
     let open = list("open", &[REQUEST_TIMER, APPLY]);
     let laid = list("instructions", &[ADA_LAID]);
     let actions = |entries: &[&str]| list("actions", entries);
@@ -956,12 +956,28 @@ fn the_read_in_takes_thirteen_kinds_of_text_that_no_history_writes() {
             true,
         ),
         (
-            "an answer ahead of the acceptance",
+            "a counted answer at another moment than its application's start",
             edited(
                 &verified,
                 answered,
                 &answered.replace("2026-01-01T00:00:02", "2025-12-31T23:59:59"),
             ),
+            true,
+        ),
+        (
+            "an instruction to the holder of another file, which counts as the laying",
+            edited(&handed(), "/updates/assignments/lin/", "/elsewhere/lin/"),
+            true,
+        ),
+        (
+            "a closed duty with a counted answer, an ended application and no verification",
+            closed_over_the_application().replace(APPLY_OPEN, APPLIED),
+            true,
+        ),
+        (
+            "a duty closed at assignment with an ended verification, which prints its revision",
+            edited(&verified, &format!(",\n{ADA_COUNTED}"), "")
+                .replace(COMPLETED, FAILED_ASSIGNMENT),
             true,
         ),
     ];
