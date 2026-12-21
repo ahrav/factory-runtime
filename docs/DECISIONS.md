@@ -363,8 +363,10 @@ judges each distinct state by the runtime's own readers on four rules:
 ordered syncs hold to, stated in [VERIFICATION.md](VERIFICATION.md). The
 recorder is `strace`, a tool of the check alone: where it is absent, older
 than 6.6 or cannot trace a child, the case says so in one line and is passed
-over, and the plain tests, which hold the model, the replay and the rules on
-records written by hand, need no tracer. This departs from the design note's
+over; where it traces a child and refuses the recorder's filter of calls
+alone, the case fails, since that filter is the case's own. The plain tests,
+which hold the model, the replay and the rules on records written by hand,
+need no tracer. This departs from the design note's
 D11, which made the recorder a prerequisite of `./check.sh` that fails the
 command where it is missing: the tests that run `check.sh` itself on
 stand-ins would then need a tracer on the host as well, so the recorder is

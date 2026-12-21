@@ -232,7 +232,8 @@ The prerequisites of `./check.sh`:
   `postgresql17-server` and `postgresql17-contrib`).
 - `strace` 6.6 or later (LGPL-2.1-or-later) on the `PATH`, with a kernel that lets a process
   trace its children, for the stack case of a loss of power alone: where it is absent, older or
-  cannot trace a child, that case says so in one line and is passed over.
+  cannot trace a child, that case says so in one line and is passed over; where it traces a
+  child and refuses the case's filter of calls alone, the case fails.
 - `git`, for the test that the tree holds no Python and the test of the commit hook.
 - `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `sync` (GNU coreutils 8.24 or later, the first
   release whose `sync FILE` syncs the named file and reports its failure; the example's verifier

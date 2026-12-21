@@ -28,29 +28,66 @@ use states::Tree;
 /// its worker to end behind its signal.
 const WAIT: Duration = Duration::from_secs(60);
 
-/// `strace` with the recorder's options: it follows each thread and child, kills them where it
-/// is itself killed, shows each fd with its path and each string's bytes, and keeps the calls
-/// of [`states::TRACED`].
-fn strace() -> Command {
-    let mut strace = Command::new("strace");
+/// The tracer `tracer`, the program's name and any words ahead of its options, with the
+/// recorder's options: it follows each thread and child, kills them where it is itself killed,
+/// and shows each fd with its path and each string's bytes. Where `filtered` holds it keeps the
+/// calls of [`states::TRACED`], as the recorder does.
+fn strace(tracer: &[&str], filtered: bool) -> Command {
+    let mut strace = Command::new(tracer[0]);
+    strace.args(&tracer[1..]);
     strace.args(["-f", "-qq", "--kill-on-exit", "--seccomp-bpf", "-y", "-xx"]);
-    strace.args(["-s", "1048576", "-e", states::TRACED]);
+    strace.args(["-s", "1048576"]);
+    if filtered {
+        strace.args(["-e", states::TRACED]);
+    }
     strace
 }
 
-/// Whether `strace` stands on the `PATH`, takes the recorder's options and traces a child here.
-fn traces() -> bool {
-    let mut probe = strace();
-    probe.args(["-o", "/dev/null", "true"]);
-    let probe = probe.stdout(Stdio::null()).stderr(Stdio::null()).status();
-    probe.is_ok_and(|status| status.success())
+/// What a tracer does here.
+#[derive(Debug, PartialEq)]
+enum Probe {
+    /// It is absent, refuses an option of the recorder's or cannot trace a child: a fact of the
+    /// host.
+    NoTrace,
+    /// It traces a child and refuses the recorder's filter: a fault of the filter, on every
+    /// host with that tracer.
+    NoFilter,
+    Ready,
+}
+
+/// Probes `tracer` by two runs of `true` under it, without the recorder's filter and with it.
+fn probe(tracer: &[&str]) -> Probe {
+    let traces = |filtered: bool| {
+        let mut probe = strace(tracer, filtered);
+        probe.args(["-o", "/dev/null", "true"]);
+        let probe = probe.stdout(Stdio::null()).stderr(Stdio::null()).status();
+        probe.is_ok_and(|status| status.success())
+    };
+    match (traces(false), traces(true)) {
+        (false, _) => Probe::NoTrace,
+        (true, false) => Probe::NoFilter,
+        (true, true) => Probe::Ready,
+    }
+}
+
+/// A tracer that refuses the recorder's filter alone is no host without a tracer. Rejects a
+/// probe of one run with the filter, which would pass the recorded case over on every host
+/// whose tracer refuses a name of the filter.
+#[test]
+fn a_tracer_that_refuses_the_filter_alone_is_told_from_a_host_with_none() {
+    let stand_in = |script| ["sh", "-c", script, "strace"];
+    assert_eq!(probe(&["/nonexistent/strace"]), Probe::NoTrace);
+    assert_eq!(probe(&stand_in("exit 1")), Probe::NoTrace);
+    let unfiltered = "for word; do [ \"$word\" != -e ] || exit 1; done";
+    assert_eq!(probe(&stand_in(unfiltered)), Probe::NoFilter);
+    assert_eq!(probe(&stand_in("exit 0")), Probe::Ready);
 }
 
 /// Starts the worker under the recorder, in the update's directory at `root`, with the record
 /// and the log in `out`.
 fn recorded_worker(root: &Path, out: &Path, namespace: &str) -> Process {
     let log = fs::File::create(out.join("worker.log")).expect("open the worker's log");
-    let child = strace()
+    let child = strace(&["strace"], true)
         .arg("-o")
         .arg(out.join("record"))
         .arg(env!("CARGO_BIN_EXE_factory-runtime"))
@@ -128,16 +165,21 @@ fn read_tree(dir: &Path) -> Tree {
 /// the owner's instruction are among the publications, and each count of a rule's reach stands
 /// above 0. Rejects a stage's end told ahead of the sync of its evidence, a verifier that reads
 /// the target ahead of its sync, a publication with a name above it left open, and a record that
-/// does not replay to the directory behind the reply.
+/// does not replay to the directory behind the reply. A host with no tracer passes the case
+/// over; a tracer that refuses the recorder's filter alone fails it.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn no_crash_state_of_a_recorded_update_breaks_a_rule() {
-    if !traces() {
-        eprintln!(
-            "strace is absent, older than 6.6 or cannot trace a child here: the recorded update \
-             is passed over"
-        );
-        return;
+    match probe(&["strace"]) {
+        Probe::NoTrace => {
+            eprintln!(
+                "strace is absent, older than 6.6 or cannot trace a child here: the recorded \
+                 update is passed over"
+            );
+            return;
+        }
+        Probe::NoFilter => panic!("strace traces a child here and refuses the recorder's filter"),
+        Probe::Ready => {}
     }
     let id = "loss-of-power";
     let case = TempDir::new();
