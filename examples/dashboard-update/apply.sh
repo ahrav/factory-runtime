@@ -13,24 +13,24 @@
 # above 0, it writes the version anew in a file of its own, renames it onto <id>.authority, and
 # syncs that file and its
 # name in the target directory, a failed write, rename or sync failing the applier; an install
-# then ends at status 0, and an application appends the line
-# "- <change> (request <id>)" to dashboard.md unless a line that ends with "(request <id>)"
+# then ends at status 0, and an application writes dashboard.md anew with the line
+# "- <change> (request <id>)" unless a line that ends with "(request <id>)"
 # stands there already, so applying twice changes the target once, and ends at status 0. The
-# names dashboard.lock, <id>.authority and those that begin .authority-stage. in the target
+# names dashboard.lock, <id>.authority and those that begin .authority-stage. or
+# .dashboard-stage. in the target
 # directory are the applier's own: no request, result or record's file may take one.
 #
 # An instruction that names no request, target or version, a request id outside ASCII letters,
 # digits, - and _, a version that is no whole number of at most 18 digits, a target with no
 # dashboard.md, or an application over a dashboard.md that holds a NUL byte ends it at status 2
-# with no evidence, and a stored version that is no whole number, or a failed listing of the
-# target or read of the stored version, ends it at status 1 with nothing written. It calls
-# no model and reaches no network. A marker immediately before a
+# with no evidence, and a stored version that is no whole number, a failed read of it or listing
+# of the target, or a listing that names it where its path names none, ends it at status 1 with
+# nothing written. It calls no model and reaches no network. A marker immediately before a
 # trailing carriage return matches the "(request <id>)" suffix.
 #
-# An append removes no line that another writer added. A kill between the store and the append
-# leaves the dashboard as it was, under the stored version. A last line with no newline that
-# ends with no marker, holds more than "- " and is a prefix of the request's line is an append
-# that a kill cut: the next application completes it in place.
+# A kill between the store and the rename leaves the dashboard as it was, under the stored
+# version: a reader sees the dashboard whole as it was or whole with the line, and the file's
+# identity changes at each application.
 set -eu
 
 instruction=$1
@@ -61,7 +61,7 @@ case $authority in *[!0-9]* | ???????????????????*)
 esac
 dashboard=$target/dashboard.md
 # The dashboard is a regular file of the target: one that is a symbolic link is refused, so
-# the append reaches no file that a link names.
+# the rename replaces no link and writes no file that a link names.
 if [ -L "$dashboard" ]; then
     echo "apply.sh: the dashboard at $dashboard is a symbolic link" >&2
     exit 2
@@ -75,20 +75,27 @@ fi
 exec 9>>"$target/dashboard.lock"
 flock 9
 
-# The stored version is read where a listing of the target names it, and a failed listing or
-# read fails the applier with nothing written: no failed look reads as version 0 (panel round 2,
-# C34). The listing quotes no name, whatever QUOTING_STYLE the caller's environment holds.
+# The stored version is read by its own path where that names an entry, a link that leads nowhere
+# among them. Where it names none, the target's listing, one escaped name a line whatever
+# QUOTING_STYLE holds, must not name it either before the version reads 0 (the second review
+# round, C1). On a target that folds case, two ids that differ by case alone share one stored
+# version, and the applier lowers no stored version.
 store_file=$target/$id.authority
-names=$(QUOTING_STYLE=literal ls -A -- "$target") || exit 1
-stored=0
-case "
+if [ -e "$store_file" ] || [ -L "$store_file" ]; then
+    stored=$(cat -- "$store_file") || exit 1
+else
+    names=$(LC_ALL=C ls -A -b -- "$target") || exit 1
+    case "
 $names
 " in *"
 $id.authority
 "*)
-    stored=$(cat -- "$store_file")
-    ;;
-esac
+        echo "apply.sh: the listing of $target names $id.authority, which its path does not" >&2
+        exit 1
+        ;;
+    esac
+    stored=0
+fi
 case $stored in '' | *[!0-9]* | ???????????????????*)
     echo "apply.sh: the stored version at $store_file is no whole number: $stored" >&2
     exit 1
@@ -140,28 +147,24 @@ if [ "$held" -gt 0 ]; then
     exit 0
 fi
 
-# A file whose last line has no newline gets one in the same printf as the line, so the line
-# stands on its own and no kill leaves the newline alone. The printf is the program, not the
-# builtin: bash's builtin flushes at each newline, so the newline would take a write of its own.
-# A last line with no newline that holds more than "- " and is a prefix of this run's line is what
-# an append that a kill cut leaves, and this run completes it in place, so no part of an earlier
-# attempt's line stands beside this one (panel finding C31).
+# Under the lock the dashboard is replaced by one rename (the second review round, C3): its
+# bytes and this run's line go through one descriptor into a file that mktemp makes for this run
+# alone, which takes the dashboard's mode, and dd syncs that descriptor; the file is renamed onto
+# the dashboard's name, and the name is synced. A last line with no newline gets one ahead of the
+# line, whatever it holds.
 last=$(tail -c 1 "$dashboard")
 line="- $change $marker"
-cut=
-if [ -n "$last" ]; then
-    unended=$(awk 'END { print }' "$dashboard")
-    case $unended in "- "?*)
-        case $line in "$unended"*) cut=${line#"$unended"} ;; esac
-        ;;
-    esac
-fi
-if [ -n "$cut" ]; then
-    env printf '%s\n' "$cut" >>"$dashboard"
-elif [ -n "$last" ]; then
-    env printf '\n%s\n' "$line" >>"$dashboard"
-else
-    printf '%s\n' "$line" >>"$dashboard"
-fi
+staged=$(mktemp "$target/.dashboard-stage.XXXXXXXX")
+trap 'rm -f -- "$staged"' EXIT
+chmod --reference="$dashboard" -- "$staged"
+{
+    cat -- "$dashboard"
+    if [ -n "$last" ]; then printf '\n'; fi
+    printf '%s\n' "$line"
+    dd if=/dev/null conv=fsync status=none
+} >"$staged"
+mv -fT -- "$staged" "$dashboard"
+trap - EXIT
+sync "$target"
 printf '# Application\n\nAppended this line to the dashboard at `%s`:\n\n> %s\n' \
     "$dashboard" "$line" >"$evidence"

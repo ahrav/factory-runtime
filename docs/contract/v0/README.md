@@ -1,0 +1,42 @@
+# The fixtures of the contract at `version` 0
+
+Request and result files that read as [the contract's document](../v0.md) states, for a party that
+writes a client of its own. `tests/formats.rs` holds each file to the runtime's own readers, in
+`each_fixture_of_the_contract_reads_as_its_place_says`, so a reader in another language can be
+held to the same files.
+
+A file's place says how it reads:
+
+- `request/accepted/` and `result/accepted/`: the reader takes the file.
+- `request/refused/<field>/` and `result/refused/<field>/`: the reader refuses the file by the
+  field `<field>`, as parts 2 and 3 of the document state.
+- `request/not-an-object/` and `result/not-an-object/`: the reader refuses the file as no JSON
+  object, with no field named.
+
+`request/accepted/` holds a request with its `owner` and `successor` and one with neither, whose
+address a holders file resolves.
+
+`result/accepted/` holds the shapes that the runtime writes, with each value of `effect` once at
+least: `completed`, in the owner's name and
+in the successor's; `failed` at `assignment`; at `application`, with the change read `absent` and
+with it read `applied`; and at `verification`, read `absent` with the verifier's evidence and
+`unread` without it. Each file with no `effect` is, byte for byte, a result that a run on the
+local stack left, with its names and its directory replaced; each with one was written by hand,
+as the writer lays it. The test holds the writer to those
+bytes: the indentation, the order of the fields and the line feed at the end. The paths in the
+files name nothing on a reader's host.
+
+A reader of one's own that ends at status 0 where it takes a file, and above 0 where it refuses
+one, is held to the results from this directory by:
+
+    for file in result/accepted/*.json; do
+        your-reader "$file" || echo "refused, where the contract takes it: $file"
+    done
+    for file in result/refused/*/*.json result/not-an-object/*.json; do
+        your-reader "$file" && echo "taken, where the contract refuses it: $file"
+    done
+
+The files hold no repeated field: many JSON parsers keep one value of a repeated name, and a
+reader built on one cannot refuse it as the runtime's does. They hold none of the rules that need
+a file system or a server either: the paths against the runtime's directories (part 2), the files
+beside the result (part 4) and the commands (part 6).

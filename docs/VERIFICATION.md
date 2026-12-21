@@ -267,10 +267,12 @@ found the change absent.
 
 ### The check
 
-At every delivery of the walk's three runs, ahead of the walk's own rules, and at each task of
+At every delivery of the walk's five runs, ahead of the walk's own rules, and at each task of
 the course that brings a run to its first record (the owner's laying and counted answer of the
-walk of the attempts, and the task at the request's deadline of the walk behind a fixed
-result), the model judges the
+walk of the attempts, with the transfer over that answer's open application of the walk of the
+installs, and with that transfer, the install's return, the read and the successor's counted
+answer under version 2 of the walk of the attempts under a later version, and the task at the
+request's deadline of the walk behind a fixed result), the model judges the
 read-out ahead of the step and the one behind it, with the event and the moment of its task, and
 with the moment at which the record ahead was fixed, which the read-out keeps no moment of: the
 walk carries that moment in each node and in its node key, from a course's task as well, so the

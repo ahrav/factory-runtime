@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use temporalio_macros::activities;
@@ -17,16 +18,18 @@ use crate::update::record::{Acted, Ended, Reading};
 use crate::update::{
     applier_instruction, assignment_instruction, deepest_standing, install_instruction,
     publish_once, replace, run, stated_authority, sync, verifier_instruction, Durable, FormatError,
-    Request, RequestFile, RunError, UpdateResult, APPLY, INSTALL, VERIFY,
+    Holders, Holding, Request, RequestFile, RunError, UpdateResult, APPLY, INSTALL, VERIFY,
 };
 
 /// The applier's status for a refusal at the target (the parent's D4).
 const REFUSED: i32 = 3;
 
-/// The activities, with the two commands the worker runs them on.
+/// The activities, with the two commands the worker runs them on and the holders file it read
+/// at its start, the default where it was given none.
 pub struct Activities {
     apply: Vec<String>,
     verify: Vec<String>,
+    holders: Holders,
 }
 
 /// The input of [`Activities::assign`]: the request's file, and the name of the duty's holder
@@ -56,16 +59,43 @@ pub struct Reply {
 }
 
 impl Activities {
-    /// The worker takes `apply` and `verify` as command argument vectors.
-    pub fn new(apply: Vec<String>, verify: Vec<String>) -> Self {
-        Activities { apply, verify }
+    /// The worker takes `apply` and `verify` as command argument vectors, and the holders file
+    /// it read.
+    pub fn new(apply: Vec<String>, verify: Vec<String>, holders: Holders) -> Self {
+        Activities {
+            apply,
+            verify,
+            holders,
+        }
     }
 }
 
 #[activities]
 impl Activities {
-    /// Lays the instruction of the holder the record names, the request's owner or successor or
-    /// another name a transfer took.
+    /// Resolves the request's address to the holding that the worker's holders file names for
+    /// it. Where the file names none, a worker given no file among them, it fails with no
+    /// further attempt: no holder can answer, and waiting changes nothing. It reads the request
+    /// by the one reader and touches no file.
+    #[activity]
+    pub fn resolve(
+        self: Arc<Self>,
+        _ctx: ActivityContext,
+        file: RequestFile,
+    ) -> Result<Holding, ActivityError> {
+        let request = Request::parse(file)?;
+        let (scope, responsibility) = (request.scope(), request.responsibility());
+        let found = self.holders.holding(scope, responsibility).cloned();
+        found.ok_or_else(|| {
+            let missing = format!(
+                "the worker's holders file names no holder of scope {scope} and responsibility \
+                 {responsibility}"
+            );
+            ActivityError::application(ApplicationFailure::non_retryable(missing))
+        })
+    }
+
+    /// Lays the instruction of the holder the record names: the owner, the successor, or another
+    /// name a transfer took.
     #[activity]
     pub fn assign(_ctx: ActivityContext, input: Assignment) -> Result<(), ActivityError> {
         let request = &admit(input.file)?;
@@ -85,7 +115,13 @@ impl Activities {
         let request = admit(input.file)?;
         let instruction = install_instruction(&request, input.version);
         heartbeating(&ctx, || {
-            run_applier(&self.apply, &request, INSTALL, &instruction)
+            run_applier(
+                &self.apply,
+                &request,
+                INSTALL,
+                &instruction,
+                ACTIVITY_TIMEOUT,
+            )
         })
     }
 
@@ -98,7 +134,7 @@ impl Activities {
         let request = admit(input.file)?;
         let instruction = applier_instruction(&request, input.version);
         heartbeating(&ctx, || {
-            run_applier(&self.apply, &request, APPLY, &instruction)
+            run_applier(&self.apply, &request, APPLY, &instruction, ACTIVITY_TIMEOUT)
         })
     }
 
@@ -112,8 +148,9 @@ impl Activities {
     ) -> Result<Reading, ActivityError> {
         let request = admit(file)?;
         let instruction = verifier_instruction(&request);
+        let limit = ACTIVITY_TIMEOUT;
         heartbeating(&ctx, || {
-            run_stage(&self.verify, &request, VERIFY, &instruction, reading)
+            run_stage(&self.verify, &request, VERIFY, &instruction, limit, reading)
         })
     }
 
@@ -192,8 +229,13 @@ fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatEr
 /// with a retryable failure whose message names the path and that carries no evidence. A run
 /// that wrote no evidence, ran to its limit or failed to run syncs nothing. The command runs in
 /// the worker's working directory, and the stage's directory holds the attempt's files. The
-/// limit, `ACTIVITY_TIMEOUT`, bounds the command alone: the runner stops it there. The syncs
-/// behind the command have no bound of their own.
+/// limit `limit`, which the activities give as `ACTIVITY_TIMEOUT`, bounds the command alone: the
+/// runner stops it there. The syncs behind the command have no bound of their own.
+///
+/// The engine keeps a failure's message in the update's history, which every client of the
+/// namespace can read. So the message of a run that failed holds the run's end, as
+/// [`crate::update::Failure`] displays it, and the path of the attempt's `output.log`, and no
+/// line of the command's output.
 ///
 /// When the evidence path is a symbolic link, `sync_evidence` returns a `FormatError::io` that
 /// names the evidence path.
@@ -202,15 +244,16 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
     request: &Request,
     stage: &str,
     instruction: &str,
+    limit: Duration,
     read: impl Fn(PathBuf) -> T,
 ) -> Result<T, ActivityError> {
-    match staged(command, request, stage, instruction)? {
+    match staged(command, request, stage, instruction, limit)? {
         Ok(evidence) => Ok(read(evidence)),
         Err(RunError::Failed(failure)) => {
             let details = failure
                 .evidence_written
                 .then(|| read(failure.evidence.clone()));
-            let message = RunError::Failed(failure).to_string();
+            let message = format!("{failure}; its output stands in {}", failure.log.display());
             Err(ActivityError::application(
                 ApplicationFailure::builder(message)
                     .maybe_details(details)
@@ -239,35 +282,43 @@ fn run_applier(
     request: &Request,
     stage: &str,
     instruction: &str,
+    limit: Duration,
 ) -> Result<PathBuf, ActivityError> {
-    let (message, ended) = match staged(command, request, stage, instruction)? {
+    let (message, ended) = match staged(command, request, stage, instruction, limit)? {
         Ok(evidence) => return Ok(evidence),
         Err(RunError::Failed(failure)) => {
             let evidence = failure.evidence_written.then(|| failure.evidence.clone());
             let ended = match evidence {
                 Some(evidence) if failure.status.code() == Some(REFUSED) => {
-                    Acted::Refused(evidence)
+                    Acted::Refused(Some(evidence))
                 }
                 evidence => Acted::Failed(evidence),
             };
-            (RunError::Failed(failure).to_string(), ended)
+            let message = format!("{failure}; its output stands in {}", failure.log.display());
+            (message, ended)
         }
         Err(stopped @ RunError::Stopped { .. }) => return Err(stopped_at_bound(stopped)),
         Err(error) => return Err(error.into()),
     };
+    let refused = matches!(ended, Acted::Refused(_));
     Err(ActivityError::application(
-        ApplicationFailure::builder(message).details(ended).build(),
+        ApplicationFailure::builder(message)
+            .details(ended)
+            .non_retryable(refused)
+            .build(),
     ))
 }
 
 /// Runs `command` for the stage and syncs the evidence it wrote, as [`run_stage`] states: the
 /// evidence of a run that passed, or the failed run, whose evidence, where it wrote some, synced,
-/// or the run the runner stopped at its limit.
+/// or the run the runner stopped at its limit, `limit`.
+/// A refusal of the applier whose syncs fail stays a refusal, not run again, with no evidence.
 fn staged(
     command: &[String],
     request: &Request,
     stage: &str,
     instruction: &str,
+    limit: Duration,
 ) -> Result<Result<PathBuf, RunError>, ActivityError> {
     let dir = stage_directory(request, stage)?;
     let stood = deepest_standing(request.beside());
@@ -287,17 +338,23 @@ fn staged(
             upto: &stood,
         })
     };
-    match run(command, instruction, &dir, ACTIVITY_TIMEOUT) {
+    match run(command, instruction, &dir, limit) {
         Ok(evidence) => {
             sync_evidence(&evidence)?;
             Ok(Ok(evidence))
         }
         Err(RunError::Failed(failure)) => {
+            let message = format!("{failure}; its output stands in {}", failure.log.display());
             if failure.evidence_written {
                 if let Err(error) = sync_evidence(&failure.evidence) {
+                    let refused =
+                        matches!(stage, APPLY | INSTALL) && failure.status.code() == Some(REFUSED);
                     // The message keeps the run's own failure behind the sync's.
-                    let message = format!("{error}; the run: {}", RunError::Failed(failure));
-                    return Err(ActivityError::application(ApplicationFailure::new(message)));
+                    let message = format!("{error}; the run: {message}");
+                    let failed = ApplicationFailure::builder(message)
+                        .maybe_details(refused.then_some(Acted::Refused(None)))
+                        .non_retryable(refused);
+                    return Err(ActivityError::application(failed.build()));
                 }
             }
             Ok(Err(RunError::Failed(failure)))
@@ -431,11 +488,14 @@ fn lay(path: &Path, own: &dyn Fn(u64) -> String, version: u64) -> Result<(), For
 }
 
 #[cfg(test)]
+mod ends;
+#[cfg(test)]
 mod order;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::convert::identity;
 
     #[test]
     fn an_assignments_directory_that_is_a_link_fails_the_instruction() {
@@ -498,7 +558,8 @@ mod tests {
     fn request_in(dir: &Path, result: &str) -> Request {
         let file = dir.join("request.json");
         let text = format!(
-            r#"{{"version": 0, "id": "update-7", "target": "board", "change": "Add a row",
+            r#"{{"version": 0, "id": "update-7", "scope": "reports", "responsibility": "board",
+            "target": "board", "change": "Add a row",
             "owner": "ada", "successor": "lin", "duty_deadline_seconds": 5,
             "deadline_seconds": 30, "result": "{result}"}}"#
         );
@@ -520,6 +581,47 @@ mod tests {
         let refused = stage_directory(&request, APPLY).expect_err("a link at runs");
         assert!(format!("{refused:?}").contains("is a link"), "{refused:?}");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The message of a failed run, which the engine keeps in the update's history, holds the
+    /// run's end and the path of the attempt's `output.log`, and no line of the command's output,
+    /// which stands in that log; behind an evidence sync that failed it holds the same, with the
+    /// sync's error and its path first. Each expected text is written by hand (issue #81).
+    /// Rejects a message that carries the runner's display with its last lines at either place,
+    /// and one that names no log.
+    #[test]
+    fn a_failed_runs_message_names_its_end_and_its_log_and_no_line_of_its_output() {
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-message-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, "result.json");
+        // The second command leaves a link to its instruction as its evidence: that evidence
+        // holds text, and its sync is refused.
+        let scripts = [
+            "echo a-line; exit 3",
+            r#"echo a-line; ln -s "$0" "$1"; exit 3"#,
+        ];
+        let messages = scripts.map(|script| {
+            let command = ["sh", "-c", script].map(String::from);
+            let limit = ACTIVITY_TIMEOUT;
+            match run_stage(&command, &request, APPLY, "# Stage\n", limit, identity) {
+                Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
+                other => panic!("expected an application failure, found {other:?}"),
+            }
+        });
+        let attempts = [1, 2].map(|n| dir.join(format!("runs/update-7/apply/attempt-{n}")));
+        let logs = attempts.clone().map(|attempt| attempt.join("output.log"));
+        let printed = logs.clone().map(|log| fs::read_to_string(log).unwrap());
+        fs::remove_dir_all(&dir).unwrap();
+        let [first, second] = logs.map(|log| format!("; its output stands in {}", log.display()));
+        let end = "the process ended with exit status: 3";
+        assert_eq!(messages[0], format!("{end} and wrote no evidence{first}"));
+        let evidence = attempts[1].join("evidence.md");
+        let sync = format!("{}: expected a regular file", evidence.display());
+        assert!(messages[1].starts_with(&sync), "{}", messages[1]);
+        let run = format!("; the run: {end}{second}");
+        assert!(messages[1].ends_with(&run), "{}", messages[1]);
+        assert_eq!(printed, ["a-line\n", "a-line\n"]);
     }
 
     /// The instruction's path read as `<dir>/sub/../assignments` names nothing while `sub` does
@@ -625,7 +727,8 @@ mod tests {
             })
             .unwrap();
         let path = dir.join("request.json");
-        let text = r#"{"version": 0, "id": "update-7", "target": "board", "change": "Add a row",
+        let text = r#"{"version": 0, "id": "update-7", "scope": "reports", "responsibility": "board",
+            "target": "board", "change": "Add a row",
             "owner": "mira", "successor": "tomas", "duty_deadline_seconds": 5,
             "deadline_seconds": 30, "result": "result.json"}"#;
         fs::write(&path, text).unwrap();
@@ -633,13 +736,13 @@ mod tests {
             let carried = serde_json::json!({ "path": path.to_str().unwrap(), "text": text });
             serde_json::from_value(carried).unwrap()
         };
-        let read = admit(handed(text)).map(|request| request.owner().to_owned());
+        let read = admit(handed(text)).map(|request| request.pair().map(|p| p.owner.clone()));
         let owner = admit(handed(&text.replace(r#""mira""#, r#""../mira""#)));
         let runs = text.replace(r#""result.json""#, r#""runs""#);
         let named = Request::parse(handed(&runs)).map(|_| ());
         let result = admit(handed(&runs));
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(read.unwrap(), "mira");
+        assert_eq!(read.unwrap().as_deref(), Some("mira"));
         for (refused, field) in [(owner, "owner"), (result, "result")] {
             let refused = refused.expect_err(field);
             assert_eq!(refused.field(), Some(field), "{refused}");

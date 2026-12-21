@@ -368,7 +368,9 @@ fn ends_once(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
             let brought = match event {
                 _ if e["outcome"] == "unknown" => Value::Null,
                 Event::Installed { ended, .. } | Event::Applied { ended, .. } => match ended {
-                    Acted::Completed(p) | Acted::Refused(p) | Acted::Failed(Some(p)) => path(p),
+                    Acted::Completed(p) | Acted::Refused(Some(p)) | Acted::Failed(Some(p)) => {
+                        path(p)
+                    }
                     _ => Value::Null,
                 },
                 Event::Verified {
@@ -676,7 +678,7 @@ fn may_start(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
     }
     Ok(())
 }
-/// Group 3, the model's own steps, on read-outs written by hand from the parent's table: an
+/// Group 4, the model's own steps, on read-outs written by hand from the parent's table: an
 /// allowed step of each kind is accepted and counted, and a step against each statement is
 /// refused by that statement's name, as is a state outside the four and a count of 0. Rejects a
 /// model that allows everything, and one that counts what it never judged.
@@ -2202,7 +2204,10 @@ mod steps {
             refused(
                 "a read started behind a refused application",
                 applying(),
-                (applied(Acted::Refused(PathBuf::from("evidence.md"))), 5),
+                (
+                    applied(Acted::Refused(Some(PathBuf::from("evidence.md")))),
+                    5,
+                ),
                 after_refusal,
                 (
                     S3,

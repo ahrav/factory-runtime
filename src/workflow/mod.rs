@@ -30,8 +30,9 @@
 //! number. The close's install and read each run inside the close's bound from their schedule, so
 //! one that never starts ends there too. Laying an instruction and replying are the workflow's
 //! own writes and keep three engine attempts each: a laying that runs twice lays one file, and
-//! a reply that runs twice writes one result. An action that the record no longer names is left
-//! to run, and its end counts for nothing.
+//! a reply that runs twice writes one result.
+//! The resolution tries to the request's deadline, and a miss takes no second attempt. An
+//! action that the record no longer names is left to run, and its end counts for nothing.
 //!
 //! The worker kills the process group of an applier or a verifier that runs for 60 seconds, so a
 //! command that hangs holds its activity slot no longer than that, also behind a close's step
@@ -62,7 +63,7 @@ use temporalio_sdk::{
     WorkflowCancellationToken, WorkflowContext, WorkflowContextView, WorkflowResult,
 };
 
-use crate::update::record::{self, Acted, Event, Open, Read, Record};
+use crate::update::record::{self, Acted, Event, Open, Read, Reading, Record};
 use crate::update::{Request, RequestFile};
 use activities::{Act, Assignment, Reply};
 
@@ -83,6 +84,26 @@ pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 const CLOSE_STEP: Duration = Duration::from_secs(5);
 /// The engine's attempts of the workflow's own writes, `assign` and `reply`.
 const WRITE_ATTEMPTS: u32 = 3;
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The most bytes of a read-out as the query's answer carries it, one JSON string. The pinned
+/// server takes no message above 4 MiB, and an answer to a query that met an open task travels
+/// in that task's completion beside at most two commands with the request's file, each smaller
+/// than the read-out, which holds that file: three parts of 1 MiB leave 1 MiB to the framing
+/// and to the messages of the transfers that task takes.
+pub const READ_OUT_CAP: usize = 1024 * 1024;
+
+/// The read-out `text` as the query's answer, or the query's refusal where `text` as a JSON
+/// string, the answer as it travels, holds more bytes than [`READ_OUT_CAP`].
+pub fn capped(text: String) -> Result<String, String> {
+    let bytes = serde_json::to_string(&text).map_or(usize::MAX, |encoded| encoded.len());
+    if bytes > READ_OUT_CAP {
+        return Err(format!(
+            "the record's encoded answer holds {bytes} bytes, above the cap of {READ_OUT_CAP} bytes"
+        ));
+    }
+    Ok(text)
+}
 
 /// One dashboard update. Its id is the request's.
 #[workflow]
@@ -122,7 +143,10 @@ impl DashboardUpdate {
     /// accepts the request at the workflow's start time.
     #[init]
     pub fn new(ctx: &WorkflowContextView, file: RequestFile) -> Self {
-        let accepted = |request| match ctx.start_time() {
+        let accepted = |request: Request| match ctx.start_time() {
+            _ if request.id() != ctx.workflow_id() => {
+                Err("field `id`: expected the id the update was started under".to_owned())
+            }
             Some(at) => Ok(Record::accept(request, at)),
             None => Err("the engine recorded no start time for the update".to_owned()),
         };
@@ -246,14 +270,16 @@ impl DashboardUpdate {
     }
 
     /// The record as it stands, read out whole; it reads the record alone and changes nothing.
-    /// Where the reader refused the request's file, it ends with the reader's message.
+    /// Where the reader refused the request's file, it ends with the reader's message, and where
+    /// [`capped`] refuses the read-out, with that refusal: the query's failure, not the task's,
+    /// though on an open task its bytes travel in that task's completion, as an answer's do.
     #[query]
     pub fn record(
         &self,
         _ctx: &WorkflowContextView,
     ) -> Result<String, Box<dyn Error + Send + Sync>> {
         match &self.record {
-            Ok(record) => Ok(record.read_out()),
+            Ok(record) => Ok(capped(record.read_out())?),
             Err(refused) => Err(refused.clone().into()),
         }
     }
@@ -385,6 +411,30 @@ fn begin<'a>(
                 Ok(Event::Laid { name, version, ok })
             })
         }
+        Open::Resolve => {
+            // The tries end with the request's deadline, with no maximum of attempts. The
+            // request's timer counts to the same moment from this task, so the history can hold
+            // its firing and the resolution's timeout in either order; the task that takes either
+            // reads the request's deadline ahead of its ends, and the request's timer ends it.
+            let left = ctx.state(|s| {
+                let r = s.record.as_ref().ok()?;
+                let due = r.accepted_at() + Duration::from_secs(r.request().deadline_seconds());
+                due.duration_since(at).ok()
+            });
+            let timeouts = temporalio_sdk::ActivityCloseTimeouts::ScheduleAndStartToClose {
+                schedule_to_close: left.unwrap_or_default(),
+                start_to_close: RESOLVE_TIMEOUT,
+            };
+            let options = ActivityOptions::with_close_timeouts(timeouts).build();
+            let resolved = ctx.execute_activity(Activities::resolve, file, options);
+            Box::pin(async move {
+                Ok(match resolved.await {
+                    // Out of time: the request's deadline closes the assignment, not a miss.
+                    Err(e) if e.as_timeout().is_some() => Event::Due(record::Deadline::Request),
+                    ended => Event::Resolved(ended.ok()),
+                })
+            })
+        }
         Open::Install {
             number,
             version,
@@ -410,15 +460,7 @@ fn begin<'a>(
         } => {
             let verified = ctx.execute_activity(Activities::verify, file, acts(closing));
             Box::pin(async move {
-                let ended = match verified.await {
-                    Ok(reading) => Read::Passed(reading),
-                    Err(error) => match (unreported(&error), reported(&error)) {
-                        (Some(reason), _) | (None, Some(Acted::Unknown(reason))) => {
-                            Read::Unknown(reason)
-                        }
-                        _ => Read::Failed(reported(&error)),
-                    },
-                };
+                let ended = read(verified.await);
                 Ok(Event::Verified { number, ended })
             })
         }
@@ -452,6 +494,20 @@ fn acted(ended: Result<PathBuf, ActivityExecutionError>) -> Acted {
                 Some(Acted::Completed(evidence)) => Acted::Failed(Some(evidence)),
                 reported => reported.unwrap_or(Acted::Failed(None)),
             },
+        },
+    }
+}
+
+/// `read` reads how a read of the verifier ended: what its evidence states where the activity
+/// returned; `unknown` where the engine ended the attempt with no report of the activity's, or
+/// where its failure details carry the runner's stop at its bound; else a failure, with what
+/// its evidence states where the details carry that.
+fn read(ended: Result<Reading, ActivityExecutionError>) -> Read {
+    match ended {
+        Ok(reading) => Read::Passed(reading),
+        Err(error) => match (unreported(&error), reported(&error)) {
+            (Some(reason), _) | (None, Some(Acted::Unknown(reason))) => Read::Unknown(reason),
+            _ => Read::Failed(reported(&error)),
         },
     }
 }

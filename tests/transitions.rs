@@ -11,7 +11,9 @@
 //! failed or unreported install or application and a read that states no presence, are the
 //! close's alone in this walk; a second walk delivers every end from the counted answer but a
 //! read's that state no presence and carry a report, with no message, ahead of the request's
-//! deadline and at it, so the counted attempts run out; a third walks from a task at the
+//! deadline and at it, so the counted attempts run out; two walks more deliver those ends from a
+//! transfer over the owner's open application, where they reach the install of a version, and
+//! from the successor's counted answer under version 2; and one more walks from a task at the
 //! request's deadline that fixed the result with the owner's laying still out. Beside
 //! each record it keeps [`Rules`], what the parent specification's D2 to D6 make of the events so
 //! far, read from the events alone and never from the two functions, and it holds the rules
@@ -19,8 +21,9 @@
 //! leaves the fields the two functions act on equal, which the walk reads as the record's
 //! read-out with no `answers`, and adds one entry to `answers`, `refused` with its reason; a
 //! refused transfer leaves the whole read-out equal. Behind every delivery the read-out's `state`,
-//! `open`, `target_revision`, `result` and each action's evidence and revision are what the rules
-//! give, and its actions hold E1, an application behind one of failed or unknown end only behind
+//! `open`, `target_revision`, `result` and each action's reason, evidence and revision are what
+//! the rules give, each action's start and end are the moment of the task that made them, and
+//! its actions hold E1, an application behind one of failed or unknown end only behind
 //! a read that found the change absent, and E2, a close that installs its version ahead of its
 //! read, and a result over an application of unknown end with no read behind it only behind a
 //! close. Rejects a handoff that raises no version, a judgement of an answer by name alone, a
@@ -40,7 +43,11 @@
 //! and an end read ahead of a transfer. Beside them, the ends of the effect that no stack case
 //! forces, each as a course of its own.
 //!
-//! Group 3, in `transitions/model.rs`: the model's own steps, on read-outs written by hand.
+//! Group 3, a request with no pair (the parent's D8): the duty is unassigned until the
+//! resolution of its address returns. Rejects an answer counted while the duty is unassigned,
+//! and an unresolved address that waits for a deadline.
+//!
+//! Group 4, in `transitions/model.rs`: the model's own steps, on read-outs written by hand.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -51,7 +58,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use factory_runtime::update::record::{
     self, Acted, Deadline, Ended, Event, Open, Read, Reading, Record, Stated, ATTEMPTS,
 };
-use factory_runtime::update::{rfc3339, Request, RequestFile, Stage};
+use factory_runtime::update::{rfc3339, Holding, Request, RequestFile, Stage};
 use serde_json::{json, Map, Value};
 
 #[path = "transitions/model.rs"]
@@ -66,6 +73,11 @@ const DUTY_SECONDS: u64 = 20;
 const DEADLINE_SECONDS: u64 = 120;
 /// Why the engine ended an attempt with no report, as the walk delivers it.
 const LOST: &str = "it missed its heartbeat";
+/// Why an entry that was open ends `unknown` with no end of its own, as the read-out states it:
+/// the duty moved to a further version at a transfer or the handoff, or it ended, in a close or
+/// at a fixed result.
+const MOVED: &str = "the duty moved while it was open";
+const ENDED: &str = "the duty ended while it was open";
 
 /// The moment `seconds` behind the walk's acceptance, which stands off a whole second, as an
 /// engine records a start.
@@ -126,7 +138,7 @@ fn application() -> PathBuf {
 fn acts() -> [Acted; 5] {
     [
         Acted::Completed(application()),
-        Acted::Refused(application()),
+        Acted::Refused(Some(application())),
         Acted::Failed(Some(application())),
         Acted::Failed(None),
         Acted::Unknown(LOST.to_owned()),
@@ -150,7 +162,7 @@ fn unnumbered(path: &Path) -> PathBuf {
 fn own_act(ended: Acted, number: usize) -> Acted {
     match ended {
         Acted::Completed(path) => Acted::Completed(numbered(&path, number)),
-        Acted::Refused(path) => Acted::Refused(numbered(&path, number)),
+        Acted::Refused(Some(path)) => Acted::Refused(Some(numbered(&path, number))),
         Acted::Failed(Some(path)) => Acted::Failed(Some(numbered(&path, number))),
         other => other,
     }
@@ -234,11 +246,16 @@ fn answers_of(out: &Value) -> &[Value] {
 
 /// The walk's request, read by the one reader from a made-up file.
 fn request() -> Request {
-    let text = format!(
-        r#"{{"version": 0, "id": "walk-1", "target": "dashboard", "change": "Add a row",
+    parsed(&format!(
+        r#"{{"version": 0, "id": "walk-1", "scope": "reports", "responsibility": "board",
+        "target": "dashboard", "change": "Add a row",
         "owner": "{OWNER}", "successor": "{SUCCESSOR}", "duty_deadline_seconds": {DUTY_SECONDS},
         "deadline_seconds": {DEADLINE_SECONDS}, "result": "result.json"}}"#
-    );
+    ))
+}
+
+/// The request of `text`, read by the one reader as the walk's file holds it.
+fn parsed(text: &str) -> Request {
     let carried = serde_json::json!({ "path": "/updates/request.json", "text": text });
     let file: RequestFile = serde_json::from_value(carried).expect("the carried form decodes");
     Request::parse(file).expect("the walk's request reads")
@@ -302,6 +319,13 @@ fn ends_of(action: &Open) -> Vec<Event> {
             .to_vec(),
         Open::Reply { .. } => [true, false].map(|ok| Event::Replied { ok }).to_vec(),
         Open::Answer => Vec::new(),
+        Open::Resolve => {
+            let holding = Holding {
+                owner: STRANGER.to_owned(),
+                successor: SUCCESSOR.to_owned(),
+            };
+            vec![Event::Resolved(Some(holding)), Event::Resolved(None)]
+        }
     }
 }
 
@@ -361,6 +385,7 @@ fn alphabet(entries: usize) -> Vec<Event> {
     let actions = [timer(Deadline::Duty), timer(Deadline::Request)]
         .into_iter()
         .chain(lays)
+        .chain([Open::Resolve])
         .chain([reply]);
     let passed = (1..=entries + 1).flat_map(|number| {
         let returned = own_act(Acted::Completed(application()), number);
@@ -470,14 +495,16 @@ enum Phase {
 }
 
 /// An install, an application or a read as the rules open and end it: its kind, its version,
-/// how it ended, what a read stated of the change or, on an application, what a read behind it
-/// found, the evidence its end brought and, on a read, the revision.
+/// how it ended, why its end is unknown, what a read stated of the change or, on an
+/// application, what a read behind it found, the evidence its end brought and, on a read, the
+/// revision.
 #[derive(Clone, Debug, PartialEq)]
 struct Entry {
     kind: &'static str,
     version: u64,
     holder: Option<String>,
     outcome: &'static str,
+    reason: Option<String>,
     found: Option<&'static str>,
     evidence: Option<PathBuf>,
     revision: Option<String>,
@@ -492,6 +519,7 @@ impl Rules {
             version: self.version(),
             holder: self.holds().map(str::to_owned),
             outcome: "open",
+            reason: None,
             found: None,
             evidence: None,
             revision: None,
@@ -675,19 +703,21 @@ impl Rules {
         Some(entry).filter(|e| e.kind == kind && e.outcome == "open")
     }
 
-    /// Every open entry ends `unknown`: its process is left to run.
-    fn leave(&mut self) {
+    /// Every open entry ends `unknown` for `reason`: its process is left to run.
+    fn leave(&mut self, reason: &str) {
         for entry in &mut self.actions {
             if entry.outcome == "open" {
                 entry.outcome = "unknown";
+                entry.reason = Some(reason.to_owned());
             }
         }
     }
 
     /// The next version for `holder` by `cause`, with its install open; an open entry ends
-    /// `unknown`, and an open application gives way to the assignment of the holder.
+    /// `unknown`, since the duty moved or, where the close takes the version, ended, and an open
+    /// application gives way to the assignment of the holder.
     fn raise(&mut self, holder: Option<&str>, cause: &'static str) {
-        self.leave();
+        self.leave(if cause == "close" { ENDED } else { MOVED });
         self.versions.push((holder.map(str::to_owned), cause));
         self.laid = false;
         if self.phase == Some(Phase::Application) {
@@ -708,7 +738,7 @@ impl Rules {
 
     /// Fixes the result, and every open entry ends `unknown`.
     fn fix(&mut self, ended: Ended) {
-        self.leave();
+        self.leave(ENDED);
         self.phase = None;
         self.ended = Some(ended);
     }
@@ -939,7 +969,7 @@ impl Rules {
             }
             Event::Installed { number, ended } => {
                 if let Some(entry) = self.open("install", *number) {
-                    (entry.outcome, entry.evidence) = act(ended);
+                    (entry.outcome, entry.evidence, entry.reason) = act(ended);
                     match ended {
                         Acted::Completed(_) if closing => self.opening("verify"),
                         _ if closing => self.closed(Stated::Unread),
@@ -951,7 +981,7 @@ impl Rules {
             }
             Event::Applied { number, ended } => {
                 if let Some(entry) = self.open("apply", *number) {
-                    (entry.outcome, entry.evidence) = act(ended);
+                    (entry.outcome, entry.evidence, entry.reason) = act(ended);
                     match ended {
                         Acted::Completed(_) => self.phase = Some(Phase::Verification),
                         Acted::Refused(_) => self.fail(),
@@ -976,12 +1006,13 @@ impl Rules {
         let Some(entry) = self.open("verify", number) else {
             return;
         };
-        let (outcome, read) = match ended {
-            Read::Passed(read) => ("completed", Some(read)),
-            Read::Failed(read) => ("failed", read.as_ref()),
-            Read::Unknown(_) => ("unknown", None),
+        let (outcome, read, reason) = match ended {
+            Read::Passed(read) => ("completed", Some(read), None),
+            Read::Failed(read) => ("failed", read.as_ref(), None),
+            Read::Unknown(reason) => ("unknown", None, Some(reason.clone())),
         };
         entry.outcome = outcome;
+        entry.reason = reason;
         entry.found = found;
         entry.evidence = read.map(|read| read.evidence.clone());
         entry.revision = read.and_then(|read| read.revision.clone());
@@ -1029,14 +1060,14 @@ fn timer(deadline: Deadline) -> Open {
     }
 }
 
-/// The outcome and the evidence an action's entry takes from how it ended: by the runner's
-/// report, or `unknown` with none.
-fn act(ended: &Acted) -> (&'static str, Option<PathBuf>) {
+/// The outcome, the evidence and the reason an action's entry takes from how it ended: by the
+/// runner's report, or `unknown` with no evidence and the reason no report came.
+fn act(ended: &Acted) -> (&'static str, Option<PathBuf>, Option<String>) {
     match ended {
-        Acted::Completed(evidence) => ("completed", Some(evidence.clone())),
-        Acted::Refused(evidence) => ("refused", Some(evidence.clone())),
-        Acted::Failed(evidence) => ("failed", evidence.clone()),
-        Acted::Unknown(_) => ("unknown", None),
+        Acted::Completed(evidence) => ("completed", Some(evidence.clone()), None),
+        Acted::Refused(evidence) => ("refused", evidence.clone(), None),
+        Acted::Failed(evidence) => ("failed", evidence.clone(), None),
+        Acted::Unknown(reason) => ("unknown", None, Some(reason.clone())),
     }
 }
 
@@ -1164,6 +1195,7 @@ fn read_out_holds(out: &Value, open: &[Open], rules: &Rules) -> Result<(), &'sta
                 json!({ "kind": "lay", "name": name, "evidence": file })
             }
             Open::Answer => json!({ "kind": "answer", "name": rules.holds() }),
+            Open::Resolve => json!({ "kind": "resolve" }),
             Open::Install { .. } => json!({ "kind": "install", "evidence": runs("install") }),
             Open::Apply { .. } => json!({ "kind": "apply", "evidence": runs("apply") }),
             Open::Verify { .. } => json!({ "kind": "verify", "evidence": runs("verify") }),
@@ -1307,18 +1339,19 @@ fn hold(
         .as_array()
         .map_or(&[][..], Vec::as_slice);
     let keys = [
-        "kind", "version", "holder", "outcome", "found", "evidence", "revision",
+        "kind", "version", "holder", "outcome", "reason", "found", "evidence", "revision",
     ];
-    let actions: Vec<[Value; 7]> = (entries.iter())
+    let actions: Vec<[Value; 8]> = (entries.iter())
         .map(|entry| keys.map(|key| entry[key].clone()))
         .collect();
-    let opened: Vec<[Value; 7]> = (rules.actions.iter())
+    let opened: Vec<[Value; 8]> = (rules.actions.iter())
         .map(|e| {
             [
                 e.kind.into(),
                 e.version.into(),
                 json!(e.holder),
                 e.outcome.into(),
+                json!(e.reason),
                 e.found.into(),
                 json!(e.evidence),
                 json!(e.revision),
@@ -1327,8 +1360,22 @@ fn hold(
         .collect();
     if actions != opened {
         return Err(
-            "D5: the actions, their holders, outcomes, findings, evidence or revisions differ",
+            "D5: the actions, their holders, outcomes, reasons, findings, evidence or revisions differ",
         );
+    }
+    // An entry's start and its end are the moment of the task that opened and that ended it,
+    // and an entry has an end exactly where it is no longer open.
+    let (moment, stood) = (json!(rfc3339(t)), out_before["actions"].as_array());
+    for (at, entry) in entries.iter().enumerate() {
+        let earlier = stood.and_then(|stood| stood.get(at));
+        let open = entry["outcome"] == "open";
+        let ended = !open && earlier.is_none_or(|earlier| earlier["outcome"] == "open");
+        if open != entry["ended_at"].is_null()
+            || earlier.is_none() && entry["started_at"] != moment
+            || ended && entry["ended_at"] != moment
+        {
+            return Err("D5: an entry's start or end is not the moment of the task that made it");
+        }
     }
     let installed = |version: u64| {
         let completed =
@@ -1538,13 +1585,15 @@ impl Seen {
 }
 
 /// What a walk that held every rule covered: its nodes, its deliveries, each result it fixed,
-/// the most applications one record holds, and the model with what it counted.
+/// the most applications and the most installs one record holds under one version, and the
+/// model with what it counted.
 struct Report {
     nodes: usize,
     deliveries: usize,
     results: Vec<Ended>,
     applications: usize,
     model: model::Model,
+    installs: usize,
 }
 
 /// The deliveries from the accepted request to the node `node`, then `last`.
@@ -1715,7 +1764,7 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
         next += 1;
     }
     let mut results: Vec<Ended> = Vec::new();
-    let mut applications = 0;
+    let (mut applications, mut installs) = (0, 0);
     for (record, _, rules, _) in &nodes {
         // A result names its read's evidence, which the walk numbers by its entry.
         let ended = record.result().map(|ended| match ended.clone() {
@@ -1731,8 +1780,15 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
         if let Some(ended) = ended.filter(|ended| !results.contains(ended)) {
             results.push(ended);
         }
-        let applied = rules.actions.iter().filter(|e| e.kind == "apply").count();
-        applications = applications.max(applied);
+        for version in 1..=rules.version() {
+            let under = |kind: &str| {
+                let entries = rules.actions.iter();
+                let counted = |e: &&Entry| e.kind == kind && e.version == version;
+                entries.filter(counted).count()
+            };
+            applications = applications.max(under("apply"));
+            installs = installs.max(under("install"));
+        }
     }
     Ok(Report {
         nodes: nodes.len(),
@@ -1740,6 +1796,7 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
         results,
         applications,
         model,
+        installs,
     })
 }
 
@@ -1790,6 +1847,18 @@ fn every_order_of_events_holds_the_rules() {
     assert_eq!(reached, results());
 }
 
+/// Walks every order of the ends behind `course`, with no message, ahead of the request's
+/// deadline and at it, the ends that leave the target uncertain among them, a read's that state
+/// no presence by its one with no report, and holds the rules at each delivery.
+fn ends_behind(course: &[(Event, SystemTime)]) -> Report {
+    let walk = Walk {
+        messages: false,
+        moments: vec![ahead(DEADLINE_SECONDS), at(DEADLINE_SECONDS)],
+        retries: true,
+    };
+    self::walk(&walk, course).unwrap_or_else(|broken| panic!("{broken}"))
+}
+
 /// Group 1, the attempts: from the owner's counted answer every order of the ends, with no
 /// message, ahead of the request's deadline and at it, a read's that state no presence by its
 /// one with no report, holds the rules, reaches a record whose attempts of an application under
@@ -1798,13 +1867,8 @@ fn every_order_of_events_holds_the_rules() {
 /// ends early.
 #[test]
 fn every_order_of_the_ends_behind_the_counted_answer_holds_the_rules() {
-    let walk = Walk {
-        messages: false,
-        moments: vec![ahead(DEADLINE_SECONDS), at(DEADLINE_SECONDS)],
-        retries: true,
-    };
     let course = [(laid(OWNER, 1, true), at(0)), (answer(OWNER), at(0))];
-    let report = self::walk(&walk, &course).unwrap_or_else(|broken| panic!("{broken}"));
+    let report = ends_behind(&course);
     eprintln!(
         "the walk of the attempts: {} nodes, {} deliveries",
         report.nodes, report.deliveries
@@ -1838,6 +1902,77 @@ fn every_order_behind_a_course_that_fixed_the_result_holds_the_rules() {
         report.nodes, report.deliveries
     );
     assert_eq!(report.results, [Err((Stage::Assignment, None))]);
+}
+
+/// Group 1, the attempts of an install: the owner's answer counts and a transfer to the
+/// successor comes over the open application, whose entry ends `unknown`; from there every order
+/// of the ends, with no message, holds the rules. The two walks above deliver an install's
+/// failure and its end with no report in a close alone; here they reach the install of version
+/// 2: it is attempted again to its count and then leaves the duty moving to the request's
+/// deadline (D4, D5), under version 2 nothing but its install starts until one returned (T2),
+/// and the read behind the application of unknown end comes behind that return (E1). The walk
+/// reaches a record whose installs under version 2 are spent, the update completed by the read
+/// behind the install, and each result of a failed application. Rejects a read ahead of a due
+/// install, an install past its count, and a spent install that ends the duty ahead of the
+/// request's deadline.
+#[test]
+fn every_order_of_the_ends_behind_a_transfer_over_the_application_holds_the_rules() {
+    let course = [
+        (laid(OWNER, 1, true), at(0)),
+        (answer(OWNER), at(0)),
+        (transfer(SUCCESSOR, 1), at(1)),
+    ];
+    let report = ends_behind(&course);
+    eprintln!(
+        "the walk of the installs: {} nodes, {} deliveries",
+        report.nodes, report.deliveries
+    );
+    assert_eq!(report.installs, ATTEMPTS);
+    let mut reached = report.results;
+    reached.sort_by_key(|ended| format!("{ended:?}"));
+    let behind = |ended: &Ended| match ended {
+        Ok(read) => *read == evidence("present"),
+        Err((stage, _)) => *stage == Stage::Application,
+    };
+    assert_eq!(
+        reached,
+        results().into_iter().filter(behind).collect::<Vec<_>>()
+    );
+}
+
+/// Group 1, the attempts under a later version: behind the owner's application of unknown end
+/// that the install of version 2 fenced and a read found absent, the successor's answer counts
+/// under version 2; from there every order of the ends, with no message, holds the rules. The
+/// successor's applications have a count of their own (D5: under each version), and behind one
+/// of them that ends `unknown`, which the install of its own version does not fence, a read of
+/// absent opens no further application: the duty closes (E1, E2). The walk reaches a record of
+/// as many applications under version 2 as a version allows, and each result of a failed
+/// application or verification. Rejects a count of attempts across versions, and a fence by
+/// the install of the application's own version.
+#[test]
+fn every_order_of_the_ends_behind_the_successors_counted_answer_holds_the_rules() {
+    let course = [
+        (laid(OWNER, 1, true), at(0)),
+        (answer(OWNER), at(0)),
+        (transfer(SUCCESSOR, 1), at(1)),
+        (installed(2, Acted::Completed(application())), at(2)),
+        (verified(3, reads()[2].clone()), at(3)),
+        (laid(SUCCESSOR, 2, true), at(3)),
+        (answer_as(SUCCESSOR, Some(2)), at(4)),
+    ];
+    let report = ends_behind(&course);
+    eprintln!(
+        "the walk of the attempts under version 2: {} nodes, {} deliveries",
+        report.nodes, report.deliveries
+    );
+    assert_eq!(report.applications, ATTEMPTS);
+    let mut reached = report.results;
+    reached.sort_by_key(|ended| format!("{ended:?}"));
+    let behind = |ended: &Ended| !matches!(ended, Err((Stage::Assignment, _)));
+    assert_eq!(
+        reached,
+        results().into_iter().filter(behind).collect::<Vec<_>>()
+    );
 }
 
 /// The laying of `name`'s instruction under `version`.
@@ -2362,7 +2497,7 @@ fn the_effect_of_each_end_that_no_stack_case_forces() {
     let refused = course(&[(
         Event::Applied {
             number: 1,
-            ended: Acted::Refused(application()),
+            ended: Acted::Refused(Some(application())),
         },
         1,
     )]);
@@ -2496,7 +2631,7 @@ fn a_reads_reported_failure_that_closes_the_duty_stands_as_reported() {
 fn a_refusal_behind_a_fenced_unknown_application_fails_with_no_close() {
     let refused = Event::Applied {
         number: 4,
-        ended: Acted::Refused(application()),
+        ended: Acted::Refused(Some(application())),
     };
     let failed = record::transition(answered_behind_a_fenced_unknown(), &refused, at(5));
     let unread = Some(Err((Stage::Application, Some(Stated::Unread))));
@@ -2557,4 +2692,110 @@ fn reads_of_unknown_end_behind_a_failed_application_close_the_duty() {
         closing: true,
     };
     assert_eq!(record::open(&record), [close]);
+}
+
+/// The walk's request with its address alone, accepted at the walk's acceptance.
+fn unassigned() -> Record {
+    let text = format!(
+        r#"{{"version": 0, "id": "walk-1", "scope": "reports", "responsibility": "board",
+        "target": "dashboard", "change": "Add a row", "duty_deadline_seconds": {DUTY_SECONDS},
+        "deadline_seconds": {DEADLINE_SECONDS}, "result": "result.json"}}"#
+    );
+    Record::accept(parsed(&text), at(0))
+}
+
+fn resolved(owner: &str, successor: &str) -> Event {
+    Event::Resolved(Some(Holding {
+        owner: owner.to_owned(),
+        successor: successor.to_owned(),
+    }))
+}
+
+/// Group 3, a request that names no pair (the parent's D8): the duty is unassigned, the
+/// resolution alone is open beside the request's timer, and an answer or a transfer counts for
+/// nothing until the resolution returns. The return names the holder and the successor under
+/// version 1, with the duty's timer, the holder's laying and the awaited answer; a return at or
+/// behind the duty's deadline hands the duty to the successor in the same task, and the
+/// successor stays the record's; a return in a task at the request's deadline counts for
+/// nothing, as every other end there; a resolution that finds no holder fails the assignment at
+/// once, and the duty it closes refuses a transfer as closed. Rejects an answer counted while
+/// the duty is unassigned, a holder taken from a default, an unresolved address that waits for
+/// the deadline, a return read ahead of the request's deadline, which names a holder on a duty
+/// that is closed, a closed duty that still reads as unassigned to a transfer, a resolved
+/// holder whose silence wakes nobody at the duty's deadline, and a successor that a version
+/// above 1 takes from the request's pair, which a resolved duty has not.
+#[test]
+fn an_unassigned_duty_waits_for_its_resolution_alone() {
+    let waiting = unassigned();
+    let request_timer = Open::Timer {
+        deadline: Deadline::Request,
+        due: at(DEADLINE_SECONDS),
+    };
+    assert_eq!(record::open(&waiting), [request_timer, Open::Resolve]);
+    let out = read_out(&waiting);
+    assert_eq!(out["state"], "unassigned");
+    assert_eq!(out["authority_version"], 1);
+    for field in ["holder", "versions", "successor", "instructions"] {
+        assert!(out.get(field).is_none(), "{field}: {out}");
+    }
+
+    let early = vec![answer(STRANGER), transfer(OWNER, 1)];
+    let early = record::task(waiting.clone(), early, at(1));
+    assert_eq!(acting(&read_out(&early)), acting(&out));
+    let reasons: Vec<Value> = answers_of(&read_out(&early))
+        .iter()
+        .map(|a| a["reason"].clone())
+        .collect();
+    assert_eq!(reasons, ["the duty is unassigned"]);
+    assert_eq!(
+        waiting.refusal(OWNER, 1).as_deref(),
+        Some("the duty is unassigned")
+    );
+
+    let held = record::transition(early, &resolved(STRANGER, SUCCESSOR), at(2));
+    assert_eq!((held.holder(), held.version()), (Some(STRANGER), 1));
+    let out = read_out(&held);
+    assert_eq!(
+        (&out["state"], &out["successor"]),
+        (&"held".into(), &SUCCESSOR.into())
+    );
+    let first = serde_json::json!([
+        { "version": 1, "holder": STRANGER, "cause": "accepted", "at": rfc3339(at(2)) }
+    ]);
+    assert_eq!(out["versions"], first);
+    let named = [
+        timer(Deadline::Request),
+        timer(Deadline::Duty),
+        lay(STRANGER, 1),
+        Open::Answer,
+    ];
+    assert_eq!(record::open(&held), named);
+    let counted = record::transition(held, &answer(STRANGER), at(3));
+    assert_eq!(counted.answered_by(), Some(STRANGER));
+
+    let late = record::transition(
+        unassigned(),
+        &resolved(STRANGER, SUCCESSOR),
+        at(DUTY_SECONDS),
+    );
+    assert_eq!((late.holder(), late.version()), (Some(SUCCESSOR), 2));
+    assert_eq!(read_out(&late)["successor"], SUCCESSOR);
+
+    let missing = record::transition(unassigned(), &Event::Resolved(None), at(1));
+    assert_eq!(missing.result(), Some(&Err((Stage::Assignment, None))));
+    assert_eq!(missing.ends(), [(Stage::Assignment, at(1))]);
+    assert_eq!(
+        missing.refusal(OWNER, 1).as_deref(),
+        Some("the duty is closed")
+    );
+    let due = vec![Event::Due(Deadline::Request)];
+    let spent = record::task(unassigned(), due, at(DEADLINE_SECONDS));
+    assert_eq!(spent.result(), Some(&Err((Stage::Assignment, None))));
+    let returned = resolved(STRANGER, SUCCESSOR);
+    let over = record::transition(unassigned(), &returned, at(DEADLINE_SECONDS));
+    assert_eq!(over.result(), Some(&Err((Stage::Assignment, None))));
+    let out = read_out(&over);
+    for field in ["holder", "versions", "successor"] {
+        assert!(out.get(field).is_none(), "{field}: {out}");
+    }
 }

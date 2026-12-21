@@ -11,11 +11,11 @@ use std::time::Duration;
 
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
-use factory_runtime::update::{FormatError, Outcome, Request, UpdateResult};
+use factory_runtime::update::{FormatError, Holders, Outcome, Request, UpdateResult};
 use factory_runtime::workflow::{
     Activities, DashboardUpdate, Transfer, Transferred, HEARTBEAT_INTERVAL, TASK_QUEUE,
 };
-use temporalio_client::errors::WorkflowUpdateError;
+use temporalio_client::errors::{WorkflowQueryError, WorkflowUpdateError};
 use temporalio_client::tonic::Code;
 use temporalio_client::{
     Client, WorkflowExecuteUpdateOptions, WorkflowGetResultOptions, WorkflowIdReusePolicy,
@@ -35,7 +35,7 @@ const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
 
 const USAGE: &str = "usage:
-  factory-runtime worker --apply <command> --verify <command>
+  factory-runtime worker --apply <command> --verify <command> [--holders <file>]
   factory-runtime request <file>
   factory-runtime answer --request <id> --as <name> [--authority <n>]
   factory-runtime transfer --request <id> --to <name> --expect <n>
@@ -52,7 +52,9 @@ install fenced. On
 SIGTERM or SIGINT the worker takes no new task, waits for its running activities and ends at
 status 0. `transfer` ends at 0 where the record took the next version and its holder, at 1
 where the update refused it, and at 3 with no connection or no outcome in 15 seconds. `record`
-writes the update's record as a worker returns it, and waits up to 15 seconds for one.";
+writes the update's record as a worker returns it, and waits up to 15 seconds for one. The worker
+reads the holders file once, at its start, and resolves from it the address of a request that
+names no owner and successor.";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -67,7 +69,10 @@ async fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let version = |n: &str| n.parse::<u64>().ok();
     let ran = match (args.as_slice(), args.last().and_then(|n| version(n))) {
-        (["worker", "--apply", apply, "--verify", verify], _) => worker(apply, verify).await,
+        (["worker", "--apply", apply, "--verify", verify], _) => worker(apply, verify, None).await,
+        (["worker", "--apply", apply, "--verify", verify, "--holders", holders], _) => {
+            worker(apply, verify, Some(Path::new(holders))).await
+        }
         (["request", file], _) => request(Path::new(file)).await,
         (["answer", "--request", id, "--as", name], _) => answer(id, name, None).await,
         (["answer", "--request", id, "--as", name, "--authority", _], Some(n)) => {
@@ -94,11 +99,17 @@ async fn main() -> ExitCode {
 /// Registers the workflow and its activities on the task queue and runs until SIGTERM or SIGINT
 /// reaches it. It then polls for no new task, waits for the activities it runs, each of which
 /// ends inside its attempt's timeout, reports them and ends at status 0, so a stopped worker
-/// loses the outcome of no command it started. Where the namespace is missing it ends with the
-/// worker's message: the runtime creates no namespace.
-async fn worker(apply: &str, verify: &str) -> Result<ExitCode, String> {
+/// loses the outcome of no command it started. It reads the holders file at `holders` once,
+/// ahead of its connection, and ends above status 0 where the file cannot be read by its rules.
+/// Where the namespace is missing it ends with the worker's message: the runtime creates no
+/// namespace.
+async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<ExitCode, String> {
     let apply = words("--apply", apply)?;
     let verify = words("--verify", verify)?;
+    let holders = match holders {
+        Some(file) => Holders::read(file).map_err(|e| located(file, e))?,
+        None => Holders::default(),
+    };
     let client = connect().await?;
     let mut terminate = stop_signal(SignalKind::terminate())?;
     let mut interrupt = stop_signal(SignalKind::interrupt())?;
@@ -113,7 +124,7 @@ async fn worker(apply: &str, verify: &str) -> Result<ExitCode, String> {
     let options = WorkerOptions::new(TASK_QUEUE)
         .register_workflow::<DashboardUpdate>()
         .map_err(|e| format!("the workflow did not register: {e}"))?
-        .register_activities(Activities::new(apply, verify))
+        .register_activities(Activities::new(apply, verify, holders))
         // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
         .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
         // A named build id: without one the SDK checksums the whole executable at each start.
@@ -288,7 +299,9 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
 /// to a new file beside `out`, which is linked at `out` where nothing stood there, and renamed
 /// over the file that stood there otherwise.
 /// Where the server knows no such id, where no worker answers within `RECORD_TIMEOUT`, or where
-/// the update refused its request, it ends above status 0 and writes nothing.
+/// the update refused its request or its record's answer is above the workflow's `READ_OUT_CAP`,
+/// it ends above status 0 and writes nothing. The server's message of an invalid argument, the
+/// handler's refusal where the query failed, is printed as it stands.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let name = out.file_name().ok_or("the --out path names no file")?;
     let client = connect().await?;
@@ -297,7 +310,14 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let text = tokio::time::timeout(RECORD_TIMEOUT, query)
         .await
         .map_err(|_| format!("no worker gave the record of request {id} in {RECORD_TIMEOUT:?}"))?
-        .map_err(|e| format!("no record of request {id}: {e}"))?;
+        .map_err(|e| match &e {
+            // A failed query reaches the client as an invalid argument with the handler's
+            // message; the server's own refusal of a query's arguments is printed bare as well.
+            WorkflowQueryError::Rpc(failed) if failed.code() == Code::InvalidArgument => {
+                format!("no record of request {id}: {}", failed.message())
+            }
+            _ => format!("no record of request {id}: {e}"),
+        })?;
     replace(out, name, &text).map(|()| ExitCode::SUCCESS)
 }
 
