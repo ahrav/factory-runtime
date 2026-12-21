@@ -1193,9 +1193,9 @@ async fn a_worker_whose_error_stream_is_a_full_pipe_stops_at_sigterm() {
 
 /// A whole run whose every line goes to the full device, where none can be written, ends at the
 /// statuses its work gives: the worker's two lines, the line of `request` behind its start, its
-/// outcome line and the line behind its failed application, and the line of `answer`. The
-/// update fails at its application, so `request` ends at status 1, and `answer` and the stopped
-/// worker at 0. Rejects a line printed by a macro that panics on a failed write, which ends
+/// outcome line and the line behind its failed application, `transfer`'s two and `answer`'s. The
+/// update fails at its application, so `request` and the refused transfer end at status 1, and
+/// the rest at 0. Rejects a line printed by a macro that panics on a failed write, which ends
 /// its command at 101.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
@@ -1219,13 +1219,19 @@ async fn a_run_whose_lines_cannot_be_written_ends_at_the_statuses_of_its_work() 
 
     case.wait_for("assignments/ada/unwritable-lines.md", until)
         .await;
-    let answered = unwritable("answer", &["answer", "--request", id, "--as", "ada"])
-        .wait(until)
+    let transfer = |to| ["transfer", "--request", id, "--to", to, "--expect", "1"];
+    let taken = unwritable("transfer", &transfer("kai")).wait(until).await;
+    let refused = unwritable("transfer", &transfer("rue")).wait(until).await;
+    case.wait_for("assignments/kai/unwritable-lines.md", until)
         .await;
+    let answer = ["answer", "--request", id, "--as", "kai", "--authority", "2"];
+    let answered = unwritable("answer", &answer).wait(until).await;
     let status = request.wait(until).await;
     worker.terminate();
     let ended = worker.wait(until).await;
 
+    assert_eq!(taken.code(), Some(0), "transfer to kai: {taken}");
+    assert_eq!(refused.code(), Some(1), "transfer to rue: {refused}");
     assert_eq!(answered.code(), Some(0), "answer ended with {answered}");
     assert_eq!(status.code(), Some(1), "request ended with {status}");
     assert_eq!(ended.code(), Some(0), "the worker ended with {ended}");

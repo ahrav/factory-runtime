@@ -572,20 +572,24 @@ fn worker_refuses_a_holders_file_it_cannot_read_at_its_start() {
 
 /// `transfer` at a local port where nothing listens ends at 3 and says that the transfer has no
 /// outcome. Rejects a failed connection reported at 1, which reads as the update's refusal (the
-/// inline review's second finding).
+/// inline review's second finding). With its standard error on a full device it ends at 3 as
+/// well, where a print macro that panics there ends it at 101.
 #[test]
 fn a_transfer_with_no_connection_ends_at_3_with_no_outcome() {
     let address = std::net::TcpListener::bind("127.0.0.1:0")
         .and_then(|listener| listener.local_addr())
         .expect("a free port");
-    let output = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+    let mut transfer = Command::new(env!("CARGO_BIN_EXE_factory-runtime"));
+    transfer
         .args(["transfer", "--request", "dashboard-update-1", "--to", "kai"])
         .args(["--expect", "1"])
         .env("TEMPORAL_ADDRESS", address.to_string())
-        .env("TEMPORAL_NAMESPACE", "default")
-        .output()
-        .expect("run the binary");
+        .env("TEMPORAL_NAMESPACE", "default");
+    let output = transfer.output().expect("run the binary");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(3), "{stderr}");
     assert!(stderr.contains("the transfer has no outcome"), "{stderr}");
+    let full = fs::File::options().write(true).open("/dev/full");
+    let unwritten = transfer.stderr(full.expect("the full device")).status();
+    assert_eq!(unwritten.expect("run the binary").code(), Some(3));
 }
