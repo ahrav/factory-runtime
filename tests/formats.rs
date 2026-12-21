@@ -715,7 +715,8 @@ fn the_runtimes_directories_are_compared_as_the_paths_resolve() {
 
 /// The file system reads `sub/..` as nothing while `sub` does not stand, and the runtime's later
 /// writes make `sub`: so a `result` spelled through `sub/..` would name one file at the check and
-/// another at the writes. It is refused by its field. A `..` that follows directories that stand
+/// another at the writes. It is refused by its field, with the system's reason (round 1's C19).
+/// A `..` that follows directories that stand
 /// passes. Only the last `..` decides: with `out` standing and `sub` missing, a path whose first
 /// `..` follows `out` or the request's directory, and whose last follows `sub`, is refused. A
 /// stat that fails for another cause than a missing directory decides nothing: with `out` closed
@@ -744,6 +745,7 @@ fn a_result_through_a_directory_that_does_not_stand_is_refused() {
         &longest,
     ] {
         let refused = spelled(result).check_paths().expect_err(result);
+        assert!(refused.to_string().contains("(os error "), "{refused}");
         assert_refused(refused, "result", result);
     }
     fs::create_dir(dir.path().join("out")).expect("lay out");

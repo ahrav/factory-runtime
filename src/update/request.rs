@@ -244,7 +244,8 @@ impl Request {
             let through: PathBuf = parts[..=last].iter().collect();
             // A stat that fails for another cause than a missing directory is a system error.
             let standing = match fs::metadata(&through) {
-                Ok(entry) => entry.is_dir(),
+                Ok(entry) if entry.is_dir() => Ok(()),
+                Ok(_) => Err(io::Error::from(io::ErrorKind::NotADirectory)),
                 Err(e)
                     if matches!(
                         e.kind(),
@@ -253,15 +254,15 @@ impl Request {
                             | io::ErrorKind::InvalidFilename
                     ) =>
                 {
-                    false
+                    Err(e)
                 }
                 Err(e) => return Err(FormatError::io(&through, e)),
             };
-            if !standing {
+            if let Err(why) = standing {
                 return Err(refuse(
                     "result",
                     format!(
-                        "expected {} to be a directory that stands",
+                        "expected {} to be a directory that stands: {why}",
                         through.display()
                     ),
                 ));
