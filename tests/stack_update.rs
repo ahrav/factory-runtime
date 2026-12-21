@@ -1005,10 +1005,38 @@ fn working_in(demo: &Path) -> Vec<(Pid, String)> {
     found.collect()
 }
 
-/// The example's worker that works in `demo`, found by its directory and its subcommand.
-fn worker_in(demo: &Path) -> Option<Pid> {
+/// The example's worker in `demo`, found by its directory and its subcommand, and its start.
+fn worker_in(demo: &Path) -> Option<(Pid, String)> {
     let mut working = working_in(demo).into_iter();
-    working.find_map(|(pid, line)| (line.split('\0').nth(1) == Some("worker")).then_some(pid))
+    let (pid, _) = working.find(|(_, line)| line.split('\0').nth(1) == Some("worker"))?;
+    Some((pid, start_of(pid)?))
+}
+
+/// When the process `pid` started, which a later process of its number does not share.
+fn start_of(pid: Pid) -> Option<String> {
+    let stat = fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero())).ok()?;
+    let fields = stat.rsplit_once(')')?.1;
+    fields.split_whitespace().nth(19).map(str::to_owned)
+}
+
+/// Kills the worker `pid` that started at `start`, or says that its number names it no longer.
+fn end_worker(pid: Pid, start: &str) -> rustix::io::Result<()> {
+    if start_of(pid).as_deref() == Some(start) {
+        return kill_process(pid, Signal::KILL);
+    }
+    println!("the number {pid:?} is no longer the worker's: nothing sent");
+    Ok(())
+}
+
+/// A number that names a process of another start is sent nothing; rejects a stop by number.
+#[test]
+fn a_number_that_names_a_process_of_another_start_is_sent_nothing() {
+    let mut other = Command::new("sleep").arg("9").spawn().expect("sleep runs");
+    end_worker(Pid::from_child(&other), "another start").expect("nothing sent");
+    std::thread::sleep(Duration::from_millis(200));
+    let ended = other.try_wait().ok().flatten();
+    let _ = other.kill();
+    assert_eq!(ended, None, "another process was signalled");
 }
 
 /// The one directory that the script made in its `TMPDIR`, the example's copy.
@@ -1101,10 +1129,10 @@ async fn run_readme_script(
         if !acted {
             let laid = made_in(&tmp)
                 .filter(|demo| demo.join("assignments/ada/dashboard-update-1.md").exists());
-            if let Some(worker) = laid.and_then(|demo| worker_in(&demo)) {
+            if let Some((worker, start)) = laid.and_then(|demo| worker_in(&demo)) {
                 let _ = match once {
                     Once::Term => kill_process(shell, Signal::TERM),
-                    _ => kill_process(worker, Signal::KILL),
+                    _ => end_worker(worker, &start),
                 };
                 acted = true;
             }
