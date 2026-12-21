@@ -3,7 +3,9 @@
 //! the boundary between an effect and its acknowledgement, written from the duty contract's
 //! table "The two transitions for M5", its D2, D4, D5 and its catalog, whose sentences each
 //! statement quotes, and from no function of the runtime: it calls neither of the two functions.
-//! It reads a record by its read-out alone and an event by its kind and what it names, and judges
+//! It reads a record by its read-out alone and an event by its kind and what it names (a
+//! transfer's name and expected version, whether a laying stood, and how an install, an
+//! application or a read ended, with what that end brought), and judges
 //! one step: the read-outs ahead of a delivery and behind it, with the event and the moment of
 //! its task. It counts the four states and the five kinds of step, and [`Model::counted`] fails
 //! by name where a count is 0.

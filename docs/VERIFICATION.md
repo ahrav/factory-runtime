@@ -176,9 +176,12 @@ table "The two transitions for M5", its D2, D4, D5 and D6 and its property catal
 sentences each statement quotes. It is test code, a module of the walk's test binary
 (`tests/transitions/model.rs`, declared in `tests/transitions.rs`), and no second store; it
 calls neither of the two functions, reads a record by its read-out alone and an event by its
-kind and what it names: a transfer's name and the version it expects, a laying's name and
-version, the entry number of an install, an application or a read whose end it is, and the
-moment of the task. It is a second statement beside the walk's own rules, which each unit's
+kind and what it names: a transfer's name and the version it expects; a laying's name and
+version and whether it stood; the entry number of an install, an application or a read whose
+end it is, with how it ended (the runner's report or none, and whether an install or an
+application returned), the evidence it brought and, on a read, the finding and the revision
+its evidence states; and the moment of the task. It is a second statement beside the walk's
+own rules, which each unit's
 author wrote beside the functions.
 
 ### The map
