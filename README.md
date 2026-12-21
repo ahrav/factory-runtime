@@ -82,10 +82,11 @@ activity's end acknowledged it to the worker; that the engine's history holds th
 the file is reachable behind a loss of power under that model. Each end an activity reports stands
 behind the syncs of what it asserts, ahead of the activity's return: a stage's evidence, then each
 directory from its attempt's up to the result's; each directory from `assignments` up to the
-result's, then the laid instruction and its directory; the result and its directory. The
-example's verifier syncs the dashboard's content ahead of its one read of it. So where every
-directory on the result's path stood, durable, ahead of the update, each file an end names is
-reachable behind a loss of power under the model.
+result's, then the laid instruction and its directory; the result and its directory. A stage whose
+command leaves its evidence as a symbolic link fails its attempt ahead of every sync, since the
+walk reaches the link's name alone. The example's verifier syncs the dashboard's content ahead of
+its one read of it. So where every directory on the result's path stood, durable, ahead of the
+update, each file an end names is reachable behind a loss of power under the model.
 
 What is not held: no test cuts power, so the tests show the order of the calls, and the model is
 taken on trust for the host's file system and disk. A write that a loss of power cuts inside one

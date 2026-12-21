@@ -95,6 +95,17 @@ fn writes_evidence(status: u8) -> Vec<String> {
     vec!["sh".into(), "-c".into(), script, "stage".into()]
 }
 
+/// The `report` directory places `r.md`'s directory entry outside the walk from the evidence's
+/// directory.
+fn links_evidence(status: u8) -> Vec<String> {
+    let script = format!(
+        "d=$(dirname \"$2\"); mkdir \"$d/report\"; \
+         printf '# Evidence\\n\\nWritten.\\n' >\"$d/report/r.md\"; \
+         ln -s report/r.md \"$2\"; exit {status}"
+    );
+    vec!["sh".into(), "-c".into(), script, "stage".into()]
+}
+
 /// The stage `stage` of `request`, run on `command` with the recorder failing call `fail`: the
 /// calls, and the end.
 fn stage(request: &Request, stage: &str, command: &[String], fail: Option<usize>) -> StageEnd {
@@ -199,6 +210,9 @@ const STAGE_LISTS: [StageLists; 2] = [
 /// created the result's directory, each level above it up to the deepest that stood. A failure
 /// with no evidence syncs nothing. Rejects the syncs in the reply alone, and a walk that ends
 /// below the result's directory.
+///
+/// When the evidence path names a symbolic link, the stage reports the path and fails before the
+/// first sync for statuses 0 and 1.
 #[test]
 fn a_stage_syncs_its_evidence_and_each_level_up_to_the_results_directory_ahead_of_its_end() {
     for lists in &STAGE_LISTS {
@@ -229,6 +243,29 @@ fn a_stage_syncs_its_evidence_and_each_level_up_to_the_results_directory_ahead_o
         "{:?}",
         end.ended
     );
+    for status in [0, 1] {
+        let fixture = Fixture::new("stage-linked");
+        let request = fixture.request("result.json");
+        let end = stage(&request, APPLY, &links_evidence(status), None);
+        let case = format!("linked evidence, status {status}");
+        assert!(
+            end.calls.is_empty(),
+            "{case}: {:?}",
+            fixture.paths(&end.calls)
+        );
+        let evidence = fixture.0.join("runs/update-7/apply/attempt-1/evidence.md");
+        let named = format!("{}: expected a regular file", evidence.display());
+        match end.ended {
+            Err(failed) if !failed.carries_evidence => {
+                assert!(
+                    failed.message.starts_with(&named),
+                    "{case}: {}",
+                    failed.message
+                );
+            }
+            other => panic!("{case}: {other:?}"),
+        }
+    }
 }
 
 /// Group 3, critical, for the stages: where call k fails, for each k of the list, on success and

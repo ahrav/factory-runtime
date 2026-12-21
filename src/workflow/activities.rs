@@ -144,6 +144,9 @@ fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatEr
 /// that wrote no evidence, ran to its limit or failed to run syncs nothing. The command runs for
 /// `ACTIVITY_TIMEOUT` at most: the runner stops it there, so the activity returns and frees its
 /// slot of the worker.
+///
+/// When the evidence path is a symbolic link, `sync_evidence` returns a `FormatError::io` that
+/// names the evidence path.
 fn run_stage<T: Serialize + Send + Sync + 'static>(
     command: &[String],
     request: &Request,
@@ -154,6 +157,12 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
     let dir = stage_directory(request, stage)?;
     let stood = deepest_standing(request.beside());
     let sync_evidence = |evidence: &Path| {
+        let entry = fs::symlink_metadata(evidence).map_err(|e| FormatError::io(evidence, e))?;
+        if !entry.is_file() {
+            let problem = "expected a regular file: the syncs reach no name behind a link";
+            let linked = std::io::Error::new(std::io::ErrorKind::InvalidInput, problem);
+            return Err(FormatError::io(evidence, linked));
+        }
         sync(Durable::File {
             path: evidence,
             handle: None,
