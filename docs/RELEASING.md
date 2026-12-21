@@ -107,7 +107,7 @@ tag and no release.
    was made and names that commit:
 
        git tag -a v<version> <commit> -m "factory-runtime v<version>" &&
-           test "$(git rev-parse 'v<version>^{commit}')" = <commit> &&
+           test "$(git rev-parse --verify 'refs/tags/v<version>^{commit}')" = <commit> &&
            git push --no-follow-tags origin 'refs/tags/v<version>:refs/tags/v<version>'
 
    where `<commit>` is the full commit id that the passed record names, copied from it. The push
@@ -131,9 +131,11 @@ tag and no release.
 ## How a reader checks a release
 
 - The tag `v<version>` names the commit that the clean checkout's record names, as
-  `git rev-parse 'v<version>^{commit}'` prints it; `git rev-parse v<version>` alone prints the id
-  of the annotated tag's own object. The record stands on the release's issue, which the notes
-  name under "Where the runs stand".
+  `git rev-parse --verify 'refs/tags/v<version>^{tag}^{commit}'` prints it;
+  `git rev-parse --verify 'refs/tags/v<version>^{tag}'` prints the id of the annotated tag's own
+  object. Each names the tag by its full ref, so neither reads a branch or another ref of that
+  name, and each fails where no annotated tag of that name stands. The record stands on the
+  release's issue, which the notes name under "Where the runs stand".
 - At that commit, `cargo test --locked --test release` passes: it holds the manifest and the
   files of "What a release holds".
 - A tag is made once and never moved. A release that needs a change is a new release, with its
