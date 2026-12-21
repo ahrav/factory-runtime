@@ -10,6 +10,7 @@ found=$(git diff --cached --name-only -z --diff-filter=ACR |
     tr '\0' '\n')
 if [ -n "$found" ]; then
     echo "pre-commit: the project holds no Python; write it in Rust, or in shell for a short script:" >&2
-    echo "$found" >&2
+    # printf prints each name as it stands, where an echo that reads backslashes would not.
+    printf '%s\n' "$found" >&2
     exit 1
 fi
