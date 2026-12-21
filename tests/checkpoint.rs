@@ -398,6 +398,7 @@ fn an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due
 /// the revision its verification read, a passed one and a failed one alike; one that the
 /// request's deadline closed ahead of any verification prints that no revision was read; and one
 /// whose reply spent its attempts says that the record holds no result, and nothing of the disk.
+/// A revision that holds a line feed and an escape prints both escaped: rejects a raw print.
 #[test]
 fn a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision() {
     let copies = [ADA_MD, APPLIED_MD, VERIFIED_MD];
@@ -406,6 +407,10 @@ fn a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision(
         &next(dir.path(), &[]),
         "next: none /updates/result.json\nrevision: 4f2c\n",
     );
+    // A revision that holds a line feed and an escape prints on its one line with both escaped.
+    let forged = verified().replace("\"4f2c\"", "\"4f2c\\nopen: x\\u001b[31m\"");
+    let lines = "next: none /updates/result.json\nrevision: 4f2c\\nopen: x\\u{1b}[31m\n";
+    printed(&next(checkpoint(&forged, &copies).path(), &[]), lines);
     // A verification that failed with evidence: the revision is the one it read, and its
     // evidence is a file the record names. Rejects a revision of a passed verification alone.
     let dir = checkpoint(&failed_verification(), &copies);

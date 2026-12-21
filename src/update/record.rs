@@ -18,6 +18,7 @@ use serde::de::{self, DeserializeOwned};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
+pub(crate) use super::format::shown;
 use super::format::{parse_rfc3339, refuse, rfc3339, Fields, FormatError, MOMENT_FORM, VERSION};
 use super::request::{APPLY, VERIFY};
 use super::{Request, RequestFile, Stage, UpdateResult};
