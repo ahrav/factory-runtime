@@ -918,11 +918,15 @@ fn a_removed_and_restored_entry_keeps_the_bound_last_used_and_the_marks_across_t
     assert_eq!(back.rule(), restored);
     // Kept at 3 with no mark, the gap carries 3, and the return at 2 marks noor as a lowering.
     gap.kept = kept(3);
+    let carried = gap.rule();
     back.kept = Kept {
-        bound: gap.rule().bound,
+        bound: carried.bound,
+        marked: carried.marked,
         ..Kept::default()
     };
     assert_eq!(back.kept.bound, Some(3));
+    assert_eq!(back.rule(), restored);
+    back.kept = kept(3);
     assert_eq!(back.rule(), restored);
     // When the entry is absent and the key has neither asked leads nor open duties, the ruling
     // clears the retained bound.
