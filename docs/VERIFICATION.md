@@ -66,7 +66,8 @@ A state is the tree reachable from the update's directory, so a name under a dir
 name is lost falls with it. Each distinct state is laid at the update's own directory in turn and
 judged there by the runtime's own readers. Plain tests hold the model's rules on records written
 by hand: a content's sync makes no name durable, a directory's sync makes its entries durable and
-no content, a crash point's states are its ends and the states one choice away from them, a
+no content, a content stands at a crash point as it was whole and as it was last synced there,
+a crash point's states are its ends and the states one choice away from them, a
 name under an open directory falls with it, a staging file with its link and its removal leaves
 one file under one name, and a split call is joined. Plain tests hold each of the four rules
 on a record that breaks it, at the crash point worked by hand, and on one that holds it; the

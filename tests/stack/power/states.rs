@@ -902,6 +902,32 @@ mod tests {
         assert!(behind.iter().any(|state| state["f"] == Some(Vec::new())));
     }
 
+    /// A file whose name is durable is cut, written by two parts and synced by `fdatasync`: at
+    /// each crash point it holds its content as last synced or whole as they stood there, so
+    /// the cut leaves the old bytes or none, the write the old bytes or the new, and the sync
+    /// the new alone. Rejects a model that reads each content as it stands at the record's end,
+    /// a cut that forgets the synced bytes, and a write that drops or swaps a part.
+    #[test]
+    fn a_content_stands_at_a_crash_point_as_it_stood_there() {
+        let record = "1 openat(AT_FDCWD</u>, \"f\", O_WRONLY|O_TRUNC) = 3</u/f>\n\
+                      1 writev(3</u/f>, [{iov_base=\"\\x6e\", iov_len=1}, \
+                      {iov_base=\"\\x65\\x77\", iov_len=2}], 2) = 3\n\
+                      1 fdatasync(3</u/f>) = 0\n";
+        let file = |text: &'static str| tree_of(&[("f", Some(text))]);
+        let replayed = replay(record, ROOT, &file("old"), &file("new"), &[]).expect("it replays");
+        assert_eq!(replayed.steps, ["cut f", "write f", "sync f"]);
+        let states = |point: usize| -> BTreeSet<Tree> {
+            let states = replayed.points[point].iter();
+            states
+                .map(|&state| replayed.states[state].clone())
+                .collect()
+        };
+        assert_eq!(states(0), BTreeSet::from([file("old")]));
+        assert_eq!(states(1), BTreeSet::from([file("old"), file("")]));
+        assert_eq!(states(2), BTreeSet::from([file("old"), file("new")]));
+        assert_eq!(states(3), BTreeSet::from([file("new")]));
+    }
+
     /// Three open names give every subset of them, the ends, each alone and each pair; three
     /// open contents beside one open name give the ten states worked by hand below; and a name
     /// in a directory that is itself open stands in the least end with it, with that directory.
