@@ -863,11 +863,14 @@ impl Record {
             .collect();
         // The duty's deadline hands the duty over in the first task at or behind it that finds
         // the duty held, so no task of a held duty stands behind that deadline's millisecond and
-        // ahead of the handoff's; one of the handoff's own millisecond may stand ahead of it.
+        // ahead of the handoff's; one of the handoff's own millisecond may stand ahead of it, but
+        // no transfer ahead of it in the line of versions, whose task read the deadline first.
         let held_from = record.versions.first().map_or(accepted_at, |v| v.at.0);
         let read_ahead = |h: &Version| {
             let between = |&at: &SystemTime| held_from <= at && duty < at && at < h.at.0;
-            stated.iter().any(between)
+            let moved = |v: &Version| v.version < h.version && v.cause == "transfer";
+            let read = |v: &Version| moved(v) && duty < v.at.0;
+            stated.iter().any(between) || record.versions.iter().any(read)
         };
         if handed_at.is_some_and(read_ahead) {
             let problem = "expected the duty's deadline's handoff in the first task at or behind \

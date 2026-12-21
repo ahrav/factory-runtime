@@ -54,7 +54,9 @@ holds each entry to the others, and refuses a text by the field where one does n
   200 bytes), or by the duty's deadline to the successor,
   once and at or behind that deadline, in the first task at or behind it that found the duty
   held, so that no entry of a later millisecond than the deadline's stands ahead of it
-  (`a_handoff_stands_behind_no_task_that_read_the_duty_deadline_ahead_of_it`),
+  (`a_handoff_stands_behind_no_task_that_read_the_duty_deadline_ahead_of_it`), and no transfer
+  ahead of it in the line of versions stands at a later millisecond, though it ties the
+  handoff's (`a_claimed_handoff_stands_behind_no_transfer_behind_the_duty_deadlines_millisecond`),
   each at no moment ahead of the one before and none behind
   the request's deadline; last, the close may take the next number with no holder, at the
   moment the duty ended (issue 30), and no version follows it
