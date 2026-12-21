@@ -201,8 +201,6 @@ case "$name $*" in
     *) signal= ;;
     esac
     if [ -n "$signal" ]; then
-        tick=0
-        until [ -s "$STAND_IN_WORLD/command.pid" ] || [ $((tick += 1)) -gt 100 ]; do sleep 0.05; done
         kill -"$signal" "$(cat "$STAND_IN_WORLD/command.pid")" $$
     fi
     echo "$entry"
@@ -510,13 +508,17 @@ fn scratch_entries(dir: &Path, kept: &[PathBuf], left: &mut Vec<String>) {
 
 impl World {
     /// Starts the command where `case` names what goes wrong, with its output in a file, so that
-    /// a process it leaves holds no pipe of the test's, and its process id in `command.pid`. The
-    /// command stays in the test's process group, so that a `./check.sh` that runs these tests
-    /// and is interrupted stops this command with its own jobs.
+    /// a process it leaves holds no pipe of the test's, and its process id in `command.pid`,
+    /// which the command's own shell writes ahead of its exec of bash: the id stands from the
+    /// command's first step, and a failed write starts no command. The command stays in the
+    /// test's process group, so that a `./check.sh` that runs these tests and is interrupted
+    /// stops this command with its own jobs.
     fn start(&self, case: &str, trace: bool) -> Child {
         let output = File::create(self.dir.join("output")).expect("the output's file");
         let path = std::env::var("PATH").expect("a PATH");
-        let mut command = Command::new("bash");
+        let mut command = Command::new("sh");
+        let exec = r#"echo $$ >"$STAND_IN_WORLD/command.pid" && exec bash "$@""#;
+        command.args(["-c", exec, "sh"]);
         if trace {
             command.arg("-x");
         }
@@ -537,15 +539,13 @@ impl World {
         if let Some(from) = &self.from {
             command.current_dir(from);
         }
-        let child = command
+        command
             .stdin(Stdio::null())
             .stdout(output.try_clone().expect("the output's file"))
             .stderr(output)
             .envs(self.vars.iter().map(|(name, value)| (name, value)))
             .spawn()
-            .expect("bash runs");
-        fs::write(self.dir.join("command.pid"), child.id().to_string()).expect("the id");
-        child
+            .expect("bash runs")
     }
 
     /// Sends the command a TERM once the calls of the stand-ins hold `mark`, and tells whether it
@@ -1299,7 +1299,8 @@ fn a_postmaster_that_writes_its_record_late_is_stopped() {
     assert!(took < Duration::from_secs(8), "the run took {took:?}");
 }
 
-/// mktemp's stand-in creates the entry, sends the TERM to the command's group and then prints
+/// mktemp's stand-in creates the entry, sends the TERM to the command and to itself together,
+/// with the command's id that the command's own shell wrote ahead of its exec, and then prints
 /// the name: for the tests' directory, for the scratch directory, and for the cache's staging
 /// file of a fetch.
 #[test]
