@@ -89,6 +89,37 @@ fn read_present() -> [[String; 3]; 2] {
     ]
 }
 
+/// Each install, application and read that the history of `id` scheduled, in order, by its kind
+/// with the options it was scheduled under: `close` for one attempt inside 5 seconds from its
+/// schedule, `action` for one attempt of 60 seconds from its start and none inside 5 seconds,
+/// each under the heartbeat timeout of 3 seconds, and `other` for any other options.
+async fn scheduled(case: &Case, id: &str) -> Vec<(&'static str, &'static str)> {
+    let kinds = [
+        ("install", ActivityDefinition::name(&Activities::install)),
+        ("apply", ActivityDefinition::name(&Activities::apply)),
+        ("verify", ActivityDefinition::name(&Activities::verify)),
+    ];
+    let options = |event: &HistoryEvent| {
+        let (kind, _) = kinds.iter().find(|(_, name)| schedules(event, name))?;
+        let Some(Attributes::ActivityTaskScheduledEventAttributes(s)) = &event.attributes else {
+            return None;
+        };
+        let timeouts = [&s.schedule_to_close_timeout, &s.start_to_close_timeout];
+        let [close, start] = timeouts.map(|t| t.as_ref().map(|t| t.seconds));
+        let heartbeat = s.heartbeat_timeout.as_ref().map(|t| t.seconds);
+        let once =
+            heartbeat == Some(3) && s.retry_policy.as_ref().map(|p| p.maximum_attempts) == Some(1);
+        let bound = match (close, start) {
+            (Some(5), _) if once => "close",
+            (_, Some(60)) if once => "action",
+            _ => "other",
+        };
+        Some((*kind, bound))
+    };
+    let events = super::driver::history(case, id).await;
+    events.iter().filter_map(options).collect()
+}
+
 /// Holds that the update `id`, whose `request` ended at `until` at the latest, completed in the
 /// owner's name with the line once and one result, and that its record holds one application of
 /// unknown end and a read that found the change, whose evidence the result names; returns the
@@ -173,9 +204,14 @@ async fn a_crash_behind_the_effect_is_read_before_a_retry_and_completes_once() {
 /// close's read. The late applier is refused at its write, and the dashboard and the result
 /// stand unchanged behind its end. The expectation holds where the close's install returned
 /// ahead of the applier's write, which the case reads from the record and from the applier's
-/// evidence; where the close's install returned behind that write, the case reports it and
-/// counts for nothing, and a reply with no close or no install returned fails it. Rejects a reply at the timer with no install, behind which the late
-/// write lands, and a read with no install.
+/// evidence; where the close's install returned behind that write, the case reports it and does
+/// not count it for `absent`, and it still holds what either order gives: the update failed at
+/// `application`, the close's read behind its returned install, and `applied` with the line
+/// once, `absent` with the dashboard unchanged, or `unread`. A reply with no close or no install
+/// returned fails it. The close's install and read are scheduled for one attempt inside 5
+/// seconds, the application outside it for one attempt of 60, each under the heartbeat timeout.
+/// Rejects a reply at the timer with no install, behind which the late
+/// write lands, a read with no install, and options that ignore the close.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn the_deadline_over_a_late_applier_closes_and_states_the_effect_absent() {
@@ -212,13 +248,39 @@ async fn the_deadline_over_a_late_applier_closes_and_states_the_effect_absent() 
         !installed.is_empty(),
         "the close's install did not return: {closed}"
     );
+    let result: Value = serde_json::from_str(&replied).expect("the result is JSON");
+    let failed = ["outcome", "failed_stage"].map(|name| result[name].clone());
+    assert_eq!(failed, ["failed", "application"], "{result}");
+    let steps = entries(&closed);
+    let close_read = steps.len() == 3 && steps[1][..2] == ["install", "completed"];
+    assert!(
+        close_read && steps[2][0] == "verify",
+        "no read of the close: {closed}"
+    );
+    let options = [
+        ("apply", "action"),
+        ("install", "close"),
+        ("verify", "close"),
+    ];
+    assert_eq!(scheduled(&case, id).await, options, "{closed}");
     if installed > written.as_str() {
-        eprintln!("the close's install returned behind the late write: not counted");
+        eprintln!("the close's install returned behind the late write: not counted for absent");
+        let target = match result["effect"].as_str() {
+            Some("applied") => format!("{DASHBOARD}{}\n", line(id)),
+            Some("absent") => DASHBOARD.to_owned(),
+            effect => {
+                assert_eq!(effect, Some("unread"), "{result}");
+                case.dashboard()
+            }
+        };
+        assert_eq!(
+            case.dashboard(),
+            target,
+            "the target and the effect: {result}"
+        );
         return;
     }
-    let result: Value = serde_json::from_str(&replied).expect("the result is JSON");
-    let failed = ["outcome", "failed_stage", "effect"].map(|name| result[name].clone());
-    assert_eq!(failed, ["failed", "application", "absent"], "{result}");
+    assert_eq!(result["effect"], "absent", "{result}");
     let read = [
         entry("apply", "unknown", "absent"),
         entry("install", "completed", ""),
@@ -287,7 +349,9 @@ const VERIFYING: Duration = Duration::from_secs(3);
 /// the update completes in the owner's name with the change once, with no second answer and no
 /// second application. Rejects a transfer that sends a completed change back to the assignment,
 /// whose second application over an applier with no look would leave the change twice, and a
-/// read of the former version that closes the duty ahead of the new version's install.
+/// read of the former version that closes the duty ahead of the new version's install. Each
+/// install, application and read is scheduled for one attempt of 60 seconds under the heartbeat
+/// timeout.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_transfer_while_the_verifier_runs_reads_again_with_no_second_application() {
@@ -335,4 +399,6 @@ async fn a_transfer_while_the_verifier_runs_reads_again_with_no_second_applicati
         [&json!(1), &json!(1), &json!(2), &json!(2)],
         "{closed}"
     );
+    let options = ["apply", "verify", "install", "verify"].map(|kind| (kind, "action"));
+    assert_eq!(scheduled(&case, id).await, options, "{closed}");
 }
