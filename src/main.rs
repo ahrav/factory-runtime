@@ -43,7 +43,8 @@ const USAGE: &str = "usage:
   factory-runtime record --request <id> --out <file>
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names. Each
 command of the worker is split into words at blank space and started with no shell. The applier
-starts at most once for a request; the verifier is run again where it wrote no evidence, and
+starts at most once for each application, and is run again for an install of a version until
+the target stores or refuses it; the verifier is run again where it wrote no evidence, and
 up to 3 times where it judged no. Each run takes up to 60 seconds: the worker kills the process
 group of a run that reaches them. A write that the file system refuses is tried again until the
 deadline that bounds it, the reply's with no bound. On SIGTERM or SIGINT the worker takes no new

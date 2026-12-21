@@ -360,6 +360,55 @@ fn a_failed_sync_fails_the_stage_and_its_next_attempt_syncs_every_level_again() 
     }
 }
 
+/// The applier's `command` run for the stage `name` of `request` on an empty instruction, tried
+/// again as its activity tries it: an install's failure is, an application's is not.
+fn applier(command: &[String], request: &Request, name: &str) -> Result<PathBuf, ActivityError> {
+    let dir = stage_directory(request, name).expect("the stage's directory");
+    run_applier(command, request, &dir, "", name == INSTALL)
+}
+
+/// An install or an application whose evidence or its directory fails its sync: a refusal, status
+/// 3, is not run again and carries its details, and a failure at 0 carries none and is run again
+/// where it is an install's (the second review round, C12); an application that started is not
+/// run again (ticket 71). Rejects a retry of a refusal or of an application.
+#[test]
+fn a_refusal_whose_evidence_fails_its_sync_is_still_a_refusal() {
+    let cases = [INSTALL, APPLY].map(|n| [(n, 0, 0), (n, 0, 1), (n, 3, 0), (n, 3, 1)]);
+    for (name, status, k) in cases.concat() {
+        let (fixture, case) = (Fixture::new("refusal"), format!("{name}, {status}, {k}"));
+        let (command, request) = (writes_evidence(status), fixture.request("result.json"));
+        recorder::start(Some(k), None);
+        let ended = applier(&command, &request, name);
+        recorder::take();
+        let Err(ActivityError::Application(failed)) = ended else {
+            panic!("{case}")
+        };
+        let ended_at_once = status == 3 || name == APPLY;
+        assert_eq!(failed.is_non_retryable(), ended_at_once, "{case}");
+        assert_eq!(failed.details::<Acted>().is_err(), status == 3, "{case}");
+    }
+}
+
+/// A refusal at the target is status 3 with evidence (the parent's D4): an install or an
+/// application that ends at 3 and wrote evidence is not run again and carries its details, and
+/// one that ends at 3 and wrote none is an ordinary failure with none, which the engine may run
+/// again where it is an install's. Rejects a refusal read from the status alone.
+#[test]
+fn status_3_is_a_refusal_only_with_evidence() {
+    for (name, written) in [INSTALL, APPLY].map(|n| [(n, true), (n, false)]).concat() {
+        let (fixture, case) = (Fixture::new("status-3"), format!("{name}, {written}"));
+        let request = fixture.request("result.json");
+        let silent = vec!["sh".into(), "-c".into(), "exit 3".into()];
+        let command = if written { writes_evidence(3) } else { silent };
+        let Err(ActivityError::Application(failed)) = applier(&command, &request, name) else {
+            panic!("{case}")
+        };
+        let ended_at_once = written || name == APPLY;
+        assert_eq!(failed.is_non_retryable(), ended_at_once, "{case}");
+        assert_eq!(failed.details::<Acted>().is_err(), written, "{case}");
+    }
+}
+
 /// A result of `update-7` with evidence; the reply does not read the evidence.
 fn completed() -> UpdateResult {
     UpdateResult {

@@ -16,6 +16,7 @@ use std::time::Duration;
 use rustix::io::Errno;
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 
+use super::instruction::stated_authority;
 use crate::connection::{ADDRESS_VAR, NAMESPACE_VAR};
 
 const ATTEMPT: &str = "attempt-";
@@ -365,6 +366,16 @@ impl Attempt {
         let no = code.and_then(|code| code.trim().parse::<i32>().ok()) > Some(0);
         let evidence = self.dir.join(EVIDENCE);
         Ok((no && text(&evidence)?).then_some(evidence))
+    }
+
+    /// The authority version that the attempt's instruction states in its list item
+    /// `- authority: <n>`; none where it states none there, or no instruction stands.
+    pub(crate) fn authority(&self) -> io::Result<Option<u64>> {
+        match fs::read_to_string(self.dir.join(INSTRUCTION)) {
+            Ok(text) => Ok(stated_authority(&text)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 }
 

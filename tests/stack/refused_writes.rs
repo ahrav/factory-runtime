@@ -242,7 +242,8 @@ async fn an_owners_directory_closed_to_the_duty_deadline_hands_the_duty_to_the_s
 /// seconds from the transfer on. The update stays open with the new holder's laying open in the
 /// record and no instruction of that name; once the directory takes names the instruction of
 /// version 2 is laid, and the new holder's answer under it completes the update, the applier
-/// started once. Rejects a laying of a transferred duty that a refused write ends early, which
+/// started once for the install of version 2, which the transfer takes (issue 29), and once for
+/// the application. Rejects a laying of a transferred duty that a refused write ends early, which
 /// fails the update at `assignment` ahead of the duty's deadline.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
@@ -293,7 +294,10 @@ async fn a_new_holders_directory_closed_for_6_seconds_behind_a_transfer_holds_th
     assert_eq!(result.answered_by.as_deref(), Some("kai"));
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
     let starts = said(&case, "applications.log");
-    assert_eq!(starts, "started\n", "the applier did not start once");
+    assert_eq!(
+        starts, "started\nstarted\n",
+        "the applier did not start once for the install and once for the application"
+    );
 }
 
 /// Waits for the update's history to hold `activities` completed activities, and fails the case
