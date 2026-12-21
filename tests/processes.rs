@@ -553,6 +553,42 @@ fn a_line_another_writer_appends_during_an_application_stands() {
     verify(&dir, &request).expect("the verifier passes");
 }
 
+/// Appliers of many requests at once on one dashboard each add their line: none fails and every
+/// line stands. Rejects a check for a NUL byte that reads the dashboard twice, which takes a line
+/// that another applier appends between the two reads for a NUL byte and fails its application:
+/// of 100 appliers 32 at a time on one dashboard, 22 to 38 ended so in each of 10 runs.
+#[test]
+fn appliers_at_once_on_one_dashboard_each_add_their_line() {
+    let (dir, _) = shipped_request();
+    let text = fs::read_to_string(example("request.json")).expect("read the shipped request");
+    let appliers: Vec<_> = (0..32)
+        .map(|n| {
+            let id = format!("at-once-{n}");
+            let file = dir.path().join(format!("{id}.json"));
+            fs::write(&file, text.replace("dashboard-update-1", &id)).expect("write a request");
+            let request = Request::read(&file).expect("the request reads");
+            let stage = dir.path().join(format!("apply-{n}"));
+            std::thread::spawn(move || {
+                run(
+                    &script(&example("apply.sh")),
+                    &applier_instruction(&request),
+                    &stage,
+                )
+            })
+        })
+        .collect();
+    for (n, applier) in appliers.into_iter().enumerate() {
+        applier
+            .join()
+            .expect("the applier returns")
+            .expect("the applier passes");
+        let line =
+            format!("- Show the count of builds that passed this week (request at-once-{n})\n");
+        assert_eq!(dashboard(&dir).matches(&line).count(), 1, "{n}");
+    }
+    assert!(dashboard(&dir).starts_with(DASHBOARD));
+}
+
 #[test]
 fn a_failed_read_of_the_last_byte_leaves_the_dashboard_as_it_was() {
     let (dir, request) = shipped_request();

@@ -42,10 +42,14 @@ if [ ! -f "$dashboard" ]; then
 fi
 
 # The shell drops a NUL byte from a command's output, so a dashboard that holds one is refused
-# ahead of any reading of its text. The comparison streams, and a failed tr or cmp refuses as
-# well.
-# shellcheck disable=SC2094 # tr and cmp both only read the dashboard.
-if ! tr -d '\000' <"$dashboard" | cmp -s - "$dashboard"; then
+# ahead of any reading of its text. The check reads the dashboard once, into a copy, so a line
+# that another update appends during the check is no difference; a failed copy, tr or cmp
+# refuses as well. The check and the append stay two steps.
+copy=$(mktemp)
+case $copy in /*) ;; *) copy=$PWD/$copy ;; esac
+trap 'rm -f "$copy"' EXIT
+# shellcheck disable=SC2094 # tr and cmp both only read the copy.
+if ! cat "$dashboard" >"$copy" || ! tr -d '\000' <"$copy" | cmp -s - "$copy"; then
     echo "apply.sh: the dashboard at $dashboard holds a NUL byte, or could not be read" >&2
     exit 2
 fi
