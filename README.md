@@ -34,7 +34,8 @@ repository's root, the commands stop at the first one that fails and stop the wo
 
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
 it starts the scripts in its own working directory. On SIGTERM, SIGINT or SIGHUP it takes no new
-task, waits for the scripts it runs, reports them and ends at status 0. The stop goes to the
+task, waits for the scripts it runs, reports them and ends at status 0, also where it was started
+with that signal ignored, as `nohup` starts it with SIGHUP. The stop goes to the
 worker's process alone, and whoever sends it waits longer than a script's 60 seconds before it
 kills: a signal that reaches a script as well ends that script, whose failure the worker then
 reports, and a worker killed over an open application loses its outcome. Under systemd that is
