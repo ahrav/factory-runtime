@@ -374,6 +374,25 @@ fn a_refusal_whose_evidence_fails_its_sync_is_still_a_refusal() {
     }
 }
 
+/// A refusal at the target is status 3 with evidence (the parent's D4): an install or an
+/// application that ends at 3 and wrote evidence is not run again, and one that ends at 3 and
+/// wrote none is an ordinary failure, which the engine may run again. Rejects a refusal read
+/// from the status alone.
+#[test]
+fn status_3_is_a_refusal_only_with_evidence() {
+    for (name, written) in [INSTALL, APPLY].map(|n| [(n, true), (n, false)]).concat() {
+        let (fixture, case) = (Fixture::new("status-3"), format!("{name}, {written}"));
+        let request = fixture.request("result.json");
+        let silent = vec!["sh".into(), "-c".into(), "exit 3".into()];
+        let command = if written { writes_evidence(3) } else { silent };
+        let Err(ActivityError::Application(failed)) = run_applier(&command, &request, name, "")
+        else {
+            panic!("{case}")
+        };
+        assert_eq!(failed.is_non_retryable(), written, "{case}");
+    }
+}
+
 /// A result of `update-7` with evidence; the reply does not read the evidence.
 fn completed() -> UpdateResult {
     UpdateResult {
