@@ -284,7 +284,10 @@ fn now(ctx: &WorkflowContext<DashboardUpdate>) -> WorkflowResult<SystemTime> {
 
 /// Changes the record itself by `change`, which the transition function makes: the state holds a
 /// placeholder only while `change` runs, and a refusal stays as it stood. Where `change` panics,
-/// the SDK fails the task and drops the worker's copy of the run, placeholder and all.
+/// the SDK fails the task and drops the worker's copy of the run, placeholder and all; a query
+/// that drove that replay can still be answered from the same copy ahead of its eviction, and
+/// would read the placeholder's empty refusal. No input makes the transition function panic, and
+/// the server takes the first answer to a query's token.
 fn update(ctx: &WorkflowContext<DashboardUpdate>, change: impl FnOnce(Record) -> Record) {
     ctx.state_mut(|s| {
         s.record = std::mem::replace(&mut s.record, Err(String::new())).map(change);
