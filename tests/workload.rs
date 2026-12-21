@@ -949,14 +949,18 @@ fn a_groups_cpu_time_holds_its_ended_children_and_its_descendants_over_its_windo
     let piped = group.stdin(Stdio::piped()).stdout(Stdio::piped());
     let mut shell = piped.spawn().expect("a group");
     let roots = [shell.id(); 3];
-    let around = meter::Meter::start(roots).expect("a meter");
+    // Each window ends where the run sees the file `end`, laid behind the work.
+    let dir = TempDir::new();
+    let end = || meter::End::Files(vec![dir.path().join("end")]);
+    let around = meter::Meter::start(roots, end()).expect("a meter");
     let mut go = shell.stdin.take().expect("the shell's input");
     go.write_all(b"go\n").expect("start the work");
     let mut burned = String::new();
     let mut output = BufReader::new(shell.stdout.take().expect("the shell's output"));
     output.read_line(&mut burned).expect("the work's end");
+    dir.write("end", "");
     let (cpu, _) = around.finish().expect("the readings around the work");
-    let behind = meter::Meter::start(roots).expect("a second meter");
+    let behind = meter::Meter::start(roots, end()).expect("a second meter");
     let (idle, _) = behind.finish().expect("the readings behind the work");
     let pid = rustix::process::Pid::from_raw(shell.id() as i32).expect("the group's id");
     let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
@@ -968,6 +972,115 @@ fn a_groups_cpu_time_holds_its_ended_children_and_its_descendants_over_its_windo
         "behind the work the group took {} ms",
         idle[0]
     );
+}
+
+/// A meter's window ends at its end, and not where the meter is finished: a shell that takes
+/// 100 ms of CPU time behind the end, a file laid or a moment passed, and ahead of the finish
+/// took next to none over the window. Rejects a meter that reads the groups at its finish, as
+/// one finished behind the replies of every start in `load`, which reads 100 ms or more.
+#[test]
+fn a_meters_window_ends_at_its_end_and_not_at_its_finish() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let burn = "while :; do read -r s </proc/self/stat; set -- ${s##*) }; \
+                [ $((${12} + ${13})) -lt 10 ] || break; done";
+    let dir = TempDir::new();
+    let ends = [
+        meter::End::Files(vec![dir.path().join("end")]),
+        meter::End::At(SystemTime::now()),
+    ];
+    for end in ends {
+        let script = "read -r go; sh -c \"$BURN\"; echo burned; exec sleep 30";
+        let mut group = Command::new("sh");
+        let group = group.args(["-c", script]).env("BURN", burn);
+        let piped = group
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut shell = piped.spawn().expect("a group");
+        let meter = meter::Meter::start([shell.id(); 3], end.clone()).expect("a meter");
+        dir.write("end", "");
+        std::thread::sleep(Duration::from_millis(100));
+        let mut go = shell.stdin.take().expect("the shell's input");
+        go.write_all(b"go\n").expect("start the work");
+        let mut burned = String::new();
+        let mut output = BufReader::new(shell.stdout.take().expect("the shell's output"));
+        output.read_line(&mut burned).expect("the work's end");
+        let (cpu, _) = meter.finish().expect("the readings");
+        let pid = rustix::process::Pid::from_raw(shell.id() as i32).expect("the group's id");
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        let _ = shell.wait();
+        assert_eq!(burned, "burned\n");
+        assert!(cpu[0] < 100.0, "{end:?}: the window took {} ms", cpu[0]);
+        let _ = fs::remove_file(dir.path().join("end"));
+    }
+}
+
+/// The warm update's workflow has closed where its history records the close, and not at its
+/// reply's completion; and the idle window is quiet where no timer fired and no activity was
+/// scheduled inside it, as the duty deadline's handoff to the successor does. Rejects a warm
+/// update taken as done at its result, whose workflow's last task still runs into the readings,
+/// and an idle window that a handoff falls inside and is read all the same.
+#[test]
+fn a_workflow_closes_at_its_close_and_an_idle_window_holds_no_timer_or_activity() {
+    use temporalio_common::protos::temporal::api::enums::v1::EventType::{self, *};
+    use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
+    let t = |s: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 + s);
+    let history = |kinds: &[(EventType, u64)]| -> Vec<HistoryEvent> {
+        (1..)
+            .zip(kinds)
+            .map(|(event_id, (kind, s))| HistoryEvent {
+                event_id,
+                event_time: Some(t(*s).into()),
+                event_type: *kind as i32,
+                ..Default::default()
+            })
+            .collect()
+    };
+    let replied = [
+        (WorkflowExecutionStarted, 0),
+        (ActivityTaskScheduled, 1),
+        (ActivityTaskCompleted, 2),
+        (WorkflowTaskScheduled, 2),
+        (WorkflowTaskStarted, 3),
+    ];
+    assert!(!drive::closed(&history(&replied)), "open at its reply");
+    let whole = [
+        &replied[..],
+        &[(WorkflowTaskCompleted, 4), (WorkflowExecutionCompleted, 4)],
+    ];
+    assert!(
+        drive::closed(&history(&whole.concat())),
+        "closed at its close"
+    );
+    // An assignment laid at 2 s, the window from 2 to 62 s, and the duty deadline at 22 s.
+    let waiting = [
+        (WorkflowExecutionStarted, 0),
+        (TimerStarted, 0),
+        (ActivityTaskScheduled, 1),
+        (ActivityTaskCompleted, 2),
+        (WorkflowTaskStarted, 3),
+    ];
+    assert!(
+        drive::quiet(&history(&waiting), t(2), t(62)),
+        "a quiet window"
+    );
+    for (kind, s) in [(TimerFired, 22), (ActivityTaskScheduled, 22)] {
+        let handoff = history(&[&waiting[..], &[(kind, s)]].concat());
+        assert!(
+            !drive::quiet(&handoff, t(2), t(62)),
+            "{kind:?} inside the window"
+        );
+        assert!(
+            drive::quiet(&handoff, t(22), t(62)),
+            "{kind:?} at the window's start"
+        );
+        assert!(
+            drive::quiet(&handoff, t(2), t(21)),
+            "{kind:?} behind the window"
+        );
+    }
 }
 
 /// An activity stands open at a moment where the history schedules it by then and completes it

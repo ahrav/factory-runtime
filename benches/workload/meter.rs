@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::record::Fault;
 use crate::rules::GROUPS;
@@ -255,38 +255,66 @@ fn pss_kib(roots: [u32; 3]) -> Result<[u64; 3], Fault> {
     Ok(kib)
 }
 
-/// The readings of a window: each group's CPU time from its start, and the peak of its memory,
-/// sampled each second on a thread of its own, which ends with the meter. A sample that does
-/// not read whole leaves the window with no memory figure.
+/// The end of a meter's window, at which its thread reads the groups' CPU time and stops its
+/// samples of their memory: the moment it sees every file of a list, or a moment of the wall
+/// clock.
+#[derive(Clone, Debug)]
+pub enum End {
+    Files(Vec<PathBuf>),
+    At(SystemTime),
+}
+
+impl End {
+    fn come(&self) -> bool {
+        match self {
+            End::Files(files) => files.iter().all(|file| file.exists()),
+            End::At(at) => SystemTime::now() >= *at,
+        }
+    }
+}
+
+/// A window's last readings: each group's CPU time at its end in milliseconds, and the peak of
+/// its memory over it in KiB.
+type Last = Result<([f64; 3], [u64; 3]), Fault>;
+
+/// The readings of a window, from the meter's start to its [`End`]: each group's CPU time, and
+/// the peak of its memory, sampled each second. A thread of its own looks for the end each
+/// [`LOOK`] and takes the window's last readings there, whenever the meter is finished. A
+/// sample that does not read whole leaves the window with no figure, and so does a window whose
+/// end had not come at the finish.
 pub struct Meter {
-    roots: [u32; 3],
     before: [f64; 3],
     stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<Result<[u64; 3], Fault>>>,
+    thread: Option<std::thread::JoinHandle<Last>>,
 }
 
 impl Meter {
-    pub fn start(roots: [u32; 3]) -> Result<Meter, Fault> {
+    pub fn start(roots: [u32; 3], end: End) -> Result<Meter, Fault> {
         let before = cpu_ms(roots)?;
         let stop: Arc<AtomicBool> = Arc::default();
         let stopped = stop.clone();
         let thread = std::thread::spawn(move || {
-            let mut peak = [0; 3];
+            let (mut peak, mut sample) = ([0; 3], Instant::now());
             loop {
-                for (peak, now) in peak.iter_mut().zip(pss_kib(roots)?) {
-                    *peak = (*peak).max(now);
+                // The end is looked for ahead of the stop, so a finish behind the end reads it.
+                if end.come() {
+                    return Ok((cpu_ms(roots)?, peak));
                 }
-                let next = Instant::now() + Duration::from_secs(1);
-                while Instant::now() < next {
-                    if stopped.load(Ordering::SeqCst) {
-                        return Ok(peak);
+                if stopped.load(Ordering::SeqCst) {
+                    return Err(Fault(
+                        "the meter's window had not ended at its finish".into(),
+                    ));
+                }
+                if Instant::now() >= sample {
+                    for (peak, now) in peak.iter_mut().zip(pss_kib(roots)?) {
+                        *peak = (*peak).max(now);
                     }
-                    std::thread::sleep(LOOK);
+                    sample += Duration::from_secs(1);
                 }
+                std::thread::sleep(LOOK);
             }
         });
         Ok(Meter {
-            roots,
             before,
             stop,
             thread: Some(thread),
@@ -295,12 +323,10 @@ impl Meter {
 
     /// Each group's CPU time over the window in milliseconds, and its peak memory in MiB.
     pub fn finish(mut self) -> Result<([f64; 3], [f64; 3]), Fault> {
-        let after = cpu_ms(self.roots);
         self.stop.store(true, Ordering::SeqCst);
         let thread = self.thread.take().map(std::thread::JoinHandle::join);
-        let unread = || Fault("the groups' memory did not read".into());
-        let peak = thread.ok_or_else(unread)?.map_err(|_| unread())??;
-        let after = after?;
+        let ended = || Fault("the meter's readings ended".into());
+        let (after, peak) = thread.ok_or_else(ended)?.map_err(|_| ended())??;
         let mib = peak.map(|kib| kib as f64 / 1024.0);
         let cpu = std::array::from_fn(|at| after[at] - self.before[at]);
         Ok((cpu, mib))

@@ -40,7 +40,8 @@ the run reaps the orphans of its processes, so each script of an ended worker, a
 a script left behind, is its child, and a process that does not end, or a record in `/proc` that
 does not read, leaves the run with no figure.
 
-One update ahead of the arrivals warms each run, must complete, and stands outside the figures.
+One update ahead of the arrivals warms each run, must complete, and stands outside the figures;
+its workflow closes ahead of any reading.
 
 Arrivals are open: one update starts each 1/rate seconds from the run's start, whatever the
 replies do. A start that the server accepts later than the bound behind its moment makes the
@@ -118,9 +119,12 @@ does.
 
 CPU time and memory are read from `/proc` for three groups: the worker, the server, and the
 database's postmaster, each with its descendants. CPU time is the group's user and system time,
-that of its ended children included, from 50 ms ahead of the first arrival to the moment the
-run sees the last result, in `load` also
-for each verified completion, that is each `completed` update, and over the window in `idle`.
+that of its ended children included, in `load` from 50 ms ahead of the first arrival to the
+moment the run sees the last result, whatever the starts' replies do, and also for each verified
+completion, that is each `completed` update; in `idle` over the window, from the run's sight of
+the instruction, which must come within 50 ms of its appearance, to the window's end. A timer
+that fires or an activity scheduled inside the idle window, as a duty deadline shorter than the
+instruction's latency gives, makes the run invalid.
 Each reading of it comes from a census of `/proc` that the census behind it agrees with, each
 member standing in both with the same time of its reaped children, so a process reaped while
 the census reads is counted once; where no pair agrees within 100 censuses the run has no

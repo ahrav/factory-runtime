@@ -25,7 +25,7 @@ use temporalio_common::protos::temporal::api::history::v1::history_event::Attrib
 use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
 use temporalio_common::ActivityDefinition;
 
-use crate::meter::{children, stat, Meter, Stack};
+use crate::meter::{children, stat, End, Meter, Stack};
 use crate::record::{accepted_late, line, oracle, Fault, Kind, Run, Times, Update, Window};
 use crate::rules::{drift, send_at, CLOCK_MS, GRACE_SECONDS, GROUPS, LOAD_ANSWER_MS};
 
@@ -643,16 +643,27 @@ impl Driver {
     }
 
     /// The update ahead of the arrivals, which warms the run and stands outside its figures: it
-    /// must complete.
+    /// must complete, and its workflow must close, so that no work of it stands in the readings
+    /// that start behind it.
     async fn warm(&mut self, after: Duration) -> Result<(), Fault> {
         let warm = self.prepare("warm", 0, after)?;
         self.owe(&warm);
         start_one(self.client.clone(), warm.request.clone()).await?;
         let until = grace_end(Instant::now(), warm.update.deadline);
         self.wait(std::slice::from_ref(&warm.update), until).await?;
-        match oracle(std::slice::from_ref(&warm.update))?.first() {
-            Some(Outcome::Completed) => Ok(()),
-            _ => Err(Fault("update warm: it did not complete".into())),
+        if oracle(std::slice::from_ref(&warm.update))?.first() != Some(&Outcome::Completed) {
+            return Err(Fault("update warm: it did not complete".into()));
+        }
+        loop {
+            let events = self.history("warm").await;
+            let events = events.map_err(|e| Fault(format!("update warm: its history: {e}")))?;
+            if closed(&events) {
+                return Ok(());
+            }
+            if Instant::now() >= until {
+                return Err(Fault("update warm: its workflow did not close".into()));
+            }
+            tokio::time::sleep(POLL).await;
         }
     }
 
@@ -740,6 +751,35 @@ fn completed(events: &[HistoryEvent], activity: &str) -> Option<SystemTime> {
         .next_back()
 }
 
+/// Whether the history records its workflow's close.
+pub fn closed(events: &[HistoryEvent]) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            event.event_type(),
+            EventType::WorkflowExecutionCompleted
+                | EventType::WorkflowExecutionFailed
+                | EventType::WorkflowExecutionTimedOut
+                | EventType::WorkflowExecutionCanceled
+                | EventType::WorkflowExecutionTerminated
+                | EventType::WorkflowExecutionContinuedAsNew
+        )
+    })
+}
+
+/// Whether the history holds no timer that fired and no activity scheduled behind `from` and at
+/// or ahead of `to`: the workflow waited, as it does on an answer, over that time.
+pub fn quiet(events: &[HistoryEvent], from: SystemTime, to: SystemTime) -> bool {
+    !events.iter().any(|event| {
+        let kind = event.event_type();
+        let inside = at(event).is_some_and(|t| t > from && t <= to);
+        inside
+            && matches!(
+                kind,
+                EventType::TimerFired | EventType::ActivityTaskScheduled
+            )
+    })
+}
+
 /// Whether an activity of the history stood open at `when`: scheduled by then and not ended by
 /// then, by its completion, its failure, its timeout or its cancellation.
 pub fn open_at(events: &[HistoryEvent], when: SystemTime) -> bool {
@@ -789,7 +829,8 @@ pub struct Arrivals {
     pub answer: Duration,
 }
 
-/// The lead from the start of the readings to the first send.
+/// The lead from the start of the readings to the first send, and the most the readings of the
+/// idle window may start behind its instruction's appearance.
 const LEAD: Duration = Duration::from_millis(50);
 
 /// The schedule's start, `LEAD` from now, and its arrival window on the host's clock.
@@ -817,7 +858,10 @@ pub async fn load(
     let prepared = driver.prepare_all(arrivals.count, arrivals.answer)?;
     let parameters = with_deadlines(parameters, &prepared[0]);
     let roots = stack.map(|stack| stack.roots(driver.worker_pid()));
-    let meter = roots.map(Meter::start).transpose()?;
+    // The readings end where the run sees the last result, whatever the starts' replies do.
+    let results = prepared.iter().map(|p| p.update.result.clone()).collect();
+    let meter = roots.map(|roots| Meter::start(roots, End::Files(results)));
+    let meter = meter.transpose()?;
     let (start, window) = schedule(arrivals);
     let until = driver.send(&prepared, arrivals.interval, start).await?;
     let mut updates: Vec<Update> = prepared.into_iter().map(|p| p.update).collect();
@@ -870,10 +914,33 @@ pub async fn idle(
         }
         tokio::time::sleep(POLL).await;
     };
-    let meter = Meter::start(stack.roots(driver.worker_pid()))?;
     let end = appeared + Duration::from_secs(seconds);
+    let meter = Meter::start(stack.roots(driver.worker_pid()), End::At(end))?;
+    let lag = SystemTime::now()
+        .duration_since(appeared)
+        .unwrap_or_default();
+    if lag > LEAD {
+        return Err(Fault(format!(
+            "update idle: the readings started {} ms behind the instruction's appearance, past \
+             {} ms; the run is invalid",
+            lag.as_millis(),
+            LEAD.as_millis()
+        )));
+    }
     tokio::time::sleep(end.duration_since(SystemTime::now()).unwrap_or_default()).await;
     let (cpu_ms, peak) = meter.finish()?;
+    // Holding the answers holds none of the workflow's timers: a deadline that fell inside the
+    // window, as a duty deadline shorter than the instruction's latency does, put its work in
+    // the readings.
+    let events = (driver.history("idle").await)
+        .map_err(|e| Fault(format!("update idle: its history: {e}")))?;
+    if !quiet(&events, appeared, end) {
+        return Err(Fault(
+            "update idle: a timer fired or an activity was scheduled inside the idle window; \
+             the run is invalid"
+                .into(),
+        ));
+    }
     driver.owner.hold(false);
     let mut updates = vec![open.update];
     driver.wait(&updates, until).await?;
