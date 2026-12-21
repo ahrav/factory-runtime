@@ -380,11 +380,10 @@ if [ -n "$earlier" ]; then
     if [ "$(cat -- "$replay/id" 2>/dev/null)" = "$earlier" ] && [ -f "$program" ]; then
         step "the earlier build of $earlier is kept"
     else
-        # The list of mounts is read ahead of any removal, so a file system mounted at the tree or
-        # below it loses no entry.
-        if [ -e "$replay/tree" ] && ! unmounted "$replay/tree" </proc/self/mountinfo; then
-            fail "$replay/tree was not removed, since a file system is mounted at it or below it"
-        fi
+        # The list of mounts is read for the whole of $replay ahead of any removal, so a file
+        # system mounted at it or below it, at its target directory as well, loses no entry.
+        unmounted "$replay" </proc/self/mountinfo ||
+            fail "$replay: nothing was removed, since a file system is mounted at it or below it"
         # $replay/id identifies the archived commit after its build succeeds.
         rm -f -- "$replay/id"
         rm -f -- "$program"

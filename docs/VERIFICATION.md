@@ -152,7 +152,8 @@ repository; where the tree holds `.git` and git reads no repository there; where
 missing for a build; and where the variable or `HEAD^1` names a commit whose program
 `factory-runtime` cannot be built, or is built outside `debug/` of the target directory, as under
 a caller's build target. Where the kernel's list of the command's mounts names a mount point at
-the stage's tree or below it, the stage reads it ahead of any removal, removes nothing and fails.
+`replay` or below it, its target directory as well, the stage reads it ahead of a rebuild's first
+removal, removes nothing and fails with the line that names the directory.
 Where `replay` stands without the stage's mark,
 the file `mark` that the stage writes in the directory it makes, the stage names it, removes
 nothing and fails.
