@@ -194,7 +194,8 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
                 "{}: the runs of this id stand beside the result",
                 runs.display()
             )),
-            Err(e) => Some(format!("{}: {e}", runs.display())),
+            // A lookup that fails refuses ahead of any connection, as one of the result's path does.
+            Err(e) => return Err(later(format!("{}: {e}", runs.display()), None)),
         },
     };
     if let Some(refused) = standing {

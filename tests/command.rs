@@ -75,7 +75,9 @@ fn request_refuses_an_id_whose_runs_stand_beside_the_result() {
 }
 
 /// A lookup of `runs/<id>` can return `PermissionDenied` when `runs` lacks search permission.
-/// `request` then reports `runs/<id>: Permission denied` on stderr and exits with status 1.
+/// `request` then reports `runs/<id>: Permission denied` on stderr and exits with status 1, ahead
+/// of any connection: a server's address that a listener holds takes none. Rejects a refusal that
+/// connects to add how the update stands (the check of round 1's repairs).
 #[test]
 fn request_refuses_an_id_whose_runs_cannot_be_looked_up() {
     use std::os::unix::fs::PermissionsExt;
@@ -87,8 +89,18 @@ fn request_refuses_an_id_whose_runs_cannot_be_looked_up() {
     let denied = id
         .symlink_metadata()
         .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+    let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    server
+        .set_nonblocking(true)
+        .expect("a listener that does not wait");
+    let address = server.local_addr().expect("its address").to_string();
     let outputs = denied.then(|| {
-        let unseen = run(&["request", &file]);
+        let unseen = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+            .args(["request", &file])
+            .env("TEMPORAL_ADDRESS", &address)
+            .env("TEMPORAL_NAMESPACE", "default")
+            .output()
+            .expect("run the binary");
         dir.write("result.json", "an earlier result\n");
         (unseen, run(&["request", &file]))
     });
@@ -97,6 +109,7 @@ fn request_refuses_an_id_whose_runs_cannot_be_looked_up() {
         eprintln!("runs takes a search under mode 600 here: case passed over");
         return;
     };
+    assert!(server.accept().is_err(), "request connected to the server");
     assert_eq!(unseen.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&unseen.stderr);
     let named = format!("{}: Permission denied", id.display());
