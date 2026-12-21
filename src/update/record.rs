@@ -91,6 +91,18 @@ pub enum Acted {
     Unknown(String),
 }
 
+impl Acted {
+    /// The outcome of the action's entry, with its evidence and the reason an end is unknown.
+    fn entry(&self) -> (&'static str, Option<PathBuf>, Option<String>) {
+        match self {
+            Acted::Completed(evidence) => ("completed", Some(evidence.clone()), None),
+            Acted::Refused(evidence) => ("refused", Some(evidence.clone()), None),
+            Acted::Failed(evidence) => ("failed", evidence.clone(), None),
+            Acted::Unknown(reason) => ("unknown", None, Some(reason.clone())),
+        }
+    }
+}
+
 /// How a read of the verifier ended: it passed, with what its evidence states; it failed, with
 /// what its evidence states where it wrote evidence; or no report of the runner came, for the
 /// reason given.
@@ -966,18 +978,6 @@ impl Record {
                 self.fix(Ok(read.evidence.clone()), at)
             }
             _ => self.advance(at),
-        }
-    }
-}
-
-impl Acted {
-    /// The outcome of the action's entry, with its evidence and the reason an end is unknown.
-    fn entry(&self) -> (&'static str, Option<PathBuf>, Option<String>) {
-        match self {
-            Acted::Completed(evidence) => ("completed", Some(evidence.clone()), None),
-            Acted::Refused(evidence) => ("refused", Some(evidence.clone()), None),
-            Acted::Failed(evidence) => ("failed", evidence.clone(), None),
-            Acted::Unknown(reason) => ("unknown", None, Some(reason.clone())),
         }
     }
 }

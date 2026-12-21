@@ -101,8 +101,9 @@ async fn a_former_holders_late_action_is_refused_at_the_target() {
     );
 
     // The late attempt's end stands in the history once its process has ended, its evidence
-    // whole.
-    case.reached(id, EventType::ActivityTaskFailed, 1, until)
+    // whole: the read behind the install fails first, finding the change absent, and the late
+    // attempt's refusal second.
+    case.reached(id, EventType::ActivityTaskFailed, 2, until)
         .await;
     let evidence = fs::read_to_string(case.path(&format!("{late}/evidence.md"))).unwrap();
     for item in ["- stated: 1\n", "- stored: 2\n"] {

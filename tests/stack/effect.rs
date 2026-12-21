@@ -172,8 +172,9 @@ async fn a_crash_behind_the_effect_is_read_before_a_retry_and_completes_once() {
 /// close's read. The late applier is refused at its write, and the dashboard and the result
 /// stand unchanged behind its end. The expectation holds where the close's install returned
 /// ahead of the applier's write, which the case reads from the record and from the applier's
-/// evidence; where it did not, the case reports it and counts for nothing. Rejects a reply at
-/// the timer with no install, behind which the late write lands, and a read with no install.
+/// evidence; where the close ran late, the case reports it and counts for nothing, and a reply
+/// with no close fails it. Rejects a reply at the timer with no install, behind which the late
+/// write lands, and a read with no install.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn the_deadline_over_a_late_applier_closes_and_states_the_effect_absent() {
@@ -197,6 +198,14 @@ async fn the_deadline_over_a_late_applier_closes_and_states_the_effect_absent() 
     let written = fs::metadata(&late).and_then(|m| m.modified());
     let written = rfc3339(written.expect("the late write's time"));
     let close = &closed["versions"][1];
+    assert_eq!(
+        close["cause"], "close",
+        "no close ahead of the reply: {closed}"
+    );
+    assert!(
+        close.get("holder").is_none(),
+        "a name holds the close: {closed}"
+    );
     let installed = close["installed_at"].as_str().unwrap_or_default();
     if installed.is_empty() || installed > written.as_str() {
         eprintln!("the close's install did not return ahead of the late write: not counted");
@@ -205,11 +214,6 @@ async fn the_deadline_over_a_late_applier_closes_and_states_the_effect_absent() 
     let result: Value = serde_json::from_str(&replied).expect("the result is JSON");
     let failed = ["outcome", "failed_stage", "effect"].map(|name| result[name].clone());
     assert_eq!(failed, ["failed", "application", "absent"], "{result}");
-    assert_eq!(close["cause"], "close", "{closed}");
-    assert!(
-        close.get("holder").is_none(),
-        "a name holds the close: {closed}"
-    );
     let read = [
         entry("apply", "unknown", "absent"),
         entry("install", "completed", ""),
