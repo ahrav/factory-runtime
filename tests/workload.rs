@@ -2417,3 +2417,103 @@ fn the_drop_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_it() 
         assert_eq!(read, named, "{dir} in\n{list}");
     }
 }
+
+/// One recovery on the stack by the definitions' values, on the example at `example`: the run's
+/// line, and the moment of each update's answer on the server's clock, the signal its history
+/// records, in the order of the arrivals.
+async fn recovery_on_the_stack(tag: &str, example: &Path) -> (Value, Vec<SystemTime>) {
+    use factory_runtime::workflow::DashboardUpdate;
+    use temporalio_client::WorkflowFetchHistoryOptions;
+    use temporalio_common::protos::temporal::api::enums::v1::EventType;
+    let mut target = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .expect("a clock behind 1970")
+        .as_nanos();
+    let (base, pid) = (&target.namespace, std::process::id());
+    target.namespace = format!("{base}-recovery-{tag}-{pid}-{nanos}");
+    let words = ["--scenario", "recovery"].map(String::from);
+    let options = program::parse(&words).expect("the recovery's options");
+    let (arrivals, _, parameters) = program::plan(&options).unwrap_or_else(|f| panic!("{f}"));
+    let arrivals = arrivals.expect("the recovery's arrivals");
+    let line = drive::recovery(&target.namespace, example, &arrivals, parameters)
+        .await
+        .unwrap_or_else(|fault| panic!("{fault}"));
+    let line: Value = serde_json::from_str(&line).expect("the line is JSON");
+    let client = target.connect().await.expect("a client");
+    let mut answers = Vec::new();
+    for k in 1..=arrivals.count {
+        let handle = client.get_workflow_handle::<DashboardUpdate>(format!("u-{k}"));
+        let options = WorkflowFetchHistoryOptions::default();
+        let events = handle.fetch_history(options).into_events().await;
+        let signaled = (events.expect("the update's history").iter())
+            .filter(|event| event.event_type() == EventType::WorkflowExecutionSignaled)
+            .filter_map(|event| SystemTime::try_from(event.event_time?).ok())
+            .next_back();
+        answers.push(signaled.expect("an answer in the update's history"));
+    }
+    (line, answers)
+}
+
+/// The recovery's last result counts the recovery of the updates open at the kill, and not the
+/// scripted owner's delay: an answer to an update open at the kill goes at the kill, and an
+/// applier that takes 0.4 s more for each application moves the last result by its part of it.
+/// The updates open at the kill are the ones answered last, as many as the line counts. Rejects
+/// a kill that falls inside the owner's delay of the youngest open updates, whose answers then
+/// go up to that delay behind the kill and stand in the time: the kill moves later with a slower
+/// update by as much as the last result does, so the figure does not move.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn the_recoverys_last_result_reads_the_recovery_and_not_the_owners_delay() {
+    const SLOWED: f64 = 0.4;
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/dashboard-update");
+    let dir = TempDir::new();
+    let slowed = dir.path().join("slowed");
+    drive::copy_example(&shipped, &slowed).expect("the copy");
+    let applier = fs::read_to_string(slowed.join("apply.sh")).expect("the applier");
+    let install = "\nif [ -z \"$change\" ]; then\n";
+    assert_eq!(applier.matches(install).count(), 1, "the install's branch");
+    let sleeps = format!("\n[ -z \"$change\" ] || sleep {SLOWED}{install}");
+    let applier = applier.replacen(install, &sleeps, 1);
+    fs::write(slowed.join("apply.sh"), applier).expect("the slowed applier");
+    let mut read = Vec::new();
+    for (tag, example) in [("shipped", &shipped), ("slowed", &slowed)] {
+        let (line, mut answers) = recovery_on_the_stack(tag, example).await;
+        let open = line["counts"]["open_at_kill"].as_u64().expect("the count") as usize;
+        let figure = |name: &str| line["figures"][name].as_f64().expect("the figure");
+        let (first, last) = (
+            figure("recovery_first_task_s"),
+            figure("recovery_last_result_s"),
+        );
+        answers.sort();
+        let behind = &answers[answers.len() - open..];
+        let spread = behind[open - 1]
+            .duration_since(behind[0])
+            .expect("sorted")
+            .as_secs_f64();
+        eprintln!(
+            "{tag}: {open} open at the kill, first task {first:.3} s, last result {last:.3} s, \
+             the answers to the open updates over {spread:.3} s"
+        );
+        read.push((last, spread));
+    }
+    let [(shipped_last, shipped_spread), (slowed_last, slowed_spread)] = read[..] else {
+        panic!("two recoveries");
+    };
+    let moved = slowed_last - shipped_last;
+    let mut faults = Vec::new();
+    for (tag, spread) in [("shipped", shipped_spread), ("slowed", slowed_spread)] {
+        if spread > 0.1 {
+            faults.push(format!(
+                "{tag}: the answers to the updates open at the kill went over {spread:.3} s \
+                 behind it, where they are due at the kill"
+            ));
+        }
+    }
+    if moved < SLOWED / 2.0 {
+        faults.push(format!(
+            "an applier {SLOWED} s slower moved the last result by {moved:.3} s"
+        ));
+    }
+    assert!(faults.is_empty(), "{}", faults.join("; "));
+}
