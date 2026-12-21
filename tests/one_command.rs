@@ -73,6 +73,8 @@ case "$name $*" in
 "cargo "*--list*) echo "a_stack_test: test" ;;
 "cargo clippy"*) [ "$STAND_IN_CASE" != check ] || exit 101 ;;
 "cargo clean "* | "cargo build "*)
+    # In the case orphan the build writes its process id and waits, as one that a kill cuts.
+    [ "$1 $STAND_IN_CASE" != "build orphan" ] || { echo $$ >"$STAND_IN_WORLD/cargo.pid"; exec sleep 600; }
     # The earlier build, as cargo keeps it: the package's artifact holds the names of the files of
     # the tree it was built from, and is built anew where it is missing or a file of the tree is
     # newer than it; clean removes it, and the program is a copy of it. A commit of zeros has no
@@ -772,6 +774,57 @@ fn the_earlier_build_waits_for_the_lock_of_the_caches_directory() {
     assert_eq!(run.status.code(), Some(0), "{}", run.output);
     assert!(run.calls.contains("cargo build"), "{}", run.calls);
     left_nothing("locked", &run, 3);
+}
+
+/// C2: the kernel ends a child of the stage with the command's shell. The test kills the shell
+/// by SIGKILL while the stand-in of cargo waits. Rejects a stage whose child outlives its shell,
+/// which can lay its commit's program behind a later run for another commit.
+#[test]
+fn a_build_ends_with_the_commands_shell_and_the_next_run_keeps_its_own_build() {
+    let world = world("orphan");
+    let commits = format!("HEAD^1 {FIRST_PARENT}\nother {OTHER}\n");
+    fs::write(world.dir.join("commits"), commits).expect("the commits");
+    let mut command = world.start("orphan", false);
+    let pid = world.dir.join("cargo.pid");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !pid.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    command.kill().expect("the shell's SIGKILL");
+    command.wait().expect("the shell's end");
+    let pid = fs::read_to_string(pid)
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    // A process that has ended stands as a zombie until its new parent reaps it.
+    let stat = format!("/proc/{pid}/stat");
+    let alive = || {
+        fs::read_to_string(&stat).is_ok_and(|s| !s.rsplit(')').next().unwrap().starts_with(" Z"))
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let outlived = alive();
+    // The killed shell ran no teardown, so the test removes its scratch directory.
+    for entry in fs::read_dir(&world.tmp).expect("the parent").flatten() {
+        fs::remove_dir_all(entry.path()).expect("the killed run's scratch");
+    }
+    let (status, output, _) = world.next("base-other");
+    let replay = world.dir.join("cache/replay");
+    let read = |name: &str| fs::read_to_string(replay.join(name)).unwrap_or_default();
+    let kept = (read("id"), read("target/debug/factory-runtime"));
+    let last = world.start("pass", false);
+    let run = world.end(last);
+    assert!(
+        !pid.is_empty() && !outlived,
+        "the child {pid} outlived its shell"
+    );
+    let built = format!("check.sh: the earlier build of {OTHER} took ");
+    assert!(status == Some(0) && output.contains(&built), "{output}");
+    let other = (format!("{OTHER}\n"), format!("commit\nof-{OTHER}\n"));
+    assert_eq!(kept, other, "the id and the program behind the next run");
+    left_nothing("orphan", &run, 3);
 }
 
 #[test]

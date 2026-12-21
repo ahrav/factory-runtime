@@ -45,6 +45,8 @@ alone is enough. One more test holds the cache's lock itself and shows the stage
 with no directory made and nothing built, the stand-in of `flock` taking it by flock(2) as
 `flock` does. The stage's reading of the
 list of mounts is held by a plain test on lists written by hand; no test mounts a file system.
+One more test kills the command's shell while the stand-in of cargo waits, and holds that the
+stand-in ends and the next run builds and keeps its own commit's program.
 
 The case, `replay::an_update_ends_under_the_other_build_with_its_history_replayed` in
 `tests/stack/replay.rs`, runs one schedule in four runs side by side, each in a namespace and a
