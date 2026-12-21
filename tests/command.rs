@@ -100,6 +100,10 @@ fn request_refuses_an_id_whose_runs_cannot_be_looked_up() {
     let stderr = String::from_utf8_lossy(&unseen.stderr);
     let named = format!("{}: Permission denied", id.display());
     assert!(stderr.contains(&named), "{stderr}");
+    assert!(
+        stderr.contains("so this request starts nothing"),
+        "{stderr}"
+    );
     assert_eq!(standing.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&standing.stderr);
     assert!(

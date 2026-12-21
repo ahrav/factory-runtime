@@ -153,7 +153,7 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
                 "{}: the runs of this id stand beside the result",
                 runs.display()
             )),
-            Err(e) => return Err(format!("{}: {e}", runs.display())),
+            Err(e) => Some(format!("{}: {e}", runs.display())),
         },
     };
     if let Some(refused) = standing {
