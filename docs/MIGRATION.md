@@ -83,7 +83,9 @@ holds each entry to the others, and refuses a text by the field where one does n
   where it is the first its name holds, and none behind the request's deadline; a later counted
   answer stands under a later version than the one before, since only a further version gives
   the stage back to the assignment; and the duty's deadline's handoff stands ahead of each one
-  behind that deadline's millisecond, which can hold an answer ahead of the deadline, and ahead
+  behind that deadline's millisecond, which can hold an answer ahead of the deadline, and at
+  it where the duty's deadline is 0 seconds, the acceptance itself
+  (`a_duty_of_zero_seconds_holds_no_count_ahead_of_its_handoff`), and ahead
   of one that no transfer between them gave back to the assignment
   (`a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`,
   `an_install_and_its_return_are_held_to_the_versions_and_to_what_they_admit`,

@@ -832,10 +832,14 @@ impl Record {
             answer.at.0 <= close && stood(&record.versions, answer.at.0).any(by)
         };
         let handed_at = record.versions.iter().find(|v| v.cause == "deadline");
+        // A duty of 0 seconds is due at the acceptance itself, so its deadline's millisecond
+        // holds no moment ahead of it (the second read's second fault).
+        let instant = record.request.duty_deadline_seconds() == 0;
         let late = |answer: &Answer| {
             handed_at.is_some_and(|v| {
                 let ahead = effective(answer).is_some_and(|counted| counted < v.version);
-                ahead && (duty < answer.at.0 || effective(answer) == Some(v.version - 1))
+                let behind = duty < answer.at.0 || instant && duty == answer.at.0;
+                ahead && (behind || effective(answer) == Some(v.version - 1))
             })
         };
         let rising = counted

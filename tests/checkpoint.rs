@@ -2966,6 +2966,45 @@ fn a_claimed_handoff_stands_behind_no_transfer_behind_the_duty_deadlines_millise
     assert_eq!(refusal.field(), Some("versions"), "{refusal}\n{claimed}");
 }
 
+/// The second read of the last repairs, its second fault: where the duty's deadline is 0
+/// seconds, the deadline is the acceptance itself, and no answer counts ahead of it, since the
+/// first task of the duty reads that deadline ahead of its answers. A request of a duty of 0 s
+/// and a request's deadline of 120 s, accepted at 0 s with no laying: the owner's answer counts
+/// under version 1, where its application opens, a transfer to `kai` takes version 2 and a
+/// transfer to the successor version 3, each in a task of its own inside the acceptance's
+/// millisecond, built on a duty of 20 s by the driver's steps. With the request's duty made 0 s,
+/// version 3's cause made `deadline` and the duty's timer taken out, as a handoff at the
+/// acceptance would leave it, the text is refused at `answers`: the owner's count stands under
+/// a version below the handoff's at that deadline's own moment. Rejects a read-in that lets the
+/// deadline's millisecond hold a count ahead of a deadline of 0 s.
+#[test]
+fn a_duty_of_zero_seconds_holds_no_count_ahead_of_its_handoff() {
+    let request = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let base = moment("2026-01-01T00:00:00.000Z");
+    let micros = |n: u64| base + std::time::Duration::from_micros(n);
+    let start = Record::accept(request.request().clone(), base);
+    let transfer = |to: &str, expect| Event::Transfer {
+        to: to.to_owned(),
+        expect,
+    };
+    let history = [
+        (Event::answer_of(br#"{"name": "ada"}"#), micros(200)),
+        (transfer("kai", 1), micros(300)),
+        (transfer("lin", 2), micros(400)),
+    ];
+    let built = (history.iter()).fold(start, |r, (event, at)| {
+        record::task(r, vec![event.clone()], *at)
+    });
+    let genuine = built.read_out();
+    let duty = "\\\"duty_deadline_seconds\\\": 20";
+    let third = "\"version\": 3,\n      \"holder\": \"lin\",\n      \"cause\": \"transfer\"";
+    let zero = edited(&genuine, duty, &duty.replace("20", "0"));
+    let zero = edited(&zero, third, &third.replace("transfer", "deadline"));
+    let zero = edited(&zero, &format!(",\n{DUTY_TIMER}"), "");
+    let refusal = Record::read_in(&zero).expect_err(&zero);
+    assert_eq!(refusal.field(), Some("answers"), "{refusal}\n{zero}");
+}
+
 /// The read of the last merge, finding 7: an install that the target refused ends the
 /// assignment where it closes the duty. A transfer to `kai` at 5 s, whose install the target
 /// refused at 5.25 s, and the reply: the read-in's stage ends are the assignment's at 5.25 s
