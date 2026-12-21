@@ -1124,6 +1124,13 @@ mod steps {
                 "a laying listed to a closed duty with no moment of its fix",
                 replied(),
                 (laid_by("ada"), 130),
+                late_laid.clone(),
+                (S1, NO_LAYING),
+            ),
+            (
+                "a laying listed to a closed duty in a later task than the one that fixed it",
+                (replied(), Some(at(120))),
+                (laid_by("ada"), at(130)),
                 late_laid,
                 (S1, NO_LAYING),
             ),
