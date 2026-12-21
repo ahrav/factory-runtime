@@ -240,6 +240,8 @@ struct World {
     /// The address of the pinned archive in the server's release.
     url: String,
     base: u16,
+    /// The listener that holds the world's block of ports against a second run of these tests.
+    _block: TcpListener,
     /// Processes under the names of the stack's two programs, which the command did not start.
     bystanders: Vec<Child>,
     /// Variables that the case sets for the command, over the world's own.
@@ -292,14 +294,22 @@ fn ends_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
 }
 
 /// A block of ports that are free on the loopback address, below the range that the kernel gives
-/// to outgoing connections. Each case of each test process takes a block of its own.
-fn free_base() -> u16 {
+/// to outgoing connections, and the listener that holds the block: it listens on the port
+/// behind the block's ten, which the command does not read, so a second process of these tests
+/// finds the block held and takes another. Each process starts at a block of its own count.
+fn free_base() -> (u16, TcpListener) {
+    /// The blocks, of ten ports and the holder's each, end under the README's last base.
+    const BLOCKS: u32 = 1000;
     static NEXT: AtomicU16 = AtomicU16::new(0);
     loop {
-        let block = NEXT.fetch_add(1, Ordering::Relaxed);
-        let base = 20000 + (std::process::id() % 100) as u16 * 100 + block * PORTS;
+        let next = u32::from(NEXT.fetch_add(1, Ordering::Relaxed));
+        let block = (std::process::id().wrapping_mul(37).wrapping_add(next) % BLOCKS) as u16;
+        let base = 20000 + block * (PORTS + 1);
+        let Ok(held) = TcpListener::bind(("127.0.0.1", base + PORTS)) else {
+            continue;
+        };
         if (base..base + PORTS).all(|port| TcpListener::bind(("127.0.0.1", port)).is_ok()) {
-            return base;
+            return (base, held);
         }
     }
 }
@@ -385,12 +395,14 @@ fn world(case: &str) -> World {
             .spawn()
             .expect("a bystander")
     });
+    let (base, block) = free_base();
     World {
         dir,
         tmp,
         archive,
         url,
-        base: free_base(),
+        base,
+        _block: block,
         bystanders: bystanders.into(),
         vars: Vec::new(),
         from: None,
