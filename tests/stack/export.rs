@@ -9,11 +9,17 @@ use super::*;
 use factory_runtime::update::rfc3339;
 use serde_json::Value;
 
-/// A made applier: it records its start, waits until the file `go` stands in its directory, and
-/// then applies as the shipped applier does.
+/// The case writes `go` to release the applier after checking that the export failed. Removing
+/// the case's directory removes `applications.log`, so a waiting applier exits with status 1 on
+/// its next check; it also exits after 600 checks 0.1 seconds apart.
 const WAITING_APPLIER: &str = "#!/bin/sh
 echo started >> applications.log
-while [ ! -f go ]; do sleep 0.1; done
+n=0
+while [ ! -f go ]; do
+    [ -f applications.log ] && [ \"$n\" -lt 600 ] || exit 1
+    sleep 0.1
+    n=$((n + 1))
+done
 exec sh apply.sh \"$1\" \"$2\"
 ";
 
