@@ -460,6 +460,78 @@ fn a_step_of_the_wall_clock_over_a_run_leaves_it_with_no_figure() {
     );
 }
 
+/// A run of arrivals is invalid where the server accepted an update more than the bound behind
+/// its moment, counted from the arrival window's start: at 4 a second, acceptances 0, 260, 610
+/// and 1000 ms behind the start stand 0, 10, 110 and 250 ms behind their moments, so the third
+/// is late by 110 ms; acceptances 100 ms behind each moment, at the bound, are not. The delays
+/// count from the acceptance, so a start held back in the client ahead of its request is late.
+/// Rejects a check that reads the moment a start was issued, ahead of the client, which a start
+/// held back inside the client passes.
+#[test]
+fn a_start_accepted_past_the_bound_behind_its_moment_makes_the_run_invalid() {
+    let dir = TempDir::new();
+    let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+    let ms = Duration::from_millis;
+    let run = |accepted: [u64; 4]| {
+        let updates: Vec<Update> = (1..=4)
+            .zip(accepted)
+            .map(|(n, at)| {
+                let mut one = update(&dir, &format!("u-{n}-{at}"), None, 0);
+                let accepted = start + ms(at);
+                one.times = Some(Times {
+                    accepted,
+                    tasks: vec![accepted],
+                    replied: Some(accepted),
+                });
+                one
+            })
+            .collect();
+        record::accepted_late(&updates, start, ms(250))
+    };
+    let fault = run([0, 260, 610, 1000]).expect_err("a start accepted late");
+    assert_eq!(
+        fault.0,
+        "update u-3-610: accepted 110 ms behind its moment, past the bound of 100 ms; the run is \
+         invalid"
+    );
+    assert_eq!(run([100, 350, 600, 850]), Ok(()));
+}
+
+/// A result must appear by the grace behind its request's deadline counted from its update's
+/// acceptance, in every scenario alike: with a deadline of 120 seconds and the grace of 60, a
+/// result 180 seconds behind its acceptance has its figures, and one 180.001 seconds behind
+/// leaves a `load` run and an `idle` run with none, though the wait saw it. Rejects a run that
+/// takes every result its wait saw, as one first linked behind the grace's end and seen by the
+/// poll behind it, and a grace counted from another moment in one scenario than in another.
+#[test]
+fn a_result_that_appeared_past_the_grace_leaves_the_run_with_no_figure() {
+    let dir = TempDir::new();
+    let mut one = update(&dir, "u-1", Some(Outcome::Completed), 1);
+    let now = written(&one);
+    let run = |one: &Update, kind: Kind| {
+        let mut run = load_run(vec![one.clone()], now, now + Duration::from_secs(1));
+        run.kind = kind;
+        line(&run)
+    };
+    let load = || {
+        Kind::Load(Window {
+            start: now,
+            end: now + Duration::from_secs(1),
+        })
+    };
+    one.times = Some(times(&one, 10, 180_000));
+    assert!(run(&one, load()).is_ok(), "at the grace's end");
+    assert!(run(&one, Kind::Idle).is_ok(), "at the grace's end, idle");
+    one.times = Some(times(&one, 10, 180_001));
+    let past = "update u-1: its result appeared past the grace of 60 seconds behind its deadline, \
+                counted from its acceptance; the run is invalid";
+    assert_eq!(run(&one, load()).expect_err("past the grace").0, past);
+    assert_eq!(
+        run(&one, Kind::Idle).expect_err("past the grace, idle").0,
+        past
+    );
+}
+
 /// A `failed` result written at or behind its request's deadline is `timed out`, one written
 /// ahead of it `failed`, and a `completed` one is `completed` whenever it was written.
 #[test]

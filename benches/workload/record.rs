@@ -9,7 +9,9 @@ use std::time::{Duration, SystemTime};
 use factory_runtime::update::{Outcome, UpdateResult};
 use serde_json::{json, Map, Value};
 
-use crate::rules::{ended, nearest_rank, Ended, GROUPS, WORKLOAD};
+use crate::rules::{
+    ended, first_late, in_grace, nearest_rank, Ended, GRACE_SECONDS, GROUPS, LATE_MS, WORKLOAD,
+};
 
 /// Why a run has no figures: the update it names, where one is to blame, and what is wrong.
 #[derive(Debug, PartialEq, Eq)]
@@ -140,6 +142,40 @@ fn seconds(later: SystemTime, earlier: SystemTime, what: &str) -> Result<f64, Fa
     Ok(elapsed.map_err(reversed)?.as_secs_f64())
 }
 
+/// Refuses a run of arrivals whose k-th update the server accepted more than the bound behind
+/// the k-th moment of its schedule, `interval` apart from the arrival window's start `start`. The
+/// run's delays count from the acceptance, so a start held back on its way, ahead of the
+/// client's call or inside the client, is as late as one sent late.
+pub fn accepted_late(
+    updates: &[Update],
+    start: SystemTime,
+    interval: Duration,
+) -> Result<(), Fault> {
+    let bound = Duration::from_millis(LATE_MS);
+    let mut accepted = Vec::new();
+    for update in updates {
+        let times = update.times.as_ref();
+        let unread = || {
+            Fault(format!(
+                "update {}: no acceptance in its history",
+                update.id
+            ))
+        };
+        let at = times.ok_or_else(unread)?.accepted;
+        accepted.push(at.duration_since(start).unwrap_or_default());
+    }
+    match first_late(&accepted, interval, bound) {
+        Some((k, by)) => Err(Fault(format!(
+            "update {}: accepted {} ms behind its moment, past the bound of {} ms; the run is \
+             invalid",
+            updates[k].id,
+            by.as_millis(),
+            bound.as_millis()
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// The run's line of JSON, or the fault that leaves it with no figure. Each update's result must
 /// appear at or behind its acceptance and at or ahead of its reply's completion, as one clock
 /// records them; else the times are no update's.
@@ -165,6 +201,12 @@ pub fn line(run: &Run) -> Result<String, Fault> {
             return Err(Fault(format!(
                 "update {id}: its result appeared outside its history, ahead of its acceptance \
                  or behind its reply"
+            )));
+        }
+        if !in_grace(found.appeared, found.accepted, update.deadline) {
+            return Err(Fault(format!(
+                "update {id}: its result appeared past the grace of {GRACE_SECONDS} seconds \
+                 behind its deadline, counted from its acceptance; the run is invalid"
             )));
         }
         read.push(found);

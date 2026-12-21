@@ -26,10 +26,8 @@ use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
 use temporalio_common::ActivityDefinition;
 
 use crate::meter::{children, stat, Meter, Stack};
-use crate::record::{line, oracle, Fault, Kind, Run, Times, Update, Window};
-use crate::rules::{
-    drift, first_late, send_at, CLOCK_MS, GRACE_SECONDS, GROUPS, LATE_MS, LOAD_ANSWER_MS,
-};
+use crate::record::{accepted_late, line, oracle, Fault, Kind, Run, Times, Update, Window};
+use crate::rules::{drift, send_at, CLOCK_MS, GRACE_SECONDS, GROUPS, LOAD_ANSWER_MS};
 
 /// How often the owner, the waits and the reading of a history look again.
 const POLL: Duration = Duration::from_millis(10);
@@ -558,49 +556,34 @@ impl Driver {
     }
 
     /// Sends each prepared update at its moment of the schedule counted from `start`, whatever
-    /// the replies do: each start is a task of its own. A send later than `bound` behind its
-    /// moment makes the run invalid.
+    /// the replies do: each start is a task of its own. It gives the latest moment the run waits
+    /// for a result, by [`grace_end`] of each start's reply. Whether a start came late is read
+    /// from its acceptance behind the run, by [`accepted_late`].
     async fn send(
         &self,
         prepared: &[Prepared],
         interval: Duration,
         start: Instant,
     ) -> Result<Instant, Fault> {
-        let bound = Duration::from_millis(LATE_MS);
         let mut sends = Vec::new();
         for (k, update) in (0u64..).zip(prepared) {
             let moment = start + send_at(k, interval);
             tokio::time::sleep_until(moment.into()).await;
             self.owe(update);
             let (client, request) = (self.client.clone(), update.request.clone());
-            // The send's moment is read where its start is issued, behind the task's own start.
             sends.push(tokio::spawn(async move {
-                let issued = Instant::now();
-                start_one(client, request).await.map(|()| issued)
+                start_one(client, request).await.map(|()| Instant::now())
             }));
         }
-        let mut issued_at = Vec::new();
-        let mut cutoff = start;
+        let mut until = start;
         for (update, send) in prepared.iter().zip(sends) {
             let id = &update.update.id;
             let joined = send
                 .await
                 .map_err(|e| Fault(format!("update {id}: its send: {e}")))?;
-            let issued = joined?;
-            issued_at.push(issued.duration_since(start));
-            cutoff = cutoff.max(issued + update.update.deadline);
+            until = until.max(grace_end(joined?, update.update.deadline));
         }
-        if let Some((k, by)) = first_late(&issued_at, interval, bound) {
-            let id = &prepared[k].update.id;
-            return Err(Fault(format!(
-                "update {id}: sent {} ms behind its moment, past the bound of {} ms; the run is \
-                 invalid",
-                by.as_millis(),
-                bound.as_millis()
-            )));
-        }
-        // The results are due by the grace behind the latest deadline counted from its send.
-        Ok(cutoff + Duration::from_secs(GRACE_SECONDS))
+        Ok(until)
     }
 
     /// Waits until every update has its result file, or until `until`, where a missing result
@@ -665,7 +648,7 @@ impl Driver {
         let warm = self.prepare("warm", 0, after)?;
         self.owe(&warm);
         start_one(self.client.clone(), warm.request.clone()).await?;
-        let until = last_wait(std::slice::from_ref(&warm));
+        let until = grace_end(Instant::now(), warm.update.deadline);
         self.wait(std::slice::from_ref(&warm.update), until).await?;
         match oracle(std::slice::from_ref(&warm.update))?.first() {
             Some(Outcome::Completed) => Ok(()),
@@ -789,11 +772,12 @@ pub fn times(events: &[HistoryEvent]) -> Option<Times> {
     })
 }
 
-/// The latest moment a run waits for its updates' results: the grace behind the latest request
-/// deadline it started.
-fn last_wait(prepared: &[Prepared]) -> Instant {
-    let deadline = prepared.iter().map(|p| p.update.deadline).max();
-    Instant::now() + deadline.unwrap_or_default() + Duration::from_secs(GRACE_SECONDS)
+/// The latest moment a run waits for the result of a request of the deadline `deadline` whose
+/// start replied at `replied`: the grace behind the deadline counted from the reply. The reply
+/// comes behind the server's acceptance, so the wait ends no earlier than the grace counted from
+/// the acceptance, which the line holds each result to.
+fn grace_end(replied: Instant, deadline: Duration) -> Instant {
+    replied + deadline + Duration::from_secs(GRACE_SECONDS)
 }
 
 /// The arrivals of a run: `count` of them one `interval` apart from its start, over an arrival
@@ -840,6 +824,7 @@ pub async fn load(
     driver.wait(&updates, until).await?;
     let readings = meter.map(Meter::finish).transpose()?;
     driver.histories(&mut updates, until).await?;
+    accepted_late(&updates, window.start, arrivals.interval)?;
     let mut figures = Map::new();
     if let Some((cpu_ms, peak)) = readings {
         for (at, group) in GROUPS.iter().enumerate() {
@@ -874,7 +859,7 @@ pub async fn idle(
     driver.owner.hold(true);
     driver.owe(&open);
     start_one(driver.client.clone(), open.request.clone()).await?;
-    let until = last_wait(std::slice::from_ref(&open));
+    let until = grace_end(Instant::now(), open.update.deadline);
     let instruction = &open.instructions[0].1;
     let appeared = loop {
         if let Ok(at) = appeared(instruction) {
@@ -985,6 +970,7 @@ pub async fn recovery(
         }
     }
     driver.histories(&mut updates, until).await?;
+    accepted_late(&updates, window.start, arrivals.interval)?;
     driver.clocks_held()?;
     line(&Run {
         parameters,

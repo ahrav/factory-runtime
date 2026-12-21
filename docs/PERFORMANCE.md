@@ -43,7 +43,9 @@ does not read, leaves the run with no figure.
 One update ahead of the arrivals warms each run, must complete, and stands outside the figures.
 
 Arrivals are open: one update starts each 1/rate seconds from the run's start, whatever the
-replies do. A send later than the bound behind its moment makes the run invalid.
+replies do. A start that the server accepts later than the bound behind its moment makes the
+run invalid, since the delays count from the acceptance: a start held back on its way, in the
+client as well, is as late as one sent late.
 
 ## The values
 
@@ -54,9 +56,10 @@ or sets another.
 - The arrival window, `--seconds` of `load`: 60 seconds.
 - The owner's answer in `load`: 100 ms behind its instruction's appearance.
 - The runs of a report, `--runs`: 5 runs, also the fewest an arm that a comparison judges.
-- The bound on a late send: 100 ms behind its moment.
+- The bound on a late send: 100 ms from its moment to the server's acceptance of its start.
 - The bound on the clocks' drift: 5 ms between two readings of the watch, 100 ms apart.
-- The grace of the wait for results: 60 seconds behind the latest request deadline a run started.
+- The grace of the wait for results: 60 seconds behind a request's deadline, counted from its
+  acceptance.
 - The idle window, `--seconds` of `idle`: 60 seconds from the instruction's appearance.
 - The recovery's rate, `--rate` of `recovery`: 8 updates a second.
 - The recovery's window, `--seconds` of `recovery`: 10 seconds.
@@ -99,8 +102,11 @@ as a step of the wall clock or a suspend of the host gives, makes the run invali
 
 Every update started is counted once: `completed` behind a passed verification, `timed out`
 where its `failed` result appeared at or behind its request's deadline counted from its
-acceptance, and `failed` for any other `failed` result. A run waits until every update it
-started has its result, and no longer than the grace. Verified completions a second, a figure
+acceptance, and `failed` for any other `failed` result. A run waits for every update it started
+until it has its result, and at the longest until the grace behind each request's deadline
+counted from its start's reply, which comes behind its acceptance; a result must appear by the
+grace behind its deadline counted from its acceptance, in every scenario, else the run is
+invalid. Verified completions a second, a figure
 of `load` and of `recovery`, are the `completed` updates whose result appeared inside the
 arrival window, over that window's length; `idle` has no arrival window.
 

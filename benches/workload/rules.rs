@@ -107,6 +107,13 @@ pub fn ended(
     }
 }
 
+/// Whether a result that appeared at `appeared` came within the grace behind its request's
+/// deadline `deadline`, counted from the request's acceptance `accepted`: at the grace's end
+/// itself it did.
+pub fn in_grace(appeared: SystemTime, accepted: SystemTime, deadline: Duration) -> bool {
+    appeared <= accepted + deadline + Duration::from_secs(GRACE_SECONDS)
+}
+
 /// The value of nearest rank `percent` of `values`: the ⌈percent·n/100⌉-th smallest, and the
 /// smallest at percent 0.
 pub fn nearest_rank(values: &[f64], percent: usize) -> Option<f64> {
