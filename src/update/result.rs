@@ -269,8 +269,10 @@ impl UpdateResult {
     /// result's directory can swap a regular file there for a FIFO or a symbolic link between
     /// them; the open can then block on the FIFO or follow the link, and the writer reads the
     /// file whole, with no bound on its size. The directory is the caller's, and the writer does
-    /// not defend it against such a party. A new file is created at 600 less the umask's bits,
-    /// its owner's alone, since this writer has no request.
+    /// not defend it against such a party. A new file's create call takes 600, its owner's alone,
+    /// which `write` hands to [`UpdateResult::write_as`] since this writer has no request; the
+    /// kernel masks that by the umask, but not under a default ACL of the directory, under which
+    /// this writer states no final mode.
     pub fn write(&self, path: &Path) -> Result<(), FormatError> {
         self.write_as(path, 0o600)
     }
