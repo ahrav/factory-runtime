@@ -616,3 +616,39 @@ in the command's cache, about 2 GB, and its first build's time.
 **What would change it:** a release, whose upgrade and rollback instructions
 name the builds to hold; or a unit that must change the commands of an open
 update ahead of the first release, which brings the declared break forward.
+
+## 2026-12-21: The two transitions stand as a second statement, checked at every step of the walk
+
+**Decision:** the duty contract's two high-risk transitions, the transfer of
+authority and the boundary between an effect and its acknowledgement, stand as
+one model in Rust test code beside the walk (`tests/transitions/model.rs`,
+`docs/VERIFICATION.md`, "The two transitions"). It states five things from the
+contract's table and its D2, D4 and D5, reads a record by its read-out alone,
+calls neither of the two functions, and judges every step the walk delivers,
+with counts of its four states and five kinds of step, a count of 0 failing.
+Two schedules that no unit's case holds run on the stack, each proved by an
+order record of its own beside its history's list. Two readings of the
+statements hold, each for a step that the walk's correct record takes:
+
+- An instruction a step adds is the end of a laying, which started while its
+  version was held: it stands to the holder of its version, under a version
+  whose install had returned, at the step's moment. A laying whose end comes in
+  the task that took the next version, counted an answer or fixed the result
+  is listed so, behind the step that stopped naming it.
+- `closing` is entered over an action open or of unknown end with no read
+  behind it that found the change present. A read that found it absent behind
+  a later version's returned install keeps a result with no close from being
+  owed, and a close over such an action stays admitted.
+
+**Reason:** the walk's rules judge the records a walk reaches and were written
+by each unit's author beside the functions; the table's "what may start" speaks
+of every state, and a second reading of it from the requirement is what the
+requirement asks. More rules inside the walk were weighed and set aside: they
+would share the authors' reading and count nothing. A model in a language of
+its own was set aside as well: no property here needs fairness or an unbounded
+count, and a Rust module reads the same read-outs the walk makes, so each step
+of the model is a step of the code.
+
+**What would change it:** a correct step that a statement refuses, which comes
+to the maintainer ahead of a change of the statement; or a property that needs
+fairness or an unbounded count, which brings a model of its own forward.

@@ -1,43 +1,18 @@
-//! The model of the two transitions (docs/VERIFICATION.md, "The two transitions"): the transfer
-//! of authority and the boundary between an effect and its acknowledgement, written from the
-//! parent specification's table "The two transitions for M5", its D2, D4, D5 and its catalog,
-//! and not from the two functions, which it never calls. It reads a record by its read-out alone
-//! and an event by its kind and what it names, and it judges one step: the read-outs ahead of a
-//! delivery and behind it, with the event and the moment of its task. A duty stands in one of
-//! four states from its first holding, which the read-out's `state`, `authority_version` and
-//! `holder` map to: held under v by a holder, moving to v, closing under v with no holder, and
-//! closed. Five statements hold of every step:
-//!
-//! 1. *What may start.* Held under v: the holder's laying, an application and a read. Moving to
-//!    v: the install of v alone. Closing under v: the install of v, then a read. Closed: the reply
-//!    alone. Timers and the awaited answer start nothing. Each instruction and action a step adds,
-//!    and each activity the read-out's `open` names, is under the record's version and of a kind
-//!    its state lets start.
-//! 2. *The guards.* The version rises by one at a move or a close, or stays. A duty moves by a
-//!    transfer that expected the standing version, or by its timer at or behind the duty's
-//!    deadline with no answer counted under that version and a holder other than the successor.
-//!    Only the return of the standing version's install makes `moving` `held`. `closing` is
-//!    entered under the next version with no holder, only over an action open or of unknown end
-//!    that no read behind it settled. A fixed result enters `closed`, which is never left.
-//! 3. *An entry's end is written once*: `open` becomes `completed`, `failed`, `refused` or
-//!    `unknown` and stays; behind a refused application no action starts under its version.
-//! 4. *The close's order* (E2). A close starts the next version's install; the read starts behind
-//!    that install's return; the result is fixed behind the read's end, or behind the install's
-//!    end other than its return, and reads `unread` where one of the two passed its bound. No
-//!    result is fixed over an application that may still write, other than by a close.
-//! 5. *The record's half of T2.* While v is the record's version and its install has not
-//!    returned, a step adds no instruction and no action but that install; a further transfer
-//!    supersedes v, and the install of v+1 may start.
+//! The model of the two transitions (docs/VERIFICATION.md, "The two transitions", which states
+//! the map, the five statements, the assumptions and the bounds): the transfer of authority and
+//! the boundary between an effect and its acknowledgement, written from the duty contract's
+//! table "The two transitions for M5", its D2, D4, D5 and its catalog, whose sentences each
+//! statement quotes, and from no function of the runtime: it calls neither of the two functions.
+//! It reads a record by its read-out alone and an event by its kind and what it names, and judges
+//! one step: the read-outs ahead of a delivery and behind it, with the event and the moment of
+//! its task. It counts the four states and the five kinds of step, and [`Model::counted`] fails
+//! by name where a count is 0.
 //!
 //! A read settles an action of open or unknown end where it stands behind it and found the
 //! change present, or found it absent where the action can no longer write: it is no
-//! application, or a returned install of a later version stands between the two (D4, D5). A
-//! laying's end that the record lists under a former version, in the very task that took the
-//! version that stands, is that former laying's end and starts nothing (docs/DECISIONS.md).
-//!
-//! The model counts the four states and the five kinds of step (a move by an explicit transfer,
-//! one by the deadline's handoff, the install's return, a close and a fixed result), and
-//! [`Model::counted`] fails by name where a count is 0.
+//! application, or a returned install of a later version stands between the two (the contract's
+//! outcome: "Once the target holds that version, a former holder's action changes nothing
+//! there").
 
 use std::time::{Duration, SystemTime};
 
@@ -275,8 +250,11 @@ impl<'a> Duty<'a> {
     }
 }
 
-/// Statement 3: each entry keeps its number, kind and version, and an end once written; behind a
-/// refused application no action starts under its version.
+/// Statement 3, from D5 ("each install, application or read is one entry of the record ... with
+/// files of its own and an end written once") and the table ("an apply entry goes from `open` to
+/// `completed`, `failed`, `refused` or `unknown`"), with D4 ("A refusal is recorded `refused` and
+/// never retried"): each entry keeps its number, kind and version, and an end once written;
+/// behind a refused application no action starts under its version.
 fn ends_once(b: &Duty, _: (&Event, SystemTime), a: &Duty) -> Result<(), &'static str> {
     let (was, now) = (b.actions(), a.actions());
     let kept = |(w, n): (&Value, &Value)| {
@@ -305,10 +283,14 @@ fn ends_once(b: &Duty, _: (&Event, SystemTime), a: &Duty) -> Result<(), &'static
     Ok(())
 }
 
-/// Statement 2: each version a step adds rises by one in the step's task, by a transfer that
+/// Statement 2, from D2 (the handler "raises the version by one and names the holder"; the
+/// handoff comes "at the first task at or behind the duty's deadline, where no answer has counted
+/// under the present version and the holder is another than the successor") and the table (Held
+/// is entered by "the install of v returning while v is the record's version", Closing when "the
+/// duty ends with no passed read over an action open or of unknown end", Closed when "the result
+/// is fixed"): each version a step adds rises by one in the step's task, by a transfer that
 /// expected the standing version, by the duty's due handoff or by an owed close; `moving` becomes
-/// `held` by its install's return alone; `closing` is left for `closed` alone, and `closed`
-/// never.
+/// `held` by its install's return alone; `closing` is left for `closed` alone, and `closed` never.
 fn guards(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'static str> {
     let (was, now) = (list(b.out, "versions"), list(a.out, "versions"));
     let kept = |(w, n): (&Value, &Value)| {
@@ -372,10 +354,14 @@ fn guards(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'
     }
 }
 
-/// Statement 4: the close's version holds its install first and a read only behind that
-/// install's return; a closing duty is closed at its read's end or its install's end other than
-/// its return, and its result reads `unread` where one of the two passed its bound, else what the
-/// read stated; a result fixed with no close leaves no application that may still write.
+/// Statement 4, from E2 ("A close with no passed read, over an action that is open or of unknown
+/// end, runs in this order: the next version with no holder, its install returned, the read, the
+/// reply") and D5 ("where either does not end inside it, the reply is `unread`"): the close's
+/// version holds its install first and a read only behind that install's return; a closing duty
+/// is closed at its read's end or its install's end other than its return, and its result reads
+/// `unread` where one of the two passed its bound, else what the read stated; a result fixed with
+/// no close leaves no application that may still write (E2: "nothing changes the target behind a
+/// result other than `unread`").
 fn close_order(b: &Duty, (event, _): (&Event, SystemTime), a: &Duty) -> Result<(), &'static str> {
     let last = list(a.out, "versions").last().unwrap_or(&Value::Null);
     let close = last["cause"] == "close";
@@ -431,8 +417,10 @@ fn close_order(b: &Duty, (event, _): (&Event, SystemTime), a: &Duty) -> Result<(
     Ok(())
 }
 
-/// Statement 5: while the record's version waits for its install, a step adds no instruction and
-/// no action but that install, or the install of a version the step took behind it.
+/// Statement 5, from T2 ("under v+1 nothing but that install starts and no instruction is laid
+/// until it has returned"): while the record's version waits for its install, a step adds no
+/// instruction under it and no action but that install, or the install of a version the step
+/// took behind it. The first version takes no install (D2, D4), so this holds from a move on.
 fn record_half(b: &Duty, _: (&Event, SystemTime), a: &Duty) -> Result<(), &'static str> {
     if a.installed(a.version) {
         return Ok(());
@@ -451,9 +439,12 @@ fn record_half(b: &Duty, _: (&Event, SystemTime), a: &Duty) -> Result<(), &'stat
     Ok(())
 }
 
-/// Statement 1: what the read-out's `open` names, other than timers and the awaited answer, and
-/// each action and instruction the step adds, is of a kind the state lets start and under the
-/// record's version.
+/// Statement 1, from the table's column "What may start" (Held: "the holder's answer under v;
+/// actions under v"; Moving: "the install of v+1 alone"; Closing: "the install of v+1, then the
+/// read"; Closed: "the reply alone"): what the read-out's `open` names, other than timers and the
+/// awaited answer, and each action the step adds, is of a kind the state lets start and under the
+/// record's version. An instruction the step adds is a laying's end, which started while its
+/// version was held (docs/DECISIONS.md): it stands to that version's holder, at the step's moment.
 fn may_start(b: &Duty, (_, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'static str> {
     let kinds: &[&str] = match a.state {
         State::Held => &["lay", "apply", "verify"],

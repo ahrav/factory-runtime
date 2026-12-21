@@ -32,6 +32,9 @@ mod list;
 #[path = "stack/replay.rs"]
 mod replay;
 
+#[path = "stack/schedules.rs"]
+mod schedules;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};

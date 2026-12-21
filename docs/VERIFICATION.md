@@ -148,3 +148,151 @@ a caller's build target. Where a file system is mounted at or below the stage's 
 leaves that file system as it stands and fails. Where `replay` stands without the stage's mark,
 the file `mark` that the stage writes in the directory it makes, the stage names it, removes
 nothing and fails.
+
+## The two transitions
+
+The duty contract names two high-risk transitions: the transfer of authority, and the boundary
+between an effect and its acknowledgement. One model states both, written from the contract's
+table "The two transitions for M5", its D2, D4 and D5 and its property catalog. It is test code,
+a module of the walk's test binary (`tests/transitions/model.rs`, declared in
+`tests/transitions.rs`), and no second store; it calls neither of the two functions, reads a
+record by its read-out alone and an event by its kind and what it names: a transfer's name and
+the version it expects, the entry number of an install or of a read whose end it is, and the
+moment of the task. It is a second statement beside the walk's own rules, which each unit's
+author wrote beside the functions.
+
+### The map
+
+| `state` of the read-out | The model's state | What the read-out shows with it |
+|---|---|---|
+| `held` | held under v by the holder | `authority_version` v, a `holder`, and v is 1 or its version states `installed_at` |
+| `moving` | moving to v, to the holder | a `holder`, and v states no `installed_at` |
+| `closing` | closing under v | no `holder`, and v's cause is `close` |
+| `closed` | closed | the result is fixed; `result` stands once the reply wrote it |
+
+A read-out with another state, `unassigned` among them, fails the check by the map.
+
+### The five statements
+
+1. *What may start.* Held under v: the holder's laying, an application and a read. Moving to v:
+   the install of v alone. Closing under v: the install of v, then a read. Closed: the reply
+   alone. Timers and the awaited answer start nothing. Each activity that the read-out's `open`
+   names, and each action a step adds, is under the record's version and of a kind its state
+   lets start, but the install of a version that the same step superseded. An instruction a step
+   adds is the end of a laying: it stands to the holder of its version, under a version whose
+   install had returned, at the step's moment.
+2. *The guards.* Each version a step adds rises by one, at the step's moment: by a transfer that
+   expected the standing version, to the name it names; by the duty's timer, at a task at or
+   behind the duty's deadline, where no answer counted under the standing version and its holder
+   is another than the successor, to the successor; or by a close, the last version with no
+   holder, over an action open or of unknown end that no read behind it found present. Only the
+   return of the standing version's install makes `moving` `held`. `closing` is left for
+   `closed` alone, and `closed` is never left.
+3. *An entry's end is written once.* An action keeps its number, kind and version; `open`
+   becomes `completed`, `failed`, `refused` or `unknown` and stays. Behind a refused application
+   no action starts under its version.
+4. *The close's order* (E2). The close's version holds its install first, and a read only
+   behind that install's return. A closing duty is closed at its read's end, or at its install's
+   end other than a return, and its result reads `unread` where its install did not return or
+   its read passed its bound, else what the read stated, with that read's evidence. A result
+   fixed with no close leaves no application that may still write: one open, or of unknown end,
+   with no read behind it that found the change present, or absent behind a returned install of
+   a later version.
+5. *The record's half of T2.* While v is the record's version and its install has not returned,
+   a step adds no instruction under v and no action but that install; a further transfer
+   supersedes v, and the install of v+1 may start. The first version takes no install, so this
+   holds from a transfer or a handoff on, and not from the acceptance.
+
+E1 reads with the install between: behind an application of unknown end that a transfer left,
+the next action on the target is the new version's install, and the read follows its return.
+
+### The check
+
+At every delivery of the walk's two runs, the model judges the read-out ahead of the step and
+the one behind it, with the event and the moment of its task. A statement that does not hold
+fails the walk with its name and the deliveries that led there. The model counts the four states
+and five kinds of step: a move by an explicit transfer, one by the deadline's handoff, the
+install's return, a close, and a fixed result. Behind the walk of every order of events a count
+of 0 fails by name, so a walk with no explicit transfer fails though its handoff reaches
+`moving`. Plain tests hold the model's own steps on read-outs written by hand: an allowed step of
+each kind, a step against each statement refused by that statement's name, a state outside the
+four, and a count of 0.
+
+What the counts leave out, the record's fields show, and the model reads them where a count
+cannot tell:
+
+- A version superseded while it moves: every version carries its cause and whether its install
+  returned, and statements 2 and 5 judge each version a step adds and each install it starts.
+- The order of two events of one task: the entries of a list keep their order where their
+  moments tie, and statements 3 and 4 read the order of the actions.
+- Which schedule was held: the walk holds none; each schedule on the stack shows its own by its
+  order record.
+
+### The traces on the stack
+
+Each cited property's trace runs against the implementation in a stack case of the unit that
+landed it, under `./check.sh`:
+
+| Property | The case |
+|---|---|
+| A1, one transfer a version | `of_two_transfers_that_expect_one_version_exactly_one_is_taken` (`tests/stack/transfer.rs`) |
+| T1 and E1 | `a_delayed_reply_is_read_before_a_retry_and_completes_once` and `a_crash_behind_the_effect_is_read_before_a_retry_and_completes_once` (`tests/stack/effect.rs`) |
+| T2 | `a_former_holders_late_action_is_refused_at_the_target` (`tests/stack/refusal.rs`), and expired authority in `the_successor_completes_inside_the_deadline_where_the_lead_stopped` (`tests/stack_update.rs`) |
+| E2 | `the_deadline_over_a_late_applier_closes_and_states_the_effect_absent` (`tests/stack/effect.rs`) |
+
+### The two schedules
+
+Two orders that no unit's case holds run on the stack (`tests/stack/schedules.rs`), each a named
+order of events with its expected end, held by gates and no made delay. A schedule waits by the
+engine, by a gate file or for a process's end, inside its request's deadline from its start.
+
+1. *A former holder's write between a transfer and the install's store.* The owner answers, and
+   its application waits ahead of its write; `transfer` moves the duty; the install of version 2
+   says in the order record that it runs and waits ahead of its compare and store at the target,
+   outside the target's lock; the application writes and says so; the install stores and
+   returns. Expected, by the read ahead of a retry: the write admitted under version 1; no
+   instruction to the successor ahead of the install's return; one read that finds the change;
+   no application under version 2; `completed` with the line once; the first application's
+   entry `unknown`, its effect read as applied; version 2 stored.
+2. *The worker killed between an effect's end and its acknowledgement, with no applier or
+   verifier running.* A made applier appends with no look, writes its evidence, stops its worker
+   (SIGSTOP), waits until each of the worker's threads reads stopped, and ends. The case reads
+   from the operating system, by the id the applier recorded, that its process has ended (a
+   zombie counts), kills the worker, reads by its own wait that it is gone, resets the sticky
+   task queue and starts a second worker. Expected: one application of unknown end, a read that
+   found the change, no second application, `completed`, the line once. It holds with 0 lines
+   under `src/`, and the case reads both ends.
+
+Each case keeps its own order record, the file `order` of its directory: the case writes each
+gate it opens and each end it reads, the made applier each step it takes, one line each, in the
+order they happen. The case proves its order by that record, and beside it by its history's list
+("The list" above), which holds the engine's events and no write at the target, no compare or
+store and no process's end: the events it names stand in the list in their order, with others
+between them, and no count of rows is read. Either one that holds another order fails the case
+as "order not held"; a gate not met fails it inside its bound.
+
+### Assumptions
+
+- The task's time is the engine's, and no host clock enters a record: clock faults are outside.
+  The model reads the duty's deadline to the millisecond that the read-out keeps.
+- One task's events apply in the order of the duty contract's D2: the deadlines, the answers,
+  the transfers, then the ends.
+- The target keeps T1 and T2 as the refusal's direct tests hold them, on the applier with no
+  workflow in the path.
+- One duty of one request, and the trust that `docs/TRUST.md` states.
+
+### Bounds
+
+- The walk's own moments (the two due moments and the last nanosecond ahead of each), its
+  transfers (one taken a walk, to three names, expecting version 1 or 2) and its attempts (three
+  a stage under a version).
+- A duty from its first holding; `unassigned` is outside.
+
+### What is not established
+
+- The target's side beyond schedule 1's one order.
+- A crash of the server or the database, and two live workers on one duty.
+- What no step of the walk or of a schedule reached.
+
+Two readings of the statements stand in `docs/DECISIONS.md`: an instruction a step adds as a
+laying's end, and the read that keeps a close from being owed.

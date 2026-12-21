@@ -277,8 +277,9 @@ One command runs the checks and the tests on a local stack, from the top directo
 It runs the three plain checks, holds the tree's pins to [docs/VERSIONS.md](docs/VERSIONS.md),
 builds the commit the head stands on beside the head, starts the pinned Temporal server on a
 PostgreSQL cluster of its own, runs every test marked `#[ignore]` on them, among them the case
-that carries an update across the two builds both ways
-([docs/VERIFICATION.md](docs/VERIFICATION.md)), and stops and removes what it started. Every
+that carries an update across the two builds both ways and the two schedules of the two
+transitions ([docs/VERIFICATION.md](docs/VERIFICATION.md), "Replay across two builds" and "The
+two transitions"), and stops and removes what it started. Every
 listener binds the loopback address. What the runtime trusts on its host stands in
 [docs/TRUST.md](docs/TRUST.md). It ends at status 0 where every step passed, and above status 0
 with the failed step named. The three plain checks run alone with no stack:
@@ -286,6 +287,10 @@ with the failed step named. The three plain checks run alone with no stack:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
     cargo test --workspace --all-features --locked
+
+Among the plain tests, the walk of the update's two functions holds the model of the two
+transitions at every delivery, with its counts ("The two transitions" in
+[docs/VERIFICATION.md](docs/VERIFICATION.md)).
 
 The project holds no Python: `cargo test` fails on a Python file and on a line that calls the
 interpreter (`tests/no_python.rs`). In a checkout it reads the files that git lists, and it runs
