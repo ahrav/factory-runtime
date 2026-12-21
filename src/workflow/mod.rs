@@ -6,7 +6,7 @@
 //! the record keeps open, hands each answer and each end to the record with the task's time,
 //! and waits for nothing else. Every wait, retry and timeout is Temporal's: each wait is a timer
 //! or an activity that the record names, and only the methods of [`Activities`] touch files and
-//! processes.
+//! processes. A query, `record`, reads the record out whole and changes nothing.
 //!
 //! Both deadlines run from the workflow's start as the engine recorded it, so they include the
 //! wait for a worker to take the first task.
@@ -27,12 +27,13 @@ mod activities;
 
 pub use activities::Activities;
 
+use std::error::Error;
 use std::future::{poll_fn, Future};
-use std::path::PathBuf;
 use std::pin::{pin, Pin};
 use std::task::Poll;
 use std::time::{Duration, SystemTime};
 
+use serde::de::DeserializeOwned;
 use temporalio_client::errors::{WorkflowInteractionError, WorkflowStartError};
 use temporalio_client::{
     Client, WorkflowHandle, WorkflowIdReusePolicy, WorkflowSignalOptions, WorkflowStartOptions,
@@ -162,6 +163,19 @@ impl DashboardUpdate {
     pub fn answer(&mut self, _ctx: &mut SyncWorkflowContext<Self>, name: String) {
         self.answers.push(name);
     }
+
+    /// The record as it stands, read out whole; it reads the record alone and changes nothing.
+    /// Where the reader refused the request's file, it ends with the reader's message.
+    #[query]
+    pub fn record(
+        &self,
+        _ctx: &WorkflowContextView,
+    ) -> Result<String, Box<dyn Error + Send + Sync>> {
+        match &self.record {
+            Ok(record) => Ok(record.read_out()),
+            Err(refused) => Err(refused.clone().into()),
+        }
+    }
 }
 
 /// The workflow's time at the task in progress.
@@ -289,15 +303,15 @@ fn begin<'a>(
         Open::Apply => {
             let applied = ctx.execute_activity(Activities::apply, file, options(APPLY_ATTEMPTS));
             Box::pin(async move {
-                let ok = applied.await.is_ok();
-                Ok(Event::Applied { ok })
+                let ended = applied.await.map_err(|e| reported(&e));
+                Ok(Event::Applied(ended))
             })
         }
         Open::Verify => {
             let verified =
                 ctx.execute_activity(Activities::verify, file, options(ACTIVITY_ATTEMPTS));
             Box::pin(async move {
-                let ended = verified.await.map_err(|e| reported_evidence(&e));
+                let ended = verified.await.map_err(|e| reported(&e));
                 Ok(Event::Verified(ended))
             })
         }
@@ -318,11 +332,11 @@ fn begin<'a>(
     }
 }
 
-/// `reported_evidence` reads the evidence path from the final attempt's application failure
-/// details.
-fn reported_evidence(error: &ActivityExecutionError) -> Option<PathBuf> {
+/// `reported` reads what the final attempt's application failure details carry: the evidence
+/// path, or what the verifier's evidence states.
+fn reported<T: DeserializeOwned + 'static>(error: &ActivityExecutionError) -> Option<T> {
     match error.cause()? {
-        IncomingError::Application(failure) => failure.details::<PathBuf>().ok().flatten(),
+        IncomingError::Application(failure) => failure.details::<T>().ok().flatten(),
         _ => None,
     }
 }

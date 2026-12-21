@@ -264,6 +264,53 @@ and a figure measured on another stack would describe another system.
 
 **What would change it:** a change whose subject is the stack's own steps.
 
+## 2026-12-20: The record's read-out at version 0, and the verifier's two items
+
+**Decision:** the update's record reads out as one JSON object of `version`
+0, `Record::read_out`, with the fields of the parent specification's table
+(D1) in its order: `request` (the carried form, the file's path and text),
+`accepted_at`, `state` (`held` or `closed`), `holder`, `authority_version`,
+`versions`, `successor`, `target_revision`, `open`, `instructions`,
+`answers`, `actions` and `result`. A field that holds nothing is left out;
+each time is RFC 3339 in UTC to the millisecond, formatted by the crate's own
+calendar arithmetic with no new dependency; each list keeps the order of its
+events. The read-out is a function of the record alone: `open` and
+`target_revision` are read from what the record stores, and `result` stands
+once the reply wrote it, as `UpdateResult::of` builds it for the reply. The
+version 1 entry takes `accepted_at` as the moment the record took it, since
+the acceptance has no task time of its own. The holder is stored: the
+successor from the task of the duty's timer, or from the task of the
+successor's answer that counted where that task came first. Every answer
+read is kept, `counted`, or `refused` with its reason; an action entry
+stands for one activity with the engine's retries inside it. In one task the
+end of a laying that stands comes first, ahead of the request's timer and the
+answers, so the record lists
+an instruction its holder answered at once; a laying that ends behind an
+answer that counted in an earlier task, or behind the handoff, is left to
+run and listed nowhere. A query named
+`record` returns the read-out, and `record --request <id> --out <file>`
+writes it through a new file and a rename, with a call timeout of 15
+seconds, the parent's call timeout of `transfer`.
+
+The example's verifier reads the dashboard into a copy of its own, and its
+evidence ends with `- revision: <SHA-256 of that copy>` and, where it
+passes, `- found: present`, or, where no line ends with the request's
+marker, `- found: absent`; it states no finding for any other reading. The
+verification's activity returns both items inside its value, and a failure
+carries them in its details, as it carries the evidence's path.
+
+**Reason:** the read-out is what M3's checkpoint reads and what a reader of
+a duty is told, so it states the workflow's own state and nothing taken at
+the read: two read-outs with no event between them are equal byte for byte.
+A finding of three values keeps a target the verifier could not read from
+reading as `absent`, behind which U4 applies again. The read of one copy
+keeps the revision and the finding about the same bytes. The price: the
+walk of `tests/transitions.rs` keys its records by their read-out with no
+`answers`, and runs some 5 seconds longer.
+
+**What would change it:** a reader that needs a time with no task behind it,
+or a record whose read-out outgrows a query's payload.
+
 ## 2026-12-21: The update's control is a transition function, and the workflow its driver
 
 **Decision:** the dashboard update's control is one record and two pure
@@ -329,3 +376,34 @@ no test failing, and both arms of a comparison would have run the old start.
 
 **What would change it:** a start that the command and the workload have to
 make differently, stated in `docs/PERFORMANCE.md`.
+
+## 2026-12-21: An end that names a file stands behind the syncs of that file and of its names
+
+**Decision:** the runtime holds to the least that `fsync(2)` promises: a
+file's content is durable once that file was synced, and a name once the
+directory that holds it was synced behind the name's creation; a sync that
+returned 0 is taken as kept. Ahead of an activity's return it syncs what the
+end asserts: a stage's evidence, then each directory from its attempt's up to
+the result's; each directory from `assignments` up to the result's, then the
+instruction's publication; the result's publication; and, where the attempt
+created the result's directory, each level above it up to the deepest that
+stood. One helper holds every sync, and a sync that fails fails its attempt
+with the path named. The example's verifier syncs the dashboard with
+`sync FILE` of GNU coreutils 8.24 or later ahead of its one read.
+
+**Reason:** an end reported to the engine is the first durable record that
+names a file, and a worker started again acts on it. A model that takes no
+more than `fsync(2)` promises holds on each host and file system that keeps
+that promise, beyond the one the tests run on, where a stronger reading of
+one file system would not.
+The cost, one update of the shipped example from the start of `request` to
+its end with the owner answering at once, 5 runs of each by turns on one
+local stack (debug builds, XFS): a median of 131 ms (127 to 138) with the
+syncs and 119 ms (118 to 127) with this change's syncs taken out, the
+verifier's among them; an outside read had put the ordered syncs at 7 to 8
+ms on an update of 117 ms.
+
+**What would change it:** a file system or a host whose sync promises less
+than `fsync(2)` states, an update whose syncs cost more than its budget once
+M6 sets one, or a test that cuts power and shows a state the model does not
+allow.

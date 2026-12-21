@@ -6,19 +6,26 @@
 //! open activity, and each open timer at or behind its due moment. Beside each record it keeps
 //! [`Rules`], what the first increment's rules make of the events so far, read from the events
 //! alone and never from the two functions, and it holds the rules behind every delivery. Each
-//! other event leaves the record equal. Rejects a transition that takes any answer, one that
-//! sets the request's deadline again at the handoff, and a function of what is open with no
-//! deadline over the verification.
+//! other event leaves the record equal. An answer that does not count leaves the fields the two
+//! functions act on equal, which the walk reads as the record's read-out with no `answers`, and
+//! adds one entry to `answers`, `refused` with its reason. Behind every delivery the read-out's
+//! `state`, `open`, `target_revision`, `result` and each action's evidence and revision are what
+//! the rules give. Rejects a transition that takes any answer, one that sets the request's
+//! deadline again at the handoff, a function of what is open with no deadline over the
+//! verification, a holder that stays the owner's behind the handoff, and a read-out that states
+//! a result ahead of its file or drops what a failed end brought.
 //!
 //! Group 2, one task's events: the owner's answer in the task of the duty's timer counts for
 //! nothing, and a stage's end in the task of the request's timer fails that stage. Rejects an
 //! answer taken ahead of a due handoff and an end counted in the deadline's task.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use factory_runtime::update::record::{self, Deadline, Ended, Event, Open, Record};
-use factory_runtime::update::{Request, RequestFile, Stage};
+use factory_runtime::update::record::{self, Deadline, Ended, Event, Open, Reading, Record};
+use factory_runtime::update::{rfc3339, Request, RequestFile, Stage};
+use serde_json::{json, Value};
 
 const OWNER: &str = "ada";
 const SUCCESSOR: &str = "lin";
@@ -45,6 +52,45 @@ fn moments() -> [SystemTime; 5] {
 /// The evidence a passed verification returns, and the one a failed last attempt reports.
 fn evidence(name: &str) -> PathBuf {
     PathBuf::from(format!("/updates/runs/walk-1/verify/{name}/evidence.md"))
+}
+
+/// What the verifier's evidence of `name` states.
+fn reading(name: &str) -> Reading {
+    Reading {
+        evidence: evidence(name),
+        revision: Some(format!("revision-{name}")),
+        found: None,
+    }
+}
+
+/// The evidence a passed application returns.
+fn application() -> PathBuf {
+    PathBuf::from("/updates/runs/walk-1/apply/attempt-1/evidence.md")
+}
+
+/// What an action entry of the read-out holds of its end: its outcome, its evidence and, on a
+/// verification, the revision.
+type Act = (&'static str, Option<PathBuf>, Option<String>);
+
+/// The entry of an action that is open.
+const OPENED: Act = ("open", None, None);
+
+/// The record's read-out as JSON.
+fn read_out(record: &Record) -> Value {
+    serde_json::from_str(&record.read_out()).expect("the read-out is one JSON object")
+}
+
+/// The read-out with no `answers`: the fields the two functions act on and what they leave.
+fn acting(out: &Value) -> Vec<(&String, &Value)> {
+    let fields = out.as_object().expect("an object");
+    fields
+        .iter()
+        .filter(|(name, _)| *name != "answers")
+        .collect()
+}
+
+fn answers_of(out: &Value) -> Vec<Value> {
+    out["answers"].as_array().cloned().unwrap_or_default()
 }
 
 /// The walk's request, read by the one reader from a made-up file.
@@ -79,10 +125,14 @@ fn ends_of(action: &Open) -> Vec<Event> {
     match action {
         Open::Timer { deadline, .. } => vec![Event::Due(*deadline)],
         Open::Lay(name) => vec![laid(name, true), laid(name, false)],
-        Open::Apply => [true, false].map(|ok| Event::Applied { ok }).to_vec(),
+        Open::Apply => vec![
+            Event::Applied(Ok(application())),
+            Event::Applied(Err(Some(application()))),
+            Event::Applied(Err(None)),
+        ],
         Open::Verify => vec![
-            Event::Verified(Ok(evidence("passed"))),
-            Event::Verified(Err(Some(evidence("failed")))),
+            Event::Verified(Ok(reading("passed"))),
+            Event::Verified(Err(Some(reading("failed")))),
             Event::Verified(Err(None)),
         ],
         Open::Reply { .. } => [true, false].map(|ok| Event::Replied { ok }).to_vec(),
@@ -155,6 +205,11 @@ struct Rules {
     ends: Vec<(Stage, SystemTime)>,
     /// How the reply ended: whether the result is written.
     replied: Option<bool>,
+    /// Whose instructions stand, in the order of their layings' ends.
+    stood: Vec<&'static str>,
+    /// What each action entry holds of its end, the application's and then the verification's:
+    /// `open` from the task that opens its stage, then what its end brought.
+    acts: Vec<Act>,
 }
 
 impl Rules {
@@ -186,6 +241,16 @@ impl Rules {
         }
     }
 
+    /// Who holds the duty: the owner, and the successor behind the handoff or behind the
+    /// successor's answer that counted.
+    fn holds(&self) -> &'static str {
+        if self.counted.as_deref() == Some(SUCCESSOR) {
+            SUCCESSOR
+        } else {
+            self.turn()
+        }
+    }
+
     /// Whether an answer in `name` at `t` counts.
     fn counts(&self, name: &str, t: SystemTime) -> bool {
         self.stage() == Some(Stage::Assignment) && name == Rules::holder(t)
@@ -202,22 +267,39 @@ impl Rules {
         let fail = |evidence| Some(Err((stage, evidence)));
         match event {
             Event::Due(Deadline::Request) => self.ended = fail(None),
-            Event::Answer(name) if self.counts(name, t) => self.counted = Some(name.clone()),
+            Event::Answer(name) if self.counts(name, t) => {
+                self.counted = Some(name.clone());
+                self.acts.push(OPENED);
+            }
             Event::Laid { name, ok } if stage == Stage::Assignment => {
                 if name == self.turn() && !self.laid {
                     self.laid = *ok;
                     self.ended = if *ok { None } else { fail(None) };
+                    if *ok {
+                        let turn = self.turn();
+                        self.stood.push(turn);
+                    }
                 }
             }
             Event::Due(Deadline::Duty) if stage == Stage::Assignment && !self.handed => {
                 (self.handed, self.laid) = (true, false);
             }
-            Event::Applied { ok } if stage == Stage::Application => {
-                self.applied = *ok;
-                self.ended = if *ok { None } else { fail(None) };
+            Event::Applied(ended) if stage == Stage::Application => {
+                self.applied = ended.is_ok();
+                self.ended = if ended.is_ok() { None } else { fail(None) };
+                let evidence = ended.clone().map_or_else(|evidence| evidence, Some);
+                let outcome = if ended.is_ok() { "completed" } else { "failed" };
+                self.acts = vec![(outcome, evidence, None)];
+                self.acts.extend(ended.is_ok().then_some(OPENED));
             }
             Event::Verified(ended) if stage == Stage::Verification => {
-                self.ended = Some(ended.clone().map_err(|evidence| (stage, evidence)));
+                let outcome = if ended.is_ok() { "completed" } else { "failed" };
+                let read = ended.clone().map_or_else(|read| read, Some);
+                let (evidence, revision) = read.map(|r| (r.evidence, r.revision)).unzip();
+                self.acts[1] = (outcome, evidence, revision.flatten());
+                let ended = ended.clone().map(|read| read.evidence);
+                let ended = ended.map_err(|read| (stage, read.map(|read| read.evidence)));
+                self.ended = Some(ended);
             }
             _ => {}
         }
@@ -255,20 +337,56 @@ fn rank(record: &Record) -> (u8, bool, bool) {
 }
 
 /// Holds the rules of group 1 over one delivery: `before`, with the rules `was` up to it, took
-/// `event` in a task at `t` and gave `after`, with the rules `rules` up to it.
+/// `event` in a task at `t` and gave `after`, with the rules `rules` up to it; each record comes
+/// with its read-out.
 fn hold(
-    before: &Record,
+    (before, out_before): (&Record, &Value),
     was: &Rules,
     (event, t): (&Event, SystemTime),
-    after: &Record,
+    (after, out_after): (&Record, &Value),
     rules: &Rules,
 ) -> Result<(), &'static str> {
     let open = record::open(after);
     let opens = |action: &Open| open.contains(action);
+    let changed = acting(out_before) != acting(out_after);
     if let Event::Answer(name) = event {
-        if !was.counts(name, t) && after != before {
-            return Err("P8: an answer that is not the holder's first changed the record");
+        let counts = was.counts(name, t);
+        if !counts && changed {
+            return Err("P8: an answer that is not the holder's first changed more than answers");
         }
+        let (kept, read) = (answers_of(out_before), answers_of(out_after));
+        let last = read
+            .last()
+            .filter(|_| read.len() == kept.len() + 1 && read.starts_with(&kept));
+        let verdict = if counts { "counted" } else { "refused" };
+        // Why the rules refuse it: the result is fixed, the duty is the holder's of the task's
+        // time, or an answer counted.
+        let reason = match was.stage() {
+            _ if counts => Value::Null,
+            None => json!("the duty is closed"),
+            Some(Stage::Assignment) => json!(format!("the duty is {}'s", Rules::holder(t))),
+            Some(_) => json!("an answer counted already"),
+        };
+        if !last.is_some_and(|last| {
+            last["name"] == *name && last["verdict"] == verdict && last["reason"] == reason
+        }) {
+            return Err("an answer did not add its one entry, with its verdict, to the answers");
+        }
+    }
+    if out_after["holder"] != rules.holds() {
+        return Err("the record's holder is not the one the rules give");
+    }
+    read_out_holds(out_after, &open, rules)?;
+    let list = |field: &str, key: &str| -> Vec<Value> {
+        let entries = out_after[field].as_array().cloned().unwrap_or_default();
+        entries.iter().map(|entry| entry[key].clone()).collect()
+    };
+    let outcomes: Vec<&str> = rules.acts.iter().map(|act| act.0).collect();
+    if list("instructions", "to") != rules.stood || list("actions", "outcome") != outcomes {
+        return Err("the instructions or the actions' outcomes are not the ones the rules give");
+    }
+    if list("actions", "kind") != ["apply", "verify"][..rules.acts.len()] {
+        return Err("the actions are not an application and then a verification");
     }
     if *event == Event::Due(Deadline::Duty) && was.stage() == Some(Stage::Assignment) {
         let lay = Open::Lay(SUCCESSOR.to_owned());
@@ -276,7 +394,7 @@ fn hold(
             return Err("P7: the duty's deadline did not hand the instruction to the successor");
         }
     }
-    if after != before && rank(after) <= rank(before) {
+    if changed && rank(after) <= rank(before) {
         return Err("an event moved the update backwards");
     }
     let ended = |open: &[Open]| open.iter().any(|action| ends_of(action).contains(event));
@@ -366,6 +484,86 @@ fn hold(
     Ok(())
 }
 
+/// Holds the read-out `out` of a record that keeps `open` open to what the rules `rules` give
+/// from the events alone: `state`, what is open with the file or directory each writes, each
+/// action's evidence and revision, `target_revision`, and the result once the reply wrote it,
+/// each written here by hand. Rejects a result read out ahead of its file or behind a failed
+/// reply, a failed end that drops its evidence or its revision, and an open action that names
+/// another's files.
+fn read_out_holds(out: &Value, open: &[Open], rules: &Rules) -> Result<(), &'static str> {
+    let state = if rules.stage().is_some() {
+        "held"
+    } else {
+        "closed"
+    };
+    if out["state"] != state {
+        return Err("the state is not held while a stage is open and closed from then on");
+    }
+    let named: Vec<Value> = open
+        .iter()
+        .map(|action| match action {
+            Open::Timer { deadline, due } => {
+                let deadline = match deadline {
+                    Deadline::Duty => "duty",
+                    Deadline::Request => "request",
+                };
+                json!({ "kind": "timer", "deadline": deadline, "due": rfc3339(*due) })
+            }
+            Open::Lay(name) => {
+                let file = format!("/updates/assignments/{name}/walk-1.md");
+                json!({ "kind": "lay", "name": name, "evidence": file })
+            }
+            Open::Answer => json!({ "kind": "answer", "name": rules.holds() }),
+            Open::Apply => json!({ "kind": "apply", "evidence": "/updates/runs/walk-1/apply" }),
+            Open::Verify => json!({ "kind": "verify", "evidence": "/updates/runs/walk-1/verify" }),
+            Open::Reply { .. } => json!({ "kind": "reply", "evidence": "/updates/result.json" }),
+        })
+        .collect();
+    if out.get("open").cloned().unwrap_or_else(|| json!([])) != Value::Array(named) {
+        return Err("open is not what the second function names, with the file each writes");
+    }
+    let entries = out["actions"].as_array().cloned().unwrap_or_default();
+    let ended = |act: &Act| json!([act.1, act.2]);
+    if !entries
+        .iter()
+        .map(|entry| json!([entry["evidence"], entry["revision"]]))
+        .eq(rules.acts.iter().map(ended))
+    {
+        return Err("an action's evidence or revision is not the one its end brought");
+    }
+    let revision = rules.acts.get(1).and_then(|act| act.2.as_deref());
+    if out["target_revision"] != json!(revision) {
+        return Err("target_revision is not the revision of the latest verification");
+    }
+    let result = match (&rules.ended, rules.replied) {
+        (Some(ended), Some(true)) => {
+            let (outcome, stage, evidence) = match ended {
+                Ok(evidence) => ("completed", None, Some(evidence)),
+                Err((stage, evidence)) => ("failed", Some(stage.name()), evidence.as_ref()),
+            };
+            let mut result = json!({
+                "version": 0, "id": "walk-1", "outcome": outcome, "live_adoption": "pending",
+            });
+            let fields = [
+                ("failed_stage", stage.map(Value::from)),
+                ("answered_by", rules.counted.clone().map(Value::from)),
+                ("evidence", evidence.map(|path| json!(path))),
+            ];
+            for (field, value) in fields {
+                if let Some(value) = value {
+                    result[field] = value;
+                }
+            }
+            result
+        }
+        _ => Value::Null,
+    };
+    if out["result"] != result {
+        return Err("the result is not read out once the reply wrote it, as the reply wrote it");
+    }
+    Ok(())
+}
+
 /// A node of the walk: a record, the moment its last event reached it, and the rules up to it,
 /// with the node and the delivery it was first reached by.
 type Node = (
@@ -395,11 +593,18 @@ fn trace(nodes: &[Node], mut node: usize, last: String) -> String {
 }
 
 /// Walks every order of deliveries from the accepted request and holds the rules at each one.
+/// Two records that differ in their answers alone are one node, so the answers of every order
+/// end the walk.
 fn walk() -> Result<Report, String> {
     let mut nodes: Vec<Node> = vec![(accepted(), at(0), Rules::default(), None)];
+    // Each node's key: its read-out with no answers, its moment and its rules.
+    let key =
+        |out: &Value, t: SystemTime, rules: &Rules| format!("{:?} {t:?} {rules:?}", acting(out));
+    let mut seen = HashSet::from([key(&read_out(&nodes[0].0), at(0), &nodes[0].2)]);
     let (mut deliveries, mut next) = (0, 0);
     while next < nodes.len() {
         let (record, now, was, _) = nodes[next].clone();
+        let out = read_out(&record);
         let delivered = deliveries_of(&record, now);
         for event in alphabet() {
             let after = record::transition(record.clone(), &event, now);
@@ -413,13 +618,20 @@ fn walk() -> Result<Report, String> {
             let after = record::transition(record.clone(), &event, t);
             let mut rules = was.clone();
             rules.read(&event, t);
-            if let Err(rule) = hold(&record, &was, (&event, t), &after, &rules) {
+            let out_after = read_out(&after);
+            let delivery = (&event, t);
+            if let Err(rule) = hold(
+                (&record, &out),
+                &was,
+                delivery,
+                (&after, &out_after),
+                &rules,
+            ) {
                 let behind = t.duration_since(at(0)).unwrap_or_default();
                 let last = format!("{event:?} at {behind:?}: {rule}");
                 return Err(trace(&nodes, next, last));
             }
-            let known = |(r, m, s, _): &Node| *r == after && *m == t && *s == rules;
-            if !nodes.iter().any(known) {
+            if seen.insert(key(&out_after, t, &rules)) {
                 nodes.push((after, t, rules, Some((next, event, t))));
             }
         }
@@ -480,9 +692,11 @@ fn the_owners_answer_in_the_task_of_the_duty_timer_counts_for_nothing() {
 }
 
 /// Group 2: a stage's end, or the holder's answer, in the task of the request's timer fails the
-/// stage that was open; an answer comes ahead of the end of its instruction's laying, and each
-/// answer of one task is read. Rejects an end counted in the deadline's task, and a task that
-/// reads the first or the last of its answers alone.
+/// stage that was open; an answer comes ahead of the end of its instruction's laying that
+/// failed and behind one that stands, which the record then lists also in the task of the
+/// request's timer, and each answer of one task is read. Rejects an end counted in the
+/// deadline's task, a task that reads the first or the last of its answers alone, and a laying
+/// that stands dropped from `instructions` behind the answer of its task (panel finding C15).
 #[test]
 fn a_stages_end_in_the_task_of_the_request_timer_fails_that_stage() {
     let due = Event::Due(Deadline::Request);
@@ -493,10 +707,10 @@ fn a_stages_end_in_the_task_of_the_request_timer_fails_that_stage() {
     assert_eq!(assigned.result().cloned(), failed(Stage::Assignment));
     assert_eq!(assigned.answered_by(), None);
     let applying = record::transition(accepted(), &answer(OWNER), at(0));
-    let applied = task(applying.clone(), Event::Applied { ok: true });
+    let applied = task(applying.clone(), Event::Applied(Ok(application())));
     assert_eq!(applied.result().cloned(), failed(Stage::Application));
-    let verifying = record::transition(applying, &Event::Applied { ok: true }, at(0));
-    let verified = task(verifying, Event::Verified(Ok(evidence("passed"))));
+    let verifying = record::transition(applying, &Event::Applied(Ok(application())), at(0));
+    let verified = task(verifying, Event::Verified(Ok(reading("passed"))));
     assert_eq!(verified.result().cloned(), failed(Stage::Verification));
 
     let answered = record::task(accepted(), vec![laid(OWNER, false), answer(OWNER)], at(0));
@@ -507,4 +721,12 @@ fn a_stages_end_in_the_task_of_the_request_timer_fails_that_stage() {
         record::task(accepted(), answers, at(0)).answered_by(),
         Some(OWNER)
     );
+    let stood = record::task(accepted(), vec![answer(OWNER), laid(OWNER, true)], at(0));
+    assert_eq!(stood.answered_by(), Some(OWNER));
+    let out = read_out(&stood);
+    assert_eq!(out["instructions"][0]["to"], OWNER);
+    assert_eq!(out["actions"][0]["holder"], OWNER);
+    let late = task(accepted(), laid(OWNER, true));
+    assert_eq!(late.result().cloned(), failed(Stage::Assignment));
+    assert_eq!(read_out(&late)["instructions"][0]["to"], OWNER);
 }

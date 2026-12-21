@@ -201,6 +201,46 @@ fn the_assignment_gives_the_request_the_change_and_the_answer_in_its_own_name() 
     }
 }
 
+/// Group 5: the verifier syncs the dashboard's content ahead of its one read of it, with a
+/// stand-in `sync` first on the `PATH`. One that fails ends the verifier above status 0 with no
+/// evidence; one that takes the request's line out of the dashboard and ends at status 0 leaves
+/// the change stated absent. Rejects a read ahead of the sync, which states the line present,
+/// and an ignored status, which writes evidence. What this claims: that the verifier asked for
+/// the sync and read behind it; nothing of the disk behind a loss of power.
+#[test]
+fn the_verifier_reads_the_dashboard_behind_its_sync() {
+    let (dir, request) = shipped_request();
+    dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{LINE}\n"));
+    let bin = stub(&dir, "sync", "#!/bin/sh\nexit 1\n");
+    let failed = failure(run(
+        &script_with(&bin, &[], &example("verify.sh")),
+        &verifier_instruction(&request),
+        &dir.path().join("verify"),
+    ));
+    assert!(failed.status.code().is_some_and(|code| code > 0));
+    assert!(
+        !failed.evidence.exists(),
+        "no evidence behind a failed sync"
+    );
+
+    let removes =
+        "#!/bin/sh\nfor last; do :; done\nsed -i '/(request dashboard-update-1)$/d' \"$last\"\n";
+    let bin = stub(&dir, "sync", removes);
+    let read = failure(run(
+        &script_with(&bin, &[], &example("verify.sh")),
+        &verifier_instruction(&request),
+        &dir.path().join("verify"),
+    ));
+    assert_eq!(read.status.code(), Some(1));
+    assert_eq!(dashboard(&dir), DASHBOARD, "the stand-in took the line out");
+    let text = fs::read_to_string(&read.evidence).expect("read the verifier's evidence");
+    // The SHA-256 of `DASHBOARD`, as `sha256sum` gave it for those bytes when this was written:
+    // the revision and the finding both come from the read behind the sync.
+    let revision = "8428633962ea5c6949e1ac166fed1d862aa8a35d0896ebc70cf999d7b2956509";
+    let items = format!("\n- revision: {revision}\n- found: absent\n");
+    assert!(text.ends_with(&items), "{text}");
+}
+
 #[test]
 fn verify_with_no_apply_fails() {
     let (dir, request) = shipped_request();
@@ -310,6 +350,87 @@ fn verify_fails_over_a_target_that_holds_the_line_twice_or_without_the_change() 
         let failure = failure(verify(&dir, &request));
         assert_eq!(failure.status.code(), Some(1), "{case}");
         assert_eq!(dashboard(&dir), target, "{case}");
+    }
+}
+
+/// The verifier's two items, run through the runner: over a dashboard with the request's line,
+/// `- found: present` and the revision that `sha256sum` gives for the file; with no such line,
+/// also where the marker stands inside a line or the dashboard holds no byte, `- found: absent`
+/// and status 1; with the line twice, a line of the request that is not the change, or a NUL
+/// byte in the request's line, status 1 and no finding. Rejects a revision that is not the
+/// file's checksum, a finding stated for an unclear target, and no finding where no line ends
+/// with the marker.
+#[test]
+fn the_verifier_states_the_dashboards_revision_and_what_it_found() {
+    let other = "- Hide the builds (request dashboard-update-1)";
+    let targets = [
+        (format!("{DASHBOARD}{LINE}\n"), None, Some("present")),
+        (DASHBOARD.to_owned(), Some(1), Some("absent")),
+        (format!("{DASHBOARD}{MID_LINE}\n"), Some(1), Some("absent")),
+        (String::new(), Some(1), Some("absent")),
+        (format!("{DASHBOARD}{LINE}\n{LINE}\n"), Some(1), None),
+        (format!("{DASHBOARD}{other}\n"), Some(1), None),
+        // A NUL byte in the line of the request: a dashboard the verifier cannot read as text.
+        (
+            format!("{DASHBOARD}{}\0{}\n", &LINE[..10], &LINE[10..]),
+            Some(1),
+            None,
+        ),
+    ];
+    for (target, status, found) in targets {
+        let (dir, request) = shipped_request();
+        let path = dir.write("dashboard/dashboard.md", &target);
+        let evidence = match verify(&dir, &request) {
+            Ok(evidence) if status.is_none() => evidence,
+            Err(RunError::Failed(failure)) if failure.status.code() == status => failure.evidence,
+            other => panic!("{target:?}: expected status {status:?}, found {other:?}"),
+        };
+        let sum = std::process::Command::new("sha256sum")
+            .arg(&path)
+            .output()
+            .expect("run sha256sum");
+        let sum = String::from_utf8(sum.stdout).expect("a checksum in UTF-8");
+        let mut expected = vec![format!("- revision: {}", &sum[..64])];
+        expected.extend(found.map(|found| format!("- found: {found}")));
+        let text = fs::read_to_string(evidence).expect("read the verifier's evidence");
+        let items: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("- revision: ") || line.starts_with("- found: "))
+            .collect();
+        assert_eq!(items, expected, "{target:?}");
+    }
+}
+
+/// A relative `TMPDIR` that awk reads as an assignment, `x=y`, or that awk, cmp and rm read as
+/// an option, `-scratch`, leaves the verifier's scan and checksum on its copy of the dashboard,
+/// which holds the request's line, and the copy is removed. Rejects a copy handed to awk as an
+/// operand, which awk takes as `x=y/...` and reads nothing, so the verifier states `absent`, and a
+/// relative copy that rm takes as an option and leaves behind.
+#[test]
+fn a_relative_tmpdir_that_reads_as_an_assignment_leaves_the_scan_on_the_copy() {
+    for tmp in ["x=y", "-scratch"] {
+        let (dir, request) = shipped_request();
+        let path = dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{LINE}\n"));
+        fs::create_dir(dir.path().join(tmp)).unwrap();
+        let mut words: Vec<OsString> = vec!["env".into(), "-C".into(), dir.path().into()];
+        words.push(format!("TMPDIR={tmp}").into());
+        words.extend(script(&example("verify.sh")));
+        let evidence = run(
+            &words,
+            &verifier_instruction(&request),
+            &dir.path().join("verify"),
+        )
+        .expect("the verifier passes");
+        let text = fs::read_to_string(evidence).expect("read the verifier's evidence");
+        let sum = std::process::Command::new("sha256sum")
+            .arg(&path)
+            .output()
+            .expect("run sha256sum");
+        let sum = String::from_utf8(sum.stdout).expect("a checksum in UTF-8");
+        let items = format!("\n- revision: {}\n- found: present\n", &sum[..64]);
+        assert!(text.ends_with(&items), "{tmp}: {text}");
+        let left = fs::read_dir(dir.path().join(tmp)).unwrap().count();
+        assert_eq!(left, 0, "{tmp}: the copy stays");
     }
 }
 
@@ -487,6 +608,11 @@ fn a_target_with_no_dashboard_fails_each_script() {
     let verified = failure(verify(&dir, &request));
     assert_eq!(verified.status.code(), Some(1));
     assert!(verified.evidence_written);
+    let evidence = fs::read_to_string(&verified.evidence).unwrap();
+    assert!(
+        !evidence.contains("- found: "),
+        "a finding with no dashboard: {evidence}"
+    );
 }
 
 /// The shell drops a NUL byte from the text of a command substitution, so a script that read
