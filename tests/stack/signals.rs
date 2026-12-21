@@ -350,28 +350,38 @@ fn timed_out_in_hand(events: &[HistoryEvent]) -> usize {
 /// Stops the worker over the owner's answer: holds the worker by SIGSTOP once it holds no task,
 /// sends the owner's answer, waits until the history shows the answer's task as started, which
 /// the engine handed to the held worker's standing poll, sends SIGTERM and then SIGCONT, waits
-/// for the worker's end and starts a second worker. Returns how the first worker ended.
-async fn stop_over_the_answers_task(case: &mut Case, id: &str, until: Instant) -> ExitStatus {
+/// for the worker's end and starts a second worker. Returns how the first worker ended, and how
+/// many tasks the history showed timed out in a worker's hands ahead of the hold and at its
+/// SIGTERM: the two differ where the answer's task timed out in the held worker's hands ahead of
+/// the stop.
+async fn stop_over_the_answers_task(
+    case: &mut Case,
+    id: &str,
+    until: Instant,
+) -> (ExitStatus, usize, usize) {
     idle(case, id, until).await;
+    let before = timed_out_in_hand(&history(case, id).await);
     let mut worker = case.worker.take().expect("the case's worker");
     worker.signal(Signal::STOP);
     assert!(case.answer(id, "ada", until).await.success());
-    let started = |events: Vec<HistoryEvent>| {
+    let at_stop = loop {
+        let events = history(case, id).await;
         // The task timed out in the held worker's hands, at its start-to-close timeout, also
         // shows that the worker had started it.
-        events.last().map(HistoryEvent::event_type) == Some(EventType::WorkflowTaskStarted)
-            || timed_out_in_hand(&events) > 0
-    };
-    while !started(history(case, id).await) {
+        let timed_out = timed_out_in_hand(&events);
+        let last = events.last().map(HistoryEvent::event_type);
+        if last == Some(EventType::WorkflowTaskStarted) || timed_out > before {
+            break timed_out;
+        }
         assert!(Instant::now() < until, "the answer's task did not start");
         tokio::time::sleep(POLL).await;
-    }
+    };
     worker.signal(Signal::TERM);
     worker.signal(Signal::CONT);
     let ended = worker.wait(until).await;
     drop(worker);
     case.start_worker();
-    ended
+    (ended, before, at_stop)
 }
 
 /// SIGTERM reaches the worker while a workflow task is in its hands, held there by
@@ -396,13 +406,17 @@ async fn a_worker_stopped_with_a_workflow_task_in_its_hands_gives_the_task_back(
     let (mut request, started, _) = case.request();
     let until = started + deadline;
 
-    let ended = stop_over_the_answers_task(&mut case, id, until).await;
+    let (ended, before, at_stop) = stop_over_the_answers_task(&mut case, id, until).await;
     let status = request.wait(until).await;
 
+    assert_eq!(
+        at_stop, before,
+        "the answer's task timed out in the held worker's hands ahead of the stop"
+    );
     assert!(ended.success(), "the worker ended with {ended}");
     assert!(status.success(), "request ended with {status}");
     assert_eq!(case.result(id).outcome, Outcome::Completed);
-    let timed_out = timed_out_in_hand(&history(&case, id).await);
+    let timed_out = timed_out_in_hand(&history(&case, id).await) - at_stop;
     assert_eq!(
         timed_out, 0,
         "the worker ended at status 0 over a workflow task it had taken, and the update stood \
@@ -427,7 +441,7 @@ async fn an_answer_inside_the_duty_counts_across_a_stop_of_the_worker() {
     let (mut request, started, _) = case.request();
     let until = started + deadline;
 
-    let ended = stop_over_the_answers_task(&mut case, id, until).await;
+    let (ended, ..) = stop_over_the_answers_task(&mut case, id, until).await;
     assert!(
         started.elapsed() < duty,
         "the stop came behind the duty's deadline"
