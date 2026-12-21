@@ -22,7 +22,7 @@ impl Case {
     }
 
     /// Runs `answer` once in the name `name`, naming `authority`, and holds that it ends at 0.
-    async fn answer_as(&self, id: &str, name: &str, authority: u64, until: Instant) {
+    pub(super) async fn answer_as(&self, id: &str, name: &str, authority: u64, until: Instant) {
         let authority = authority.to_string();
         let args = [
             "answer",
@@ -42,7 +42,7 @@ impl Case {
 
     /// Starts `transfer` of the request `id` to `to` expecting `expect`; its output goes to
     /// `transfer-<to>.log`.
-    fn transfer(&self, id: &str, to: &str, expect: u64) -> Process {
+    pub(super) fn transfer(&self, id: &str, to: &str, expect: u64) -> Process {
         let expect = expect.to_string();
         let args = ["transfer", "--request", id, "--to", to, "--expect", &expect];
         self.start(&format!("transfer-{to}"), &args)
@@ -63,7 +63,7 @@ impl Case {
     }
 
     /// The instruction laid for `name`, which stands at `until`.
-    async fn instruction(&self, id: &str, name: &str, until: Instant) -> String {
+    pub(super) async fn instruction(&self, id: &str, name: &str, until: Instant) -> String {
         let file = format!("assignments/{name}/{id}.md");
         self.wait_for(&file, until).await;
         fs::read_to_string(self.path(&file)).expect("read the instruction")
@@ -87,7 +87,7 @@ async fn ended(process: &mut Process, until: Instant) -> (ExitStatus, SystemTime
 }
 
 /// The versions of a read-out as `(version, holder, cause)`.
-fn versions(out: &Value) -> Vec<(u64, String, String)> {
+pub(super) fn versions(out: &Value) -> Vec<(u64, String, String)> {
     let entries = out["versions"].as_array().expect("the versions");
     let field = |entry: &Value, name: &str| entry[name].as_str().expect("a string").to_owned();
     (entries.iter())
@@ -102,7 +102,7 @@ fn versions(out: &Value) -> Vec<(u64, String, String)> {
 }
 
 /// The answers of a read-out as `(name, verdict)`, with `-` for an answer in nobody's name.
-fn answers(out: &Value) -> Vec<(String, String)> {
+pub(super) fn answers(out: &Value) -> Vec<(String, String)> {
     let entries = out["answers"].as_array().cloned().unwrap_or_default();
     let field = |entry: &Value, name: &str| entry[name].as_str().unwrap_or("-").to_owned();
     (entries.iter())
@@ -110,7 +110,7 @@ fn answers(out: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-fn owned(entries: &[(u64, &str, &str)]) -> Vec<(u64, String, String)> {
+pub(super) fn owned(entries: &[(u64, &str, &str)]) -> Vec<(u64, String, String)> {
     (entries.iter())
         .map(|(v, h, c)| (*v, h.to_string(), c.to_string()))
         .collect()
@@ -714,7 +714,7 @@ async fn a_message_of_the_earlier_form_is_refused_and_fails_no_task() {
 /// on the library's own workflow and activities. With the two apart, a case holds the
 /// workflow's tasks back while an activity ends, so the activity's end stands in the history
 /// with what reaches the workflow behind it, and one task takes them together.
-struct Part {
+pub(super) struct Part {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -722,7 +722,7 @@ struct Part {
 impl Part {
     /// A worker of the namespace that takes workflow tasks alone, or, with `commands`, one that
     /// takes activity tasks alone and runs the two commands.
-    fn start(namespace: &str, commands: Option<(&str, &str)>) -> Part {
+    pub(super) fn start(namespace: &str, commands: Option<(&str, &str)>) -> Part {
         use factory_runtime::connection::Target;
         use std::sync::atomic::Ordering;
         use temporalio_common::worker::WorkerDeploymentOptions;
@@ -749,9 +749,11 @@ impl Part {
                     None => options
                         .register_workflow::<DashboardUpdate>()
                         .expect("the workflow registers"),
-                    Some((apply, verify)) => {
-                        options.register_activities(Activities::new(apply, verify))
-                    }
+                    Some((apply, verify)) => options.register_activities(Activities::new(
+                        apply,
+                        verify,
+                        Default::default(),
+                    )),
                 };
                 let build = WorkerDeploymentOptions::from_build_id("stack-part".to_owned());
                 let options = options.deployment_options(build).build();
@@ -787,7 +789,7 @@ impl Drop for Part {
 
 impl Case {
     /// Waits until the history of `id` holds `count` events of the kind `kind`.
-    async fn reached(&self, id: &str, kind: EventType, count: usize, until: Instant) {
+    pub(super) async fn reached(&self, id: &str, kind: EventType, count: usize, until: Instant) {
         loop {
             let events = self.history(id).await;
             let held = events.iter().filter(|e| e.event_type() == kind).count();

@@ -38,16 +38,18 @@ link, a named pipe, a device, a socket or a directory is refused by name ahead o
 (`a_record_longer_than_the_manifest_states_is_refused_by_its_length_ahead_of_its_read`);
 `manifest.json` states no length of its own and is read whole. A text reads in as a
 record only where the record it builds reads out equal to that text byte for byte, its
-`versions` open with the acceptance's entry and each later one takes the next number by a
+first version is the one of the request's pair at the acceptance or, for a request that names
+no pair, the one its address resolved to, with a `successor` beside it under the pair's rules,
+each later version takes the next number by a
 transfer or by the duty's deadline, its holder is the last version's, each instruction stands
 under a version that its name holds, an open assignment keeps the duty's timer exactly until a
 task has read the duty's deadline, which leaves the duty with the successor or a later holder,
 and each action states an end moment exactly where its outcome is an end
 (`a_text_that_no_record_reads_out_as_is_refused`; in `tests/transitions.rs`,
 `every_order_of_events_holds_the_rules`). Beyond that the read-in holds no entry to the history
-that wrote it: eighteen kinds of text that no history of the record writes read in, such as an
+that wrote it: nineteen kinds of text that no history of the record writes read in, such as an
 action's `number` other than its place or an instruction's `file` other than the request's
-(`the_read_in_takes_eighteen_kinds_of_text_that_no_history_writes`). Each makes `next` print
+(`the_read_in_takes_nineteen_kinds_of_text_that_no_history_writes`). Each makes `next` print
 lines that some record the transitions build also prints, and what holds a record
 against such an edit is the manifest's digest
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). The digest is SHA-256
@@ -68,11 +70,12 @@ Each item that a checkpoint carries stands in `record.json`, in the fields below
   verification has read holds none
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`,
   `an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`).
-- The owner and the authority version: the request's `owner`, `holder`, `authority_version` and
-  `versions`, one entry for the acceptance and one for each transfer and for the deadline's
-  handoff, the last of which names the holder
+- The owner and the authority version: `holder`, `authority_version` and `versions`, one entry
+  for the first holder, who is the owner of the request's pair or the one the request's address
+  resolved to, and one for each transfer and for the deadline's handoff, the last of which
+  names the holder
   (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`).
-- The successor: `successor`, the request's own
+- The successor: `successor`, the request's own or the one its address resolved to
   (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`).
 - The original deadlines: `accepted_at` with the request's `duty_deadline_seconds` and
   `deadline_seconds`, and the due moment of each timer in `open`, so a reader counts them from
@@ -119,7 +122,8 @@ It checks the digests alone; `next` checks the set whole
     factory-runtime next --from <dir> [--at <time>]
 
 `next` checks the set, reads the record in, and refuses a record outside a safe pause with the
-open item named: a record that keeps open anything but its timers and the awaited answer, or
+open item named: a record that keeps open anything but its timers and the awaited answer, the
+resolution of an unassigned duty's address among them, or
 holds an action that reads `open`
 (`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`). It holds no timer: it
 takes each deadline that is due at `--at` as the workflow takes a timer whose due moment its

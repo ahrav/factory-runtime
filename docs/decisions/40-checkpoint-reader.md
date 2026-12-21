@@ -12,8 +12,9 @@ refused with the line and the member where they first differ; it checks no
 derived field by itself, and the moments of the stages' ends that no entry
 states are left out (D3). It rebuilds the holder from the last version and the
 open stage from the entries, and beside the comparison it holds what the
-read-out writes back as read: `versions` to the acceptance's entry and then
-the next number by a transfer or the deadline, each instruction to a version
+read-out writes back as read: `versions` to the first holding (the request's
+pair at the acceptance, or its address's resolution beside the successor) and
+then the next number by a transfer or the deadline, each instruction to a version
 its name holds, the duty's timer of an open assignment to whether a task read
 the duty's deadline, and each action's end moment to its outcome. A safe
 pause is one predicate, `record::safe_pause`: the record keeps open its timers

@@ -21,7 +21,7 @@ use factory_runtime::update::record::{self, Event, Reading, Record};
 use factory_runtime::update::{parse_rfc3339, rfc3339, Request, RequestFile};
 
 /// The request's text, one line, as its file holds it.
-const TEXT: &str = r#"{"version": 0, "id": "form-1", "target": "board", "change": "Add a row", "owner": "ada", "successor": "lin", "duty_deadline_seconds": 20, "deadline_seconds": 120, "result": "result.json"}"#;
+const TEXT: &str = r#"{"version": 0, "id": "form-1", "scope": "reports", "responsibility": "board", "target": "board", "change": "Add a row", "owner": "ada", "successor": "lin", "duty_deadline_seconds": 20, "deadline_seconds": 120, "result": "result.json"}"#;
 
 /// The read-out with the application open: the owner's instruction laid at 1 s, a stranger's
 /// answer refused at 1.5 s, the owner's counted at 2 s.
@@ -29,7 +29,7 @@ const APPLYING: &str = r#"{
   "version": 0,
   "request": {
     "path": "/updates/request.json",
-    "text": "{\"version\": 0, \"id\": \"form-1\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 20, \"deadline_seconds\": 120, \"result\": \"result.json\"}"
+    "text": "{\"version\": 0, \"id\": \"form-1\", \"scope\": \"reports\", \"responsibility\": \"board\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 20, \"deadline_seconds\": 120, \"result\": \"result.json\"}"
   },
   "accepted_at": "2027-01-01T00:00:00.000Z",
   "state": "held",
@@ -94,7 +94,7 @@ const CLOSED: &str = r#"{
   "version": 0,
   "request": {
     "path": "/updates/request.json",
-    "text": "{\"version\": 0, \"id\": \"form-1\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 20, \"deadline_seconds\": 120, \"result\": \"result.json\"}"
+    "text": "{\"version\": 0, \"id\": \"form-1\", \"scope\": \"reports\", \"responsibility\": \"board\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 20, \"deadline_seconds\": 120, \"result\": \"result.json\"}"
   },
   "accepted_at": "2027-01-01T00:00:00.000Z",
   "state": "closed",
