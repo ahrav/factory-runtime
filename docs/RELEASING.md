@@ -95,19 +95,24 @@ tag and no release.
 
 1. **The clean checkout.** A party that wrote none of the release clones the repository with no
    credential, checks the landed commit out by its id, and runs the README's prerequisites, the
-   documented build and `./check.sh`. Its record, on the release's issue, states the commit, the
-   platform, each command, its status and its counts: tests passed and ignored, and stack cases
-   run, the whole-run stack case `the_whole_run_completes_behind_the_owners_one_answer` among
-   them. A run that fails is repaired on `main` and repeated at the repaired commit, and no tag
-   stands until one passed.
-2. **The tag.** The annotated tag at the commit that the passed record names:
+   documented build as `cargo build --locked`, and `./check.sh`. Its record, on the release's
+   issue, states the commit, the platform, each command, its status and its counts: tests passed
+   and ignored, and stack cases run, the whole-run stack case
+   `the_whole_run_completes_behind_the_owners_one_answer` among them. A run that fails is repaired
+   on `main` and repeated at the repaired commit, and no tag stands until one passed.
+2. **The tag.** The annotated tag at the commit that the passed record names, pushed only where it
+   was made:
 
-       git tag -a v<version> <commit> -m "factory-runtime v<version>"
-       git push origin v<version>
+       git tag -a v<version> <commit> -m "factory-runtime v<version>" &&
+           git push origin refs/tags/v<version>
 
+   The tag that `git tag -a` makes names the record's commit ahead of the push; where it refuses,
+   as it does where a tag of that name stands already, nothing is pushed.
 3. **The clone of the tag.** One anonymous clone of the tag shows the commit the tag names, which
-   is the record's, and the manifest is checked there by `cargo test --test release`; a
-   maintainer may hold the same rules by a check of its own as well.
+   is the record's, and the manifest is checked there by `cargo test --locked --test release`; a
+   maintainer may hold the same rules by a check of its own as well. Where the clone shows another
+   commit, or the manifest's test fails there, no release is made from that tag: the fault is
+   recorded on the release's issue, and the repair is a new release.
 4. **The release on the review host**, from the tag that stands, with the notes' text and the
    record's commands, statuses and counts:
 
@@ -118,7 +123,7 @@ tag and no release.
 ## How a reader checks a release
 
 - The tag `v<version>` names the commit that the clean checkout's record names.
-- At that commit, `cargo test --test release` passes, and the files of "What a release holds"
-  stand.
+- At that commit, `cargo test --locked --test release` passes, and the files of "What a release
+  holds" stand.
 - A tag is made once and never moved. A release that needs a change is a new release, with its
   own number, notes and tag.
