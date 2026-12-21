@@ -262,6 +262,31 @@ mod tests {
         assert_eq!(options.connect_timeout, Some(CONNECT_TIMEOUT));
     }
 
+    /// A server's answer to the connection's first call that holds no cause of its own is named
+    /// by its message, and by the code's description, the client library's, where the message
+    /// is empty. Rejects the answer printed in its debug form, which names the library's types,
+    /// and a line with nothing as its cause.
+    #[test]
+    fn a_servers_answer_with_no_cause_of_its_own_is_named_in_plain_words() {
+        use temporalio_client::tonic::{Code, Status};
+        let refused = |message| {
+            let answer =
+                ClientConnectError::SystemInfoCallError(Status::new(Code::Unavailable, message));
+            Error::Connect("h.example:7233".to_owned(), answer).to_string()
+        };
+        assert_eq!(
+            refused("the frontend starts"),
+            "no connection to the Temporal server at h.example:7233: the frontend starts; the \
+             commands need a server that listens at the address TEMPORAL_ADDRESS names"
+        );
+        assert_eq!(
+            refused(""),
+            "no connection to the Temporal server at h.example:7233: The service is currently \
+             unavailable; the commands need a server that listens at the address \
+             TEMPORAL_ADDRESS names"
+        );
+    }
+
     #[tokio::test]
     async fn connect_names_the_address_it_cannot_reach() {
         let address = std::net::TcpListener::bind("127.0.0.1:0")

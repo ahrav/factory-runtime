@@ -313,18 +313,26 @@ fn standing(path: &Path, readable: bool, file: &Path, id: &str) -> String {
 /// refusal says open or ended.
 async fn seen(client: &Client, target: &Target, request: &Request) -> String {
     let id = request.id();
-    let open = client
+    let described = client
         .get_workflow_handle::<DashboardUpdate>(id)
         .describe(WorkflowDescribeOptions::default())
         .await
-        .ok()
-        .and_then(|described| open(described.raw()));
-    let refused = format!(
-        "request {id} did not start: the namespace {} holds",
-        target.namespace
-    );
-    let stands = stands(request.result());
-    match open {
+        .ok();
+    let reply = described.as_ref().map(|described| described.raw());
+    refused(&target.namespace, id, request.result(), reply)
+}
+
+/// The line of that refusal for the server's `reply` to the question, and for none: open,
+/// ended, or open or ended where the reply tells neither. `result` is the path the file names.
+fn refused(
+    namespace: &str,
+    id: &str,
+    result: &Path,
+    reply: Option<&DescribeWorkflowExecutionResponse>,
+) -> String {
+    let refused = format!("request {id} did not start: the namespace {namespace} holds");
+    let stands = stands(result);
+    match reply.and_then(open) {
         Some(true) => {
             format!("{refused} an open update of this id, and an id serves one update; {stands}")
         }
@@ -560,28 +568,35 @@ async fn hold_namespace(target: &Target, client: &Client) -> Result<(), String> 
         namespace: target.namespace.clone(),
         ..Default::default()
     };
-    match client
+    let answered = client
         .clone()
         .describe_namespace(tonic::Request::new(asked))
-        .await
-    {
-        Ok(_) => Ok(()),
-        Err(status) if status.code() == tonic::Code::NotFound => Err(format!(
+        .await;
+    held(target, answered.map(|_| ()))
+}
+
+/// What the server's answer to that question makes of the command: it goes on where the server
+/// holds the namespace, and is refused by the namespace's name where the server holds none, and
+/// with the server's answer behind any other failure.
+fn held(target: &Target, answered: Result<(), tonic::Status>) -> Result<(), String> {
+    let Err(status) = answered else {
+        return Ok(());
+    };
+    if status.code() == tonic::Code::NotFound {
+        return Err(format!(
             "the server at {} holds no namespace {}, and the runtime creates none: register the \
              namespace on the server, or name one it holds in TEMPORAL_NAMESPACE",
             target.address, target.namespace
-        )),
-        Err(status) => {
-            let answer = match status.message() {
-                "" => status.code().description(),
-                message => message,
-            };
-            Err(format!(
-                "the server at {} did not confirm the namespace {}: {answer}",
-                target.address, target.namespace
-            ))
-        }
+        ));
     }
+    let answer = match status.message() {
+        "" => status.code().description(),
+        message => message,
+    };
+    Err(format!(
+        "the server at {} did not confirm the namespace {}: {answer}",
+        target.address, target.namespace
+    ))
 }
 
 /// `located` relies on `FormatError::Io`'s `Display` implementation for path context.
@@ -608,23 +623,88 @@ mod tests {
 
     thread_local!(static RIVAL: Cell<Option<u32>> = const { Cell::new(None) });
 
-    /// A describe reply that holds no execution info tells neither open nor ended, and one that
-    /// holds a status tells it by the server's own numbers: 1 is running, 2 completed. Rejects
-    /// the library's reading of the status, which panics on a reply with no execution info
-    /// (panel finding C17).
-    #[test]
-    fn a_describe_reply_with_no_execution_info_tells_neither_open_nor_ended() {
+    /// A describe reply with the server's own number `status` for its update, or with no
+    /// execution info.
+    fn described(status: Option<i32>) -> DescribeWorkflowExecutionResponse {
         use temporalio_common::protos::temporal::api::workflow::v1::WorkflowExecutionInfo;
-        let reply = |status: Option<i32>| DescribeWorkflowExecutionResponse {
+        DescribeWorkflowExecutionResponse {
             workflow_execution_info: status.map(|status| WorkflowExecutionInfo {
                 status,
                 ..Default::default()
             }),
             ..Default::default()
+        }
+    }
+
+    /// A describe reply that holds no execution info tells neither open nor ended, and one that
+    /// holds a status tells it by the server's own numbers, each written here from the server's
+    /// API: 1 running and 8 paused are open; 2 completed, 3 failed, 4 canceled, 5 terminated,
+    /// 6 continued as new and 7 timed out are ended; 0, unspecified, and a number the API does
+    /// not hold tell neither. Rejects the library's reading of the status, which panics on a
+    /// reply with no execution info (panel finding C17), and a status read as the other state.
+    #[test]
+    fn a_describe_reply_with_no_execution_info_tells_neither_open_nor_ended() {
+        assert_eq!(open(&described(None)), None);
+        let told = [
+            (0, None),
+            (1, Some(true)),
+            (2, Some(false)),
+            (3, Some(false)),
+            (4, Some(false)),
+            (5, Some(false)),
+            (6, Some(false)),
+            (7, Some(false)),
+            (8, Some(true)),
+            (99, None),
+        ];
+        for (status, state) in told {
+            assert_eq!(open(&described(Some(status))), state, "status {status}");
+        }
+    }
+
+    /// A second request whose question for the update's state got no reply, or a reply that
+    /// tells neither, is told that the update is open or ended and where an open one's result
+    /// will stand; it is told to take no new `id`. Rejects an unanswered question read as an
+    /// ended update, and a line that sends the caller to start the same change twice.
+    #[test]
+    fn a_second_request_with_no_answer_on_the_update_is_told_open_or_ended() {
+        let result = Path::new("/requests/result.json");
+        let told = "request an-id did not start: the namespace ns holds an update of this id, \
+                    open or ended, and an id serves one update; where it is open, its result \
+                    will stand at the result's path that its own request named, which is \
+                    /requests/result.json where that update was started from this file and the \
+                    file has not changed since";
+        for reply in [None, Some(&described(None)), Some(&described(Some(0)))] {
+            assert_eq!(refused("ns", "an-id", result, reply), told);
+        }
+    }
+
+    /// The question for the namespace lets the command go on where the server holds the
+    /// namespace. A failure other than a missing namespace refuses the command with the
+    /// server's answer, and with the code's description where the answer's message is empty;
+    /// the description is the client library's, written here by hand. Rejects a command that
+    /// goes on behind such a failure, one that reads it as a missing namespace, and a line
+    /// with nothing behind its colon.
+    #[test]
+    fn the_question_for_the_namespace_refuses_each_failure_by_its_own_line() {
+        let target = Target {
+            address: "127.0.0.1:7233".to_owned(),
+            namespace: "ns".to_owned(),
         };
-        assert_eq!(open(&reply(None)), None);
-        assert_eq!(open(&reply(Some(1))), Some(true));
-        assert_eq!(open(&reply(Some(2))), Some(false));
+        assert_eq!(held(&target, Ok(())), Ok(()));
+        let missing = tonic::Status::new(tonic::Code::NotFound, "Namespace ns is not found.");
+        let told = "the server at 127.0.0.1:7233 holds no namespace ns, and the runtime creates \
+                    none: register the namespace on the server, or name one it holds in \
+                    TEMPORAL_NAMESPACE";
+        assert_eq!(held(&target, Err(missing)), Err(told.to_owned()));
+        let busy = tonic::Status::new(tonic::Code::Unavailable, "the frontend is busy");
+        let told = "the server at 127.0.0.1:7233 did not confirm the namespace ns: the frontend \
+                    is busy";
+        assert_eq!(held(&target, Err(busy)), Err(told.to_owned()));
+        let wordless = tonic::Status::new(tonic::Code::Unavailable, "");
+        let told = "the server at 127.0.0.1:7233 did not confirm the namespace ns: The service \
+                    is currently unavailable";
+        assert_eq!(held(&target, Err(wordless)), Err(told.to_owned()));
     }
 
     /// Lays another call's record at `out`, at the mode a test set for it, once.
