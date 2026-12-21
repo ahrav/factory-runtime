@@ -2581,3 +2581,37 @@ fn a_handoff_stands_behind_no_task_that_read_the_duty_deadline_ahead_of_it() {
         assert_eq!(refusal.field(), Some("versions"), "{refusal}\n{text}");
     }
 }
+
+/// The read of the last merge, finding 7: an install that the target refused ends the
+/// assignment where it closes the duty. A transfer to `kai` at 5 s, whose install the target
+/// refused at 5.25 s, and the reply: the read-in's stage ends are the assignment's at 5.25 s
+/// alone. Rejects a read-in that ends no stage at a refused install.
+#[test]
+fn a_refused_install_ends_the_assignment_in_the_read_in() {
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let history = [
+        (
+            Event::Transfer {
+                to: "kai".to_owned(),
+                expect: 1,
+            },
+            "2026-01-01T00:00:05.000Z",
+        ),
+        (
+            Event::Installed {
+                version: 2,
+                ended: Acted::Refused(Some(INSTALLED_MD.0.into())),
+            },
+            "2026-01-01T00:00:05.250Z",
+        ),
+        (Event::Replied { ok: true }, "2026-01-01T00:00:05.250Z"),
+    ];
+    let built = history.iter().fold(start, |r, (event, at)| {
+        record::transition(r, event, moment(at))
+    });
+    let text = built.read_out();
+    let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    assert_eq!(read.read_out(), text);
+    let ended = [(Stage::Assignment, moment("2026-01-01T00:00:05.250Z"))];
+    assert_eq!(read.ends(), &ended[..]);
+}

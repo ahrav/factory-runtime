@@ -556,9 +556,10 @@ impl Record {
     /// The rule has four limits. It cannot tell the read-out of one state from an edit that
     /// gives the read-out of another: the text of a pending reply with its one open item taken
     /// out is the text of a spent one. The moments of the stages' ends, which the read-out does
-    /// not state, are filled where the entries' moments give them: the answer that counted, and
-    /// each action's end; an end that the request's deadline or a failed laying made is left
-    /// out. What one task alone reads is not stated either: the laying that the record stopped
+    /// not state, are filled where the entries' moments give them: the answer that counted, each
+    /// application's and verification's end, and the end of an install that the target refused,
+    /// which closes the assignment; an end that the request's deadline or a failed laying made is
+    /// left out. What one task alone reads is not stated either: the laying that the record stopped
     /// naming in its last task comes back as none, the moment that named the present laying as
     /// the last version's step or its install's return, and, behind the assignment, the reading
     /// of the duty's deadline as whether a version by the deadline stands. And every moment comes
@@ -801,6 +802,7 @@ impl Record {
             let stage = match action.kind {
                 "apply" => Some(Stage::Application),
                 "verify" => Some(Stage::Verification),
+                "install" if action.outcome == "refused" => Some(Stage::Assignment),
                 _ => None,
             };
             ends.extend(stage.zip(action.ended_at.map(|Moment(at)| at)));
