@@ -856,6 +856,33 @@ fn the_reader_reads_the_text_it_is_handed() {
     assert_eq!(linked.target(), link.join("board"));
 }
 
+/// The reader's bound on the text counts UTF-8 bytes: a text of 196,608 bytes, 192 KiB, reads,
+/// and a text of 196,609 bytes is refused by the field `text` with both sizes. The longer text
+/// is the shorter with one `x` of its change made `é`, two bytes, so it holds 196,608
+/// characters. Rejects a reader with no bound, and one that counts characters.
+#[test]
+fn a_text_at_the_bound_reads_and_a_text_one_byte_above_it_is_refused() {
+    let dir = TempDir::new();
+    let path = dir.write("request.json", REQUEST);
+    let file = Request::read(&path).expect("it reads").file().clone();
+    let change = "Add a row for the nightly run";
+    let filled = "x".repeat(196_608 - REQUEST.len() + change.len());
+    let text = edited(REQUEST, change, &filled);
+    assert_eq!(text.len(), 196_608);
+    let read = Request::parse(handed(&file, "text", &text)).expect("a text at the bound reads");
+    assert_eq!(read.change().len(), filled.len());
+
+    let above = edited(&text, "x", "é");
+    assert_eq!((above.len(), above.chars().count()), (196_609, 196_608));
+    let refused = Request::parse(handed(&file, "text", &above)).map(|_| ());
+    let error = refused.expect_err("a text one byte above the bound reads");
+    assert_eq!(
+        error.to_string(),
+        "field `text`: expected at most 196608 bytes, found 196609"
+    );
+    assert_refused(error, "text", "a text one byte above the bound");
+}
+
 fn completed() -> UpdateResult {
     UpdateResult {
         id: "update-7".into(),

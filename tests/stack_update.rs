@@ -29,6 +29,7 @@ use common::{example, TempDir};
 use factory_runtime::update::{Outcome, Request, RequestFile, Stage, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
 use rustix::process::{kill_process, Pid, Signal};
+use temporalio_client::errors::WorkflowInteractionError;
 use temporalio_client::{
     Client, WorkflowDescribeOptions, WorkflowExecutionStatus, WorkflowFetchHistoryOptions,
     WorkflowStartOptions,
@@ -882,6 +883,56 @@ async fn a_refused_request_file_fails_the_update_ahead_of_every_activity() {
         .count();
     assert_eq!(scheduled, 0, "activities were scheduled for a refused file");
     for name in ["assignments", "runs", "result.json", staging] {
+        assert!(!case.path(name).exists(), "{name} stands");
+    }
+    assert_eq!(case.dashboard(), DASHBOARD);
+}
+
+/// The reader's bound on a request's text, in UTF-8 bytes.
+const TEXT_BOUND: usize = 196_608;
+
+/// A request whose text is one byte above the reader's bound, under an id of its own and beside
+/// a worker of its namespace: `request` ends at status 1 with the reader's refusal alone, which
+/// names the field `text`, the text's size and the bound; the server holds no execution of the
+/// id, in its own words for that, which are not its words for a namespace it does not hold;
+/// and no instruction, no run and no result stands, with the target as it stood. Rejects a
+/// command that starts such a request: near the largest that the engine starts, the reply's
+/// input was above the server's limit of one payload, the task that starts the reply failed at
+/// every attempt, and `request` waited behind both deadlines over a changed target.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_request_one_byte_above_the_texts_bound_is_refused_ahead_of_any_start() {
+    let id = "text-above-bound";
+    let short = request(id, 5, 30);
+    let case = Case::new(Some(&short), None).await;
+    let (_, deadline) = case.deadlines();
+    let fill = TEXT_BOUND + 1 - short.replace(CHANGE, "").len();
+    let text = short.replace(CHANGE, &"x".repeat(fill));
+    assert_eq!(text.len(), TEXT_BOUND + 1);
+    let file = case.dir.write("request.json", &text);
+    let (mut request, started, _) = case.request();
+    let status = request.wait(started + deadline).await;
+
+    assert_eq!(status.code(), Some(1), "request ended with {status}");
+    let log = fs::read_to_string(case.path("request.log")).expect("read the request's log");
+    let refusal = format!(
+        "factory-runtime: {}: field `text`: expected at most {TEXT_BOUND} bytes, found {}\n",
+        file.display(),
+        TEXT_BOUND + 1
+    );
+    assert_eq!(log, refusal);
+    let described = case
+        .client
+        .get_workflow_handle::<DashboardUpdate>(id)
+        .describe(WorkflowDescribeOptions::default())
+        .await;
+    let absent = format!("workflow not found for ID: {id}");
+    assert!(
+        matches!(&described, Err(WorkflowInteractionError::NotFound(told)) if told.message() == absent),
+        "the server holds an execution of {id}, or answered in other words: {:?}",
+        described.map(|execution| execution.status())
+    );
+    for name in ["assignments", "runs", "result.json"] {
         assert!(!case.path(name).exists(), "{name} stands");
     }
     assert_eq!(case.dashboard(), DASHBOARD);

@@ -18,6 +18,13 @@ pub(crate) const VERIFY: &str = "verify";
 /// The reader refuses `deadline_seconds` values above 100 years of 365 days each.
 const MAX_DEADLINE_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
 const MAX_NAME_BYTES: usize = 200;
+/// The reader refuses a request whose text holds more than 192 KiB, counted in UTF-8 bytes. The
+/// engine refuses a payload above its limit, and each carried form escapes the text again, up
+/// to twice its bytes in an input and four times in the record's read-out as a query's encoded
+/// answer. Measured on a quote-dense request: at 256 KiB the encoded answer already exceeded
+/// 1 MiB at acceptance; at 192 KiB it was 786,877 bytes, leaving 261,699 bytes for other record
+/// data.
+const MAX_TEXT_BYTES: usize = 192 * 1024;
 
 /// The rule of the request's `result` field, which a refusal states.
 const RESULT_RULE: &str =
@@ -76,9 +83,11 @@ impl Request {
     }
 
     /// The one reader of a request. It refuses a path of `file` that is not absolute or holds a
-    /// NUL, as a value of `path`; a text that is not one JSON object, as such, with no field
-    /// named; and, each by the field's name, another version, a repeated field, a missing field,
-    /// a value of another type, an empty string, a string with a NUL in it and an unknown field.
+    /// NUL, as a value of `path`; a text of more than 196,608 bytes of UTF-8, as a value of
+    /// `text`, with its size and the bound; a text that is not one JSON object, as such, with no
+    /// field named; and, each by the field's name, another version, a repeated field, a missing
+    /// field, a value of another type, an empty string, a string with a NUL in it and an unknown
+    /// field.
     ///
     /// The text's relative paths are read against the directory of the file's path and come out
     /// absolute. The values are then held to the rules in this order: `id` is an id; the
@@ -99,6 +108,11 @@ impl Request {
                 "path",
                 "expected the request file's absolute path, free of NUL",
             ));
+        }
+        if file.text.len() > MAX_TEXT_BYTES {
+            let found = file.text.len();
+            let problem = format!("expected at most {MAX_TEXT_BYTES} bytes, found {found}");
+            return Err(refuse("text", problem));
         }
         let mut fields = Fields::parse(file.text.as_bytes())?;
         let mut base = path.to_path_buf();
