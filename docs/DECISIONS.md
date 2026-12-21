@@ -400,9 +400,9 @@ through, and the handoff as that step leaves the record a reader can trust:
 who holds the duty and under which version. A deadline read by the task's
 time keeps an end in a late task from passing its stage, and the ends last
 give one outcome for one set of events whatever tasks they fall into. The
-price: 788 changed production lines under `src/` against the ticket's bound
+price: 882 changed production lines under `src/` against the ticket's bound
 of 450, and the walk of `tests/transitions.rs`, which now delivers transfers
-and answers by version, runs some 23 seconds longer.
+and answers by version, runs some 60 seconds longer.
 
 **What would change it:** an engine that hands a task's updates over ahead of
 its signals, which would read a transfer ahead of an answer of its task; or a
