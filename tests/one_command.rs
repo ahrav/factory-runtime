@@ -77,10 +77,11 @@ case "$name $*" in
     cd "$2" || exit
     if [ "$STAND_IN_CASE" = pidlate ]; then
         # It lays an empty record in its own session and writes its id there 2 s later, inside
-        # the cleanup's 5 s; the TERM reaches the command in between.
+        # the cleanup's 5 s; the TERM, marked in the calls, reaches the command in between.
         setsid sh -c ': >postmaster.pid; sleep 2; echo $$ >postmaster.pid; exec sleep 600' \
             >/dev/null 2>&1 &
         until [ -e postmaster.pid ]; do :; done
+        echo "the late record's TERM" >>"$STAND_IN_WORLD/calls"
         kill -TERM "$PPID"
     else
         setsid sleep 600 >/dev/null 2>&1 &
@@ -1288,15 +1289,34 @@ fn a_term_ahead_of_a_job_s_setsid_ends_the_job_ahead_of_its_program() {
 }
 
 /// pg_ctl's stand-in starts a postmaster that lays an empty record and writes its id there
-/// 2 s later, and sends the command a TERM in between. The run ends well within the 10 s that a
-/// stop would wait for a job which the job table lists after the shell has reaped it, behind
-/// which the late record would stand and be read.
+/// 2 s later, and sends the command a TERM in between, marked in the calls. The bound runs from
+/// the mark to the command's end, 8 s: above the cleanup's wait for the record, at most 5 s and
+/// here 2 s, and the postmaster's stop behind it; under the world's `STOP_WAIT_SECONDS`, 10 s
+/// ahead of the KILL, with `KILL_WAIT_SECONDS`, 5 s, behind it, that a stop would wait for a job
+/// which the job table lists after the shell has reaped it, behind which the late record would
+/// stand and be read.
 #[test]
 fn a_postmaster_that_writes_its_record_late_is_stopped() {
-    let start = Instant::now();
-    ends_by_term("pidlate", None, 1);
-    let took = start.elapsed();
-    assert!(took < Duration::from_secs(8), "the run took {took:?}");
+    let world = world("pidlate");
+    let mut command = world.start("pidlate", false);
+    let (calls, mark) = (world.dir.join("calls"), "the late record's TERM");
+    let deadline = Instant::now() + RUN_WAIT;
+    while !fs::read_to_string(&calls)
+        .unwrap_or_default()
+        .contains(mark)
+        && command.try_wait().expect("the command's state").is_none()
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let signalled = Instant::now();
+    let _ = ends_within(&mut command, RUN_WAIT);
+    let took = signalled.elapsed();
+    let run = world.end(command);
+    assert!(run.calls.contains(mark), "no TERM was sent: {}", run.output);
+    assert_eq!(run.status.signal(), Some(15), "{}", run.output);
+    left_nothing("pidlate", &run, 1);
+    assert!(took < Duration::from_secs(8), "the stop took {took:?}");
 }
 
 /// mktemp's stand-in creates the entry, sends the TERM to the command and to itself together,
