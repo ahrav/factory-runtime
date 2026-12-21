@@ -883,9 +883,10 @@ mod tests {
         states.map(|&state| replay.states[state].clone()).collect()
     }
 
-    /// A file's sync leaves its name open, and a directory's sync leaves the content open and
-    /// closes no name ahead of its own call. Rejects a model that takes a file's sync for its
-    /// name's, a directory's for its files', and a sync for a crash point ahead of it.
+    /// A file's sync leaves its name open, and a directory's sync leaves the content open, closes
+    /// no name ahead of its own call and none in a directory below it. Rejects a model that takes
+    /// a file's sync for its name's, a directory's for its files' or for the directories' below
+    /// it, and a sync for a crash point ahead of it.
     #[test]
     fn a_files_sync_makes_no_name_durable_and_a_directorys_sync_no_content() {
         let after = tree_of(&[("f", Some("x"))]);
@@ -900,6 +901,11 @@ mod tests {
         assert!(ahead.iter().any(|state| !state.contains_key("f")));
         assert!(behind.iter().all(|state| state.contains_key("f")));
         assert!(behind.iter().any(|state| state["f"] == Some(Vec::new())));
+        let below = Hand::new(ROOT).mkdir("d").sync("").make("d/f").sync("");
+        let after = tree_of(&[("d", None), ("d/f", Some(""))]);
+        let below = states_at(&below, &after, None);
+        assert!(below.iter().all(|state| state.contains_key("d")));
+        assert!(below.iter().any(|state| !state.contains_key("d/f")));
     }
 
     /// A file whose name is durable is cut, written by two parts and synced by `fdatasync`: at
