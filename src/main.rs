@@ -145,8 +145,12 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         )),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
+    let ran = match runs.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Ok(_) => true,
+        Err(e) => return Err(format!("{}: {e}", runs.display())),
+    };
     let standing = standing.or_else(|| {
-        let ran = runs.symlink_metadata().is_ok();
         ran.then(|| {
             let runs = runs.display();
             format!("{runs}: the runs of this id stand beside the result")

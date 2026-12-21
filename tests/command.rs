@@ -73,6 +73,31 @@ fn request_refuses_an_id_whose_runs_stand_beside_the_result() {
     );
 }
 
+/// A lookup of `runs/<id>` can return `PermissionDenied` when `runs` lacks search permission.
+/// `request` then reports `runs/<id>: Permission denied` on stderr and exits with status 1.
+#[test]
+fn request_refuses_an_id_whose_runs_cannot_be_looked_up() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, file) = request(r#""ada""#, r#""ada""#);
+    let runs = dir.path().join("runs");
+    fs::create_dir(&runs).expect("lay runs");
+    fs::set_permissions(&runs, fs::Permissions::from_mode(0o600)).expect("close runs");
+    let id = runs.join("dashboard-update-1");
+    let denied = id
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+    let output = denied.then(|| run(&["request", &file]));
+    fs::set_permissions(&runs, fs::Permissions::from_mode(0o700)).expect("open runs");
+    let Some(output) = output else {
+        eprintln!("runs takes a search under mode 600 here: case passed over");
+        return;
+    };
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let named = format!("{}: Permission denied", id.display());
+    assert!(stderr.contains(&named), "{stderr}");
+}
+
 #[test]
 fn request_refuses_a_runs_directory_that_is_a_link() {
     let (dir, file) = request(r#""ada""#, r#""ada""#);
