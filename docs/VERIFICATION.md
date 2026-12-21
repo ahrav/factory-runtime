@@ -76,7 +76,8 @@ and behind each, and its states are:
 
 - four ends: no open change or every one, each with every content as synced or whole;
 - for each open choice, the least end with it and with the open changes that made the
-  directories on its path, and the most end without it;
+  directories on its path, and the most end without it, and without the open change that made
+  the old name too where the choice is a rename inside one directory;
 - for each content a file held since its last sync, the least end with the file holding it, and
   the most end with it holding each content ahead of its whole one, its synced one among them.
 

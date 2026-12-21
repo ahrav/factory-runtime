@@ -781,6 +781,17 @@ impl Model {
             let with = self.makers(point, open);
             states.push(self.tree(point, &|c| with.contains(&c), &synced));
             states.push(self.tree(point, &|c| c != open, &whole));
+            // Less a rename inside one directory, and less its source's create where it is open.
+            let source = self.changes[..point.made].get(open + 1);
+            if let Some(s) = source.filter(|s| s.choice == open) {
+                let key = |c: &Change| (c.dir, &c.name) == (s.dir, &s.name);
+                let made = self.changes[..open].iter().rposition(key);
+                let made = made.filter(|&m| self.changes[m].to.is_some());
+                if let Some(m) = made.filter(|m| point.open.contains(m)) {
+                    let choice = self.changes[m].choice;
+                    states.push(self.tree(point, &|c| c != open && c != choice, &whole));
+                }
+            }
         }
         // Each content held since the last sync, on the least end and on the most end.
         for (node, contents) in point.contents.iter().enumerate() {
