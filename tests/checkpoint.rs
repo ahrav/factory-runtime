@@ -1308,7 +1308,9 @@ fn moment(text: &str) -> std::time::SystemTime {
 /// and `kai`'s under the owner's version (`instructions`); `kai`'s counted answer that names the
 /// owner's version, and the owner's answer counted behind the transfer (`answers`); an
 /// application that ends ahead of its start (`actions`); and the owner as holder under the one
-/// version beside `kai`'s instruction (`instructions`). Rejects a read-in that takes the holder
+/// version beside `kai`'s instruction (`instructions`). A successor's instruction laid ahead of
+/// the step that passed the duty to it, `kai`'s ahead of the transfer and `lin`'s ahead of the
+/// duty's deadline, is refused at `instructions`. Rejects a read-in that takes the holder
 /// from the request's pair, a version or an answer by its number alone, or an instruction by its
 /// name alone.
 #[test]
@@ -1431,6 +1433,17 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
                 "ada",
                 &[owners, list("instructions", &[ADA_LAID, KAI_LAID])],
             ),
+            "instructions",
+        ),
+        // A successor's instruction whose moment lies ahead of the step that passed the duty to
+        // it (the further run's C3): `kai`'s, ahead of the transfer, and the successor's, ahead
+        // of the duty's deadline.
+        (
+            edited(&transferred(), "T00:00:06.000Z", "T00:00:04.000Z"),
+            "instructions",
+        ),
+        (
+            edited(&handed(), "T00:00:21.000Z", "T00:00:19.000Z"),
             "instructions",
         ),
         // Four kinds that the read-in took ahead of this rule, and that the list of the kinds no

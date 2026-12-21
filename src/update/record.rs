@@ -560,17 +560,12 @@ impl Record {
             fields.take::<Value>(derived)?;
         }
         fields.finish()?;
-        // An instruction is laid for the holder of the version it states, so none stands for a
-        // name ahead of the step that hands it the duty, and a laying that ends behind the next
-        // version's step is listed nowhere.
+        // An instruction is laid for the holder of the version it states while that version
+        // stands, so none stands for a name ahead of the step that hands it the duty, and a laying
+        // that ends behind the next version's step is listed nowhere.
         let unheld = |laid: &&Instruction| {
-            let held = |(n, entry): (usize, &Version)| {
-                let next = record.versions.get(n + 1);
-                entry.version == laid.version
-                    && entry.holder == laid.to
-                    && next.is_none_or(|next| laid.at.0 <= next.at.0)
-            };
-            !record.versions.iter().enumerate().any(held)
+            let held = |v: &Version| v.version == laid.version && v.holder == laid.to;
+            !stood(&record.versions, laid.at.0).any(held)
         };
         if let Some(laid) = instructions.iter().find(unheld) {
             let problem = format!(
