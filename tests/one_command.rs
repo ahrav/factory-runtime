@@ -46,7 +46,7 @@ const NO_WORKER: &str = "0000000000000000000000000000000000000000";
 /// One script stands in for each program that check.sh starts, under that program's name, and
 /// for `curl` where it fetches. It records each call, and `STAND_IN_CASE` names the one thing
 /// that goes wrong in a case.
-const STAND_IN: &str = r#"#!/bin/sh
+const STAND_IN: &str = r#"#!/usr/bin/env bash
 name=$(basename "$0")
 echo "$name $*" >>"$STAND_IN_WORLD/calls"
 # Each program but flock records it where it holds the cache's lock open.
