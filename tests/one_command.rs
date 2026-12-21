@@ -32,8 +32,13 @@ const PORTS: u16 = 10;
 
 /// A working value: how long a run of the command on the stand-ins may take, where it takes
 /// about a second on a quiet host, and the cases of a child that ignores TERM take the command's
-/// 30 s of waiting ahead of its KILL. One that holds past this is killed and fails its test.
+/// 10 s of waiting ahead of its KILL. One that holds past this is killed and fails its test.
 const RUN_WAIT: Duration = Duration::from_secs(120);
+
+/// The worlds' copies of check.sh wait this long for a stopped job ahead of its KILL, under the
+/// 30 s of the command itself, so that a `./check.sh` that runs these tests and is interrupted
+/// sees each world's cleanup end ahead of its own KILL.
+const STOP_WAIT: &str = "STOP_WAIT_SECONDS=10";
 
 /// One script stands in for each program that check.sh starts, under that program's name, and
 /// for `curl` where it fetches. It records each call, and `STAND_IN_CASE` names the one thing
@@ -171,6 +176,7 @@ case "$name $*" in
     entry=$(PATH=${PATH#*:} mktemp "$@") || exit
     case "$STAND_IN_CASE $*" in
     "mktemp-scratch "*factory-runtime-check.* | "mktemp-partial "*.tar.gz.*)
+        until [ -s "$STAND_IN_WORLD/command.pid" ]; do sleep 0.05; done
         kill -TERM "$(cat "$STAND_IN_WORLD/command.pid")" $$
         ;;
     esac
@@ -346,7 +352,8 @@ fn world(case: &str) -> World {
         let text = fs::read_to_string(tree.join(file)).expect("a file of the tree");
         fs::write(
             dir.join("tree").join(file),
-            text.replace(sum, &stand_in_sum[..64]),
+            text.replace(sum, &stand_in_sum[..64])
+                .replace("STOP_WAIT_SECONDS=30", STOP_WAIT),
         )
         .expect("the copy of a file");
     }
@@ -944,7 +951,7 @@ fn a_term_ahead_of_a_job_s_setsid_ends_the_job_ahead_of_its_program() {
 }
 
 /// pg_ctl's stand-in starts a postmaster that lays an empty record and writes its id there
-/// 2 s later, and sends the command a TERM in between. The run ends well within the 30 s that a
+/// 2 s later, and sends the command a TERM in between. The run ends well within the 10 s that a
 /// stop would wait for a job which the job table lists after the shell has reaped it, behind
 /// which the late record would stand and be read.
 #[test]
@@ -952,7 +959,7 @@ fn a_postmaster_that_writes_its_record_late_is_stopped() {
     let start = Instant::now();
     ends_by_term("pidlate", None, 1);
     let took = start.elapsed();
-    assert!(took < Duration::from_secs(20), "the run took {took:?}");
+    assert!(took < Duration::from_secs(8), "the run took {took:?}");
 }
 
 /// mktemp's stand-in creates the entry, sends the TERM to the command's group and then prints
