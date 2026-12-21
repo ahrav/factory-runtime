@@ -20,7 +20,7 @@ use factory_runtime::update::record::{self, Event, Reading, Record};
 use factory_runtime::update::{rfc3339, Request, RequestFile};
 
 /// The request's text, one line, as its file holds it.
-const TEXT: &str = r#"{"version": 0, "id": "form-1", "target": "board", "change": "Add a row", "owner": "ada", "successor": "lin", "duty_deadline_seconds": 20, "deadline_seconds": 120, "result": "result.json"}"#;
+const TEXT: &str = r#"{"version": 0, "id": "form-1", "scope": "reports", "responsibility": "board", "target": "board", "change": "Add a row", "owner": "ada", "successor": "lin", "duty_deadline_seconds": 20, "deadline_seconds": 120, "result": "result.json"}"#;
 
 /// The read-out with the application open: the owner's instruction laid at 1 s, a stranger's
 /// answer refused at 1.5 s, the owner's counted at 2 s.
@@ -28,7 +28,7 @@ const APPLYING: &str = r#"{
   "version": 0,
   "request": {
     "path": "/updates/request.json",
-    "text": "{\"version\": 0, \"id\": \"form-1\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 20, \"deadline_seconds\": 120, \"result\": \"result.json\"}"
+    "text": "{\"version\": 0, \"id\": \"form-1\", \"scope\": \"reports\", \"responsibility\": \"board\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 20, \"deadline_seconds\": 120, \"result\": \"result.json\"}"
   },
   "accepted_at": "2027-01-01T00:00:00.000Z",
   "state": "held",
@@ -93,7 +93,7 @@ const CLOSED: &str = r#"{
   "version": 0,
   "request": {
     "path": "/updates/request.json",
-    "text": "{\"version\": 0, \"id\": \"form-1\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 20, \"deadline_seconds\": 120, \"result\": \"result.json\"}"
+    "text": "{\"version\": 0, \"id\": \"form-1\", \"scope\": \"reports\", \"responsibility\": \"board\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 20, \"deadline_seconds\": 120, \"result\": \"result.json\"}"
   },
   "accepted_at": "2027-01-01T00:00:00.000Z",
   "state": "closed",
@@ -214,13 +214,14 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
     let request = Request::parse(file).expect("the request reads");
     let laid = Event::Laid {
         name: "ada".to_owned(),
+        version: 1,
         ok: true,
     };
-    let course = [
-        (laid, 1000),
-        (Event::Answer("noor".to_owned()), 1500),
-        (Event::Answer("ada".to_owned()), 2000),
-    ];
+    let answer = |name: &str| Event::Answer {
+        name: Some(name.to_owned()),
+        authority: None,
+    };
+    let course = [(laid, 1000), (answer("noor"), 1500), (answer("ada"), 2000)];
     let step =
         |record, (event, millis): &(Event, u64)| record::transition(record, event, at(*millis));
     let accepted = Record::accept(request, at(0));
@@ -256,15 +257,15 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
     assert_eq!(closed.read_out(), CLOSED);
 }
 
-/// Group 3: the request of [`TEXT`] with a change of 98,215 quote characters, each spelled `\"`
-/// in the file, is a text of 196,608 bytes, the reader's bound. Each form that carries the text
-/// escapes it again: the serialized `RequestFile` spells each of those quotes in four bytes, and
-/// the read-out as a query's answer, a string as JSON, in eight. The ceilings are the sizes
-/// measured where the bound was set, 393,110 and 786,877 bytes; the second is 261,699 bytes under
+/// Group 3: the request of [`TEXT`] with a change of one `x` and 98,191 quote characters, each
+/// spelled `\"` in the file, is a text of 196,608 bytes, the reader's bound. Each form that carries
+/// the text escapes it again: the serialized `RequestFile` spells each of those quotes in four
+/// bytes, and the read-out as a query's answer, a string as JSON, in eight. The ceilings are the
+/// sizes measured at the bound, 393,070 and 786,757 bytes; the second is 261,819 bytes under
 /// 1 MiB, the cap proposed for that answer. They are this fixture's sizes, no maxima of requests.
 #[test]
 fn a_quote_dense_request_at_the_bound_stays_inside_its_measured_ceilings() {
-    let text = TEXT.replace("Add a row", &r#"\""#.repeat(98_215));
+    let text = TEXT.replace("Add a row", &format!("x{}", r#"\""#.repeat(98_191)));
     let carried = serde_json::json!({ "path": "/updates/request.json", "text": text });
     let file: RequestFile = serde_json::from_value(carried).expect("the carried form decodes");
     let input = serde_json::to_vec(&file).expect("the carried form encodes");
@@ -273,7 +274,7 @@ fn a_quote_dense_request_at_the_bound_stays_inside_its_measured_ceilings() {
     let answer = serde_json::to_vec(&read_out).expect("a string encodes");
     assert_eq!(text.len(), 196_608);
     assert!(
-        input.len() <= 393_110 && answer.len() <= 786_877,
+        input.len() <= 393_070 && answer.len() <= 786_757,
         "the serialized RequestFile is {} bytes and the encoded answer {} bytes",
         input.len(),
         answer.len()
