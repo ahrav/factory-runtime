@@ -37,7 +37,8 @@ one, is held to the results from this directory by:
         your-reader "$file" && echo "taken, where the contract refuses it: $file"
     done
 
-The files hold no repeated field: many JSON parsers keep one value of a repeated name, and a
-reader built on one cannot refuse it as the runtime's does. They hold none of the rules that need
-a file system or a server either: the paths against the runtime's directories (part 2), the files
-beside the result (part 4) and the commands (part 6).
+Four files, each named `repeated.json`, hold a repeated field. Many JSON parsers keep one value of
+a repeated name, and a reader built on one takes these four where the runtime's refuses them; a
+parser that reports each occurrence, as `jq --stream` does, can refuse them. The files hold none
+of the rules that need a file system or a server: the paths against the runtime's directories
+(part 2), the files beside the result (part 4) and the commands (part 6).
