@@ -818,6 +818,18 @@ fn a_tmpdir_is_checked_where_it_resolves() {
     assert!(!checked, "the three checks ran: {}", run.calls);
 }
 
+/// A mismatched `/proc` mount can make `find` probe a different process's file descriptors. The
+/// test checks `check.sh` as text because the host can restrict unprivileged PID namespace
+/// creation.
+#[test]
+fn the_check_of_proc_s_namespace_stands_ahead_of_the_probe_of_find() {
+    let tree = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = fs::read_to_string(tree.join("check.sh")).expect("check.sh");
+    let at = |text| script.find(text).expect("check.sh holds the text");
+    let (check, probe) = (at("</proc/self/stat"), at("find \"/proc/$$/fd\""));
+    assert!(check < probe, "the probe of find stands first");
+}
+
 /// Step 8 reads the server's sockets by find, and the cleanup reads the postmaster's record and
 /// directory by head and readlink. The case's PATH holds the stand-ins and a link to each
 /// program of the host's PATH, the first of each name, save one.

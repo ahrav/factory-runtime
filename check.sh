@@ -282,11 +282,11 @@ step "the prerequisites"
 for program in initdb pg_ctl postgres curl tar gzip sha256sum find head readlink; do
     command -v "$program" >/dev/null || fail "the program $program is not on the PATH"
 done
+# running reads a job's parent in /proc, which must be of this shell's pid namespace.
+{ read -r self _ </proc/self/stat; } 2>/dev/null && [ "$self" = "$$" ] ||
+    fail "/proc is not of this shell's pid namespace"
 [ -n "$(find "/proc/$$/fd" -lname '*' -print -quit 2>/dev/null)" ] ||
     fail "find does not take the test -lname and the actions -print and -quit"
-# running reads a job's parent in /proc, which must be of this shell's pid namespace.
-read -r self _ </proc/self/stat && [ "$self" = "$$" ] ||
-    fail "/proc is not of this shell's pid namespace"
 for program in initdb pg_ctl postgres; do
     major=$("$program" --version | sed -n 's/^.* (PostgreSQL) \([0-9]*\).*$/\1/p')
     [ "$major" = "$POSTGRES_MAJOR" ] ||
