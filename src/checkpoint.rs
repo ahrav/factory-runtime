@@ -12,6 +12,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -283,7 +284,8 @@ pub fn staging(to: &Path) -> Result<PathBuf, String> {
 /// `files/`, a copy of each file of [`Record::files`], named by its place in that list from 1, a
 /// hyphen and the path's file name; then the manifest. It checks the set by [`check`], takes the
 /// record a second time, and refuses where the two read-outs differ byte for byte. Then it
-/// renames `staging` to `to`.
+/// renames `staging` to `to`. Each copy requests the source file's access bits plus owner read
+/// and write, subject to the umask.
 ///
 /// Each file is synced as it is written, `files/` and `staging` ahead of the manifest, `staging`
 /// again ahead of the rename, and the directory of `to`, opened ahead of the rename, behind it.
@@ -352,8 +354,10 @@ async fn stage_and_rename(
         let copy = format!("{}-{name}", place + 1);
         let unread = |e| fault(path, format!("the record names it, and {e}"));
         let source = File::open(path).map_err(|e| unread(Copying::unread(e)))?;
+        let meta = source.metadata().map_err(|e| unread(Copying::unread(e)))?;
         let target = files.join(&copy);
-        let mut file = created(&target)?;
+        // The copy requests the source's access bits plus owner read and write, less the umask.
+        let mut file = created(&target, meta.mode() & 0o777 | 0o600)?;
         let copying = Copying {
             source,
             target: &target,
@@ -426,18 +430,20 @@ impl Read for Copying<'_> {
     }
 }
 
-/// Creates the file `path` for writing, refusing a name that stands.
-fn created(path: &Path) -> Result<File, String> {
+/// Creates the file `path` for writing with the access bits `mode` less the umask, and fails
+/// where the path already exists.
+fn created(path: &Path, mode: u32) -> Result<File, String> {
     File::options()
         .write(true)
         .create_new(true)
+        .mode(mode)
         .open(path)
         .map_err(|e| fault(path, e))
 }
 
 /// Creates the file `path` with `bytes` and syncs it, refusing a name that stands.
 fn durable(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let mut file = created(path)?;
+    let mut file = created(path, 0o666)?;
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(|e| fault(path, e))

@@ -192,7 +192,11 @@ list from 1, a hyphen and the path's file name, and then the manifest; it checks
 `next` does, and refuses a copy that does not hold
 (`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`), takes
 the record a second time, and renames the staging directory to `<dir>`
-(`an_export_stopped_at_each_point_leaves_no_set_or_a_whole_one`).
+(`an_export_stopped_at_each_point_leaves_no_set_or_a_whole_one`). Each copy takes its file's
+access bits with the owner's read and write added, less the caller's umask, so the copy of an
+owner-only file stays owner-only (`a_copy_of_an_owner_only_file_is_owner_only`); `record.json`
+and the manifest take the caller's umask, as a new file of `record --out` does (no case shows
+it).
 
 The export syncs each file as it writes it, `files/` and the staging directory ahead of the
 manifest, the staging directory again ahead of the rename, and the directory of `<dir>`, which
