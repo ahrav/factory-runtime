@@ -1,5 +1,5 @@
 //! The binary `factory-runtime`: the worker, the request, the answer and the record of one
-//! dashboard update, and the reader of a checkpoint.
+//! dashboard update, and the writer and the reader of a checkpoint.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -23,7 +23,7 @@ use temporalio_common::worker::WorkerDeploymentOptions;
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 use tokio::signal::unix::{signal, Signal, SignalKind};
 
-/// A working value: how long `record` waits for a worker to answer its query.
+/// A working value: how long `record` and `export` wait for a worker to answer each query.
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 
 const USAGE: &str = "usage:
@@ -31,15 +31,18 @@ const USAGE: &str = "usage:
   factory-runtime request <file>
   factory-runtime answer --request <id> --as <name>
   factory-runtime record --request <id> --out <file>
+  factory-runtime export --request <id> --to <dir>
   factory-runtime next --from <dir> [--at <time>]
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names. Each
 command of the worker is split into words at blank space and started with no shell. The applier
 runs once for a request and the verifier up to 3 times, each run for up to 60 seconds; the
 worker kills the process group of a run that reaches its 60 seconds. On SIGTERM or SIGINT the
 worker takes no new task, waits for its running activities and ends at status 0. `record`
-writes the update's record as a worker returns it, and waits up to 15 seconds for one. `next`
-reads the checkpoint directory --from names with no server and prints the next safe action at
---at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.";
+writes the update's record as a worker returns it, and waits up to 15 seconds for one. `export`
+writes the checkpoint directory --to names, which must not stand, at a safe pause of the update,
+and refuses outside one. `next` reads the checkpoint directory --from names with no server and
+prints the next safe action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present
+moment by default.";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -57,6 +60,7 @@ async fn main() -> ExitCode {
         ["request", file] => request(Path::new(file)).await,
         ["answer", "--request", id, "--as", name] => answer(id, name).await,
         ["record", "--request", id, "--out", out] => record(id, Path::new(out)).await,
+        ["export", "--request", id, "--to", to] => export(id, Path::new(to)).await,
         ["next", "--from", dir] => next(Path::new(dir), None),
         ["next", "--from", dir, "--at", at] => next(Path::new(dir), Some(at)),
         _ => {
@@ -213,13 +217,36 @@ async fn answer(id: &str, name: &str) -> Result<ExitCode, String> {
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let name = out.file_name().ok_or("the --out path names no file")?;
     let client = connect().await?;
+    let text = record_text(&client, id).await?;
+    replace(out, name, &text).map(|()| ExitCode::SUCCESS)
+}
+
+/// The record of the request `id` as one query of its workflow returns it, inside
+/// `RECORD_TIMEOUT`; `record` and `export` take it by this function alone.
+async fn record_text(client: &Client, id: &str) -> Result<String, String> {
     let handle = client.get_workflow_handle::<DashboardUpdate>(id);
     let query = handle.query(DashboardUpdate::record, (), WorkflowQueryOptions::default());
-    let text = tokio::time::timeout(RECORD_TIMEOUT, query)
+    tokio::time::timeout(RECORD_TIMEOUT, query)
         .await
         .map_err(|_| format!("no worker gave the record of request {id} in {RECORD_TIMEOUT:?}"))?
-        .map_err(|e| format!("no record of request {id}: {e}"))?;
-    replace(out, name, &text).map(|()| ExitCode::SUCCESS)
+        .map_err(|e| format!("no record of request {id}: {e}"))
+}
+
+/// Writes the checkpoint of the request `id` at `to` by [`checkpoint::export`], which takes the
+/// record twice by [`record_text`] on one connection, made at the first read. It ends at status 0
+/// with one line that names `to`, and above it with nothing new at `to`.
+async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
+    let staging = checkpoint::staging(to)?;
+    let mut client = None;
+    let read = async || {
+        if client.is_none() {
+            client = Some(connect().await?);
+        }
+        record_text(client.as_ref().expect("a connection"), id).await
+    };
+    checkpoint::export(to, &staging, read, |_| false).await?;
+    println!("request {id}: checkpoint {}", to.display());
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Writes `text` to a file it creates beside `out`, under the first free name

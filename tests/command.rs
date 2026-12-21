@@ -104,4 +104,12 @@ fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.starts_with("usage:"), "{stderr}");
+    // An export with no `--to` is no command, and the usage names the export.
+    let output = run(&["export", "--request", "dashboard-update-1"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("\n  factory-runtime export --request <id> --to <dir>\n"),
+        "{stderr}"
+    );
 }

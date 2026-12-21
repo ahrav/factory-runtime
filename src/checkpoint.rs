@@ -1,24 +1,25 @@
 //! A checkpoint of one duty: a directory of plain files that is read with no engine (the parent
 //! specification's D1). `record.json` is the record's read-out byte for byte, `files/` holds a
 //! copy of each file the record names, and `manifest.json` binds both by their lengths and their
-//! SHA-256 digests. [`check`] holds a directory whole or refuses it, and [`next`] states the next
-//! safe action of the record it holds.
+//! SHA-256 digests. [`check`] holds a directory whole or refuses it, [`next`] states the next
+//! safe action of the record it holds, and [`export`] writes one at a safe pause (D5).
 //!
 //! A checkpoint directory is the caller's to name, and is trusted as `docs/TRUST.md` states.
 //! Its digests catch an accident and no party that can write the directory, and a checkpoint is
 //! not signed.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
 use std::fs::{self, File};
-use std::io::{self, Read};
-use std::path::Path;
-use std::time::SystemTime;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::update::record::{self, Event, Open, Record};
-use crate::update::{refuse, Fields, FormatError};
+use crate::update::{refuse, Fields, FormatError, VERSION};
 
 /// The size of the pieces in which [`sha256`] reads.
 const PIECE: usize = 64 * 1024;
@@ -48,7 +49,7 @@ pub fn sha256(mut reader: impl Read) -> io::Result<(u64, String)> {
 }
 
 /// The length and the digest of `record.json`.
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Stated {
     bytes: u64,
@@ -57,7 +58,7 @@ struct Stated {
 
 /// The copy of one file the record names: the path as the record names it, and the copy's name
 /// under `files/`, its length and its digest.
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     path: String,
@@ -68,7 +69,9 @@ struct Entry {
 
 /// The manifest: one JSON object of `version` 0 with `record` and `files`, every field present
 /// and none other.
+#[derive(Serialize)]
 struct Manifest {
+    version: u64,
     record: Stated,
     files: Vec<Entry>,
 }
@@ -87,7 +90,11 @@ impl Manifest {
             );
             return Err(refuse("files", problem));
         }
-        Ok(Manifest { record, files })
+        Ok(Manifest {
+            version: VERSION,
+            record,
+            files,
+        })
     }
 }
 
@@ -212,4 +219,177 @@ pub fn next(dir: &Path, at: SystemTime) -> Result<String, String> {
         lines.push_str(&format!("open: {}\n", record.describe(item)));
     }
     Ok(lines)
+}
+
+/// A point of [`export`] at which a case stops it as a kill there would, leaving what stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Point {
+    /// Behind `record.json` and every copy, and ahead of the manifest.
+    Copied,
+    /// Behind the check and the second read, just ahead of the rename.
+    Renaming,
+    /// Just behind the rename.
+    Renamed,
+}
+
+/// How a step of [`export`] behind the staging directory's creation ended short of the set.
+enum Halt {
+    /// A refusal or a failed step: the staging directory is removed.
+    Failed(String),
+    /// A stop at a point: what stands stays as it is.
+    Stopped(Point),
+}
+
+impl From<String> for Halt {
+    fn from(problem: String) -> Halt {
+        Halt::Failed(problem)
+    }
+}
+
+/// The exports this process has named a staging directory for.
+static EXPORTS: AtomicU64 = AtomicU64::new(0);
+
+/// A staging name beside `to`, new for each call: `.<name>.export-<pid>-<nanoseconds>-<n>`, the
+/// process's id, the moment of the call and the count of calls of the process before it.
+pub fn staging(to: &Path) -> Result<PathBuf, String> {
+    let name = to
+        .file_name()
+        .ok_or_else(|| fault(to, "the path names no directory"))?;
+    let moment = SystemTime::now().duration_since(UNIX_EPOCH);
+    let nanoseconds = moment.map_or(0, |since| since.as_nanos());
+    let count = EXPORTS.fetch_add(1, Ordering::Relaxed);
+    let mut staged = OsString::from(".");
+    staged.push(name);
+    staged.push(format!(
+        ".export-{}-{nanoseconds}-{count}",
+        std::process::id()
+    ));
+    Ok(to.with_file_name(staged))
+}
+
+/// Writes the checkpoint of the record that `read` gives at `to` (the parent's D5), in this
+/// order. It refuses a `to` that stands, whatever it is, and leaves it as it is. It takes the
+/// record by `read`, reads it in, and refuses it outside a safe pause by
+/// [`record::safe_pause`], with the open item or entry named. It creates `staging`, and fails
+/// where that name stands; there it writes `record.json` with the read-out's bytes and, under
+/// `files/`, a copy of each file of [`Record::files`], named by its place in that list from 1, a
+/// hyphen and the path's file name; then the manifest. It checks the set by [`check`], takes the
+/// record a second time, and refuses where the two read-outs differ byte for byte. Then it
+/// renames `staging` to `to`.
+///
+/// Each file is synced as it is written, `files/` ahead of the manifest, `staging` ahead of the
+/// rename, and the directory of `to` behind it. A refusal or a failed step removes the staging
+/// directory it created; `stop` returns true at a [`Point`] to end the export there and leave
+/// what stands, as a kill would. The export reads a record and copies files: it changes nothing
+/// in the duty it read, and nothing locks a file between the two reads.
+pub async fn export(
+    to: &Path,
+    staging: &Path,
+    mut read: impl AsyncFnMut() -> Result<String, String>,
+    mut stop: impl FnMut(Point) -> bool,
+) -> Result<(), String> {
+    match to.symlink_metadata() {
+        Ok(_) => {
+            return Err(fault(
+                to,
+                "an entry stands there, and the export writes none over it",
+            ))
+        }
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(fault(to, e)),
+        Err(_) => {}
+    }
+    let text = read().await?;
+    let record = Record::read_in(&text).map_err(|e| format!("the record read in: {e}"))?;
+    record::safe_pause(&record).map_err(|problem| format!("no safe pause: {problem}"))?;
+    fs::create_dir(staging).map_err(|e| fault(staging, e))?;
+    match fill(to, staging, &text, &record, &mut read, &mut stop).await {
+        Ok(()) => Ok(()),
+        Err(Halt::Stopped(point)) => Err(format!("stopped at {point:?}")),
+        Err(Halt::Failed(problem)) => {
+            // Behind the rename the staging name stands no more, and nothing is removed.
+            let _ = fs::remove_dir_all(staging);
+            Err(problem)
+        }
+    }
+}
+
+/// The steps of [`export`] in the staging directory it created, up to the rename and behind it.
+async fn fill(
+    to: &Path,
+    staging: &Path,
+    text: &str,
+    record: &Record,
+    read: &mut impl AsyncFnMut() -> Result<String, String>,
+    stop: &mut impl FnMut(Point) -> bool,
+) -> Result<(), Halt> {
+    let mut halt = |point| match stop(point) {
+        true => Err(Halt::Stopped(point)),
+        false => Ok(()),
+    };
+    durable(&staging.join("record.json"), text.as_bytes())?;
+    let files = staging.join("files");
+    fs::create_dir(&files).map_err(|e| fault(&files, e))?;
+    let mut entries = Vec::new();
+    for (place, path) in record.files().into_iter().enumerate() {
+        let unread = |e| {
+            fault(
+                path,
+                format!("the record names it, and it does not read: {e}"),
+            )
+        };
+        let bytes = fs::read(path).map_err(unread)?;
+        let name = path.file_name().map(OsStr::to_string_lossy);
+        let name = name.ok_or_else(|| fault(path, "the record names no file there"))?;
+        let copy = format!("{}-{name}", place + 1);
+        durable(&files.join(&copy), &bytes)?;
+        let (bytes, sha256) = sha256(&bytes[..]).map_err(|e| fault(path, e))?;
+        let path = path.to_string_lossy().into_owned();
+        entries.push(Entry {
+            path,
+            copy,
+            bytes,
+            sha256,
+        });
+    }
+    synced(&files)?;
+    halt(Point::Copied)?;
+    let (bytes, sha256) = sha256(text.as_bytes()).map_err(|e| fault(staging, e))?;
+    let manifest = Manifest {
+        version: VERSION,
+        record: Stated { bytes, sha256 },
+        files: entries,
+    };
+    let written = serde_json::to_string_pretty(&manifest).expect("a manifest serializes") + "\n";
+    durable(&staging.join("manifest.json"), written.as_bytes())?;
+    check(staging)?;
+    if read().await? != text {
+        let problem = "the record changed between the export's two reads; the set is refused";
+        return Err(Halt::Failed(problem.to_owned()));
+    }
+    synced(staging)?;
+    halt(Point::Renaming)?;
+    fs::rename(staging, to).map_err(|e| fault(to, e))?;
+    halt(Point::Renamed)?;
+    let parent = to.parent().filter(|parent| !parent.as_os_str().is_empty());
+    synced(parent.unwrap_or(Path::new(".")))?;
+    Ok(())
+}
+
+/// Creates the file `path` with `bytes` and syncs it, refusing a name that stands.
+fn durable(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut file = File::options()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| fault(path, e))?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|e| fault(path, e))
+}
+
+/// Syncs the directory `dir`, so the names in it stand behind a crash.
+fn synced(dir: &Path) -> Result<(), String> {
+    File::open(dir)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|e| fault(dir, e))
 }

@@ -47,7 +47,8 @@ a failed application, of a request that waits for its worker, of a worker that s
 request's deadline, of a linked `assignments` directory, of a worker stopped over an open
 application, of a request file that the reader refuses, which fails the update ahead of every
 activity, of a result named as the runtime's directory `runs`, which the activities refuse, of
-an answer that waits with the start, and of the record read out at three moments; each case runs
+an answer that waits with the start, of the record read out at three moments, and of a
+checkpoint exported at each safe pause and refused over the running application; each case runs
 in a namespace of its own, and the cases run side by side.
 
 The example's verifier reads the dashboard once and ends its evidence with the list item
@@ -120,6 +121,20 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
   and end, `open`, `completed` or `failed`, its evidence and, on a verification, the revision.
 - `result`: the result as the reply wrote it.
 
+## The export of a checkpoint
+
+    factory-runtime export --request dashboard-update-1 --to checkpoint
+
+`export` writes the update's checkpoint at the directory `--to` names, which must not stand,
+while the update is at a safe pause: its instruction stands and its answer is awaited, or it is
+closed with its reply ended and no action open. It takes the record by the query that `record`
+uses, twice, and writes `record.json`, a copy of each instruction and evidence file the record
+names and the manifest in a new directory beside `--to`, which one rename puts in place. It
+ends at status 0 with one line that names `--to`. Outside a safe pause, where `--to` stands,
+where a file the record names does not read, or where the record changed between its two reads,
+it ends at status 1 with one line and leaves nothing at `--to`. It changes nothing in the update
+and neither waits for a pause nor holds the update at one.
+
 ## The next safe action of a checkpoint
 
     factory-runtime next --from checkpoint
@@ -132,7 +147,7 @@ the request's deadline is due, or `none` for a closed duty, with the target's re
 none was read, and each item the record keeps open. It refuses a set with a file missing or
 changed with that file named, and a record outside a safe pause with the open item named. It
 starts nothing and changes no file. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
-what a checkpoint carries, and each line.
+what a checkpoint carries, each line, and what a safe pause is.
 
 ## What the runtime owns
 
