@@ -44,7 +44,8 @@ package's artifacts or lays the tree with the time of its laying; it does both, 
 alone is enough. One more test holds the cache's lock itself and shows the stage waiting for it
 with no directory made and nothing built, the stand-in of `flock` taking it by flock(2) as
 `flock` does. The stage's reading of the
-list of mounts is held by a plain test on lists written by hand; no test mounts a file system.
+list of mounts is held by a plain test on lists written by hand, and its call by a world whose
+copy of the command reads a list the test writes; no test mounts a file system.
 One more test kills the command's shell while the stand-in of cargo waits, and holds that the
 stand-in ends and the next run builds and keeps its own commit's program.
 

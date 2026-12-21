@@ -827,6 +827,48 @@ fn a_build_ends_with_the_commands_shell_and_the_next_run_keeps_its_own_build() {
     left_nothing("orphan", &run, 3);
 }
 
+/// C7: the stage's own call of `unmounted`. The world's copy of the command reads the list of
+/// mounts from a file the test writes, which names a mount at `replay/target`. Rejects a guard
+/// that reads the list for a part of `replay` alone, under which the rebuild removes the program.
+#[test]
+fn a_rebuild_removes_nothing_where_a_mount_stands_at_the_caches_target() {
+    let world = world("mounted");
+    let (copy, list) = (world.dir.join("tree/check.sh"), world.dir.join("mountinfo"));
+    let script = fs::read_to_string(&copy).expect("the copy");
+    let script = script.replace("/proc/self/mountinfo", list.to_str().expect("UTF-8"));
+    fs::write(&copy, script).expect("the copy");
+    fs::write(&list, "").expect("a list with no mount");
+    let commits = format!("HEAD^1 {FIRST_PARENT}\nother {OTHER}\n");
+    fs::write(world.dir.join("commits"), commits).expect("the commits");
+    let (first, _, _) = world.next("built");
+    let replay = world.dir.join("cache/replay");
+    let mount = format!("36 22 0:40 / {}/target rw - tmpfs t rw\n", replay.display());
+    fs::write(&list, mount).expect("the list");
+    let read = |name: &str| fs::read_to_string(replay.join(name)).unwrap_or_default();
+    let before = (read("id"), read("target/debug/factory-runtime"));
+    let (status, output, _) = world.next("base-other");
+    let after = (read("id"), read("target/debug/factory-runtime"));
+    let last = world.start("pass", false);
+    let run = world.end(last);
+    let line = format!(
+        "check.sh: {}: nothing was removed, since a file system",
+        replay.display()
+    );
+    let last = output.lines().rfind(|l| l.starts_with("check.sh: "));
+    let failed = last.is_some_and(|last| last.starts_with(&line));
+    assert!(first == Some(0) && status == Some(1) && failed, "{output}");
+    let first = (
+        format!("{FIRST_PARENT}\n"),
+        format!("commit\nof-{FIRST_PARENT}\n"),
+    );
+    assert_eq!(
+        (&before, &after),
+        (&first, &first),
+        "the id and the program"
+    );
+    left_nothing("mounted", &run, 3);
+}
+
 #[test]
 fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
     // The case, its status, the end of its line (PORT stands for the taken port and SHARE for the
