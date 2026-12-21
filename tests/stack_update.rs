@@ -9,11 +9,14 @@
 //! itself, so a case is alone on the one task queue and the cases run
 //! side by side. Each wait of a case ends at the latest moment its expectation allows, counted
 //! from the request's start by the request's own deadlines; the cases set no time bound of their
-//! own, and the one made delay is case 5's, ahead of its worker's start.
+//! own, and the made delays are case 5's, ahead of its worker's start, and the second that case
+//! 9's applier takes, in which the signal reaches its worker.
 
 mod common;
 mod support;
 
+#[path = "stack/driver.rs"]
+mod driver;
 #[path = "stack/record.rs"]
 mod record;
 #[path = "stack/transfer.rs"]
@@ -27,6 +30,7 @@ use std::time::{Duration, Instant, SystemTime};
 use common::{example, TempDir};
 use factory_runtime::update::{Outcome, Request, RequestFile, Stage, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
+use rustix::process::{kill_process, Pid, Signal};
 use temporalio_client::{
     Client, WorkflowDescribeOptions, WorkflowExecutionStatus, WorkflowFetchHistoryOptions,
     WorkflowStartOptions,
@@ -72,6 +76,12 @@ impl Process {
             name: name.to_owned(),
             child,
         }
+    }
+
+    /// Sends the process SIGTERM, the signal a supervisor stops it by.
+    fn terminate(&self) {
+        kill_process(Pid::from_child(&self.child), Signal::TERM)
+            .unwrap_or_else(|e| panic!("signal {}: {e}", self.name));
     }
 
     /// Waits for the process to end, and fails the case where it has not ended at `until`.
@@ -169,6 +179,35 @@ impl Case {
         let started = (Instant::now(), SystemTime::now());
         let process = self.start("request", &["request", file]);
         (process, started.0, started.1)
+    }
+
+    /// Starts the update `id` by a client of the case's own, with the path of the case's request
+    /// file and `text` as its carried form, and returns that form.
+    async fn start_carried(&self, id: &str, text: &str) -> RequestFile {
+        let file: RequestFile = serde_json::from_value(serde_json::json!({
+            "path": self.path("request.json").to_str().expect("a UTF-8 path"),
+            "text": text,
+        }))
+        .expect("the carried form decodes");
+        let options = WorkflowStartOptions::new(TASK_QUEUE, id).build();
+        self.client
+            .start_workflow(DashboardUpdate::run, file.clone(), options)
+            .await
+            .expect("the server takes the update");
+        file
+    }
+
+    /// Waits for the update `id` to close and returns its status; the case fails where the
+    /// update still runs at `until`.
+    async fn closed(&self, id: &str, until: Instant) -> WorkflowExecutionStatus {
+        loop {
+            let status = self.status(id).await;
+            if status != WorkflowExecutionStatus::Running {
+                return status;
+            }
+            assert!(Instant::now() < until, "the update did not end in time");
+            tokio::time::sleep(POLL).await;
+        }
     }
 
     /// Runs `answer` once in the name `name`, and returns how it ended. Its output goes to
@@ -719,13 +758,76 @@ async fn a_linked_assignments_directory_fails_the_assignment_with_nothing_laid_t
     assert_eq!(case.dashboard(), DASHBOARD);
 }
 
+/// A made applier: it records its start, takes a second, and then applies as the shipped applier
+/// does.
+const SLOW_APPLIER: &str = "#!/bin/sh
+echo started >> applications.log
+sleep 1
+exec sh apply.sh \"$1\" \"$2\"
+";
+
+/// Case 9, a worker stopped over an open application: SIGTERM reaches the worker while its
+/// applier runs. The worker ends at status 0 behind the application, with the target changed, and
+/// a second worker carries the update to `completed` on the one application. Rejects a worker
+/// that ends at the signal, which loses the application's outcome: the update then fails at
+/// `application` behind a target that the applier, left running, has changed.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update_completes() {
+    let id = "stopped-worker";
+    let mut case = Case::new(Some(&request(id, 20, 120)), Some(SLOW_APPLIER)).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.wait_for("assignments/ada/stopped-worker.md", until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    case.wait_for("applications.log", until).await;
+    assert_eq!(
+        case.dashboard(),
+        DASHBOARD,
+        "the application ended ahead of the signal"
+    );
+    let mut worker = case.worker.take().expect("the case's worker");
+    worker.terminate();
+    let ended = worker.wait(until).await;
+
+    assert!(
+        ended.success(),
+        "the worker ended with {ended} over an open application"
+    );
+    assert_eq!(
+        case.dashboard(),
+        format!("{DASHBOARD}{}\n", line(id)),
+        "the worker ended ahead of its application"
+    );
+    drop(worker);
+    case.start_worker();
+    let status = request.wait(until).await;
+
+    assert!(status.success(), "request ended with {status}");
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    let started_runs =
+        fs::read_to_string(case.path("applications.log")).expect("read the applier's runs");
+    assert_eq!(
+        started_runs, "started\n",
+        "the applier started more than once"
+    );
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some("ada"));
+    assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+}
+
 /// A refused request file fails the update ahead of every activity: a client of the case's own
 /// starts the workflow with a carried form whose text names a result with the result writer's
 /// staging prefix, while the `request.json` on disk is valid; an answer in the owner's name ends
 /// at status 0 and waits with it, and the worker starts last. The update fails inside the
-/// request's deadline with the field `result` in its message, with no activity scheduled, no
-/// file of the runtime laid and the dashboard unchanged. Rejects a workflow that hands the file
-/// on unread, and one that reads the file on disk.
+/// request's deadline with the reader's message, which names the field `result`, with no activity
+/// scheduled, no file of the runtime laid and the dashboard unchanged. Rejects a workflow that
+/// hands the file on unread, one that reads the file on disk, and one that fails with another
+/// message than the reader's.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_refused_request_file_fails_the_update_ahead_of_every_activity() {
@@ -735,30 +837,18 @@ async fn a_refused_request_file_fails_the_update_ahead_of_every_activity() {
     let mut case = Case::without_worker(Some(&valid), None).await;
     let (_, deadline) = case.deadlines();
     let text = valid.replace("\"result.json\"", &format!("\"{staging}\""));
-    let file: RequestFile = serde_json::from_value(serde_json::json!({
-        "path": case.path("request.json").to_str().expect("a UTF-8 path"),
-        "text": text,
-    }))
-    .expect("the carried form decodes");
     let until = Instant::now() + deadline;
-    let handle = case
-        .client
-        .start_workflow(
-            DashboardUpdate::run,
-            file,
-            WorkflowStartOptions::new(TASK_QUEUE, id).build(),
-        )
-        .await
-        .expect("the server takes the update");
+    let file = case.start_carried(id, &text).await;
     assert!(case.answer(id, "ada", until).await.success());
     case.start_worker();
 
-    while case.status(id).await == WorkflowExecutionStatus::Running {
-        assert!(Instant::now() < until, "the update did not end in time");
-        tokio::time::sleep(POLL).await;
-    }
-    assert_eq!(case.status(id).await, WorkflowExecutionStatus::Failed);
-    let events = handle
+    assert_eq!(
+        case.closed(id, until).await,
+        WorkflowExecutionStatus::Failed
+    );
+    let events = case
+        .client
+        .get_workflow_handle::<DashboardUpdate>(id)
         .fetch_history(WorkflowFetchHistoryOptions::default())
         .into_events()
         .await
@@ -773,6 +863,21 @@ async fn a_refused_request_file_fails_the_update_ahead_of_every_activity() {
         })
         .expect("the history holds the failure");
     assert!(failure.contains("field `result`"), "{failure}");
+    let refusal = Request::parse(file).expect_err("the reader refuses the text");
+    assert_eq!(failure, refusal.to_string());
+    // The request's deadline counts from the server's acceptance, the history's first event.
+    let at = |event: &HistoryEvent| {
+        let time = event.event_time.as_ref().expect("an event's time");
+        Duration::new(time.seconds as u64, time.nanos as u32)
+    };
+    let failed = events
+        .iter()
+        .find(|event| event.event_type() == EventType::WorkflowExecutionFailed)
+        .expect("the history holds the failure");
+    assert!(
+        at(failed) - at(&events[0]) < deadline,
+        "the update failed behind its deadline"
+    );
     let scheduled = events
         .iter()
         .filter(|event| event.event_type() == EventType::ActivityTaskScheduled)
@@ -782,4 +887,55 @@ async fn a_refused_request_file_fails_the_update_ahead_of_every_activity() {
         assert!(!case.path(name).exists(), "{name} stands");
     }
     assert_eq!(case.dashboard(), DASHBOARD);
+}
+
+/// A request that the reader accepts and `check_paths` refuses fails in its activities with
+/// nothing laid: a client of the case's own starts the workflow with a carried form whose result
+/// is named `runs`, the runtime's directory, which the `request` command refuses ahead of any
+/// start. Rejects a first instruction's activity that leaves `check_paths` out, which lays the
+/// instruction, and a reply's activity that does, which writes the result at the directory's
+/// name.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_result_named_as_the_runtimes_directory_fails_the_update_with_nothing_laid() {
+    let id = "result-named-runs";
+    let valid = request(id, 5, 30);
+    let case = Case::new(Some(&valid), None).await;
+    let (_, deadline) = case.deadlines();
+    let until = Instant::now() + deadline;
+    case.start_carried(id, &valid.replace("\"result.json\"", "\"runs\""))
+        .await;
+
+    assert_eq!(
+        case.closed(id, until).await,
+        WorkflowExecutionStatus::Failed
+    );
+    for name in ["assignments", "runs", "result.json"] {
+        assert!(!case.path(name).exists(), "{name} stands");
+    }
+    assert_eq!(case.dashboard(), DASHBOARD);
+}
+
+/// An answer that waits with the start counts: the owner answers as soon as the server accepts
+/// the request, while no worker of the namespace runs, and the worker starts ahead of the duty's
+/// deadline. The workflow reads the request in its first task ahead of the answer, so the update
+/// completes in the owner's name. Rejects a workflow whose answer meets an unread request.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_answer_that_waits_with_the_start_counts() {
+    let id = "early-answer";
+    let mut case = Case::without_worker(Some(&request(id, 20, 60)), None).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.accepted(id, until).await;
+    assert!(case.answer(id, "ada", until).await.success());
+    case.start_worker();
+    let status = request.wait(until).await;
+
+    assert!(status.success(), "request ended with {status}");
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some("ada"));
 }

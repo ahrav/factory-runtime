@@ -2,11 +2,9 @@
 
 use super::format::{check_id, holds_string, refuse, Fields, FormatError};
 use super::result::holds_result;
-use serde::de::value::MapAccessDeserializer;
-use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
-use std::{fmt, fs, io};
+use std::{fs, io};
 
 /// The directory of the owners' instructions that the runtime lays beside the result.
 pub(crate) const ASSIGNMENTS: &str = "assignments";
@@ -29,42 +27,13 @@ const RESULT_RULE: &str =
 /// and its text, as the file gave them. The text keeps its `version`, and [`Request::parse`]
 /// alone reads it, so every process holds a request to the one set of rules.
 ///
-/// It encodes as one JSON object with the fields `path` and `text`, and decodes from such an
-/// object alone: a field of another name, a missing field and any other JSON value, an array of
-/// two strings among them, are refused.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+/// It encodes as one JSON object with the fields `path` and `text`, and its decoding refuses a
+/// field of another name and a missing field.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RequestFile {
     path: String,
     text: String,
-}
-
-impl<'de> Deserialize<'de> for RequestFile {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_map(RequestFileVisitor)
-    }
-}
-
-/// Takes the fields of [`RequestFile`] from a map, and nothing from a sequence, which a derived
-/// decoder would take as the fields in their order.
-struct RequestFileVisitor;
-
-impl<'de> Visitor<'de> for RequestFileVisitor {
-    type Value = RequestFile;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a JSON object with the fields path and text")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, access: A) -> Result<RequestFile, A::Error> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Carried {
-            path: String,
-            text: String,
-        }
-        let Carried { path, text } = Carried::deserialize(MapAccessDeserializer::new(access))?;
-        Ok(RequestFile { path, text })
-    }
 }
 
 /// A request that the reader accepted. Every field holds a value inside the format's rules, and

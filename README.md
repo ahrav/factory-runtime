@@ -33,8 +33,9 @@ repository's root, the commands stop at the first one that fails and stop the wo
     wait $request
 
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
-it starts the scripts in its own working directory. `request` starts the update and waits for its
-reply. The owner `ada` finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
+it starts the scripts in its own working directory. On SIGTERM or SIGINT it takes no new task,
+waits for the scripts it runs, reports them and ends at status 0. `request` starts the update and
+waits for its reply. The owner `ada` finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
 with the third command once it stands; the wait ends the script where the worker or `request`
 ends first. Where no answer in the owner's name counts by the duty's deadline, the duty goes to
 the successor `lin` under the next authority version, with an instruction of its own. Both
@@ -44,25 +45,30 @@ status 0 once `result.json` reads `completed` with the verifier's evidence, and 
 with the failed stage otherwise. `./check.sh` runs these commands as its whole-run case, beside
 cases of a stopped lead, of a reported success over an unchanged target, of no answer at all, of
 a failed application, of a request that waits for its worker, of a worker that starts behind the
-request's deadline, of a linked `assignments` directory, of a request file that the reader
-refuses, which fails the update ahead of every activity, and of the record read out at three
-moments, and beside the cases of the authority version: two competing transfers, one answer
-delivered twice, a worker killed and started again behind the duty's deadline, one workflow task
-that holds a transfer with an answer and timers in four ways, a transfer behind the handoff, a
-transfer that no worker takes within its call timeout, a
-message that is no answer of the present form, and a failed laying in the task of the duty's
-timer; each case runs in a namespace of its own, and the cases run side by side.
+request's deadline, of a linked `assignments` directory, of a worker stopped over an open
+application, of a request file that the reader refuses, which fails the update ahead of every
+activity, of a result named as the runtime's directory `runs`, which the activities refuse, of
+an answer that waits with the start, and of the record read out at three moments, and beside the
+cases of the authority version: two competing transfers, one answer delivered twice, a worker
+killed and started again behind the duty's deadline, one workflow task that holds a transfer
+with an answer and timers in four ways, a transfer in one task with an application's end, a
+transfer behind the handoff, a transfer that no worker takes within its call timeout, a message
+that is no answer of the present form, and a failed laying in the task of the duty's timer; each
+case runs in a namespace of its own, and the cases run side by side.
 
 The example's verifier reads the dashboard once and ends its evidence with the list item
 `- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with
 `- found: present` where it passes or `- found: absent` where no line of the dashboard ends with
 `(request <id>)`; it states no finding for any other reading.
 
-The applier runs once for a request: where it fails, or runs past its 60 seconds, the update
+The applier runs once for a request: where it fails, or runs to its 60 seconds, the update
 fails at `application`. Laying an instruction and verifying each have up to 3 attempts of 60
-seconds. Where the request's deadline passes over an open application or verification, or an
-application's 60 seconds pass while its process runs, the reply names that stage and the runtime
-stops no process, so the target can still change behind the reply. A rerun of the example in the
+seconds. The worker kills the process group of an applier or a verifier that reaches its 60
+seconds, so a hung script holds the worker no longer; an applier stopped there can leave the
+target changed in part, and a process that left the script's group runs on. Where the request's
+deadline passes over an open application or verification, the reply names that stage, and the
+stage's script runs on until it ends or reaches its 60 seconds, so the target can still change
+behind the reply. A rerun of the example in the
 same namespace takes a new id in `request.json`, in the instruction's path that the script waits
 for and in the `answer` command: `request` refuses an id whose `runs/<id>` stands beside the
 result.
@@ -124,12 +130,12 @@ application that a former holder's answer started can still change it behind a t
 `version` 0, while the update runs and after it ends. The record is the workflow's own state in
 Temporal, which a query of the workflow returns as it stands: the command keeps no copy, and
 reading a record changes nothing in the update and grants no use of the runtime. It writes a new
-file beside `--out` and renames it into place, so it replaces a file that stands there, and ends
-at status 0 once the file stands. Where the server knows no update of that id it ends above
-status 0 at once; where no worker answers the query within its call timeout of 15 seconds it
-ends above status 0 then; in both cases it writes nothing. A field that holds nothing is left
-out, every time is RFC 3339 in UTC to the millisecond, and every list keeps the order of its
-events:
+file beside `--out` and renames it into place, so it replaces a file that stands there and keeps
+that file's permission bits, and ends at status 0 once the file stands. Where the server knows no
+update of that id it ends above status 0 at once; where no worker answers the query within its
+call timeout of 15 seconds it ends above status 0 then; in both cases it writes nothing. A field
+that holds nothing is left out, every time is RFC 3339 in UTC to the millisecond, and every list
+keeps the order of its events:
 
 - `request`: the accepted request as the runtime carries it, its file's path and text.
 - `accepted_at`: the workflow's start time as the engine recorded it; both deadlines count from
@@ -145,7 +151,8 @@ events:
   instruction with its file, the answer with the holder's name, the application or the
   verification with the directory of its evidence, and the reply with the result's file.
 - `instructions`: each instruction that stands: to whom, its version, its file and when it was
-  laid.
+  laid. A laying that ends behind an answer that counted in an earlier task, or behind the
+  handoff or a transfer, is left to run and stands in no entry.
 - `answers`: each answer the update read: the name and the version it named where it named
   them, when, and `counted`, or `refused` with the reason.
 - `actions`: each application and verification the workflow starts, one activity with the
@@ -202,6 +209,10 @@ checks run alone with no stack:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
     cargo test --workspace --all-features --locked
+
+Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of the PostgreSQL
+programs and of the server. For these it needs the programs of the last line of the prerequisites
+below, and neither PostgreSQL nor Temporal.
 
 The prerequisites of `./check.sh`:
 

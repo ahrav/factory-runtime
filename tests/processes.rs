@@ -5,10 +5,10 @@ mod common;
 
 use common::{example, TempDir};
 use factory_runtime::update::{
-    applier_instruction, assignment_instruction, run, verifier_instruction, Failure, Request,
+    self, applier_instruction, assignment_instruction, verifier_instruction, Failure, Request,
     RunError,
 };
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -20,6 +20,23 @@ const DASHBOARD: &str = "# Dashboard\n\n- Show the open incidents (request earli
 
 /// The line the shipped request's change adds.
 const LINE: &str = "- Show the count of builds that passed this week (request dashboard-update-1)";
+
+/// A limit that no run of these tests reaches where the run is to end on its own.
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// The runner's `run` under [`LIMIT`].
+fn run<S: AsRef<OsStr>>(command: &[S], instruction: &str, dir: &Path) -> Result<PathBuf, RunError> {
+    update::run(command, instruction, dir, LIMIT)
+}
+
+/// Whether the process `pid` runs. One that has ended and waits for its parent to read its
+/// status does not.
+fn runs(pid: &str) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(") ")
+            .is_some_and(|(_, state)| !state.starts_with('Z'))
+    })
+}
 
 /// A temporary copy of the shipped request, beside a dashboard target written by hand.
 fn shipped_request() -> (TempDir, Request) {
@@ -342,6 +359,39 @@ fn the_verifier_states_the_dashboards_revision_and_what_it_found() {
             .filter(|line| line.starts_with("- revision: ") || line.starts_with("- found: "))
             .collect();
         assert_eq!(items, expected, "{target:?}");
+    }
+}
+
+/// A relative `TMPDIR` that awk reads as an assignment, `x=y`, or that awk, cmp and rm read as
+/// an option, `-scratch`, leaves the verifier's scan and checksum on its copy of the dashboard,
+/// which holds the request's line, and the copy is removed. Rejects a copy handed to awk as an
+/// operand, which awk takes as `x=y/...` and reads nothing, so the verifier states `absent`, and a
+/// relative copy that rm takes as an option and leaves behind.
+#[test]
+fn a_relative_tmpdir_that_reads_as_an_assignment_leaves_the_scan_on_the_copy() {
+    for tmp in ["x=y", "-scratch"] {
+        let (dir, request) = shipped_request();
+        let path = dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{LINE}\n"));
+        fs::create_dir(dir.path().join(tmp)).unwrap();
+        let mut words: Vec<OsString> = vec!["env".into(), "-C".into(), dir.path().into()];
+        words.push(format!("TMPDIR={tmp}").into());
+        words.extend(script(&example("verify.sh")));
+        let evidence = run(
+            &words,
+            &verifier_instruction(&request),
+            &dir.path().join("verify"),
+        )
+        .expect("the verifier passes");
+        let text = fs::read_to_string(evidence).expect("read the verifier's evidence");
+        let sum = std::process::Command::new("sha256sum")
+            .arg(&path)
+            .output()
+            .expect("run sha256sum");
+        let sum = String::from_utf8(sum.stdout).expect("a checksum in UTF-8");
+        let items = format!("\n- revision: {}\n- found: present\n", &sum[..64]);
+        assert!(text.ends_with(&items), "{tmp}: {text}");
+        let left = fs::read_dir(dir.path().join(tmp)).unwrap().count();
+        assert_eq!(left, 0, "{tmp}: the copy stays");
     }
 }
 
@@ -1125,4 +1175,65 @@ fn verify_fails_over_a_dashboard_that_is_a_symbolic_link() {
     assert_eq!(verified.status.code(), Some(1));
     let evidence = fs::read_to_string(&verified.evidence).unwrap();
     assert!(evidence.contains("is a symbolic link"), "{evidence}");
+}
+
+/// A command that runs past the run's limit is stopped with the descendants of its process
+/// group, and the run returns at the limit. Rejects a runner that waits for the command with no
+/// bound, and one that stops the command alone and leaves a descendant running.
+#[test]
+fn a_command_that_outlives_its_limit_is_stopped_with_its_descendants() {
+    let dir = TempDir::new();
+    let script = format!(
+        "echo $$ >'{marks}/command'; sleep 3 & echo $! >'{marks}/descendant'; wait; \
+         : >'{marks}/late'; printf 'Late.\\n' >\"$1\"",
+        marks = dir.path().display(),
+    );
+    let limit = Duration::from_millis(300);
+    let began = Instant::now();
+    let stopped = update::run(
+        &words(&script),
+        "# Hang\n",
+        &dir.path().join("stage"),
+        limit,
+    );
+    let took = began.elapsed();
+
+    assert!(
+        matches!(stopped, Err(RunError::Stopped { limit: at }) if at == limit),
+        "{stopped:?} behind {took:?}"
+    );
+    assert!(
+        took >= limit,
+        "the run returned ahead of its limit: {took:?}"
+    );
+    assert!(
+        took < Duration::from_secs(2),
+        "the run returned {took:?} behind its start"
+    );
+    for name in ["command", "descendant"] {
+        let pid = fs::read_to_string(dir.path().join(name)).expect("the process's id");
+        let ended = Instant::now();
+        while runs(pid.trim()) {
+            assert!(
+                ended.elapsed() < Duration::from_secs(2),
+                "the {name} runs behind the stopped run"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    assert!(!dir.path().join("late").exists(), "the command ran on");
+    assert!(!dir.path().join("stage/attempt-1/evidence.md").exists());
+}
+
+/// A stopped run reads as one in the error's text, with its limit.
+#[test]
+fn a_stopped_run_names_its_limit() {
+    let dir = TempDir::new();
+    let limit = Duration::from_millis(100);
+    let stopped = update::run(&words("sleep 3"), "# Hang\n", dir.path(), limit)
+        .expect_err("the run is stopped");
+    assert_eq!(
+        stopped.to_string(),
+        "the process ran past its limit of 100ms and was stopped"
+    );
 }

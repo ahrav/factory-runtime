@@ -62,7 +62,7 @@ fn each_moved_pin_fails_step_1_with_the_pin_named() {
     let amd64 = "ea538f63d02a457e00780411768fd0eedaef4077b8c232db2293c7ce6b8250d4";
     let sdk = "name = \"temporalio-sdk\"\nversion = \"1.4.0\"";
     let client = "name = \"temporalio-client\"\nversion = \"1.4.0\"";
-    let cases: [(&str, &str, &str, String, &str); 8] = [
+    let cases: [(&str, &str, &str, String, &str); 9] = [
         (
             "toolchain",
             "rust-toolchain.toml",
@@ -85,11 +85,18 @@ fn each_moved_pin_fails_step_1_with_the_pin_named() {
             "the pin `postgresql 1` is not in",
         ),
         (
-            "swapped-sum",
+            "amd64-sum",
             "check.sh",
             &format!("AMD64={amd64}"),
             format!("AMD64={arm64}"),
             "the pin linux_amd64 `d6888a59",
+        ),
+        (
+            "arm64-sum",
+            "check.sh",
+            &format!("ARM64={arm64}"),
+            format!("ARM64={amd64}"),
+            "the pin linux_arm64 `ea538f63",
         ),
         (
             "sdk",

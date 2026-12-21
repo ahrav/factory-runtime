@@ -1,7 +1,10 @@
 //! The binary `factory-runtime`: the worker, the request, the answer, the transfer and the record
 //! of one dashboard update.
 
-use std::fs;
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -19,6 +22,7 @@ use temporalio_common::data_converters::RawValue;
 use temporalio_common::protos::temporal::api::common::v1::Payload;
 use temporalio_common::worker::WorkerDeploymentOptions;
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
+use tokio::signal::unix::{signal, Signal, SignalKind};
 
 /// A working value: how long `record` waits for a worker to answer its query.
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
@@ -35,11 +39,12 @@ const USAGE: &str = "usage:
   factory-runtime record --request <id> --out <file>
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names. Each
 command of the worker is split into words at blank space and started with no shell. The applier
-runs once for a request and the verifier up to 3 times, each run for up to 60 seconds; a run
-that outlives its 60 seconds keeps running, and the runtime stops no process. `transfer` ends at
-0 where the record took the next version and its holder, at 1 where the update refused it, and
-at 3 where no outcome came in 15 seconds. `record` writes the update's record as a worker
-returns it, and waits up to 15 seconds for one.";
+runs once for a request and the verifier up to 3 times, each run for up to 60 seconds; the
+worker kills the process group of a run that reaches its 60 seconds. On SIGTERM or SIGINT the
+worker takes no new task, waits for its running activities and ends at status 0. `transfer`
+ends at 0 where the record took the next version and its holder, at 1 where the update refused
+it, and at 3 where no outcome came in 15 seconds. `record` writes the update's record as a
+worker returns it, and waits up to 15 seconds for one.";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -78,13 +83,23 @@ async fn main() -> ExitCode {
     }
 }
 
-/// Registers the workflow and its activities on the task queue and runs until it is
-/// terminated. Where the namespace is missing it ends with the worker's message: the runtime
-/// creates no namespace.
+/// Registers the workflow and its activities on the task queue and runs until SIGTERM or SIGINT
+/// reaches it. It then polls for no new task, waits for the activities it runs, each of which
+/// ends inside its attempt's timeout, reports them and ends at status 0, so a stopped worker
+/// loses the outcome of no command it started. Where the namespace is missing it ends with the
+/// worker's message: the runtime creates no namespace.
 async fn worker(apply: &str, verify: &str) -> Result<ExitCode, String> {
     let apply = words("--apply", apply)?;
     let verify = words("--verify", verify)?;
     let client = connect().await?;
+    let mut terminate = stop_signal(SignalKind::terminate())?;
+    let mut interrupt = stop_signal(SignalKind::interrupt())?;
+    let stop = async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    };
     let runtime = Runtime::from_current_tokio(Default::default())
         .map_err(|e| format!("no worker runtime: {e}"))?;
     let options = WorkerOptions::new(TASK_QUEUE)
@@ -96,13 +111,17 @@ async fn worker(apply: &str, verify: &str) -> Result<ExitCode, String> {
             env!("CARGO_PKG_VERSION").to_owned(),
         ))
         .build();
-    let mut worker =
-        Worker::new(&runtime, client, options).map_err(|e| format!("no worker: {e}"))?;
-    worker
-        .run()
+    Worker::new(&runtime, client, options)
+        .map_err(|e| format!("no worker: {e}"))?
+        .run_until(stop)
         .await
         .map_err(|e| format!("the worker stopped: {e}"))?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Takes the signal `kind` from its default, which ends the process at once.
+fn stop_signal(kind: SignalKind) -> Result<Signal, String> {
+    signal(kind).map_err(|e| format!("no handler of a stop signal: {e}"))
 }
 
 /// `request` reads the file once, holds its paths to the runtime's directories and rejects an
@@ -254,12 +273,7 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
 /// Where the server knows no such id, where no worker answers within `RECORD_TIMEOUT`, or where
 /// the update refused its request, it ends above status 0 and writes nothing.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
-    let mut staged = out
-        .file_name()
-        .ok_or("the --out path names no file")?
-        .to_owned();
-    staged.push(format!(".{}.tmp", std::process::id()));
-    let staged = out.with_file_name(staged);
+    let name = out.file_name().ok_or("the --out path names no file")?;
     let client = connect().await?;
     let handle = client.get_workflow_handle::<DashboardUpdate>(id);
     let query = handle.query(DashboardUpdate::record, (), WorkflowQueryOptions::default());
@@ -267,13 +281,50 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
         .await
         .map_err(|_| format!("no worker gave the record of request {id} in {RECORD_TIMEOUT:?}"))?
         .map_err(|e| format!("no record of request {id}: {e}"))?;
-    let written = fs::write(&staged, text)
+    replace(out, name, &text).map(|()| ExitCode::SUCCESS)
+}
+
+/// Writes `text` to a file it creates beside `out`, under the first free name
+/// `<name>.<pid>-<n>.tmp`, and renames that file over `out`. An entry that stands at a staging
+/// name stays as it is, and a failed write or rename removes only the file this call created.
+/// Where a file stands at `out`, the new file carries its permission bits from its creation on;
+/// where none stands, the caller's umask decides.
+fn replace(out: &Path, name: &OsStr, text: &str) -> Result<(), String> {
+    let kept = match fs::symlink_metadata(out) {
+        Ok(meta) if meta.is_file() => Some(meta.permissions()),
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("{}: {e}", out.display())),
+        _ => None,
+    };
+    let (staged, mut file) = (0..)
+        .find_map(|n: u64| {
+            let mut staged = name.to_owned();
+            staged.push(format!(".{}-{n}.tmp", std::process::id()));
+            let staged = out.with_file_name(staged);
+            let mut options = File::options();
+            options.write(true).create_new(true);
+            if let Some(kept) = &kept {
+                options.mode(kept.mode());
+            }
+            match options.open(&staged) {
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => None,
+                created => Some(
+                    created
+                        .map(|file| (staged.clone(), file))
+                        .map_err(|e| (staged, e)),
+                ),
+            }
+        })
+        .expect("some staging name is free")
+        .map_err(|(staged, e)| format!("{}: {e}", staged.display()))?;
+    let written = kept
+        .map_or(Ok(()), |kept| file.set_permissions(kept))
+        .and_then(|()| file.write_all(text.as_bytes()))
         .map_err(|e| format!("{}: {e}", staged.display()))
         .and_then(|()| fs::rename(&staged, out).map_err(|e| format!("{}: {e}", out.display())));
     if written.is_err() {
         let _ = fs::remove_file(&staged);
     }
-    written.map(|()| ExitCode::SUCCESS)
+    written
 }
 
 async fn connect() -> Result<Client, String> {
@@ -296,4 +347,58 @@ fn words(flag: &str, command: &str) -> Result<Vec<String>, String> {
         return Err(format!("the command of {flag} holds no word"));
     }
     Ok(words)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Files that stand at the first two staging names, the process's own, stay as they were, and
+    /// the record replaces the file at `out`. Rejects a staging write that truncates or renames
+    /// a file it did not create (panel finding C1).
+    #[test]
+    fn replace_leaves_an_entry_at_a_staging_name_alone() {
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-replace-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let out = dir.join("record.json");
+        fs::write(&out, "an earlier record\n").unwrap();
+        let pid = std::process::id();
+        let standing = [
+            format!("record.json.{pid}.tmp"),
+            format!("record.json.{pid}-0.tmp"),
+        ];
+        for name in &standing {
+            fs::write(dir.join(name), "a file of another writer\n").unwrap();
+        }
+        replace(&out, OsStr::new("record.json"), "{}\n").unwrap();
+        let kept: Vec<String> = standing
+            .iter()
+            .map(|name| fs::read_to_string(dir.join(name)).unwrap())
+            .collect();
+        let written = fs::read_to_string(&out).unwrap();
+        let count = fs::read_dir(&dir).unwrap().count();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(written, "{}\n");
+        assert_eq!(kept, ["a file of another writer\n"; 2]);
+        assert_eq!(count, 3, "the staging file of this call is gone");
+    }
+
+    /// The record that replaces an owner-only file at `out` stays owner-only. Rejects a new file
+    /// left at the caller's umask, which no usual umask makes read-only for its owner alone
+    /// (panel finding C3).
+    #[test]
+    fn replace_keeps_the_permission_bits_of_the_file_it_replaces() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-mode-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let out = dir.join("record.json");
+        fs::write(&out, "an earlier record\n").unwrap();
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o400)).unwrap();
+        replace(&out, OsStr::new("record.json"), "{}\n").unwrap();
+        let mode = fs::metadata(&out).unwrap().permissions().mode() & 0o7777;
+        let written = fs::read_to_string(&out).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(written, "{}\n");
+        assert_eq!(mode, 0o400);
+    }
 }

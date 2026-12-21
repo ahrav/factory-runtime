@@ -23,10 +23,14 @@
 //! compares again behind its own task's deadlines, and raises the version in the same step or
 //! refuses it by value.
 //!
-//! The application has one attempt: an attempt that timed out can still be running, so a timeout
-//! or an applier failure fails the application. Laying an instruction, verifying and replying
-//! have three attempts each. An action that the record no longer names is left to run, and its
-//! end counts for nothing.
+//! The application has one attempt: an applier that failed, or that the worker stopped at its
+//! attempt's timeout, can have changed the target in part, so a timeout or an applier failure
+//! fails the application. Laying an instruction, verifying and replying have three attempts
+//! each. An action that the record no longer names is left to run, and its end counts for
+//! nothing.
+//!
+//! The worker kills the process group of an applier or a verifier that runs to its attempt's
+//! timeout, so a command that hangs holds its activity slot no longer than that.
 
 mod activities;
 
@@ -58,7 +62,8 @@ use activities::{Assignment, Reply};
 /// The task queue on which the worker polls and the command starts the workflow.
 pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
 
-/// A working value: how long one attempt of an activity may run.
+/// A working value: how long one attempt of an activity may run. `Activities::apply` and
+/// `Activities::verify` stop their command at it, counted from the command's start.
 const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
 /// `assign`, `verify`, and `reply` share this attempt limit.
 const ACTIVITY_ATTEMPTS: u32 = 3;
@@ -69,6 +74,10 @@ const APPLY_ATTEMPTS: u32 = 1;
 pub struct DashboardUpdate {
     /// The update's record, or the reader's refusal of the workflow's input.
     record: Result<Record, String>,
+    /// The record as the acceptance left it, until the first task's driver starts what it
+    /// names at that task's time: the actions the acceptance opens start in the first task also
+    /// where a message of that task moves the record on.
+    accepted: Option<Record>,
 }
 
 /// The input of `transfer`: the name to hand the duty to and the version the caller expects. A
@@ -102,10 +111,12 @@ impl DashboardUpdate {
             Some(at) => Ok(Record::accept(request, at)),
             None => Err("the engine recorded no start time for the update".to_owned()),
         };
+        let record = Request::parse(file)
+            .map_err(|e| e.to_string())
+            .and_then(accepted);
         DashboardUpdate {
-            record: Request::parse(file)
-                .map_err(|e| e.to_string())
-                .and_then(accepted),
+            accepted: record.as_ref().ok().cloned(),
+            record,
         }
     }
 
@@ -120,6 +131,16 @@ impl DashboardUpdate {
         }
         let mut started = Vec::new();
         let mut waiting = Vec::new();
+        let at = now(ctx)?;
+        if let Some(accepted) = ctx.state_mut(|s| s.accepted.take()) {
+            let file = accepted.request().file().clone();
+            for action in record::open(&record::task(accepted, Vec::new(), at)) {
+                if action != Open::Answer {
+                    waiting.push((action.clone(), begin(ctx, &file, &action, at)));
+                }
+                started.push(action);
+            }
+        }
         let mut events = Vec::new();
         let mut unreplied = None;
         loop {

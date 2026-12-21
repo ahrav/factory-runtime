@@ -95,16 +95,18 @@ impl Event {
     }
 
     /// The place of an event among the events of one workflow task, which [`task`] applies in
-    /// this order, behind the deadlines that the task's time reaches: the answers, the transfers,
-    /// each in the order of its arrival, then the ends of what the record keeps open. The
-    /// workflow judges each answer and transfer in its handler, in the order the engine hands
-    /// them over, and the ends behind them, which is this order where the engine hands a task's
-    /// answers over ahead of its transfers.
+    /// this order: the end of a laying that stands, ahead of the deadlines that the task's time
+    /// reaches, so the record lists that instruction and the control is unchanged; then behind
+    /// those deadlines the answers, the transfers, each in the order of its arrival, and the other
+    /// ends of what the record keeps open. The workflow judges each answer and transfer in its
+    /// handler, in the order the engine hands them over, and the ends behind them, which is this
+    /// order where the engine hands a task's answers over ahead of its transfers.
     fn place(&self) -> u8 {
         match self {
-            Event::Answer { .. } => 0,
-            Event::Transfer { .. } => 1,
-            _ => 2,
+            Event::Laid { ok: true, .. } => 0,
+            Event::Answer { .. } => 1,
+            Event::Transfer { .. } => 2,
+            _ => 3,
         }
     }
 }
@@ -240,7 +242,9 @@ pub struct Record {
     opened: Option<Opened>,
     /// Each stage that ended, with the moment it ended, in the order of the stages.
     ends: Vec<(Stage, SystemTime)>,
-    /// Each instruction that stands, in the order of the layings' ends.
+    /// Each instruction that stands, in the order of the layings' ends. A laying whose end
+    /// reaches the record behind the answer that counted in an earlier task, or behind the
+    /// handoff, is left to run as an action the record no longer names, and stands in no entry.
     instructions: Vec<Instruction>,
     /// Each answer read, in the order of their reading.
     answers: Vec<Answer>,
@@ -591,13 +595,16 @@ struct Opening {
 }
 
 /// The record behind `event`, which reached it in a task at the workflow's time `at`, read behind
-/// the deadlines that `at` reaches. An answer is kept with its verdict; a refused one changes
-/// nothing else. A transfer that [`Record::refusal`] takes raises the version for its holder,
-/// and a refused one changes nothing. Any other event the record does not wait for leaves it
-/// equal: the end of a laying of another name or version than the one to lay, the end of a stage
-/// that is not open, a timer, a second reply's end.
+/// the deadlines that `at` reaches; the end of a laying that stands is read ahead of them, which
+/// lists its instruction and changes no control. An answer is kept with its verdict; a refused
+/// one changes nothing else. A transfer that [`Record::refusal`] takes raises the version for its
+/// holder, and a refused one changes nothing. Any other event the record does not wait for
+/// leaves it equal: the end of a laying of another name or version than the one to lay, the end
+/// of a stage that is not open, a timer, a second reply's end.
 pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
-    record.reckon(at);
+    if !matches!(event, Event::Laid { ok: true, .. }) {
+        record.reckon(at);
+    }
     let opened = record.opened.clone();
     match (opened, event) {
         (_, Event::Answer { name, authority }) => record.judge(name.as_deref(), *authority, at),
@@ -647,6 +654,7 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
         }
         _ => {}
     }
+    record.reckon(at);
     record
 }
 
@@ -688,14 +696,14 @@ pub fn open(record: &Record) -> Vec<Open> {
 }
 
 /// The record behind the events of one workflow task, which reached it together at the
-/// workflow's time `at`: the deadlines that `at` reaches first, then each event through
-/// [`transition`] in the order [`Event`] writes for one task. So an answer or a stage's end in a
-/// task at or behind the request's deadline counts for nothing, an answer in a task at or behind
-/// the duty's deadline meets the handoff, and an end comes behind the answers and transfers.
-pub fn task(mut record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
-    record.reckon(at);
+/// workflow's time `at`: each event through [`transition`] in the order [`Event`] writes for one
+/// task, with the deadlines that `at` reaches read behind a laying that stands and ahead of the
+/// rest. So an answer or a stage's end in a task at or behind the request's deadline counts for
+/// nothing, an answer in a task at or behind the duty's deadline meets the handoff, and an end
+/// comes behind the answers and transfers.
+pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
     events.sort_by_key(Event::place);
-    events
-        .iter()
-        .fold(record, |record, event| transition(record, event, at))
+    let mut record = (events.iter()).fold(record, |record, event| transition(record, event, at));
+    record.reckon(at);
+    record
 }
