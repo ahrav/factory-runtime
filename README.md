@@ -119,8 +119,9 @@ one input that still fails a workflow task is a payload the SDK takes as a refer
 external storage, which it refuses ahead of every handler. A
 delivered answer or transfer, or a laid instruction, completes nothing by itself. An
 instruction is laid for whoever holds the duty, also a name the request does not hold; a laying
-leaves a standing instruction of a higher version as it is and replaces one of a lower version,
-and one that fails to its attempts' end fails the update at once at `assignment`. A workflow
+replaces a standing file only where its bytes are exactly this request's own instruction for that
+holder at a lower version, and is refused by any other, one of a higher version among them; one
+that fails to its attempts' end fails the update at once at `assignment`. A workflow
 task reads, in this order, the request's deadline and a handoff that is due, both by the task's
 time, then its answers, its transfers, and last the ends of what the update waits for; an end of
 something the record no longer names counts for nothing. The target holds no version, so an
@@ -267,6 +268,12 @@ checks run alone with no stack:
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
     cargo test --workspace --all-features --locked
 
+The project holds no Python: `cargo test` fails on a Python file and on a line that calls the
+interpreter (`tests/no_python.rs`). In a checkout it reads the files that git lists, and it runs
+the commit hook on a scratch repository, so it needs `git`. Enable the commit hook once in a clone:
+
+    git config core.hooksPath hooks
+
 Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of the PostgreSQL
 programs and of the server. For these it needs the programs of the last line of the prerequisites
 below, and neither PostgreSQL nor Temporal.
@@ -278,6 +285,7 @@ The prerequisites of `./check.sh`:
 - The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql17-server` and `postgresql17-contrib`).
+- `git`, for the test that the tree holds no Python and the test of the commit hook.
 - `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`, `sed`, `grep` and `setsid` (util-linux), and
   network access to crates.io and to the server's release archive on github.com.
 
