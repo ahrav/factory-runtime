@@ -27,8 +27,9 @@ it takes those options, traces a child and refuses the recorder's filter of call
 case fails by another line: that is a fault of the filter, on every host with that tracer.
 
 Test code replays the record on the update's directory, in the record's order: a directory
-made, a file made or cut, a write taken as an append, a link, a removal, a file's sync and a
-directory's sync. It joins a call that another call's line splits, drops failed calls and calls
+made, a file made or cut, a write taken as an append, a link, a rename (`rename`, `renameat`, and
+`renameat2` with no flag or `RENAME_NOREPLACE`), a removal, a file's sync and a directory's
+sync. It joins a call that another call's line splits, drops failed calls and calls
 outside the directory, and passes an open that changes nothing and a copy out of the directory.
 A record it cannot account for ends the replay, with the record's line. It refuses:
 
@@ -51,8 +52,9 @@ A record it cannot account for ends the replay, with the record's line. It refus
   sync names: placed where it returned, it would stand behind a sync that it may stand ahead
   of;
 - a call that the directory as replayed so far cannot take, which the kernel would have
-  failed there: a directory or a link over a name that stands, and a removal, a cut, a write or
-  a sync of what does not stand;
+  failed there: a directory or a link over a name that stands, a rename with
+  `RENAME_NOREPLACE` or onto a directory over a name that stands, and a removal, a cut, a write
+  or a sync of what does not stand;
 - a record that, replayed whole, is not the directory as it stood behind the reply, byte for
   byte.
 
@@ -61,7 +63,8 @@ fails that comparison is refused ahead of any state.
 
 **The model** is the least that `fsync(2)` promises. A file is one object with its content as last
 synced and each it held since, whatever names it has. A change of an entry (a name comes to name an
-object, or goes) is open from its call until a sync of its directory behind it; a content is open
+object, or goes) is open from its call until a sync of its directory behind it; a rename is two
+such changes, its new name's and its old name's; a content is open
 from a cut or a write until a sync of it; a sync of a content makes no name durable, and
 an `fdatasync` of a directory, which promises no entry, is refused. The
 directory as it stood ahead of the worker is durable. A crash point stands ahead of the first op
@@ -80,7 +83,8 @@ by hand: a content's sync makes no name durable, a directory's sync makes its en
 no content, a content stands at a crash point as last synced and as each content held since there,
 a crash point's states are its ends and the states one choice away from them, a
 name under an open directory falls with it, a staging file with its link and its removal leaves
-one file under one name, and a split call is joined. Plain tests hold each of the four rules
+one file under one name, a rename leaves the name it replaces as it was or as renamed and never
+gone, and a split call is joined. Plain tests hold each of the four rules
 on a record that breaks it, at the crash point worked by hand, and on one that holds it; the
 one for `target` runs the shipped verifier on each laid state. One plain test holds the counts
 and the line of a broken rule on a record whose counts are worked by hand.

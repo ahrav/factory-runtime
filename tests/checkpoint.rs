@@ -67,7 +67,7 @@ use std::process::{Command, Output};
 
 use common::TempDir;
 use factory_runtime::checkpoint;
-use factory_runtime::update::record::{self, Event, Open, Reading, Record};
+use factory_runtime::update::record::{self, Acted, Event, Open, Reading, Record};
 use factory_runtime::update::{parse_rfc3339, Stage};
 
 const REQUEST: &str = r#"  "request": {
@@ -1488,7 +1488,10 @@ fn a_history_inside_the_deadlines_millisecond_reads_back_in() {
         ),
         (Event::answer_of(br#"{"name": "lin"}"#), micros(120_000_300)),
         (
-            Event::Applied(Ok("/updates/runs/form-1/apply/attempt-1/evidence.md".into())),
+            Event::Applied {
+                version: 2,
+                ended: Acted::Completed("/updates/runs/form-1/apply/attempt-1/evidence.md".into()),
+            },
             micros(120_000_400),
         ),
         (Event::Due(record::Deadline::Request), micros(120_000_600)),
@@ -1566,15 +1569,21 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
             "2026-01-01T00:00:07.000Z",
         ),
         (
-            Event::Applied(Ok(evidence("apply").into())),
+            Event::Applied {
+                version: 2,
+                ended: Acted::Completed(evidence("apply").into()),
+            },
             "2026-01-01T00:00:08.000Z",
         ),
         (
-            Event::Verified(Ok(Reading {
-                evidence: evidence("verify").into(),
-                revision: Some("4f2c".to_owned()),
-                found: Some("present".to_owned()),
-            })),
+            Event::Verified {
+                version: 2,
+                ended: Ok(Reading {
+                    evidence: evidence("verify").into(),
+                    revision: Some("4f2c".to_owned()),
+                    found: Some("present".to_owned()),
+                }),
+            },
             "2026-01-01T00:00:09.250Z",
         ),
         (Event::Replied { ok: true }, "2026-01-01T00:00:09.250Z"),
