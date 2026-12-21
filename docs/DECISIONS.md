@@ -369,7 +369,8 @@ as a reference to external storage, which it refuses while it decodes the
 task, ahead of every handler; `docs/TRUST.md` holds who may reach the
 server. The `transfer` update
 decodes an object of `to` and `expect`; an input it cannot decode is rejected
-by the SDK ahead of the validator, leaves no event and fails no task.
+by the SDK ahead of the validator, leaves no event and fails no task, a
+reference to external storage aside, as for the answer.
 
 An answer is judged by version, then by name (the parent's D3): it counts
 while the assignment is open, in the holder's name, under the present

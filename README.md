@@ -112,7 +112,9 @@ that repeats it in `--authority <n>`. An answer counts while no stage beyond the
 started, in the holder's name, under the present version; an answer with no `--authority`
 counts only while the present version is the first its name holds, so a holder that returns
 under a later version answers with it. Any other answer, a message that is no answer of this
-form among them, changes nothing but its own entry in the record, which states the reason. A
+form among them, changes nothing but its own entry in the record, which states the reason; the
+one input that still fails a workflow task is a payload the SDK takes as a reference to
+external storage, which it refuses ahead of every handler. A
 delivered answer or transfer, or a laid instruction, completes nothing by itself. An
 instruction is laid for whoever holds the duty, also a name the request does not hold; a laying
 leaves a standing instruction of a higher version as it is and replaces one of a lower version,
