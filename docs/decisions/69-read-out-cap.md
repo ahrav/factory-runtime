@@ -11,9 +11,11 @@ whose task's completion it refuses for its size (issue 69). The answer to a
 query that meets an open task travels in that completion, with at most two
 commands that carry the request's file, each smaller than the read-out, which
 holds that file, and with no second answer, since the server buffers one
-query for an update: three parts of at most 1 MiB, and 1 MiB for the framing.
+query for an update: three parts of at most 1 MiB, and 1 MiB for the framing
+and for the messages of the transfers that task takes.
 A refusal still adds some 124 bytes, which end an update whose own commands
-leave less room; a larger request ends on its own commands with no read.
+and transfers leave less room; a larger request ends on its own commands with
+no read.
 Measured on that stack at its defaults, one run a size, on a first task with
 the owner's answer waiting, an id of 13 bytes and names of 3: with one
 refused read the update completed up to a carried form of 2,096,675 bytes and

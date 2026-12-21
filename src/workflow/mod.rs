@@ -26,8 +26,8 @@
 //! The application has one attempt: an applier that failed, or that the worker stopped at its
 //! attempt's timeout, can have changed the target in part, so a timeout or an applier failure
 //! fails the application. Laying an instruction, verifying and replying have three attempts
-//! each. An action that the record no longer names is left to run, and its end counts for
-//! nothing.
+//! each; the resolution tries to the request's deadline, and a miss takes no second attempt. An
+//! action that the record no longer names is left to run, and its end counts for nothing.
 //!
 //! The worker kills the process group of an applier or a verifier that runs to its attempt's
 //! timeout, so a command that hangs holds its activity slot no longer than that.
@@ -65,6 +65,7 @@ pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
 /// A working value: how long one attempt of an activity may run. `Activities::apply` and
 /// `Activities::verify` stop their command at it, counted from the command's start.
 const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 /// `assign`, `verify`, and `reply` share this attempt limit.
 const ACTIVITY_ATTEMPTS: u32 = 3;
 const APPLY_ATTEMPTS: u32 = 1;
@@ -72,7 +73,8 @@ const APPLY_ATTEMPTS: u32 = 1;
 /// The most bytes of a read-out as the query's answer carries it, one JSON string. The pinned
 /// server takes no message above 4 MiB, and an answer to a query that met an open task travels
 /// in that task's completion beside at most two commands with the request's file, each smaller
-/// than the read-out, which holds that file: three parts of 1 MiB leave 1 MiB to the framing.
+/// than the read-out, which holds that file: three parts of 1 MiB leave 1 MiB to the framing
+/// and to the messages of the transfers that task takes.
 pub const READ_OUT_CAP: usize = 1024 * 1024;
 
 /// The read-out `text` as the query's answer, or the query's refusal where `text` as a JSON
@@ -125,7 +127,10 @@ impl DashboardUpdate {
     /// accepts the request at the workflow's start time.
     #[init]
     pub fn new(ctx: &WorkflowContextView, file: RequestFile) -> Self {
-        let accepted = |request| match ctx.start_time() {
+        let accepted = |request: Request| match ctx.start_time() {
+            _ if request.id() != ctx.workflow_id() => {
+                Err("field `id`: expected the id the update was started under".to_owned())
+            }
             Some(at) => Ok(Record::accept(request, at)),
             None => Err("the engine recorded no start time for the update".to_owned()),
         };
@@ -235,7 +240,7 @@ impl DashboardUpdate {
         match record.transfer(&input.to, input.expect, at) {
             Ok(()) => Transferred::Accepted {
                 version: record.version(),
-                holder: record.holder().to_owned(),
+                holder: input.to,
             },
             Err(reason) => Transferred::Refused { reason },
         }
@@ -376,22 +381,51 @@ fn begin<'a>(
                 name: name.clone(),
                 version,
             };
-            let laid = ctx.execute_activity(Activities::assign, input, options(ACTIVITY_ATTEMPTS));
+            let laid = ctx.execute_activity(
+                Activities::assign,
+                input,
+                options(ACTIVITY_TIMEOUT, ACTIVITY_ATTEMPTS),
+            );
             Box::pin(async move {
                 let ok = laid.await.is_ok();
                 Ok(Event::Laid { name, version, ok })
             })
         }
+        Open::Resolve => {
+            // The tries end with the request's deadline, with no maximum of attempts. The
+            // request's timer counts to the same moment from this task, so the history can hold
+            // its firing and the resolution's timeout in either order; the task that takes either
+            // reads the request's deadline ahead of its ends, and the request's timer ends it.
+            let left = ctx.state(|s| {
+                let r = s.record.as_ref().ok()?;
+                let due = r.accepted_at() + Duration::from_secs(r.request().deadline_seconds());
+                due.duration_since(at).ok()
+            });
+            let timeouts = temporalio_sdk::ActivityCloseTimeouts::ScheduleAndStartToClose {
+                schedule_to_close: left.unwrap_or_default(),
+                start_to_close: RESOLVE_TIMEOUT,
+            };
+            let options = ActivityOptions::with_close_timeouts(timeouts).build();
+            let resolved = ctx.execute_activity(Activities::resolve, file, options);
+            Box::pin(async move {
+                Ok(match resolved.await {
+                    // Out of time: the request's deadline closes the assignment, not a miss.
+                    Err(e) if e.as_timeout().is_some() => Event::Due(record::Deadline::Request),
+                    ended => Event::Resolved(ended.ok()),
+                })
+            })
+        }
         Open::Apply => {
-            let applied = ctx.execute_activity(Activities::apply, file, options(APPLY_ATTEMPTS));
+            let options = options(ACTIVITY_TIMEOUT, APPLY_ATTEMPTS);
+            let applied = ctx.execute_activity(Activities::apply, file, options);
             Box::pin(async move {
                 let ended = applied.await.map_err(|e| reported(&e));
                 Ok(Event::Applied(ended))
             })
         }
         Open::Verify => {
-            let verified =
-                ctx.execute_activity(Activities::verify, file, options(ACTIVITY_ATTEMPTS));
+            let options = options(ACTIVITY_TIMEOUT, ACTIVITY_ATTEMPTS);
+            let verified = ctx.execute_activity(Activities::verify, file, options);
             Box::pin(async move {
                 let ended = verified.await.map_err(|e| reported(&e));
                 Ok(Event::Verified(ended))
@@ -403,8 +437,8 @@ fn begin<'a>(
                 answered_by,
                 ended,
             };
-            let replied =
-                ctx.execute_activity(Activities::reply, reply, options(ACTIVITY_ATTEMPTS));
+            let options = options(ACTIVITY_TIMEOUT, ACTIVITY_ATTEMPTS);
+            let replied = ctx.execute_activity(Activities::reply, reply, options);
             Box::pin(async move {
                 replied.await?;
                 Ok(Event::Replied { ok: true })
@@ -423,8 +457,8 @@ fn reported<T: DeserializeOwned + 'static>(error: &ActivityExecutionError) -> Op
     }
 }
 
-fn options(attempts: u32) -> ActivityOptions {
-    ActivityOptions::with_start_to_close_timeout(ACTIVITY_TIMEOUT)
+fn options(timeout: Duration, attempts: u32) -> ActivityOptions {
+    ActivityOptions::with_start_to_close_timeout(timeout)
         .retry_policy(RetryPolicy::builder().maximum_attempts(attempts).build())
         .build()
 }
