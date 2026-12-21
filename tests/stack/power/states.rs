@@ -280,12 +280,13 @@ fn inside(root: &str, path: &str) -> Option<String> {
 
 /// The op of one call on the update's directory at `root`: none for a failed call. A call whose
 /// return the record does not show, as of a process that ended inside it, may have run: it is
-/// refused where it would be an op of the directory or cannot be placed. A sync that returned
-/// other than 0 or a failure is refused wherever it lies: no such return is a sync's.
+/// refused where it would be an op of the directory or cannot be placed. A sync or a rename that
+/// returned other than 0 or a failure is refused wherever it lies: no such return is theirs.
 fn op(call: &Call, root: &str) -> Result<Option<Op>, String> {
     let ret = call.ret.split(['<', ' ']).next().unwrap_or_default();
+    let zero = ["fsync", "fdatasync", "rename", "renameat", "renameat2"];
     match ret.parse::<usize>() {
-        Ok(count) if count > 0 && matches!(call.name.as_str(), "fsync" | "fdatasync") => {
+        Ok(count) if count > 0 && zero.contains(&call.name.as_str()) => {
             Err(format!("a call {} that returned {count}", call.name))
         }
         Ok(count) => placed(call, root, count),
@@ -1462,11 +1463,11 @@ mod tests {
         assert_eq!(refusal(unseen, &[], &[]), "replayed");
     }
 
-    /// A sync that returned above 0, which no sync returns, is refused by its line, in the
-    /// directory and outside it. Rejects a replay that takes any return of 0 or above for a
-    /// sync, by which the first record would close the content of `f`.
+    /// A sync or a rename that returned above 0, which neither returns, is refused by its line, in
+    /// the directory and outside it. Rejects a replay that takes any return of 0 or above for a
+    /// sync or a rename, by which the first record would close the content of `f`.
     #[test]
-    fn a_sync_that_returned_above_0_is_refused() {
+    fn a_sync_or_a_rename_that_returned_above_0_is_refused() {
         let f = [("f", Some(""))];
         let synced = "1 fsync(3</u/f>) = 1\n";
         let refused = "line 1: a call fsync that returned 1";
@@ -1474,5 +1475,11 @@ mod tests {
         let data = "1 write(1</v/log>, \"\\x61\", 1) = 1\n1 fdatasync(4</v/x>) = 2\n";
         let refused = "line 2: a call fdatasync that returned 2";
         assert_eq!(refusal(data, &[], &[]), refused);
+        let renamed = "1 renameat2(AT_FDCWD</u>, \"a\", AT_FDCWD</u>, \"b\", 0) = 1\n";
+        let refused = "line 1: a call renameat2 that returned 1";
+        assert_eq!(
+            refusal(renamed, &[("a", Some(""))], &[("b", Some(""))]),
+            refused
+        );
     }
 }
