@@ -751,9 +751,9 @@ mod tests {
     /// stage, `runs/<id>/<stage>/attempt-1/instruction.md`, which no laying and no check of the
     /// request's meets: at 4,095 bytes the stage's command runs, and a byte more ends the stage's
     /// one attempt with the runner's report, no start and no second making, though its bound
-    /// stands 10 seconds on: one attempt's directory stands, which the refused write of its
-    /// instruction left. Rejects a name too long made again while the attempt's bound stands,
-    /// which leaves a directory for each making (the ruling on pull request 67, B.3).
+    /// stands 10 seconds on: inside a second, with no attempt's directory, which the runner removes
+    /// behind the refused write of its instruction. Rejects a name too long made again while the
+    /// attempt's bound stands (the ruling on pull request 67, B.3).
     #[test]
     fn a_name_too_long_for_a_runs_own_path_is_not_made_again() {
         let base = std::path::absolute(std::env::temp_dir()).unwrap();
@@ -773,6 +773,7 @@ mod tests {
             let request = request_in(&dir, beside.join("result.json").to_str().unwrap());
             let (command, limit) = (noted(&dir, 0), ACTIVITY_TIMEOUT);
             let until = held(10_000);
+            let begun = std::time::Instant::now();
             let ran = match stage {
                 APPLY => {
                     let instruction = applier_instruction(&request, 1);
@@ -789,13 +790,13 @@ mod tests {
                 }
             };
             let made = fs::read_dir(request.runs().join(stage)).map_or(0, |d| d.count());
-            ends.push((ran.is_ok(), starts(&dir), made));
+            let quick = begun.elapsed() < MAKING_AGAIN;
+            ends.push((ran.is_ok(), starts(&dir), made, quick));
         }
         fs::remove_dir_all(&base).unwrap();
-        assert_eq!(
-            ends,
-            [(true, 1, 1), (false, 0, 1), (true, 1, 1), (false, 0, 1)]
-        );
+        let ran = (true, 1, 1, true);
+        let refused = (false, 0, 0, true);
+        assert_eq!(ends, [ran, refused, ran, refused]);
     }
 
     /// A making of an attempt's files that the file system refuses twice and then takes starts the

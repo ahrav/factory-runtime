@@ -37,12 +37,12 @@ pub enum RunError {
     /// The runner returns `Io` if `dir` is empty, or any of these steps fails: making `dir`
     /// absolute, creating `dir`, reading it, creating the attempt directory, writing the
     /// instruction, or creating the output file. Each comes ahead of the start, so no command
-    /// started.
+    /// started, and the runner removed the attempt's directory where it had made one.
     Io(io::Error),
     /// The command did not start for want of a resource of the system (`EAGAIN`, `ENOMEM`,
     /// `EMFILE`, `ENFILE`, or `EPERM` from the C library's start of a process at its start). The
-    /// runner removed the attempt's output log, so the attempt holds nothing that reads as a
-    /// start.
+    /// runner removed the attempt's output log, its instruction and its directory, so nothing of
+    /// the attempt reads as a start, and a run made again leaves no directory for each refusal.
     Unavailable(io::Error),
     /// The command cannot start: it holds no word, or its start failed for another reason, as
     /// a program that does not stand or may not be run, or for want of a resource where the
@@ -138,7 +138,9 @@ impl std::error::Error for RunError {}
 /// attempt directory and appends two words to the command: the paths of `instruction.md` and
 /// `evidence.md`, both in the attempt directory. Standard output and standard error go to
 /// `output.log` in the attempt directory; it keeps the whole output, and the attempt
-/// directories stay after the run: bounding and removing them are the caller's. The runner
+/// directories stay after the run, but for one whose making or start failed as
+/// [`RunError::Io`] and [`RunError::Unavailable`] say: bounding and removing them are the
+/// caller's. The runner
 /// creates `output.log` last ahead of the start: where the start fails for want of a resource
 /// it removes the log, and for any other cause it writes there the program's name and why, so
 /// a log that stands names an attempt whose command started or cannot start. The runner
@@ -194,14 +196,20 @@ pub fn run<S: AsRef<OsStr>>(
     let instruction_path = attempt.join(INSTRUCTION);
     let evidence = attempt.join(EVIDENCE);
     let output_path = attempt.join(OUTPUT);
+    // A making refused here leaves no attempt's directory, as a start refused for want of a
+    // resource does below: no command started in it, and a caller may make the run again.
+    let unmade = |error| {
+        unmake(&attempt);
+        RunError::Io(error)
+    };
     File::create_new(&instruction_path)
         .and_then(|mut file| file.write_all(instruction.as_bytes()))
-        .map_err(RunError::Io)?;
+        .map_err(unmade)?;
     let output = OpenOptions::new()
         .append(true)
         .create_new(true)
         .open(&output_path)
-        .map_err(RunError::Io)?;
+        .map_err(unmade)?;
     let spawned = output.try_clone().and_then(|stdout| {
         Command::new(program)
             .args(words)
@@ -217,7 +225,13 @@ pub fn run<S: AsRef<OsStr>>(
     });
     let mut child = match spawned {
         Ok(child) => child,
-        Err(error) => return Err(unstarted(output, &output_path, program.as_ref(), error)),
+        Err(error) => match unstarted(output, &output_path, program.as_ref(), error) {
+            RunError::Unavailable(error) => {
+                unmake(&attempt);
+                return Err(RunError::Unavailable(error));
+            }
+            error => return Err(error),
+        },
     };
     let (status, stopped) = wait_within(&mut child, limit).map_err(RunError::Lost)?;
     if stopped {
@@ -310,6 +324,15 @@ fn exited_unread(pid: Pid) -> io::Result<()> {
             Err(errno) => return Err(errno.into()),
         }
     }
+}
+
+/// Removes the files of `attempt`, whose command did not start, and the directory, by their names
+/// and with no handle, so that a want of handles leaves no more than it found where it can.
+fn unmake(attempt: &Path) {
+    for name in [INSTRUCTION, OUTPUT] {
+        let _ = fs::remove_file(attempt.join(name));
+    }
+    let _ = fs::remove_dir(attempt);
 }
 
 fn create_attempt(dir: &Path) -> io::Result<PathBuf> {
