@@ -355,6 +355,25 @@ fn a_failed_sync_fails_the_stage_and_its_next_attempt_syncs_every_level_again() 
     }
 }
 
+/// An install or an application whose evidence or its directory fails its sync: a refusal, status
+/// 3, is not run again, and a failure at 0 is (the second review round, C12). Rejects a retry.
+#[test]
+fn a_refusal_whose_evidence_fails_its_sync_is_still_a_refusal() {
+    let cases = [INSTALL, APPLY].map(|n| [(n, 0, 0), (n, 0, 1), (n, 3, 0), (n, 3, 1)]);
+    for (name, status, k) in cases.concat() {
+        let (fixture, case) = (Fixture::new("refusal"), format!("{name}, {status}, {k}"));
+        let (command, request) = (writes_evidence(status), fixture.request("result.json"));
+        recorder::start(Some(k), None);
+        let ended = run_applier(&command, &request, name, "");
+        recorder::take();
+        let Err(ActivityError::Application(failed)) = ended else {
+            panic!("{case}")
+        };
+        assert_eq!(failed.is_non_retryable(), status == 3, "{case}");
+        assert_eq!(failed.details::<Acted>().is_err(), status == 3, "{case}");
+    }
+}
+
 /// A result of `update-7` with evidence; the reply does not read the evidence.
 fn completed() -> UpdateResult {
     UpdateResult {

@@ -211,7 +211,7 @@ fn laid(name: &str, version: u64, ok: bool) -> Event {
 fn ends_of(action: &Open) -> Vec<Event> {
     let acted = [
         Acted::Completed(application()),
-        Acted::Refused(application()),
+        Acted::Refused(Some(application())),
         Acted::Failed(Some(application())),
         Acted::Failed(None),
     ];
@@ -671,7 +671,7 @@ fn timer(deadline: Deadline) -> Open {
 fn entry(ended: &Acted) -> (&'static str, Option<PathBuf>) {
     match ended {
         Acted::Completed(evidence) => ("completed", Some(evidence.clone())),
-        Acted::Refused(evidence) => ("refused", Some(evidence.clone())),
+        Acted::Refused(evidence) => ("refused", evidence.clone()),
         Acted::Failed(evidence) => ("failed", evidence.clone()),
     }
 }

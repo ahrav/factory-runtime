@@ -239,7 +239,7 @@ fn run_applier(
     };
     let evidence = failure.evidence_written.then(|| failure.evidence.clone());
     let ended = match evidence {
-        Some(evidence) if failure.status.code() == Some(REFUSED) => Acted::Refused(evidence),
+        Some(evidence) if failure.status.code() == Some(REFUSED) => Acted::Refused(Some(evidence)),
         evidence => Acted::Failed(evidence),
     };
     let refused = matches!(ended, Acted::Refused(_));
@@ -254,6 +254,7 @@ fn run_applier(
 
 /// Runs `command` for the stage and syncs the evidence it wrote, as [`run_stage`] states: the
 /// evidence of a run that passed, or the failed run, whose evidence, where it wrote some, synced.
+/// A refusal of the applier whose syncs fail stays a refusal, not run again, with no evidence.
 fn staged(
     command: &[String],
     request: &Request,
@@ -286,9 +287,14 @@ fn staged(
         Err(RunError::Failed(failure)) => {
             if failure.evidence_written {
                 if let Err(error) = sync_evidence(&failure.evidence) {
+                    let refused =
+                        matches!(stage, APPLY | INSTALL) && failure.status.code() == Some(REFUSED);
                     // The message keeps the run's own failure behind the sync's.
                     let message = format!("{error}; the run: {}", RunError::Failed(failure));
-                    return Err(ActivityError::application(ApplicationFailure::new(message)));
+                    let failed = ApplicationFailure::builder(message)
+                        .maybe_details(refused.then_some(Acted::Refused(None)))
+                        .non_retryable(refused);
+                    return Err(ActivityError::application(failed.build()));
                 }
             }
             Ok(Err(failure))

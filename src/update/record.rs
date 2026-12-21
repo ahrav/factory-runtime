@@ -57,7 +57,7 @@ const FIRST: u64 = 1;
 #[serde(rename_all = "lowercase")]
 pub enum Acted {
     Completed(PathBuf),
-    Refused(PathBuf),
+    Refused(Option<PathBuf>),
     Failed(Option<PathBuf>),
 }
 
@@ -66,7 +66,7 @@ impl Acted {
     fn entry(&self) -> (&'static str, Option<PathBuf>) {
         match self {
             Acted::Completed(evidence) => ("completed", Some(evidence.clone())),
-            Acted::Refused(evidence) => ("refused", Some(evidence.clone())),
+            Acted::Refused(evidence) => ("refused", evidence.clone()),
             Acted::Failed(evidence) => ("failed", evidence.clone()),
         }
     }
