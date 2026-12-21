@@ -8,7 +8,7 @@
 use super::*;
 
 /// The update's history as the server holds it.
-async fn history(case: &Case, id: &str) -> Vec<HistoryEvent> {
+pub(super) async fn history(case: &Case, id: &str) -> Vec<HistoryEvent> {
     case.client
         .get_workflow_handle::<DashboardUpdate>(id)
         .fetch_history(WorkflowFetchHistoryOptions::default())
@@ -17,7 +17,7 @@ async fn history(case: &Case, id: &str) -> Vec<HistoryEvent> {
         .expect("read the workflow's history")
 }
 
-fn count(events: &[HistoryEvent], kind: EventType) -> usize {
+pub(super) fn count(events: &[HistoryEvent], kind: EventType) -> usize {
     let of_kind = |event: &&HistoryEvent| event.event_type() == kind;
     events.iter().filter(of_kind).count()
 }
@@ -39,9 +39,9 @@ fn starts(events: &[HistoryEvent], activity: &str) -> Vec<(Option<i64>, Option<i
 }
 
 /// Waits until the worker has read the end of the owner's laying and the history ends on a
-/// completed task, so that the worker holds no task, then stops the worker by SIGTERM and waits
-/// for its end. The case fails where either comes behind `until`.
-async fn stop_idle_worker(case: &mut Case, id: &str, until: Instant) {
+/// completed task, so that the worker holds no task. The case fails where that comes behind
+/// `until`.
+pub(super) async fn idle(case: &Case, id: &str, until: Instant) {
     case.accepted(id, until).await;
     loop {
         let events = history(case, id).await;
@@ -53,6 +53,12 @@ async fn stop_idle_worker(case: &mut Case, id: &str, until: Instant) {
         assert!(Instant::now() < until, "the worker read no laying in time");
         tokio::time::sleep(POLL).await;
     }
+}
+
+/// Waits until the worker holds no task, by [`idle`], then stops the worker by SIGTERM and waits
+/// for its end. The case fails where either comes behind `until`.
+async fn stop_idle_worker(case: &mut Case, id: &str, until: Instant) {
+    idle(case, id, until).await;
     let mut worker = case.worker.take().expect("the case's worker");
     worker.terminate();
     let ended = worker.wait(until).await;

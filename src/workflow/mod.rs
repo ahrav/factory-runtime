@@ -57,12 +57,20 @@ pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
 /// The handle of an update that [`start`] started.
 pub type Started = WorkflowHandle<Client, <DashboardUpdate as HasWorkflowDefinition>::Run>;
 
+/// A working value: how long a worker may hold one of the update's workflow tasks before the
+/// engine times the task out and hands it out again. Behind a worker stopped or killed over a
+/// task it took, the update waits this long; the engine's default is 10 seconds. A task that a
+/// worker takes longer over, as the replay of a long history can, times out as well and is
+/// tried again.
+const TASK_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Starts the update of `request` on [`TASK_QUEUE`], under the request's id, refusing an id that
 /// ran before. It is the one start of an update: the binary's `request` and the workload of
 /// `./bench.sh` both call it, so the workload measures the start the runtime makes.
 pub async fn start(client: &Client, request: Request) -> Result<Started, WorkflowStartError> {
     let options = WorkflowStartOptions::new(TASK_QUEUE, request.id())
         .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
+        .task_timeout(TASK_TIMEOUT)
         .build();
     client
         .start_workflow(DashboardUpdate::run, request.file().clone(), options)

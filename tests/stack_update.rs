@@ -19,6 +19,8 @@ mod support;
 mod driver;
 #[path = "stack/record.rs"]
 mod record;
+#[path = "stack/signals.rs"]
+mod signals;
 
 use std::fs;
 use std::path::{Path, PathBuf};

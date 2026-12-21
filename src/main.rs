@@ -20,6 +20,13 @@ use tokio::signal::unix::{signal, Signal, SignalKind};
 /// A working value: how long `record` waits for a worker to answer its query.
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// A working value: how long a workflow task waits on the worker's own queue before the engine
+/// moves it to the task queue, where any worker takes it. Behind a killed worker, an update's
+/// next task waits this long; the SDK's default is 10 seconds. The engine's timer does not ask
+/// whether the worker lives, so a task that waits this long on a busy worker's own queue moves
+/// as well.
+const STICKY_TIMEOUT: Duration = Duration::from_secs(1);
+
 const USAGE: &str = "usage:
   factory-runtime worker --apply <command> --verify <command>
   factory-runtime request <file>
@@ -85,6 +92,7 @@ async fn worker(apply: &str, verify: &str) -> Result<ExitCode, String> {
         .register_workflow::<DashboardUpdate>()
         .map_err(|e| format!("the workflow did not register: {e}"))?
         .register_activities(Activities::new(apply, verify))
+        .sticky_queue_schedule_to_start_timeout(STICKY_TIMEOUT)
         // A named build id: without one the SDK checksums the whole executable at each start.
         .deployment_options(WorkerDeploymentOptions::from_build_id(
             env!("CARGO_PKG_VERSION").to_owned(),
