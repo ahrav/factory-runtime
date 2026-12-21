@@ -11,16 +11,15 @@ use std::time::Duration;
 
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
-use factory_runtime::update::{FormatError, Holders, Outcome, Request, UpdateResult};
-use factory_runtime::workflow::{Activities, DashboardUpdate, Transfer, Transferred, TASK_QUEUE};
+use factory_runtime::update::{modes, FormatError, Holders, Outcome, Request, UpdateResult};
+use factory_runtime::workflow::{
+    self, Activities, DashboardUpdate, Transfer, Transferred, HEARTBEAT_INTERVAL, TASK_QUEUE,
+};
 use temporalio_client::errors::{WorkflowQueryError, WorkflowUpdateError};
 use temporalio_client::tonic::Code;
 use temporalio_client::{
-    Client, WorkflowExecuteUpdateOptions, WorkflowGetResultOptions, WorkflowIdReusePolicy,
-    WorkflowQueryOptions, WorkflowSignalOptions, WorkflowStartOptions,
+    Client, WorkflowExecuteUpdateOptions, WorkflowGetResultOptions, WorkflowQueryOptions,
 };
-use temporalio_common::data_converters::RawValue;
-use temporalio_common::protos::temporal::api::common::v1::Payload;
 use temporalio_common::worker::WorkerDeploymentOptions;
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 use tokio::signal::unix::{signal, Signal, SignalKind};
@@ -39,14 +38,19 @@ const USAGE: &str = "usage:
   factory-runtime transfer --request <id> --to <name> --expect <n>
   factory-runtime record --request <id> --out <file>
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names. Each
-command of the worker is split into words at blank space and started with no shell. The applier
-runs once for each application and up to 3 times for each install of a version, and the
-verifier up to 3 times, each run for up to 60 seconds; the worker kills the process group of a
-run that reaches its 60 seconds. On SIGTERM or SIGINT the worker takes no new task, waits for its
-running activities and ends at status 0. `transfer` ends at 0 where the record took the next
-version and its holder, at 1 where the update refused it, and at 3 with no connection or no outcome in 15
-seconds. `record` writes the update's record as a worker returns it, and waits up to 15 seconds
-for one. The worker reads the holders file once,
+command of the worker is split into words at blank space and started with no shell. Each run of
+the applier or the verifier is one attempt of up to 60 seconds with a heartbeat each second and
+a heartbeat timeout of 3 seconds, and the update counts up to 3 runs of each under an authority
+version; the worker kills a run's process group where its command ends and where the run
+reaches its 60 seconds, and waits for the command's own process alone, SIGCHLD ignored or not.
+Behind an application that failed or whose end the update did not see, the verifier reads the
+target once any install that is due has run and ahead of any further application, which runs
+only behind a read that found the change absent, and not at all behind an application of
+unknown end that no install fenced. On SIGTERM, SIGINT or SIGHUP the worker takes no new task,
+waits for its running activities and ends at status 0. `transfer` ends at 0 where the record took
+the next version and its holder, at 1 where the update refused it, and at 3 with no connection or
+no outcome in 15 seconds. `record` writes the update's record as a worker returns it, and waits
+up to 15 seconds for one. The worker reads the holders file once,
 at its start, and resolves from it the address of a request that names no owner and successor.";
 
 #[tokio::main]
@@ -89,9 +93,9 @@ async fn main() -> ExitCode {
     }
 }
 
-/// Registers the workflow and its activities on the task queue and runs until SIGTERM or SIGINT
-/// reaches it. It then polls for no new task, waits for the activities it runs, each of which
-/// ends inside its attempt's timeout, reports them and ends at status 0, so a stopped worker
+/// Registers the workflow and its activities on the task queue and runs until SIGTERM, SIGINT or
+/// SIGHUP reaches it. It then polls for no new task, waits for the activities it runs, each of
+/// which ends inside its attempt's timeout, reports them and ends at status 0, so a stopped worker
 /// loses the outcome of no command it started. It reads the holders file at `holders` once,
 /// ahead of its connection, and ends above status 0 where the file cannot be read by its rules.
 /// Where the namespace is missing it ends with the worker's message: the runtime creates no
@@ -106,10 +110,15 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let client = connect().await?;
     let mut terminate = stop_signal(SignalKind::terminate())?;
     let mut interrupt = stop_signal(SignalKind::interrupt())?;
+    let mut hangup = stop_signal(SignalKind::hangup())?;
+    // A handler in place of an inherited ignore of SIGCHLD, under which the kernel would reap
+    // each command's leader ahead of the runner's wait; it stays for the process's life.
+    let _ = signal(SignalKind::child()).map_err(|e| format!("no handler of SIGCHLD: {e}"))?;
     let stop = async move {
         tokio::select! {
             _ = terminate.recv() => {}
             _ = interrupt.recv() => {}
+            _ = hangup.recv() => {}
         }
     };
     let runtime = Runtime::from_current_tokio(Default::default())
@@ -118,6 +127,8 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         .register_workflow::<DashboardUpdate>()
         .map_err(|e| format!("the workflow did not register: {e}"))?
         .register_activities(Activities::new(apply, verify, holders))
+        // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
+        .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
         // A named build id: without one the SDK checksums the whole executable at each start.
         .deployment_options(WorkerDeploymentOptions::from_build_id(
             env!("CARGO_PKG_VERSION").to_owned(),
@@ -131,7 +142,8 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     Ok(ExitCode::SUCCESS)
 }
 
-/// Takes the signal `kind` from its default, which ends the process at once.
+/// Takes the signal `kind` from the disposition the worker was started with: the default, which
+/// ends the process at once, or an ignore, as `nohup` leaves it for SIGHUP.
 fn stop_signal(kind: SignalKind) -> Result<Signal, String> {
     signal(kind).map_err(|e| format!("no handler of a stop signal: {e}"))
 }
@@ -172,11 +184,7 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         ));
     }
     let client = connect().await?;
-    let options = WorkflowStartOptions::new(TASK_QUEUE, request.id())
-        .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
-        .build();
-    let handle = client
-        .start_workflow(DashboardUpdate::run, request.file().clone(), options)
+    let handle = workflow::start(&client, request.clone())
         .await
         .map_err(|e| format!("request {} did not start: {e}", request.id()))?;
     handle
@@ -201,10 +209,12 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Outcome::Failed(stage) => {
+            let effect = result.effect.map(|e| format!(", effect {}", e.name()));
             println!(
-                "request {}: failed at {}; result {}",
+                "request {}: failed at {}{}; result {}",
                 result.id,
                 stage.name(),
+                effect.unwrap_or_default(),
                 path.display()
             );
             Ok(ExitCode::FAILURE)
@@ -216,23 +226,8 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
 /// the update of the request `id`. The server's taking it completes nothing: the record judges
 /// it, and the result's `answered_by` names whose answer counted.
 async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode, String> {
-    let mut input = serde_json::json!({ "name": name });
-    if let Some(n) = authority {
-        input["authority"] = n.into();
-    }
-    let payload = Payload {
-        metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
-        data: input.to_string().into_bytes(),
-        ..Default::default()
-    };
     let client = connect().await?;
-    client
-        .get_workflow_handle::<DashboardUpdate>(id)
-        .signal(
-            DashboardUpdate::answer,
-            RawValue::new(vec![payload]),
-            WorkflowSignalOptions::default(),
-        )
+    workflow::answer(&client, id, name.to_owned(), authority)
         .await
         .map_err(|e| format!("no answer was delivered to request {id}: {e}"))?;
     Ok(ExitCode::SUCCESS)
@@ -332,7 +327,8 @@ const TRIES: usize = 3;
 /// stays as it is, and a failed write or rename removes only the file this call created.
 /// Where a file stands at `out`, or a link to one, the new file is created owner-only and given
 /// that file's access bits ahead of the write, by [`carry`], and a link is itself replaced; where
-/// nothing stands there, the caller's umask decides. An entry that is no regular file, such as a
+/// nothing stands there, it is created at the file mode that [`modes`] gives for the request file
+/// and the text that the record `text` names. An entry that is no regular file, such as a
 /// directory or a socket, is refused. No staging name is the final name of `result`.
 fn replace(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<(), String> {
     for _ in 0..TRIES {
@@ -354,6 +350,10 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("{}: {e}", out.display())),
         Err(_) => None,
     };
+    // Where nothing stands at `out`: the request file's path and text as the record carries them.
+    let record = serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
+    let request = Path::new(record["request"]["path"].as_str().unwrap_or_default());
+    let said = record["request"]["text"].as_str();
     let (staged, mut file) = (0..)
         .find_map(|n: u64| {
             let mut staged = name.to_owned();
@@ -362,9 +362,10 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
             let staged = out.with_file_name(staged);
             let mut options = File::options();
             options.write(true).create_new(true);
-            if kept.is_some() {
-                options.mode(0o600);
-            }
+            options.mode(
+                kept.as_ref()
+                    .map_or_else(|| modes(request, said).0, |_| 0o600),
+            );
             match options.open(&staged) {
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => None,
                 created => Some(
@@ -465,32 +466,167 @@ mod tests {
     }
 
     /// Where another call's record comes to stand at `out` between this call's lookup, which saw
-    /// none, and its publication, the output keeps that first record's mode and holds one whole
-    /// record: for a first record of mode 400, owner-only and narrower than any usual umask gives,
-    /// and for one of mode 666, wider than any umask but 000 gives; with no such record, the mode
-    /// is a new file's at the umask. Rejects a rename over the record that came to stand, at this
-    /// call's umask (round 2's panel finding C6).
+    /// none, and its publication, the output keeps that first record's mode and holds this call's
+    /// record whole: for a first record of mode 400, owner-only and narrower than any usual umask
+    /// gives, and for one of mode 666, wider than any umask but 000 gives; with no such record, the
+    /// mode is that of the request file the record names, set to 640 here by hand and holding the
+    /// record's `request.text`, less the umask's bits. Rejects a rename over the record that came
+    /// to stand, at this call's umask (round 2's panel finding C6), a new file at the umask's mode
+    /// or at 600 whatever the request's (issue #83), and a lost link reported as success, which
+    /// leaves the rival's record at the output (issue #124, part 4).
     #[test]
     fn replace_keeps_the_mode_of_a_record_that_came_to_stand_after_the_lookup() {
-        let dir = std::env::temp_dir().join(format!("factory-runtime-race-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let root = base.join(format!("factory-runtime-race-{}", std::process::id()));
+        let (dir, request) = (root.join("out"), root.join("request.json"));
+        fs::create_dir(&root)
+            .and_then(|()| fs::create_dir(&dir))
+            .unwrap();
         let out = dir.join("record.json");
         fs::write(&out, "").unwrap();
         let umask = fs::metadata(&out).unwrap().mode() & 0o7777;
         fs::remove_file(&out).unwrap();
+        let said = "{\"id\": \"update-7\"}\n";
+        fs::write(&request, said).unwrap();
+        fs::set_permissions(&request, fs::Permissions::from_mode(0o640)).unwrap();
+        let text = format!(
+            "{}\n",
+            serde_json::json!({ "request": { "path": request, "text": said } })
+        );
         let found = [Some(0o400), Some(0o666), None].map(|mode| {
             RIVAL.set(mode);
-            replace(&out, OsStr::new("record.json"), Path::new(""), "{}\n").unwrap();
+            replace(&out, OsStr::new("record.json"), Path::new(""), &text).unwrap();
             let (meta, written) = (fs::metadata(&out).unwrap(), fs::read_to_string(&out));
             let count = fs::read_dir(&dir).unwrap().count();
             fs::remove_file(&out).unwrap();
             (meta.mode() & 0o7777, written.unwrap(), count)
         });
-        fs::remove_dir_all(&dir).unwrap();
-        for ((mode, written, count), first) in found.into_iter().zip([0o400, 0o666, umask]) {
+        fs::remove_dir_all(&root).unwrap();
+        for ((mode, written, count), first) in found.into_iter().zip([0o400, 0o666, umask & 0o640])
+        {
             assert_eq!(mode, first);
-            assert!(["{}\n", "another record\n"].contains(&written.as_str()));
+            assert_eq!(written, text);
             assert_eq!(count, 1, "no staging file stays");
+        }
+    }
+
+    /// A new record whose text names no request file that an absolute path reaches with the
+    /// record's `request.text` in it is its owner's alone, 600 less the umask's bits, and holds the
+    /// text whole: for a relative path to a file of the working directory, the check's script at
+    /// 755, with its own bytes as the text; a device, `/dev/null`, with an empty text; a directory;
+    /// a path to nothing; an empty regular file at 644 at an absolute path, with no text; a text
+    /// with no path; and one that is no JSON. Rejects a mode taken from the working directory's
+    /// file or from an entry that is no regular file: the script and the directory give an owner's
+    /// execute bit at umask 022 and at 077 (the panel's C5 and C32), `/dev/null` 644 at 022; and a
+    /// missing text taken for an empty file's, 644 at 022 (issue #124, decision 1).
+    #[test]
+    fn a_new_record_is_its_owners_alone_where_its_text_names_no_request_file() {
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-none-{}", std::process::id()));
+        let (empty, out) = (dir.join("empty.json"), dir.join("out/record.json"));
+        fs::create_dir(&dir)
+            .and_then(|()| fs::create_dir(dir.join("out")))
+            .and_then(|()| fs::write(&empty, ""))
+            .and_then(|()| fs::set_permissions(&empty, fs::Permissions::from_mode(0o644)))
+            .unwrap();
+        let script = fs::read_to_string("check.sh").unwrap();
+        let empty = empty.to_str().unwrap();
+        let named = [
+            ("check.sh", Some(script.as_str())),
+            ("/dev/null", Some("")),
+            ("/", Some("")),
+            ("/no/such/request.json", Some("")),
+            (empty, None),
+        ]
+        .map(|(path, text)| {
+            let mut record = serde_json::json!({ "request": { "path": path } });
+            if let Some(text) = text {
+                record["request"]["text"] = text.into();
+            }
+            format!("{record}\n")
+        });
+        let texts = named
+            .iter()
+            .map(String::as_str)
+            .chain(["{}\n", "no JSON\n"]);
+        fs::write(&out, "").unwrap();
+        let umask = fs::metadata(&out).unwrap().mode() & 0o600;
+        let found: Vec<_> = texts
+            .map(|text| {
+                fs::remove_file(&out).unwrap();
+                replace(&out, OsStr::new("record.json"), Path::new(""), text).unwrap();
+                let written = fs::read_to_string(&out).unwrap();
+                let mode = fs::metadata(&out).unwrap().mode() & 0o7777;
+                (
+                    text,
+                    written,
+                    mode,
+                    fs::read_dir(dir.join("out")).unwrap().count(),
+                )
+            })
+            .collect();
+        fs::remove_dir_all(&dir).unwrap();
+        for (text, written, mode, count) in found {
+            assert_eq!((written.as_str(), mode, count), (text, umask, 1));
+        }
+    }
+
+    /// A request file whose path comes to hold another text lends its bits to neither the older
+    /// request's new record nor its entries: with a request accepted at 600 and its path then
+    /// holding, at 644, another request of the same byte length or the accepted text with one
+    /// newline more, the older record written to a new output holds that record's bytes whole at
+    /// 600, and the older request's `Request::modes` gives 600 and 700. With the accepted text
+    /// back at the path at 644 they are 644 and 755, by hand. Rejects the bits of whatever file
+    /// stands at the path, 644 where 600 (issue #124, part 1), and a change of the record's writer
+    /// alone, which leaves `Request::modes` at 644 and 755. The umask, 022, is set in a child.
+    #[test]
+    fn a_reused_request_path_lends_its_bits_to_no_older_record_or_entry() {
+        const CHILD: &str = "FACTORY_RUNTIME_REUSED_PATH";
+        let Some(dir) = std::env::var_os(CHILD) else {
+            let base = std::path::absolute(std::env::temp_dir()).unwrap();
+            let dir = base.join(format!("factory-runtime-reused-{}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            let name = "tests::a_reused_request_path_lends_its_bits_to_no_older_record_or_entry";
+            let child = std::process::Command::new("sh")
+                .args(["-c", r#"umask 022 && exec "$@""#, "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env(CHILD, &dir)
+                .output()
+                .unwrap();
+            fs::remove_dir_all(&dir).unwrap();
+            let printed = String::from_utf8_lossy(&child.stdout);
+            assert!(child.status.success(), "{printed}");
+            assert!(printed.contains("1 passed"), "{printed}");
+            return;
+        };
+        let (dir, mode) = (Path::new(&dir), |path| {
+            fs::metadata(path).unwrap().mode() & 0o7777
+        });
+        let (path, out) = (dir.join("request.json"), dir.join("out/record.json"));
+        fs::create_dir(dir.join("out")).unwrap();
+        let accepted = r#"{"version": 0, "id": "update-7", "scope": "reports",
+            "responsibility": "board", "target": "board", "change": "Add a row",
+            "duty_deadline_seconds": 5, "deadline_seconds": 30, "result": "result.json"}"#;
+        fs::write(&path, accepted).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let older = Request::read(&path).unwrap();
+        let record = serde_json::json!({ "version": 0, "request": older.file() });
+        let record = format!("{record}\n");
+        let other = accepted.replace("update-7", "update-8");
+        let rows = [
+            (other.clone(), 0o600, (0o600, 0o700)),
+            (format!("{accepted}\n"), 0o600, (0o600, 0o700)),
+            (accepted.to_owned(), 0o644, (0o644, 0o755)),
+        ];
+        assert_eq!(other.len(), accepted.len());
+        for (text, written, modes) in rows {
+            fs::write(&path, &text).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            replace(&out, OsStr::new("record.json"), Path::new(""), &record).unwrap();
+            let found = (fs::read_to_string(&out).unwrap(), mode(&out), older.modes());
+            fs::remove_file(&out).unwrap();
+            assert_eq!(found, (record.clone(), written, modes), "{text:?}");
         }
     }
 

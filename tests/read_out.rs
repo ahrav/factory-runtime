@@ -18,7 +18,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use factory_runtime::update::record::{self, Acted, Event, Reading, Record};
+use factory_runtime::update::record::{self, Acted, Event, Read, Reading, Record};
 use factory_runtime::update::{rfc3339, Request, RequestFile};
 use factory_runtime::workflow::capped;
 
@@ -142,7 +142,8 @@ const CLOSED: &str = r#"{
       "started_at": "2027-01-01T00:00:02.000Z",
       "ended_at": "2027-01-01T00:00:03.000Z",
       "outcome": "completed",
-      "evidence": "/updates/runs/form-1/apply/attempt-1/evidence.md"
+      "evidence": "/updates/runs/form-1/apply/attempt-1/evidence.md",
+      "found": "present"
     },
     {
       "number": 2,
@@ -153,6 +154,7 @@ const CLOSED: &str = r#"{
       "ended_at": "2027-01-01T00:00:04.250Z",
       "outcome": "completed",
       "evidence": "/updates/runs/form-1/verify/attempt-1/evidence.md",
+      "found": "present",
       "revision": "4f2c"
     }
   ],
@@ -225,8 +227,9 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
         authority: None,
     };
     let course = [(laid, 1000), (answer("noor"), 1500), (answer("ada"), 2000)];
-    let step =
-        |record, (event, millis): &(Event, u64)| record::transition(record, event, at(*millis));
+    let step = |record, (event, millis): &(Event, u64)| {
+        record::task(record, vec![event.clone()], at(*millis))
+    };
     let accepted = Record::accept(request, at(0));
     let (head, _) = APPLYING
         .split_once("  \"open\": [")
@@ -243,15 +246,15 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
     let course = [
         (
             Event::Applied {
-                version: 1,
+                number: 1,
                 ended: Acted::Completed("/updates/runs/form-1/apply/attempt-1/evidence.md".into()),
             },
             3000,
         ),
         (
             Event::Verified {
-                version: 1,
-                ended: Ok(read),
+                number: 2,
+                ended: Read::Passed(read),
             },
             4250,
         ),

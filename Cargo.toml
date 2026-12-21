@@ -31,4 +31,16 @@ debug = "line-tables-only"
 # at full optimization takes its run from 135 to 99 seconds, measured on an aarch64 machine.
 [profile.dev.package.serde_json]
 opt-level = 3
+
+# The walks of tests/transitions.rs run their own code and the record's for every delivery;
+# the package built optimized keeps the plain checks' run near what it was before the walk of
+# the attempts.
+[profile.dev.package.factory-runtime]
+opt-level = 2
+
+# The end-to-end workload of ./bench.sh, which cargo test does not run.
+[[bench]]
+name = "workload"
+path = "benches/workload/main.rs"
+harness = false
 [workspace]

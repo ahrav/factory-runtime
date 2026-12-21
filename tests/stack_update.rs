@@ -10,10 +10,15 @@
 //! side by side. Each wait of a case ends at the latest moment its expectation allows, counted
 //! from the request's start by the request's own deadlines; the cases set no time bound of their
 //! own, save the 30 seconds of the README script's runs behind its first, which no request
-//! bounds, and the 10 seconds in which the script's processes end behind it, and the made delays
-//! are case 5's, ahead of its worker's start, the second that case 9's applier takes, in which
-//! the signal reaches its worker, and the two seconds that each load case gives its read-out's
-//! query to reach the server ahead of its worker's start.
+//! bounds, the 10 seconds in which the script's processes end behind it, and those that the
+//! cases of the stop (`stack/signals.rs`) name, and the made delays are case 5's, ahead of its
+//! worker's start, the second that the applier of case 9 and of the hangup case takes, in which
+//! the signal reaches its worker, those that the cases of the stop name, and the two seconds
+//! that each load case gives its read-out's query to reach the server ahead of its worker's
+//! start.
+//! The outage's case of
+//! `stack/outage.rs` is the one that runs alone, in a step of its own behind the others, since it
+//! stops for 18 seconds the cluster they share and a case beside it would fail by that outage.
 
 mod common;
 mod support;
@@ -22,14 +27,20 @@ mod support;
 mod address;
 #[path = "stack/driver.rs"]
 mod driver;
+#[path = "stack/effect.rs"]
+mod effect;
 #[path = "stack/load.rs"]
 mod load;
+#[path = "stack/outage.rs"]
+mod outage;
 #[path = "stack/power.rs"]
 mod power;
 #[path = "stack/record.rs"]
 mod record;
 #[path = "stack/refusal.rs"]
 mod refusal;
+#[path = "stack/signals.rs"]
+mod signals;
 #[path = "stack/transfer.rs"]
 mod transfer;
 
@@ -39,7 +50,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
 use common::{example, tree, TempDir};
-use factory_runtime::update::{Outcome, Request, RequestFile, Stage, UpdateResult};
+use factory_runtime::update::{Effect, Outcome, Request, RequestFile, Stage, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
 use rustix::process::{
     kill_process, kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions,
@@ -77,7 +88,10 @@ impl Process {
             .append(true)
             .open(dir.join(format!("{name}.log")))
             .expect("open a log");
-        let child = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+        // Each process starts at umask 022, whatever the caller's.
+        let child = Command::new("sh")
+            .args(["-c", "umask 022; exec \"$0\" \"$@\""])
+            .arg(env!("CARGO_BIN_EXE_factory-runtime"))
             .current_dir(dir)
             .env("TEMPORAL_NAMESPACE", namespace)
             .args(args)
@@ -92,10 +106,15 @@ impl Process {
         }
     }
 
+    /// Sends the process `signal`.
+    fn signal(&self, signal: Signal) {
+        kill_process(Pid::from_child(&self.child), signal)
+            .unwrap_or_else(|e| panic!("signal {}: {e}", self.name));
+    }
+
     /// Sends the process SIGTERM, the signal a supervisor stops it by.
     fn terminate(&self) {
-        kill_process(Pid::from_child(&self.child), Signal::TERM)
-            .unwrap_or_else(|e| panic!("signal {}: {e}", self.name));
+        self.signal(Signal::TERM);
     }
 
     /// Waits for the process to end, and fails the case where it has not ended at `until`.
@@ -476,6 +495,30 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     );
 }
 
+/// A request whose file its owner keeps at mode 600, on a worker and a `record` that both run at
+/// umask 022: the owner's instruction with its two directories, and a record written where none
+/// stood, take the request file's bits, by hand 600 for a file and 700 for a directory. Rejects
+/// an assignment or a new record left at the umask's mode, 644 and 755 there (issue #83).
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_owner_only_request_leaves_an_owner_only_assignment_and_record() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let id = "owner-only";
+    let mut case = Case::without_worker(Some(&request(id, 20, 120)), None).await;
+    let kept = fs::Permissions::from_mode(0o600);
+    fs::set_permissions(case.path("request.json"), kept).expect("keep the request");
+    case.start_worker();
+    let (_request, started, _) = case.request();
+    let until = started + case.deadlines().1;
+    let laid = "assignments/ada/owner-only.md";
+    case.wait_for(laid, until).await;
+    let (status, _) = case.record(id, "record.json", until).await;
+    assert!(status.success(), "record ended with {status}");
+    let mode = |name: &str| fs::metadata(case.path(name)).expect(name).mode() & 0o777;
+    let modes = ["assignments", "assignments/ada", laid, "record.json"].map(mode);
+    assert_eq!(modes, [0o700, 0o700, 0o600, 0o600]);
+}
+
 /// Case 2, the lead stopped ahead of its answer: nobody answers in the owner's name by the
 /// duty's deadline, and the successor's answer ahead of it changes nothing. The successor's
 /// instruction stands behind the duty's deadline, where the target holds the handoff's version
@@ -595,9 +638,15 @@ echo started >> applications.log
 exit 1
 ";
 
+/// An applier that fails: each failed application is followed by a read of the target, which
+/// finds the change absent and alone lets a further application start, and the update fails at
+/// `application` with `effect` `absent` and the evidence of that read. The record's entries are
+/// pairs, each a failed application with a read that found the change absent directly behind
+/// it, and `request` prints the failed stage with the effect. Rejects a retry with no read, a
+/// failed result that says nothing of the target, and a `request` that prints no effect.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
-async fn a_failed_application_fails_the_update_with_one_application_started() {
+async fn a_failed_application_fails_the_update_with_the_change_read_absent() {
     let id = "failed-application";
     let case = Case::new(Some(&request(id, 20, 120)), Some(FAILING_APPLIER)).await;
     let (_, deadline) = case.deadlines();
@@ -610,18 +659,34 @@ async fn a_failed_application_fails_the_update_with_one_application_started() {
     let status = request.wait(until).await;
 
     assert!(!status.success(), "request ended with {status}");
+    let said = fs::read_to_string(case.path("request.log")).expect("read what request printed");
+    let line = format!("request {id}: failed at application, effect absent; result ");
+    assert!(said.starts_with(&line), "{said}");
     assert_eq!(case.dashboard(), DASHBOARD);
     let started_runs =
         fs::read_to_string(case.path("applications.log")).expect("read the applier's runs");
-    assert_eq!(
-        started_runs, "started\n",
-        "the applier started more than once"
-    );
-    assert!(!case.path("runs/failed-application/verify").exists());
+    let closed = record::read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let entries = closed["actions"].as_array().expect("the actions");
+    let applications = entries.iter().filter(|a| a["kind"] == "apply").count();
+    assert_eq!(started_runs, "started\n".repeat(applications), "{closed}");
+    assert!(!entries.is_empty() && entries.len() % 2 == 0, "{closed}");
+    for pair in entries.chunks(2) {
+        let read = [
+            &pair[0]["kind"],
+            &pair[0]["outcome"],
+            &pair[1]["kind"],
+            &pair[1]["found"],
+        ];
+        assert_eq!(read, ["apply", "failed", "verify", "absent"], "{closed}");
+    }
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Failed(Stage::Application));
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
-    assert_eq!(result.evidence, None);
+    assert_eq!(result.effect, Some(Effect::Absent));
+    let evidence = result.evidence.expect("the read's evidence");
+    assert!(evidence.starts_with(case.path("runs/failed-application/verify")));
+    let read = fs::read_to_string(&evidence).expect("read the read's evidence");
+    assert!(read.contains("- found: absent\n"), "{read}");
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
 }
 
@@ -631,9 +696,10 @@ exit 3
 ";
 
 /// What a failing applier prints stays in its attempt's directory (issue #81): the marker stands
-/// in the attempt's `output.log`, the applier's failure in the update's history is the exit
-/// status with that log's path, written out by hand here, and no event of the history holds the
-/// marker. The history is read as its events' debug text, which shows each string of an event
+/// in each attempt's `output.log`, each of the applier's three failures in the update's history
+/// is the exit status with that attempt's log's path, and each read behind it the verifier's
+/// status with its own log's path, written out by hand here, and no event of the history holds
+/// the marker. The history is read as its events' debug text, which shows each string of an event
 /// whole and a payload's bytes in base64. Rejects an activity whose message carries the last
 /// lines of its command's output.
 #[tokio::test]
@@ -650,9 +716,15 @@ async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
     assert!(case.answer(id, "ada", until).await.success());
     assert!(!request.wait(until).await.success());
 
-    let log = case.path("runs/talking-applier/apply/attempt-1/output.log");
-    let printed = fs::read_to_string(&log).expect("read the attempt's log");
-    assert_eq!(printed, "a-marker-of-the-appliers-output\n");
+    let runs = case.path("runs/talking-applier");
+    let logs = [1, 2, 3].map(|n| {
+        let log = |stage| runs.join(format!("{stage}/attempt-{n}/output.log"));
+        (log("apply"), log("verify"))
+    });
+    for (log, _) in &logs {
+        let printed = fs::read_to_string(log).expect("read the attempt's log");
+        assert_eq!(printed, "a-marker-of-the-appliers-output\n");
+    }
     let events = case
         .client
         .get_workflow_handle::<DashboardUpdate>(id)
@@ -668,8 +740,17 @@ async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
     };
     let failures: Vec<String> = events.iter().filter_map(failed).collect();
     let end = "the process ended with exit status: 3 and wrote no evidence";
-    let expected = format!("{end}; its output stands in {}", log.display());
-    assert_eq!(failures, [expected]);
+    let read = "the process ended with exit status: 1";
+    let expected: Vec<String> = logs
+        .iter()
+        .flat_map(|(applied, verified)| {
+            [
+                format!("{end}; its output stands in {}", applied.display()),
+                format!("{read}; its output stands in {}", verified.display()),
+            ]
+        })
+        .collect();
+    assert_eq!(failures, expected);
     let history = format!("{events:?}");
     assert!(
         !history.contains("a-marker"),
@@ -836,21 +917,17 @@ sleep 1
 exec sh apply.sh \"$1\" \"$2\"
 ";
 
-/// Case 9, a worker stopped over an open application: SIGTERM reaches the worker while its
-/// applier runs. The worker ends at status 0 behind the application, with the target changed, and
-/// a second worker carries the update to `completed` on the one application. Rejects a worker
-/// that ends at the signal, which loses the application's outcome: the update then fails at
-/// `application` behind a target that the applier, left running, has changed.
-#[tokio::test]
-#[ignore = "needs the stack that ./check.sh starts"]
-async fn a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update_completes() {
-    let id = "stopped-worker";
+/// A stop of the worker over an open application: `signal` reaches the worker of the request
+/// `id` while its applier runs. The worker ends at status 0 behind the application, with the
+/// target changed, and a second worker carries the update to `completed` on the one
+/// application.
+async fn a_stop_over_an_open_application(id: &str, signal: Signal) {
     let mut case = Case::new(Some(&request(id, 20, 120)), Some(SLOW_APPLIER)).await;
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;
 
-    case.wait_for("assignments/ada/stopped-worker.md", until)
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
     assert!(case.answer(id, "ada", until).await.success());
     case.wait_for("applications.log", until).await;
@@ -860,7 +937,7 @@ async fn a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update
         "the application ended ahead of the signal"
     );
     let mut worker = case.worker.take().expect("the case's worker");
-    worker.terminate();
+    worker.signal(signal);
     let ended = worker.wait(until).await;
 
     assert!(
@@ -888,6 +965,17 @@ async fn a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update
     assert_eq!(result.outcome, Outcome::Completed);
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+}
+
+/// Case 9, a worker stopped over an open application: SIGTERM reaches the worker while its
+/// applier runs. The worker ends at status 0 behind the application, with the target changed, and
+/// a second worker carries the update to `completed` on the one application. Rejects a worker
+/// that ends at the signal, which loses the application's outcome: the update then fails at
+/// `application` behind a target that the applier, left running, has changed.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update_completes() {
+    a_stop_over_an_open_application("stopped-worker", Signal::TERM).await;
 }
 
 /// A refused request file fails the update ahead of every activity: a client of the case's own

@@ -141,8 +141,9 @@ async fn a_read_out_on_the_first_task_beside_a_waiting_answer_leaves_the_update_
 /// 106,000 quote characters wait ahead of the owner's: that task's completion holds an answer
 /// some 9,000 bytes under the cap, two commands of the request's size and the transfer's
 /// messages. The read is given with the transfer's version 2, the transfer ends at 0,
-/// and the update completes behind `kai`'s answer under version 2: the owner's application, open
-/// at the transfer, ends `unknown`, and the new holder is assigned anew (the parent's D4). Rejects
+/// and the update completes behind `kai`'s answer under version 2: the owner's answer and the
+/// transfer stand in one task, so no application starts under version 1, the transfer's version
+/// is installed, and the new holder is assigned anew (the parent's D4). Rejects
 /// a read refused, or an update ended, by the transfer in its task, and a read answered ahead of
 /// that transfer.
 #[tokio::test]

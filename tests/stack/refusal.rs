@@ -49,9 +49,11 @@ fn written_at(path: &Path) -> SystemTime {
 /// to `kai`. The record holds the late attempt `unknown` at once; `kai`'s instruction stands
 /// only behind the install's return, with the target holding version 2; the late attempt is
 /// refused at the target, with its evidence in its own attempt directory, leaves the dashboard
-/// as it was, and stays `unknown` behind its end; `kai`'s answer completes the update with the
-/// change once and one result. Rejects a version the target learns from the successor's first
-/// action, which admits the late write, and a late completion that is counted.
+/// as it was, and stays `unknown` behind its end; behind the install's return the target is
+/// read ahead of any application under version 2, and finds the change absent; `kai`'s answer
+/// completes the update with the change once and one result. Rejects a version the target
+/// learns from the successor's first action, which admits the late write, a late completion
+/// that is counted, and an application behind the late attempt with no read.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_former_holders_late_action_is_refused_at_the_target() {
@@ -88,7 +90,7 @@ async fn a_former_holders_late_action_is_refused_at_the_target() {
     assert_eq!(held["state"], "held");
     assert!(held["versions"][1]["installed_at"].is_string(), "{held}");
     let taken = [("apply", 1, "unknown"), ("install", 2, "completed")];
-    assert_eq!(actions(&held), taken);
+    assert!(actions(&held).starts_with(&taken), "{held}");
     let install = held["actions"][1]["evidence"]
         .as_str()
         .expect("the install's evidence");
@@ -99,8 +101,9 @@ async fn a_former_holders_late_action_is_refused_at_the_target() {
     );
 
     // The late attempt's end stands in the history once its process has ended, its evidence
-    // whole.
-    case.reached(id, EventType::ActivityTaskFailed, 1, until)
+    // whole: the read behind the install fails first, finding the change absent, and the late
+    // attempt's refusal second.
+    case.reached(id, EventType::ActivityTaskFailed, 2, until)
         .await;
     let evidence = fs::read_to_string(case.path(&format!("{late}/evidence.md"))).unwrap();
     for item in ["- stated: 1\n", "- stored: 2\n"] {
@@ -120,12 +123,14 @@ async fn a_former_holders_late_action_is_refused_at_the_target() {
     assert_eq!(result.outcome, Outcome::Completed);
     assert_eq!(result.answered_by.as_deref(), Some("kai"));
     let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
-    let completed = [("apply", 2, "completed"), ("verify", 2, "completed")];
+    let read = ("verify", 2, "failed");
+    let completed = [read, ("apply", 2, "completed"), ("verify", 2, "completed")];
     assert_eq!(
         actions(&closed),
         [&taken[..], &completed].concat(),
-        "the late end counted"
+        "the late end counted, or no read came ahead of the application"
     );
+    assert_eq!(closed["actions"][0]["found"], "absent", "{closed}");
     assert!(case
         .path(&format!("runs/{id}/apply/attempt-2/evidence.md"))
         .is_file());
@@ -146,7 +151,8 @@ pub(super) fn expired_authority_is_refused(case: &Case, id: &str) {
     let command = [PathBuf::from("sh"), case.path("apply.sh")];
     let instruction = applier_instruction(&request, 1);
     let limit = Duration::from_secs(60);
-    match run(&command, &instruction, &case.path("former-holder"), limit) {
+    let stage = case.path("former-holder");
+    match run(&command, &instruction, &stage, limit, request.modes()) {
         Err(RunError::Failed(failure)) => assert_eq!(failure.status.code(), Some(3)),
         other => panic!("the former version's application was not refused: {other:?}"),
     }
@@ -196,8 +202,9 @@ exit 1
 
 /// An install that fails to its attempts' end fails the update at the original deadline (the
 /// parent's D4): `transfer` moves the duty to the successor, so that the duty's deadline hands
-/// nothing on, and the install of version 2 fails at each attempt. Its entry ends `failed` and
-/// the version states no return of its install; no instruction is laid for the successor and
+/// nothing on, and the install of version 2 fails at each attempt. Each of its 3 entries, one an
+/// attempt (D5), ends `failed` and the version states no return of its install; no instruction
+/// is laid for the successor and
 /// the target stores nothing; and the update fails at its assignment no earlier than the
 /// request's deadline, with the dashboard as it was. Rejects a driver or a record that takes a
 /// failed install as returned, which lays the successor's instruction over a target that never
@@ -227,7 +234,7 @@ async fn an_install_that_fails_to_its_attempts_end_fails_the_update_at_the_origi
         "an instruction was laid under a version the target never took"
     );
     let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
-    assert_eq!(actions(&closed), [("install", 2, "failed")]);
+    assert_eq!(actions(&closed), [("install", 2, "failed"); 3]);
     assert!(closed["versions"][1]["installed_at"].is_null(), "{closed}");
     assert_eq!(case.dashboard(), DASHBOARD);
     assert_eq!(case.stored(id), None);
