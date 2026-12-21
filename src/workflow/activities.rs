@@ -466,10 +466,12 @@ mod tests {
     /// A standing instruction is replaced only where its bytes are this request's own for this
     /// holder at the lower version they state: the owner's own, laid before the duty went to
     /// another holder and back, is replaced; another request's of the same id that states a
-    /// lower version, and a file that states a higher one, stay and the laying is refused (panel
+    /// lower version, a file that states a higher one, and the request's own of a higher version,
+    /// which a late laying of a lower one meets, stay and the laying is refused (panel
     /// finding C22), which fails the assignment where the record is still at this version, as
     /// `tests/transitions.rs` holds for a laying that fails. Rejects the base's laying, which
-    /// judged a standing file by its stated version alone, and one that keeps every lower file.
+    /// judged a standing file by its stated version alone, one that keeps every lower file, and
+    /// one that replaces its own instruction of any other version.
     #[test]
     fn lay_replaces_its_own_earlier_instruction_alone() {
         let dir = std::env::temp_dir().join(format!("factory-runtime-ver-{}", std::process::id()));
@@ -484,10 +486,12 @@ mod tests {
         let lower = lay(&path, &own, 3).map_err(|e| (e, fs::read_to_string(&path).unwrap()));
         fs::write(&path, other(5)).unwrap();
         let higher = lay(&path, &own, 3).map_err(|e| (e, fs::read_to_string(&path).unwrap()));
+        fs::write(&path, own(5)).unwrap();
+        let later = lay(&path, &own, 3).map_err(|e| (e, fs::read_to_string(&path).unwrap()));
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(back.unwrap(), own(3), "the owner's own earlier instruction");
-        for (laid, kept) in [(lower, other(1)), (higher, other(5))] {
-            let (refused, standing) = laid.expect_err("another request's instruction stands");
+        for (laid, kept) in [(lower, other(1)), (higher, other(5)), (later, own(5))] {
+            let (refused, standing) = laid.expect_err("no earlier instruction of its own stands");
             assert!(matches!(refused, FormatError::Stands { .. }), "{refused:?}");
             assert_eq!(standing, kept);
         }

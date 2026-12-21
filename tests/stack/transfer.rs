@@ -53,7 +53,7 @@ impl Case {
         fs::read_to_string(self.path(&format!("transfer-{to}.log"))).expect("read the log")
     }
 
-    async fn history(&self, id: &str) -> Vec<HistoryEvent> {
+    pub(super) async fn history(&self, id: &str) -> Vec<HistoryEvent> {
         self.client
             .get_workflow_handle::<DashboardUpdate>(id)
             .fetch_history(WorkflowFetchHistoryOptions::default())
@@ -116,7 +116,8 @@ fn owned(entries: &[(u64, &str, &str)]) -> Vec<(u64, String, String)> {
         .collect()
 }
 
-/// The one made delay of group 2: the transfers reach the server this long ahead of the worker.
+/// The made delay of group 2, and of a laying's end in one task with a transfer: the transfers
+/// reach the server this long ahead of the worker.
 const AHEAD: Duration = Duration::from_secs(2);
 
 /// Group 2, competing owners: two `transfer` commands that expect version 1, to two names,
@@ -347,7 +348,9 @@ fn time_of(event: &HistoryEvent) -> SystemTime {
 /// and a second worker starts, whose first task holds a transfer to `kai` that expects the first
 /// version. It returns the transfer's status with the record behind the task, or none where the
 /// history does not show the timer's firing and the messages in that one task, which it
-/// reports: such a run does not count.
+/// reports: such a run does not count. A transfer that ends with no outcome, or one that expects
+/// the handoff's version and is refused, is no arrangement that was not shown: the case fails
+/// on it.
 async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<(i32, Value)> {
     let (duty, deadline) = case.deadlines();
     case.instruction(id, "ada", far).await;
@@ -378,6 +381,9 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<(
     case.sleep_behind_start(id, due, far).await;
     case.start_worker();
     let (status, answered_at) = ended(&mut transfer, far).await;
+    // No outcome in the call timeout is no arrangement: the task waits the sticky queue's 10
+    // seconds at most, inside that timeout's 15.
+    assert_ne!(status.code(), Some(3), "{}", case.said("kai"));
 
     let events = case.history(id).await;
     let ends: Vec<usize> = (0..events.len())
@@ -403,6 +409,12 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<(
             taken(EventType::WorkflowExecutionUpdateAccepted)
         };
     if !shown {
+        // A task at or behind the duty's deadline takes this transfer however the history splits.
+        assert!(
+            way != Way::Behind || status.success(),
+            "the transfer ended with {status}: {}",
+            case.said("kai")
+        );
         eprintln!("{id}: the history does not show the messages and the timer in one task");
         return None;
     }
@@ -419,7 +431,10 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<(
 /// Group 5 (a) to (c): the task reads the duty's deadline first, so the duty stands at version 2
 /// with the successor by the cause `deadline`, the successor's instruction states version 2,
 /// and the transfer that expects 1 ends at 1 with the standing version; where the owner's answer
-/// stands in the task, it is `refused`, whichever message was sent first.
+/// stands in the task, it is `refused`, whichever message was sent first, and the transfer,
+/// refused at the door behind it, leaves no event. Where the handler refused the transfer by
+/// value, that refusal is its update's outcome, and the same name under the standing version is
+/// another update, which is taken.
 async fn one_task_hands_the_duty_on(id: &str, way: Way) {
     let mut case = Case::new(Some(&request(id, 4, 40)), None).await;
     let (_, deadline) = case.deadlines();
@@ -437,11 +452,22 @@ async fn one_task_hands_the_duty_on(id: &str, way: Way) {
     assert!(instruction.contains("- authority: 2\n"), "{instruction}");
     if way != Way::Duty {
         assert_eq!(answers(&out), [("ada".to_owned(), "refused".to_owned())]);
+        let accepted = EventType::WorkflowExecutionUpdateAccepted;
+        let events = case.history(id).await;
+        assert!(
+            events.iter().all(|e| e.event_type() != accepted),
+            "the transfer passed the door"
+        );
+    } else {
+        let status = case.transfer(id, "kai", 2).wait(far).await;
+        assert!(status.success(), "{}", case.said("kai"));
+        assert!(case.said("kai").contains("version 3, held by kai"));
     }
 }
 
 /// Group 5 (a). Rejects an answer taken ahead of a due handoff: the owner's answer then counts
-/// and the duty stays at version 1.
+/// and the duty stays at version 1. Rejects a transfer with no validator, which the handler
+/// refuses by value: its update then stands accepted in the history.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn one_task_with_the_answer_sent_first_the_transfer_and_the_duty_timer() {
@@ -456,7 +482,8 @@ async fn one_task_with_the_transfer_sent_first_the_answer_and_the_duty_timer() {
     one_task_hands_the_duty_on("task-transfer-first", Way::TransferFirst).await;
 }
 
-/// Group 5 (c). Rejects a handler that compares no version: the duty then moves twice.
+/// Group 5 (c). Rejects a handler that compares no version: the duty then moves twice. Rejects
+/// an update id made of the name alone: the second command then returns the first one's refusal.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn one_task_with_a_transfer_and_the_duty_timer() {
@@ -568,8 +595,10 @@ async fn a_transfer_behind_the_handoff_keeps_the_requests_deadline() {
 
 /// A transfer while no worker runs ends at 3 once its call timeout of 15 seconds passes with no
 /// outcome. Behind a worker's start the same command again ends at 0, and the record holds the
-/// version it raised, once. Rejects a transfer that reports an outcome it did not have, and an
-/// update id that the same command does not repeat.
+/// version it raised, once. A transfer that expects version 0 is then refused with the standing
+/// version, as any other, and no workflow task fails. Rejects a transfer that reports an outcome
+/// it did not have, an update id that the same command does not repeat, and a compare that fails
+/// the task of a well-formed transfer at the least version a caller can state.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_transfer_with_no_outcome_ends_at_3_and_the_same_command_settles_it() {
@@ -588,6 +617,11 @@ async fn a_transfer_with_no_outcome_ends_at_3_and_the_same_command_settles_it() 
     let out = read_out(&case, id, |out| out["holder"] == "kai", until).await;
     let taken = owned(&[(1, "ada", "accepted"), (2, "kai", "transfer")]);
     assert_eq!(versions(&out), taken);
+    let least = case.transfer(id, "rue", 0).wait(until).await;
+    assert_eq!(least.code(), Some(1), "{}", case.said("rue"));
+    let standing = "expected version 0, the duty stands at version 2";
+    assert!(case.said("rue").contains(standing), "{}", case.said("rue"));
+    assert_eq!(failed_tasks(&case.history(id).await), 0);
 }
 
 /// How many workflow tasks failed, which a replay that departs from the history, a panic in the
@@ -598,9 +632,10 @@ fn failed_tasks(events: &[HistoryEvent]) -> usize {
 }
 
 impl Case {
-    /// Sends the update `id` one signal of the name `answer` whose input is the text `input` in
-    /// the payload encoding `encoding`, as a client other than the `answer` command sends it.
-    async fn signal_answer_with(&self, id: &str, encoding: &str, input: &str) {
+    /// Sends the update `id` one signal of the name `answer` whose input holds a payload for each
+    /// of `payloads`, its text in its payload encoding, as a client other than the `answer`
+    /// command sends it.
+    async fn signal_answer_with(&self, id: &str, payloads: &[(&str, &str)]) {
         use temporalio_client::grpc::WorkflowService;
         use temporalio_client::tonic;
         use temporalio_common::protos::temporal::api::common::v1::{
@@ -608,7 +643,7 @@ impl Case {
         };
         use temporalio_common::protos::temporal::api::workflowservice::v1::SignalWorkflowExecutionRequest;
 
-        let payload = Payload {
+        let payload = |(encoding, input): &(&str, &str)| Payload {
             metadata: [("encoding".to_owned(), encoding.as_bytes().to_vec())].into(),
             data: input.as_bytes().to_vec(),
             ..Default::default()
@@ -621,10 +656,10 @@ impl Case {
             }),
             signal_name: "answer".to_owned(),
             input: Some(Payloads {
-                payloads: vec![payload],
+                payloads: payloads.iter().map(payload).collect(),
             }),
             identity: "a client other than the answer command".to_owned(),
-            request_id: format!("{id}-{input}"),
+            request_id: format!("{id}-{payloads:?}"),
             ..Default::default()
         };
         self.client
@@ -635,12 +670,15 @@ impl Case {
     }
 }
 
-/// A message of the earlier form, an answer that is a name alone, and a payload that is no JSON,
-/// reach the update from a client other than the `answer` command. Neither is an answer of the
-/// present form: the record keeps an entry in nobody's name for each, `refused` with its reason,
-/// and no workflow task fails; as nobody answers again, the update fails at its assignment at the
-/// request's deadline. Rejects an answer's input that fails to decode, which fails the task that
-/// takes it and every task behind it, so the update writes no result.
+/// A message of the earlier form, an answer that is a name alone, a payload that is no JSON,
+/// an object of the present form in a payload of another encoding, and two such objects in one
+/// input reach the update from a client other than the `answer` command. None is an answer of
+/// the present form: the record keeps an entry in nobody's name for each, `refused` with its
+/// reason, and no workflow task fails; as nobody answers again, the update fails at its
+/// assignment at the request's deadline. Rejects an answer's input that fails to decode, which
+/// fails the task that takes it and every task behind it, so the update writes no result, and an
+/// answer read from a payload of any encoding or from the first of several, which counts in the
+/// owner's name.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_message_of_the_earlier_form_is_refused_and_fails_no_task() {
@@ -651,16 +689,25 @@ async fn a_message_of_the_earlier_form_is_refused_and_fails_no_task() {
     let until = started + deadline;
 
     case.instruction(id, "ada", until).await;
-    case.signal_answer_with(id, "json/plain", "\"ada\"").await;
-    case.signal_answer_with(id, "binary/plain", "ada").await;
-    let read = |out: &Value| answers(out).len() == 2;
+    let object = r#"{"name": "ada"}"#;
+    let inputs: [&[(&str, &str)]; 4] = [
+        &[("json/plain", "\"ada\"")],
+        &[("binary/plain", "ada")],
+        &[("binary/plain", object)],
+        &[("json/plain", object), ("json/plain", object)],
+    ];
+    for payloads in inputs {
+        case.signal_answer_with(id, payloads).await;
+    }
+    let read = |out: &Value| answers(out).len() == inputs.len();
     let out = read_out(&case, id, read, until).await;
     let nobody = ("-".to_owned(), "refused".to_owned());
-    assert_eq!(answers(&out), [nobody.clone(), nobody]);
+    assert_eq!(answers(&out), vec![nobody; inputs.len()]);
     let reason =
         "the answer is no object with a string name and an optional whole-number authority";
-    assert_eq!(out["answers"][0]["reason"], reason);
-    assert_eq!(out["answers"][1]["reason"], reason);
+    for answer in 0..inputs.len() {
+        assert_eq!(out["answers"][answer]["reason"], reason);
+    }
     let status = request.wait(until + duty).await;
 
     assert!(!status.success(), "request ended with {status}");
@@ -930,7 +977,12 @@ async fn laying_in_one_task_with(id: &str, beside: Beside) -> (Case, Value, Opti
             case.answer_as(id, "ada", 1, until).await;
             None
         }
-        Beside::Transfer => Some(case.transfer(id, "kai", 1)),
+        Beside::Transfer => {
+            let transfer = case.transfer(id, "kai", 1);
+            // The transfer reaches the server ahead of the worker that takes the laying's end.
+            tokio::time::sleep(AHEAD).await;
+            Some(transfer)
+        }
     };
     let workflows = Part::start(&case.namespace, None);
     case.reached(id, EventType::WorkflowTaskCompleted, 2, until)

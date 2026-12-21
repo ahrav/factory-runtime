@@ -35,9 +35,10 @@ const FIELDS: [&str; 14] = [
 ];
 
 /// Reads the record of `id` into `record.json` until `ready` holds of it, then once more into
-/// `again.json`, and returns the read-out, which the second read gives byte for byte, as no
-/// event reaches the update between the two ahead of `until`. The file's fields stand each on a
-/// line of its own in the table's order. The case fails where `ready` does not hold at `until`.
+/// `again.json`, and returns the read-out, which the second read gives byte for byte where the
+/// history holds as many events behind the two as ahead of them: an event that reached the
+/// update between the two sends both again. The file's fields stand each on a line of its own in
+/// the table's order. The case fails where `ready` does not hold at `until`.
 pub(super) async fn read_out(
     case: &Case,
     id: &str,
@@ -45,6 +46,7 @@ pub(super) async fn read_out(
     until: Instant,
 ) -> Value {
     loop {
+        let events = case.history(id).await.len();
         let (status, bytes) = case.record(id, "record.json", until).await;
         assert!(status.success(), "record ended with {status}");
         let bytes = bytes.expect("the record's file stands");
@@ -68,11 +70,13 @@ pub(super) async fn read_out(
                 "the second read-out came behind {until:?}"
             );
             let again = again.expect("the second read-out's file stands");
-            assert_eq!(
-                again, bytes,
-                "two read-outs with no event between them differ"
-            );
-            return out;
+            if case.history(id).await.len() == events {
+                assert_eq!(
+                    again, bytes,
+                    "two read-outs with no event between them differ"
+                );
+                return out;
+            }
         }
         assert!(
             Instant::now() < until,
