@@ -11,7 +11,8 @@
 //! `successor` than the request's, an awaited answer whose entries give another stage, a holder
 //! outside the request's two names, a version the acceptance does not make, an action whose end
 //! and end moment disagree, and an action that reads `unknown`. Rejects a read-in that takes a
-//! derived field on trust, and a comparison that is not byte for byte. The walk of
+//! derived field on trust, and a comparison that is not byte for byte. Thirteen kinds of text that
+//! no history writes are read in today, and the case lists them. The walk of
 //! `tests/transitions.rs` holds the round trip at every record it reaches.
 //!
 //! Group 2, whole or refused (P2): a whole set passes, and `next` changes none of its files; a
@@ -823,5 +824,126 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
     ] {
         let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
         assert_eq!(read.read_out(), text);
+    }
+}
+
+/// `text` with its first `from` made `to`; the text holds `from`, so the edit is no empty one.
+fn edited(text: &str, from: &str, to: &str) -> String {
+    assert!(text.contains(from), "the text holds {from:?}");
+    text.replacen(from, to, 1)
+}
+
+/// Group 1, the limit of the read-in: thirteen kinds of text that no history of the transition
+/// function writes are read in today, since the read-out writes each back as read and the one
+/// comparison holds it to nothing; what holds a record against such an edit is the manifest's
+/// digest. The three that keep the application open are outside a safe pause, and `next`
+/// refuses them. A change that refuses one of these kinds takes it out of this list on purpose.
+#[test]
+fn the_read_in_takes_thirteen_kinds_of_text_that_no_history_writes() {
+    let open = list("open", &[REQUEST_TIMER, APPLY]);
+    let laid = list("instructions", &[ADA_LAID]);
+    let actions = |entries: &[&str]| list("actions", entries);
+    let held = |rest: &[String]| {
+        text(
+            "held",
+            "ada",
+            &[&[open.clone(), laid.clone()], rest].concat(),
+        )
+    };
+    let closed = [laid.clone(), actions(&[APPLIED]), FAILED_ASSIGNMENT.into()];
+    let (verified, awaiting) = (verified(), awaiting());
+    let acting = "\"holder\": \"ada\",\n      \"version\": 1,\n      \"started_at\"";
+    let evidence = "apply/attempt-1/evidence.md\"\n";
+    let answered = "\"at\": \"2026-01-01T00:00:02.000Z\",\n      \"verdict\": \"counted\"";
+    let kinds = [
+        (
+            "an open application with no action entry",
+            held(&[ADA_COUNTED.into()]),
+            false,
+        ),
+        (
+            "an open application with no counted answer",
+            held(&[actions(&[APPLY_OPEN])]),
+            false,
+        ),
+        (
+            "an open application whose entry ended",
+            held(&[ADA_COUNTED.into(), actions(&[APPLIED])]),
+            false,
+        ),
+        (
+            "a duty closed at assignment with an ended application",
+            text("closed", "ada", &closed),
+            true,
+        ),
+        (
+            "an action's number other than its place",
+            edited(&verified, "\"number\": 1", "\"number\": 5"),
+            true,
+        ),
+        (
+            "an action's holder outside the request's names",
+            edited(&verified, acting, &acting.replace("ada", "zed")),
+            true,
+        ),
+        (
+            "an action's version that versions does not give",
+            edited(&verified, acting, &acting.replace("1", "9")),
+            true,
+        ),
+        (
+            "an application that states a revision",
+            edited(
+                &verified,
+                evidence,
+                "apply/attempt-1/evidence.md\",\n      \"revision\": \"77\"\n",
+            ),
+            true,
+        ),
+        (
+            "two verifications and no application",
+            edited(&verified, "\"kind\": \"apply\"", "\"kind\": \"verify\""),
+            true,
+        ),
+        (
+            "an instruction's file other than the request's",
+            edited(
+                &awaiting,
+                "\"file\": \"/updates/assignments/ada/",
+                "\"file\": \"/elsewhere/ada/",
+            ),
+            true,
+        ),
+        (
+            "an instruction's version that versions does not give",
+            edited(
+                &awaiting,
+                "\"to\": \"ada\",\n      \"version\": 1",
+                "\"to\": \"ada\",\n      \"version\": 7",
+            ),
+            true,
+        ),
+        (
+            "a counted answer that states a reason",
+            edited(
+                &verified,
+                "\"verdict\": \"counted\"",
+                "\"verdict\": \"counted\",\n      \"reason\": \"why\"",
+            ),
+            true,
+        ),
+        (
+            "an answer ahead of the acceptance",
+            edited(
+                &verified,
+                answered,
+                &answered.replace("2026-01-01T00:00:02", "2025-12-31T23:59:59"),
+            ),
+            true,
+        ),
+    ];
+    for (kind, text, paused) in kinds {
+        let read = Record::read_in(&text).unwrap_or_else(|e| panic!("read in today: {kind}: {e}"));
+        assert_eq!(record::safe_pause(&read).is_ok(), paused, "{kind}");
     }
 }
