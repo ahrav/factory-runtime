@@ -639,6 +639,54 @@ fn the_present_moment_is_read_behind_the_check_of_the_set() {
     assert_eq!(lines, lay);
 }
 
+/// Group 3, the transfer's record by the built binary: the duty that a transfer gave to `kai`
+/// once, its text built here by the transition function, prints `kai`'s awaited answer under
+/// version 2 with both deadlines open, and behind the duty's deadline the successor's laying
+/// under version 3; the same duty ahead of `kai`'s laying keeps that laying open and is refused
+/// with it named; and a transfer that expects another version leaves the owner's answer under
+/// version 1. Rejects a reader that prints the request's owner or the first version for a duty
+/// that changed hands, one that takes a transfer's laying for a safe pause, and one that counts a
+/// refused transfer.
+#[test]
+fn a_duty_behind_a_transfer_prints_the_answer_under_the_holder_and_version_that_stand() {
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let transfer = |record: &Record, expect| {
+        let event = Event::Transfer {
+            to: "kai".to_owned(),
+            expect,
+        };
+        record::transition(record.clone(), &event, moment("2026-01-01T00:00:05.000Z"))
+    };
+    let laid = Event::Laid {
+        name: "kai".to_owned(),
+        version: 2,
+        ok: true,
+    };
+    let unlaid = transfer(&start, 1);
+    let moved = record::transition(unlaid.clone(), &laid, moment("2026-01-01T00:00:06.000Z"));
+    let at = |moment| ["--at", moment];
+    let dir = checkpoint(&moved.read_out(), &[ADA_MD, KAI_MD]);
+    let answer = "next: answer kai version 2\nrevision: none read\n\
+        open: timer request 2026-01-01T00:02:00.000Z\n\
+        open: timer duty 2026-01-01T00:00:20.000Z\nopen: answer kai\n";
+    printed(&next(dir.path(), &at("2026-01-01T00:00:06.000Z")), answer);
+    let lay = "next: lay lin /updates/assignments/lin/form-1.md version 3\nrevision: none read\n\
+        open: timer request 2026-01-01T00:02:00.000Z\n\
+        open: lay lin /updates/assignments/lin/form-1.md\nopen: answer lin\n";
+    printed(&next(dir.path(), &at("2026-01-01T00:00:20.000Z")), lay);
+    let dir = checkpoint(&unlaid.read_out(), &[ADA_MD]);
+    let line = format!(
+        "{}/record.json: the record keeps open: lay kai /updates/assignments/kai/form-1.md",
+        dir.path().display()
+    );
+    refused(&next(dir.path(), &at("2026-01-01T00:00:05.000Z")), &line);
+    let dir = checkpoint(&transfer(&start, 2).read_out(), &[ADA_MD]);
+    let answer = "next: answer ada version 1\nrevision: none read\n\
+        open: timer request 2026-01-01T00:02:00.000Z\n\
+        open: timer duty 2026-01-01T00:00:20.000Z\nopen: answer ada\n";
+    printed(&next(dir.path(), &at("2026-01-01T00:00:05.000Z")), answer);
+}
+
 /// Group 3: a closed duty whose reply wrote the result prints `none` with the result's path and
 /// the revision its verification read, a passed one and a failed one alike; one that the
 /// request's deadline closed ahead of any verification prints that no revision was read; and one
