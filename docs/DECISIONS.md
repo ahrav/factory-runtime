@@ -225,6 +225,55 @@ a heartbeat, which can stop a command at the request's deadline as well, or a
 command that needs a step of its own ahead of its end, which asks for SIGTERM
 and a wait ahead of SIGKILL.
 
+## 2026-12-20: A request has one form and one reader
+
+**Decision:** wherever the runtime carries a request between its processes, it
+carries the request file's absolute path and its text, as the file gave them:
+the workflow's input and each activity's input. The command, the workflow and
+each activity read that form by one reader, `Request::parse`, which states
+every rule of a request's values once and reads no file, no clock and no
+working directory. `Request::check` and the serde form of the accepted request
+are gone. `Request::check_paths`, which resolves paths in the file system,
+stays outside the reader, behind it in the command and in each activity.
+
+**Reason:** with two forms, the accepted request's serde form carried no
+`version` and a second copy of the rules held it, and a rule held by one copy
+alone was lost to the other. The text keeps its `version`, so the version and
+every rule travel with the request, and a replay reads what the first run read.
+The price: the file's text stands in each payload of the workflow's history.
+
+**What would change it:** a request whose text is too large to stand in each
+payload of the history.
+
+## 2026-12-21: The update's control is a transition function, and the workflow its driver
+
+**Decision:** the dashboard update's control is one record and two pure
+functions in `src/update/record.rs`: `transition` gives the record behind one
+event at the task's time, and `open` names what a record keeps open (its
+timers with their due moments, the laying, the awaited answer, the stage's
+activity, the reply). Neither reads a clock, a file or an engine. The
+workflow's state is the record, which `transition` alone changes; the
+workflow starts what `open` names, hands each answer and each end to the
+record with the task's time, and waits for nothing else. The events of one
+task apply in one written order, the order in which the first increment's
+workflow polled its branches. The answers of a task wait in a list that the
+same task empties, since the engine runs a signal's handler ahead of the
+task's other events; the list is empty at every wait, which an assertion
+holds where the workflow waits. `tests/transitions.rs` walks every order of
+events that `open` lets reach an update and holds the first increment's rules
+at each step.
+
+**Reason:** what an update keeps open has one owner, a function of its
+record, so the checkpoint (M3) is a reading of the record, and the model of
+the transitions (M5) and the walk read the same two functions the workflow
+runs. The price: 659 changed production lines under `src/` and 746 test
+lines (510 of the walk, 236 of the driver's own stack cases), against the
+milestone's bound of 650 and 500.
+
+**What would change it:** an engine whose histories, read as the kinds of
+their events and what names each command, a driver of the two functions
+cannot keep equal to those of the workflow it replaces.
+
 ## 2026-12-20: The benchmark's command and the seam of `./check.sh`
 
 **Decision:** the one benchmark of the project is `./bench.sh`, defined in

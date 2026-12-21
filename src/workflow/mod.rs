@@ -1,20 +1,24 @@
 //! The dashboard update as one Temporal workflow: the assignment with its handoff, the
 //! application, the verification and the reply.
 //!
-//! Every wait, retry and timeout is Temporal's: the workflow sets its timers, takes the answers
-//! by a signal and polls its branches with the SDK's deterministic `select!`. Only the methods of
-//! [`Activities`] touch files and processes.
+//! The workflow is the driver of the update's record ([`crate::update::record`]): between its
+//! tasks its state is the record, which the transition function alone changes. It starts what
+//! the record keeps open, hands each answer and each end to the record with the task's time,
+//! and waits for nothing else. Every wait, retry and timeout is Temporal's: each wait is a timer
+//! or an activity that the record names, and only the methods of [`Activities`] touch files and
+//! processes.
 //!
-//! Both deadlines run from the workflow's start. Elapsed time comes from the timestamps of the
-//! workflow's history and includes the wait for a worker to take the first task.
+//! Both deadlines run from the workflow's start as the engine recorded it, so they include the
+//! wait for a worker to take the first task.
 //!
 //! A completion that reaches the workflow in one task with the deadline's timer counts as behind the deadline.
 //! An answer counts by the task that takes it, with a handoff that is due made first.
 //!
 //! The application has one attempt: an applier that failed, or that the worker stopped at its
 //! attempt's timeout, can have changed the target in part, so a timeout or an applier failure
-//! makes `assign_and_apply` return `Err(Stage::Application)`. Laying an instruction, verifying
-//! and replying have three attempts each.
+//! fails the application. Laying an instruction, verifying and replying have three attempts
+//! each. An action that the record no longer names is left to run, and its end counts for
+//! nothing.
 //!
 //! The worker kills the process group of an applier or a verifier that runs to its attempt's
 //! timeout, so a command that hangs holds its activity slot no longer than that.
@@ -23,10 +27,12 @@ mod activities;
 
 pub use activities::Activities;
 
+use std::future::{poll_fn, Future};
 use std::path::PathBuf;
+use std::pin::{pin, Pin};
+use std::task::Poll;
 use std::time::{Duration, SystemTime};
 
-use futures::FutureExt;
 use temporalio_client::errors::{WorkflowInteractionError, WorkflowStartError};
 use temporalio_client::{
     Client, WorkflowHandle, WorkflowIdReusePolicy, WorkflowSignalOptions, WorkflowStartOptions,
@@ -34,13 +40,14 @@ use temporalio_client::{
 use temporalio_common::error::IncomingError;
 use temporalio_common::{HasWorkflowDefinition, RetryPolicy};
 use temporalio_macros::{workflow, workflow_methods};
-use temporalio_sdk::workflows::select;
 use temporalio_sdk::{
     ActivityExecutionError, ActivityOptions, ApplicationFailure, SyncWorkflowContext,
-    WorkflowContext, WorkflowContextView, WorkflowResult,
+    WaitConditionOptions, WorkflowCancellationToken, WorkflowContext, WorkflowContextView,
+    WorkflowResult,
 };
 
-use crate::update::{Request, Stage};
+use crate::update::record::{self, Event, Open, Record};
+use crate::update::{Request, RequestFile};
 use activities::{Assignment, Reply};
 
 /// The task queue on which the worker polls and the command starts the workflow.
@@ -57,7 +64,7 @@ pub async fn start(client: &Client, request: Request) -> Result<Started, Workflo
         .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
         .build();
     client
-        .start_workflow(DashboardUpdate::run, request, options)
+        .start_workflow(DashboardUpdate::run, request.file().clone(), options)
         .await
 }
 
@@ -88,98 +95,226 @@ const APPLY_ATTEMPTS: u32 = 1;
 /// One dashboard update. Its id is the request's.
 #[workflow]
 pub struct DashboardUpdate {
-    request: Request,
-    /// The name whose answer counted, once one did.
-    answered_by: Option<String>,
-    /// If the request deadline expires before verification, the failure result names the active
-    /// stage: assignment or application.
-    stage: Stage,
+    /// The update's record, or the reader's refusal of the workflow's input.
+    record: Result<Record, String>,
+    /// The answers that reached the task in progress, in the order of their arrival. The task's
+    /// poll hands them to the record behind the task's other events, so the list is empty at
+    /// every wait and holds nothing across one.
+    answers: Vec<String>,
 }
+
+/// The end of something the driver started, as the record's event; the reply's failure ends the
+/// workflow.
+type Pending<'a> = Pin<Box<dyn Future<Output = WorkflowResult<Event>> + 'a>>;
 
 #[workflow_methods]
 impl DashboardUpdate {
+    /// Reads its input, the request's file, by the one reader in the workflow's first task, and
+    /// accepts the request at the workflow's start time.
     #[init]
-    pub fn new(_ctx: &WorkflowContextView, request: Request) -> Self {
+    pub fn new(ctx: &WorkflowContextView, file: RequestFile) -> Self {
+        let accepted = |request| match ctx.start_time() {
+            Some(at) => Ok(Record::accept(request, at)),
+            None => Err("the engine recorded no start time for the update".to_owned()),
+        };
         DashboardUpdate {
-            request,
-            answered_by: None,
-            stage: Stage::Assignment,
+            record: Request::parse(file)
+                .map_err(|e| e.to_string())
+                .and_then(accepted),
+            answers: Vec::new(),
         }
     }
 
-    /// One request deadline covers all stages. The workflow sends a reply even when the deadline
-    /// expires. If `request.check()` fails, the workflow returns an `ApplicationFailure` before
-    /// any activity accesses files.
+    /// Drives the record until it keeps nothing open: the reply is sent also where the request's
+    /// deadline passed. Where the reader refused the request's file, the workflow fails with the
+    /// reader's message before any activity starts.
     #[run]
     pub async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<()> {
         let ctx = &*ctx;
-        let request = ctx.state(|s| s.request.clone());
-        request
-            .check()
-            .map_err(|e| ApplicationFailure::new(e.to_string()))?;
-        let ended = stages(ctx, &request).await;
-        let reply = Reply {
-            answered_by: ctx.state(|s| s.answered_by.clone()),
-            request,
-            ended,
-        };
-        ctx.execute_activity(Activities::reply, reply, options(ACTIVITY_ATTEMPTS))
-            .await?;
-        Ok(())
-    }
-
-    /// The workflow accepts only the first answer matching the present owner at workflow task
-    /// time.
-    #[signal]
-    pub fn answer(&mut self, ctx: &mut SyncWorkflowContext<Self>, name: String) {
-        let since_start = since_start(ctx.workflow_time(), ctx.info().start_time());
-        if self.answered_by.is_none() && name == present(&self.request, since_start) {
-            self.answered_by = Some(name);
+        if let Some(refused) = ctx.state(|s| s.record.as_ref().err().cloned()) {
+            return Err(ApplicationFailure::new(refused).into());
+        }
+        let mut started = Vec::new();
+        let mut waiting = Vec::new();
+        loop {
+            if !start_named(ctx, &mut started, &mut waiting)? {
+                return Ok(());
+            }
+            let ends = next_task(ctx, &mut waiting).await;
+            let mut events = Vec::with_capacity(ends.len());
+            let mut unreplied = None;
+            for end in ends {
+                events.push(end.unwrap_or_else(|error| {
+                    unreplied = Some(error);
+                    Event::Replied { ok: false }
+                }));
+            }
+            let at = now(ctx)?;
+            update(ctx, |record| record::task(record, events, at));
+            if let Some(error) = unreplied {
+                return Err(error);
+            }
         }
     }
-}
 
-fn present(request: &Request, since_start: Duration) -> &str {
-    if since_start < Duration::from_secs(request.duty_deadline_seconds()) {
-        request.owner()
-    } else {
-        request.successor()
+    /// Takes an answer; the task's poll hands it to the record, which judges it.
+    #[signal]
+    pub fn answer(&mut self, _ctx: &mut SyncWorkflowContext<Self>, name: String) {
+        self.answers.push(name);
     }
 }
 
-/// Elapsed workflow time from `start` to `now`; zero if either timestamp is missing or `now`
-/// precedes `start`.
-fn since_start(now: Option<SystemTime>, start: Option<SystemTime>) -> Duration {
-    now.zip(start)
-        .and_then(|(now, start)| now.duration_since(start).ok())
-        .unwrap_or_default()
+/// The workflow's time at the task in progress.
+fn now(ctx: &WorkflowContext<DashboardUpdate>) -> WorkflowResult<SystemTime> {
+    ctx.workflow_time()
+        .ok_or_else(|| ApplicationFailure::new("the engine gave the task no time").into())
 }
 
-/// `stages` returns the verifier's evidence path on success. On failure, it returns the stage
-/// and an optional evidence path reported by the verifier. Assignment, application, and
-/// verification share one request deadline. A deadline that passed before the first workflow
-/// task fails the assignment with no activity.
-async fn stages(
+/// Changes the record by `change`, which the transition function makes.
+fn update(ctx: &WorkflowContext<DashboardUpdate>, change: impl FnOnce(Record) -> Record) {
+    ctx.state_mut(|s| {
+        if let Ok(record) = &s.record {
+            s.record = Ok(change(record.clone()));
+        }
+    });
+}
+
+/// Starts what the record names and the driver has not started, in the order the record names
+/// it, stops waiting for what the record no longer names, and returns whether the record keeps
+/// anything open. A timer whose due moment the task's time has reached starts nothing: its end
+/// goes to the record at once, ahead of anything named behind it, so a deadline spent at the
+/// first task arms no timer and a stage it ends starts no activity.
+fn start_named<'a>(
+    ctx: &'a WorkflowContext<DashboardUpdate>,
+    started: &mut Vec<Open>,
+    waiting: &mut Vec<(Open, Pending<'a>)>,
+) -> WorkflowResult<bool> {
+    let at = now(ctx)?;
+    'named: loop {
+        let Some((named, file)) = ctx.state(|s| {
+            let record = s.record.as_ref().ok()?;
+            Some((record::open(record), record.request().file().clone()))
+        }) else {
+            return Ok(false);
+        };
+        for action in &named {
+            if started.contains(action) {
+                continue;
+            }
+            started.push(action.clone());
+            match action {
+                Open::Timer { deadline, due } if *due <= at => {
+                    let event = Event::Due(*deadline);
+                    update(ctx, |record| record::transition(record, &event, at));
+                    continue 'named;
+                }
+                Open::Answer => {}
+                _ => waiting.push((action.clone(), begin(ctx, &file, action, at))),
+            }
+        }
+        waiting.retain(|(action, _)| named.contains(action));
+        return Ok(!named.is_empty());
+    }
+}
+
+/// Waits for the next task's events: the answers that reached it and every end that is ready.
+/// The wait for answers takes a token of its own, so a cancel request reaches the record as the
+/// cancelled timers' and activities' ends, as it reached the first increment's workflow.
+async fn next_task(
     ctx: &WorkflowContext<DashboardUpdate>,
-    request: &Request,
-) -> Result<PathBuf, (Stage, Option<PathBuf>)> {
-    let since_start = since_start(ctx.workflow_time(), ctx.info().start_time());
-    let left = |seconds| Duration::from_secs(seconds).saturating_sub(since_start);
-    let deadline = left(request.deadline_seconds());
-    if deadline.is_zero() {
-        return Err((Stage::Assignment, None));
-    }
-    let mut deadline = std::pin::pin!(ctx.timer(deadline));
-    let duty = left(request.duty_deadline_seconds());
-    select! {
-        _ = deadline => return Err((ctx.state(|s| s.stage), None)),
-        applied = assign_and_apply(ctx, request, duty).fuse()
-            => applied.map_err(|stage| (stage, None))?,
-    }
-    select! {
-        _ = deadline => Err((Stage::Verification, None)),
-        verified = ctx.execute_activity(Activities::verify, request.clone(), options(ACTIVITY_ATTEMPTS))
-            => verified.map_err(|e| (Stage::Verification, reported_evidence(&e))),
+    waiting: &mut Vec<(Open, Pending<'_>)>,
+) -> Vec<WorkflowResult<Event>> {
+    let detached = WorkflowCancellationToken::new();
+    let options = WaitConditionOptions::builder()
+        .cancellation_token(detached)
+        .build();
+    let mut answered = pin!(ctx.wait_condition_with_options(|s| !s.answers.is_empty(), options));
+    poll_fn(|cx| {
+        let mut ends = Vec::new();
+        if answered.as_mut().poll(cx).is_ready() {
+            let names = ctx.state_mut(|s| std::mem::take(&mut s.answers));
+            ends.extend(names.into_iter().map(|name| Ok(Event::Answer(name))));
+        }
+        waiting.retain_mut(|(_, end)| match end.as_mut().poll(cx) {
+            Poll::Ready(end) => {
+                ends.push(end);
+                false
+            }
+            Poll::Pending => true,
+        });
+        if ends.is_empty() {
+            // The task's poll emptied the answers it brought, so the workflow waits with the
+            // record alone.
+            debug_assert!(
+                ctx.state(|s| s.answers.is_empty()),
+                "answers wait across a wait"
+            );
+            Poll::Pending
+        } else {
+            Poll::Ready(ends)
+        }
+    })
+    .await
+}
+
+/// Starts `action` at the task's time `at` on the request's `file`, and returns its end as the
+/// record's event. An activity whose attempts are spent ends as failed; the reply's failure
+/// stays an error, which ends the workflow.
+fn begin<'a>(
+    ctx: &'a WorkflowContext<DashboardUpdate>,
+    file: &RequestFile,
+    action: &Open,
+    at: SystemTime,
+) -> Pending<'a> {
+    let file = file.clone();
+    match action.clone() {
+        Open::Timer { deadline, due } => {
+            let fired = ctx.timer(due.duration_since(at).unwrap_or_default());
+            Box::pin(async move {
+                fired.await;
+                Ok(Event::Due(deadline))
+            })
+        }
+        Open::Lay(name) => {
+            let input = Assignment {
+                file,
+                name: name.clone(),
+            };
+            let laid = ctx.execute_activity(Activities::assign, input, options(ACTIVITY_ATTEMPTS));
+            Box::pin(async move {
+                let ok = laid.await.is_ok();
+                Ok(Event::Laid { name, ok })
+            })
+        }
+        Open::Apply => {
+            let applied = ctx.execute_activity(Activities::apply, file, options(APPLY_ATTEMPTS));
+            Box::pin(async move {
+                let ok = applied.await.is_ok();
+                Ok(Event::Applied { ok })
+            })
+        }
+        Open::Verify => {
+            let verified =
+                ctx.execute_activity(Activities::verify, file, options(ACTIVITY_ATTEMPTS));
+            Box::pin(async move {
+                let ended = verified.await.map_err(|e| reported_evidence(&e));
+                Ok(Event::Verified(ended))
+            })
+        }
+        Open::Reply { answered_by, ended } => {
+            let reply = Reply {
+                file,
+                answered_by,
+                ended,
+            };
+            let replied =
+                ctx.execute_activity(Activities::reply, reply, options(ACTIVITY_ATTEMPTS));
+            Box::pin(async move {
+                replied.await?;
+                Ok(Event::Replied { ok: true })
+            })
+        }
+        Open::Answer => Box::pin(std::future::pending()),
     }
 }
 
@@ -190,58 +325,6 @@ fn reported_evidence(error: &ActivityExecutionError) -> Option<PathBuf> {
         IncomingError::Application(failure) => failure.details::<PathBuf>().ok().flatten(),
         _ => None,
     }
-}
-
-/// `duty` is the time left until the owner's turn expires. The error names the failed stage.
-async fn assign_and_apply(
-    ctx: &WorkflowContext<DashboardUpdate>,
-    request: &Request,
-    duty: Duration,
-) -> Result<(), Stage> {
-    assignment(ctx, request, duty).await?;
-    ctx.state_mut(|s| s.stage = Stage::Application);
-    ctx.execute_activity(Activities::apply, request.clone(), options(APPLY_ATTEMPTS))
-        .await
-        .map(|_| ())
-        .map_err(|_| Stage::Application)
-}
-
-/// If the duty's timer wins the race with the owner's turn, `assignment` starts the successor's
-/// turn; a zero `duty` starts it at once. The duty's timer leaves the request's deadline
-/// unchanged.
-async fn assignment(
-    ctx: &WorkflowContext<DashboardUpdate>,
-    request: &Request,
-    duty: Duration,
-) -> Result<(), Stage> {
-    if !duty.is_zero() {
-        select! {
-            turn = turn(ctx, request, request.owner()).fuse() => return turn,
-            _ = ctx.timer(duty) => {}
-        }
-    }
-    turn(ctx, request, request.successor()).await
-}
-
-/// An answer can complete the turn while `Activities::assign` is pending. The turn fails if the
-/// final `Activities::assign` attempt fails before an answer arrives.
-async fn turn(
-    ctx: &WorkflowContext<DashboardUpdate>,
-    request: &Request,
-    name: &str,
-) -> Result<(), Stage> {
-    let input = Assignment {
-        request: request.clone(),
-        name: name.to_owned(),
-    };
-    let mut answered = std::pin::pin!(ctx.wait_condition(|s| s.answered_by.is_some()));
-    let laid = ctx.execute_activity(Activities::assign, input, options(ACTIVITY_ATTEMPTS));
-    let mut laid = std::pin::pin!(laid);
-    select! {
-        answer = answered => return answer.map_err(|_| Stage::Assignment),
-        laid = laid => laid.map_err(|_| Stage::Assignment)?,
-    }
-    answered.await.map_err(|_| Stage::Assignment)
 }
 
 fn options(attempts: u32) -> ActivityOptions {

@@ -14,7 +14,8 @@ pub(crate) const VERSION: u64 = 0;
 #[derive(Debug)]
 pub enum FormatError {
     /// The file could not be read or written, or its path names no result: a path that ends
-    /// with `/` or `/.`, or a file name with the writer's staging prefix.
+    /// with `/` or `/.`, or a file name with the writer's staging prefix. A request file whose
+    /// absolute path or whose bytes are not UTF-8 text is refused as one that could not be read.
     Io { path: PathBuf, source: io::Error },
     /// A failure to parse the bytes as one JSON object in UTF-8.
     Json(serde_json::Error),
@@ -174,8 +175,8 @@ pub(crate) fn check_id(field: &str, value: &str) -> Result<(), FormatError> {
 }
 
 /// The rule of every string of both formats: not empty, and free of NUL, which no path or
-/// process argument can carry. The readers hold a file's strings to it, and a check of values
-/// that reached the runtime another way calls it as well.
+/// process argument can carry. The readers hold a file's strings to it, and the request's reader
+/// holds the path it is handed to it as well.
 pub(crate) fn holds_string(text: &str) -> bool {
     !text.is_empty() && !text.contains('\0')
 }

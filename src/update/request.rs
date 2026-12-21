@@ -3,27 +3,40 @@
 use super::format::{check_id, holds_string, refuse, Fields, FormatError};
 use super::result::holds_result;
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::{fs, io};
 
 /// The directory of the owners' instructions that the runtime lays beside the result.
 pub(crate) const ASSIGNMENTS: &str = "assignments";
 /// The directory of the stages' attempts that the runtime lays beside the result.
 pub(crate) const RUNS: &str = "runs";
-/// `Request::check` rejects `deadline_seconds` values above 100 years of 365 days each.
+/// The reader refuses `deadline_seconds` values above 100 years of 365 days each.
 const MAX_DEADLINE_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
 const MAX_NAME_BYTES: usize = 200;
 
 /// The rule of the request's `result` field, which a refusal states.
 const RESULT_RULE: &str =
-    "expected a path of UTF-8 text that ends with a file name outside the writer's staging names";
+    "expected a path that ends with a file name outside the writer's staging names";
+
+/// A request as the runtime hands it between its processes: the request file's absolute path
+/// and its text, as the file gave them. The text keeps its `version`, and [`Request::parse`]
+/// alone reads it, so every process holds a request to the one set of rules.
+///
+/// It encodes as one JSON object with the fields `path` and `text`, and its decoding refuses a
+/// field of another name and a missing field.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestFile {
+    path: String,
+    text: String,
+}
 
 /// A request that the reader accepted. Every field holds a value inside the format's rules, and
-/// a relative path is resolved against the directory that holds the request file. Its serde form
-/// carries an accepted request between the runtime's own processes and is not the request
-/// format: [`Request::read`] alone reads a request file.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// a relative path is resolved against the directory that holds the request file. It has no
+/// serde form: between the runtime's processes it travels as its [`RequestFile`].
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
+    file: RequestFile,
     id: String,
     target: PathBuf,
     change: String,
@@ -35,24 +48,55 @@ pub struct Request {
 }
 
 impl Request {
-    /// Reads the request file at `path`, refusing another version, a missing field, a repeated
-    /// field, an unknown field and a value outside the rules, each by the field's name; a
-    /// string with a NUL in it is a value outside the rules. Its relative paths are
-    /// read against the directory that holds it and come out absolute. Since the target's path
-    /// stands in the instructions as one line of text, a target that, read so, is not UTF-8 or
-    /// holds a line break is refused as a value of `target`.
+    /// Reads the request file at `path` whole, as UTF-8 text, and reads that text by
+    /// [`Request::parse`], with `path` made absolute against the working directory. A path that,
+    /// made absolute, is not UTF-8 text, a failed read and bytes that are not UTF-8 text are
+    /// refused with [`FormatError::Io`], which names the path.
     ///
-    /// The resolved `result` path must be UTF-8 text and end with a file name outside the
-    /// writer's staging names, not with `/` or `/.`.
-    ///
-    /// The reader opens `path` as the caller names it and reads it whole, with no bound on its
-    /// size and no check of its type: a FIFO there blocks the read until a writer opens it, and
-    /// a symbolic link is followed. The file is the caller's to name.
+    /// It opens `path` as the caller names it and reads it whole, with no bound on its size and
+    /// no check of its type: a FIFO there blocks the read until a writer opens it, and a
+    /// symbolic link is followed. The file is the caller's to name.
     pub fn read(path: &Path) -> Result<Self, FormatError> {
         let path = std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
-        let bytes = fs::read(&path).map_err(|source| FormatError::io(&path, source))?;
-        let mut fields = Fields::parse(&bytes)?;
-        let mut base = path.clone();
+        let Some(name) = path.to_str() else {
+            let problem = "the path is not UTF-8 text";
+            let source = io::Error::new(io::ErrorKind::InvalidData, problem);
+            return Err(FormatError::io(&path, source));
+        };
+        let text = fs::read_to_string(&path).map_err(|source| FormatError::io(&path, source))?;
+        Request::parse(RequestFile {
+            path: name.to_owned(),
+            text,
+        })
+    }
+
+    /// The one reader of a request. It refuses a path of `file` that is not absolute or holds a
+    /// NUL, as a value of `path`; a text that is not one JSON object, as such, with no field
+    /// named; and, each by the field's name, another version, a repeated field, a missing field,
+    /// a value of another type, an empty string, a string with a NUL in it and an unknown field.
+    ///
+    /// The text's relative paths are read against the directory of the file's path and come out
+    /// absolute. The values are then held to the rules in this order: `id` is an id; the
+    /// target, so read, is one line of text, since it stands in the instructions as one line;
+    /// `change` is one line of text; `owner` and `successor` are ids, since each names a
+    /// directory, and they differ; `duty_deadline_seconds` is below `deadline_seconds`, which is
+    /// at most 100 years; the `result` path ends with a file name outside the writer's staging
+    /// names, not with `/` or `/.`; the id and the result's file name hold at most 200 bytes.
+    ///
+    /// It reads the path and the text alone: no file, no clock and no working directory, so it
+    /// gives one answer in every process and on every replay. The paths' relation to the
+    /// runtime's own directories, as they resolve in the file system, is
+    /// [`Request::check_paths`]'s.
+    pub fn parse(file: RequestFile) -> Result<Self, FormatError> {
+        let path = Path::new(&file.path);
+        if !path.is_absolute() || !holds_string(&file.path) {
+            return Err(refuse(
+                "path",
+                "expected the request file's absolute path, free of NUL",
+            ));
+        }
+        let mut fields = Fields::parse(file.text.as_bytes())?;
+        let mut base = path.to_path_buf();
         base.pop();
         let id = fields.string("id")?;
         let target = base.join(fields.string("target")?);
@@ -64,6 +108,7 @@ impl Request {
         let result = base.join(fields.string("result")?);
         fields.finish()?;
         let request = Request {
+            file,
             id,
             target,
             change,
@@ -73,29 +118,23 @@ impl Request {
             deadline_seconds,
             result,
         };
-        request.check_values()?;
+        request.hold_to_rules()?;
         Ok(request)
     }
 
-    /// Refuses values outside the format's rules, each by the field's name. [`Request::read`]
-    /// applies these rules when reading a file; [`Request::check`] applies them to an existing
-    /// `Request`.
-    fn check_values(&self) -> Result<(), FormatError> {
+    /// Refuses values outside the format's rules, each by the field's name, in the order that
+    /// [`Request::parse`] states them.
+    fn hold_to_rules(&self) -> Result<(), FormatError> {
         check_id("id", &self.id)?;
-        if !self.target.is_absolute()
-            || self
-                .target
-                .to_str()
-                .is_none_or(|text| !holds_string(text) || text.contains(['\n', '\r']))
-        {
-            let problem =
-                "expected a path that, read against the request's directory, is one line \
-                           of UTF-8 text";
+        if self.target.to_string_lossy().contains(['\n', '\r']) {
+            let problem = "expected a path that, read against the request's directory, is one line";
             return Err(refuse("target", problem));
         }
-        if !holds_string(&self.change) || self.change.contains(['\n', '\r']) {
+        if self.change.contains(['\n', '\r']) {
             return Err(refuse("change", "expected one line of text"));
         }
+        check_id("owner", &self.owner)?;
+        check_id("successor", &self.successor)?;
         if self.successor == self.owner {
             return Err(refuse(
                 "successor",
@@ -111,25 +150,15 @@ impl Request {
                 ),
             ));
         }
-        if !self.result.is_absolute() {
-            return Err(refuse("result", "expected an absolute path"));
+        if self.deadline_seconds > MAX_DEADLINE_SECONDS {
+            return Err(refuse(
+                "deadline_seconds",
+                format!("expected at most {MAX_DEADLINE_SECONDS}, 100 years"),
+            ));
         }
-        if self.result.to_str().is_none_or(|text| !holds_string(text))
-            || !holds_result(&self.result)
-        {
+        if !holds_result(&self.result) {
             return Err(refuse("result", RESULT_RULE));
         }
-        Ok(())
-    }
-
-    /// `Request::check` reports the first format or runtime constraint violation by field name.
-    /// `owner` and `successor` must be valid ids, and `deadline_seconds` must be at most
-    /// `MAX_DEADLINE_SECONDS`. `Request::check` depends only on request values, so its result is
-    /// stable across workflow replay.
-    pub fn check(&self) -> Result<(), FormatError> {
-        self.check_values()?;
-        check_id("owner", &self.owner)?;
-        check_id("successor", &self.successor)?;
         let named = [
             ("id", self.id.len()),
             ("result", self.result.file_name().map_or(0, |n| n.len())),
@@ -142,18 +171,13 @@ impl Request {
                 ));
             }
         }
-        if self.deadline_seconds > MAX_DEADLINE_SECONDS {
-            return Err(refuse(
-                "deadline_seconds",
-                format!("expected at most {MAX_DEADLINE_SECONDS}, 100 years"),
-            ));
-        }
         Ok(())
     }
 
     /// `ASSIGNMENTS` and `RUNS` are reserved names in `result`'s directory: `result` must have a
     /// distinct name within its resolved parent directory. The resolved `target` must lie outside
-    /// both trees formed by joining that parent with each reserved name.
+    /// both trees formed by joining that parent with each reserved name. These rules resolve the
+    /// paths in the file system, so they stand outside the reader, behind it.
     ///
     /// Where `result` holds a `..`, its path up to and including the last `..` must be a
     /// directory that stands: the file system reads `sub/..` as nothing while `sub` does not
@@ -194,6 +218,11 @@ impl Request {
         Ok(())
     }
 
+    /// The file this request was read from, as it travels between the runtime's processes.
+    pub fn file(&self) -> &RequestFile {
+        &self.file
+    }
+
     /// The request's id: ASCII letters, digits, `-` and `_` alone.
     pub fn id(&self) -> &str {
         &self.id
@@ -209,12 +238,12 @@ impl Request {
         &self.change
     }
 
-    /// The name of the duty's owner.
+    /// The name of the duty's owner, an id.
     pub fn owner(&self) -> &str {
         &self.owner
     }
 
-    /// The name of the owner's successor, other than the owner's.
+    /// The name of the owner's successor, an id other than the owner's.
     pub fn successor(&self) -> &str {
         &self.successor
     }
@@ -225,7 +254,7 @@ impl Request {
     }
 
     /// The request's deadline, in whole seconds from the moment the request is accepted; above the
-    /// duty's deadline.
+    /// duty's deadline and at most 100 years.
     pub fn deadline_seconds(&self) -> u64 {
         self.deadline_seconds
     }

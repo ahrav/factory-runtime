@@ -369,7 +369,6 @@ impl Driver {
             .and_then(|()| fs::write(&file, value))
             .map_err(|e| fault(format!("its request was not written: {e}")))?;
         let request = Request::read(&file)
-            .and_then(|request| request.check().map(|()| request))
             .and_then(|request| request.check_paths().map(|()| request))
             .map_err(|e| fault(format!("its request is refused: {e}")))?;
         let target = request.target().join("dashboard.md");

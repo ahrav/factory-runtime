@@ -44,8 +44,11 @@ status 0 once `result.json` reads `completed` with the verifier's evidence, and 
 with the failed stage otherwise. `./check.sh` runs these commands as its whole-run case, beside
 cases of a stopped lead, of a reported success over an unchanged target, of no answer at all, of
 a failed application, of a request that waits for its worker, of a worker that starts behind the
-request's deadline, of a linked `assignments` directory and of a worker stopped over an open
-application; each case runs in a namespace of its own, and the cases run side by side.
+request's deadline, of a linked `assignments` directory, of a worker stopped over an open
+application, of a request file that the reader refuses, which fails the update ahead of every
+activity, of a result named as the runtime's directory `runs`, which the activities refuse, and
+of an answer that waits with the start; each case runs in a namespace of its own, and the cases
+run side by side.
 
 The applier runs once for a request: where it fails, or runs to its 60 seconds, the update
 fails at `application`. Laying an instruction and verifying each have up to 3 attempts of 60
@@ -122,6 +125,12 @@ checks run alone with no stack:
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
     cargo test --workspace --all-features --locked
 
+The project holds no Python: `cargo test` fails on a Python file and on a line that calls the
+interpreter (`tests/no_python.rs`). In a checkout it reads the files that git lists, and it runs
+the commit hook on a scratch repository, so it needs `git`. Enable the commit hook once in a clone:
+
+    git config core.hooksPath hooks
+
 Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of the PostgreSQL
 programs and of the server. For these it needs the programs of the last line of the prerequisites
 below, and neither PostgreSQL nor Temporal.
@@ -133,6 +142,7 @@ The prerequisites of `./check.sh`:
 - The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql17-server` and `postgresql17-contrib`).
+- `git`, for the test that the tree holds no Python and the test of the commit hook.
 - `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`, `sed`, `grep` and `setsid` (util-linux), and
   network access to crates.io and to the server's release archive on github.com.
 

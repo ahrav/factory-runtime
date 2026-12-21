@@ -1,18 +1,20 @@
 //! The files and the processes of one dashboard update: the versioned request and result files,
-//! the three instructions rendered from a request, and the local process runner.
+//! the three instructions rendered from a request, the local process runner, and the record of an
+//! update with its two functions.
 //! The directories this module works in are trusted as `docs/TRUST.md` states, and a failure
 //! that needs another party inside them is outside this increment.
 
 mod format;
 mod instruction;
+pub mod record;
 mod request;
 mod result;
 mod runner;
 
 pub use format::FormatError;
 pub use instruction::{applier_instruction, assignment_instruction, verifier_instruction};
-pub use request::Request;
 pub(crate) use request::ASSIGNMENTS;
+pub use request::{Request, RequestFile};
 pub(crate) use result::publish_once;
 pub use result::{Outcome, Stage, UpdateResult};
 pub use runner::{run, Failure, RunError};
