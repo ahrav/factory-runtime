@@ -41,16 +41,11 @@ impl fmt::Display for Error {
             Error::Unset(var) => write!(f, "{var} is unset, empty or not Unicode"),
             Error::Address => write!(f, "{ADDRESS_VAR} is not an address of the form host:port"),
             Error::Connect(address, e) => {
-                // The library prints its cause as one error inside another; the innermost cause
-                // says in plain words why no connection stands.
-                let mut cause: &dyn std::error::Error = e;
-                while let Some(inner) = cause.source() {
-                    cause = inner;
-                }
                 write!(
                     f,
-                    "no connection to the Temporal server at {address}: {cause}; the commands \
-                     need a server that listens at the address {ADDRESS_VAR} names"
+                    "no connection to the Temporal server at {address}: {}; the commands need a \
+                     server that listens at the address {ADDRESS_VAR} names",
+                    plain(e)
                 )
             }
         }
@@ -58,6 +53,23 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// Why no connection stands, in plain words: the library prints its cause as one error inside
+/// another, so this reads the innermost cause, and the message of a server's answer that holds
+/// none.
+fn plain(e: &ClientConnectError) -> String {
+    let mut cause: &dyn std::error::Error = e;
+    if let ClientConnectError::SystemInfoCallError(status) = e {
+        if std::error::Error::source(status).is_none() {
+            return status.message().to_owned();
+        }
+        cause = status;
+    }
+    while let Some(inner) = cause.source() {
+        cause = inner;
+    }
+    cause.to_string()
+}
 
 impl Target {
     /// Reads the target from `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE`.

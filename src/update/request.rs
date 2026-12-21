@@ -263,11 +263,15 @@ impl Request {
         beside.join(RUNS).join(&self.id)
     }
 
+    /// `assignments` beside the result file: the directory of the owners' instructions.
+    pub fn assignments(&self) -> PathBuf {
+        let beside = self.result.parent().unwrap_or(Path::new("/"));
+        beside.join(ASSIGNMENTS)
+    }
+
     /// `assignments/<name>/<id>.md` beside the result file: the instruction laid for `name`.
     pub fn instruction(&self, name: &str) -> PathBuf {
-        let beside = self.result.parent().unwrap_or(Path::new("/"));
-        beside
-            .join(ASSIGNMENTS)
+        self.assignments()
             .join(name)
             .join(format!("{}.md", self.id))
     }

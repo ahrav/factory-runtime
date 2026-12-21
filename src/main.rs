@@ -39,10 +39,10 @@ worker: each command is split into words at blank space and started with no shel
 of it holds a blank: name a script by a path free of blanks. The applier runs once for a
 request and the verifier up to 3 times, each run for up to 60 seconds; the worker kills the
 process group of a run that reaches its 60 seconds. On SIGTERM or SIGINT the worker takes no
-new task, waits for its running activities and ends at status 0.
+new task, waits for the commands it runs and ends at status 0.
 request: waits for the update's reply and prints its outcome with the result's path. Beside
-the result, the files of a failed application or verification stand under runs/<id>/, and the
-instructions of a failed assignment under assignments/.
+the result, the files of a failed application or verification stand under runs/<id>/, and any
+instruction that a failed assignment laid under assignments/.
 answer: prints that the server took the answer; the result's answered_by names whose answer
 counted.
 record: writes the update's record as a worker returns it, and waits up to 15 seconds for one.";
@@ -54,7 +54,7 @@ async fn main() -> ExitCode {
         .map(|arg| arg.into_string().ok())
         .collect::<Option<Vec<String>>>()
     else {
-        return misused("an argument is not UTF-8 text");
+        return refuse_usage("an argument is not UTF-8 text");
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let ran = match args.as_slice() {
@@ -69,7 +69,7 @@ async fn main() -> ExitCode {
             answer(id, name).await
         }
         ["record", "--request", id, "--out", out] => record(id, Path::new(out)).await,
-        other => return misused(&misuse(other)),
+        other => return refuse_usage(&usage_fault(other)),
     };
     match ran {
         Ok(code) => code,
@@ -87,13 +87,13 @@ fn say(mut out: impl Write, line: &str) {
 }
 
 /// Prints the usage and then, last, where the caller's eye lands, the line that names `fault`.
-fn misused(fault: &str) -> ExitCode {
+fn refuse_usage(fault: &str) -> ExitCode {
     say(io::stderr(), &format!("{USAGE}\nfactory-runtime: {fault}"));
     ExitCode::from(2)
 }
 
 /// What was wrong with arguments that are none of the usage's forms.
-fn misuse(args: &[&str]) -> String {
+fn usage_fault(args: &[&str]) -> String {
     match args {
         [] => "no command was given".to_owned(),
         ["--help" | "-h" | "help", ..] => "the call for help takes no argument".to_owned(),
@@ -213,7 +213,7 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
     {
         Ok(handle) => handle,
         Err(WorkflowStartError::AlreadyStarted { .. }) => {
-            return Err(seen(&client, &target, &request, file).await)
+            return Err(seen(&client, &target, &request).await)
         }
         Err(e) => return Err(format!("request {} did not start: {e}", request.id())),
     };
@@ -287,10 +287,8 @@ fn standing(path: &Path, regular: bool, file: &Path, id: &str) -> String {
             };
             format!(
                 "{}: a file stands at the result's path: the result of request {id}, which \
-                 {ended}. An id serves one update: for another, take a new `id` and another \
-                 `result` in {}",
-                path.display(),
-                file.display()
+                 {ended}",
+                path.display()
             )
         }
         None => format!(
@@ -305,14 +303,24 @@ fn standing(path: &Path, regular: bool, file: &Path, id: &str) -> String {
 /// The refusal of a request whose id the namespace has seen. The server refuses the start alike
 /// for an open update and an ended one, so one question asks which; where it gets no answer, the
 /// refusal says open or ended.
-async fn seen(client: &Client, target: &Target, request: &Request, file: &Path) -> String {
+async fn seen(client: &Client, target: &Target, request: &Request) -> String {
+    use WorkflowExecutionStatus as Status;
     let id = request.id();
     let open = client
         .get_workflow_handle::<DashboardUpdate>(id)
         .describe(WorkflowDescribeOptions::default())
         .await
         .ok()
-        .map(|described| described.status() == WorkflowExecutionStatus::Running);
+        .and_then(|described| match described.status() {
+            Status::Running | Status::Paused => Some(true),
+            Status::Completed
+            | Status::Failed
+            | Status::Canceled
+            | Status::Terminated
+            | Status::TimedOut
+            | Status::ContinuedAsNew => Some(false),
+            _ => None,
+        });
     let refused = format!(
         "request {id} did not start: the namespace {} holds",
         target.namespace
@@ -324,9 +332,8 @@ async fn seen(client: &Client, target: &Target, request: &Request, file: &Path) 
              was started from this file, its result will stand at {result}"
         ),
         Some(false) => format!(
-            "{refused} an update of this id that has ended, and an id serves one update: for \
-             another update, take a new `id` in {}",
-            file.display()
+            "{refused} an update of this id that has ended, and an id serves one update; its \
+             result stands at the `result` of the file it was started from"
         ),
         None => format!(
             "{refused} an update of this id, open or ended, and an id serves one update; where \
@@ -340,24 +347,23 @@ async fn seen(client: &Client, target: &Target, request: &Request, file: &Path) 
 /// alone. A failed assignment can leave no instruction, and a failed application or
 /// verification no evidence.
 fn reasons(request: &Request, stage: Stage) -> String {
+    let wrote = |stages: &str| {
+        format!(
+            "the files that the runs of {stages} wrote, their instructions, their output and any \
+             evidence, stand under {}",
+            request.runs().display()
+        )
+    };
     match stage {
         Stage::Assignment => format!(
             "no answer in the name of {} or of {} counted inside the request's deadlines, or an \
              instruction was not laid; an instruction that was laid stands under {}",
             request.owner(),
             request.successor(),
-            request
-                .instruction(request.owner())
-                .parent()
-                .and_then(Path::parent)
-                .unwrap_or(Path::new("/"))
-                .display()
+            request.assignments().display()
         ),
-        Stage::Application | Stage::Verification => format!(
-            "the files that the runs of the applier and of the verifier wrote, their \
-             instructions, their output and any evidence, stand under {}",
-            request.runs().display()
-        ),
+        Stage::Application => wrote("the applier"),
+        Stage::Verification => wrote("the applier and of the verifier"),
     }
 }
 
@@ -520,11 +526,11 @@ async fn connect() -> Result<(Target, Client), String> {
 
 /// Asks the server once for the namespace, ahead of the command's own call, and refuses by its
 /// name one the server does not hold: the runtime creates no namespace, the engine's worker
-/// started in such a namespace neither ends nor serves nor takes a stop signal, and the server's
-/// refusals of the other calls there name it in the engine's words. Its limits: a frontend
-/// asked for a name ahead of its registration answers that it is not found for about a second
-/// behind it, so a command started in that second is refused once; and a later failure of the
-/// engine library's own validation of the namespace is not covered.
+/// started in such a namespace was silent for 60 seconds and outlasted a SIGTERM by 20, and the
+/// server's refusals of the other calls there name it in the engine's words. Its limits: a
+/// frontend asked for a name ahead of its registration answers that it is not found for about a
+/// second behind it, so a command started in that second is refused once; and a later failure
+/// of the engine library's own validation of the namespace is not covered.
 async fn hold_namespace(target: &Target, client: &Client) -> Result<(), String> {
     let asked = DescribeNamespaceRequest {
         namespace: target.namespace.clone(),
@@ -541,12 +547,16 @@ async fn hold_namespace(target: &Target, client: &Client) -> Result<(), String> 
              namespace on the server, or name one it holds in TEMPORAL_NAMESPACE",
             target.address, target.namespace
         )),
-        Err(status) => Err(format!(
-            "the server at {} gave no answer on the namespace {}: {}",
-            target.address,
-            target.namespace,
-            status.message()
-        )),
+        Err(status) => {
+            let answer = match status.message() {
+                "" => status.code().description(),
+                message => message,
+            };
+            Err(format!(
+                "the server at {} did not confirm the namespace {}: {answer}",
+                target.address, target.namespace
+            ))
+        }
     }
 }
 

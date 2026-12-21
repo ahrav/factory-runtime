@@ -125,8 +125,7 @@ fn request_tells_how_the_update_of_its_id_ended_where_its_result_stands() {
         let told = match ended {
             Some(ended) => format!(
                 "factory-runtime: {}: a file stands at the result's path: the result of \
-                 request dashboard-update-1, which {ended}. An id serves one update: for \
-                 another, take a new `id` and another `result` in {file}\n",
+                 request dashboard-update-1, which {ended}\n",
                 result.display()
             ),
             None => format!(
@@ -295,6 +294,37 @@ fn no_connection_names_its_cause_and_the_server_the_commands_need() {
          TEMPORAL_ADDRESS names\n"
     );
     assert_eq!(String::from_utf8_lossy(&output.stderr), told);
+}
+
+/// A service at the address that answers in another protocol than the server's gets the same
+/// line, with its cause in plain words and no type of the library. Rejects the library's
+/// answer printed in its debug form, which names its types inside braces.
+#[test]
+fn a_service_of_another_protocol_at_the_address_is_named_in_plain_words() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let address = listener.local_addr().expect("its address").to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let _ = stream.read(&mut [0; 1024]);
+            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n");
+        }
+    });
+    let output = command(&["answer", "--request", "an-id", "--as", "ada"])
+        .env("TEMPORAL_ADDRESS", &address)
+        .env("TEMPORAL_NAMESPACE", "default")
+        .output()
+        .expect("run the binary");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let start = format!("factory-runtime: no connection to the Temporal server at {address}: ");
+    assert!(stderr.starts_with(&start), "{stderr}");
+    let end = "; the commands need a server that listens at the address TEMPORAL_ADDRESS names\n";
+    assert!(stderr.ends_with(end), "{stderr}");
+    for word in ["Status", "tonic", "Error", "{", "get_system_info"] {
+        assert!(!stderr.contains(word), "{word}: {stderr}");
+    }
 }
 
 /// A line that cannot be written changes no status: a refusal whose standard error is a full
