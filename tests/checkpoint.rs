@@ -592,7 +592,8 @@ fn contents(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
 /// Group 2: a whole set passes, and each damaged one is refused with the file named. The copy
 /// of another revision at an equal length and the record changed in one byte pass every check
 /// of names and lengths. A set with its record and a copy damaged names the record, which D2's
-/// order reads first, by its digest and ahead of its read-in.
+/// order reads first, by its digest and ahead of its read-in. An unknown key that holds an escape
+/// and a line feed is refused in one line, both escaped.
 #[test]
 fn a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named() {
     let whole = checkpoint(&verified(), &[ADA_MD, APPLIED_MD, VERIFIED_MD]);
@@ -671,6 +672,10 @@ fn a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named() {
     misread(
         |m| m["record"]["signed"] = true.into(),
         "field `record`: unknown field `signed`",
+    );
+    misread(
+        |m| m["record"]["\u{1b}[2J\nfactory-runtime: ok"] = 1.into(),
+        "field `record`: unknown field `\\u{1b}[2J\\nfactory-runtime: ok`",
     );
     misread(
         |m| m["files"][0]["signed"] = true.into(),

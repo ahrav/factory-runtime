@@ -179,7 +179,8 @@ impl Fields {
         })
     }
 
-    /// Takes a field and reads its value as a `T`, where the field stands.
+    /// Takes a field and reads its value as a `T`, where the field stands. The reader's message
+    /// can quote a key of the file, so its control characters are escaped: a refusal is one line.
     pub(crate) fn take<T: DeserializeOwned>(
         &mut self,
         name: &str,
@@ -189,7 +190,7 @@ impl Fields {
         };
         serde_json::from_str(found.get())
             .map(Some)
-            .map_err(|e| refuse(name, e.to_string()))
+            .map_err(|e| refuse(name, shown(&e.to_string())))
     }
 
     /// Takes a field that must stand and reads its value as a `T`.
