@@ -48,12 +48,12 @@ part, and no part `.` or `..`, at its start or anywhere else. It names a regular
 directory that holds a regular file, inside the tree. The sum is of `Cargo.lock`, whose pins and
 `rust-toolchain.toml` beside it are the pinned build.
 
-`cargo test --test release` holds, wherever `cargo test` runs and with no stack, the manifest's
-members, each path to the rule above, `contract_version` to the shipped request's `version`, and
-the sum to `Cargo.lock` as the program `sha256sum` reads it. It prints that sum, which is the one
-to write: a failing run shows it in its output, and a passing run shows it under
-`cargo test --test release -- --show-output`. A reviewer reads each path's value against this
-list.
+`cargo test --locked --test release` holds, wherever `cargo test` runs and with no stack, the
+manifest's members, each path to the rule above, `contract_version` to the shipped request's
+`version`, and the sum to `Cargo.lock` as the program `sha256sum` reads it. It prints that sum,
+which is the one to write: a failing run shows it in its output, and a passing run shows it under
+`cargo test --locked --test release -- --show-output`. A reviewer reads each path's value against
+this list.
 
 **The lock rule.** A pull request that changes `Cargo.lock` changes `build.sha256` in the same
 change. The test fails on a sum left behind.
@@ -69,9 +69,9 @@ One pull request cuts a release, on `main`:
 1. The version: `version` in `Cargo.toml` takes the release's number.
 2. The lock file's line: `cargo update --workspace` moves the package's one line of `Cargo.lock`.
    Until it runs, a command with `--locked` ends above status 0.
-3. The manifest's sum: `cargo test --test release` fails on the sum left behind and shows in its
-   output the sum to write in `build.sha256`; behind the edit it passes, and
-   `cargo test --test release -- --show-output` shows the sum on a passing run.
+3. The manifest's sum: `cargo test --locked --test release` fails on the sum left behind and
+   shows in its output the sum to write in `build.sha256`; behind the edit it passes, and
+   `cargo test --locked --test release -- --show-output` shows the sum on a passing run.
 4. The notes, `release/notes/v<version>.md`, as the section below has them, and the README's
    section "Releases", which names the release's version, its tag and its notes.
 5. The author's run at the pull request's head: the commit, the platform, the three plain checks
@@ -101,13 +101,15 @@ tag and no release.
    `the_whole_run_completes_behind_the_owners_one_answer` among them. A run that fails is repaired
    on `main` and repeated at the repaired commit, and no tag stands until one passed.
 2. **The tag.** The annotated tag at the commit that the passed record names, pushed only where it
-   was made:
+   was made and names that commit:
 
        git tag -a v<version> <commit> -m "factory-runtime v<version>" &&
+           test "$(git rev-parse 'v<version>^{commit}')" = <commit> &&
            git push origin refs/tags/v<version>
 
-   The tag that `git tag -a` makes names the record's commit ahead of the push; where it refuses,
-   as it does where a tag of that name stands already, nothing is pushed.
+   where `<commit>` is the full commit id that the passed record names, copied from it. The push
+   runs only where the tag was made and names that id; where `git tag -a` refuses, as it does where
+   a tag of that name stands already, or the tag names another id, nothing is pushed.
 3. **The clone of the tag.** One anonymous clone of the tag shows the commit the tag names, which
    is the record's, and the manifest is checked there by `cargo test --locked --test release`; a
    maintainer may hold the same rules by a check of its own as well. Where the clone shows another
@@ -122,7 +124,9 @@ tag and no release.
 
 ## How a reader checks a release
 
-- The tag `v<version>` names the commit that the clean checkout's record names.
+- The tag `v<version>` names the commit that the clean checkout's record names, as
+  `git rev-parse 'v<version>^{commit}'` prints it; `git rev-parse v<version>` alone prints the id
+  of the annotated tag's own object.
 - At that commit, `cargo test --locked --test release` passes, and the files of "What a release
   holds" stand.
 - A tag is made once and never moved. A release that needs a change is a new release, with its
