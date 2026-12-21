@@ -15,7 +15,9 @@
 //! an instruction under a version its name does not hold, the duty's timer of an open assignment
 //! against its versions, an action whose end
 //! and end moment disagree, and an action that reads `unknown`. Rejects a read-in that takes a
-//! derived field on trust, and a comparison that is not byte for byte. Nineteen kinds of text that
+//! derived field on trust, and a comparison that is not byte for byte. A duty that a transfer gave
+//! to another name reads out as its history writes it and reads in as itself, and each refusal
+//! holds in the form that the transfer's record gives it. Fifteen kinds of text that
 //! no history writes are read in today, and the case lists them. The walk of
 //! `tests/transitions.rs` holds the round trip at every record it reaches.
 //!
@@ -58,8 +60,8 @@ use std::process::{Command, Output};
 
 use common::TempDir;
 use factory_runtime::checkpoint;
-use factory_runtime::update::record::{self, Open, Record};
-use factory_runtime::update::Stage;
+use factory_runtime::update::record::{self, Event, Open, Reading, Record};
+use factory_runtime::update::{parse_rfc3339, Stage};
 
 const REQUEST: &str = r#"  "request": {
     "path": "/updates/request.json",
@@ -230,6 +232,35 @@ const FAILED_ASSIGNMENT: &str = r#"  "result": {
     "failed_stage": "assignment",
     "live_adoption": "pending"
   }"#;
+/// `kai`'s answer, which names no version, counted at 7 s under version 2, the first `kai` holds.
+const KAI_COUNTED: &str = r#"  "answers": [
+    {
+      "name": "kai",
+      "at": "2026-01-01T00:00:07.000Z",
+      "verdict": "counted"
+    }
+  ]"#;
+const KAI_APPLIED: &str = r#"    {
+      "number": 1,
+      "kind": "apply",
+      "holder": "kai",
+      "version": 2,
+      "started_at": "2026-01-01T00:00:07.000Z",
+      "ended_at": "2026-01-01T00:00:08.000Z",
+      "outcome": "completed",
+      "evidence": "/updates/runs/form-1/apply/attempt-1/evidence.md"
+    }"#;
+const KAI_VERIFIED: &str = r#"    {
+      "number": 2,
+      "kind": "verify",
+      "holder": "kai",
+      "version": 2,
+      "started_at": "2026-01-01T00:00:08.000Z",
+      "ended_at": "2026-01-01T00:00:09.250Z",
+      "outcome": "completed",
+      "evidence": "/updates/runs/form-1/verify/attempt-1/evidence.md",
+      "revision": "4f2c"
+    }"#;
 
 /// A list member `name` of the read-out that holds `entries`.
 fn list(name: &str, entries: &[&str]) -> String {
@@ -325,6 +356,20 @@ fn applying() -> String {
         "ada",
         &[open, instructions, ADA_COUNTED.into(), actions],
     )
+}
+
+/// The duty that a transfer gave to `kai` closed: `kai`'s answer counted at 7 s, the application
+/// passed at 8 s, the verification at 9.25 s with the revision `4f2c`, and the reply wrote the
+/// result in `kai`'s name.
+fn transferred_verified() -> String {
+    let rest = [
+        "  \"target_revision\": \"4f2c\"".to_owned(),
+        list("instructions", &[ADA_LAID, KAI_LAID]),
+        KAI_COUNTED.into(),
+        list("actions", &[KAI_APPLIED, KAI_VERIFIED]),
+        COMPLETED.replace("\"ada\"", "\"kai\""),
+    ];
+    text("closed", "kai", &rest)
 }
 
 /// The verification passed at 4.25 s with the revision `4f2c`, and the reply wrote the result.
@@ -1139,7 +1184,7 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
             edited(&handed(), deadline, "\"cause\": \"handoff\""),
             "versions",
         ),
-        (stranger, "open"),
+        (stranger, "versions"),
         (verified().replacen(ended_at, "", 1), "actions"),
         (
             applying().replace(outcome, &format!("{ended_at}{outcome}")),
@@ -1170,7 +1215,7 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
     }
     let dir = checkpoint(&early, &[ADA_MD, LIN_MD]);
     let line = "record.json: field `instructions`: an instruction to \"lin\" under version 2, \
-        which that name does not hold";
+        which that name did not hold at its moment";
     let at = ["--at", "2026-01-01T00:00:30.000Z"];
     let line = format!("{}/{line}", dir.path().display());
     refused(&next(dir.path(), &at), &line);
@@ -1219,13 +1264,185 @@ fn edited(text: &str, from: &str, to: &str) -> String {
     text.replacen(from, to, 1)
 }
 
-/// Group 1, the limit of the read-in: nineteen kinds of text that no history of the transition
+/// The moment that `text` states, in the record's form.
+fn moment(text: &str) -> std::time::SystemTime {
+    parse_rfc3339(text).expect("a moment of the record's form")
+}
+
+/// Group 1, the read-in of the transfer's record: the texts of a duty that a transfer gave to
+/// `kai` read out as the transition function writes them from the history the texts state, and
+/// read in as themselves; a transfer that expects another version leaves the text as it was.
+/// Each refusal holds in the form that the transfer's record gives it, each with a hand-written
+/// text of that duty, by the field's name: the owner as holder where the version of `kai`
+/// stands (`holder`); a transfer to the holder before, one at the request's deadline and one
+/// ahead of the version before (`versions`); the owner's instruction laid behind the transfer,
+/// and `kai`'s under the owner's version (`instructions`); `kai`'s counted answer that names the
+/// owner's version, and the owner's answer counted behind the transfer (`answers`); an
+/// application that ends ahead of its start (`actions`); and the owner as holder under the one
+/// version beside `kai`'s instruction (`instructions`). Rejects a read-in that takes the holder
+/// from the request's pair, a version or an answer by its number alone, or an instruction by its
+/// name alone.
+#[test]
+fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds() {
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let transfer = |expect| Event::Transfer {
+        to: "kai".to_owned(),
+        expect,
+    };
+    let refused = record::transition(
+        start.clone(),
+        &transfer(2),
+        moment("2026-01-01T00:00:05.000Z"),
+    );
+    assert_eq!(refused.read_out(), awaiting());
+    let history = [
+        (transfer(1), "2026-01-01T00:00:05.000Z"),
+        (
+            Event::Laid {
+                name: "kai".to_owned(),
+                version: 2,
+                ok: true,
+            },
+            "2026-01-01T00:00:06.000Z",
+        ),
+    ];
+    let step = |record, (event, at): &(Event, &str)| record::transition(record, event, moment(at));
+    let moved = history.iter().fold(start, step);
+    assert_eq!(moved.read_out(), transferred());
+    let evidence = |stage: &str| format!("/updates/runs/form-1/{stage}/attempt-1/evidence.md");
+    let ends = [
+        (
+            Event::answer_of(br#"{"name": "kai"}"#),
+            "2026-01-01T00:00:07.000Z",
+        ),
+        (
+            Event::Applied(Ok(evidence("apply").into())),
+            "2026-01-01T00:00:08.000Z",
+        ),
+        (
+            Event::Verified(Ok(Reading {
+                evidence: evidence("verify").into(),
+                revision: Some("4f2c".to_owned()),
+                found: Some("present".to_owned()),
+            })),
+            "2026-01-01T00:00:09.250Z",
+        ),
+        (Event::Replied { ok: true }, "2026-01-01T00:00:09.250Z"),
+    ];
+    let closed = ends.iter().fold(moved, step);
+    assert_eq!(closed.read_out(), transferred_verified());
+    for text in [transferred(), transferred_verified()] {
+        let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(read.read_out(), text);
+    }
+    let kais = "\"version\": 2,\n      \"holder\": \"kai\"";
+    let taken = "\"cause\": \"transfer\",\n      \"at\": \"2026-01-01T00:00:05.000Z\"";
+    let kai_laid = "\"to\": \"kai\",\n      \"version\": 2";
+    let owners = list("open", &[REQUEST_TIMER, DUTY_TIMER, AWAITED]);
+    let cases = [
+        (
+            edited(&transferred(), "\"holder\": \"kai\"", "\"holder\": \"ada\""),
+            "holder",
+        ),
+        (
+            edited(&transferred(), kais, &kais.replace("kai", "ada")),
+            "versions",
+        ),
+        (
+            edited(
+                &transferred(),
+                taken,
+                &taken.replace("00:00:05", "00:02:00"),
+            ),
+            "versions",
+        ),
+        (
+            edited(
+                &transferred(),
+                taken,
+                &taken.replace("2026-01-01", "2025-12-31"),
+            ),
+            "versions",
+        ),
+        (
+            edited(&transferred(), "T00:00:01.000Z", "T00:00:05.500Z"),
+            "instructions",
+        ),
+        (
+            edited(&transferred(), kai_laid, &kai_laid.replace('2', "1")),
+            "instructions",
+        ),
+        (
+            edited(
+                &transferred_verified(),
+                "\"name\": \"kai\",\n      \"at\"",
+                "\"name\": \"kai\",\n      \"version\": 1,\n      \"at\"",
+            ),
+            "answers",
+        ),
+        (
+            edited(
+                &transferred_verified(),
+                "\"name\": \"kai\",\n      \"at\"",
+                "\"name\": \"ada\",\n      \"at\"",
+            ),
+            "answers",
+        ),
+        (
+            edited(
+                &transferred_verified(),
+                "\"ended_at\": \"2026-01-01T00:00:08.000Z\"",
+                "\"ended_at\": \"2026-01-01T00:00:06.500Z\"",
+            ),
+            "actions",
+        ),
+        (
+            text(
+                "held",
+                "ada",
+                &[owners, list("instructions", &[ADA_LAID, KAI_LAID])],
+            ),
+            "instructions",
+        ),
+        // Four kinds that the read-in took ahead of this rule, and that the list of the kinds no
+        // history writes named: a transfer to the holder of the version before, a version by the
+        // deadline ahead of that deadline, a counted answer that names another version than its
+        // application's, and a counted answer ahead of the acceptance.
+        (transferred().replace("\"kai\"", "\"ada\""), "versions"),
+        (
+            edited(&handed(), "T00:00:20.000Z", "T00:00:10.000Z"),
+            "versions",
+        ),
+        (
+            edited(
+                &verified(),
+                "\"name\": \"ada\",\n      \"at\"",
+                "\"name\": \"ada\",\n      \"version\": 9,\n      \"at\"",
+            ),
+            "answers",
+        ),
+        (
+            edited(
+                &verified(),
+                "\"at\": \"2026-01-01T00:00:02.000Z\",\n      \"verdict\"",
+                "\"at\": \"2025-12-31T23:59:59.000Z\",\n      \"verdict\"",
+            ),
+            "answers",
+        ),
+    ];
+    for (text, field) in cases {
+        let refusal = Record::read_in(&text).expect_err(&text);
+        assert_eq!(refusal.field(), Some(field), "{refusal}\n{text}");
+    }
+}
+
+/// Group 1, the limit of the read-in: fifteen kinds of text that no history of the transition
 /// function writes are read in today, since the read-out writes each back as read and the one
 /// comparison holds it to nothing; what holds a record against such an edit is the manifest's
 /// digest. The three that keep the application open are outside a safe pause, and `next`
 /// refuses them. A change that refuses one of these kinds takes it out of this list on purpose.
 #[test]
-fn the_read_in_takes_nineteen_kinds_of_text_that_no_history_writes() {
+fn the_read_in_takes_fifteen_kinds_of_text_that_no_history_writes() {
     let open = list("open", &[REQUEST_TIMER, APPLY]);
     let laid = list("instructions", &[ADA_LAID]);
     let actions = |entries: &[&str]| list("actions", entries);
@@ -1240,7 +1457,6 @@ fn the_read_in_takes_nineteen_kinds_of_text_that_no_history_writes() {
     let (verified, awaiting) = (verified(), awaiting());
     let acting = "\"holder\": \"ada\",\n      \"version\": 1,\n      \"started_at\"";
     let evidence = "apply/attempt-1/evidence.md\"\n";
-    let answered = "\"at\": \"2026-01-01T00:00:02.000Z\",\n      \"verdict\": \"counted\"";
     let kinds = [
         (
             "an open application with no action entry",
@@ -1306,39 +1522,11 @@ fn the_read_in_takes_nineteen_kinds_of_text_that_no_history_writes() {
             true,
         ),
         (
-            "a transfer to the holder of the version before",
-            transferred().replace("\"kai\"", "\"ada\""),
-            true,
-        ),
-        (
-            "a version by the deadline at a moment ahead of that deadline",
-            edited(&handed(), "T00:00:20.000Z", "T00:00:10.000Z"),
-            true,
-        ),
-        (
-            "a counted answer that names another version than its application's",
-            edited(
-                &verified,
-                "\"name\": \"ada\",\n      \"at\"",
-                "\"name\": \"ada\",\n      \"version\": 9,\n      \"at\"",
-            ),
-            true,
-        ),
-        (
             "a counted answer that states a reason",
             edited(
                 &verified,
                 "\"verdict\": \"counted\"",
                 "\"verdict\": \"counted\",\n      \"reason\": \"why\"",
-            ),
-            true,
-        ),
-        (
-            "a counted answer at another moment than its application's start",
-            edited(
-                &verified,
-                answered,
-                &answered.replace("2026-01-01T00:00:02", "2025-12-31T23:59:59"),
             ),
             true,
         ),

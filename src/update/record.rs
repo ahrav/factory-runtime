@@ -472,11 +472,16 @@ impl Record {
     /// request its reader refuses, `versions` whose first entry is neither the one the request's
     /// pair takes at the acceptance nor, for a request that names no pair, a holding by the
     /// pair's rules with the `successor` beside it, or whose later entry is not the next number
-    /// by a transfer or the deadline, an
-    /// instruction under a version that its name does not hold, a held assignment whose duty's
+    /// by a transfer to another name or by the duty's deadline to the successor, once and at or
+    /// behind that deadline, each at no moment ahead of the one before and ahead of the
+    /// request's deadline, an instruction under a version that its name did not hold at its
+    /// moment, a counted answer that is not one alone, in the name of a version that stood at its
+    /// moment and naming that version or none where it is the first its name holds, behind any
+    /// version by the deadline, a held assignment whose duty's
     /// timer stands beside a version by the deadline or is gone though the successor never held
     /// the duty, and an action that states an end
-    /// moment while it reads `open`, or none while it reads an end.
+    /// moment while it reads `open`, or none while it reads an end, or an end ahead of its start
+    /// or at the request's deadline.
     /// The result of a reply not yet written is rebuilt and never read out, so the comparison
     /// does not hold it.
     ///
@@ -512,14 +517,30 @@ impl Record {
             })?;
             record.hold(holding, at);
         }
+        let (duty, close) = (record.due(Deadline::Duty), record.due(Deadline::Request));
+        // Each later version is another name's, at no moment ahead of the one before and ahead of
+        // the request's deadline, which closes the duty; the deadline's is the successor's, at or
+        // behind the duty's deadline, and once.
         let raised = |(entry, before): (&Version, &Version)| {
-            entry.cause != "accepted" && before.version.checked_add(1) == Some(entry.version)
+            let moment = before.at.0 <= entry.at.0 && entry.at.0 < close;
+            let handed = entry.cause != "deadline"
+                || record.successor.as_ref() == Some(&entry.holder) && duty <= entry.at.0;
+            entry.cause != "accepted"
+                && before.version.checked_add(1) == Some(entry.version)
+                && entry.holder != before.holder
+                && moment
+                && handed
         };
         let mut later = versions.iter().skip(1).zip(&versions);
-        if versions.first() != record.versions.first() || !later.all(raised) {
+        let first = versions.first();
+        let taken = first.is_none_or(|first| accepted_at <= first.at.0 && first.at.0 < close);
+        let handoffs = versions.iter().filter(|v| v.cause == "deadline").count();
+        if first != record.versions.first() || !taken || handoffs > 1 || !later.all(raised) {
             let problem = "expected the first version of the request's pair at the acceptance, or \
                 of its address's resolution beside the successor, then each next one by a \
-                transfer or the deadline";
+                transfer to another name or by the duty's deadline to the successor, once and at \
+                or behind that deadline, each at no moment ahead of the one before and ahead of \
+                the request's deadline";
             return Err(refuse("versions", problem));
         }
         record.named_since = versions.last().map_or(accepted_at, |last| last.at.0);
@@ -537,14 +558,21 @@ impl Record {
         }
         fields.finish()?;
         // An instruction is laid for the holder of the version it states, so none stands for a
-        // name ahead of the step that hands it the duty.
+        // name ahead of the step that hands it the duty, and a laying that ends behind the next
+        // version's step is listed nowhere.
         let unheld = |laid: &&Instruction| {
-            let holds = |entry: &Version| entry.version == laid.version && entry.holder == laid.to;
-            !record.versions.iter().any(holds)
+            let held = |(n, entry): (usize, &Version)| {
+                let next = record.versions.get(n + 1);
+                entry.version == laid.version
+                    && entry.holder == laid.to
+                    && next.is_none_or(|next| laid.at.0 <= next.at.0)
+            };
+            !record.versions.iter().enumerate().any(held)
         };
         if let Some(laid) = instructions.iter().find(unheld) {
             let problem = format!(
-                "an instruction to {:?} under version {}, which that name does not hold",
+                "an instruction to {:?} under version {}, which that name did not hold at its \
+                 moment",
                 laid.to, laid.version
             );
             return Err(refuse("instructions", problem));
@@ -554,6 +582,27 @@ impl Record {
             .filter_map(|item| item["kind"].as_str())
             .collect();
         let counted = answers.iter().find(|a| a.verdict == "counted");
+        // One answer counts: in the name of a version that stood at its moment, ahead of the
+        // request's deadline, naming that version, or none where it is the first its name holds;
+        // and the duty's deadline hands the duty over ahead of it.
+        let first_held = |name: &str| record.versions.iter().find(|v| v.holder == name);
+        let counts = |answer: &Answer| {
+            let named = |v: &Version| match answer.version {
+                Some(number) => number == v.version,
+                None => first_held(&v.holder) == Some(v),
+            };
+            let by = |v: &&Version| answer.name.as_ref() == Some(&v.holder) && named(v);
+            answer.at.0 < close && stood(&record.versions, answer.at.0).any(|v| by(&v))
+        };
+        let handed_at = record.versions.iter().find(|v| v.cause == "deadline");
+        let late = handed_at.zip(counted).is_some_and(|(v, a)| a.at.0 < v.at.0);
+        let many = answers.iter().filter(|a| a.verdict == "counted").count() > 1;
+        if many || late || counted.is_some_and(|answer| !counts(answer)) {
+            let problem = "expected one counted answer at most, in the name of a version that \
+                stood at its moment, naming that version or none where it is the first its name \
+                holds, behind any version by the duty's deadline and ahead of the request's";
+            return Err(refuse("answers", problem));
+        }
         // The stage's rebuild reads the entries, and the comparison below holds `open` to it: an
         // instruction stands for the holder under the present version once laid, and an action is
         // its stage's, as a counted answer's is the application.
@@ -603,10 +652,15 @@ impl Record {
                     ))
                 }
             };
-            // An action's end and its moment are written together, and an open one states none.
-            if (action.outcome == "open") == action.ended_at.is_some() {
+            // An action's end and its moment are written together, and an open one states none;
+            // it ends at no moment ahead of its start, and ahead of the request's deadline.
+            let ends_late = action
+                .ended_at
+                .is_some_and(|Moment(at)| at < action.started_at.0 || close <= at);
+            if (action.outcome == "open") == action.ended_at.is_some() || ends_late {
                 let problem = format!(
-                    "action {}: expected an end moment with an ended outcome alone",
+                    "action {}: expected an end moment with an ended outcome alone, at or \
+                     behind its start and ahead of the request's deadline",
                     action.number
                 );
                 return Err(refuse("actions", problem));
@@ -968,6 +1022,15 @@ fn differ(out: &str, text: &str) -> FormatError {
 /// The last verification among `actions`: the one whose reading the record states.
 fn verification(actions: &[Action]) -> Option<&Action> {
     actions.iter().rev().find(|action| action.kind == "verify")
+}
+
+/// The versions that stood at `at`: each one taken at or ahead of it whose next one, where it has
+/// one, was taken at or behind it. Two stand at the moment of a step that took the second.
+fn stood(versions: &[Version], at: SystemTime) -> impl Iterator<Item = &Version> {
+    let standing = move |(n, v): &(usize, &Version)| {
+        v.at.0 <= at && versions.get(n + 1).is_none_or(|next| at <= next.at.0)
+    };
+    versions.iter().enumerate().filter(standing).map(|(_, v)| v)
 }
 
 /// The read-out's object, in the order of D1's table.
