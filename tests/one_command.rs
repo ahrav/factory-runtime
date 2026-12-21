@@ -4,9 +4,9 @@
 //!
 //! A case's world holds a copy of the tree's files; stand-ins of `cargo`, of the PostgreSQL
 //! programs, of `curl` and of `uname`, ahead on the `PATH`, where the last two pass a call that
-//! no case names to the host's program; for a case each, stand-ins of `setsid`, `mktemp` and
-//! `sha256sum`; and a cache whose archive holds stand-ins of the server's two programs, with the
-//! archive's sum in the place of the platform's pinned sum in the copy.
+//! no case names to the host's program; for a case each, stand-ins of `setsid`, `mktemp`,
+//! `sha256sum` and `find`; and a cache whose archive holds stand-ins of the server's two programs,
+//! with the archive's sum in the place of the platform's pinned sum in the copy.
 
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
@@ -170,29 +170,43 @@ case "$name $*" in
     setsid=$(PATH=${PATH#*:} command -v setsid) && exec "$setsid" "$@"
     ;;
 "mktemp "*)
-    # The case's call creates its entry, sends the TERM to the command and to itself together, as
-    # an interrupt at a terminal reaches the command's group, and then prints the entry's name: the
-    # scratch directory's, or the staging file's of a fetch.
+    # The case's call creates its entry, sends the signal to the command and to itself together,
+    # as an interrupt at a terminal reaches the command's group, and then prints the entry's name:
+    # the tests' directory's, the scratch directory's, or the staging file's of a fetch.
     entry=$(PATH=${PATH#*:} mktemp "$@") || exit
     case "$STAND_IN_CASE $*" in
-    "mktemp-scratch "*factory-runtime-check.* | "mktemp-partial "*.tar.gz.*)
+    "mktemp-scratch-hup "*factory-runtime-check.*) signal=HUP ;;
+    "mktemp-scratch-int "*factory-runtime-check.*) signal=INT ;;
+    "mktemp-tests "*factory-runtime-tests.* | "mktemp-scratch "*factory-runtime-check.* | \
+        "mktemp-partial "*.tar.gz.*) signal=TERM ;;
+    *) signal= ;;
+    esac
+    if [ -n "$signal" ]; then
         tick=0
         until [ -s "$STAND_IN_WORLD/command.pid" ] || [ $((tick += 1)) -gt 100 ]; do sleep 0.05; done
-        kill -TERM "$(cat "$STAND_IN_WORLD/command.pid")" $$
-        ;;
-    esac
+        kill -"$signal" "$(cat "$STAND_IN_WORLD/command.pid")" $$
+    fi
     echo "$entry"
     ;;
 "sha256sum "*)
     # The case's first call lays other bytes at the cache's entry, as a second run's publication
-    # does, ahead of its answer.
-    if [ "$STAND_IN_CASE" = race ] && [ ! -e "$STAND_IN_WORLD/published" ]; then
+    # does, ahead of its answer; in the case unhashed each call fails, as on an error of a read.
+    [ "$STAND_IN_CASE" != unhashed ] || exit 1
+    if [ "${STAND_IN_CASE%-other}" = race ] && [ ! -e "$STAND_IN_WORLD/published" ]; then
         : >"$STAND_IN_WORLD/published"
         for entry in "$FACTORY_RUNTIME_CACHE"/*; do
             cp "$STAND_IN_WORLD/laid" "$entry.new" && mv -f "$entry.new" "$entry"
         done
     fi
     PATH=${PATH#*:} exec sha256sum "$@"
+    ;;
+"find "*)
+    # The case's find refuses the one word of the probe that the case names, as a find of
+    # another make refuses a test or an action it does not hold.
+    for arg; do
+        [ "$STAND_IN_CASE" != "find$arg" ] || { echo "find: unknown predicate $arg" >&2; exit 1; }
+    done
+    PATH=${PATH#*:} exec find "$@"
     ;;
 esac
 "#;
@@ -230,6 +244,8 @@ struct World {
     bystanders: Vec<Child>,
     /// Variables that the case sets for the command, over the world's own.
     vars: Vec<(&'static str, OsString)>,
+    /// The directory that the command starts in, where the case names one.
+    from: Option<PathBuf>,
     /// The case's own entries under `tmp`, which the scan for the command's entries reads past.
     kept: Vec<PathBuf>,
 }
@@ -316,8 +332,9 @@ fn world(case: &str) -> World {
     }
     let own: &[&str] = match case {
         "setsid" => &["setsid"],
-        "mktemp-scratch" | "mktemp-partial" => &["mktemp"],
-        "race" => &["sha256sum"],
+        mktemp if mktemp.starts_with("mktemp-") => &["mktemp"],
+        "race" | "race-other" | "unhashed" => &["sha256sum"],
+        "find-lname" | "find-quit" => &["find"],
         _ => &[],
     };
     for name in own {
@@ -376,6 +393,7 @@ fn world(case: &str) -> World {
         base: free_base(),
         bystanders: bystanders.into(),
         vars: Vec::new(),
+        from: None,
         kept: Vec::new(),
     }
 }
@@ -440,6 +458,9 @@ impl World {
                 "STAND_IN_TEST",
                 std::env::current_exe().expect("this binary"),
             );
+        if let Some(from) = &self.from {
+            command.current_dir(from);
+        }
         let child = command
             .stdin(Stdio::null())
             .stdout(output.try_clone().expect("the output's file"))
@@ -510,13 +531,25 @@ impl World {
     }
 }
 
+/// Takes `port` on the loopback address for a case. Another run of these tests can hold the one
+/// port of the case top-base for its own case, and lets go within seconds; a holder that stays
+/// holds the port for this case as well.
+fn taken(port: u16) -> Option<TcpListener> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match TcpListener::bind(("127.0.0.1", port)) {
+            Ok(listener) => return Some(listener),
+            Err(_) if Instant::now() > deadline => return None,
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
 /// Runs the command to its end in a new world where `case` names what goes wrong.
 fn run(case: &str, trace: bool) -> Run {
     let mut world = world(case);
-    let _taken = (case == "port").then(|| {
-        TcpListener::bind(("127.0.0.1", world.base + 5)).expect("the port that the case takes")
-    });
     lay(&mut world, case);
+    let _taken = matches!(case, "port" | "top-base").then(|| taken(world.base + 5));
     let command = world.start(case, trace);
     world.end(command)
 }
@@ -546,6 +579,7 @@ fn lay(world: &mut World, case: &str) {
         }
         "archive" => grown(&world.archive),
         "high-base" => world.base = 32759,
+        "top-base" => world.base = 32758,
         "fifo" => {
             let versions = world.dir.join("tree/docs/VERSIONS.md");
             fs::remove_file(&versions).expect("the copy of docs/VERSIONS.md");
@@ -554,6 +588,12 @@ fn lay(world: &mut World, case: &str) {
         "race" => {
             fs::copy(&world.archive, world.dir.join("laid")).expect("the bytes to lay");
             grown(&world.archive);
+        }
+        "race-other" => {
+            // The laid bytes are neither the failed copy's nor of the pinned sum.
+            grown(&world.archive);
+            fs::copy(&world.archive, world.dir.join("laid")).expect("the bytes to lay");
+            grown(&world.dir.join("laid"));
         }
         "linked" => {
             let elsewhere = world.dir.join("elsewhere.tar.gz");
@@ -564,6 +604,10 @@ fn lay(world: &mut World, case: &str) {
             fs::rename(&world.archive, &fetched).expect("an empty cache");
             let nowhere = world.dir.join("nowhere");
             symlink(nowhere, &world.archive).expect("a dangling link at the cache's entry");
+        }
+        "directory" => {
+            fs::rename(&world.archive, &fetched).expect("an empty cache");
+            fs::create_dir(&world.archive).expect("a directory at the cache's entry");
         }
         _ => {}
     }
@@ -764,7 +808,8 @@ fn a_term_ends_the_command_by_it_and_leaves_nothing() {
 
 /// The server keeps each membership port in a column of PostgreSQL's smallint, so without the
 /// limit a base whose tenth port is 32768 would pass on the stand-ins and fail at the server on
-/// the real stack; the port check refuses it.
+/// the real stack; the port check refuses it. The base below it, the last of the README's range,
+/// passes the limit and reaches the listeners, where the test holds one of its ports.
 #[test]
 fn a_port_base_whose_last_port_is_above_32767_is_refused_at_the_port_check() {
     ends_on(
@@ -775,6 +820,8 @@ fn a_port_base_whose_last_port_is_above_32767_is_refused_at_the_port_check() {
         false,
         1,
     );
+    let top = run("top-base", false);
+    ends_on("top-base", &top, 1, " is taken", false, 1);
 }
 
 /// grep would wait on a FIFO for a writer that never comes.
@@ -799,21 +846,25 @@ fn a_download_above_the_limit_ends_the_fetch_ahead_of_the_sum() {
 }
 
 /// The copy of a damaged entry fails its sum, and ahead of that answer the stand-in of
-/// sha256sum lays the archive's own bytes at the entry, as a second run's publication does.
+/// sha256sum lays other bytes at the entry: the archive's own, as a second run's publication
+/// does (race), and bytes of neither sum (race-other). An entry whose copy's sum cannot be read
+/// stays as well (unhashed).
 #[test]
 fn a_failed_sum_keeps_an_entry_that_another_run_laid_ahead_of_the_compare() {
     let line = "is not at its pinned sha256; the cache's entry changed or went since its copy, \
                 and check.sh leaves it";
-    ends_on("race", &run("race", false), 1, line, false, 1);
+    for case in ["race", "race-other", "unhashed"] {
+        ends_on(case, &run(case, false), 1, line, false, 1);
+    }
 }
 
 /// A link at the cache's entry is refused, whether it leads to a file of the pinned sum or to
-/// nothing, and stays where it stands.
+/// nothing, and so is a directory there; each stays where it stands.
 #[test]
 fn a_link_at_the_cache_s_entry_is_refused_with_the_entry_named() {
     let line =
         "the cache's entry ENTRY is a link or no regular file; check.sh takes a regular file";
-    for case in ["linked", "dangling"] {
+    for case in ["linked", "dangling", "directory"] {
         ends_on(case, &run(case, false), 1, line, false, 1);
     }
 }
@@ -838,6 +889,38 @@ fn a_tmpdir_is_checked_where_it_resolves() {
     assert!(!checked, "the three checks ran: {}", run.calls);
 }
 
+/// A TMPDIR that names no directory ends the command at its start, with the caller's words for
+/// it in the line.
+#[test]
+fn a_tmpdir_that_names_no_directory_is_refused_by_the_caller_s_words() {
+    let mut world = world("absent");
+    let absent = world.tmp.join("absent");
+    world.vars.push(("TMPDIR", absent.clone().into()));
+    let command = world.start("absent", false);
+    let run = world.end(command);
+    let line = format!("TMPDIR names no directory: {}", absent.display());
+    ends_on("absent", &run, 1, &line, false, 1);
+}
+
+/// A relative TMPDIR is the caller's: it resolves against the directory the command starts in,
+/// ahead of the command's own cd, and a name that cd reads as a word of its own, `-`, names the
+/// directory of that name. The stack works under it.
+#[test]
+fn a_relative_tmpdir_resolves_against_the_directory_the_command_starts_in() {
+    let mut world = world("relative");
+    let named = world.tmp.join("-");
+    fs::create_dir(&named).expect("a directory named -");
+    world.vars.push(("TMPDIR", "-".into()));
+    world.from = Some(world.tmp.clone());
+    world.kept = vec![named.clone()];
+    let command = world.start("relative", false);
+    let run = world.end(command);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    let used = format!("initdb -D {}/factory-runtime-check.", named.display());
+    assert!(run.calls.contains(&used), "{}", run.calls);
+    left_nothing("relative", &run, 1);
+}
+
 /// A `/proc` of another pid namespace can make `find` probe a different process's file
 /// descriptors, and `running` read another process's parent. The check of `/proc` stands at the
 /// head of the command, ahead of its first job and of the probe of `find`. The test reads
@@ -852,6 +935,44 @@ fn the_check_of_proc_s_namespace_stands_ahead_of_the_probe_of_find() {
     assert!(
         check < at("\nrun cargo fmt"),
         "a job stands ahead of the check"
+    );
+}
+
+/// The stop holds every signal to the job's start, since a job's id can pass to another process
+/// once the job is reaped. No stand-in can give a job's id away, so this case runs the head of
+/// `check.sh`, what stands ahead of step 1, as `tests/pins.rs` runs step 1, on a process that
+/// leads a group: a stop that names another start sends it nothing, and a stop that names its
+/// own start ends it.
+#[test]
+fn the_stop_signals_no_process_whose_start_is_not_the_job_s() {
+    const STOPS: &str = r#"
+STOP_WAIT_SECONDS=1
+setsid sleep 600 >/dev/null 2>&1 &
+holder=$!
+until kill -0 -- "-$holder" 2>/dev/null; do sleep 0.05; done
+start=$(start_of "$holder")
+stop "$holder" "-$holder" "$((start + 1))"
+! kill -0 "$holder" 2>/dev/null || echo "another start: the process runs on"
+stop "$holder" "-$holder" "$start"
+kill -0 "$holder" 2>/dev/null || echo "its own start: the process has ended"
+kill -KILL "$holder" 2>/dev/null || true
+"#;
+    let tree = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = fs::read_to_string(tree.join("check.sh")).expect("check.sh");
+    let step_1 = script.find("\n# 1. ").expect("check.sh has its step 1");
+    let name = format!("one_command-{}-stop", std::process::id());
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    fs::create_dir(&dir).expect("a new directory for the case");
+    let head = format!("{}{STOPS}", &script[..step_1]);
+    fs::write(dir.join("check.sh"), head).expect("the head of check.sh");
+    let ran = Command::new("bash").arg(dir.join("check.sh")).output();
+    let _ = fs::remove_dir_all(&dir);
+    let ran = ran.expect("bash runs");
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout),
+        "another start: the process runs on\nits own start: the process has ended\n",
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
     );
 }
 
@@ -882,6 +1003,16 @@ fn a_missing_program_of_the_probe_or_the_cleanup_is_named_at_the_prerequisites()
         let run = world.end(command);
         let line = format!("the program {missing} is not on the PATH");
         ends_on(&case, &run, 1, &line, false, 1);
+    }
+}
+
+/// find's stand-in refuses one word of the probe, the test `-lname` or the action `-quit`,
+/// with which step 8 would never see the server listen.
+#[test]
+fn a_find_without_a_word_of_the_probe_is_refused_at_the_prerequisites() {
+    let line = "find does not take the test -lname and the actions -print and -quit";
+    for case in ["find-lname", "find-quit"] {
+        ends_on(case, &run(case, false), 1, line, false, 1);
     }
 }
 
@@ -917,13 +1048,18 @@ fn a_failure_prints_at_most_16384_bytes_of_a_log_cut_behind_the_mask() {
 /// calls of the stand-ins hold `mark` (with no mark, a stand-in sends it), and asserts that it
 /// ended by the TERM and left nothing, with `cached` entries in the cache.
 fn ends_by_term(case: &str, mark: Option<&str>, cached: usize) -> Run {
+    ends_by(case, 15, mark, cached)
+}
+
+/// As `ends_by_term`, for a run that ends by the signal of the number `signal`.
+fn ends_by(case: &str, signal: i32, mark: Option<&str>, cached: usize) -> Run {
     let mut world = world(case);
     lay(&mut world, case);
     let mut command = world.start(case, false);
     let sent = mark.is_none_or(|mark| world.term_at(&mut command, mark));
     let run = world.end(command);
     assert!(sent, "{case}: no TERM was sent: {}", run.output);
-    assert_eq!(run.status.signal(), Some(15), "{case}: {}", run.output);
+    assert_eq!(run.status.signal(), Some(signal), "{case}: {}", run.output);
     left_nothing(case, &run, cached);
     run
 }
@@ -964,11 +1100,32 @@ fn a_postmaster_that_writes_its_record_late_is_stopped() {
 }
 
 /// mktemp's stand-in creates the entry, sends the TERM to the command's group and then prints
-/// the name: for the scratch directory, and for the cache's staging file of a fetch.
+/// the name: for the tests' directory, for the scratch directory, and for the cache's staging
+/// file of a fetch.
 #[test]
 fn a_term_between_mktemp_s_entry_and_its_name_leaves_no_entry() {
+    ends_by_term("mktemp-tests", None, 1);
     ends_by_term("mktemp-scratch", None, 1);
     ends_by_term("mktemp-partial", None, 0);
+}
+
+/// The same at the scratch directory for the other two signals that the command's mktemp
+/// ignores: a HUP, and an INT, which an interrupt at a terminal sends. A process that ignores a
+/// signal hands that on to each process it starts, and a shell cannot trap a signal it was
+/// started ignoring: so runs each job of a shell without job control for INT, the one command's
+/// own tests among them, and each process under nohup for HUP. There no command under this test
+/// could end by the signal, and its case is left out.
+#[test]
+fn a_hup_or_an_int_between_mktemp_s_entry_and_its_name_leaves_no_entry() {
+    let status = fs::read_to_string("/proc/self/status").expect("this process's status");
+    let ignored = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
+    let ignored = ignored.expect("the signals this process ignores").trim();
+    let ignored = u64::from_str_radix(ignored, 16).expect("a mask in hexadecimal");
+    for (case, signal) in [("mktemp-scratch-hup", 1), ("mktemp-scratch-int", 2)] {
+        if ignored & (1 << (signal - 1)) == 0 {
+            ends_by(case, signal, None, 1);
+        }
+    }
 }
 
 /// Both test stand-ins leave a directory in their assigned `TMPDIR` to exercise cleanup on `TERM`.

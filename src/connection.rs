@@ -251,7 +251,8 @@ mod tests {
         assert_eq!(options.target.as_str(), "http://h.example:7233/");
         assert!(options.tls_options.is_none());
         assert!(options.dns_load_balancing.is_none());
-        assert_eq!(options.connect_timeout, Some(CONNECT_TIMEOUT));
+        // The 10 seconds are those of connect's documentation.
+        assert_eq!(options.connect_timeout, Some(Duration::from_secs(10)));
     }
 
     #[tokio::test]

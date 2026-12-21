@@ -300,10 +300,12 @@ fn git(repository: &Path, args: &[&str]) {
 }
 
 /// Runs the tree's commit hook where git runs it, at the top of `repository`'s work tree, and
-/// returns its status and the lines of its error stream.
+/// returns its status and the lines of its error stream. `BASHOPTS` gives a bash that runs the
+/// hook an `echo` that reads a backslash, as the `echo` of other shells does unasked.
 fn hook(repository: &Path) -> (Option<i32>, Vec<String>) {
     let output = alone(Command::new(tree().join("hooks/pre-commit")).current_dir(repository))
         .env("LC_ALL", "C.UTF-8")
+        .env("BASHOPTS", "xpg_echo")
         .output()
         .expect("the hook runs");
     let lines = String::from_utf8_lossy(&output.stderr)
@@ -388,8 +390,10 @@ fn a_checkout_that_git_cannot_list_fails_the_check_and_is_not_walked() {
 
 /// A git around the run, as around a hook or `git rebase -x` in a linked worktree, names its
 /// repository by `GIT_DIR`, and a hook's git its index by `GIT_INDEX_FILE`. Here the case sets
-/// both itself, behind the helper that clears them, to a second repository whose index holds a
-/// Python file; the check reads the checkout it is named all the same.
+/// the five variables itself, behind the helper that clears them: three to a second repository
+/// whose index and work tree hold a Python file, and the object and common directories to a
+/// path that does not stand, which a git that reads either takes for no repository. The check
+/// reads the checkout it is named all the same.
 #[test]
 fn a_checkout_is_read_by_its_own_git_when_git_dir_names_another() {
     let root = made("own-dir", &[("kept.sh", "#!/bin/sh\necho done\n")]);
@@ -399,9 +403,13 @@ fn a_checkout_is_read_by_its_own_git_when_git_dir_names_another() {
     git(&other, &["add", "--all"]);
     let dir = other.join(".git");
     let index = dir.join("index");
+    let nowhere = other.join("nowhere");
     let vars = [
         ("GIT_DIR", dir.as_path()),
+        ("GIT_WORK_TREE", other.as_path()),
         ("GIT_INDEX_FILE", index.as_path()),
+        ("GIT_OBJECT_DIRECTORY", nowhere.as_path()),
+        ("GIT_COMMON_DIR", nowhere.as_path()),
     ];
     let (passed, printed) = checked(&root, &vars);
     fs::remove_dir_all(&root).expect("the directory removed");
@@ -426,8 +434,8 @@ fn a_tree_that_does_not_stand_fails_the_check_with_the_tree_named() {
 /// The hook reads the staged names from git. In its plain listing git puts a name with a
 /// letter outside ASCII, or with a double quote, between quotes, which hides the name's end;
 /// two of the names here are of that kind. Names in capitals, a name outside UTF-8, a name with a
-/// newline, one kept and one refused, and a staged rename are refused or kept by their whole
-/// name, and an empty stage passes.
+/// newline, one kept and one refused, a name with a backslash and a staged rename are refused or
+/// kept by their whole name and printed as they stand, and an empty stage passes.
 #[test]
 fn the_hook_refuses_each_staged_python_name_and_passes_the_others() {
     let kept = [
@@ -446,6 +454,7 @@ fn the_hook_refuses_each_staged_python_name_and_passes_the_others() {
         ("Requirements.txt", "\n"),
         ("PYPROJECT.TOML", "\n"),
         ("two\nlines.py", "print(1)\n"),
+        ("back\\tslash.py", "print(1)\n"),
     ];
     let repository = made("hook", &kept);
     git(&repository, &["init", "--quiet"]);
