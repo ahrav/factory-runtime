@@ -10,7 +10,7 @@ use serde_json::Value;
 
 /// The workload's identifier, carried by every run's line. Change it where the workload that
 /// `docs/PERFORMANCE.md` defines changes; it covers no script of the example.
-pub const WORKLOAD: &str = "dashboard-update-1";
+pub const WORKLOAD: &str = "dashboard-update-2";
 
 /// The reference workload (working values): the arrival rate a second and the arrival window.
 pub const LOAD_RATE: f64 = 1.0;

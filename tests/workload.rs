@@ -1686,7 +1686,7 @@ fn a_comparison_compares_no_arms_whose_workloads_differ() {
     assert!(rules::comparable(&one, &same));
     assert!(!rules::comparable(
         &one,
-        &line("dashboard-update-2", "load", 1.0)
+        &line("dashboard-update-1", "load", 1.0)
     ));
     assert!(!rules::comparable(
         &one,

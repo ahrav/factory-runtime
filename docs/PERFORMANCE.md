@@ -18,7 +18,7 @@ The command needs the prerequisites of `./check.sh` and nothing more, and it end
 
 ## The workload
 
-The workload's identifier is `dashboard-update-1`. Each run's line carries it; a change of
+The workload's identifier is `dashboard-update-2`. Each run's line carries it; a change of
 the workload these definitions state changes it. It covers no script of the example.
 
 Each run has a namespace and a worker of its own: the release build's `worker` subcommand as
@@ -71,7 +71,7 @@ or sets another.
 - The recovery's window, `--seconds` of `recovery`: 10 seconds.
 - The owner's answer in `recovery`: 1000 ms behind its instruction's appearance.
 - The threshold of a comparison: 0.1 of the base arm's median.
-- The workload's identifier: `dashboard-update-1`.
+- The workload's identifier: `dashboard-update-2`.
 
 ## The scenarios
 
@@ -82,9 +82,12 @@ or sets another.
   and the run ends as any run does.
 - **`recovery`**: the arrivals at the recovery's rate over its window. At the window's end the
   owner holds its answers until the history of every update records its reply's completion, or
-  its instruction's with no answer sent, so every update open at the kill is open in its
-  assignment and no activity is open on the worker; then the worker is killed by its process
-  id, the next one starts at once, and the owner answers again. The run reads the times from
+  its instruction's with no answer sent and that answer due by the owner's rule, its
+  instruction standing the owner's delay behind its appearance, so every update open at the kill
+  is open in its assignment, no activity is open on the worker, and the owner answers every one
+  of them in its first pass behind the kill, which so falls up to the owner's delay behind the
+  window's end; then the worker is killed by its process id, the next one starts at once, and
+  the owner answers again. The run reads the times from
   the kill to the first workflow task started behind it that a worker completed, as the
   update's history names it by its start, and to the last result of the updates open at the
   kill, each of which must end `completed` with its line once. A task the server handed to the

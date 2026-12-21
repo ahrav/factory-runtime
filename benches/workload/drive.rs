@@ -226,6 +226,16 @@ struct Due {
     answered: bool,
 }
 
+impl Due {
+    /// Whether this answer is due at `now` by the owner's rule, its instruction standing `after`
+    /// or longer behind its appearance; none where the instruction has not appeared.
+    fn due_at(&self, now: SystemTime) -> Option<bool> {
+        appeared(&self.instruction)
+            .ok()
+            .map(|at| now >= at + self.after)
+    }
+}
+
 /// The scripted owner: it answers in each name `after` behind that name's instruction file's
 /// appearance, its link into place, unless it is held; a held answer goes once the hold ends.
 /// An answer that does not go is kept, by [`answer_failed`], and the run that owes it faults;
@@ -278,8 +288,7 @@ impl Owner {
                 // updates and the answers that went.
                 dues.retain(|due| due.answered || !due.result.exists());
                 for due in dues.iter_mut().filter(|due| !due.answered) {
-                    let appeared = appeared(&due.instruction);
-                    if appeared.is_ok_and(|at| now >= at + due.after) {
+                    if due.due_at(now) == Some(true) {
                         due.answered = true;
                         let (client, id, name) = (client.clone(), due.id.clone(), due.name.clone());
                         let failing = failing.clone();
@@ -323,6 +332,16 @@ impl Owner {
     fn answered(&self, id: &str) -> bool {
         let dues = self.dues.lock().expect("the owner's list");
         dues.iter().any(|due| due.id == id && due.answered)
+    }
+
+    /// Whether the update `id` is owed an answer whose instruction has appeared, and every such
+    /// answer is due now by the owner's rule, so the owner's first pass behind a hold sends them.
+    fn due(&self, id: &str) -> bool {
+        let now = SystemTime::now();
+        let dues = self.dues.lock().expect("the owner's list");
+        let owed = dues.iter().filter(|due| due.id == id && !due.answered);
+        let laid: Vec<bool> = owed.filter_map(|due| due.due_at(now)).collect();
+        !laid.is_empty() && laid.into_iter().all(|due| due)
     }
 
     /// The first answer that did not go, where one did not.
@@ -1103,11 +1122,11 @@ pub async fn idle(
 
 /// The recovery scenario: at the arrival window's end the owner holds its answers until the
 /// history of every update records its reply's completion, or the completion of the activity
-/// that lays its instruction with no answer sent, so every update open at the kill is open in
-/// its assignment and no activity is open on the worker. Then the worker is killed by its
-/// process id, the next one starts at once, and the owner answers again. It returns the run's
-/// line, none where the worker ended ahead of its kill or a history shows an activity open at the
-/// kill.
+/// that lays its instruction with no answer sent and that answer due, so every update open at the
+/// kill is open in its assignment, no activity is open on the worker, and the owner answers each
+/// in its first pass behind the kill. Then the worker is killed by its process id, the next one
+/// starts at once, and the owner answers again. It returns the run's line, none where the worker
+/// ended ahead of its kill or a history shows an activity open at the kill.
 pub async fn recovery(
     namespace: &str,
     example: &Path,
@@ -1132,7 +1151,8 @@ pub async fn recovery(
     let reply = ActivityDefinition::name(&Activities::reply);
     let assign = ActivityDefinition::name(&Activities::assign);
     // The kill waits for one pass that reads every update settled at its reading: its reply
-    // completed, or an instruction laid, no activity open and no answer sent.
+    // completed, or an instruction laid, no activity open, no answer sent and that answer due by
+    // the owner's rule, so no part of the owner's delay stands in the time to the last result.
     loop {
         let mut unsettled = None;
         for prepared in &prepared {
@@ -1142,11 +1162,14 @@ pub async fn recovery(
                 Ok(events)
                     if completed(&events, assign).is_some()
                         && !open_at(&events, SystemTime::now())
-                        && !driver.owner.answered(id) =>
+                        && !driver.owner.answered(id)
+                        && driver.owner.due(id) =>
                 {
                     continue
                 }
-                Ok(_) => "an activity is open, or an answer went with no reply".into(),
+                Ok(_) => {
+                    "an activity is open, or an answer went with no reply or is not due".into()
+                }
                 Err(e) => format!("its history does not read: {e}"),
             };
             unsettled.get_or_insert(format!("update {id}: {why}"));
