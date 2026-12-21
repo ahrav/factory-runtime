@@ -383,7 +383,7 @@ async fn held(client: &Client, request: &Request) -> Option<String> {
         .ok()?;
     let standing = stands(request);
     Some(match described.status() {
-        WorkflowExecutionStatus::Running => {
+        WorkflowExecutionStatus::Running | WorkflowExecutionStatus::Paused => {
             format!(
                 "the update of this id is open, and {}",
                 standing.open(request)
