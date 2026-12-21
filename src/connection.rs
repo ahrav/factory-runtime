@@ -13,8 +13,8 @@ use temporalio_client::{
 
 const ADDRESS_VAR: &str = "TEMPORAL_ADDRESS";
 const NAMESPACE_VAR: &str = "TEMPORAL_NAMESPACE";
-/// A working value: how long the TCP connection to the server may take, behind the resolution
-/// of its host's name.
+/// A working value: how long each try of a TCP connection to the server may take, behind the
+/// resolution of its host's name; a host with addresses of two families can take a try of each.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A server's address and a namespace on it.
@@ -35,8 +35,8 @@ pub enum Error {
     /// password, so the error neither carries nor prints it.
     Address,
     /// No connection was made to the server at the address within the 10 seconds of
-    /// `CONNECT_TIMEOUT`, its host's name did not resolve, or the server refused the client's
-    /// first call or did not answer it within the SDK's default deadline of 30 seconds.
+    /// `CONNECT_TIMEOUT` a try, its host's name did not resolve, or the server refused the client's
+    /// first call or did not begin its answer within the SDK's default deadline of 30 seconds.
     Connect(String, ClientConnectError),
 }
 
@@ -114,7 +114,8 @@ impl Target {
     /// the server's answer begins, so a server that takes the connection and does not answer ends
     /// the future with [`Error::Connect`], and one that begins its answer and stalls its body
     /// holds the future. The caller polls the future under a Tokio runtime with its I/O and time
-    /// drivers enabled, as the SDK's client requires.
+    /// drivers enabled (`Builder::enable_all`, as `#[tokio::main]` does), as the SDK's client
+    /// requires: without them the transport panics.
     pub async fn connect(&self) -> Result<Client, Error> {
         let options = ClientOptions::new(self.namespace.clone()).build();
         Client::connect(self.connection_options()?, options)
