@@ -307,10 +307,42 @@ async fn the_deadline_over_a_late_applier_closes_and_states_the_effect_absent() 
 /// The made delay of an application that outlives the heartbeat timeout of 3 seconds.
 const OUTLIVES: Duration = Duration::from_secs(5);
 
+/// The most that two heartbeats of an application may stand apart in its case: the activity
+/// heartbeats each second, so this leaves the timeout of 3 seconds a whole second of a stall.
+const BEATS_WITHIN: Duration = Duration::from_secs(2);
+
+/// The moments at which the server recorded a heartbeat of an application of the update `id`,
+/// each once and in order, read from the update's pending activities while `request` runs.
+async fn heartbeats(case: &Case, id: &str, request: &mut Process) -> Vec<Duration> {
+    let handle = case.client.get_workflow_handle::<DashboardUpdate>(id);
+    let apply = ActivityDefinition::name(&Activities::apply);
+    let mut beats: Vec<Duration> = Vec::new();
+    while request.child.try_wait().expect("look at request").is_none() {
+        let described = handle.describe(WorkflowDescribeOptions::default()).await;
+        let pending = described.map(|d| d.raw_description.pending_activities);
+        for activity in pending.unwrap_or_default() {
+            let applies = activity
+                .activity_type
+                .is_some_and(|kind| kind.name == apply);
+            let beat = activity.last_heartbeat_time.filter(|_| applies).map(|at| {
+                let nanos = u32::try_from(at.nanos).expect("a time's nanoseconds");
+                Duration::new(u64::try_from(at.seconds).expect("a time"), nanos)
+            });
+            beats.extend(beat.filter(|beat| !beats.contains(beat)));
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    beats
+}
+
 /// An application whose process runs past the heartbeat timeout, on a worker that keeps
 /// running: the activity heartbeats while the process runs, so the attempt completes, its entry
-/// reads `completed`, and the verification completes the update with the change once. Rejects a
-/// heartbeat that stops ahead of the process's end, which ends the attempt `unknown`.
+/// reads `completed`, and the verification completes the update with the change once. While the
+/// application runs the server records heartbeats of it, two of them one behind the other at
+/// most [`BEATS_WITHIN`] apart. Rejects a heartbeat that stops ahead of the process's end,
+/// which ends the attempt `unknown`, and a worker that holds each heartbeat back toward the
+/// timeout, as the SDK does where the worker sets no throttle, which leaves a stall of the
+/// worker's process less than a second.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_application_past_the_heartbeat_timeout_completes_while_it_heartbeats() {
@@ -327,9 +359,19 @@ async fn an_application_past_the_heartbeat_timeout_completes_while_it_heartbeats
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
     assert!(case.answer(id, "ada", until).await.success());
+    let beats = heartbeats(&case, id, &mut request).await;
     let status = request.wait(until).await;
 
     assert!(status.success(), "request ended with {status}");
+    let close = |pair: &[Duration]| pair[1].saturating_sub(pair[0]) <= BEATS_WITHIN;
+    assert!(
+        beats.windows(2).any(close),
+        "no two heartbeats within {BEATS_WITHIN:?}: {beats:?}"
+    );
+    let gaps: Vec<Duration> = (beats.windows(2))
+        .map(|pair| pair[1].saturating_sub(pair[0]))
+        .collect();
+    eprintln!("the heartbeats of {id} as the case read them: {gaps:?} apart");
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
     let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
     let ran = [
