@@ -15,7 +15,7 @@
 
 use std::time::{Duration, SystemTime};
 
-use factory_runtime::update::record::{Acted, Event};
+use factory_runtime::update::record::{Acted, Event, Read};
 use factory_runtime::update::rfc3339;
 use serde_json::Value;
 
@@ -75,6 +75,25 @@ fn ending(event: &Event) -> Option<(&'static str, usize)> {
         Event::Installed { number, .. } => Some(("install", *number)),
         Event::Applied { number, .. } => Some(("apply", *number)),
         Event::Verified { number, .. } => Some(("verify", *number)),
+        _ => None,
+    }
+}
+
+/// The outcome an end event reports for its entry.
+fn report(event: &Event) -> Option<&'static str> {
+    let acted = |ended: &Acted| match ended {
+        Acted::Completed(_) => "completed",
+        Acted::Refused(_) => "refused",
+        Acted::Failed(_) => "failed",
+        Acted::Unknown(_) => "unknown",
+    };
+    match event {
+        Event::Installed { ended, .. } | Event::Applied { ended, .. } => Some(acted(ended)),
+        Event::Verified { ended, .. } => Some(match ended {
+            Read::Passed(_) => "completed",
+            Read::Failed(_) => "failed",
+            Read::Unknown(_) => "unknown",
+        }),
         _ => None,
     }
 }
@@ -312,6 +331,10 @@ fn ends_once(b: &Duty, (event, _): (&Event, SystemTime), a: &Duty) -> Result<(),
         let own = ending(event).is_some_and(|(kind, n)| e["kind"] == kind && e["number"] == n);
         if opened && e["outcome"] != "open" && !own && (reported(e) || !left) {
             return Err("an entry ends by another event than its own end, a move or the fix");
+        }
+        let told = e["outcome"].as_str() == report(event) || left && e["outcome"] == "unknown";
+        if opened && e["outcome"] != "open" && own && !told {
+            return Err("an entry ends other than its own end reports");
         }
         let version = e["version"].as_u64().unwrap_or_default();
         let returned = e["kind"] != "install" || e["outcome"] != "completed";
@@ -856,6 +879,18 @@ mod steps {
             number: 3,
             ended: Read::Unknown(String::new()),
         };
+        let passed_read = Event::Verified {
+            number: 3,
+            ended: Read::Passed(Reading {
+                evidence: PathBuf::from("read.md"),
+                revision: None,
+                found: Some("present".to_owned()),
+            }),
+        };
+        let timed_out = Event::Installed {
+            number: 1,
+            ended: Acted::Unknown("it missed its heartbeat".to_owned()),
+        };
         let refused = [
             (held(), (transfer(), 5), opens_apply, "statement 1"),
             (held(), (laid_by("kai"), 3), stranger, "statement 1"),
@@ -872,7 +907,14 @@ mod steps {
                 unreturned,
                 "statement 2",
             ),
-            (reading, (verified(), 122), misread, "statement 4"),
+            (reading.clone(), (passed_read, 122), misread, "statement 4"),
+            (
+                moving(KAI, "transfer", 5),
+                (timed_out, 6),
+                returned(),
+                "statement 3",
+            ),
+            (reading, (verified(), 122), found.clone(), "statement 3"),
             (
                 found.clone(),
                 (Event::Replied { ok: true }, 123),

@@ -199,9 +199,9 @@ or no deadlines in its request, fails the check by the map.
 3. *An entry's end is written once.* An action keeps its number, kind and version; `open`
    becomes `completed`, `failed`, `refused` or `unknown` and stays, with the evidence it brought
    and, on a read, its finding and revision. An end other than `unknown` comes by the event of
-   that entry's end; an entry becomes `unknown` by its own end, by a version the step takes or
-   by the step that fixes the result; an install's return stands on its version. Behind a
-   refused application no action starts under its version.
+   that entry's end, as that event reports it; an entry becomes `unknown` by its own end, by a
+   version the step takes or by the step that fixes the result; an install's return stands on
+   its version. Behind a refused application no action starts under its version.
 4. *The close's order* (E2). The step that takes the close's version leaves the duty closing. The
    close's version holds its install first, and a read only behind that install's return. A
    closing duty is closed at its read's end, or at its install's end other than a return. Once
