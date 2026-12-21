@@ -72,7 +72,12 @@ activity, and the engine tries each activity again with no count of attempts, 1 
 the first try and twice as long behind each later one, up to 30 seconds, until the deadline that
 bounds it: the owner's instruction until the duty's deadline; the successor's, the application
 and the verification until the request's; the reply, whose equal retry counts as written, with
-no bound. Tried again: a system error on the runtime's own files ahead of a command's start or
+no bound. The engine counts a deadline's timeout from the worker's completion of the task that
+schedules the activity: a few milliseconds behind the task's start, up to the workflow task's
+timeout of 10 seconds on a delayed worker, so an attempt can start that much behind the
+deadline. The deadline's timer ends the stage at its own moment; issue #29, the milestone's next
+pull request, adds the refusal at the target of an applier that starts behind a close once the
+close has installed its version. Tried again: a system error on the runtime's own files ahead of a command's start or
 inside a publication, a file that stands with its sync unconfirmed, a start refused for want of
 a resource, and a verifier that ended with no evidence, which did not judge: a verifier that
 hangs with no evidence is stopped at its 60 seconds and run again until the request's deadline. Ended at once, the

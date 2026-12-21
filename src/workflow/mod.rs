@@ -354,8 +354,9 @@ fn reported<T: DeserializeOwned + 'static>(error: &ActivityExecutionError) -> Op
 /// behind each later one, up to 30 seconds; and where the record names a `bound`, the
 /// schedule-to-close timeout is the time from the task's time `at` to it, which ends the tries
 /// and cuts an attempt's timeout to what is left, so that the engine schedules no attempt behind
-/// that timeout. The server counts it from the activity's scheduling, a few milliseconds behind
-/// the task's start, and the record's timer ends the stage either way.
+/// that timeout. The server starts the activity timeout when the worker completes the workflow task
+/// that schedules the activity. The activity timeout can therefore expire after `bound`; the
+/// record's timer ends the stage at `bound`.
 fn options(attempt: Duration, bound: Option<SystemTime>, at: SystemTime) -> ActivityOptions {
     let close = match bound {
         Some(due) => ActivityCloseTimeouts::ScheduleAndStartToClose {
