@@ -639,6 +639,39 @@ mod tests {
         assert_eq!(ends, [true, true, true, true], "tried again, then passed");
     }
 
+    /// If the runner cannot read a judged run's `status` or `evidence.md`, the judged-run count
+    /// remains unknown. The runner returns a retryable error with an empty handoff and leaves
+    /// the verifier's start count unchanged.
+    #[test]
+    fn a_judged_run_that_cannot_be_read_holds_the_verifier_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let closed = |path: &Path| {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+            fs::File::open(path).is_err()
+        };
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-unread-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("probe"), "").unwrap();
+        if !closed(&dir.join("probe")) {
+            fs::remove_dir_all(&dir).unwrap();
+            eprintln!("mode 000 binds nothing here: case passed over");
+            return;
+        }
+        let mut ends = Vec::new();
+        for (n, unread) in ["status", "evidence.md"].into_iter().enumerate() {
+            let dir = dir.join(n.to_string());
+            fs::create_dir(&dir).unwrap();
+            let request = request_in(&dir, "result.json");
+            verification(&noted(&dir, 1), &request).expect_err("a no");
+            closed(&request.runs().join("verify/attempt-1").join(unread));
+            let held = verification(&noted(&dir, 0), &request).expect_err("an unread run");
+            ends.push((handed(held), starts(&dir)));
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(ends, [((true, false), 1), ((true, false), 1)]);
+    }
+
     /// A publication's two kinds of error and the reader's refusal: an entry that stands and a
     /// refused field end at once, a system error is tried again. Rejects an end that no retry
     /// cures tried again until its bound (issue 36's row C4).

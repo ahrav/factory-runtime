@@ -360,9 +360,17 @@ pub(crate) fn attempts(dir: &Path) -> io::Result<Vec<Attempt>> {
             Err(error) if error.kind() == ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
-        let code = fs::read_to_string(attempt.join(STATUS)).ok();
+        let code = match fs::read_to_string(attempt.join(STATUS)) {
+            Ok(code) => Some(code),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
         let no = code.and_then(|code| code.trim().parse::<i32>().ok()) > Some(0);
-        let judged = (no && holds_text(&evidence)).then_some(evidence);
+        let judged = if no && text(&evidence)? {
+            Some(evidence)
+        } else {
+            None
+        };
         found.push(Attempt { log, judged });
     }
     Ok(found)
@@ -372,16 +380,27 @@ pub(crate) fn attempts(dir: &Path) -> io::Result<Vec<Attempt>> {
 /// a control character or a default ignorable code point. The regular-file check precedes the
 /// open, so evidence validation skips pipes and devices before opening them.
 fn holds_text(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|entry| {
-        entry.is_file() && File::open(path).is_ok_and(|file| reads_as_text(file, entry.len()))
-    })
+    text(path).unwrap_or(false)
+}
+
+/// `text` applies the [`holds_text`] predicate and propagates I/O errors with one exception: a
+/// missing entry reads as no text.
+fn text(path: &Path) -> io::Result<bool> {
+    let entry = match fs::metadata(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        entry => entry?,
+    };
+    if !entry.is_file() {
+        return Ok(false);
+    }
+    reads_as_text(File::open(path)?, entry.len())
 }
 
 /// Whether `file`, of `length` bytes when the runner looked, is UTF-8 text to its end and
 /// holds a visible character. The file is read through one buffer of at most `EVIDENCE_BYTES`,
 /// so its size is no bound on the runner's memory, and each part is judged once: the bytes of
 /// a character that the end of a part cuts wait for the next part.
-fn reads_as_text(mut file: File, length: u64) -> bool {
+fn reads_as_text(mut file: File, length: u64) -> io::Result<bool> {
     let size = usize::try_from(length).unwrap_or(EVIDENCE_BYTES);
     let mut buffer = vec![0; size.clamp(EVIDENCE_BYTES / 16, EVIDENCE_BYTES)];
     // How many bytes at the buffer's start wait for the rest of their character.
@@ -389,14 +408,14 @@ fn reads_as_text(mut file: File, length: u64) -> bool {
     let mut seen = false;
     loop {
         let filled = match file.read(&mut buffer[held..]) {
-            Ok(0) => return seen && held == 0,
+            Ok(0) => return Ok(seen && held == 0),
             Ok(read) => held + read,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Err(_) => return false,
+            Err(error) => return Err(error),
         };
         let whole = whole_characters(&buffer[..filled]);
         let Ok(text) = std::str::from_utf8(&buffer[..whole]) else {
-            return false;
+            return Ok(false);
         };
         seen = seen || text.chars().any(visible);
         buffer.copy_within(whole..filled, 0);
