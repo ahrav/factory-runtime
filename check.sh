@@ -29,9 +29,9 @@ CACHE=${FACTORY_RUNTIME_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/factory-runtime}
 NAMESPACE=factory-runtime-check
 
 # The script resolves the caller's relative paths against the caller's directory before the cd.
-# TMPDIR is resolved once, physically, so the check of its characters in step 5 reads the path in
-# which the scratch's and the tests' mktemp and the cluster work. A relative TMPDIR takes ./ ahead
-# of it, so cd reads no CDPATH and no - as its old directory.
+# Step 2 checks the physical TMPDIR path so the character restriction applies to symlink targets.
+# Prefixing a relative TMPDIR with ./ makes cd resolve it from the working directory and treat -
+# as a literal directory name.
 case $CACHE in /*) ;; *) CACHE=$PWD/$CACHE ;; esac
 case ${TMPDIR:=/tmp} in /*) ;; *) TMPDIR=./$TMPDIR ;; esac
 resolved=$(cd -P -- "$TMPDIR" 2>/dev/null && pwd -P) || {
@@ -262,6 +262,12 @@ done
 # their own, which the cleanup removes, so a test that an interrupt ends leaves no entry in the
 # caller's.
 step "the three checks"
+case $TMPDIR in
+*[!A-Za-z0-9/._+-]*)
+    fail "TMPDIR holds a character that pg_ctl's shell command or postgresql.conf reads as" \
+        "syntax; the path takes A-Z a-z 0-9 / . _ + - alone: $TMPDIR"
+    ;;
+esac
 tests=$(made -d "$TMPDIR/factory-runtime-tests.XXXXXX")
 run cargo fmt --all --check
 run cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -327,12 +333,6 @@ case $platform in
 esac
 archive_name=temporal_${TEMPORAL_VERSION}_linux_${arch}.tar.gz
 archive=$CACHE/$archive_name
-case $TMPDIR in
-*[!A-Za-z0-9/._+-]*)
-    fail "TMPDIR holds a character that pg_ctl's shell command or postgresql.conf reads as" \
-        "syntax; the path takes A-Z a-z 0-9 / . _ + - alone: $TMPDIR"
-    ;;
-esac
 scratch=$(made -d "$TMPDIR/factory-runtime-check.XXXXXX")
 step "the stack in $scratch"
 # tar extracts the copy in the scratch directory whose sum was checked, since the cache's entry

@@ -814,6 +814,8 @@ fn a_tmpdir_is_checked_where_it_resolves() {
     let run = world.end(command);
     let line = format!("A-Z a-z 0-9 / . _ + - alone: {}", spaced.display());
     ends_on("tmpdir", &run, 1, &line, false, 1);
+    let checked = run.calls.lines().any(|line| line.starts_with("cargo "));
+    assert!(!checked, "the three checks ran: {}", run.calls);
 }
 
 /// Step 8 reads the server's sockets by find, and the cleanup reads the postmaster's record and
