@@ -421,10 +421,9 @@ pub(crate) fn handed(file: Option<fs::File>, text: Option<&str>) -> (u32, u32) {
     (bits & 0o666 & kept, dirs & kept)
 }
 
-/// Refuses `mode`, the mode of a new entry at `path` that the calling thread creates, where it
-/// lacks a bit of `owner`, the owner bits the runtime needs of it: `rwx` of a directory it creates
-/// in, read of a file it reads back. The refusal names the mask that [`modes`] took, the thread's
-/// umask or the fallback. It judges the mode handed, not the permissions that result.
+/// Refuses `mode`, of a new entry at `path` that the calling thread creates, where it lacks a bit
+/// of `owner`: `rwx` of a directory the runtime creates in, read of a file it reads back. It
+/// judges the mode handed, and names the mask that [`modes`] took, the umask or the fallback.
 pub(crate) fn usable(path: &Path, mode: u32, owner: u32) -> Result<(), FormatError> {
     if mode & owner == owner {
         return Ok(());
@@ -433,10 +432,9 @@ pub(crate) fn usable(path: &Path, mode: u32, owner: u32) -> Result<(), FormatErr
     let mask = umask_in(&status).map_or("the fallback mask 0077".into(), |umask| {
         format!("the creating thread's umask {umask:04o}")
     });
-    let lacks = owner & !mode;
     let problem = format!(
-        "refused ahead of its creation: the mode {mode:04o} lacks the owner bits {lacks:04o} \
-         under {mask}"
+        "refused ahead of its creation: the mode {mode:04o} lacks the owner bits {:04o} under {mask}",
+        owner & !mode
     );
     let denied = io::Error::new(io::ErrorKind::PermissionDenied, problem);
     Err(FormatError::io(path, denied))

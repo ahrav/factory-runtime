@@ -269,10 +269,9 @@ impl UpdateResult {
     /// result's directory can swap a regular file there for a FIFO or a symbolic link between
     /// them; the open can then block on the FIFO or follow the link, and the writer reads the
     /// file whole, with no bound on its size. The directory is the caller's, and the writer does
-    /// not defend it against such a party. A new file's create call takes 600, its owner's alone,
-    /// which `write` hands to [`UpdateResult::write_as`] since this writer has no request; the
-    /// kernel masks that by the umask, but not under a default ACL of the directory, under which
-    /// this writer states no final mode.
+    /// not defend it against such a party. It hands 600, its owner's alone, to [`Self::write_as`],
+    /// since it has no request: the kernel masks that by the umask, but not under a default ACL of
+    /// the directory, under which no final mode is stated here.
     pub fn write(&self, path: &Path) -> Result<(), FormatError> {
         self.write_as(path, 0o600)
     }
@@ -388,11 +387,10 @@ pub(crate) fn publish_once(
     publish(&staged, path, same)
 }
 
-/// Puts `text` at `path` in the place of the regular file that stands there: staged and synced
-/// beside `path`, renamed into place, and the directory synced before `Ok`. The staging file's
-/// create call takes the bits that both `mode` and the standing file's access bits hold, and
-/// `mode` where nothing stands, and the rename keeps them. Another entry at `path` is refused,
-/// and a failed lookup other than `NotFound` is reported, each ahead of staging.
+/// Puts `text` at `path` in the place of the entry that stands there: staged and synced beside
+/// `path`, renamed into place, and the directory synced before `Ok`. The staging file's create
+/// call takes the bits both `mode` and a regular file there hold, `mode` where none stands, and
+/// the rename keeps them; another entry, or a lookup that fails, fails ahead of staging.
 pub(crate) fn replace(path: &Path, text: &str, mode: u32) -> Result<(), FormatError> {
     let mode = match fs::symlink_metadata(path) {
         Ok(standing) if standing.is_file() => standing.mode() & mode,

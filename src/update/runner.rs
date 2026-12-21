@@ -17,7 +17,7 @@ use std::time::Duration;
 use rustix::io::Errno;
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 
-use super::{usable, FormatError};
+use super::usable;
 use crate::connection::{ADDRESS_VAR, NAMESPACE_VAR};
 
 const ATTEMPT: &str = "attempt-";
@@ -175,10 +175,8 @@ pub fn run<S: AsRef<OsStr>>(
         ))
     })?;
     let dir = std::path::absolute(dir).map_err(RunError::Io)?;
-    let refused =
-        |e: FormatError| RunError::Io(io::Error::new(ErrorKind::PermissionDenied, e.to_string()));
-    let usable = usable(&dir, dirs, 0o700).and_then(|()| usable(&dir, files, 0o400));
-    usable.map_err(refused)?;
+    let checked = usable(&dir, dirs, 0o700).and_then(|()| usable(&dir, files, 0o400));
+    checked.map_err(|e| RunError::Io(io::Error::other(e)))?;
     let made = DirBuilder::new().mode(dirs).recursive(true).create(&dir);
     made.map_err(RunError::Io)?;
     let attempt = create_attempt(&dir, dirs).map_err(RunError::Io)?;

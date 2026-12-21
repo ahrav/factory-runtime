@@ -18,9 +18,8 @@ use super::{ACTIVITY_TIMEOUT, HEARTBEAT_INTERVAL};
 use crate::update::record::{Acted, Ended, Reading};
 use crate::update::{
     applier_instruction, assignment_instruction, deepest_standing, install_instruction,
-    publish_once, replace, run, stated_authority, sync, usable, verifier_instruction, Durable,
-    FormatError, Holders, Holding, Request, RequestFile, RunError, UpdateResult, APPLY, INSTALL,
-    VERIFY,
+    publish_once, replace, run, stated_authority, sync, verifier_instruction, Durable, FormatError,
+    Holders, Holding, Request, RequestFile, RunError, UpdateResult, APPLY, INSTALL, VERIFY,
 };
 
 /// The applier's status for a refusal at the target (the parent's D4).
@@ -199,9 +198,7 @@ fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), Fo
     let path = request.instruction(name);
     let owner = path.parent().unwrap_or(Path::new("/"));
     let (_, dirs) = request.modes();
-    if fs::metadata(owner).is_err() {
-        usable(owner, dirs, 0o700)?;
-    }
+    fs::metadata(owner).map_or_else(|_| crate::update::usable(owner, dirs, 0o700), |_| Ok(()))?;
     let made = DirBuilder::new().mode(dirs).recursive(true).create(owner);
     made.map_err(|e| FormatError::io(owner, e))?;
     let assignments = owner.parent().unwrap_or(owner);
@@ -222,9 +219,7 @@ fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatEr
     let beside = request.beside();
     let stood = deepest_standing(beside);
     let (_, dirs) = request.modes();
-    if fs::metadata(beside).is_err() {
-        usable(beside, dirs, 0o700)?;
-    }
+    fs::metadata(beside).map_or_else(|_| crate::update::usable(beside, dirs, 0o700), |_| Ok(()))?;
     let made = DirBuilder::new().mode(dirs).recursive(true).create(beside);
     made.map_err(|e| FormatError::io(beside, e))?;
     if let Some(above) = beside.parent().filter(|_| stood != beside) {
@@ -482,8 +477,8 @@ fn stage_directory(request: &Request, stage: &str) -> Result<PathBuf, ActivityEr
 /// file and its directory are synced before `Ok(())`. The layings of one name take turns under a
 /// lock of its directory, so a late laying of a lower version that read a lower one cannot
 /// rename its file over a later version's. The directory of `path` must stand. The file this
-/// call creates is created at the mode that `mode` gives once the laying holds its turn, and one
-/// in the place of a lower version's at the bits that both it and that file hold.
+/// call creates is created at the mode that `mode` gives once the laying holds its turn, and in
+/// the place of a lower version's at the bits that both it and that file hold.
 fn lay(
     path: &Path,
     own: &dyn Fn(u64) -> String,
