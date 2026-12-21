@@ -15,8 +15,9 @@ use temporalio_sdk::ApplicationFailure;
 use super::ACTIVITY_TIMEOUT;
 use crate::update::record::Reading;
 use crate::update::{
-    applier_instruction, assignment_instruction, publish_once, run, verifier_instruction,
-    FormatError, Request, RequestFile, RunError, Stage, UpdateResult, APPLY, VERIFY,
+    applier_instruction, assignment_instruction, publish_once, run, stood, sync,
+    verifier_instruction, Durable, FormatError, Request, RequestFile, RunError, Stage,
+    UpdateResult, APPLY, VERIFY,
 };
 
 /// The activities, with the two commands the worker runs them on.
@@ -61,7 +62,7 @@ impl Activities {
         }
         let path = request.instruction(&input.name);
         owner_directory(&path)?;
-        Ok(lay(&path, &assignment_instruction(request, &input.name))?)
+        Ok(lay_instruction(request, &input.name)?)
     }
 
     #[activity]
@@ -72,7 +73,8 @@ impl Activities {
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(file)?;
         let dir = stage_directory(&request, APPLY)?;
-        run_stage(&self.apply, &applier_instruction(&request), &dir, identity)
+        let instruction = applier_instruction(&request);
+        run_stage(&self.apply, &instruction, &dir, request.beside(), identity)
     }
 
     /// Returns what the verifier's evidence states, which a failure carries as well where the
@@ -85,7 +87,8 @@ impl Activities {
     ) -> Result<Reading, ActivityError> {
         let request = admit(file)?;
         let dir = stage_directory(&request, VERIFY)?;
-        run_stage(&self.verify, &verifier_instruction(&request), &dir, reading)
+        let instruction = verifier_instruction(&request);
+        run_stage(&self.verify, &instruction, &dir, request.beside(), reading)
     }
 
     /// Retries with the same `Reply` write the same result to the same path.
@@ -93,26 +96,81 @@ impl Activities {
     pub fn reply(_ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
         let request = &admit(reply.file)?;
         let result = UpdateResult::of(request.id(), reply.answered_by, reply.ended);
-        if let Some(parent) = request.result().parent() {
-            fs::create_dir_all(parent).map_err(|e| FormatError::io(parent, e))?;
-        }
-        Ok(result.write(request.result())?)
+        Ok(write_result(request, &result)?)
     }
 }
 
+/// Lays the instruction of `name` for `request`. Ahead of the publication it syncs each
+/// directory from `assignments` up to the result's directory, and on up to the deepest that
+/// stood at the start where the call created the result's directory, also where the names stood
+/// already; the publication then syncs the instruction's content and its directory. `Ok` means
+/// that the instruction was visible and that each of those syncs returned 0 in this call.
+fn lay_instruction(request: &Request, name: &str) -> Result<(), FormatError> {
+    let stood = stood(request.beside());
+    let path = request.instruction(name);
+    let owner = path.parent().unwrap_or(Path::new("/"));
+    fs::create_dir_all(owner).map_err(|e| FormatError::io(owner, e))?;
+    let assignments = owner.parent().unwrap_or(owner);
+    sync(Durable::Directories {
+        from: assignments,
+        upto: &stood,
+    })?;
+    lay(&path, &assignment_instruction(request, name))
+}
+
+/// Writes `result` for `request`. Where the call creates the result's directory, it syncs each
+/// level above it up to the deepest that stood at the start ahead of the publication, which syncs
+/// the result's content and its directory. `Ok` means that the result was visible and that each
+/// of those syncs returned 0 in this call.
+fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatError> {
+    let beside = request.beside();
+    let stood = stood(beside);
+    fs::create_dir_all(beside).map_err(|e| FormatError::io(beside, e))?;
+    if let Some(above) = beside.parent().filter(|_| stood != beside) {
+        sync(Durable::Directories {
+            from: above,
+            upto: &stood,
+        })?;
+    }
+    result.write(request.result())
+}
+
 /// `run_stage` returns what `read` makes of the evidence, and includes it in the application
-/// failure's details only when `failure.evidence_written` is true. The command runs for
+/// failure's details only when `failure.evidence_written` is true. Wherever the command wrote
+/// evidence, it first syncs the evidence's content and then each directory from the attempt's
+/// up to `beside`, the result's directory, and on up to the deepest directory that stood when
+/// the call began: a stage's end that names evidence stands behind those syncs. A sync that
+/// fails ends the call with its error, which names the path and carries no evidence. A run that
+/// wrote no evidence, ran to its limit or failed to run syncs nothing. The command runs for
 /// `ACTIVITY_TIMEOUT` at most: the runner stops it there, so the activity returns and frees its
 /// slot of the worker.
 fn run_stage<T: Serialize + Send + Sync + 'static>(
     command: &[String],
     instruction: &str,
     dir: &Path,
+    beside: &Path,
     read: impl Fn(PathBuf) -> T,
 ) -> Result<T, ActivityError> {
+    let stood = stood(beside);
+    let durable = |evidence: &Path| {
+        sync(Durable::File {
+            path: evidence,
+            handle: None,
+        })?;
+        sync(Durable::Directories {
+            from: evidence.parent().unwrap_or(evidence),
+            upto: &stood,
+        })
+    };
     match run(command, instruction, dir, ACTIVITY_TIMEOUT) {
-        Ok(evidence) => Ok(read(evidence)),
+        Ok(evidence) => {
+            durable(&evidence)?;
+            Ok(read(evidence))
+        }
         Err(RunError::Failed(failure)) => {
+            if failure.evidence_written {
+                durable(&failure.evidence)?;
+            }
             let details = failure
                 .evidence_written
                 .then(|| read(failure.evidence.clone()));
@@ -223,13 +281,13 @@ fn stage_directory(request: &Request, stage: &str) -> Result<PathBuf, ActivityEr
 /// `lay` publishes the instruction once, by the result writer's publication: an existing file at
 /// `path` whose bytes match `text.as_bytes()` counts as laid, another entry stays and is refused,
 /// a failed read of a file that stands there is reported by the read's error, and the file and
-/// its directory are synced before `Ok(())`.
+/// its directory are synced before `Ok(())`. The directory stands.
 fn lay(path: &Path, text: &str) -> Result<(), FormatError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| FormatError::io(parent, e))?;
-    }
     publish_once(path, text, &|bytes| bytes == text.as_bytes())
 }
+
+#[cfg(test)]
+mod order;
 
 #[cfg(test)]
 mod tests {

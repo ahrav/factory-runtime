@@ -7,8 +7,10 @@
 # status 2 with no evidence. A command that fails on the way ends it at a status above 0, with
 # no evidence or a short one (`set -e`). It calls no model and reaches no network.
 #
-# It reads the dashboard once, into a copy of its own, and every evidence written behind that
-# read ends with the list item "- revision: <SHA-256 of the bytes read>", followed by
+# It reads the dashboard once, into a copy of its own, behind a sync of the dashboard's content
+# by the `sync FILE` of GNU coreutils, so that what it reads is what the disk holds; where that
+# sync fails it ends above status 0 with no evidence. Every evidence written behind that read ends
+# with the list item "- revision: <SHA-256 of the bytes read>", followed by
 # "- found: present" where it passes and "- found: absent" where no line ends with
 # "(request <id>)"; it states no finding for any other reading.
 #
@@ -45,6 +47,10 @@ copy=$(mktemp)
 # assignment.
 case $copy in /*) ;; *) copy=$PWD/$copy ;; esac
 trap 'rm -f "$copy"' EXIT
+if ! sync -- "$dashboard"; then
+    echo "verify.sh: the sync of the dashboard at $dashboard failed" >&2
+    exit 1
+fi
 cat "$dashboard" >"$copy"
 revision=$(sha256sum <"$copy")
 revision=${revision%% *}

@@ -1,5 +1,6 @@
 //! The result file: the one reply to a request, written once.
 
+use super::durable::{sync, Durable};
 use super::format::{check_id, refuse, Fields, FormatError, VERSION};
 use super::record::Ended;
 use serde::{Deserialize, Serialize};
@@ -203,8 +204,8 @@ impl UpdateResult {
     /// directory must exist, and its own name in its parent is the caller's to make durable. A
     /// sync error can leave the result at `path` with its durability unconfirmed. A writer that
     /// crashes can leave its staging file behind. The writer syncs no file that the result
-    /// names: the evidence file and its directories are the caller's to make durable ahead of
-    /// the write.
+    /// names: the evidence file and its directories are the caller's to make durable, ahead of
+    /// the return of the activity that reports the evidence, and so ahead of the write.
     ///
     /// The check of the entry at `path` and its open are two steps. A party that writes in the
     /// result's directory can swap a regular file there for a FIFO or a symbolic link between
@@ -359,8 +360,8 @@ fn standing(path: &Path, same: &dyn Fn(&[u8]) -> bool) -> Result<Option<File>, F
     }
 }
 
-/// Writes `text` to a new file beside `path` and returns its path only after `sync_all`
-/// succeeds, so the caller links a complete file.
+/// Writes `text` to a new file beside `path` and returns its path only after the sync
+/// of its content succeeds, so the caller links a complete file.
 fn stage(path: &Path, text: &str) -> Result<PathBuf, FormatError> {
     let (staged, mut file) = loop {
         let n = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
@@ -371,14 +372,20 @@ fn stage(path: &Path, text: &str) -> Result<PathBuf, FormatError> {
             Err(error) => return Err(FormatError::io(&staged, error)),
         }
     };
-    match file
+    let written = file
         .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all())
-    {
+        .map_err(|error| FormatError::io(&staged, error))
+        .and_then(|()| {
+            sync(Durable::File {
+                path: &staged,
+                handle: Some(&file),
+            })
+        });
+    match written {
         Ok(()) => Ok(staged),
         Err(error) => {
             let _ = fs::remove_file(&staged);
-            Err(FormatError::io(&staged, error))
+            Err(error)
         }
     }
 }
@@ -386,19 +393,20 @@ fn stage(path: &Path, text: &str) -> Result<PathBuf, FormatError> {
 /// Syncs the equal result's file through `standing`, the handle that read it, then the parent
 /// directory of `path`.
 fn settle(standing: &File, path: &Path) -> Result<(), FormatError> {
-    standing
-        .sync_all()
-        .map_err(|error| FormatError::io(path, error))?;
+    sync(Durable::File {
+        path,
+        handle: Some(standing),
+    })?;
     sync_directory(path)
 }
 
 /// Syncs the directory that holds `path`.
 fn sync_directory(path: &Path) -> Result<(), FormatError> {
-    let mut directory = path.to_path_buf();
-    directory.pop();
-    File::open(&directory)
-        .and_then(|handle| handle.sync_all())
-        .map_err(|error| FormatError::io(&directory, error))
+    let directory = path.parent().unwrap_or(Path::new("/"));
+    sync(Durable::Directories {
+        from: directory,
+        upto: directory,
+    })
 }
 
 #[cfg(test)]

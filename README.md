@@ -72,9 +72,36 @@ permissions and at the paths the request names, so its Temporal server admits tr
 alone. The local stack that `./check.sh` starts authenticates no client. The worker and the
 example's scripts act in the directories a request names with the worker's own permissions, so
 those directories are writable by the worker's user and by parties it trusts alone; a
-shared-writable directory is no place for a request, as [docs/TRUST.md](docs/TRUST.md) states. An
-update's files are written to survive a killed process; what a loss of power leaves of the
-evidence a result names and of an instruction's name is outside this increment.
+shared-writable directory is no place for a request, as [docs/TRUST.md](docs/TRUST.md) states.
+
+An update's files are written to survive a killed process. Behind a loss of power the runtime
+holds to the least that `fsync(2)` promises: a file's content is durable once the file was synced,
+and a name once the directory that holds it was synced behind the name's creation, and a sync that
+returned 0 is taken as kept. Four things are kept apart here: that a file is visible; that an
+activity's end acknowledged it to the worker; that the engine's history holds that end; and that
+the file is reachable behind a loss of power under that model. Each end an activity reports stands
+behind the syncs of what it asserts, ahead of the activity's return: a stage's evidence, then each
+directory from its attempt's up to the result's; each directory from `assignments` up to the
+result's, then the laid instruction and its directory; the result and its directory. The
+example's verifier syncs the dashboard's content ahead of its one read of it. So where every
+directory on the result's path stood, durable, ahead of the update, each file an end names is
+reachable behind a loss of power under the model.
+
+What is not held: no test cuts power, so the tests show the order of the calls, and the model is
+taken on trust for the host's file system and disk. A write that a loss of power cuts inside one
+call can leave part of its bytes; no end names such a file, since each end comes behind the sync
+that follows the write. A sync that fails fails its attempt with an error that names the path, and
+the attempt reports no end; it can leave its file visible, with its durability unconfirmed. The
+stage's own rule decides a further attempt: in a new attempt's directory for a stage, and by the
+equal retry for an instruction or the result. A reply whose attempts all fail ends the update with
+no reply that was acknowledged, and `request` ends above status 0; a result file may stand that no
+end reported. Where the runtime creates a directory at or above the result's, that directory's name
+is durable once an attempt that synced its level has ended with success. It stays open where the
+creating attempt failed or was killed ahead of that walk, and while a stage that created it has
+not reached its walk: a later attempt finds the directory standing and cannot tell, so the result
+can be unreachable behind a loss of power. A caller that needs the promise makes the result's
+directory ahead of the request; the name of a directory that stood ahead of the update is the
+caller's.
 
 The live step stays outstanding. A live update needs a dashboard of a running factory as its
 target, an applier and a verifier for that dashboard, and the adopting factory's grant of one live
@@ -179,8 +206,9 @@ The prerequisites of `./check.sh`:
 - The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql17-server` and `postgresql17-contrib`).
-- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`, `sed`, `grep` and `setsid` (util-linux), and
-  network access to crates.io and to the server's release archive on github.com.
+- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `sync` (GNU coreutils, which the example's verifier
+  runs as `sync FILE`), `awk`, `sed`, `grep` and `setsid` (util-linux), and network access to
+  crates.io and to the server's release archive on github.com.
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
 runtime and no system service. It reads `TMPDIR` for its scratch directory, a path of the

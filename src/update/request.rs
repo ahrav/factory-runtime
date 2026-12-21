@@ -184,7 +184,7 @@ impl Request {
     /// both trees formed by joining that parent with each reserved name. These rules resolve the
     /// paths in the file system, so they stand outside the reader, behind it.
     pub fn check_paths(&self) -> Result<(), FormatError> {
-        let beside = resolved(self.result.parent().unwrap_or(Path::new("/")));
+        let beside = resolved(self.beside());
         let result = beside.join(self.result.file_name().unwrap_or_default());
         let target = resolved(&self.target);
         for name in [ASSIGNMENTS, RUNS] {
@@ -251,16 +251,19 @@ impl Request {
         &self.result
     }
 
+    /// The result's directory, beside which the runtime lays its two trees.
+    pub(crate) fn beside(&self) -> &Path {
+        self.result.parent().unwrap_or(Path::new("/"))
+    }
+
     /// `runs/<id>` beside the result file groups attempts by stage.
     pub fn runs(&self) -> PathBuf {
-        let beside = self.result.parent().unwrap_or(Path::new("/"));
-        beside.join(RUNS).join(&self.id)
+        self.beside().join(RUNS).join(&self.id)
     }
 
     /// `assignments/<name>/<id>.md` beside the result file: the instruction laid for `name`.
     pub fn instruction(&self, name: &str) -> PathBuf {
-        let beside = self.result.parent().unwrap_or(Path::new("/"));
-        beside
+        self.beside()
             .join(ASSIGNMENTS)
             .join(name)
             .join(format!("{}.md", self.id))

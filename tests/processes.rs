@@ -201,6 +201,42 @@ fn the_assignment_gives_the_request_the_change_and_the_answer_in_its_own_name() 
     }
 }
 
+/// Group 5: the verifier syncs the dashboard's content ahead of its one read of it, with a
+/// stand-in `sync` first on the `PATH`. One that fails ends the verifier above status 0 with no
+/// evidence; one that takes the request's line out of the dashboard and ends at status 0 leaves
+/// the change stated absent. Rejects a read ahead of the sync, which states the line present,
+/// and an ignored status, which writes evidence. What this claims: that the verifier asked for
+/// the sync and read behind it; nothing of the disk behind a loss of power.
+#[test]
+fn the_verifier_reads_the_dashboard_behind_its_sync() {
+    let (dir, request) = shipped_request();
+    dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{LINE}\n"));
+    let bin = stub(&dir, "sync", "#!/bin/sh\nexit 1\n");
+    let failed = failure(run(
+        &script_with(&bin, &[], &example("verify.sh")),
+        &verifier_instruction(&request),
+        &dir.path().join("verify"),
+    ));
+    assert!(failed.status.code().is_some_and(|code| code > 0));
+    assert!(
+        !failed.evidence.exists(),
+        "no evidence behind a failed sync"
+    );
+
+    let removes =
+        "#!/bin/sh\nfor last; do :; done\nsed -i '/(request dashboard-update-1)$/d' \"$last\"\n";
+    let bin = stub(&dir, "sync", removes);
+    let read = failure(run(
+        &script_with(&bin, &[], &example("verify.sh")),
+        &verifier_instruction(&request),
+        &dir.path().join("verify"),
+    ));
+    assert_eq!(read.status.code(), Some(1));
+    assert_eq!(dashboard(&dir), DASHBOARD, "the stand-in took the line out");
+    let text = fs::read_to_string(&read.evidence).expect("read the verifier's evidence");
+    assert!(text.ends_with("\n- found: absent\n"), "{text}");
+}
+
 #[test]
 fn verify_with_no_apply_fails() {
     let (dir, request) = shipped_request();
