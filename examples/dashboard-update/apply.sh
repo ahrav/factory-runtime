@@ -64,13 +64,16 @@ if [ "$held" -gt 0 ]; then
     exit 0
 fi
 
-# A file whose last line has no newline gets one in the same printf as the line, so the line
-# stands on its own and no kill leaves the newline alone. The printf is the program, not the
-# builtin: bash's builtin flushes at each newline, so the newline would take a write of its own.
+# A file whose last line has no newline gets one in the same write as the line, so the line
+# stands on its own and no kill of the applier with its children leaves the newline alone. The
+# line reaches dd as data on its input and not as a program's argument, which Linux holds to 32
+# pages; dd gathers its whole input, the newline, the line and its newline, into one block of
+# 256 KiB, larger than the largest line the request's bound admits, and appends it in one write.
 last=$(tail -c 1 "$dashboard")
 line="- $change $marker"
 if [ -n "$last" ]; then
-    env printf '\n%s\n' "$line" >>"$dashboard"
+    printf '\n%s\n' "$line" | dd of="$dashboard" bs=256K iflag=fullblock oflag=append \
+        conv=notrunc status=none
 else
     printf '%s\n' "$line" >>"$dashboard"
 fi
