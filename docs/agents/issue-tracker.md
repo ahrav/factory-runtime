@@ -85,8 +85,9 @@ Remove each `$BODY_FILE` on every exit path.
 Create-only by default. The user's approval of a replacement body covers its
 bytes, by naming the body whole or its sha256 computed from the bytes the
 preview shows; an approval that names another sha256 is none. A replacement
-body holds no placeholder of the Mutation Gate: an item of the same set that
-it links is previewed with its created URL. The agent that runs the edit
+body links only issues that exist when its set is previewed; an edit that
+links an item the set creates goes in a later set, with its own preview and
+approval behind the create. The agent that runs the edit
 creates a fresh `BODY_FILE` by the `mktemp` call of the create steps, writes
 exactly those bytes to it, removes it on every exit path, and checks its
 sha256 against the approved body ahead of the recheck of the current body
