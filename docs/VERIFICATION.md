@@ -1,0 +1,84 @@
+# Verification
+
+What each check of the runtime beyond its unit and stack cases shows, under which assumptions and
+bounds, and what it does not establish. A proof about a model alone establishes nothing of the
+runtime, so each model here is tied to the code by a run.
+
+## A loss of power
+
+**What is recorded and judged.** One stack case,
+`power::no_crash_state_of_a_recorded_update_breaks_a_rule` in `tests/stack_update.rs`, runs one
+update of the shipped example on the stack of `./check.sh`: the owner answers, and the result is
+named in the update's own directory, which stands ahead of the worker. The worker runs under
+`strace`, which follows its threads and the applier and the verifier it starts, and keeps, with
+each path and each written byte, the calls that make, write, cut, link, rename or remove a file or
+a directory, or sync one. The case keeps the update's directory as it stood ahead of the worker,
+ends the worker and the recorder behind the reply, and reads the directory again. The record,
+the logs and the judge's own runs stand beside the update's directory, outside it, in the case's
+temporary directory, and reach no log or output: the case prints counts, and for a broken rule
+the call behind its first broken state, by paths relative to the update's directory, with the
+process id in a staging file's name replaced. Where `strace` is absent or cannot trace a child,
+the case says so in one line and is passed over.
+
+Test code replays the record on the update's directory, in the record's order: a directory
+made, a file made or cut, a write taken as an append, a link, a removal, a file's sync and a
+directory's sync. It joins a call that another call's line splits, drops failed calls and calls
+outside the directory, and passes an open that changes nothing. It refuses a call it does not
+know that touches the directory, two calls on one entry that overlap, and a record that, replayed
+whole, is not the directory as it stood behind the reply, byte for byte. The recorder's filter
+and its string length are no promise of a whole record; that comparison is.
+
+**The model** is the least that `fsync(2)` promises. A file is one object with its content and
+its content as last synced, whatever names it has. A change of an entry (a name comes to name an
+object, or goes) is open from its call until a sync of its directory behind it; a content is open
+while it differs from its content as last synced; a sync of a content makes no name durable. The
+directory as it stood ahead of the worker is durable. A crash point stands ahead of the first call
+and behind each, and its states are:
+
+- four ends: no open change or every one, each with every content as synced or whole;
+- for each open change, the least end with it and with the open changes that made the
+  directories on its path, and the most end without it;
+- for each open content, the least end with that file whole, and the most end with it as
+  synced.
+
+A state is the tree reachable from the update's directory, so a name under a directory whose own
+name is lost falls with it. Each distinct state is laid at the update's own directory in turn and
+judged there by the runtime's own readers. Plain tests hold the model's rules on records written
+by hand: a content's sync makes no name durable, a directory's sync makes its entries durable and
+no content, a name under an open directory falls with it, a staging file with its link and its
+removal leaves one file under one name, and a split call is joined.
+
+**The four rules**, each judged at every crash point:
+
+- `whole`: a result that stands is one that `UpdateResult::read` accepts.
+- `evidence`: the evidence a result names stands and holds text by the process runner's rule.
+  That rule is private to the runner, so the judge runs a copy of the evidence through the
+  runner, as a command that writes the copy as its evidence.
+- `target`: where a result reads `completed`, the shipped verifier, run by the process runner on
+  the request's verifier instruction, passes on the state's target.
+- `published`: the owner's or the successor's instruction, or the result, that the runtime
+  published by a link stands with its bytes in every state from the crash point behind the first
+  sync of its directory that follows the link, and at the record's end whether or not that sync
+  was recorded.
+
+The case prints the counts of crash points, states and distinct states, and of the states in
+which a result stands, in which it reads `completed`, in which it names evidence, and that stand
+behind a publication, and fails where one of the last four is 0, so a rule that no state reaches
+cannot pass for one that holds. The case fails on the tree ahead of the ordered syncs, by
+`evidence` and `target`, and passes on theirs.
+
+**What is not established.**
+
+- No power was cut. The model is the least that `fsync(2)` promises, taken on trust for the
+  host's file system and disk, and a sync that returned 0 is taken as kept.
+- A call is one step, so no write is torn and no file stands in part, which `fsync(2)` does not
+  promise; `evidence` asks for text, not for the whole text.
+- At most one chosen change, with the changes that made the directories on its path, is turned
+  away from an end; a state that needs two such choices is not built.
+- The round trip cannot show a change that one recorded call made and a later call undid ahead
+  of the reply: neither the replay's comparison nor the parser's refusal sees it. A call that the
+  recorder did not keep can be seen only by its effect on the directory behind the reply.
+- The engine's history is taken as durable, and a state is read as it lies: no state is handed
+  back to a worker, and no rule speaks of what the engine was told.
+- One scenario of the shipped example, on one host, shell, kernel and file system; a handoff, a
+  failed verification and a result directory that the runtime creates are not recorded.
