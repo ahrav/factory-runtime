@@ -27,19 +27,22 @@ to a row.
 ## The records
 
 A record is a statement written for publication from a run of one kind of evidence, one Markdown
-file a kind under `release/evidence/v<version>/`, with five headings: `Release`, the version; `Run`,
-the full id of the commit the commands ran at, whether that is the release's commit, and the
-platform (the kernel's name, the architecture, the cores, the first line of `rustc --version` and
-of `cc --version`, and the database's version); `Commands`, each command with its status and its
-counts, summed over cargo's lines `test result:` of each step (of the plain tests passed, failed
-and ignored; of the stack's cases passed and failed), and the cases by name that the kind rests
-on; `Run it again`, the command from an anonymous clone at that commit on the README's
-prerequisites, and what a reader compares; and `What this record does not show`. It holds no output
-as it was printed, no name of a host, an account or a session, no path under a home or a temporary
-directory, and no measured figure. The table beside the records, `records.tsv`, has the columns
-that `docs/ADOPTION.md` states, and a row's kind is one of the five kinds whose records this
-repository writes: local checks, recovery, rollback, budgets and rollback rehearsal. The test
-holds each row's kind, version, commit and record, the headings, the version and the commit in
+file a kind under `release/evidence/v<version>/`, with five headings, each a line `## <heading>`:
+`Release`, the version, as the first word under it that begins with a digit, a leading `v` aside;
+`Run`, the full id of the commit the commands ran at, as the first full commit id under it,
+whether that is the release's commit, and the platform (the kernel's name, the architecture, the
+cores, the first line of `rustc --version` and of `cc --version`, and the database's version);
+`Commands`, each command with its status and its counts, summed over cargo's lines `test result:`
+of each step (of the plain tests passed, failed and ignored; of the stack's cases passed and
+failed), and the cases by name that the kind rests on; `Run it again`, the command from an
+anonymous clone at that commit on the README's prerequisites, and what a reader compares; and
+`What this record does not show`. It holds no output as it was printed, no name of a host, an
+account or a session, no path under a home or a temporary directory, and no measured figure. The
+table beside the records, `records.tsv`, has the columns that `docs/ADOPTION.md` states, and a
+row's kind is one of the five kinds whose records this repository writes, each with the name of
+its record: local checks, `checks.md`; recovery, `recovery.md`; rollback, `rollback.md`; budgets,
+`budgets.md`; and rollback rehearsal, `rehearsal.md`. The test holds each row's kind with its
+record's name, its version, commit and record, the headings, the version and the commit first in
 the record, the absolute paths whose parts hold `home`, `Users`, `root` or `tmp` in the record and
 in the table, and that each other file of the directory is a record a row names; the author and
 the second party read each record for any other path of the run's host.

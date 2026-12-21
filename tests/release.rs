@@ -236,14 +236,13 @@ const EVIDENCE: &str = "release/evidence";
 /// The table of a directory of records, and its first line, the names of its columns.
 const TABLE: &str = "records.tsv";
 const COLUMNS: &str = "kind\tversion\tcommit\tplatform\trecord";
-/// The kinds of evidence a table's row may name: the five whose records this repository writes,
-/// as `docs/ADOPTION.md` names them.
-const KINDS: [&str; 5] = [
-    "local checks",
-    "recovery",
-    "rollback",
-    "budgets",
-    "rollback rehearsal",
+/// Each `records.tsv` row must name one of these evidence kinds.
+const KINDS: [(&str, &str); 5] = [
+    ("local checks", "checks.md"),
+    ("recovery", "recovery.md"),
+    ("rollback", "rollback.md"),
+    ("budgets", "budgets.md"),
+    ("rollback rehearsal", "rehearsal.md"),
 ];
 /// The headings a record holds, each as a line `## <heading>`: the version stands under the
 /// first and the commit under the second.
@@ -328,28 +327,64 @@ fn section(text: &str, heading: &str) -> Option<String> {
     )
 }
 
-/// The words of `text`, read between spaces, quotes, brackets and the separators `:`, `=`, `,`,
-/// `;` and `|`, each without a stop, a `!` or a `?` at its end.
+/// `words` treats whitespace, quotation marks, brackets, Markdown emphasis (`*`), and `:`, `=`,
+/// `,`, `;`, and `|` as token boundaries, and trims every trailing `.`, `!`, or `?` from each
+/// word.
 fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| c.is_whitespace() || "`'\"()[]{}<>:=,;|".contains(c))
-        .map(|word| word.trim_end_matches(['.', '!', '?']))
+    text.split(|c: char| {
+        c.is_whitespace() || "`'\"\u{201c}\u{201d}\u{2018}\u{2019}()[]{}<>*:=,;|".contains(c)
+    })
+    .map(|word| word.trim_end_matches(['.', '!', '?']))
 }
 
-/// The absolute paths among the words of `text` that hold a part of `PRIVATE`. A word that
-/// begins with `//` and not `///` is the rest of a URL behind its scheme, and no path.
+/// `first_version` treats the first word of `text` starting with an ASCII digit, after one
+/// optional leading `v`, as the version.
+fn first_version(text: &str) -> Option<&str> {
+    words(text)
+        .map(|word| word.strip_prefix('v').unwrap_or(word))
+        .find(|word| word.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+fn first_commit(text: &str) -> Option<&str> {
+    words(text).find(|word| is_hex(word, 40))
+}
+
+/// `private_paths` returns the absolute paths among the words of `text` with a slash-delimited
+/// component equal to an entry in `PRIVATE`. For any word starting with `-`, it reads the path
+/// from the word's first `/`. `private_paths` skips words that `url_rest` recognizes.
 fn private_paths(text: &str) -> Vec<&str> {
     words(text)
-        .filter(|word| {
-            word.starts_with('/') && !(word.starts_with("//") && !word.starts_with("///"))
+        .filter(|word| !url_rest(text, word))
+        .map(|word| match word.find('/') {
+            Some(slash) if word.starts_with('-') => &word[slash..],
+            _ => word,
         })
+        .filter(|word| word.starts_with('/'))
         .filter(|word| word.split('/').any(|part| PRIVATE.contains(&part)))
         .collect()
 }
 
-/// The faults of the record that a row of the directory `at` names: a name that is no Markdown
-/// file's beside the table, an entry that is no regular file, a heading it lacks, the row's
-/// version not a word under `Release`, the row's commit not a word under `Run`, and each path
-/// under a home or a temporary directory.
+/// `url_rest` recognizes a URL token by exactly two leading slashes immediately after a scheme's
+/// `:` in `text`; `private_paths` checks the tokens of the scheme `file`, in any case, as paths.
+fn url_rest(text: &str, word: &str) -> bool {
+    let ahead = text
+        .substr_range(word)
+        .map_or("", |range| &text[..range.start]);
+    let Some(ahead) = ahead.strip_suffix(':') else {
+        return false;
+    };
+    let scheme = ahead
+        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || "+-.".contains(c)))
+        .next()
+        .unwrap_or("");
+    word.starts_with("//")
+        && !word.starts_with("///")
+        && !scheme.is_empty()
+        && !scheme.eq_ignore_ascii_case("file")
+}
+
+/// `record_faults` validates the record named by a table row in `at`, against the row's version
+/// and commit.
 fn record_faults(tree: &Path, at: &str, record: &str, version: &str, commit: &str) -> Vec<String> {
     if record.contains('/') || !record.ends_with(".md") {
         return vec![format!("{record:?} is no name of a Markdown file in {at}")];
@@ -369,18 +404,21 @@ fn record_faults(tree: &Path, at: &str, record: &str, version: &str, commit: &st
         .map(|(heading, _)| format!("{at}/{record} lacks the heading \"## {heading}\""))
         .collect();
     let [release, run, ..] = &sections;
-    let names_version =
-        |text: &str| words(text).any(|word| word.strip_prefix('v').unwrap_or(word) == version);
-    if release.as_deref().is_some_and(|text| !names_version(text)) {
+    if release
+        .as_deref()
+        .is_some_and(|text| first_version(text) != Some(version))
+    {
         faults.push(format!(
-            "{at}/{record} names no version {version} under Release"
+            "{at}/{record}: the first version under Release is not {version}"
         ));
     }
     if run
         .as_deref()
-        .is_some_and(|text| !words(text).any(|word| word == commit))
+        .is_some_and(|text| first_commit(text) != Some(commit))
     {
-        faults.push(format!("{at}/{record} names no commit {commit} under Run"));
+        faults.push(format!(
+            "{at}/{record}: the first commit under Run is not {commit}"
+        ));
     }
     for private in private_paths(&text) {
         faults.push(format!(
@@ -423,10 +461,18 @@ fn each_table_of_records_names_records_that_stand_with_its_version_and_commit() 
                 ));
                 continue;
             };
-            if !KINDS.contains(&kind.as_str()) {
-                faults.push(format!("{row}: {kind:?} is none of the kinds {KINDS:?}"));
-            } else if kinds.contains(&kind.as_str()) {
-                faults.push(format!("{row}: the kind {kind:?} stands in an earlier row"));
+            match KINDS.iter().find(|(name, _)| name == kind) {
+                None => faults.push(format!(
+                    "{row}: {kind:?} is none of the kinds {:?}",
+                    KINDS.map(|(name, _)| name)
+                )),
+                Some((_, file)) if file != record => faults.push(format!(
+                    "{row}: the record of {kind:?} is {file:?}, where the row names {record:?}"
+                )),
+                Some(_) if kinds.contains(&kind.as_str()) => {
+                    faults.push(format!("{row}: the kind {kind:?} stands in an earlier row"));
+                }
+                Some(_) => {}
             }
             kinds.push(kind);
             if format!("v{version}") != dir {
@@ -498,4 +544,43 @@ fn each_record_the_document_of_uses_names_is_one_a_table_names() {
         unnamed.is_empty(),
         "{ADOPTION} names records that no row of a table under {EVIDENCE} names: {unnamed:?}"
     );
+}
+
+#[test]
+fn a_records_readers_find_its_private_paths_and_its_first_version_and_commit() {
+    for text in [
+        "Built in /home/ada/x.",
+        "Built in **/home/ada/x**.",
+        "Linked with -L/home/ada/lib.",
+        "Built in \u{201c}/tmp/build\u{201d}.",
+        "Built in /tmp**.",
+        "Built in //tmp/build.",
+        "CARGO_TARGET_DIR=/var/tmp/x",
+        "Read file:///tmp/y.",
+        "Read file://localhost/home/ada/x.",
+    ] {
+        assert_eq!(
+            private_paths(text).len(),
+            1,
+            "{text:?} holds one private path"
+        );
+    }
+    for text in [
+        "See https://example.com/home/x.",
+        "[x](https://host/a/tmp)",
+        "Built in target/tmp/x by ./check.sh.",
+    ] {
+        assert!(
+            private_paths(text).is_empty(),
+            "{text:?} holds no private path"
+        );
+    }
+    let (run, release) = ("a".repeat(40), "b".repeat(40));
+    let text = format!("Commit {run}, a later commit; the release's commit is {release}.");
+    assert_eq!(first_commit(&text), Some(run.as_str()));
+    assert_eq!(
+        first_version("factory-runtime **v0.2.0**, after v0.1.0"),
+        Some("0.2.0")
+    );
+    assert_eq!(first_version("v, the version"), None);
 }
