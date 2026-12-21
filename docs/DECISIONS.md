@@ -274,6 +274,53 @@ milestone's bound of 650 and 500.
 their events and what names each command, a driver of the two functions
 cannot keep equal to those of the workflow it replaces.
 
+## 2026-12-20: The record's read-out at version 0, and the verifier's two items
+
+**Decision:** the update's record reads out as one JSON object of `version`
+0, `Record::read_out`, with the fields of the parent specification's table
+(D1) in its order: `request` (the carried form, the file's path and text),
+`accepted_at`, `state` (`held` or `closed`), `holder`, `authority_version`,
+`versions`, `successor`, `target_revision`, `open`, `instructions`,
+`answers`, `actions` and `result`. A field that holds nothing is left out;
+each time is RFC 3339 in UTC to the millisecond, formatted by the crate's own
+calendar arithmetic with no new dependency; each list keeps the order of its
+events. The read-out is a function of the record alone: `open` and
+`target_revision` are read from what the record stores, and `result` stands
+once the reply wrote it, as `UpdateResult::of` builds it for the reply. The
+version 1 entry takes `accepted_at` as the moment the record took it, since
+the acceptance has no task time of its own. The holder is stored: the
+successor from the task of the duty's timer, or from the task of the
+successor's answer that counted where that task came first. Every answer
+read is kept, `counted`, or `refused` with its reason; an action entry
+stands for one activity with the engine's retries inside it. In one task the
+end of a laying that stands comes first, ahead of the request's timer and the
+answers, so the record lists
+an instruction its holder answered at once; a laying that ends behind an
+answer that counted in an earlier task, or behind the handoff, is left to
+run and listed nowhere. A query named
+`record` returns the read-out, and `record --request <id> --out <file>`
+writes it through a new file and a rename, with a call timeout of 15
+seconds, the parent's call timeout of `transfer`.
+
+The example's verifier reads the dashboard into a copy of its own, and its
+evidence ends with `- revision: <SHA-256 of that copy>` and, where it
+passes, `- found: present`, or, where no line ends with the request's
+marker, `- found: absent`; it states no finding for any other reading. The
+verification's activity returns both items inside its value, and a failure
+carries them in its details, as it carries the evidence's path.
+
+**Reason:** the read-out is what M3's checkpoint reads and what a reader of
+a duty is told, so it states the workflow's own state and nothing taken at
+the read: two read-outs with no event between them are equal byte for byte.
+A finding of three values keeps a target the verifier could not read from
+reading as `absent`, behind which U4 applies again. The read of one copy
+keeps the revision and the finding about the same bytes. The price: the
+walk of `tests/transitions.rs` keys its records by their read-out with no
+`answers`, and runs some 5 seconds longer.
+
+**What would change it:** a reader that needs a time with no task behind it,
+or a record whose read-out outgrows a query's payload.
+
 ## 2026-12-21: Replay is held between a head and the commit it stands on
 
 **Decision:** from this entry's landing, `./check.sh` builds the commit the

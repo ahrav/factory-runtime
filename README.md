@@ -46,9 +46,14 @@ cases of a stopped lead, of a reported success over an unchanged target, of no a
 a failed application, of a request that waits for its worker, of a worker that starts behind the
 request's deadline, of a linked `assignments` directory, of a worker stopped over an open
 application, of a request file that the reader refuses, which fails the update ahead of every
-activity, of a result named as the runtime's directory `runs`, which the activities refuse, and
-of an answer that waits with the start; each case runs in a namespace of its own, and the cases
-run side by side.
+activity, of a result named as the runtime's directory `runs`, which the activities refuse, of
+an answer that waits with the start, and of the record read out at three moments; each case runs
+in a namespace of its own, and the cases run side by side.
+
+The example's verifier reads the dashboard once and ends its evidence with the list item
+`- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with
+`- found: present` where it passes or `- found: absent` where no line of the dashboard ends with
+`(request <id>)`; it states no finding for any other reading.
 
 The applier runs once for a request: where it fails, or runs to its 60 seconds, the update
 fails at `application`. Laying an instruction and verifying each have up to 3 attempts of 60
@@ -74,6 +79,46 @@ evidence a result names and of an instruction's name is outside this increment.
 The live step stays outstanding. A live update needs a dashboard of a running factory as its
 target, an applier and a verifier for that dashboard, and the adopting factory's grant of one live
 target for a pinned release. Until then every result reads `live_adoption` as `pending`.
+
+## The record
+
+    factory-runtime record --request dashboard-update-1 --out record.json
+
+`record` writes the update's record whole at the file `--out` names, as one JSON object of
+`version` 0, while the update runs and after it ends. The record is the workflow's own state in
+Temporal, which a query of the workflow returns as it stands: the command keeps no copy, and
+reading a record changes nothing in the update and grants no use of the runtime. It writes a new
+file beside `--out` and renames it into place, so it replaces a file that stands there and keeps
+that file's access bits and, where the caller may give it, its group; a group it cannot give has
+no more access than others, and neither set-ID bits nor an ACL are carried. It ends at status 0
+once the file stands. A link at `--out` is replaced by a file with its target's bits, and an entry
+that is no regular file is refused. Where the server knows no update of that id it ends above
+status 0 at once; where no worker answers the query within its call timeout of 15 seconds it ends
+above status 0 then; in both cases it writes nothing. A field that holds nothing is left out,
+every time is RFC 3339 in UTC to the millisecond, and every list keeps the order of its events:
+
+- `request`: the accepted request as the runtime carries it, its file's path and text.
+- `accepted_at`: the workflow's start time as the engine recorded it; both deadlines count from
+  it.
+- `state`: `held` while a stage is open, `closed` once the result is fixed.
+- `holder`: who holds the duty: the owner, and the successor from the task of the duty's timer,
+  or from the task of the successor's answer that counted where that task came first.
+- `authority_version`: the duty's authority version, which reads 1 in this increment.
+- `versions`: each version with its holder, its cause (`accepted`) and when the record took it.
+- `successor`: whom the duty's deadline hands the duty to.
+- `target_revision`: the target's revision as the latest verification read it.
+- `open`: what the update waits for: its timers with their due moments, the laying of an
+  instruction with its file, the answer with the holder's name, the application or the
+  verification with the directory of its evidence, and the reply with the result's file.
+- `instructions`: each instruction that stands: to whom, its version, its file and when it was
+  laid. A laying that ends behind an answer that counted in an earlier task, or behind the
+  handoff, is left to run and stands in no entry.
+- `answers`: each answer the update read: the name, when, and `counted`, or `refused` with the
+  reason.
+- `actions`: each application and verification the workflow starts, one activity with the
+  engine's retries inside it: its number, `apply` or `verify`, its holder and version, its start
+  and end, `open`, `completed` or `failed`, its evidence and, on a verification, the revision.
+- `result`: the result as the reply wrote it.
 
 ## What the runtime owns
 

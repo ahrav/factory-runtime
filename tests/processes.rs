@@ -313,6 +313,87 @@ fn verify_fails_over_a_target_that_holds_the_line_twice_or_without_the_change() 
     }
 }
 
+/// The verifier's two items, run through the runner: over a dashboard with the request's line,
+/// `- found: present` and the revision that `sha256sum` gives for the file; with no such line,
+/// also where the marker stands inside a line or the dashboard holds no byte, `- found: absent`
+/// and status 1; with the line twice, a line of the request that is not the change, or a NUL
+/// byte in the request's line, status 1 and no finding. Rejects a revision that is not the
+/// file's checksum, a finding stated for an unclear target, and no finding where no line ends
+/// with the marker.
+#[test]
+fn the_verifier_states_the_dashboards_revision_and_what_it_found() {
+    let other = "- Hide the builds (request dashboard-update-1)";
+    let targets = [
+        (format!("{DASHBOARD}{LINE}\n"), None, Some("present")),
+        (DASHBOARD.to_owned(), Some(1), Some("absent")),
+        (format!("{DASHBOARD}{MID_LINE}\n"), Some(1), Some("absent")),
+        (String::new(), Some(1), Some("absent")),
+        (format!("{DASHBOARD}{LINE}\n{LINE}\n"), Some(1), None),
+        (format!("{DASHBOARD}{other}\n"), Some(1), None),
+        // A NUL byte in the line of the request: a dashboard the verifier cannot read as text.
+        (
+            format!("{DASHBOARD}{}\0{}\n", &LINE[..10], &LINE[10..]),
+            Some(1),
+            None,
+        ),
+    ];
+    for (target, status, found) in targets {
+        let (dir, request) = shipped_request();
+        let path = dir.write("dashboard/dashboard.md", &target);
+        let evidence = match verify(&dir, &request) {
+            Ok(evidence) if status.is_none() => evidence,
+            Err(RunError::Failed(failure)) if failure.status.code() == status => failure.evidence,
+            other => panic!("{target:?}: expected status {status:?}, found {other:?}"),
+        };
+        let sum = std::process::Command::new("sha256sum")
+            .arg(&path)
+            .output()
+            .expect("run sha256sum");
+        let sum = String::from_utf8(sum.stdout).expect("a checksum in UTF-8");
+        let mut expected = vec![format!("- revision: {}", &sum[..64])];
+        expected.extend(found.map(|found| format!("- found: {found}")));
+        let text = fs::read_to_string(evidence).expect("read the verifier's evidence");
+        let items: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("- revision: ") || line.starts_with("- found: "))
+            .collect();
+        assert_eq!(items, expected, "{target:?}");
+    }
+}
+
+/// A relative `TMPDIR` that awk reads as an assignment, `x=y`, or that awk, cmp and rm read as
+/// an option, `-scratch`, leaves the verifier's scan and checksum on its copy of the dashboard,
+/// which holds the request's line, and the copy is removed. Rejects a copy handed to awk as an
+/// operand, which awk takes as `x=y/...` and reads nothing, so the verifier states `absent`, and a
+/// relative copy that rm takes as an option and leaves behind.
+#[test]
+fn a_relative_tmpdir_that_reads_as_an_assignment_leaves_the_scan_on_the_copy() {
+    for tmp in ["x=y", "-scratch"] {
+        let (dir, request) = shipped_request();
+        let path = dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{LINE}\n"));
+        fs::create_dir(dir.path().join(tmp)).unwrap();
+        let mut words: Vec<OsString> = vec!["env".into(), "-C".into(), dir.path().into()];
+        words.push(format!("TMPDIR={tmp}").into());
+        words.extend(script(&example("verify.sh")));
+        let evidence = run(
+            &words,
+            &verifier_instruction(&request),
+            &dir.path().join("verify"),
+        )
+        .expect("the verifier passes");
+        let text = fs::read_to_string(evidence).expect("read the verifier's evidence");
+        let sum = std::process::Command::new("sha256sum")
+            .arg(&path)
+            .output()
+            .expect("run sha256sum");
+        let sum = String::from_utf8(sum.stdout).expect("a checksum in UTF-8");
+        let items = format!("\n- revision: {}\n- found: present\n", &sum[..64]);
+        assert!(text.ends_with(&items), "{tmp}: {text}");
+        let left = fs::read_dir(dir.path().join(tmp)).unwrap().count();
+        assert_eq!(left, 0, "{tmp}: the copy stays");
+    }
+}
+
 #[test]
 fn apply_puts_the_line_on_a_line_of_its_own() {
     let (dir, request) = shipped_request();
@@ -487,6 +568,11 @@ fn a_target_with_no_dashboard_fails_each_script() {
     let verified = failure(verify(&dir, &request));
     assert_eq!(verified.status.code(), Some(1));
     assert!(verified.evidence_written);
+    let evidence = fs::read_to_string(&verified.evidence).unwrap();
+    assert!(
+        !evidence.contains("- found: "),
+        "a finding with no dashboard: {evidence}"
+    );
 }
 
 /// The shell drops a NUL byte from the text of a command substitution, so a script that read
