@@ -187,16 +187,17 @@ impl Judge {
 
     /// Whether the evidence at `path` lies in the update's directory and a run of a copy of it
     /// from the laid state through the process runner passes: the copy fails where no file
-    /// stands there.
+    /// stands there. The copy reads the name that was checked, below the update's directory.
     fn holds_text(&self, path: &Path) -> bool {
-        if self.relative(path).is_none() {
+        let Some(name) = self.relative(path) else {
             return false;
-        }
+        };
+        let laid = self.root.join(name);
         let command = [
             OsStr::new("sh"),
             OsStr::new("-c"),
             OsStr::new(COPY),
-            path.as_os_str(),
+            laid.as_os_str(),
         ];
         run(&command, "", &self.scratch.join("runs"), LIMIT).is_ok()
     }
