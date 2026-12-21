@@ -199,7 +199,7 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
         "sh",
         "verify.sh",
     ];
-    let cases: [(Vec<&OsStr>, &str); 7] = [
+    let cases: [(Vec<&OsStr>, &str); 8] = [
         (vec![], "no command was given"),
         (
             vec![OsStr::new("deliver")],
@@ -222,6 +222,10 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
         (
             ["record", "--out", "r.json"].map(OsStr::new).to_vec(),
             "record takes --request <id> --out <file>",
+        ),
+        (
+            ["--help", "extra"].map(OsStr::new).to_vec(),
+            "the call for help takes no argument",
         ),
     ];
     for (args, named) in cases {
