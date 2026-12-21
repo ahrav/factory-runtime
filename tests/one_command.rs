@@ -1779,11 +1779,12 @@ fn behind_a_command_given_the_script_ends_with_the_first_failure_of_command_serv
 }
 
 /// The script in a user namespace with a mount namespace of its own, where a shell behind it says
-/// whether the file under the case's mount stands, and unmounts it ahead of the namespace's end.
+/// on the error stream, the case's output, whether the file under the case's mount stands, and
+/// unmounts it ahead of the namespace's end.
 #[rustfmt::skip]
 const IN_A_NAMESPACE: [&str; 7] = ["--user", "--map-root-user", "--mount", "bash", "-c", r#"
 bash "$@"; status=$? mount=$(echo "$TMPDIR"/*/m)
-[ ! -f "$mount/f" ] || echo "the file under the mount stands"
+[ ! -f "$mount/f" ] || echo "the file under the mount stands" >&2
 umount "$mount"; exit $status"#, "bash"];
 
 /// Where the command given leaves a file system mounted below the scratch directory, the
