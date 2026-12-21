@@ -23,8 +23,10 @@
 //! own moment of spare and its own bound and marks, gives the ask, spare, the leaving leads,
 //! `waiting`, the placement and the retirements, and they equal the ruling's; and P1 to P12 of
 //! the parent hold: P11 against every input listed in reverse, P12 as no transfer of a duty with
-//! an unsettled move, P9 over each stretch with no outside event, and P7 against the whole
-//! world's duties and moves. No duty's own record reads a lead past `held_at_most` by the rule's
+//! an unsettled move, P9 over each stretch with no outside event (a lead's joining ends none), and
+//! P7 against the whole world's duties and moves. Each key's names here are its own, so the gate's
+//! reading of another key's names stands in the stated worlds of `tests/rule.rs` alone. No duty's
+//! own record reads a lead past `held_at_most` by the rule's
 //! moves alone. The walk fails where either key counts no transfer or no ask, and where it counts
 //! no retirement by spare, none by spare behind a transfer off the leaving lead with
 //! `spare_seconds` above 0, none by a lowered bound, none behind a removed entry, no refused move,
@@ -441,8 +443,9 @@ impl Tally<'_> {
         self.h.saturating_sub(named + coming)
     }
 
-    /// The lead's work that ends where it stands: held, `may_move` false and no move.
-    fn settled(&self, lead: Who) -> u64 {
+    /// The lead's work that stays where it stands: held, `may_move` false and no move. Every
+    /// summary of this walk reads `held`; a `moving` one stands in the stated worlds.
+    fn staying(&self, lead: Who) -> u64 {
         self.tally(|d| d.told.holder == lead && !d.told.may_move() && !self.has_move(d))
     }
 }
@@ -453,7 +456,7 @@ fn gate(w: &World, lead: Who) -> bool {
         && !w.sent.iter().any(|s| s.from == lead || s.to == lead)
 }
 
-fn expect(w: &World, key: u8) -> Expected {
+fn checker(w: &World, key: u8) -> Expected {
     let leads = w.leads(key);
     let number = |l: &Who| match l {
         Who::Asked(n) => Some(*n),
@@ -496,7 +499,7 @@ fn expect(w: &World, key: u8) -> Expected {
         let ahead = &leads[..i];
         let crowded = ahead
             .iter()
-            .any(|&l| t.count(l) > h && t.count(l) != t.settled(l));
+            .any(|&l| t.count(l) > h && t.count(l) != t.staying(l));
         let open: u64 = (ahead.iter())
             .filter(|&&l| w.serves(l) && !number(&l).is_some_and(|n| marks.contains(&n)))
             .map(|&l| h.saturating_sub(t.count(l)))
@@ -597,17 +600,17 @@ fn check(w: &World, key: u8, inputs: &Inputs, ruling: &Ruling, e: &Expected) {
         .map(|m| (number(&m.request), who(&m.to)))
         .collect();
     let retire: Vec<u64> = e.retire.iter().map(|&n| u64::from(n)).collect();
-    let read = (
+    let ruled = (
         ruling.spare,
         &ruling.leaving,
         ruling.waiting,
         ruling.ask,
         &ruling.retirements,
     );
-    let told = (e.spare, &numbers(&e.leaving), e.waiting, e.ask, &retire);
+    let expected = (e.spare, &numbers(&e.leaving), e.waiting, e.ask, &retire);
     assert_eq!(
-        read,
-        told,
+        ruled,
+        expected,
         "spare, leaving, waiting, ask, retirements: {}",
         context()
     );
@@ -651,11 +654,7 @@ fn check(w: &World, key: u8, inputs: &Inputs, ruling: &Ruling, e: &Expected) {
         assert!(!leads.iter().any(open), "P2, room unused: {}", context());
     }
     let most = (e.unplaced.len() as u64).div_ceil(h);
-    assert!(
-        ruling.ask == 0 || (ruling.ask <= most),
-        "P2, the ask: {}",
-        context()
-    );
+    assert!(ruling.ask <= most, "P2, the ask: {}", context());
     assert!(
         ruling.ask == 0 || leads.len() as u64 + ruling.ask <= bound,
         "P3: {}",
@@ -845,6 +844,9 @@ impl World {
             Event::Join(number) => {
                 let lead = self.asked.iter_mut().find(|a| a.number == number);
                 lead.expect("an asked lead").joined = true;
+                // A lead's joining answers an ask from within: P10's stretch holds it, so it ends
+                // no stretch of P9 either.
+                return false;
             }
             Event::Change(key, place, value) => {
                 let entry = self.limits[key as usize]
@@ -891,7 +893,7 @@ impl World {
             let (ruling, e) = (read.entry(reading).or_insert_with(|| {
                 let inputs = self.inputs(key);
                 let ruling = inputs.rule(self.now);
-                let e = expect(self, key);
+                let e = checker(self, key);
                 check(self, key, &inputs, &ruling, &e);
                 (ruling, e)
             }))
@@ -1028,6 +1030,8 @@ impl World {
         let now = self.now;
         for memory in self.record.iter_mut().chain(self.checker.iter_mut()) {
             memory.marked = memory.marked.iter().filter_map(|&n| renumber(n)).collect();
+            // Every span of the walk is 0 or 2 seconds, so a moment 2 seconds back or more rules
+            // as one 2 seconds back.
             memory.since = memory.since.map(|since| NOW - (now - since).min(2));
         }
         for d in &mut self.duties {
@@ -1049,9 +1053,7 @@ impl World {
             }
         }
         // Each key has one lead the factory named, so its moment orders no lead.
-        self.factory = self
-            .factory
-            .map(|since| since.map(|since| if since < now { 0 } else { NOW }));
+        self.factory = self.factory.map(|since| since.map(|_| 0));
         self.now = NOW;
         self
     }
@@ -1167,7 +1169,7 @@ fn settle(w: &World, floors: &mut Floors, read: &mut Readings) -> (World, Vec<St
     }
     let unjoined = w.asked.iter().filter(|a| !a.joined).map(|a| a.number);
     for number in unjoined.collect::<Vec<_>>() {
-        outside |= w.deliver(Event::Join(number), floors);
+        w.deliver(Event::Join(number), floors);
     }
     w.now += 3;
     if outside {

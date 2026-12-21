@@ -12,9 +12,6 @@
 //! wrongly, a factory's lead joining past the bound read as a lowering, a tie taken in the order
 //! of the listing, a retirement while another key's duty names the lead, and answered work that
 //! keeps an empty asked lead for as long as it lasts.
-//!
-//! Group 4, what stands: the duty contract's walk and plain cases, `tests/transitions.rs` and the
-//! rest, pass unchanged beside these.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -142,19 +139,16 @@ impl World {
             &self.others,
             at(self.now),
         );
-        let reverse = |list: &[Lead]| list.iter().rev().cloned().collect::<Vec<_>>();
-        let duties: Vec<Summary> = self.duties.iter().rev().cloned().collect();
-        let moves: Vec<Move> = self.moves.iter().rev().cloned().collect();
-        let others: Vec<String> = self.others.iter().rev().cloned().collect();
-        let mut kept = self.kept.clone();
-        kept.marked.reverse();
         let listed = rule(
             self.limit.as_ref(),
-            &reverse(&self.leads),
-            &duties,
-            &moves,
-            &kept,
-            &others,
+            &reversed(&self.leads),
+            &reversed(&self.duties),
+            &reversed(&self.moves),
+            &Kept {
+                marked: reversed(&self.kept.marked),
+                ..self.kept.clone()
+            },
+            &reversed(&self.others),
             at(self.now),
         );
         assert_eq!(
@@ -163,6 +157,10 @@ impl World {
         );
         ruling
     }
+}
+
+fn reversed<T: Clone>(list: &[T]) -> Vec<T> {
+    list.iter().rev().cloned().collect()
 }
 
 #[test]
@@ -269,10 +267,14 @@ fn of_two_independent_duties_above_a_limit_the_newest_leaves_and_a_tie_goes_by_i
         bound: Some(2),
         marked: vec![],
     };
-    // d2 was accepted after d1: it is the newest, and it moves to nia.
-    let duties = vec![duty("d1", 1, "ada", 1), duty("d2", 2, "ada", 1)];
+    // d1 was accepted after d2, though its id is the smaller: it is the newest, and it moves.
+    let duties = vec![duty("d1", 2, "ada", 1), duty("d2", 1, "ada", 1)];
     let world = World::new(Some(limit(2, 1, 2)), leads.clone(), duties);
-    assert_eq!(world.rule(), expected);
+    let d1_moves = Ruling {
+        transfers: vec![moving("d1", "ada", "nia", 1)],
+        ..expected.clone()
+    };
+    assert_eq!(world.rule(), d1_moves);
     // Accepted at one moment, and listed either way, the duty of the greater id waits.
     for listing in [["d1", "d2"], ["d2", "d1"]] {
         let duties = listing.map(|id| duty(id, 1, "ada", 1)).to_vec();
@@ -849,6 +851,13 @@ fn a_key_with_no_limit_gets_no_transfer_or_ask_and_its_asked_leads_retire_by_the
         marked: vec![],
     };
     assert_eq!(world.rule(), expected);
+    // Once d2 names ada, nia retires too, the last asked first.
+    world.duties[1] = duty("d2", 2, "ada", 3);
+    let both = Ruling {
+        retirements: vec![2, 1],
+        ..expected
+    };
+    assert_eq!(world.rule(), both);
 }
 
 #[test]
@@ -939,6 +948,85 @@ fn the_largest_limits_a_file_takes_count_rooms_and_credits_without_overflow() {
         leaving: vec![4],
         waiting: Some(0),
         bound: Some(u64::MAX),
+        marked: vec![],
+    };
+    assert_eq!(world.rule(), expected);
+}
+
+#[test]
+fn a_successor_later_in_joining_order_is_tried_in_its_place_not_first() {
+    let leads = vec![named("ada", 1), named("lin", 2), asked(1, Some("nia"))];
+    let mut d3 = duty("d3", 3, "ada", 1);
+    d3.successor = Some("nia".to_owned());
+    let duties = vec![
+        duty("d1", 1, "ada", 1),
+        duty("d2", 2, "ada", 1),
+        d3,
+        duty("d4", 4, "lin", 2),
+    ];
+    let world = World::new(Some(limit(3, 2, 2)), leads, duties);
+    // d3 waits; its successor nia has room for two, but lin, ahead of it in joining order, has
+    // room for one and takes d3. Spare: ada counts 3 against 2.
+    let expected = Ruling {
+        transfers: vec![moving("d3", "ada", "lin", 1)],
+        ask: 0,
+        retirements: vec![],
+        spare: false,
+        leaving: vec![],
+        waiting: Some(0),
+        bound: Some(3),
+        marked: vec![],
+    };
+    assert_eq!(world.rule(), expected);
+}
+
+#[test]
+fn the_leads_the_factory_named_join_by_the_moment_first_read_not_by_name() {
+    let leads = vec![named("lin", 1), named("ada", 2), asked(1, Some("nia"))];
+    let duties = vec![
+        duty("d1", 1, "lin", 1),
+        duty("d2", 2, "ada", 1),
+        duty("d3", 3, "nia", 2),
+        duty("d4", 4, "nia", 2),
+        duty("d5", 5, "nia", 2),
+    ];
+    let world = World::new(Some(limit(3, 2, 2)), leads, duties);
+    // nia counts 3 against 2 and its newest, d5, waits. lin was read first, so it stands ahead of
+    // ada in joining order, and both have room for one: d5 takes lin. Spare: nia's 3 duties do
+    // not fit the 2 places ahead.
+    let expected = Ruling {
+        transfers: vec![moving("d5", "nia", "lin", 2)],
+        ask: 0,
+        retirements: vec![],
+        spare: false,
+        leaving: vec![],
+        waiting: Some(0),
+        bound: Some(3),
+        marked: vec![],
+    };
+    assert_eq!(world.rule(), expected);
+}
+
+#[test]
+fn a_moving_duty_with_no_move_of_the_allocation_is_no_work_that_stays_ahead() {
+    let leads = vec![named("ada", 1), asked(1, Some("nia"))];
+    // d2 reads `moving` at ada, where a handoff's install has not returned; no move of the
+    // allocation names it.
+    let duties = vec![
+        answered(duty("d1", 1, "ada", 1)),
+        in_move("d2", 2, "ada", 2),
+    ];
+    let world = World::new(Some(limit(2, 1, 0)), leads, duties);
+    // ada counts 2 against 1, and d2 is not `held`: not all ada counts stays there, so spare does
+    // not hold and nia, empty, neither leaves nor retires. Neither duty may move.
+    let expected = Ruling {
+        transfers: vec![],
+        ask: 0,
+        retirements: vec![],
+        spare: false,
+        leaving: vec![],
+        waiting: Some(0),
+        bound: Some(2),
         marked: vec![],
     };
     assert_eq!(world.rule(), expected);

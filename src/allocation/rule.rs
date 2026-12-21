@@ -34,7 +34,7 @@ pub enum Lead {
 
 impl Lead {
     /// The name the lead serves under, where it serves.
-    pub fn name(&self) -> Option<&str> {
+    fn name(&self) -> Option<&str> {
         match self {
             Lead::Named { name, .. } => Some(name),
             Lead::Asked { name, .. } => name.as_deref(),
@@ -42,7 +42,7 @@ impl Lead {
     }
 
     /// The lead's number, where the runtime asked for it.
-    pub fn number(&self) -> Option<u64> {
+    fn number(&self) -> Option<u64> {
         match self {
             Lead::Named { .. } => None,
             Lead::Asked { number, .. } => Some(*number),
@@ -61,7 +61,7 @@ impl Lead {
 
 /// A move: the duty by its request's id, its source and its target, and the version its transfer
 /// expects, the one the duty's summary held when the rule sent it.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Move {
     pub request: String,
     pub from: String,
@@ -102,9 +102,11 @@ pub struct Ruling {
 }
 
 /// D8's `rule` for one key: `limit` where the factory supplied one for the key, the key's `leads`
-/// on record, the summaries of its open duties, its unsettled `moves`, what the record `kept` of
-/// the last evaluation, the names that `others`, the other keys' open duties and unsettled moves,
-/// hold, and the task's time `at`. `held_at_most` is 1 or more, as the limits' reader gives it.
+/// on record and not retired, the summaries of its open duties, its unsettled `moves`, what the
+/// record `kept` of the last evaluation, the names that `others`, the other keys' open duties and
+/// unsettled moves, hold, and the task's time `at`. As the record gives them, `held_at_most` is 1
+/// or more (the limits' reader refuses 0), each lead's number and name stand once, each duty's
+/// request once, and each holder a summary names stands among `leads`.
 ///
 /// A key with no limit gets no transfer and no ask, and each lead asked for it is leaving. With a
 /// limit, the rule first marks, where the bound fell below the one it last used, the asked leads
@@ -166,8 +168,8 @@ pub fn rule(
         let toward = count(&|d| flight(d) == Some(name));
         h.saturating_sub(count(&|d| holds(d, name)) + toward)
     };
-    // The lead's work that ends where it stands.
-    let ended = |name: &str| {
+    // The lead's work that stays where it stands: held, `may_move` false and no move.
+    let staying = |name: &str| {
         count(&|d| holds(d, name) && d.state == "held" && !d.may_move && !unsettled(d))
     };
 
@@ -186,13 +188,15 @@ pub fn rule(
     let last = order.iter().rposition(|l| l.number().is_some());
     let spare = last.is_some_and(|last| {
         let ahead = &order[..last];
-        let within = |name: &str| load(name) <= h || load(name) == ended(name);
+        // D5's second condition, as the lead's ruling C014 reads it for now: a lead ahead counts
+        // at most `held_at_most` duties, or every duty it counts stays where it stands.
+        let within = |name: &str| load(name) <= h || load(name) == staying(name);
         let serving = |l: &&&Lead| l.number().is_none_or(|n| !leaving.contains(&n));
-        let room = (ahead.iter().filter(serving).filter_map(|l| l.name()))
+        let fit = (ahead.iter().filter(serving).filter_map(|l| l.name()))
             .map(|name| h.saturating_sub(load(name)))
             .fold(0, u64::saturating_add);
         ahead.iter().filter_map(|l| l.name()).all(within)
-            && order[last].name().map_or(0, load) <= room
+            && order[last].name().map_or(0, load) <= fit
     });
     // A moment that the span takes past what a moment holds is one no task reaches.
     let lasted = spare
@@ -205,27 +209,27 @@ pub fn rule(
     }
     let is_leaving = |l: &Lead| l.number().is_some_and(|n| leaving.contains(&n));
 
-    let mut waiting: Vec<&Summary> = Vec::new();
+    let mut to_place: Vec<(&str, &Summary)> = Vec::new();
     for lead in &order {
         let Some(name) = lead.name() else { continue };
         let mut mine: Vec<&Summary> = (duties.iter())
             .filter(|d| holds(d, name) && d.may_move && !unsettled(d))
             .collect();
         mine.sort_by(|a, b| (b.accepted_at, &b.request).cmp(&(a.accepted_at, &a.request)));
-        let above = match is_leaving(lead) {
+        let over = match is_leaving(lead) {
             true => mine.len(),
             false => usize::try_from(load(name).saturating_sub(h)).unwrap_or(usize::MAX),
         };
-        waiting.extend(mine.into_iter().take(above));
+        to_place.extend(mine.into_iter().take(over).map(|duty| (name, duty)));
     }
-    waiting.sort_by(|a, b| (a.accepted_at, &a.request).cmp(&(b.accepted_at, &b.request)));
+    to_place
+        .sort_by(|(_, a), (_, b)| (a.accepted_at, &a.request).cmp(&(b.accepted_at, &b.request)));
     let targets: Vec<&str> = (order.iter().filter(|l| !is_leaving(l)))
         .filter_map(|l| l.name())
         .collect();
     let mut transfers: Vec<Move> = Vec::new();
     let mut unplaced: u64 = 0;
-    for duty in waiting {
-        let from = duty.holder.as_deref().unwrap_or_default();
+    for (from, duty) in to_place {
         let sent = |to: &str| transfers.iter().filter(|m| m.to == to).count() as u64;
         match targets
             .iter()
@@ -244,12 +248,14 @@ pub fn rule(
     let pending = order
         .iter()
         .filter(|l| l.name().is_none() && !is_leaving(l));
-    let places = (targets.iter())
+    // The room a target gains once the moves off it land, which still counts against it as a
+    // target: the ask credits it as it credits the room of an asked lead that has not answered.
+    let freed = (targets.iter())
         .map(|&name| h.saturating_sub(load(name)).saturating_sub(room(name)))
         .fold(0, u64::saturating_add);
     let credit = (pending.count() as u64)
         .saturating_mul(h)
-        .saturating_add(places);
+        .saturating_add(freed);
     let short = unplaced.saturating_sub(credit);
     let budget = bound.saturating_sub(leads.len() as u64);
     Ruling {
