@@ -1037,7 +1037,7 @@ async fn refused_ahead_of_every_activity(valid: &str, id: &str, text: &str, fiel
 const TEXT_BOUND: usize = 196_608;
 
 /// A request whose text is one byte above the reader's bound, under an id of its own and beside
-/// a worker of its namespace: `request` ends at status 1 with the reader's refusal alone, which
+/// a worker of its namespace: `request` ends at status 3 with the reader's refusal alone, which
 /// names the field `text`, the text's size and the bound; the server holds no execution of the
 /// id, in its own words for that, which are not its words for a namespace it does not hold;
 /// and no instruction, no run and no result stands, with the target as it stood. Rejects a
@@ -1060,7 +1060,7 @@ async fn a_request_one_byte_above_the_texts_bound_is_refused_ahead_of_any_start(
     let (mut request, started, _) = case.request();
     let status = request.wait(started + deadline).await;
 
-    assert_eq!(status.code(), Some(1), "request ended with {status}");
+    assert_eq!(status.code(), Some(3), "request ended with {status}");
     let log = fs::read_to_string(case.path("request.log")).expect("read the request's log");
     let refusal = format!(
         "factory-runtime: {}: field `text`: expected at most {TEXT_BOUND} bytes, found {}\n",

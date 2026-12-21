@@ -465,7 +465,7 @@ async fn a_result_whose_directory_cannot_be_read_stands_open_until_it_can() {
     let status = request.wait(until).await;
 
     let told = said(&case, "request-later.log");
-    assert_eq!(later.code(), Some(1), "the later request said {told:?}");
+    assert_eq!(later.code(), Some(3), "the later request said {told:?}");
     let stands = format!("open, and its result stands at {}", path.display());
     assert!(told.contains(&stands), "{told}");
     assert_eq!(first, None, "the first request ended ahead of the sync");
@@ -481,7 +481,7 @@ const OTHER_RESULT: &str = r#"{"version": 0, "id": "another-update", "outcome": 
 
 /// Group 5, an end no retry cures, at the reply: behind the request's start, which found no
 /// result, the case lays another request's result at the path. The reply ends at once and
-/// leaves it as it stands, and `request` ends at status 1 and names that request's id; the update
+/// leaves it as it stands, and `request` ends at status 3 and names that request's id; the update
 /// fails marked as one that no retry runs again, with the reply's failure as its cause. Rejects
 /// the other id's result tried again, behind which the reply rides out the request's deadline
 /// and the case's wait for `request` ends at that deadline, and an update failed as the reply's
@@ -502,7 +502,7 @@ async fn another_requests_result_at_the_path_ends_the_reply_at_once() {
     let status = request.wait(until).await;
 
     let told = said(&case, "request.log");
-    assert_eq!(status.code(), Some(1), "request said {told:?}");
+    assert_eq!(status.code(), Some(3), "request said {told:?}");
     let named = format!(
         "{} is the result of request another-update",
         case.path("result.json").display()
@@ -635,7 +635,7 @@ async fn request_ends_at_status_3_over_an_update_that_is_open_and_names_its_resu
     let told_again = said(&case, "request-again.log");
     assert_eq!(
         again.code(),
-        Some(1),
+        Some(3),
         "the second request said {told_again:?}"
     );
     let ended = format!(
@@ -655,7 +655,7 @@ async fn request_ends_at_status_3_over_an_update_that_is_open_and_names_its_resu
     let told_third = said(&case, "request-third.log");
     assert_eq!(
         third.code(),
-        Some(1),
+        Some(3),
         "the third request said {told_third:?}"
     );
     let held = format!(

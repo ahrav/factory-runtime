@@ -58,8 +58,9 @@ fails for a while, as where the file system refuses its write, is tried again un
 that bounds it, the reply's with no bound. On SIGTERM or SIGINT the worker takes no new task,
 waits for its running activities and ends at status 0. `request` waits for the update's end up
 to the request's deadline and 12 seconds more: it ends at 0 where the result reads completed, at
-1 where it reads failed or no result of the request stands, and at 3 where the end was not seen
-inside its wait or the server gave no word of it to the wait; the update goes on behind it. A
+1 where it reads failed, and at 3 where no outcome of its run stands: it started nothing, its
+start got no answer, its end was not seen inside its wait or the server gave no word of it to
+the wait, or the update ended with no result of its own; the update goes on behind it. A
 later `request` of the same file starts nothing and says how the update stands. `transfer` ends
 at 0 where the record took the next version and its holder, at 1 where the update refused it,
 and at 3 with no connection or no outcome in 15 seconds. `record` writes the update's record as
@@ -99,11 +100,15 @@ async fn main() -> ExitCode {
     };
     match ran {
         Ok(code) => code,
-        Err(message) => {
-            eprintln!("factory-runtime: {message}");
-            ExitCode::FAILURE
-        }
+        Err(message) => failed(args[0], &message),
     }
+}
+
+/// Prints `message` and ends the failed `command`: `request` at `NO_OUTCOME`, since no outcome of
+/// its run stands where it fails, and every other command at 1.
+fn failed(command: &str, message: &str) -> ExitCode {
+    eprintln!("factory-runtime: {message}");
+    ExitCode::from(if command == "request" { NO_OUTCOME } else { 1 })
 }
 
 /// Registers the workflow and its activities on the task queue and runs until SIGTERM or SIGINT
@@ -158,7 +163,7 @@ fn stop_signal(kind: SignalKind) -> Result<Signal, String> {
 
 /// `request` reads the file once and holds its paths to the runtime's directories. Where an entry
 /// stands at the result's path or the runs of its id stand beside the result, or where the
-/// namespace holds an update of its id, it starts nothing, ends at status 1 and says so, and
+/// namespace holds an update of its id, it starts nothing, ends at `NO_OUTCOME` and says so, and
 /// adds, where the server holds that update, whether it is open or how it ended. Else it starts
 /// the update with the file's path and text and waits for its end, no longer than the request's
 /// deadline and `REPLY_MARGIN`; the wait holds nothing durable, and the update goes on behind
@@ -248,7 +253,7 @@ fn unstarted(id: &str, error: Option<WorkflowStartError>) -> String {
     ];
     match error {
         Some(WorkflowStartError::Rpc(status)) if refused.contains(&status.code()) => format!(
-            "request {id} did not start: the server refused it: {}",
+            "request {id}: the server refused its start: {}",
             status.code().description()
         ),
         Some(WorkflowStartError::PayloadConversion(_)) => {
@@ -269,9 +274,9 @@ const NO_OUTCOME: u8 = 3;
 /// `None` where the wait reached its limit, and an error that is no end of the update is a
 /// failure to observe it. Behind an end, the result of the request's own id gives the line and
 /// the status, 0 where it reads `completed` and 1 where it reads `failed`; with no such result it
-/// ends at 1 and says what stands there. Where the wait saw no end by its limit, or the server gave
-/// no answer to the wait, it ends at `NO_OUTCOME`, says where the result stands or will stand,
-/// and starts nothing again.
+/// says what stands there as its error, which ends it at `NO_OUTCOME`. Where the wait saw no end
+/// by its limit, or the server gave no answer to the wait, it ends at `NO_OUTCOME`, says where
+/// the result stands or will stand, and starts nothing again.
 fn report(
     request: &Request,
     end: Option<Result<(), WorkflowGetResultError>>,
@@ -647,7 +652,9 @@ mod tests {
     use std::cell::Cell;
     use temporalio_client::tonic;
 
-    /// A transport or server fault can occur after the server accepts the start request.
+    /// A transport or server fault can occur after the server accepts the start request: a start
+    /// with no answer, or refused, ends `request` at 3, a failure of another command at 1. Rejects
+    /// a `request` that ends it at 1, read as failed by a caller who starts the change again.
     #[test]
     fn a_start_whose_code_judges_no_request_may_have_started() {
         let said = |status| unstarted("update-7", Some(WorkflowStartError::Rpc(status)));
@@ -666,6 +673,8 @@ mod tests {
             unanswered.contains("so it may have started"),
             "{unanswered}"
         );
+        assert_eq!(failed("request", &unanswered), ExitCode::from(3));
+        assert_eq!(failed("answer", "not delivered"), ExitCode::FAILURE);
         let refusals = [
             tonic::Status::invalid_argument("bad"),
             tonic::Status::not_found("no namespace"),
@@ -673,16 +682,14 @@ mod tests {
         ];
         for status in refusals {
             let line = said(status);
-            assert!(
-                line.contains("did not start: the server refused it"),
-                "{line}"
-            );
+            assert!(line.contains("the server refused its start"), "{line}");
+            assert_eq!(failed("request", &line), ExitCode::from(3));
         }
     }
 
     /// `request` tells an end of the update from a failure to observe it. Behind an end it reads
-    /// the result's path: no result there ends at 1, another request's result at 1 with that
-    /// request's id, its own result at 0 or 1 by the outcome. Behind a transport error of the wait,
+    /// the result's path: no result there, or another request's result with its id, ends it at 3
+    /// by `failed`, its own result at 0 or 1 by the outcome. Behind a transport error of the wait,
     /// and at the wait's limit, it ends at 3, the outcome not known, whatever stands at the path.
     /// Rejects a `request` that reads the server's silence as an end with no reply, which an
     /// outside reader's run showed while the update went on to complete (issue 33's row C31).

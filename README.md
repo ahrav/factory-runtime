@@ -88,12 +88,13 @@ successor `lin` under the next authority version, with an instruction of its own
 count from the moment the server accepts the request. One process applies the change, another
 reads the target and verifies it, and
 `request` ends at status 0 once `result.json` reads `completed` with the verifier's evidence, and
-at status 1 where it reads `failed` with the failed stage or where the update ended with no
-result of its own at that path, and then it says what stands there; a failed result says what
+at status 1 where it reads `failed` with the failed stage; a failed result says what
 the target holds in its `effect` alone, which a failed application or verification states,
-below. It ends at status 3, no outcome yet, where it saw no end of the update inside its wait or
-the server gave no answer to the wait, and says where the result stands or will stand. The same
-file asks again: a later `request` of it starts nothing, ends at status 1, and says whether the
+below. It ends at status 3, no outcome of its run, where the update ended with no result of its
+own at that path, and then it says what stands there, where it saw no end of it inside its wait
+or the server gave no answer to the wait, and then it says where the result stands or will
+stand, and where it started no update or its start got no answer. The same
+file asks again: a later `request` of it starts nothing, ends at status 3, and says whether the
 update of its id is open or how it ended; `record` shows how it stands. A request of a new `id`,
 once the server admits it, starts the change a second time. The result names the failed stage,
 and the stages
@@ -203,7 +204,7 @@ and in the `answer` command. A rerun meets
 three refusals: the server refuses an id that the namespace has seen, for as long as the
 namespace keeps the closed update, and `request` refuses a result that stands at the request's
 `result` path and an id whose `runs/<id>` its lookup finds beside the result, and ends at
-status 1 where that lookup fails other than on a missing entry, so `runs` must be searchable by
+status 3 where that lookup fails other than on a missing entry, so `runs` must be searchable by
 the user that runs `request`. So a rerun in the directory of an earlier run takes, beside the
 new id, another `result`, or the earlier result moved away.
 

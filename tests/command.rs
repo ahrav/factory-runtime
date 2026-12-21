@@ -28,7 +28,7 @@ fn request(from: &str, to: &str) -> (TempDir, String) {
 fn request_refuses_an_owner_that_leaves_its_directory_by_the_field_name() {
     let (_dir, file) = request(r#""ada""#, r#""../ada""#);
     let output = run(&["request", &file]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("field `owner`"), "{stderr}");
 }
@@ -39,7 +39,7 @@ fn request_refuses_an_owner_that_leaves_its_directory_by_the_field_name() {
 fn request_refuses_a_result_named_as_a_directory_of_the_runtime() {
     let (_dir, file) = request(r#""result.json""#, r#""runs""#);
     let output = run(&["request", &file]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("field `result`"), "{stderr}");
 }
@@ -49,7 +49,7 @@ fn request_refuses_a_file_that_stands_at_the_result_path() {
     let (dir, file) = request(r#""ada""#, r#""ada""#);
     let standing = dir.write("result.json", "an earlier result\n");
     let output = run(&["request", &file]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("a file stands at the result's path"),
@@ -66,7 +66,7 @@ fn request_refuses_an_id_whose_runs_stand_beside_the_result() {
     let (dir, file) = request(r#""ada""#, r#""ada""#);
     fs::create_dir_all(dir.path().join("runs/dashboard-update-1")).expect("lay earlier runs");
     let output = run(&["request", &file]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("the runs of this id stand beside the result"),
@@ -75,7 +75,7 @@ fn request_refuses_an_id_whose_runs_stand_beside_the_result() {
 }
 
 /// A lookup of `runs/<id>` can return `PermissionDenied` when `runs` lacks search permission.
-/// `request` then reports `runs/<id>: Permission denied` on stderr and exits with status 1, ahead
+/// `request` then reports `runs/<id>: Permission denied` on stderr and exits with status 3, ahead
 /// of any connection: a server's address that a listener holds takes none. Rejects a refusal that
 /// connects to add how the update stands (the check of round 1's repairs).
 #[test]
@@ -110,7 +110,7 @@ fn request_refuses_an_id_whose_runs_cannot_be_looked_up() {
         return;
     };
     assert!(server.accept().is_err(), "request connected to the server");
-    assert_eq!(unseen.status.code(), Some(1));
+    assert_eq!(unseen.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&unseen.stderr);
     let named = format!("{}: Permission denied", id.display());
     assert!(stderr.contains(&named), "{stderr}");
@@ -118,7 +118,7 @@ fn request_refuses_an_id_whose_runs_cannot_be_looked_up() {
         stderr.contains("so this request starts nothing"),
         "{stderr}"
     );
-    assert_eq!(standing.status.code(), Some(1));
+    assert_eq!(standing.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&standing.stderr);
     assert!(
         stderr.contains("a file stands at the result's path"),
@@ -133,7 +133,7 @@ fn request_refuses_a_runs_directory_that_is_a_link() {
     std::os::unix::fs::symlink(dir.path().join("elsewhere"), dir.path().join("runs"))
         .expect("lay runs as a link");
     let output = run(&["request", &file]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&output.stderr);
     let runs = dir.path().join("runs");
     let named = format!("{}: the runs directory is a link", runs.display());
@@ -150,7 +150,7 @@ fn request_refuses_a_result_through_a_directory_that_does_not_stand_beside_a_res
     let output = run(&["request", &file]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("field `result`"), "{stderr}");
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     assert!(!dir.path().join("sub").exists());
     assert_eq!(
         fs::read_to_string(&standing).expect("read the standing file"),
@@ -169,7 +169,7 @@ fn request_refuses_a_result_through_a_directory_that_does_not_stand_beside_a_lin
     let output = run(&["request", &file]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("field `result`"), "{stderr}");
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     assert!(!dir.path().join("sub").exists());
 }
 
@@ -179,13 +179,13 @@ fn a_missing_request_file_is_named_once() {
     let file = dir.path().join("missing.json");
     let file = file.to_str().expect("a UTF-8 path");
     let output = run(&["request", file]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(stderr.matches(file).count(), 1, "{stderr}");
 }
 
 /// A request file far above the text's bound, a sparse file of 1 TiB, and a source with no end,
-/// `/dev/zero`: the command ends at status 1 with the text's refusal ahead of any connection,
+/// `/dev/zero`: the command ends at status 3 with the text's refusal ahead of any connection,
 /// which states the file's whole size, and `more` where the source states none. Rejects a read of
 /// the whole file ahead of the bound, which takes the file's size in memory or does not end.
 #[test]
@@ -197,7 +197,7 @@ fn request_refuses_a_file_far_above_the_texts_bound_with_no_read_of_it_whole() {
     let sparse = sparse.to_str().expect("a UTF-8 path");
     for (file, found) in [(sparse, "1099511627776"), ("/dev/zero", "more")] {
         let output = run(&["request", file]);
-        assert_eq!(output.status.code(), Some(1), "{file}");
+        assert_eq!(output.status.code(), Some(3), "{file}");
         let stderr = String::from_utf8_lossy(&output.stderr);
         let refusal =
             format!("{file}: field `text`: expected at most 196608 bytes, found {found}\n");
