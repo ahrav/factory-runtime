@@ -71,8 +71,9 @@ struct Repr<'a> {
     live_adoption: &'static str,
 }
 
-/// The writer reserves this prefix for staging files in the result's directory.
-const STAGING: &str = ".result-staging-";
+/// The writer reserves this prefix for staging files in the result's directory; the request's
+/// reader names it in its refusal of a `result` that holds no file name.
+pub(crate) const STAGING: &str = ".result-staging-";
 
 /// The writer's staging names count up across every write of the process, so no two writes of
 /// one process stage under one name, also in two directories that stood at one path in turn.

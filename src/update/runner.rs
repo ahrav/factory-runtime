@@ -104,7 +104,9 @@ impl std::error::Error for RunError {}
 /// reads `dir` for the numbers, so `dir` must be readable. It writes `instruction.md` in the
 /// attempt directory and appends two words to the command: the paths of `instruction.md` and
 /// `evidence.md`, both in the attempt directory. Standard output and standard error go to
-/// `output.log` in the attempt directory; it keeps the whole output, and the attempt
+/// `output.log` in the attempt directory; it keeps the whole output, and where the command does
+/// not start, the runner writes there one line of the program and the cause, with no argument,
+/// and returns [`RunError::Io`]. The attempt
 /// directories stay after the run: bounding and removing them are the caller's. The runner
 /// syncs none of the attempt's files or directories; making the evidence durable ahead of a
 /// result that names it is the caller's as well. The run
@@ -169,10 +171,16 @@ pub fn run<S: AsRef<OsStr>>(
         .arg(&evidence)
         .stdin(Stdio::null())
         .stdout(output.try_clone().map_err(RunError::Io)?)
-        .stderr(output)
+        .stderr(output.try_clone().map_err(RunError::Io)?)
         .process_group(0)
         .spawn()
-        .map_err(RunError::Io)?;
+        .map_err(|error| {
+            // No process wrote the output, so the runner writes there why none started.
+            let program = Path::new(program).display();
+            let _ = writeln!(&output, "the runner did not start {program}: {error}");
+            RunError::Io(error)
+        })?;
+    drop(output);
     let (status, stopped) = wait_within(&mut child, limit).map_err(RunError::Io)?;
     if stopped {
         return Err(RunError::Stopped { limit });

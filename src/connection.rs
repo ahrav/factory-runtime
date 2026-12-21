@@ -41,7 +41,17 @@ impl fmt::Display for Error {
             Error::Unset(var) => write!(f, "{var} is unset, empty or not Unicode"),
             Error::Address => write!(f, "{ADDRESS_VAR} is not an address of the form host:port"),
             Error::Connect(address, e) => {
-                write!(f, "no connection to the Temporal server at {address}: {e}")
+                // The library prints its cause as one error inside another; the innermost cause
+                // says in plain words why no connection stands.
+                let mut cause: &dyn std::error::Error = e;
+                while let Some(inner) = cause.source() {
+                    cause = inner;
+                }
+                write!(
+                    f,
+                    "no connection to the Temporal server at {address}: {cause}; the commands \
+                     need a server that listens at the address {ADDRESS_VAR} names"
+                )
             }
         }
     }

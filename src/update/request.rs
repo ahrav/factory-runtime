@@ -1,7 +1,7 @@
 //! The request file: one dashboard update, as the requester wrote it.
 
 use super::format::{check_id, holds_string, refuse, Fields, FormatError};
-use super::result::holds_result;
+use super::result::{holds_result, STAGING};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 use std::{fs, io};
@@ -19,9 +19,15 @@ pub(crate) const VERIFY: &str = "verify";
 const MAX_DEADLINE_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
 const MAX_NAME_BYTES: usize = 200;
 
-/// The rule of the request's `result` field, which a refusal states.
-const RESULT_RULE: &str =
-    "expected a path that ends with a file name outside the writer's staging names";
+/// The rule of the request's `result` field, which a refusal states with the writer's own
+/// staging prefix.
+fn result_rule() -> String {
+    format!(
+        "expected the path of a file whose name does not begin with `{STAGING}`, the prefix of \
+         the names the runtime stages a result under; a path that ends with `/` or `/.` names a \
+         directory"
+    )
+}
 
 /// A request as the runtime hands it between its processes: the request file's absolute path
 /// and its text, as the file gave them. The text keeps its `version`, and [`Request::parse`]
@@ -162,7 +168,7 @@ impl Request {
             ));
         }
         if !holds_result(&self.result) {
-            return Err(refuse("result", RESULT_RULE));
+            return Err(refuse("result", result_rule()));
         }
         let named = [
             ("id", self.id.len()),

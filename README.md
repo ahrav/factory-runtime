@@ -65,7 +65,9 @@ stage's script runs on until it ends or reaches its 60 seconds, so the target ca
 behind the reply. A rerun of the example in the
 same namespace takes a new id in `request.json`, in the instruction's path that the script waits
 for and in the `answer` command: `request` refuses an id whose `runs/<id>` stands beside the
-result.
+result. A second `request` of the file starts nothing and says how the update of its id stands;
+an update goes on where its `request` ends ahead of the reply, and writes its result at the
+result's path when it ends.
 
 The worker runs every update that a client of its namespace starts, with the worker's own
 permissions and at the paths the request names, so its Temporal server admits trusted clients

@@ -9,8 +9,9 @@
 //! itself, so a case is alone on the one task queue and the cases run
 //! side by side. Each wait of a case ends at the latest moment its expectation allows, counted
 //! from the request's start by the request's own deadlines; the cases set no time bound of their
-//! own, and the made delays are case 5's, ahead of its worker's start, and the second that case
-//! 9's applier takes, in which the signal reaches its worker.
+//! own, save the 30 seconds of a command in a namespace that the server does not hold, which no
+//! request bounds, and the made delays are case 5's, ahead of its worker's start, and the second
+//! that case 9's applier takes, in which the signal reaches its worker.
 
 mod common;
 mod support;
@@ -29,13 +30,15 @@ use common::{example, TempDir};
 use factory_runtime::update::{Outcome, Request, RequestFile, Stage, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
 use rustix::process::{kill_process, Pid, Signal};
+use temporalio_client::grpc::WorkflowService;
 use temporalio_client::{
-    Client, WorkflowDescribeOptions, WorkflowExecutionStatus, WorkflowFetchHistoryOptions,
+    tonic, Client, WorkflowDescribeOptions, WorkflowExecutionStatus, WorkflowFetchHistoryOptions,
     WorkflowStartOptions,
 };
 use temporalio_common::protos::temporal::api::enums::v1::EventType;
 use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
 use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
+use temporalio_common::protos::temporal::api::workflowservice::v1::DescribeNamespaceRequest;
 use temporalio_common::ActivityDefinition;
 
 /// The dashboard target as the cases lay it down, with a line of another request.
@@ -164,6 +167,11 @@ impl Case {
 
     fn start(&self, name: &str, args: &[&str]) -> Process {
         Process::start(name, self.dir.path(), &self.namespace, args)
+    }
+
+    /// The output of the case's process `name` so far, its standard output and error as one.
+    fn log(&self, name: &str) -> String {
+        log(self.dir.path(), name)
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -384,6 +392,32 @@ fn line(id: &str) -> String {
     format!("- {CHANGE} (request {id})")
 }
 
+/// The output of the process `name` that ran in `dir`, its standard output and error as one.
+fn log(dir: &Path, name: &str) -> String {
+    fs::read_to_string(dir.join(format!("{name}.log"))).expect("read a command's log")
+}
+
+/// The address of the stack's server, as `TEMPORAL_ADDRESS` names it.
+fn address() -> String {
+    factory_runtime::connection::Target::from_env()
+        .unwrap_or_else(|e| panic!("{e}"))
+        .address
+}
+
+/// Runs `request` of a copy of the case's request file in a directory of its own, in the case's
+/// namespace, and returns the directory with the command's status and its output.
+async fn request_elsewhere(case: &Case, until: Instant) -> (TempDir, ExitStatus, String) {
+    let elsewhere = TempDir::new();
+    let text = fs::read_to_string(case.path("request.json")).expect("read the request");
+    let file = elsewhere.write("request.json", &text);
+    let args = ["request", file.to_str().expect("a UTF-8 path")];
+    let status = Process::start("request", elsewhere.path(), &case.namespace, &args)
+        .wait(until)
+        .await;
+    let said = log(elsewhere.path(), "request");
+    (elsewhere, status, said)
+}
+
 fn schedules(event: &HistoryEvent, activity: &str) -> bool {
     matches!(
         &event.attributes,
@@ -435,6 +469,36 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
         DASHBOARD,
         "the target changed ahead of the answer"
     );
+    // The worker said that it serves ahead of its first poll, and `request` that it started and
+    // where the owner's instruction is to stand.
+    let serves = format!(
+        "factory-runtime: the worker serves the namespace {} of the server at {}; SIGTERM or \
+         SIGINT stops it\n",
+        case.namespace,
+        address()
+    );
+    assert_eq!(case.log("worker"), serves);
+    let waits = format!(
+        "factory-runtime: request {id} started; it waits for its reply from a worker of the \
+         namespace {}, and the owner's instruction will be laid at {}\n",
+        case.namespace,
+        case.path("assignments/ada/dashboard-update-1.md").display()
+    );
+    assert_eq!(case.log("request"), waits);
+    // A second request of the id from another directory, while the update is open, starts
+    // nothing and names where an open update of that file would leave its result, and no run
+    // of the engine. Rejects a command that prints the library's text, which names a run id.
+    let (elsewhere, again, said) = request_elsewhere(&case, until).await;
+    assert_eq!(again.code(), Some(1), "{said}");
+    let open = format!(
+        "factory-runtime: request {id} did not start: the namespace {} holds an open update of \
+         this id, and an id serves one update; where that update was started from this file, \
+         its result will stand at {}\n",
+        case.namespace,
+        elsewhere.path().join("result.json").display()
+    );
+    assert_eq!(said, open);
+    drop(elsewhere);
 
     assert!(case.answer(id, "ada", until).await.success());
     let status = request.wait(until).await;
@@ -456,6 +520,93 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     assert!(
         !case.answer(id, "ada", until).await.success(),
         "an answer to the closed update was taken"
+    );
+    // The first answer's line says that the server took it and where to read whose answer
+    // counted; the refusal behind the update's end names the namespace and how the update
+    // stands, where the library names its type for an update.
+    let took = "request dashboard-update-1: the server took the answer of ada; it counts where \
+                ada is the duty's present holder and its assignment is open when a worker's task \
+                reads it, and the result's answered_by names whose answer counted\n";
+    let ended = format!(
+        "factory-runtime: no answer was delivered to request {id}: the namespace {} holds no \
+         open update of this id; it has not started there, or it has ended\n",
+        case.namespace
+    );
+    assert_eq!(case.log("answer-ada"), format!("{took}{ended}"));
+    // Behind the end a second request from another directory is told that the update ended,
+    // and what another update takes.
+    let (elsewhere, again, said) = request_elsewhere(&case, until).await;
+    assert_eq!(again.code(), Some(1), "{said}");
+    let closed = format!(
+        "factory-runtime: request {id} did not start: the namespace {} holds an update of this \
+         id that has ended, and an id serves one update: for another update, take a new `id` \
+         in {}\n",
+        case.namespace,
+        elsewhere.path().join("request.json").display()
+    );
+    assert_eq!(said, closed);
+}
+
+/// Each command in a namespace that the server does not hold ends at status 1 with the address
+/// and the namespace named and the next step, the worker last of them; behind the worker's end
+/// the server holds no namespace of that name, so no command made one. Rejects a worker that
+/// hands the namespace to the engine's worker unasked: that one neither ends nor serves nor
+/// takes a stop signal, and fails this case at its 30 seconds. Rejects a `request` that prints
+/// the server's refusal of its start and an `answer` that reads the refusal as an update that
+/// is not found.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_command_in_a_namespace_the_server_does_not_hold_ends_with_the_namespace_named() {
+    let dir = TempDir::new();
+    let namespace = support::namespace("held-by-no-server");
+    fs::copy(example("request.json"), dir.path().join("request.json")).expect("copy the request");
+    let refused = format!(
+        "factory-runtime: the server at {} holds no namespace {namespace}, and the runtime \
+         creates none: register the namespace on the server, or name one it holds in \
+         TEMPORAL_NAMESPACE\n",
+        address()
+    );
+    let commands: [(&str, &[&str]); 4] = [
+        ("request", &["request", "request.json"]),
+        (
+            "answer",
+            &["answer", "--request", "dashboard-update-1", "--as", "ada"],
+        ),
+        (
+            "record",
+            &[
+                "record",
+                "--request",
+                "dashboard-update-1",
+                "--out",
+                "r.json",
+            ],
+        ),
+        ("worker", &["worker", "--apply", "true", "--verify", "true"]),
+    ];
+    for (name, args) in commands {
+        let mut command = Process::start(name, dir.path(), &namespace, args);
+        let status = command.wait(Instant::now() + Duration::from_secs(30)).await;
+        let said = log(dir.path(), name);
+        assert_eq!(status.code(), Some(1), "{name}: {said}");
+        assert_eq!(said, refused, "{name}");
+    }
+    let target = factory_runtime::connection::Target {
+        address: address(),
+        namespace: namespace.clone(),
+    };
+    let client = target.connect().await.unwrap_or_else(|e| panic!("{e}"));
+    let asked = DescribeNamespaceRequest {
+        namespace,
+        ..Default::default()
+    };
+    let found = client
+        .clone()
+        .describe_namespace(tonic::Request::new(asked))
+        .await;
+    assert_eq!(
+        found.map(|_| ()).map_err(|e| e.code()),
+        Err(tonic::Code::NotFound)
     );
 }
 
@@ -603,6 +754,19 @@ async fn a_failed_application_fails_the_update_with_one_application_started() {
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
     assert_eq!(result.evidence, None);
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+    // The result names the failed stage alone, so `request` names where its files stand.
+    let failed = format!(
+        "request {id}: failed at application; result {}\nfactory-runtime: the files that the \
+         runs of the applier and of the verifier wrote, their instructions, their output and \
+         any evidence, stand under {}\n",
+        case.path("result.json").display(),
+        case.path("runs/failed-application").display()
+    );
+    assert!(
+        case.log("request").ends_with(&failed),
+        "{}",
+        case.log("request")
+    );
 }
 
 /// Case 4, neither the owner nor the successor answers: the update fails at its assignment,
@@ -646,6 +810,17 @@ async fn no_answer_fails_the_assignment_at_the_original_deadline() {
         ["ada/nobody-answers.md", "lin/nobody-answers.md"]
     );
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+    let failed = format!(
+        "factory-runtime: no answer in the name of ada or of lin counted inside the request's \
+         deadlines, or an instruction was not laid; an instruction that was laid stands under \
+         {}\n",
+        case.path("assignments").display()
+    );
+    assert!(
+        case.log("request").ends_with(&failed),
+        "{}",
+        case.log("request")
+    );
 }
 
 /// Case 5's one made delay: its worker starts this long behind its request, behind the duty's
@@ -799,6 +974,15 @@ async fn a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update
         case.dashboard(),
         format!("{DASHBOARD}{}\n", line(id)),
         "the worker ended ahead of its application"
+    );
+    // The stopped worker said that it waits for its commands: an operator who sent the signal
+    // over an open application otherwise reads nothing for up to 60 seconds.
+    let stops = "factory-runtime: the worker stops: it takes no new task and waits for the \
+                 commands it runs, each of which it stops at its 60 seconds\n";
+    assert!(
+        case.log("worker").ends_with(stops),
+        "{}",
+        case.log("worker")
     );
     drop(worker);
     case.start_worker();
