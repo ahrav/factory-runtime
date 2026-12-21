@@ -18,8 +18,10 @@
 //! and end moment disagree, and an action that reads `unknown`. Rejects a read-in that takes a
 //! derived field on trust, and a comparison that is not byte for byte. A duty that a transfer gave
 //! to another name reads out as its history writes it and reads in as itself, and each refusal
-//! holds in the form that the transfer's record gives it. Two kinds of text that
-//! no history writes are read in today, and the case lists them. The walk of
+//! holds in the form that the transfer's record gives it; a record's actions are held to the
+//! counted answer, to each other and to one line of versions, and a history inside the request's
+//! deadline's millisecond reads back in. Five known kinds of text that no history writes are read
+//! in today, and the case lists them. The walk of
 //! `tests/transitions.rs` holds the round trip at every record it reaches.
 //!
 //! Group 2, whole or refused (P2): a whole set passes, and `next` changes none of its files; a
@@ -1937,20 +1939,32 @@ fn an_answer_and_its_actions_hold_one_line_of_versions_where_two_stand_at_a_mome
     assert_eq!(refusal.field(), Some("answers"), "{refusal}\n{held}");
 }
 
-/// Group 1, the limit of the read-in: two kinds of text that no history of the transition
-/// function writes are read in today, since the read-out writes each back as read and the one
-/// comparison holds it to nothing; what holds a record against such an edit is the manifest's
-/// digest. Neither changes a line that `next` prints. A change that refuses one of these kinds
-/// takes it out of this list on purpose; the seventeen that the earlier list named and the
-/// read-in refuses now stand, each with its field, in the cases of the transfer's record, of the
-/// instruction's file and of the actions.
+/// Group 1, the limit of the read-in: five known kinds of text that no history of the transition
+/// function writes are read in today, since the read-out writes each back as read and no rule of
+/// the read-in holds it; what holds a record against such an edit is the manifest's digest. Each
+/// stands at a safe pause, and `next` prints for it at 30 s the lines it prints for the text it
+/// was edited from. A change that refuses one of these kinds takes it out of this list on
+/// purpose; the seventeen that the earlier list named and the read-in refuses now stand, each
+/// with its field, in the cases of the transfer's record, of the instruction's file and of the
+/// actions. Of the five, the refused answer is the panel round's C64 and the two instructions
+/// its C8.
 #[test]
-fn the_read_in_takes_two_kinds_of_text_that_no_history_writes() {
-    let verified = verified();
+fn the_read_in_takes_five_kinds_of_text_that_no_history_writes() {
+    let (verified, transferred) = (verified(), transferred());
+    let refused_answer = list(
+        "answers",
+        &[
+            "    {\n      \"name\": \"kai\",\n      \"version\": 2,\n      \
+            \"at\": \"2026-01-01T00:00:07.000Z\",\n      \"verdict\": \"refused\",\n      \
+            \"reason\": \"an answer counted already\"\n    }",
+        ],
+    );
+    let kai_laid = format!("{KAI_LAID}\n  ]");
     let kinds = [
         (
             "an action's number other than its place",
             edited(&verified, "\"number\": 1", "\"number\": 5"),
+            &verified,
         ),
         (
             "a counted answer that states a reason",
@@ -1959,10 +1973,37 @@ fn the_read_in_takes_two_kinds_of_text_that_no_history_writes() {
                 "\"verdict\": \"counted\"",
                 "\"verdict\": \"counted\",\n      \"reason\": \"why\"",
             ),
+            &verified,
+        ),
+        (
+            "a refused answer that the record would have counted at its moment",
+            edited(&transferred, "\n}\n", &format!(",\n{refused_answer}\n}}\n")),
+            &transferred,
+        ),
+        (
+            "an instruction listed twice under one version",
+            edited(&transferred, &kai_laid, &format!("{KAI_LAID},\n{kai_laid}")),
+            &transferred,
+        ),
+        (
+            "an instruction whose laying ended behind the counted answer",
+            edited(&verified, "T00:00:01.000Z", "T00:00:02.500Z"),
+            &verified,
         ),
     ];
-    for (kind, text) in kinds {
+    let at = || moment("2026-01-01T00:00:30.000Z");
+    for (kind, text, from) in kinds {
         let read = Record::read_in(&text).unwrap_or_else(|e| panic!("read in today: {kind}: {e}"));
         assert!(record::safe_pause(&read).is_ok(), "{kind}");
+        let copies = [ADA_MD, KAI_MD, APPLIED_MD, VERIFIED_MD];
+        let named = |text: &str| {
+            let names: Vec<_> = copies
+                .iter()
+                .filter(|c| text.contains(c.0))
+                .copied()
+                .collect();
+            checkpoint::next(checkpoint(text, &names).path(), at)
+        };
+        assert_eq!(named(&text), named(from), "{kind}");
     }
 }

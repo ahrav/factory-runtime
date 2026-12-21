@@ -75,10 +75,10 @@ holds each entry to the others, and refuses a text by the field where one does n
   action names no evidence and no revision, a completed one names its evidence, and a held
   duty's last action is open; a revision stands on a verification beside its evidence alone;
   and each action states an end moment exactly where its outcome is an end, at or behind its
-  start and none behind the request's deadline. A moment of that deadline's own millisecond reads in, since the form
-  cannot tell it from one just ahead of a deadline inside that millisecond
-  (`a_history_inside_the_deadlines_millisecond_reads_back_in`). A duty that the request's
-  deadline closed over an open application or an open verification reads in
+  start and none behind the request's deadline. A moment of that deadline's own millisecond
+  reads in, since the form cannot tell it from one just ahead of a deadline inside that
+  millisecond (`a_history_inside_the_deadlines_millisecond_reads_back_in`). A duty that the
+  request's deadline closed over an open application or an open verification reads in
   (`a_records_actions_are_held_to_the_counted_answer_and_to_each_other`).
 - `open`: an open assignment keeps the duty's timer exactly until a task has read the duty's
   deadline, which leaves the duty with the successor or a later holder: the timer stands beside
@@ -90,10 +90,13 @@ holds each entry to the others, and refuses a text by the field where one does n
 The walk holds the comparison at every record the transitions reach, a duty that a transfer
 gave to another name among them (in `tests/transitions.rs`,
 `every_order_of_events_holds_the_rules`). Beyond these rules the read-in holds no entry to the
-history that wrote it: two kinds of text that no history of the record writes read in, an
-action's `number` other than its place and a counted answer that states a `reason`
-(`the_read_in_takes_two_kinds_of_text_that_no_history_writes`). Neither changes a line that
-`next` prints, and what holds a record against such an edit is the manifest's digest
+history that wrote it: five known kinds of text that no history of the record writes read in,
+an action's `number` other than its place, a counted answer that states a `reason`, a refused
+answer that the record would have counted at its moment, an instruction listed twice under one
+version, and an instruction whose laying ended behind the counted answer
+(`the_read_in_takes_five_kinds_of_text_that_no_history_writes`). Each stands at a safe pause
+and makes `next` print the lines it prints for the text it was edited from, and what holds a
+record against such an edit is the manifest's digest
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). Every moment reads
 back to the millisecond, the one form the record writes, so a moment that the workflow held
 finer reads in up to one millisecond earlier, and so does each deadline counted from
