@@ -188,7 +188,10 @@ the duty goes on as it would with no export (none of the cases shows the retry).
 Ahead of its first look at the path it refuses a `<dir>` spelled with a trailing `/` or `/.`,
 which ends in no name it can create, at status 1 with one line
 (`an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was`, by `checkpoint::staging`,
-for a trailing `/` over a link to nothing and a trailing `/.`; no case runs the command on it). It
+for a trailing `/` over a link to nothing and a trailing `/.`; no case runs the command on it).
+The path is the caller's to choose outside the duty's own trees: an export to the duty's result
+path, or below its `assignments` or `runs` trees, stands in the duty's way, and the export does
+not refuse it (no case shows it). It
 takes the record by the query that `record` uses, within the same call timeout of 15 seconds
 (no case shows the timeout), and `record.json` is that read-out byte for byte
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`). In a
