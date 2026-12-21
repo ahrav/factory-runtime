@@ -179,9 +179,11 @@ impl DashboardUpdate {
         let at = now(ctx)?;
         if let Some(accepted) = ctx.state_mut(|s| s.accepted.take()) {
             let file = accepted.request().file().clone();
-            for action in record::open(&record::task(accepted, Vec::new(), at)) {
+            let named = record::task(accepted, Vec::new(), at);
+            for action in record::open(&named) {
                 if action != Open::Answer {
-                    waiting.push((action.clone(), begin(ctx, &file, &action, at)));
+                    let bound = named.bound(&action);
+                    waiting.push((action.clone(), begin(ctx, &file, &action, bound, at)));
                 }
                 started.push(action);
             }
@@ -309,19 +311,21 @@ fn start<'a>(
     waiting: &mut Vec<(Open, Pending<'a>)>,
     at: SystemTime,
 ) -> Option<Vec<Open>> {
-    let (named, file) = ctx.state(|s| {
+    let (named, bounds, file) = ctx.state(|s| {
         let record = s.record.as_ref().ok()?;
-        Some((record::open(record), record.request().file().clone()))
+        let named = record::open(record);
+        let bounds: Vec<_> = named.iter().map(|action| record.bound(action)).collect();
+        Some((named, bounds, record.request().file().clone()))
     })?;
     // A timer that ended while the record still names it is started again for its due moment.
     started.retain(|action| {
         !matches!(action, Open::Timer { .. }) || waiting.iter().any(|(timer, _)| timer == action)
     });
-    for action in &named {
+    for (action, bound) in named.iter().zip(bounds) {
         if !started.contains(action) {
             started.push(action.clone());
             if *action != Open::Answer {
-                waiting.push((action.clone(), begin(ctx, &file, action, at)));
+                waiting.push((action.clone(), begin(ctx, &file, action, bound, at)));
             }
         }
     }
@@ -375,7 +379,8 @@ async fn next_task(
     .await
 }
 
-/// Starts `action` at the task's time `at` on the request's `file`, and returns its end as the
+/// Starts `action` at the task's time `at` on the request's `file`, within `bound`, the due moment
+/// that the record which names `action` gives it, and returns its end as the
 /// record's event. An activity that ended for good ends as failed; the reply's failure stays an
 /// error, which ends the workflow. An activity whose tries the engine ended at its bound hands
 /// the record no end, and neither does one whose bound has come at `at`, which starts nothing, as
@@ -385,10 +390,10 @@ fn begin<'a>(
     ctx: &'a WorkflowContext<DashboardUpdate>,
     file: &RequestFile,
     action: &Open,
+    bound: Option<SystemTime>,
     at: SystemTime,
 ) -> Pending<'a> {
     let file = file.clone();
-    let bound = ctx.state(|s| s.record.as_ref().ok()?.bound(action));
     if bound.is_some_and(|due| due <= at) {
         return Box::pin(std::future::pending());
     }
