@@ -110,7 +110,9 @@ an earlier build started with an owner's or a successor's name of over 200 bytes
 on this build, whose reader refuses it; and a write ahead of an applier's start that hangs past
 its attempt's timeout of 70 seconds lets the engine start the next attempt, which finds no log
 and can start a second applier: each attempt starts at most one, and that case stays open. An
-applier that passed and whose completion did not reach the engine, as where a sync of its
+attempt blocked in a file call that never returns keeps its activity slot while the engine starts
+further attempts, and a worker whose 100 slots are held starts no activity until it is started
+again. An applier that passed and whose completion did not reach the engine, as where a sync of its
 evidence failed or its worker died behind its exit, fails the update at `application` over a
 target it changed, since the next attempt starts nothing over its log; reading the target ahead
 of a further application or a reply is issue #30's, and this limit stands until it lands.
