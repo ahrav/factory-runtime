@@ -705,8 +705,9 @@ fn ignored(signal: i32) -> bool {
 /// README shows and that the README's script holds. Rejects a command that ends behind the
 /// line, one that prints anything else on the standard output, one that runs the checks or the
 /// tests, one that skips the prerequisites or registers no namespace, one that leaves the stack
-/// behind a signal, one that ignores one of the three while it serves, and a README whose script names
-/// another server than the line.
+/// behind a signal, one that ignores one of the three while it serves, a README whose script names
+/// another server than the line, and a line whose port is not the frontend's at the command's
+/// default port base.
 #[test]
 fn the_word_stack_serves_the_stack_alone_until_a_signal_and_leaves_nothing() {
     let readme = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md"))
@@ -718,17 +719,26 @@ fn the_word_stack_serves_the_stack_alone_until_a_signal_and_leaves_nothing() {
         panic!("the README holds the line once where it shows it and once in its script");
     };
     assert_eq!(shown, scripts, "the script's line is the line shown");
+    // The frontend's port at the default port base of check.sh, which the README's line names.
+    let script = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("check.sh"))
+        .expect("read check.sh");
+    let default = script
+        .lines()
+        .find_map(|line| line.strip_prefix("PORT_BASE=${FACTORY_RUNTIME_PORT_BASE:-"))
+        .and_then(|base| base.strip_suffix('}')?.parse::<u16>().ok())
+        .expect("check.sh has a default port base");
+    let frontend = (default + 1).to_string();
     for (signal, number) in [("HUP", 1), ("INT", 2), ("TERM", 15)] {
         if ignored(number) {
             println!("this process ignores {signal}, and so would the command: left out");
             continue;
         }
         let world = world(&format!("stack-{signal}"));
-        // The README's line, at the world's port base for the README's default.
+        // The README's line, at the world's port base for the command's default.
         let port = (world.base + 1).to_string();
         let line = format!(
             "export TEMPORAL_ADDRESS={}\n",
-            shown.replace("17231", &port)
+            shown.replace(&frontend, &port)
         );
         let registered = format!("http://127.0.0.1:{}/api/v1/namespaces\n", world.base + 3);
         let mut command = world.start("stack", false, &["stack"]);
