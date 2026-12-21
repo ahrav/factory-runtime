@@ -13,7 +13,8 @@ use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::update::{FormatError, Holders, Outcome, Request, Stage, UpdateResult};
 use factory_runtime::workflow::{
-    Activities, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT, TASK_QUEUE,
+    Activities, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT, HEARTBEAT_INTERVAL,
+    TASK_QUEUE,
 };
 use temporalio_client::errors::{
     WorkflowInteractionError, WorkflowQueryError, WorkflowStartError, WorkflowUpdateError,
@@ -56,12 +57,16 @@ The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPAC
 server holds the namespace already, since no command creates one. The two options of worker
 and of answer go in either order, ahead of the optional one.
 worker: each command is split into words at blank space and started with no shell, so no word
-of it holds a blank: name a script by a path free of blanks. The applier runs once for each
-application and up to 3 times for each install of a version, and the verifier up to 3 times,
-each run for up to 60 seconds; the worker kills the process group of
-a run that reaches its 60 seconds. On SIGTERM or SIGINT the worker takes no new task, waits
-for the commands it runs and ends at status 0. The worker reads the holders file once, at its
-start, and resolves from it the address of a request that names no owner and successor.
+of it holds a blank: name a script by a path free of blanks. The update counts up to 3 runs of
+the applier and up to 3 of the verifier under an authority version, each run one attempt with a
+heartbeat each second and a heartbeat timeout of 3 seconds, each run for up to 60 seconds; the
+worker kills the process group of a run that reaches its 60 seconds. Behind an application that
+failed or whose end the update did not see, the verifier reads the target once any install that
+is due has run and ahead of any further application, which runs only behind a read that found the
+change absent, and not at all behind an application of unknown end that no install fenced. On
+SIGTERM or SIGINT the worker takes no new task, waits for the commands it runs and ends at status
+0. The worker reads the holders file once, at its start, and resolves from it the address of a
+request that names no owner and successor.
 request: waits for the update's reply and prints its outcome with the result's path. Beside
 the result, the files of a failed application or verification stand under runs/<id>/, and any
 instruction that a failed assignment laid under assignments/.
@@ -199,6 +204,8 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         .register_workflow::<DashboardUpdate>()
         .map_err(|e| format!("the workflow did not register: {e}"))?
         .register_activities(Activities::new(apply, verify, holders))
+        // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
+        .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
         // A named build id: without one the SDK checksums the whole executable at each start.
         .deployment_options(WorkerDeploymentOptions::from_build_id(
             env!("CARGO_PKG_VERSION").to_owned(),
@@ -337,12 +344,14 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Outcome::Failed(stage) => {
+            let effect = result.effect.map(|e| format!(", effect {}", e.name()));
             say(
                 io::stdout(),
                 &format!(
-                    "request {}: failed at {}; result {}",
+                    "request {}: failed at {}{}; result {}",
                     result.id,
                     stage.name(),
+                    effect.unwrap_or_default(),
                     path.display()
                 ),
             );

@@ -35,12 +35,16 @@ The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPAC
 server holds the namespace already, since no command creates one. The two options of worker
 and of answer go in either order, ahead of the optional one.
 worker: each command is split into words at blank space and started with no shell, so no word
-of it holds a blank: name a script by a path free of blanks. The applier runs once for each
-application and up to 3 times for each install of a version, and the verifier up to 3 times,
-each run for up to 60 seconds; the worker kills the process group of
-a run that reaches its 60 seconds. On SIGTERM or SIGINT the worker takes no new task, waits
-for the commands it runs and ends at status 0. The worker reads the holders file once, at its
-start, and resolves from it the address of a request that names no owner and successor.
+of it holds a blank: name a script by a path free of blanks. The update counts up to 3 runs of
+the applier and up to 3 of the verifier under an authority version, each run one attempt with a
+heartbeat each second and a heartbeat timeout of 3 seconds, each run for up to 60 seconds; the
+worker kills the process group of a run that reaches its 60 seconds. Behind an application that
+failed or whose end the update did not see, the verifier reads the target once any install that
+is due has run and ahead of any further application, which runs only behind a read that found the
+change absent, and not at all behind an application of unknown end that no install fenced. On
+SIGTERM or SIGINT the worker takes no new task, waits for the commands it runs and ends at status
+0. The worker reads the holders file once, at its start, and resolves from it the address of a
+request that names no owner and successor.
 request: waits for the update's reply and prints its outcome with the result's path. Beside
 the result, the files of a failed application or verification stand under runs/<id>/, and any
 instruction that a failed assignment laid under assignments/.
@@ -133,7 +137,8 @@ fn request_tells_how_the_update_of_its_id_ended_where_its_result_stands() {
     let completed = r#"{"version": 0, "id": "dashboard-update-1", "outcome": "completed",
         "answered_by": "ada", "evidence": "/runs/evidence.md", "live_adoption": "pending"}"#;
     let failed = r#"{"version": 0, "id": "dashboard-update-1", "outcome": "failed",
-        "failed_stage": "application", "answered_by": "ada", "live_adoption": "pending"}"#;
+        "failed_stage": "application", "answered_by": "ada", "effect": "absent",
+        "evidence": "/runs/evidence.md", "live_adoption": "pending"}"#;
     let other = completed.replace("dashboard-update-1", "another-update");
     // Trailing spaces keep the JSON valid and bring the result to 64 KiB and to one byte more.
     let bound = format!("{completed}{}", " ".repeat(64 * 1024 - completed.len()));
