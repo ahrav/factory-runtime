@@ -681,6 +681,37 @@ fn a_failed_look_at_the_stored_version_fails_with_nothing_written() {
     assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
 }
 
+/// A version that is no whole number admits nothing, as the applier's header states: an
+/// instruction whose version holds a letter, a sign or 19 digits ends at status 2 with no
+/// evidence, and over a stored version that is no whole number, as no run of the applier leaves
+/// it, an application and an install end at status 1 with no evidence; the dashboard's bytes and
+/// what is stored stand as they were. Rejects a compare that fails open on a value it cannot
+/// read, which makes the change under no version, and a stored value read as 0.
+#[test]
+fn a_version_that_is_no_whole_number_admits_nothing() {
+    let (dir, request) = shipped_request();
+    let id = request.id();
+    let stated = applier_instruction(&request, 1);
+    for version in ["1x", "-1", "1000000000000000000"] {
+        let item = format!("- authority: {version}\n");
+        let instruction = stated.replace("- authority: 1\n", &item);
+        assert!(instruction.contains(&item), "{instruction}");
+        let refused = failure(act(&dir, &instruction, "stated"));
+        assert_eq!(refused.status.code(), Some(2), "{version}");
+        assert!(!refused.evidence.exists(), "{version}");
+        assert_eq!(dashboard(&dir), DASHBOARD, "{version}");
+        assert_eq!(stored(&dir, id), None, "{version}");
+    }
+    dir.write(&format!("dashboard/{id}.authority"), "two\n");
+    for instruction in [stated, install_instruction(&request, 1)] {
+        let failed = failure(act(&dir, &instruction, "stored"));
+        assert_eq!(failed.status.code(), Some(1), "{instruction}");
+        assert!(!failed.evidence.exists(), "{instruction}");
+        assert_eq!(dashboard(&dir), DASHBOARD);
+        assert_eq!(stored(&dir, id).as_deref(), Some("two\n"));
+    }
+}
+
 /// The stored version is read by its file's own path, and a listing of the target only holds that
 /// none stands (the second review round, C1 and C2). A stored file that the path finds while the
 /// listing leaves its spelling out, as a target that folds case lists another spelling, is read,
