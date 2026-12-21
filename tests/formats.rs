@@ -869,7 +869,7 @@ fn the_reader_reads_the_text_it_is_handed() {
 /// and a text of 196,609 bytes is refused by the field `text` with both sizes, as a carried form
 /// and as a file. The longer text is the shorter with one `x` of its change made `é`, two bytes,
 /// so it holds 196,608 characters. Rejects a reader with no bound, one that counts characters,
-/// and a read of the file that stops short of a text at the bound.
+/// a read of the file that stops short of a text at the bound, and one that drops a byte of it.
 #[test]
 fn a_text_at_the_bound_reads_and_a_text_one_byte_above_it_is_refused() {
     let dir = TempDir::new();
@@ -887,6 +887,13 @@ fn a_text_at_the_bound_reads_and_a_text_one_byte_above_it_is_refused() {
     };
     for filed in [false, true] {
         let at = read(&text, filed).expect("a text at the bound reads");
+        let carried = serde_json::to_value(at.file()).expect("the carried form encodes");
+        let held = carried["text"].as_str().expect("the carried text");
+        assert!(
+            held.as_bytes() == text.as_bytes(),
+            "{} of the 196608 bytes",
+            held.len()
+        );
         assert_eq!(at.change().len(), filled.len());
         let refused = read(&above, filed).map(|_| ());
         let error = refused.expect_err("a text one byte above the bound reads");

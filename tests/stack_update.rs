@@ -957,8 +957,9 @@ async fn a_request_one_byte_above_the_texts_bound_is_refused_ahead_of_any_start(
 
 /// A quote-dense request of exactly the text's bound, each quote spelled `\"` in the file, is
 /// held, answered and closed on the stack: the record reads out while it is held and behind its
-/// result, `request` gets its reply at status 0, and the target holds the change once. Rejects a
-/// bound at which the reply's input or the record's read-out is larger than one payload.
+/// result, each read-out holding the request's text as filed, `request` gets its reply at status
+/// 0, and the target holds the change once. Rejects a bound at which the reply's input or the
+/// record's read-out is larger than one payload, and a read-out that carries another text.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_quote_dense_request_at_the_texts_bound_gets_its_reply() {
@@ -972,18 +973,29 @@ async fn a_quote_dense_request_at_the_texts_bound_gets_its_reply() {
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;
+    let carries = |out: Option<Vec<u8>>, when: &str| {
+        let out = out.unwrap_or_else(|| panic!("no read-out stands {when}"));
+        let out: serde_json::Value = serde_json::from_slice(&out).expect("one JSON object");
+        let carried = out["request"]["text"].as_str();
+        assert!(
+            carried == Some(text.as_str()),
+            "the read-out {when} holds another text"
+        );
+    };
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
-    let (held, _) = case.record(id, "held.json", until).await;
+    let (held, out) = case.record(id, "held.json", until).await;
     assert!(held.success(), "record ended with {held} while held");
+    carries(out, "while held");
     assert!(case.answer(id, "ada", until).await.success());
     let status = request.wait(until).await;
     assert!(status.success(), "request ended with {status}");
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Completed);
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
-    let (closed, _) = case.record(id, "closed.json", until).await;
+    let (closed, out) = case.record(id, "closed.json", until).await;
     assert!(closed.success(), "record ended with {closed} once closed");
+    carries(out, "once closed");
     let marker = format!(" (request {id})");
     let board = case.dashboard();
     let lines = board.lines().filter(|line| line.ends_with(&marker)).count();
