@@ -588,7 +588,8 @@ exit 1
 /// finds the change absent and alone lets a further application start, and the update fails at
 /// `application` with `effect` `absent` and the evidence of that read. The record's entries are
 /// pairs, each a failed application with a read that found the change absent directly behind
-/// it. Rejects a retry with no read, and a failed result that says nothing of the target.
+/// it, and `request` prints the failed stage with the effect. Rejects a retry with no read, a
+/// failed result that says nothing of the target, and a `request` that prints no effect.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_failed_application_fails_the_update_with_the_change_read_absent() {
@@ -604,6 +605,9 @@ async fn a_failed_application_fails_the_update_with_the_change_read_absent() {
     let status = request.wait(until).await;
 
     assert!(!status.success(), "request ended with {status}");
+    let said = fs::read_to_string(case.path("request.log")).expect("read what request printed");
+    let line = format!("request {id}: failed at application, effect absent; result ");
+    assert!(said.starts_with(&line), "{said}");
     assert_eq!(case.dashboard(), DASHBOARD);
     let started_runs =
         fs::read_to_string(case.path("applications.log")).expect("read the applier's runs");
