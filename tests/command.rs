@@ -287,10 +287,15 @@ fn a_missing_request_file_is_named_once() {
 /// what was wrong, at status 2, with nothing on the standard output; the standard error is the
 /// usage whole and that line. Rejects a command that prints the usage alone, one that prints
 /// the fault ahead of it, one whose usage lost a sentence, and one that prints a word with a
-/// line break as it stands, which splits the last line.
+/// line break as it stands, which splits the last line, and a misuse of an optional option told
+/// a form that leaves the option out, which its call holds already.
 #[test]
 fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
     let not_utf8 = OsStr::from_bytes(b"request\xff");
+    let words = |line: &'static str| line.split(' ').map(OsStr::new).collect::<Vec<_>>();
+    let worker = "worker takes --apply <command> --verify <command> [--holders <file>], with each \
+                  command quoted as one argument";
+    let answer = "answer takes --request <id> --as <name> [--authority <n>]";
     let unquoted = [
         "worker",
         "--apply",
@@ -300,7 +305,7 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
         "sh",
         "verify.sh",
     ];
-    let cases: [(Vec<&OsStr>, &str); 10] = [
+    let cases: [(Vec<&OsStr>, &str); 12] = [
         (vec![], "no command was given"),
         (
             vec![OsStr::new("deliver")],
@@ -311,18 +316,16 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
             r"`de\nliver` is none of the commands worker, request, answer, transfer and record",
         ),
         (vec![not_utf8], "an argument is not UTF-8 text"),
-        (
-            unquoted.map(OsStr::new).to_vec(),
-            "worker takes --apply <command> --verify <command>, with each command quoted as \
-             one argument",
-        ),
+        (unquoted.map(OsStr::new).to_vec(), worker),
+        (words("worker --apply true --verify true --holders"), worker),
         (
             vec![OsStr::new("request")],
             "request takes one argument, the request file",
         ),
+        (words("answer --request an-id"), answer),
         (
-            ["answer", "--request", "an-id"].map(OsStr::new).to_vec(),
-            "answer takes --request <id> --as <name>",
+            words("answer --request an-id --as ada --authority two"),
+            answer,
         ),
         (
             [

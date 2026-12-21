@@ -139,11 +139,11 @@ fn usage_fault(args: &[&str]) -> String {
     match args {
         [] => "no command was given".to_owned(),
         ["--help" | "-h" | "help", ..] => "the call for help takes no argument".to_owned(),
-        ["worker", ..] => "worker takes --apply <command> --verify <command>, with each command \
-                           quoted as one argument"
+        ["worker", ..] => "worker takes --apply <command> --verify <command> [--holders \
+                           <file>], with each command quoted as one argument"
             .to_owned(),
         ["request", ..] => "request takes one argument, the request file".to_owned(),
-        ["answer", ..] => "answer takes --request <id> --as <name>".to_owned(),
+        ["answer", ..] => "answer takes --request <id> --as <name> [--authority <n>]".to_owned(),
         ["transfer", ..] => "transfer takes --request <id> --to <name> --expect <n>".to_owned(),
         ["record", ..] => "record takes --request <id> --out <file>".to_owned(),
         [other, ..] => format!(
