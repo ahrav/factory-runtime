@@ -217,8 +217,17 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
                     .build(),
             ))
         }
+        Err(stopped @ RunError::Stopped { .. }) => Err(stopped_at_bound(stopped)),
         Err(error) => Err(error.into()),
     }
+}
+
+/// The failure of a run that the runner stopped at its limit: its details are [`Acted::Unknown`],
+/// so an install, an application and a read stopped there end `unknown`.
+fn stopped_at_bound(stopped: RunError) -> ActivityError {
+    let ended = Acted::Unknown("it was stopped at its bound".to_owned());
+    let failure = ApplicationFailure::builder(stopped.to_string()).details(ended);
+    ActivityError::application(failure.build())
 }
 
 /// `run_applier` runs the applier's `command` for the stage as [`run_stage`] does, with the same
@@ -243,10 +252,7 @@ fn run_applier(
             };
             (RunError::Failed(failure).to_string(), ended)
         }
-        Err(stopped @ RunError::Stopped { .. }) => {
-            let ended = Acted::Unknown("it was stopped at its bound".to_owned());
-            (stopped.to_string(), ended)
-        }
+        Err(stopped @ RunError::Stopped { .. }) => return Err(stopped_at_bound(stopped)),
         Err(error) => return Err(error.into()),
     };
     Err(ActivityError::application(

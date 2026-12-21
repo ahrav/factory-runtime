@@ -545,13 +545,14 @@ record counts up to 3 attempts of each kind under an authority version, a
 read's behind the latest application, and opens each attempt as an entry of
 its own, which the driver starts by its number. An entry ends once:
 `completed`, `refused` or `failed` by the runner's report, or `unknown` with
-the reason where no report came (its bound passed, the runner stopped an
-application there, its heartbeat missed, it never started, or the duty moved
+the reason where no report came (its bound passed, the runner stopped it
+there, its heartbeat missed, it never started, or the duty moved
 or ended while it was open); a later end counts for nothing. This changes the entry
 "A command is stopped at its attempt's timeout" on one point: the
-application no longer keeps one attempt, and a run that the worker stops at
-its 60 seconds ends `unknown`. An activity syncs the data of the evidence file
-it names ahead of its end; the file's directory entry is issue #17's. Laying
+application no longer keeps one attempt, and an install, an application or a
+read that the worker stops at its 60 seconds ends `unknown`. An activity
+syncs the evidence it names and its directories ahead of its end, as the
+entry on the syncs states. Laying
 an instruction and replying are the workflow's own writes
 and keep three engine attempts each.
 

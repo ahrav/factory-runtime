@@ -75,8 +75,8 @@ each second and a heartbeat timeout of 3 seconds, and the engine retries none of
 update counts up to 3 attempts of an install, of an application and of a read under each
 authority version, a read's behind the latest application; these are working values. Laying an
 instruction and replying each have up to 3 attempts of 60 seconds. An attempt that ends with
-no report of its run, past its bound, an application stopped at it, behind a missed heartbeat,
-never started,
+no report of its run, past its bound or stopped at it, behind a missed heartbeat, never
+started,
 or left open at a transfer or the update's end, ends `unknown`, and its later report counts for
 nothing. The worker kills the process group of an applier or a verifier that reaches its 60
 seconds, so a hung script holds the worker no longer; an applier stopped there can leave the
