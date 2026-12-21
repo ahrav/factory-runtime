@@ -128,8 +128,8 @@ case "$name $*" in
 "flock "*) STAND_IN_FLOCK="$*" exec "$STAND_IN_TEST" --exact stand_in_flock ;;
 "git "*)
     # The world names another repository by GIT_DIR and GIT_WORK_TREE, as a git hook's caller has
-    # them; the call records each of them that reaches git.
-    [ -z "${GIT_DIR+set}${GIT_WORK_TREE+set}" ] ||
+    # them, and a shallow file and a graft file; the call records each of them that reaches git.
+    [ -z "${GIT_DIR+set}${GIT_WORK_TREE+set}${GIT_SHALLOW_FILE+set}${GIT_GRAFT_FILE+set}" ] ||
         echo "git reads GIT_DIR=${GIT_DIR-} GIT_WORK_TREE=${GIT_WORK_TREE-}" >>"$STAND_IN_WORLD/calls"
     # Where the world holds the file commits, git names the tree as a repository's top level and
     # each revision of the file as the commit beside it, and archives a commit as a tree of two
@@ -385,6 +385,8 @@ impl World {
             .env("FACTORY_RUNTIME_PORT_BASE", self.base.to_string())
             .env("GIT_DIR", self.dir.join("other/.git"))
             .env("GIT_WORK_TREE", self.dir.join("other"))
+            .env("GIT_SHALLOW_FILE", self.dir.join("other/shallow"))
+            .env("GIT_GRAFT_FILE", self.dir.join("other/grafts"))
             // The world names a program of the caller's, as a caller's environment can.
             .env(
                 "FACTORY_RUNTIME_REPLAY_PROGRAM",
@@ -614,7 +616,7 @@ fn a_passing_run_ends_at_0_with_the_ignored_tests_run_and_leaves_nothing() {
     assert!(!run.calls.contains("cargo build"), "{}", run.calls);
     // The command hands the tests no program, the caller's neither.
     assert!(!run.calls.contains("earlier "), "{}", run.calls);
-    // check.sh clears the caller's GIT_DIR and GIT_WORK_TREE ahead of its git calls.
+    // check.sh clears the caller's git variables ahead of its git calls.
     assert!(run.calls.contains("git rev-parse"), "{}", run.calls);
     assert!(!run.calls.contains("git reads"), "{}", run.calls);
     left_nothing("pass", &run, 1);
