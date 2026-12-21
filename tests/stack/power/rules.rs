@@ -86,10 +86,11 @@ impl Judge {
     /// instructions of the owner and the successor.
     pub fn names(&self) -> Vec<String> {
         let request = &self.request;
+        let pair = request.pair().expect("the request names its pair");
         let names = [
             request.result().to_path_buf(),
-            request.instruction(request.owner()),
-            request.instruction(request.successor()),
+            request.instruction(&pair.owner),
+            request.instruction(&pair.successor),
         ];
         let names = names.iter().map(|path| self.relative(path));
         names
