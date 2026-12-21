@@ -13,6 +13,14 @@
 //! with no deadline over the verification, and a holder that stays the owner's behind the
 //! handoff.
 //!
+//! Group 1 also holds the read-in and the safe pause at every record the walk reaches: the
+//! read-in of its read-out reads out equal byte for byte and keeps open what the record kept
+//! open, and [`record::safe_pause`] passes it exactly where the rule read from the read-out's own
+//! JSON does, where `open` holds timers and the answer alone and no `outcome` reads `open`. This
+//! relation is between two outputs of the code under test. Rejects a read-in that drops an
+//! entry or takes a derived field on trust, and a predicate that passes a closed duty with an
+//! entry that reads `open`.
+//!
 //! Group 2, one task's events: the owner's answer in the task of the duty's timer counts for
 //! nothing, and a stage's end in the task of the request's timer fails that stage. Rejects an
 //! answer taken ahead of a due handoff and an end counted in the deadline's task.
@@ -458,6 +466,25 @@ fn hold(
     Ok(())
 }
 
+/// The read-in and the safe pause at `record`, whose read-out is `out`.
+fn read_in_holds(record: &Record, out: &Value) -> Result<(), String> {
+    let text = record.read_out();
+    let read = Record::read_in(&text).map_err(|e| format!("P1: a read-out was refused: {e}"))?;
+    if read.read_out() != text || record::open(&read) != record::open(record) {
+        return Err("P1: the record read in reads out or keeps open otherwise".to_owned());
+    }
+    let kinds = out["open"].as_array().cloned().unwrap_or_default();
+    let waits = kinds
+        .iter()
+        .all(|item| item["kind"] == "timer" || item["kind"] == "answer");
+    let actions = out["actions"].as_array().cloned().unwrap_or_default();
+    let paused = waits && actions.iter().all(|action| action["outcome"] != "open");
+    if record::safe_pause(record).is_ok() != paused {
+        return Err("D4: the safe pause is not the one the read-out's JSON gives".to_owned());
+    }
+    Ok(())
+}
+
 /// A node of the walk: a record, the moment its last event reached it, and the rules up to it,
 /// with the node and the delivery it was first reached by.
 type Node = (
@@ -467,10 +494,12 @@ type Node = (
     Option<(usize, Event, SystemTime)>,
 );
 
-/// What a walk that held every rule covered: its nodes, its deliveries and each result it fixed.
+/// What a walk that held every rule covered: its nodes, its deliveries, the nodes at a safe pause
+/// and each result it fixed.
 struct Report {
     nodes: usize,
     deliveries: usize,
+    paused: usize,
     results: Vec<Ended>,
 }
 
@@ -499,6 +528,7 @@ fn walk() -> Result<Report, String> {
     while next < nodes.len() {
         let (record, now, was, _) = nodes[next].clone();
         let out = read_out(&record);
+        read_in_holds(&record, &out).map_err(|rule| trace(&nodes, next, rule))?;
         let delivered = deliveries_of(&record, now);
         for event in alphabet() {
             let after = record::transition(record.clone(), &event, now);
@@ -537,9 +567,14 @@ fn walk() -> Result<Report, String> {
             results.push(ended.clone());
         }
     }
+    let paused = nodes
+        .iter()
+        .filter(|(record, ..)| record::safe_pause(record).is_ok())
+        .count();
     Ok(Report {
         nodes: nodes.len(),
         deliveries,
+        paused,
         results,
     })
 }
@@ -550,8 +585,8 @@ fn walk() -> Result<Report, String> {
 fn every_order_of_events_holds_the_rules() {
     let report = walk().unwrap_or_else(|broken| panic!("{broken}"));
     eprintln!(
-        "the walk: {} nodes, {} deliveries",
-        report.nodes, report.deliveries
+        "the walk: {} nodes, {} deliveries, {} nodes at a safe pause",
+        report.nodes, report.deliveries, report.paused
     );
     let mut ends: Vec<Ended> = vec![
         Ok(evidence("passed")),

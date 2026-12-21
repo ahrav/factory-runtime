@@ -1,0 +1,611 @@
+//! The checkpoint and its reader, with no server standing. Every record text here is written by
+//! hand from issue 13's table of the read-out, and every expected value is a literal: a line of
+//! that table's form, the digest of NIST's worked example of SHA-256, or what `sha256sum`
+//! prints. A checkpoint's manifest takes its digests from `sha256sum`.
+//!
+//! Group 1, the read-in (P1): a pending reply and a spent one, whose read-outs differ by one item
+//! of `open`, are each read in as what they are, and each read-in reads out as its text; a state
+//! `closed` over an open stage, an `authority_version` that no entry of `versions` gives, the
+//! awaited answer taken out of `open`, an unknown field and a time with an offset in place of `Z`
+//! are each refused. Rejects a read-in that takes a derived field on trust. The walk of
+//! `tests/transitions.rs` holds the round trip at every record it reaches.
+//!
+//! Group 2, whole or refused (P2): a whole set passes, and `next` changes none of its files; a
+//! copy removed, a copy of another revision in its place (once at another length, once at an
+//! equal one), a copy cut short, `record.json` changed in one byte, a manifest of another
+//! `version`, with an unknown or a missing field, a named path with no entry, an entry the
+//! record does not name, entries in another order and a `copy` with a separator are each
+//! refused at status 1 with the file named and nothing on the output. The digest's function
+//! gives NIST's value for `abc` and `sha256sum`'s for a file longer than its piece. Rejects a
+//! check of names or lengths alone.
+//!
+//! Group 3, the next safe action state by state (P3): by the built binary with both connection
+//! variables unset. An awaited answer prints `answer` with the holder and version 1; behind the
+//! duty's deadline `lay` for the successor; behind the request's deadline `reply`, failed at
+//! `assignment`, also at the present moment where no `--at` is given; a closed duty whose reply
+//! ended prints `none` with the result's path, and the revision its verification read or that
+//! none was read; a spent reply says that the record holds no result. An instruction not yet
+//! laid, an application that reads `open`, and a closed duty with an entry that reads `open` are
+//! each refused at status 1 with that item named, and `--at` with no time behind it prints the
+//! usage at status 2. Rejects a reader that needs a connection, one that counts a deadline from
+//! its own start, and one that names an action over an unseen end.
+
+mod common;
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use common::TempDir;
+use factory_runtime::checkpoint;
+use factory_runtime::update::record::{self, Open, Record};
+use factory_runtime::update::Stage;
+
+const REQUEST: &str = r#"  "request": {
+    "path": "/updates/request.json",
+    "text": "{\"version\": 0, \"id\": \"form-1\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 20, \"deadline_seconds\": 120, \"result\": \"result.json\"}"
+  }"#;
+const VERSIONS: &str = r#"  "versions": [
+    {
+      "version": 1,
+      "holder": "ada",
+      "cause": "accepted",
+      "at": "2026-01-01T00:00:00.000Z"
+    }
+  ]"#;
+const REQUEST_TIMER: &str = r#"    {
+      "kind": "timer",
+      "deadline": "request",
+      "due": "2026-01-01T00:02:00.000Z"
+    }"#;
+const DUTY_TIMER: &str = r#"    {
+      "kind": "timer",
+      "deadline": "duty",
+      "due": "2026-01-01T00:00:20.000Z"
+    }"#;
+const AWAITED: &str = r#"    {
+      "kind": "answer",
+      "name": "ada"
+    }"#;
+const LAY: &str = r#"    {
+      "kind": "lay",
+      "name": "ada",
+      "evidence": "/updates/assignments/ada/form-1.md"
+    }"#;
+const APPLY: &str = r#"    {
+      "kind": "apply",
+      "evidence": "/updates/runs/form-1/apply"
+    }"#;
+const REPLY: &str = r#"    {
+      "kind": "reply",
+      "evidence": "/updates/result.json"
+    }"#;
+const ADA_LAID: &str = r#"    {
+      "to": "ada",
+      "version": 1,
+      "file": "/updates/assignments/ada/form-1.md",
+      "at": "2026-01-01T00:00:01.000Z"
+    }"#;
+const LIN_LAID: &str = r#"    {
+      "to": "lin",
+      "version": 1,
+      "file": "/updates/assignments/lin/form-1.md",
+      "at": "2026-01-01T00:00:21.000Z"
+    }"#;
+const ADA_COUNTED: &str = r#"  "answers": [
+    {
+      "name": "ada",
+      "at": "2026-01-01T00:00:02.000Z",
+      "verdict": "counted"
+    }
+  ]"#;
+const APPLY_OPEN: &str = r#"    {
+      "number": 1,
+      "kind": "apply",
+      "holder": "ada",
+      "version": 1,
+      "started_at": "2026-01-01T00:00:02.000Z",
+      "outcome": "open"
+    }"#;
+const APPLIED: &str = r#"    {
+      "number": 1,
+      "kind": "apply",
+      "holder": "ada",
+      "version": 1,
+      "started_at": "2026-01-01T00:00:02.000Z",
+      "ended_at": "2026-01-01T00:00:03.000Z",
+      "outcome": "completed",
+      "evidence": "/updates/runs/form-1/apply/attempt-1/evidence.md"
+    }"#;
+const VERIFIED: &str = r#"    {
+      "number": 2,
+      "kind": "verify",
+      "holder": "ada",
+      "version": 1,
+      "started_at": "2026-01-01T00:00:03.000Z",
+      "ended_at": "2026-01-01T00:00:04.250Z",
+      "outcome": "completed",
+      "evidence": "/updates/runs/form-1/verify/attempt-1/evidence.md",
+      "revision": "4f2c"
+    }"#;
+const COMPLETED: &str = r#"  "result": {
+    "version": 0,
+    "id": "form-1",
+    "outcome": "completed",
+    "answered_by": "ada",
+    "evidence": "/updates/runs/form-1/verify/attempt-1/evidence.md",
+    "live_adoption": "pending"
+  }"#;
+const FAILED_APPLICATION: &str = r#"  "result": {
+    "version": 0,
+    "id": "form-1",
+    "outcome": "failed",
+    "failed_stage": "application",
+    "answered_by": "ada",
+    "live_adoption": "pending"
+  }"#;
+const FAILED_ASSIGNMENT: &str = r#"  "result": {
+    "version": 0,
+    "id": "form-1",
+    "outcome": "failed",
+    "failed_stage": "assignment",
+    "live_adoption": "pending"
+  }"#;
+
+/// A list member `name` of the read-out that holds `entries`.
+fn list(name: &str, entries: &[&str]) -> String {
+    format!("  \"{name}\": [\n{}\n  ]", entries.join(",\n"))
+}
+
+/// The text of a record of the request `form-1`, accepted at 2026-01-01T00:00:00.000Z under
+/// version 1 in `ada`'s name, in `state` with `holder`, and with the members `rest` behind
+/// `successor`, as the read-out writes them.
+fn text(state: &str, holder: &str, rest: &[String]) -> String {
+    let mut members = vec![
+        "  \"version\": 0".to_owned(),
+        REQUEST.to_owned(),
+        "  \"accepted_at\": \"2026-01-01T00:00:00.000Z\"".to_owned(),
+        format!("  \"state\": \"{state}\""),
+        format!("  \"holder\": \"{holder}\""),
+        "  \"authority_version\": 1".to_owned(),
+        VERSIONS.to_owned(),
+        "  \"successor\": \"lin\"".to_owned(),
+    ];
+    members.extend(rest.iter().cloned());
+    format!("{{\n{}\n}}\n", members.join(",\n"))
+}
+
+/// The owner's instruction stands since 1 s, and the owner's answer is awaited.
+fn awaiting() -> String {
+    let open = list("open", &[REQUEST_TIMER, DUTY_TIMER, AWAITED]);
+    text("held", "ada", &[open, list("instructions", &[ADA_LAID])])
+}
+
+/// The owner's instruction is not laid yet.
+fn unlaid() -> String {
+    let open = list("open", &[REQUEST_TIMER, DUTY_TIMER, LAY, AWAITED]);
+    text("held", "ada", &[open])
+}
+
+/// The owner's answer counted at 2 s, and the application reads `open`.
+fn applying() -> String {
+    let open = list("open", &[REQUEST_TIMER, APPLY]);
+    let actions = list("actions", &[APPLY_OPEN]);
+    let instructions = list("instructions", &[ADA_LAID]);
+    text(
+        "held",
+        "ada",
+        &[open, instructions, ADA_COUNTED.into(), actions],
+    )
+}
+
+/// The verification passed at 4.25 s with the revision `4f2c`, and the reply wrote the result.
+fn verified() -> String {
+    let rest = [
+        "  \"target_revision\": \"4f2c\"".to_owned(),
+        list("instructions", &[ADA_LAID]),
+        ADA_COUNTED.into(),
+        list("actions", &[APPLIED, VERIFIED]),
+        COMPLETED.into(),
+    ];
+    text("closed", "ada", &rest)
+}
+
+/// The request's deadline closed the duty over the open application, whose entry reads `open`,
+/// and the reply wrote the result.
+fn closed_over_the_application() -> String {
+    let rest = [
+        list("instructions", &[ADA_LAID]),
+        ADA_COUNTED.into(),
+        list("actions", &[APPLY_OPEN]),
+        FAILED_APPLICATION.into(),
+    ];
+    text("closed", "ada", &rest)
+}
+
+/// The duty passed to the successor at 20 s, whose instruction stands since 21 s, and the
+/// request's deadline closed the assignment: the reply is `open` with the item `reply`, or ended
+/// with the member `result` where it wrote one, or with neither where it spent its attempts.
+fn closed_in_the_assignment(reply: Option<&str>) -> String {
+    let instructions = list("instructions", &[ADA_LAID, LIN_LAID]);
+    let rest = match reply {
+        Some("open") => vec![list("open", &[REPLY]), instructions],
+        Some(result) => vec![instructions, result.to_owned()],
+        None => vec![instructions],
+    };
+    text("closed", "lin", &rest)
+}
+
+/// The copies of the files the records name: the path as the record names it, the copy's name
+/// and its text.
+const ADA_MD: (&str, &str, &str) = (
+    "/updates/assignments/ada/form-1.md",
+    "ada.md",
+    "# Assignment\n\nThe instruction of ada.\n",
+);
+const LIN_MD: (&str, &str, &str) = (
+    "/updates/assignments/lin/form-1.md",
+    "lin.md",
+    "# Assignment\n\nThe instruction of lin.\n",
+);
+const APPLIED_MD: (&str, &str, &str) = (
+    "/updates/runs/form-1/apply/attempt-1/evidence.md",
+    "apply.md",
+    "Added the row.\n",
+);
+const VERIFIED_MD: (&str, &str, &str) = (
+    "/updates/runs/form-1/verify/attempt-1/evidence.md",
+    "verify.md",
+    "- revision: 4f2c\n- found: present\n",
+);
+
+/// What `sha256sum` prints for the file at `path`: its digest, as 64 lower-case hex digits.
+fn sha256sum(path: &Path) -> String {
+    let output = Command::new("sha256sum")
+        .arg(path)
+        .output()
+        .expect("run sha256sum");
+    assert!(output.status.success(), "sha256sum {}", path.display());
+    let printed = String::from_utf8(output.stdout).expect("UTF-8 text");
+    printed
+        .split_whitespace()
+        .next()
+        .expect("a digest")
+        .to_owned()
+}
+
+/// A whole checkpoint of the record `record` with the copies `copies`, in that order, its
+/// manifest's lengths read from the files and its digests from `sha256sum`.
+fn checkpoint(record: &str, copies: &[(&str, &str, &str)]) -> TempDir {
+    let dir = TempDir::new();
+    fs::create_dir(dir.path().join("files")).expect("lay files/");
+    let record = dir.write("record.json", record);
+    let stated = |path: &Path| {
+        let bytes = fs::metadata(path).expect("a written file").len();
+        (bytes, sha256sum(path))
+    };
+    let mut files = Vec::new();
+    for (path, copy, text) in copies {
+        let (bytes, sha256) = stated(&dir.write(&format!("files/{copy}"), text));
+        let entry = serde_json::json!({
+            "path": path, "copy": copy, "bytes": bytes, "sha256": sha256,
+        });
+        files.push(entry);
+    }
+    let (bytes, sha256) = stated(&record);
+    let manifest = serde_json::json!({
+        "version": 0,
+        "record": { "bytes": bytes, "sha256": sha256 },
+        "files": files,
+    });
+    dir.write("manifest.json", &format!("{manifest:#}\n"));
+    dir
+}
+
+/// Runs `next` on `dir` with the arguments `at`, with both connection variables unset.
+fn next(dir: &Path, at: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+        .args(["next", "--from"])
+        .arg(dir)
+        .args(at)
+        .env_remove("TEMPORAL_ADDRESS")
+        .env_remove("TEMPORAL_NAMESPACE")
+        .output()
+        .expect("run the binary")
+}
+
+/// `next` printed `lines` at status 0, with nothing on the error stream.
+fn printed(output: &Output, lines: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), lines);
+    assert_eq!(stderr, "");
+}
+
+/// `next` refused at status 1 with the one line `line` and nothing on the output.
+fn refused(output: &Output, line: &str) {
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr, format!("factory-runtime: {line}\n"));
+}
+
+/// Group 3: the awaited answer, the successor's instruction behind the duty's deadline, and the
+/// reply behind the request's deadline, from one directory; the present moment is behind both.
+/// Rejects a reader that counts a deadline from its own start, which would print the answer
+/// three times.
+#[test]
+fn an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due() {
+    let dir = checkpoint(&awaiting(), &[ADA_MD]);
+    let at = |moment| ["--at", moment];
+    let answer = "next: answer ada version 1\nrevision: none read\n\
+        open: timer request 2026-01-01T00:02:00.000Z\n\
+        open: timer duty 2026-01-01T00:00:20.000Z\nopen: answer ada\n";
+    printed(&next(dir.path(), &at("2026-01-01T00:00:19.999Z")), answer);
+    let lay = "next: lay lin /updates/assignments/lin/form-1.md\nrevision: none read\n\
+        open: timer request 2026-01-01T00:02:00.000Z\n\
+        open: lay lin /updates/assignments/lin/form-1.md\nopen: answer lin\n";
+    printed(&next(dir.path(), &at("2026-01-01T00:00:20.000Z")), lay);
+    let reply = "next: reply /updates/result.json failed at assignment\nrevision: none read\n\
+        open: reply /updates/result.json\n";
+    printed(&next(dir.path(), &at("2026-01-01T00:02:00.000Z")), reply);
+    printed(&next(dir.path(), &[]), reply);
+    let usage = next(dir.path(), &["--at"]);
+    assert_eq!(usage.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&usage.stderr).starts_with("usage:"));
+}
+
+/// Group 3: a closed duty whose reply wrote the result prints `none` with the result's path and
+/// the revision its verification read; one that the request's deadline closed ahead of any
+/// verification prints that no revision was read; and one whose reply spent its attempts says
+/// that the record holds no result, and nothing of the disk.
+#[test]
+fn a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision() {
+    let copies = [ADA_MD, APPLIED_MD, VERIFIED_MD];
+    let dir = checkpoint(&verified(), &copies);
+    printed(
+        &next(dir.path(), &[]),
+        "next: none /updates/result.json\nrevision: 4f2c\n",
+    );
+    let dir = checkpoint(
+        &closed_in_the_assignment(Some(FAILED_ASSIGNMENT)),
+        &[ADA_MD, LIN_MD],
+    );
+    printed(
+        &next(dir.path(), &[]),
+        "next: none /updates/result.json\nrevision: none read\n",
+    );
+    let dir = checkpoint(&closed_in_the_assignment(None), &[ADA_MD, LIN_MD]);
+    let spent = "next: none /updates/result.json; the reply spent its attempts, and the record \
+        holds no result\nrevision: none read\n";
+    printed(&next(dir.path(), &[]), spent);
+}
+
+/// Group 3: a record outside a safe pause is refused with the open item named: the owner's
+/// instruction not yet laid, the application that reads `open`, and the entry that reads `open`
+/// in a closed duty. Rejects a reader that names an action over an unseen end.
+#[test]
+fn a_record_outside_a_safe_pause_is_refused_with_the_open_item_named() {
+    let cases = [
+        (
+            unlaid(),
+            vec![],
+            "the record keeps open: lay ada /updates/assignments/ada/form-1.md",
+        ),
+        (
+            applying(),
+            vec![ADA_MD],
+            "the record keeps open: apply /updates/runs/form-1/apply",
+        ),
+        (
+            closed_over_the_application(),
+            vec![ADA_MD],
+            "action 1 (apply) reads open",
+        ),
+    ];
+    for (record, copies, item) in cases {
+        let dir = checkpoint(&record, &copies);
+        let line = format!("{}: {item}", dir.path().join("record.json").display());
+        refused(
+            &next(dir.path(), &["--at", "2026-01-01T00:00:10.000Z"]),
+            &line,
+        );
+    }
+}
+
+/// The digest of the three letters `abc` in NIST's worked example of SHA-256.
+const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+/// Group 2: the digest's function gives NIST's value for `abc`, and for a file longer than the
+/// piece it reads in the value that `sha256sum` prints. Rejects a digest of the first piece
+/// alone, and one of another function.
+#[test]
+fn the_digest_is_nists_for_abc_and_sha256sums_for_a_long_file() {
+    assert_eq!(
+        checkpoint::sha256(b"abc".as_slice()).unwrap(),
+        (3, ABC.to_owned())
+    );
+    let dir = TempDir::new();
+    let text: String = (0..20_000).map(|n| format!("line {n:05}\n")).collect();
+    let long = dir.write("long.txt", &text);
+    let file = fs::File::open(&long).expect("open the long file");
+    let (bytes, digest) = checkpoint::sha256(file).expect("a digest");
+    assert_eq!(bytes, 220_000);
+    assert_eq!(digest, sha256sum(&long));
+}
+
+/// The checkpoint of the closed duty with three copies, behind `damage`, refused with `line`,
+/// in which `{dir}` stands for the checkpoint's directory.
+fn damaged(damage: impl FnOnce(&Path), line: &str) {
+    let dir = checkpoint(&verified(), &[ADA_MD, APPLIED_MD, VERIFIED_MD]);
+    damage(dir.path());
+    let line = line.replace("{dir}", &dir.path().display().to_string());
+    refused(&next(dir.path(), &[]), &line);
+}
+
+/// The manifest of `dir` behind `change`, written back.
+fn manifest(dir: &Path, change: impl FnOnce(&mut serde_json::Value)) {
+    let path = dir.join("manifest.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).expect("read the manifest")).unwrap();
+    change(&mut manifest);
+    fs::write(&path, format!("{manifest:#}\n")).expect("write the manifest");
+}
+
+/// Each file of the checkpoint at `dir` with its bytes, in the order of their names.
+fn contents(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files = Vec::new();
+    for name in ["manifest.json", "record.json", "files"] {
+        let path = dir.join(name);
+        if path.is_dir() {
+            for entry in fs::read_dir(&path).expect("list files/") {
+                let entry = entry.expect("an entry").path();
+                files.push((
+                    entry.display().to_string(),
+                    fs::read(&entry).expect("a copy"),
+                ));
+            }
+        } else {
+            files.push((name.to_owned(), fs::read(&path).expect("a file")));
+        }
+    }
+    files.sort();
+    files
+}
+
+/// Group 2: a whole set passes, and each damaged one is refused with the file named. The copy
+/// of another revision at an equal length and the record changed in one byte pass every check
+/// of names and lengths.
+#[test]
+fn a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named() {
+    let whole = checkpoint(&verified(), &[ADA_MD, APPLIED_MD, VERIFIED_MD]);
+    let before = contents(whole.path());
+    assert_eq!(next(whole.path(), &[]).status.code(), Some(0));
+    assert_eq!(contents(whole.path()), before, "next changed no file");
+    let write = |name: &'static str, text: &'static str| {
+        move |dir: &Path| fs::write(dir.join(name), text).expect("write over a file")
+    };
+    damaged(
+        |dir| fs::remove_file(dir.join("files/apply.md")).expect("remove a copy"),
+        "{dir}/files/apply.md: No such file or directory (os error 2)",
+    );
+    damaged(
+        write("files/verify.md", "- revision: 9e01\n- found: present\n"),
+        "{dir}/files/verify.md: its SHA-256 is not the one the manifest states",
+    );
+    damaged(
+        write("files/verify.md", "- revision: 9e01\n"),
+        "{dir}/files/verify.md: 17 bytes, where the manifest states 34",
+    );
+    damaged(
+        write("files/ada.md", "# Assignment\n"),
+        "{dir}/files/ada.md: 13 bytes, where the manifest states 38",
+    );
+    damaged(
+        |dir| {
+            let text = verified().replacen("\"4f2c\"", "\"4f2d\"", 1);
+            fs::write(dir.join("record.json"), text).expect("change the record")
+        },
+        "{dir}/record.json: its SHA-256 is not the one the manifest states",
+    );
+    damaged(
+        |dir| manifest(dir, |m| m["version"] = 1.into()),
+        "{dir}/manifest.json: field `version`: expected 0, found 1",
+    );
+    damaged(
+        |dir| manifest(dir, |m| m["signed"] = true.into()),
+        "{dir}/manifest.json: field `signed`: unknown field",
+    );
+    damaged(
+        |dir| manifest(dir, |m| _ = m.as_object_mut().unwrap().remove("files")),
+        "{dir}/manifest.json: field `files`: missing",
+    );
+    damaged(
+        |dir| manifest(dir, |m| _ = m["files"].as_array_mut().unwrap().remove(1)),
+        "/updates/runs/form-1/apply/attempt-1/evidence.md: the record names it, and no entry of \
+         the manifest gives it",
+    );
+    damaged(
+        |dir| manifest(dir, |m| m["files"].as_array_mut().unwrap().swap(1, 2)),
+        "{dir}/manifest.json: the entries are not the record's paths once each in the record's \
+         order",
+    );
+    damaged(
+        |dir| {
+            manifest(dir, |m| {
+                let extra = m["files"][0].clone();
+                m["files"].as_array_mut().unwrap().push(extra);
+                m["files"][3]["path"] = "/updates/notes.md".into();
+            })
+        },
+        "{dir}/manifest.json: an entry gives /updates/notes.md, which the record does not name",
+    );
+    damaged(
+        |dir| manifest(dir, |m| m["files"][0]["copy"] = "../ada.md".into()),
+        "{dir}/manifest.json: field `files`: expected a copy that is one file name with no \
+         separator, found \"../ada.md\"",
+    );
+}
+
+/// Group 1: the read-outs of a pending reply and of a spent one differ by the one item `reply`
+/// of `open`, and each is read in as what it is: the pending one keeps the reply of the failed
+/// assignment open, and the spent one keeps nothing open and holds that its reply ended unwritten.
+/// Each reads out as its text.
+#[test]
+fn a_pending_reply_and_a_spent_one_are_each_read_in_as_what_they_are() {
+    let pending = closed_in_the_assignment(Some("open"));
+    let spent = closed_in_the_assignment(None);
+    let read = Record::read_in(&pending).expect("the pending reply reads in");
+    assert_eq!(read.read_out(), pending);
+    assert_eq!(read.replied(), None);
+    assert_eq!(read.result(), Some(&Err((Stage::Assignment, None))));
+    assert!(matches!(
+        &record::open(&read)[..],
+        [Open::Reply {
+            answered_by: None,
+            ..
+        }]
+    ));
+    let read = Record::read_in(&spent).expect("the spent reply reads in");
+    assert_eq!(read.read_out(), spent);
+    assert_eq!(read.replied(), Some(false));
+    assert_eq!(record::open(&read), []);
+}
+
+/// Group 1: a text that no record reads out as is refused, with the field where it differs:
+/// `closed` over an open stage, an `authority_version` that no entry of `versions` gives, the
+/// awaited answer taken out of `open`, an unknown field, and a time with an offset in place of
+/// `Z`. Rejects a read-in that takes `state`, `authority_version` or `open` on trust.
+#[test]
+fn a_text_that_no_record_reads_out_as_is_refused() {
+    let cases = [
+        (applying().replace("\"held\"", "\"closed\""), "open"),
+        (
+            awaiting().replace("\"authority_version\": 1", "\"authority_version\": 2"),
+            "authority_version",
+        ),
+        (awaiting().replace(&format!(",\n{AWAITED}"), ""), "open"),
+        (
+            awaiting().replace("  \"successor\"", "  \"signed\": true,\n  \"successor\""),
+            "signed",
+        ),
+        (
+            awaiting().replacen("00:00:00.000Z", "00:00:00.000+00:00", 1),
+            "accepted_at",
+        ),
+    ];
+    for (text, field) in cases {
+        let refusal = Record::read_in(&text).expect_err(&text);
+        assert_eq!(refusal.field(), Some(field), "{refusal}");
+    }
+    for text in [
+        awaiting(),
+        unlaid(),
+        applying(),
+        verified(),
+        closed_over_the_application(),
+    ] {
+        let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(read.read_out(), text);
+    }
+}

@@ -7,13 +7,14 @@
 //! and fields in another order.
 //!
 //! Group 2, the times: the formatter against instants worked by hand, leap days, a century that
-//! is no leap year, the last millisecond of a year and a moment ahead of 1970 among them.
-//! Rejects wrong calendar arithmetic.
+//! is no leap year, the last millisecond of a year and a moment ahead of 1970 among them, and
+//! the reader of that form, which gives each whole millisecond back and refuses another form or
+//! a date outside the calendar. Rejects wrong calendar arithmetic either way.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use factory_runtime::update::record::{self, Event, Reading, Record};
-use factory_runtime::update::{rfc3339, Request, RequestFile};
+use factory_runtime::update::{parse_rfc3339, rfc3339, Request, RequestFile};
 
 /// The request's text, one line, as its file holds it.
 const TEXT: &str = r#"{"version": 0, "id": "form-1", "target": "board", "change": "Add a row", "owner": "ada", "successor": "lin", "duty_deadline_seconds": 20, "deadline_seconds": 120, "result": "result.json"}"#;
@@ -231,5 +232,22 @@ fn a_moment_reads_as_rfc_3339_in_utc_to_the_millisecond() {
     ];
     for (moment, text) in moments {
         assert_eq!(rfc3339(moment), text);
+        let whole = moment
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos() % 1_000_000);
+        if whole == 0 {
+            assert_eq!(parse_rfc3339(text), Some(moment), "{text}");
+        }
+    }
+    let other = [
+        "2027-01-01T00:00:00Z",
+        "2027-01-01T00:00:00.000+00:00",
+        "2027-01-01 00:00:00.000Z",
+        "2100-02-29T00:00:00.000Z",
+        "2027-13-01T00:00:00.000Z",
+        "2027-01-01T24:00:00.000Z",
+    ];
+    for text in other {
+        assert_eq!(parse_rfc3339(text), None, "{text}");
     }
 }

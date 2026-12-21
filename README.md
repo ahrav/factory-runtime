@@ -118,6 +118,20 @@ keeps the order of its events:
   and end, `open`, `completed` or `failed`, its evidence and, on a verification, the revision.
 - `result`: the result as the reply wrote it.
 
+## The next safe action of a checkpoint
+
+    factory-runtime next --from checkpoint
+
+`next` reads a checkpoint directory with no server standing and needs neither
+`TEMPORAL_ADDRESS` nor `TEMPORAL_NAMESPACE`. It checks that the directory is whole, reads the
+record in, and prints the next safe action at `--at`, the present moment by default: the
+answer awaited, the successor's instruction where the duty's deadline is due, the reply where
+the request's deadline is due, or `none` for a closed duty, with the target's revision or that
+none was read, and each item the record keeps open. It refuses a set with a file missing or
+changed with that file named, and a record outside a safe pause with the open item named. It
+starts nothing and changes no file. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
+what a checkpoint carries, and each line.
+
 ## What the runtime owns
 
 - Durable execution.

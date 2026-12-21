@@ -1,5 +1,5 @@
 //! The binary `factory-runtime`: the worker, the request, the answer and the record of one
-//! dashboard update.
+//! dashboard update, and the reader of a checkpoint.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -7,10 +7,11 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
+use factory_runtime::checkpoint;
 use factory_runtime::connection::Target;
-use factory_runtime::update::{FormatError, Outcome, Request, UpdateResult};
+use factory_runtime::update::{parse_rfc3339, FormatError, Outcome, Request, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
 use temporalio_client::{
     Client, WorkflowGetResultOptions, WorkflowIdReusePolicy, WorkflowQueryOptions,
@@ -28,12 +29,15 @@ const USAGE: &str = "usage:
   factory-runtime request <file>
   factory-runtime answer --request <id> --as <name>
   factory-runtime record --request <id> --out <file>
+  factory-runtime next --from <dir> [--at <time>]
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names. Each
 command of the worker is split into words at blank space and started with no shell. The applier
 runs once for a request and the verifier up to 3 times, each run for up to 60 seconds; the
 worker kills the process group of a run that reaches its 60 seconds. On SIGTERM or SIGINT the
 worker takes no new task, waits for its running activities and ends at status 0. `record`
-writes the update's record as a worker returns it, and waits up to 15 seconds for one.";
+writes the update's record as a worker returns it, and waits up to 15 seconds for one. `next`
+reads the checkpoint directory --from names with no server and prints the next safe action at
+--at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -51,6 +55,8 @@ async fn main() -> ExitCode {
         ["request", file] => request(Path::new(file)).await,
         ["answer", "--request", id, "--as", name] => answer(id, name).await,
         ["record", "--request", id, "--out", out] => record(id, Path::new(out)).await,
+        ["next", "--from", dir] => next(Path::new(dir), None),
+        ["next", "--from", dir, "--at", at] => next(Path::new(dir), Some(at)),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -255,6 +261,20 @@ fn replace(out: &Path, name: &OsStr, text: &str) -> Result<(), String> {
         let _ = fs::remove_file(&staged);
     }
     written
+}
+
+/// Prints the next safe action of the checkpoint at `dir` at the moment `at`, the present moment
+/// where none is given. It reads the directory alone: it calls no connection, starts nothing and
+/// changes no file.
+fn next(dir: &Path, at: Option<&str>) -> Result<ExitCode, String> {
+    let at = match at {
+        Some(text) => parse_rfc3339(text).ok_or_else(|| {
+            format!("--at: expected a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, found {text:?}")
+        })?,
+        None => SystemTime::now(),
+    };
+    print!("{}", checkpoint::next(dir, at)?);
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn connect() -> Result<Client, String> {

@@ -47,7 +47,9 @@ impl Drop for TempDir {
     }
 }
 
-/// The path of a file of the shipped example.
+/// The path of a file of the shipped example; not every test binary that holds this module reads
+/// one.
+#[allow(dead_code)]
 pub fn example(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("examples/dashboard-update")

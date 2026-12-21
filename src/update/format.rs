@@ -1,11 +1,11 @@
 //! The reading rules that the request and the result share: one JSON object whose `version` is 0,
 //! read field by field so that every refusal names its field; and the RFC 3339 form of a moment.
 
-use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
+use serde::de::{Deserialize, DeserializeOwned, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 use std::collections::btree_map::{BTreeMap, Entry};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{error, fmt, io};
 
 /// The one version of the request, the result and the record. The value 0 marks them as
@@ -152,6 +152,24 @@ impl Fields {
         })
     }
 
+    /// Takes a field and reads its value as a `T`, where the field stands.
+    pub(crate) fn take<T: DeserializeOwned>(
+        &mut self,
+        name: &str,
+    ) -> Result<Option<T>, FormatError> {
+        let Some(found) = self.0.remove(name) else {
+            return Ok(None);
+        };
+        serde_json::from_str(found.get())
+            .map(Some)
+            .map_err(|e| refuse(name, e.to_string()))
+    }
+
+    /// Takes a field that must stand and reads its value as a `T`.
+    pub(crate) fn require<T: DeserializeOwned>(&mut self, name: &str) -> Result<T, FormatError> {
+        self.take(name)?.ok_or_else(|| refuse(name, "missing"))
+    }
+
     /// Refuses a field that no rule took, naming one of them.
     pub(crate) fn finish(self) -> Result<(), FormatError> {
         match self.0.keys().next() {
@@ -192,6 +210,39 @@ pub fn rfc3339(at: SystemTime) -> String {
         of_day / 1000 % 60,
         of_day % 1000
     )
+}
+
+/// The moment that `text` gives in the one form [`rfc3339`] writes, `YYYY-MM-DDTHH:MM:SS.mmmZ`,
+/// or `None` for any other text: an offset in place of `Z`, a fraction of another length, or a
+/// date or a time outside the calendar, which [`rfc3339`] would write otherwise.
+pub fn parse_rfc3339(text: &str) -> Option<SystemTime> {
+    let form = b"0000-00-00T00:00:00.000Z";
+    let shaped = text.len() == form.len()
+        && text.bytes().zip(form).all(|(c, f)| match f {
+            b'0' => c.is_ascii_digit(),
+            f => c == *f,
+        });
+    if !shaped {
+        return None;
+    }
+    let n = |from: usize, to: usize| text[from..to].parse::<i128>().unwrap_or_default();
+    let (year, month, day) = (n(0, 4), n(5, 7), n(8, 10));
+    let of_day = ((n(11, 13) * 60 + n(14, 16)) * 60 + n(17, 19)) * 1000 + n(20, 23);
+    // The day count of a civil date, in years that begin on 1 March, as `rfc3339` reads it back.
+    let shifted = year - i128::from(month <= 2);
+    let (era, year_of_era) = (shifted.div_euclid(400), shifted.rem_euclid(400));
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let days = era * 146_097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100
+        + day_of_year
+        - 719_468;
+    let millis = days * 86_400_000 + of_day;
+    let since = Duration::from_millis(u64::try_from(millis.unsigned_abs()).ok()?);
+    let at = if millis < 0 {
+        UNIX_EPOCH.checked_sub(since)?
+    } else {
+        UNIX_EPOCH.checked_add(since)?
+    };
+    (rfc3339(at) == text).then_some(at)
 }
 
 pub(crate) fn check_id(field: &str, value: &str) -> Result<(), FormatError> {

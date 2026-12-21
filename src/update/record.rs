@@ -1,8 +1,9 @@
 //! The record of one dashboard update, and the two functions over it: [`transition`] gives the
 //! record behind one event at the task's time, and [`open`] names what a record keeps open.
 //! Neither reads a clock, a file or an engine: the task's time is an argument. [`task`] applies
-//! the events of one workflow task in their one written order, and [`Record::read_out`] writes a
-//! record whole as one JSON object.
+//! the events of one workflow task in their one written order, [`Record::read_out`] writes a
+//! record whole as one JSON object, [`Record::read_in`] reads that text back into the record, and
+//! [`safe_pause`] tells whether a record stands at a safe pause.
 //!
 //! The rules are the first increment's: the first answer in the holder's name counts, and the
 //! holder is the owner ahead of the duty's deadline and the successor from then on, by the
@@ -10,12 +11,14 @@
 //! and leaves the request's deadline as it stands; a stage fails where its activity fails or the
 //! request's timer fires over it; one result is fixed once, and one reply writes it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use serde::{Deserialize, Serialize, Serializer};
+use serde::de::{self, DeserializeOwned};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
 
-use super::format::{rfc3339, VERSION};
+use super::format::{parse_rfc3339, refuse, rfc3339, Fields, FormatError, VERSION};
 use super::request::{APPLY, VERIFY};
 use super::{Request, RequestFile, Stage, UpdateResult};
 
@@ -44,6 +47,16 @@ pub enum Deadline {
     Duty,
     /// The request's: every stage ends there.
     Request,
+}
+
+impl Deadline {
+    /// The deadline's name as the read-out spells it.
+    fn name(self) -> &'static str {
+        match self {
+            Deadline::Duty => "duty",
+            Deadline::Request => "request",
+        }
+    }
 }
 
 /// What reaches a record: an answer, or the end of something it keeps open.
@@ -140,17 +153,59 @@ impl Serialize for Moment {
     }
 }
 
+/// A moment is read back in the one form it reads out in.
+impl<'de> Deserialize<'de> for Moment {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        parse_rfc3339(&text).map(Moment).ok_or_else(|| {
+            de::Error::custom(format!(
+                "expected a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, found {text:?}"
+            ))
+        })
+    }
+}
+
+/// A word of a record's entry, from a fixed list. The alias keeps serde from reading the field
+/// as a borrow of the text, which a `&'static str` field would ask of every read-in.
+type Word = &'static str;
+
+/// Reads a string of a record's entry that is one of `names`.
+fn one_of<'de, D: Deserializer<'de>>(deserializer: D, names: &[Word]) -> Result<Word, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    let known = names.iter().find(|name| **name == text).copied();
+    known.ok_or_else(|| de::Error::custom(format!("expected one of {names:?}, found {text:?}")))
+}
+
+fn cause<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Word, D::Error> {
+    one_of(deserializer, &["accepted"])
+}
+
+fn verdict<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Word, D::Error> {
+    one_of(deserializer, &["counted", "refused"])
+}
+
+fn kind<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Word, D::Error> {
+    one_of(deserializer, &["apply", "verify"])
+}
+
+fn outcome<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Word, D::Error> {
+    one_of(deserializer, &["open", "completed", "failed"])
+}
+
 /// An authority version: its holder, why the record took it and when.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Version {
     version: u64,
     holder: String,
-    cause: &'static str,
+    #[serde(deserialize_with = "cause")]
+    cause: Word,
     at: Moment,
 }
 
 /// An instruction that stands: to whom, its version, its file, and when its laying ended.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Instruction {
     to: String,
     version: u64,
@@ -159,11 +214,13 @@ struct Instruction {
 }
 
 /// An answer the record read: its name, when, and `counted`, or `refused` with the reason.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Answer {
     name: String,
     at: Moment,
-    verdict: &'static str,
+    #[serde(deserialize_with = "verdict")]
+    verdict: Word,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
 }
@@ -171,16 +228,19 @@ struct Answer {
 /// An application or a verification the record opened, which the driver starts as one
 /// activity with the engine's retries inside it; its `outcome` reads `open`, `completed` or
 /// `failed`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Action {
     number: usize,
-    kind: &'static str,
+    #[serde(deserialize_with = "kind")]
+    kind: Word,
     holder: String,
     version: u64,
     started_at: Moment,
     #[serde(skip_serializing_if = "Option::is_none")]
     ended_at: Option<Moment>,
-    outcome: &'static str,
+    #[serde(deserialize_with = "outcome")]
+    outcome: Word,
     #[serde(skip_serializing_if = "Option::is_none")]
     evidence: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -285,21 +345,158 @@ impl Record {
         self.replied
     }
 
+    /// The target's revision as the latest verification read it; none ahead of the first.
+    pub fn target_revision(&self) -> Option<&str> {
+        let verified = self.actions.iter().rev().find(|a| a.kind == "verify");
+        verified.and_then(|action| action.revision.as_deref())
+    }
+
+    /// The files the record names, each path once, in the read-out's order: the file of each
+    /// entry of `instructions`, then the evidence of each entry of `actions` that states one.
+    pub fn files(&self) -> Vec<&Path> {
+        let instructions = self.instructions.iter().map(|i| i.file.as_path());
+        let evidence = self.actions.iter().filter_map(|a| a.evidence.as_deref());
+        let mut files: Vec<&Path> = Vec::new();
+        for path in instructions.chain(evidence) {
+            if !files.contains(&path) {
+                files.push(path);
+            }
+        }
+        files
+    }
+
+    /// An item that the record keeps open in words, as the read-out states it: its kind, then its
+    /// deadline and due moment, its name, and the file or directory it writes.
+    pub fn describe(&self, item: &Open) -> String {
+        let opening = self.opening(item);
+        let mut words = vec![opening.kind.to_owned()];
+        words.extend(opening.deadline.map(|deadline| deadline.name().to_owned()));
+        words.extend(opening.due.map(|due| rfc3339(due.0)));
+        words.extend(opening.name);
+        words.extend(opening.evidence.map(|path| path.display().to_string()));
+        words.join(" ")
+    }
+
+    /// The record whose read-out is `text`, else a refusal (the parent's D3). It takes each entry
+    /// in by the shape that writes it out, and rebuilds what the read-out leaves out from the
+    /// read-out's own fields: the open stage from `state`, `holder` and `open`, the name whose
+    /// answer counted from `answers`, and the result from the answer and the actions' outcomes.
+    /// It checks no field by itself: the record it builds must read out equal to `text` byte for
+    /// byte, else `text` is refused with the first field where the two differ.
+    ///
+    /// The rule has three limits. It cannot tell the read-out of one state from an edit that
+    /// gives the read-out of another: the text of a pending reply with its one open item taken
+    /// out is the text of a spent one. The moments of the stages' ends, which the read-out does
+    /// not state, are filled where the entries' moments give them: the answer that counted, and
+    /// each action's end; an end that the request's deadline or a failed laying made is left
+    /// out. And every moment comes back to the millisecond.
+    pub fn read_in(text: &str) -> Result<Record, FormatError> {
+        let mut fields = Fields::parse(text.as_bytes())?;
+        let request = Request::parse(fields.require("request")?)
+            .map_err(|e| refuse("request", e.to_string()))?;
+        let Moment(accepted_at) = fields.require("accepted_at")?;
+        let state = fields.string("state")?;
+        let holder = fields.string("holder")?;
+        let versions = fields.require("versions")?;
+        let open: Vec<Value> = listed(&mut fields, "open")?;
+        let instructions = listed(&mut fields, "instructions")?;
+        let answers: Vec<Answer> = listed(&mut fields, "answers")?;
+        let actions: Vec<Action> = listed(&mut fields, "actions")?;
+        let written = fields.take::<Value>("result")?.is_some();
+        // What the record derives and the comparison below holds to the record it builds.
+        for derived in ["authority_version", "successor", "target_revision"] {
+            fields.take::<Value>(derived)?;
+        }
+        fields.finish()?;
+        let kinds: Vec<&str> = open
+            .iter()
+            .filter_map(|item| item["kind"].as_str())
+            .collect();
+        let opened = match state.as_str() {
+            "closed" => None,
+            "held" if kinds.contains(&"apply") => Some(Opened::Application),
+            "held" if kinds.contains(&"verify") => Some(Opened::Verification),
+            "held" => Some(Opened::Assignment {
+                to: holder.clone(),
+                laid: !kinds.contains(&"lay"),
+            }),
+            other => {
+                return Err(refuse(
+                    "state",
+                    format!("expected held or closed, found {other:?}"),
+                ))
+            }
+        };
+        let counted = answers.iter().find(|a| a.verdict == "counted");
+        let mut ends: Vec<(Stage, SystemTime)> = counted
+            .map(|answer| (Stage::Assignment, answer.at.0))
+            .into_iter()
+            .collect();
+        for action in &actions {
+            let stage = match action.kind {
+                "apply" => Stage::Application,
+                _ => Stage::Verification,
+            };
+            ends.extend(action.ended_at.map(|Moment(at)| (stage, at)));
+        }
+        let verified = actions.iter().find(|a| a.kind == "verify");
+        let ended = match (counted, verified) {
+            (None, _) => Err((Stage::Assignment, None)),
+            (Some(_), None) => Err((Stage::Application, None)),
+            (Some(_), Some(action)) => match (action.outcome, &action.evidence) {
+                ("completed", Some(evidence)) => Ok(evidence.clone()),
+                ("failed", evidence) => Err((Stage::Verification, evidence.clone())),
+                _ => Err((Stage::Verification, None)),
+            },
+        };
+        let replied = match (&opened, written, kinds.contains(&"reply")) {
+            (Some(_), ..) | (None, false, true) => None,
+            (None, written, _) => Some(written),
+        };
+        let record = Record {
+            successor: request.successor().to_owned(),
+            answered_by: counted.map(|answer| answer.name.clone()),
+            result: opened.is_none().then_some(ended),
+            request,
+            accepted_at,
+            holder,
+            versions,
+            opened,
+            ends,
+            instructions,
+            answers,
+            actions,
+            replied,
+        };
+        let out = record.read_out();
+        match out.lines().zip(text.lines()).position(|(a, b)| a != b) {
+            None if out == text => Ok(record),
+            line => {
+                let line = line.unwrap_or(out.lines().count().min(text.lines().count()));
+                let field = text.lines().take(line + 1).filter_map(member).last();
+                let problem = format!(
+                    "the record read in reads out otherwise at line {}",
+                    line + 1
+                );
+                Err(refuse(field.unwrap_or("version"), problem))
+            }
+        }
+    }
+
     /// The record whole as one JSON object of `version` 0 in the order of the parent's table
     /// (D1), with a line's end behind it. A field that holds nothing is left out. The text is a
     /// function of the record alone, so two read-outs of one record are equal byte for byte.
     pub fn read_out(&self) -> String {
-        let verified = self.actions.iter().rev().find(|a| a.kind == "verify");
         let out = ReadOut {
             version: VERSION,
             request: self.request.file(),
             accepted_at: Moment(self.accepted_at),
             state: self.opened.as_ref().map_or("closed", |_| "held"),
             holder: &self.holder,
-            authority_version: self.version(),
+            authority_version: self.authority_version(),
             versions: &self.versions,
             successor: &self.successor,
-            target_revision: verified.and_then(|action| action.revision.as_deref()),
+            target_revision: self.target_revision(),
             open: open(self).iter().map(|a| self.opening(a)).collect(),
             instructions: &self.instructions,
             answers: &self.answers,
@@ -347,7 +544,7 @@ impl Record {
     }
 
     /// The authority version that stands: the last one the record took.
-    fn version(&self) -> u64 {
+    pub fn authority_version(&self) -> u64 {
         self.versions.last().map_or(AUTHORITY, |v| v.version)
     }
 
@@ -403,7 +600,7 @@ impl Record {
             number: self.actions.len() + 1,
             kind,
             holder: self.holder.clone(),
-            version: self.version(),
+            version: self.authority_version(),
             started_at: Moment(at),
             ended_at: None,
             outcome: "open",
@@ -442,6 +639,17 @@ impl Record {
             self.result = Some(ended.map_err(|evidence| (stage, evidence)));
         }
     }
+}
+
+/// A list of the read-out that holds nothing where it is left out.
+fn listed<T: DeserializeOwned>(fields: &mut Fields, name: &str) -> Result<Vec<T>, FormatError> {
+    Ok(fields.take(name)?.unwrap_or_default())
+}
+
+/// The name of the read-out's member that opens on `line`, which stands two spaces in.
+fn member(line: &str) -> Option<&str> {
+    let name = line.strip_prefix("  \"")?;
+    name.split_once('"').map(|(name, _)| name)
 }
 
 /// The read-out's object, in the order of D1's table.
@@ -497,7 +705,7 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
                 record.instructions.push(Instruction {
                     file: record.request.instruction(&to),
                     to: to.clone(),
-                    version: record.version(),
+                    version: record.authority_version(),
                     at: Moment(at),
                 });
                 record.opened = Some(Opened::Assignment { to, laid: true });
@@ -577,6 +785,28 @@ pub fn open(record: &Record) -> Vec<Open> {
         Opened::Verification => open.push(Open::Verify),
     }
     open
+}
+
+/// Whether `record` stands at a safe pause (the parent's D4): what it keeps open names timers and
+/// the awaited answer and nothing else, and no action reads `open`. The refusal names the first
+/// other item it keeps open, or the first action that reads `open`.
+pub fn safe_pause(record: &Record) -> Result<(), String> {
+    let open = open(record);
+    let held = |item: &&Open| !matches!(item, Open::Timer { .. } | Open::Answer);
+    if let Some(item) = open.iter().find(held) {
+        return Err(format!("the record keeps open: {}", record.describe(item)));
+    }
+    match record
+        .actions
+        .iter()
+        .find(|action| action.outcome == "open")
+    {
+        Some(action) => Err(format!(
+            "action {} ({}) reads open",
+            action.number, action.kind
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The record behind the events of one workflow task, which reached it together at the
