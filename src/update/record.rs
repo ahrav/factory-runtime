@@ -431,16 +431,23 @@ impl Record {
         verification(&self.actions).and_then(|action| action.revision.as_deref())
     }
 
-    /// The last moment the record states: the acceptance's, or the latest of its entries'.
+    /// The last moment the record shows it reached: the acceptance's, the latest of its entries',
+    /// and the duty's deadline where an open, held assignment has read it, which raises no version
+    /// where the successor holds the duty. A timer's due moment counts for nothing while the timer
+    /// stands, and the moments the record does not state, such as a reply's end, are not shown.
     pub fn last_moment(&self) -> SystemTime {
         let versions = self.versions.iter().map(|v| v.at);
         let instructions = self.instructions.iter().map(|i| i.at);
         let answers = self.answers.iter().map(|a| a.at);
         let actions = (self.actions.iter()).flat_map(|a| [Some(a.started_at), a.ended_at]);
+        let assigning = matches!(self.opened, Some(Opened::Assignment { .. }));
+        let read = (assigning && self.holder.is_some() && self.duty_read)
+            .then(|| Moment(self.due(Deadline::Duty)));
         let entries = versions
             .chain(instructions)
             .chain(answers)
-            .chain(actions.flatten());
+            .chain(actions.flatten())
+            .chain(read);
         entries.fold(self.accepted_at, |last, Moment(at)| last.max(at))
     }
 

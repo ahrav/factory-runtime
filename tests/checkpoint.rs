@@ -563,7 +563,7 @@ fn an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due
     // both named, since `next` answers from the record as it stands; that last moment prints.
     let line = format!(
         "{}/record.json: the moment 2026-01-01T00:00:00.500Z is ahead of \
-         2026-01-01T00:00:01.000Z, the last moment it states",
+         2026-01-01T00:00:01.000Z, the last moment it shows reached",
         dir.path().display()
     );
     refused(&next(dir.path(), &at("2026-01-01T00:00:00.500Z")), &line);
@@ -689,6 +689,41 @@ fn a_duty_behind_a_transfer_prints_the_answer_under_the_holder_and_version_that_
         open: timer request 2026-01-01T00:02:00.000Z\n\
         open: timer duty 2026-01-01T00:00:20.000Z\nopen: answer ada\n";
     printed(&next(dir.path(), &at("2026-01-01T00:00:05.000Z")), answer);
+    // A transfer to the successor at 5 s, its laying at 6 s and a task at 20 s, which reads the
+    // duty's deadline and raises no version, since the successor holds the duty (the panel
+    // round's C14): a moment ahead of that deadline is refused with it named, though no entry
+    // states it, and at the deadline `next` prints the successor's answer under version 2.
+    let to_lin = Event::Transfer {
+        to: "lin".to_owned(),
+        expect: 1,
+    };
+    let lin_laid = Event::Laid {
+        name: "lin".to_owned(),
+        version: 2,
+        ok: true,
+    };
+    let history = [
+        (to_lin, "2026-01-01T00:00:05.000Z"),
+        (lin_laid, "2026-01-01T00:00:06.000Z"),
+        (
+            Event::Due(record::Deadline::Duty),
+            "2026-01-01T00:00:20.000Z",
+        ),
+    ];
+    let read = history.iter().fold(start, |r, (event, t)| {
+        record::transition(r, event, moment(t))
+    });
+    assert_eq!(read.version(), 2);
+    let dir = checkpoint(&read.read_out(), &[ADA_MD, LIN_MD]);
+    let line = format!(
+        "{}/record.json: the moment 2026-01-01T00:00:19.999Z is ahead of \
+         2026-01-01T00:00:20.000Z, the last moment it shows reached",
+        dir.path().display()
+    );
+    refused(&next(dir.path(), &at("2026-01-01T00:00:19.999Z")), &line);
+    let answer = "next: answer lin version 2\nrevision: none read\n\
+        open: timer request 2026-01-01T00:02:00.000Z\nopen: answer lin\n";
+    printed(&next(dir.path(), &at("2026-01-01T00:00:20.000Z")), answer);
 }
 
 /// Group 3: a closed duty whose reply wrote the result prints `none` with the result's path and

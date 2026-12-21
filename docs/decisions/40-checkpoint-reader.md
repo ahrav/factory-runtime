@@ -29,7 +29,7 @@ record outside a safe pause with the open item named, takes each deadline due
 at `--at` by the transition function, the request's first, and prints the
 lines `next: `, `revision: ` and `open: ` (D6); it calls no connection, starts
 no runtime, reads the present moment behind the check of the set, and refuses
-a moment ahead of the last one the record states. The
+a moment ahead of the last one the record shows it reached. The
 digest is SHA-256 by the crate `aws-lc-rs` 1.20.0, licensed
 `ISC AND (Apache-2.0 OR ISC)`, which the build compiled already behind the
 client's TLS, named by one line of `Cargo.toml` with its default features off;

@@ -177,9 +177,17 @@ takes each deadline that is due at `--at` as the workflow takes a timer whose du
 task's time has reached. `--at` is a time of the record's form, `YYYY-MM-DDTHH:MM:SS.mmmZ`, and
 the present moment where none is given, read behind the check of the set, so a deadline that
 falls due during the check counts (`the_present_moment_is_read_behind_the_check_of_the_set`).
-A moment ahead of the last one the record states is refused in one line that names both, since
-`next` answers from the record as it stands and not as it stood earlier
-(`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`). It prints:
+A moment ahead of the last one the record shows it reached is refused in one line that names
+both, since `next` answers from the record as it stands and not as it stood earlier
+(`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`). That moment
+is the latest of `accepted_at`, each version's, instruction's and answer's `at`, and each
+action's `started_at` and `ended_at`, and the duty's deadline where a held assignment's `open`
+holds no duty's timer: a task read that deadline, which raises no version where the successor
+holds the duty, and `next` then prints the successor's answer under the version that stands. A
+timer that stands counts for nothing, and a moment the record does not state, such as a
+reply's end, bounds nothing
+(`a_duty_behind_a_transfer_prints_the_answer_under_the_holder_and_version_that_stand`). It
+prints:
 
 - one line `next: ` with the next safe action: `answer` with the holder's name and the
   authority version; `lay` with the successor's name, the instruction's file and the authority
