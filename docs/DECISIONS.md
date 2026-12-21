@@ -349,12 +349,13 @@ one function of `src/checkpoint.rs` holds it and reads a file in pieces of
 a checkpoint is a reading of one authoritative record and nothing is stored
 twice, and the one comparison of the read-in catches a member of the
 read-out that the read-in leaves untaken or rebuilds otherwise; a field that
-both sides derive alike needs a case of its own. Weighed for the digest: `ring`, in the lock file and
-compiled by no build; a crate new to the build; a digest by hand; and lengths
-alone, which miss a change of equal length. The price: 588 changed
-production lines against the milestone's bound of 450, most of them the
-read-in, the manifest's reader and their documentation, and a walk some
-2 seconds longer.
+both sides derive alike needs a case of its own. Weighed for the digest:
+`ring`, in the lock file and compiled by no build; a crate new to the build; a
+digest by hand; and lengths alone, which miss a change of equal length. The
+price: 617 changed production lines against the milestone's bound of 450,
+most of them the read-in, the manifest's reader and their documentation; a
+walk some 2 seconds longer; and `jq` among the programs `cargo test` needs,
+since a case runs the document's hand check as written.
 
 **What would change it:** a version of the client that stops compiling
 `aws-lc-rs`, which this line then keeps compiling; or a checkpoint handed to
