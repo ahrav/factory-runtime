@@ -13,7 +13,8 @@ responding.
 
 The binary `factory-runtime` runs it by three commands on a Temporal server that serves the
 namespace, here on a copy of the shipped example in a fresh directory, whose dashboard target is
-the file `dashboard/dashboard.md` beside its request. Saved as a script and run by `sh` from the
+the file `dashboard/dashboard.md` beside its request, which the request names by its directory
+`dashboard`. Saved as a script and run by `sh` from the
 repository's root, the commands stop at the first one that fails and stop the worker and
 `request` on exit:
 
@@ -80,9 +81,15 @@ behind the reply. A rerun of the example in the
 same namespace takes a new id in `request.json`, in the instruction's path that the script waits
 for and in the `answer` command: `request` refuses an id whose `runs/<id>` its lookup finds beside
 the result; a lookup that fails other than on a missing entry does not refuse, so `runs` must be
-searchable by the user that runs `request`.
+searchable by the user that runs `request`. `request` also refuses an entry of any kind that
+stands at the request's `result` path, so a rerun in the directory of an earlier run takes, beside
+the new id, another `result`, or the earlier result moved away.
 
-The worker runs every update that a client of its namespace starts, with the worker's own
+The example's applier takes no lock: it checks the dashboard and appends its line in two steps,
+and a lock between two updates of one dashboard is still owed.
+
+Each worker of a namespace runs updates that any client of the namespace starts, with the
+worker's own
 permissions and at the paths the request names, so its Temporal server admits trusted clients
 alone. The local stack that `./check.sh` starts authenticates no client. The worker and the
 example's scripts act in the directories a request names with the worker's own permissions, so
@@ -130,7 +137,10 @@ is the caller's.
 
 The live step stays outstanding. A live update needs a dashboard of a running factory as its
 target, an applier and a verifier for that dashboard, and the adopting factory's grant of one live
-target for a pinned release. Until then every result reads `live_adoption` as `pending`.
+target for a pinned release. In this release every result reads `live_adoption` as `pending`,
+whatever its target: the field states that the project's own live step is outstanding, no
+request, option or variable changes it, and it says nothing of the update it stands in, whose
+`outcome` and evidence do.
 
 ## The authority version and the transfer
 
