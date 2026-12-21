@@ -597,8 +597,9 @@ exit 1
 
 /// An applier that fails: each failed application is followed by a read of the target, which
 /// finds the change absent and alone lets a further application start, and the update fails at
-/// `application` with `effect` `absent` and the evidence of that read. Rejects a retry with no
-/// read, and a failed result that says nothing of the target.
+/// `application` with `effect` `absent` and the evidence of that read. The record's entries are
+/// pairs, each a failed application with a read that found the change absent directly behind
+/// it. Rejects a retry with no read, and a failed result that says nothing of the target.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_failed_application_fails_the_update_with_the_change_read_absent() {
@@ -621,6 +622,16 @@ async fn a_failed_application_fails_the_update_with_the_change_read_absent() {
     let entries = closed["actions"].as_array().expect("the actions");
     let applications = entries.iter().filter(|a| a["kind"] == "apply").count();
     assert_eq!(started_runs, "started\n".repeat(applications), "{closed}");
+    assert!(!entries.is_empty() && entries.len() % 2 == 0, "{closed}");
+    for pair in entries.chunks(2) {
+        let read = [
+            &pair[0]["kind"],
+            &pair[0]["outcome"],
+            &pair[1]["kind"],
+            &pair[1]["found"],
+        ];
+        assert_eq!(read, ["apply", "failed", "verify", "absent"], "{closed}");
+    }
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Failed(Stage::Application));
     assert_eq!(result.answered_by.as_deref(), Some("ada"));

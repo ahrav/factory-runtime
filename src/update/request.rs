@@ -88,7 +88,8 @@ impl Request {
     /// `change` is one line of text; `owner` and `successor` are ids, since each names a
     /// directory, and they differ; `duty_deadline_seconds` is below `deadline_seconds`, which is
     /// at most 100 years; the `result` path ends with a file name outside the writer's staging
-    /// names, not with `/` or `/.`; the id and the result's file name hold at most 200 bytes.
+    /// names, not with `/` or `/.`; the id, the owner, the successor and the result's file name
+    /// hold at most 200 bytes, the bound a transfer's name holds to.
     ///
     /// It reads the path and the text alone: no file, no clock and no working directory, so it
     /// gives one answer in every process and on every replay. The paths' relation to the
@@ -168,6 +169,8 @@ impl Request {
         }
         let named = [
             ("id", self.id.len()),
+            ("owner", self.owner.len()),
+            ("successor", self.successor.len()),
             ("result", self.result.file_name().map_or(0, |n| n.len())),
         ];
         for (field, length) in named {
@@ -204,7 +207,7 @@ impl Request {
                 ));
             }
         }
-        let beside = resolved(self.result.parent().unwrap_or(Path::new("/")));
+        let beside = resolved(self.beside());
         let result = beside.join(self.result.file_name().unwrap_or_default());
         let target = resolved(&self.target);
         for name in [ASSIGNMENTS, RUNS] {
@@ -271,16 +274,19 @@ impl Request {
         &self.result
     }
 
+    /// The result's directory, in which the runtime lays its two trees.
+    pub(crate) fn beside(&self) -> &Path {
+        self.result.parent().unwrap_or(Path::new("/"))
+    }
+
     /// `runs/<id>` beside the result file groups attempts by stage.
     pub fn runs(&self) -> PathBuf {
-        let beside = self.result.parent().unwrap_or(Path::new("/"));
-        beside.join(RUNS).join(&self.id)
+        self.beside().join(RUNS).join(&self.id)
     }
 
     /// `assignments/<name>/<id>.md` beside the result file: the instruction laid for `name`.
     pub fn instruction(&self, name: &str) -> PathBuf {
-        let beside = self.result.parent().unwrap_or(Path::new("/"));
-        beside
+        self.beside()
             .join(ASSIGNMENTS)
             .join(name)
             .join(format!("{}.md", self.id))

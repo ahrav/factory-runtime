@@ -8,8 +8,10 @@ set -euo pipefail
 # Job control would make setsid fork and exit 0, so run would wait on that launcher, not the step.
 set +o monitor
 unset "${!STACK_@}" "${!PG@}" "${!SQL_@}" "${!TEMPORAL_@}" FACTORY_RUNTIME_REPLAY_PROGRAM
-# Clearing inherited git paths lets git find the repository from the tree itself.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR
+# Clearing inherited git paths lets git find the repository from the tree itself, and a shallow
+# file or a graft file of the caller's changes no history git reads.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR GIT_SHALLOW_FILE \
+    GIT_GRAFT_FILE
 
 # The pins. docs/VERSIONS.md names each one; the toolchain's pin is in rust-toolchain.toml and the
 # SDK's in Cargo.lock.
@@ -87,6 +89,25 @@ postmaster_running() {
     local pid
     pid=$(head -n 1 "$cluster/postmaster.pid" 2>/dev/null) && [ -n "$pid" ] &&
         [ "$(readlink "/proc/$pid/cwd" 2>/dev/null)" = "$cluster" ]
+}
+
+# unmounted holds where the list of mounts on its input, in the form of the kernel's list of this
+# process's mounts, names no mount point at the directory $1 or below it. The list writes a blank,
+# a tab, a line's end and a backslash as a backslash and three octal digits. The directory's name
+# is the kernel's, read from /proc/self/cwd, since pwd keeps two leading slashes where the list
+# writes one.
+unmounted() {
+    local root
+    root=$(cd -P -- "$1" && readlink /proc/self/cwd) || return 1
+    root=$root awk 'BEGIN {
+        r = ENVIRON["root"]
+        for (i = 1; i <= length(r); i++) {
+            c = substr(r, i, 1)
+            e = index(" \t\n\\", c)
+            w = w (e ? "\\" substr("040011012134", 3 * e - 2, 3) : c)
+        }
+    }
+    $5 == w || index($5, w "/") == 1 { found = 1 } END { exit found }'
 }
 
 cleanup() {
@@ -310,16 +331,21 @@ run tar -xzf "$copy" -C "$scratch" temporal-server temporal-sql-tool
 rm -f -- "$copy"
 
 # 6. The earlier build, for the two-build runs (docs/VERIFICATION.md, "Replay across two
-# builds"): the commit that FACTORY_RUNTIME_REPLAY_BASE names, else the first parent of HEAD,
+# builds"): the commit that FACTORY_RUNTIME_REPLAY_BASE names, else the merge base of HEAD and
+# refs/remotes/origin/main where it is another commit than HEAD, else the first parent of HEAD,
 # built by the pinned toolchain in one directory of the cache, with a copy of its program in the
-# scratch directory for the ignored tests. Where the variable is unset and no first parent stands
+# scratch directory for the ignored tests. Where the variable is unset and no such commit stands
 # in a repository whose top level is the tree, one line says that the two-build runs did not run.
 earlier=
 if [ -n "${FACTORY_RUNTIME_REPLAY_BASE:-}" ]; then
     command -v git >/dev/null || fail "FACTORY_RUNTIME_REPLAY_BASE is set, and git is not on the PATH"
     top=$(git rev-parse --show-toplevel 2>/dev/null) && [ "$top" -ef "$repo" ] ||
         fail "FACTORY_RUNTIME_REPLAY_BASE is set, and the tree is the top level of no repository"
-    earlier=$(git rev-parse --verify -q "$FACTORY_RUNTIME_REPLAY_BASE^{commit}") ||
+    # The caller's words resolve to one id first, since git reads the rest of a word behind a colon
+    # as a path; that id is then held to a commit.
+    earlier=$(git rev-parse --verify -q "$FACTORY_RUNTIME_REPLAY_BASE") &&
+        earlier=$(git rev-parse --verify -q "$earlier^{commit}" 2>/dev/null) &&
+        [[ $earlier =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] ||
         fail "FACTORY_RUNTIME_REPLAY_BASE names no commit: $FACTORY_RUNTIME_REPLAY_BASE"
 elif ! command -v git >/dev/null; then
     step "the two-build runs did not run: git is not on the PATH"
@@ -327,13 +353,20 @@ elif ! top=$(git rev-parse --show-toplevel 2>/dev/null) || [ ! "$top" -ef "$repo
     [ ! -e "$repo/.git" ] || fail "the tree holds .git, and git reads it as the top level of no" \
         "repository (git: $(git rev-parse --show-toplevel 2>&1 | head -n 1))"
     step "the two-build runs did not run: the tree is the top level of no repository"
-elif ! earlier=$(git rev-parse --verify -q 'HEAD^1^{commit}'); then
+elif ! { earlier=$(git merge-base HEAD refs/remotes/origin/main 2>/dev/null) &&
+    [ "$earlier" != "$(git rev-parse --verify -q 'HEAD^{commit}')" ]; } &&
+    ! earlier=$(git rev-parse --verify -q 'HEAD^1^{commit}'); then
     step "the two-build runs did not run: HEAD has no first parent in this clone"
 fi
 if [ -n "$earlier" ]; then
     command -v flock >/dev/null || fail "the program flock is not on the PATH"
+    tied=(setpriv --pdeathsig KILL)
+    "${tied[@]}" true 2>/dev/null ||
+        fail "the program setpriv is not on the PATH, or refuses --pdeathsig"
     replay=$CACHE/replay
-    step "the earlier build of $earlier"
+    step "the earlier build of $earlier, beside HEAD"
+    ! git diff --quiet "$earlier" HEAD -- src Cargo.toml Cargo.lock ||
+        step "the two builds' src, Cargo.toml and Cargo.lock are equal: the case shows the harness alone"
     mkdir -p -- "$CACHE"
     # The lock serializes access to $replay from the mark check through the lay, build, and copy.
     exec {lock}>>"$replay.lock"
@@ -344,8 +377,8 @@ if [ -n "$earlier" ]; then
     # A matching $replay/mark identifies an existing directory that the earlier build may reuse.
     mark="factory-runtime check.sh: the earlier build's directory"
     if [ ! -e "$replay" ] && [ ! -L "$replay" ]; then
-        mkdir -- "$replay"
-        printf '%s\n' "$mark" >"$replay/mark"
+        made=$(mktemp -d "$replay.XXXXXX") && printf '%s\n' "$mark" >"$made/mark"
+        mv -T -- "$made" "$replay"
     fi
     [ "$(cat -- "$replay/mark" 2>/dev/null)" = "$mark" ] ||
         fail "$replay stands without the mark of the earlier build's directory; it is left as it" \
@@ -355,21 +388,31 @@ if [ -n "$earlier" ]; then
     if [ "$(cat -- "$replay/id" 2>/dev/null)" = "$earlier" ] && [ -f "$program" ]; then
         step "the earlier build of $earlier is kept"
     else
-        # $replay/id identifies the archived commit after its build succeeds. tar -m gives the
-        # laid files the extraction time, because archived commit times can predate the target's
-        # artifacts.
+        # The list of mounts is read for the whole of $replay ahead of any removal, so a file
+        # system mounted at it or below it, at its target directory as well, loses no entry.
+        unmounted "$replay" </proc/self/mountinfo ||
+            fail "$replay: nothing was removed, since a file system is mounted at it or below it"
+        # $replay/id identifies the archived commit after its build succeeds.
         rm -f -- "$replay/id"
-        rm -rf --one-file-system -- "$replay/tree" ||
-            fail "$replay/tree was not removed, since a file system is mounted at it or below it"
         rm -f -- "$program"
-        CARGO_BUILD_BUILD_DIR=$replay/target run cargo clean --locked --manifest-path \
-            "$repo/Cargo.toml" --target-dir "$replay/target" --package factory-runtime
-        mkdir -- "$replay/tree"
-        run git archive --format=tar --output="$replay/tree.tar" "$earlier"
-        run tar -xmf "$replay/tree.tar" -C "$replay/tree"
-        rm -f -- "$replay/tree.tar"
-        CARGO_BUILD_BUILD_DIR=$replay/target run cargo build --locked --manifest-path \
-            "$replay/tree/Cargo.toml" --target-dir "$replay/target" --bin factory-runtime &&
+        # {lock}>&- closes the lock's descriptor for each child, so the command's shell alone holds
+        # the lock and no process the build leaves behind holds it on. Under tied the kernel kills each
+        # child when that shell ends, by any signal; a compiler that cargo started may end its unit
+        # behind cargo, under deps/, and never writes the kept program, which cargo alone lays there.
+        CARGO_BUILD_BUILD_DIR=$replay/target run "${tied[@]}" cargo clean --locked --manifest-path \
+            "$repo/Cargo.toml" --target-dir "$replay/target" --package factory-runtime {lock}>&-
+        # The tree and its archive stand in the scratch directory, which the teardown removes, so
+        # an archive or an extraction that a killed shell leaves behind writes nothing a later run
+        # reads; cargo's own lock on the build directory orders two builds in $replay/target.
+        # tar -m gives the laid files the extraction time, because archived commit times can
+        # predate the target's artifacts.
+        tree=$scratch/earlier-tree
+        mkdir -- "$tree"
+        run "${tied[@]}" git archive --format=tar --output="$tree.tar" "$earlier" {lock}>&-
+        run "${tied[@]}" tar -xmf "$tree.tar" -C "$tree" {lock}>&-
+        rm -f -- "$tree.tar"
+        CARGO_BUILD_BUILD_DIR=$replay/target run "${tied[@]}" cargo build --locked --manifest-path \
+            "$tree/Cargo.toml" --target-dir "$replay/target" --bin factory-runtime {lock}>&- &&
             [ -f "$program" ] ||
             fail "the earlier build of $earlier failed: its program factory-runtime was not built"
         printf '%s\n' "$earlier" >"$replay/id"

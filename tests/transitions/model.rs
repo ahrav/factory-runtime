@@ -287,7 +287,8 @@ impl<'a> Duty<'a> {
     /// Whether an action of open or unknown end under a version below `below` stands with no
     /// read behind it that settled it: where `writes` holds, an application, which a read of the
     /// change present or, behind a fence, absent settles; else an action of any kind, which a read
-    /// of the change present alone settles (the close's guard, docs/DECISIONS.md).
+    /// of the change present alone settles (the close's guard,
+    /// docs/decisions/47-two-transitions.md).
     fn unsettled(&self, below: u64, writes: bool) -> bool {
         (self.actions().iter().enumerate()).any(|(at, action)| {
             matches!(action["outcome"].as_str(), Some("open" | "unknown"))
@@ -571,7 +572,8 @@ fn record_half(b: &Duty, _: (&Event, SystemTime), a: &Duty) -> Result<(), &'stat
 /// read"; Closed: "the reply alone"): what the read-out's `open` names, other than timers and the
 /// awaited answer, and each action the step adds, is of a kind the state lets start and under the
 /// record's version, but the install of a version the same step superseded. An instruction the
-/// step adds is the end of a laying that started while its version was held (docs/DECISIONS.md):
+/// step adds is the end of a laying that started while its version was held
+/// (docs/decisions/47-two-transitions.md):
 /// the step is that laying's end, which `open` named ahead of the step, or which a step of its
 /// task stopped naming by taking the next version, counting its holder's answer or fixing the
 /// result.

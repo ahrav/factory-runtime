@@ -4,6 +4,18 @@ An entry is a heading with its date (UTC) and its subject, then `Decision`,
 `Reason` and `What would change it`; entries stand oldest first; a later entry
 that changes an earlier one names it, and the earlier one stays as written.
 
+A pull request does not append its entry here; it adds it as a file of its
+own under `docs/decisions/`, named by its issue's number and a short subject
+(`<number>-<subject>.md`), with the heading the entry will carry and its
+three parts. Behind the pull request's landing a change on `main` that does
+nothing else appends the entry here, byte for byte behind one empty line, in
+the order of landing, and removes the file. On `main`, each file under
+`docs/decisions/` is a landed pull request's entry awaiting its append; a
+reader reads them behind the last entry here in the order their pull requests
+entered `main`. On a pull request's branch, the file it adds is the entry it
+proposes and binds nothing until it lands. An entry of a file is bound
+by everything that binds an entry here.
+
 In these records "the owner" and "the project's maintainers" are the people
 who hold the repository, never an agent run.
 
@@ -321,6 +333,37 @@ walk of `tests/transitions.rs` keys its records by their read-out with no
 **What would change it:** a reader that needs a time with no task behind it,
 or a record whose read-out outgrows a query's payload.
 
+## 2026-12-21: An end that names a file stands behind the syncs of that file and of its names
+
+**Decision:** the runtime holds to the least that `fsync(2)` promises: a
+file's content is durable once that file was synced, and a name once the
+directory that holds it was synced behind the name's creation; a sync that
+returned 0 is taken as kept. Ahead of an activity's return it syncs what the
+end asserts: a stage's evidence, then each directory from its attempt's up to
+the result's; each directory from `assignments` up to the result's, then the
+instruction's publication; the result's publication; and, where the attempt
+created the result's directory, each level above it up to the deepest that
+stood. One helper holds every sync, and a sync that fails fails its attempt
+with the path named. The example's verifier syncs the dashboard with
+`sync FILE` of GNU coreutils 8.24 or later ahead of its one read.
+
+**Reason:** an end reported to the engine is the first durable record that
+names a file, and a worker started again acts on it. A model that takes no
+more than `fsync(2)` promises holds on each host and file system that keeps
+that promise, beyond the one the tests run on, where a stronger reading of
+one file system would not.
+The cost, one update of the shipped example from the start of `request` to
+its end with the owner answering at once, 5 runs of each by turns on one
+local stack (debug builds, XFS): a median of 131 ms (127 to 138) with the
+syncs and 119 ms (118 to 127) with this change's syncs taken out, the
+verifier's among them; an outside read had put the ordered syncs at 7 to 8
+ms on an update of 117 ms.
+
+**What would change it:** a file system or a host whose sync promises less
+than `fsync(2)` states, an update whose syncs cost more than its budget once
+M6 sets one, or a test that cuts power and shows a state the model does not
+allow.
+
 ## 2026-12-21: A transfer is one update, and one task reads in one order
 
 **Decision:** a duty's authority version, 1 at the acceptance, changes by one
@@ -335,11 +378,16 @@ version a due handoff would take, which it lets through for want of the
 task's time; its handler, a plain function with no wait, reads its own
 task's deadlines, compares again and raises the version in the same step, or
 refuses by value: `Record::transfer` owns that verdict for the handler and
-for the walk. The limit of that door: a transfer that expects the next version
-where no handoff comes in its task is refused by value, and that refusal stays
-its id's outcome; the caller reads the record and sends a transfer that
-differs in the version it expects or in the name. The command ends at 0, at 1 with the reason or where the server
-holds no open update of that id, and at 3 where no outcome came: its call
+for the walk. The limit of that door: a transfer that expects the version a
+due handoff would take is refused by value where its task comes ahead of the
+duty's deadline, and that refusal is its update id's outcome from then on.
+Once the handoff has made that version stand, the same command (the same name,
+the same expected version) returns the first refusal and the record never
+judges it; a transfer that differs in the version or the name is another
+transfer, so the way round is a transfer to another name under the standing
+version, then one from that name. How such an id is freed is a later ticket's.
+The command ends at 0, at 1 with the reason or where the server
+holds no open update of that id, and at 3 where no outcome came: no connection, or its call
 timeout of 15 seconds passed, a working value, since a task can wait 10
 seconds on the sticky queue of a killed worker, the SDK's default and no
 lower bound on every call, or the call ended with another error. The
@@ -358,7 +406,7 @@ end in the same task lists its instruction and changes no control; so
 with one outcome. `record::task` writes that order and `Record::reckon` the
 deadlines, and the first task follows it as every other does; the driver
 starts in the first task what the record as the acceptance left it names at
-that task's time, so the owner's instruction is laid also where an answer of
+that task's time: the owner's instruction, or the successor's where a handoff is due, laid also where an answer of
 that task counts. The driver tells one task from the next by the task's time:
 were two tasks ever to carry one time, the record would lack the entry of a
 laying in its list of instructions, and nothing of the control. A timer wakes the workflow and
@@ -386,7 +434,7 @@ reference to external storage aside, as for the answer.
 An answer is judged by the parent's D3, whose rules its reasons name in this
 order: the duty is closed, the answer names nobody, it is another's name than
 the holder's, it names another version than the present one, or it names none
-where the present version is not the first its name holds. It counts
+where the present version is not the first its name holds, or, while a later stage is open, an answer counted already. It counts
 while the assignment is open, in the holder's name, under the present
 version, or with no version while that version is the first its name holds.
 A transfer over an open application or verification names the holder and
@@ -514,13 +562,14 @@ record counts up to 3 attempts of each kind under an authority version, a
 read's behind the latest application, and opens each attempt as an entry of
 its own, which the driver starts by its number. An entry ends once:
 `completed`, `refused` or `failed` by the runner's report, or `unknown` with
-the reason where no report came (its bound passed, the runner stopped an
-application there, its heartbeat missed, it never started, or the duty moved
+the reason where no report came (its bound passed, the runner stopped it
+there, its heartbeat missed, it never started, or the duty moved
 or ended while it was open); a later end counts for nothing. This changes the entry
 "A command is stopped at its attempt's timeout" on one point: the
-application no longer keeps one attempt, and a run that the worker stops at
-its 60 seconds ends `unknown`. An activity syncs the data of the evidence file
-it names ahead of its end; the file's directory entry is issue #17's. Laying
+application no longer keeps one attempt, and an install, an application or a
+read that the worker stops at its 60 seconds ends `unknown`. An activity
+syncs the evidence it names and its directories ahead of its end, as the
+entry on the syncs states. Laying
 an instruction and replying are the workflow's own writes
 and keep three engine attempts each.
 
@@ -537,9 +586,9 @@ and its evidence states `- found: present`, and absent where it failed and
 its evidence states `- found: absent`. A refusal is judged ahead of that rule
 and fails its stage at once. Where the duty ends, at the request's deadline
 or by spent attempts, a refusal or a failed laying, behind such an
-application, or with no read behind the
-latest application that found the change and over an action that is open or
-an application of unknown end, it is `closing` (E2): the record takes the
+application, over an action that is open, or over an install, an application or
+a read of unknown end with no read behind it that found the change, it is
+`closing` (E2): the record takes the
 next version with no holder, its install runs, then a read, each in one
 attempt inside 5 seconds from its schedule, and the read fixes the result;
 an install or a read that does not return inside that bound leaves it
@@ -590,69 +639,3 @@ unknown end under the same holder, which asks a fence version for that
 holder, a cause the contract does not hold; a target whose verifier cannot
 state the change's presence, which leaves every uncertain end `unread`; or
 measured stalls of a worker longer than its heartbeat timeout tolerates.
-
-## 2026-12-21: Replay is held between a head and the commit it stands on
-
-**Decision:** from this entry's landing, `./check.sh` builds the commit the
-head stands on, `HEAD^1`, or the commit that `FACTORY_RUNTIME_REPLAY_BASE`
-names, beside the head, and runs one case that carries an update across the
-two builds both ways: each build's worker carries to its result an update that
-the other build's worker started, with its history replayed, and the four
-histories of the case read equal as lists (`docs/VERIFICATION.md`, "Replay
-across two builds"). This takes the place of issue 13's line "Within M2 a
-history is replayable by the build that wrote it and by no other", under which
-issues 22 and 28 to 31 landed. A change that the case refuses, a change of the
-kind, the name or the order of the commands that its schedule reaches, also
-behind the SDK's `patched`, comes to the maintainer until a pull request can
-declare a break of replay.
-
-**Reason:** the requirement asks for replay across an upgrade and a rollback,
-and at a landing the head's pair is the base branch and the combined commit:
-the upgrade one way and the rollback the other. The case reads "replayed"
-from the history, its first task behind the stop on the workflow's own queue
-and no failed task, and not from a passing result. The price: a second build
-in the command's cache, about 2 GB, and its first build's time.
-
-**What would change it:** a release, whose upgrade and rollback instructions
-name the builds to hold; or a unit that must change the commands of an open
-update ahead of the first release, which brings the declared break forward.
-
-## 2026-12-21: The two transitions stand as a second statement, checked at every step of the walk
-
-**Decision:** the duty contract's two high-risk transitions stand as one model
-in Rust test code beside the walk, written from the contract's table, its D2,
-D4, D5 and D6 and its catalog, and checked at every step the walk delivers,
-with counts (`docs/VERIFICATION.md`, "The two transitions"). Four readings of
-the ticket's statements hold, each where its words would refuse a step that the
-correct record takes, and each reported to the lead, who kept all four as the
-maintainer's ruling on the statements:
-
-- Statement 1, "each instruction ... a step adds is under the record's version
-  and of a kind its state lets start": an instruction is a laying's end, and
-  the laying started while its version was held. A laying that stands in the
-  task that took the next version, counted an answer or fixed the result is
-  listed under its own version, as the contract's task order lists it.
-- Statement 2, "only over an action open or of unknown end with no passed read
-  behind it": a passed read is one that found the change present. A close over
-  an application that a read found absent behind a later version's install,
-  with a refused application behind it, stays admitted.
-- Statement 4, "no result is fixed with no install started": a result fixed
-  with no close leaves no application that may still write; a failed
-  assignment with an open install is fixed with no close, as D4 and D5 say.
-- Statement 5, "a step adds no instruction": no instruction under the version
-  that waits for its install, as T2 says ("no instruction is laid until it has
-  returned"); a former version's laying that stands is listed as statement 1
-  reads it.
-
-**Reason:** the walk's rules judge the records a walk reaches and were written
-by each unit's author beside the functions; the table's "what may start" speaks
-of every state, and a second reading of it from the requirement is what the
-requirement asks. More rules inside the walk were weighed and set aside: they
-would share the authors' reading and count nothing. A model in a language of
-its own was set aside as well: no property here needs fairness or an unbounded
-count, and a Rust module reads the read-outs the walk makes.
-
-**What would change it:** the contract's ruling on a reading above; a correct
-step that a statement refuses, which comes to the maintainer ahead of a change
-of the statement; or a property that needs fairness or an unbounded count.
-

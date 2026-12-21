@@ -32,8 +32,8 @@
 //! update, one that states it absent alone lets a further application start, and an
 //! inconclusive one is read again. An application of unknown end that no later version's
 //! install fences can still write, so no further application starts behind it. A duty that
-//! ends behind such an application, or with no read that stated the change behind its latest
-//! application over an action that is open or an application of unknown end, is closing: the
+//! ends behind such an application, over an action that is open, or over an action of unknown
+//! end with no read behind it that stated the change, is closing: the
 //! next version with no holder, its install, then a read, each in one attempt, and the close's
 //! read fixes the result. A result that failed at the application or the verification states
 //! the effect the read gave, or `unread` (D6).
@@ -259,9 +259,9 @@ enum Opened {
     Application,
     Verification,
     /// The duty ended at this stage behind an application of unknown end that no install fences,
-    /// or with no read that stated the change behind its latest application over an action open
-    /// or an application of unknown end: the close installs the next version, which no name
-    /// holds, then reads, and the read fixes the result.
+    /// over an action open, or over an action of unknown end with no read behind it that stated
+    /// the change: the close installs the next version, which no name holds, then reads, and the
+    /// read fixes the result.
     Closing(Stage),
 }
 
@@ -467,7 +467,8 @@ impl Record {
     /// (D1), with a line's end behind it. A field that holds nothing is left out. The text is a
     /// function of the record alone, so two read-outs of one record are equal byte for byte.
     pub fn read_out(&self) -> String {
-        let verified = self.actions.iter().rev().find(|a| a.kind == "verify");
+        let read = |a: &&Action| a.kind == "verify" && a.revision.is_some();
+        let verified = self.actions.iter().rev().find(read);
         let out = ReadOut {
             version: VERSION,
             request: self.request.file(),
@@ -708,8 +709,9 @@ impl Record {
     }
 
     /// Reads an answer in `name` that names `authority` at `at`, and keeps it with its verdict.
-    /// It counts where D3 lets it, and then opens the application; any other answer is refused
-    /// with its reason and changes nothing else.
+    /// It counts where D3 lets it, and then makes the application due, which [`task`] opens in
+    /// the driver's step behind the task's messages; any other answer is refused with its reason
+    /// and changes nothing else.
     fn judge(&mut self, name: Option<&str>, authority: Option<u64>, at: SystemTime) {
         let version = self.version();
         let holder = self.holder.as_deref().unwrap_or_default();
@@ -748,7 +750,6 @@ impl Record {
             self.unname(at);
             self.answered_by = name.map(str::to_owned);
             self.pass(Opened::Application, at);
-            self.advance(at);
         }
         self.answers.push(Answer {
             name: name.map(str::to_owned),
@@ -868,11 +869,13 @@ impl Record {
 
     /// Ends the duty at `at` with a failure of the open stage, the application where one
     /// started under an open assignment. A failed assignment is the result at once. Else, where
-    /// an application ended `unknown` with no fence above it, or where no read behind the latest
-    /// application stated the change and an action is open or any application ended `unknown`,
-    /// the duty closes: the next version with no holder takes its install, and the close's read
-    /// fixes the result (E2). Else the result states what that
-    /// read stated, or unread.
+    /// an application ended `unknown` with no fence above it, where an action is open, or where
+    /// an install, an application or a read ended `unknown` with no read behind it that stated
+    /// the change present or absent, the duty closes: the next version with no holder takes its
+    /// install, and the close's read fixes the result (E2). Else the result states what the read
+    /// behind the latest application stated, or unread: an earlier application of unknown end
+    /// that an install fenced has a read of absent behind it, since a later application opens
+    /// only behind one.
     fn fail(&mut self, at: SystemTime) {
         self.unname(at);
         let stage = match &self.opened {
@@ -880,11 +883,15 @@ impl Record {
             Some(opened) if self.running() => opened.stage(),
             _ => return,
         };
-        let unknown = |a: &Action| a.kind == "apply" && a.outcome == "unknown";
-        let any_unknown = self.open_entry().is_some() || self.actions.iter().any(unknown);
+        let stated = |e: &Action| {
+            let read = |a: &&Action| a.kind == "verify" && a.number > e.number;
+            self.actions.iter().filter(read).any(|a| a.found.is_some())
+        };
+        let unread = |e: &Action| e.outcome == "unknown" && !stated(e);
+        let uncertain = self.open_entry().is_some() || self.actions.iter().any(unread);
         if stage == Stage::Assignment {
             self.fix(Err((stage, None)), at);
-        } else if self.unfenced() || self.statement().is_none() && any_unknown {
+        } else if self.unfenced() || uncertain {
             self.pass(Opened::Closing(stage), at);
             self.leave_open(ENDED, at);
             self.take(None, "close", at);
@@ -1161,10 +1168,14 @@ pub fn open(record: &Record) -> Vec<Open> {
 /// task, with the deadlines that `at` reaches read behind a laying that stands and ahead of the
 /// rest. So an answer or a stage's end in a task at or behind the request's deadline counts for
 /// nothing, an answer in a task at or behind the duty's deadline meets the handoff, and an end
-/// comes behind the answers and transfers.
+/// comes behind the answers and transfers. Last, as the driver's step that starts what the record
+/// names, it opens the action that is due, so an entry stands only for an action the driver
+/// starts: a transfer or the duty's end in the task of an answer that made an application due
+/// finds no entry of it (panel finding C21).
 pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
     events.sort_by_key(Event::place);
     let mut record = (events.iter()).fold(record, |record, event| transition(record, event, at));
     record.reckon(at);
+    record.advance(at);
     record
 }
