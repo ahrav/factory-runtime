@@ -355,6 +355,11 @@ fn ends_once(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
         if e["kind"] == "verify" && e["outcome"] == "unknown" && !e["found"].is_null() {
             return Err("a read of unknown end states a finding");
         }
+        // An end no report came for brought nothing, whichever step left it so.
+        let brought = !e["evidence"].is_null() || !e["revision"].is_null();
+        if e["outcome"] == "unknown" && brought {
+            return Err("an entry of unknown end holds evidence or a revision");
+        }
         if opened && own && e["outcome"] != "open" {
             let path = |p: &std::path::PathBuf| Value::from(p.to_string_lossy().into_owned());
             let brought = match event {
@@ -2001,7 +2006,25 @@ mod steps {
                 found: None,
             })),
         };
+        let brings = "an entry of unknown end holds evidence or a revision";
+        let fixed = put(verifying.clone(), "/actions/1/outcome", json!("unknown"));
+        let fixed = put(fixed, "/state", json!("closed"));
+        let fixed = put(fixed, "/open", json!([{ "kind": "reply" }]));
         vec![
+            refused(
+                "an application left unknown by the handoff, with evidence hung on it",
+                applying(),
+                (due(), 20),
+                put(handed(), "/actions/0/evidence", json!("evidence.md")),
+                (S3, brings),
+            ),
+            refused(
+                "a read left unknown by the fix, with a revision hung on it",
+                verifying.clone(),
+                (Event::Due(Deadline::Request), 120),
+                put(fixed, "/actions/1/revision", json!("revision-1")),
+                (S3, brings),
+            ),
             refused(
                 "a read's failure ahead of the deadline recorded unknown as the close it causes",
                 reading_twice,
@@ -2158,7 +2181,7 @@ mod steps {
                 reading(),
                 (lost_read, 122),
                 put(lost, "/actions/2/revision", json!("revision-1")),
-                (S3, reports),
+                (S3, "an entry of unknown end holds evidence or a revision"),
             ),
             refused(
                 "a revision recorded on an install",

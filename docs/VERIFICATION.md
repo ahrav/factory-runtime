@@ -217,7 +217,9 @@ or no deadlines in its request, fails the check by the map.
    `closing` is left for `closed` alone, and `closed` is never left.
 3. *An entry's end is written once.* An action keeps its number, kind and version; `open`
    becomes `completed`, `failed`, `refused` or `unknown` and stays, with the evidence it brought
-   and, on a read, its finding and revision. An end other than `unknown` comes by the event of
+   and, on a read, its finding and revision. An entry of unknown end holds no evidence and no
+   revision, and a read of unknown end no finding, whichever step left it so. An end other than
+   `unknown` comes by the event of
    that entry's end, as that event reports it, and a read's finding is the one its end states
    (D5); an entry becomes `unknown` by its own end, by a version the step takes or by the fix,
    and where its own end reports otherwise only behind a move the step takes (a transfer or the
