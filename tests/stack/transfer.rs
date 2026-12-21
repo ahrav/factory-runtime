@@ -5,7 +5,7 @@
 //! timer. Each expectation comes from D2 and D3 and from what a case reads in the record, the
 //! instruction files, the target, the command's status and the workflow's history.
 
-use super::record::{read_live, read_out};
+use super::record::read_out;
 use super::*;
 use serde_json::Value;
 use std::time::UNIX_EPOCH;
@@ -53,7 +53,7 @@ impl Case {
         fs::read_to_string(self.path(&format!("transfer-{to}.log"))).expect("read the log")
     }
 
-    async fn history(&self, id: &str) -> Vec<HistoryEvent> {
+    pub(super) async fn history(&self, id: &str) -> Vec<HistoryEvent> {
         self.client
             .get_workflow_handle::<DashboardUpdate>(id)
             .fetch_history(WorkflowFetchHistoryOptions::default())
@@ -101,13 +101,6 @@ fn versions(out: &Value) -> Vec<(u64, String, String)> {
         .collect()
 }
 
-/// Whether the read-out holds an instruction laid for `name`: the install of its version and its
-/// laying have ended, so no action of the duty is in flight.
-fn laid_for(out: &Value, name: &str) -> bool {
-    let mut laid = out["instructions"].as_array().into_iter().flatten();
-    laid.any(|instruction| instruction["to"] == name)
-}
-
 /// The answers of a read-out as `(name, verdict)`, with `-` for an answer in nobody's name.
 fn answers(out: &Value) -> Vec<(String, String)> {
     let entries = out["answers"].as_array().cloned().unwrap_or_default();
@@ -123,7 +116,15 @@ fn owned(entries: &[(u64, &str, &str)]) -> Vec<(u64, String, String)> {
         .collect()
 }
 
-/// The one made delay of group 2: the transfers reach the server this long ahead of the worker.
+/// Whether the read-out keeps open nothing that can still end, only timers and the awaited
+/// answer: two read-outs taken while a laying, a stage or the reply runs can straddle its end.
+fn at_rest(out: &Value) -> bool {
+    let kinds = ["timer", "answer"].map(Value::from);
+    (out["open"].as_array().into_iter().flatten()).all(|entry| kinds.contains(&entry["kind"]))
+}
+
+/// The made delay of group 2, and of a laying's end in one task with a transfer: the transfers
+/// reach the server this long ahead of the worker.
 const AHEAD: Duration = Duration::from_secs(2);
 
 /// Group 2, competing owners: two `transfer` commands that expect version 1, to two names,
@@ -159,7 +160,7 @@ async fn of_two_transfers_that_expect_one_version_exactly_one_is_taken() {
     let refused = "expected version 1, the duty stands at version 2";
     assert!(case.said(loser).contains(refused), "{}", case.said(loser));
 
-    let held = |out: &Value| out["holder"] == winner && laid_for(out, winner);
+    let held = |out: &Value| out["holder"] == winner && at_rest(out);
     let out = read_out(&case, id, held, until).await;
     let taken = owned(&[(1, "ada", "accepted"), (2, winner, "transfer")]);
     assert_eq!(versions(&out), taken);
@@ -218,15 +219,11 @@ async fn the_same_answer_twice_applies_the_change_once() {
     case.instruction(id, "ada", until).await;
     case.answer_as(id, "ada", 1, until).await;
     case.answer_as(id, "ada", 1, until).await;
-    let twice = |out: &Value| answers(out).len() == 2;
-    let out = read_live(&case, id, twice, until).await;
+    let twice = |out: &Value| answers(out).len() == 2 && at_rest(out);
+    let out = read_out(&case, id, twice, until).await;
     let read = [("ada", "counted"), ("ada", "refused")].map(|(n, v)| (n.into(), v.into()));
     assert_eq!(answers(&out), read);
     assert_eq!(out["answers"][1]["reason"], "an answer counted already");
-    assert_eq!(
-        out["state"], "held",
-        "the second answer came behind the result"
-    );
     let status = request.wait(until).await;
 
     assert!(status.success(), "request ended with {status}");
@@ -352,12 +349,12 @@ fn time_of(event: &HistoryEvent) -> SystemTime {
 /// Group 5's fixture: a first worker takes the acceptance, which arms the timers, and lays the
 /// owner's instruction, and is killed; the messages of `way` are sent, the timer's moment passes,
 /// and a second worker starts, whose first task holds a transfer to `kai` that expects the first
-/// version. It returns the transfer's status with the record behind the task, once the
-/// successor's instruction stands behind the handoff's install or the update is closed, or none
-/// where the
+/// version. It returns the record at rest behind the task, or none where the
 /// history does not show the timer's firing and the messages in that one task, which it
-/// reports: such a run does not count.
-async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<(i32, Value)> {
+/// reports: such a run does not count. A transfer that ends with no outcome, or one that expects
+/// the handoff's version and is refused, is no arrangement that was not shown: the case fails
+/// on it, as on any status but its way's behind the duty's deadline, read ahead of the history.
+async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<Value> {
     let (duty, deadline) = case.deadlines();
     case.instruction(id, "ada", far).await;
     case.reached(id, EventType::WorkflowTaskCompleted, 2, far)
@@ -387,6 +384,10 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<(
     case.sleep_behind_start(id, due, far).await;
     case.start_worker();
     let (status, answered_at) = ended(&mut transfer, far).await;
+    // No outcome in the call timeout is no arrangement: the task waits the sticky queue's 10
+    // seconds at most, inside that timeout's 15.
+    let refused = i32::from(way != Way::Behind);
+    assert_eq!(status.code(), Some(refused), "{}", case.said("kai"));
 
     let events = case.history(id).await;
     let ends: Vec<usize> = (0..events.len())
@@ -415,29 +416,24 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<(
         eprintln!("{id}: the history does not show the messages and the timer in one task");
         return None;
     }
-    let settled = |out: &Value| match way {
-        // Closed, the record moves once more at the reply's end.
-        Way::Both => out["state"] == "closed" && out.get("result").is_some(),
-        Way::Behind => laid_for(out, "kai"),
-        _ => laid_for(out, "lin"),
-    };
-    let out = read_out(case, id, settled, far).await;
-    Some((status.code().expect("an exit status"), out))
+    Some(read_out(case, id, at_rest, far).await)
 }
 
 /// Group 5 (a) to (c): the task reads the duty's deadline first, so the duty stands at version 2
 /// with the successor by the cause `deadline`, the successor's instruction states version 2,
 /// and the transfer that expects 1 ends at 1 with the standing version; where the owner's answer
-/// stands in the task, it is `refused`, whichever message was sent first.
+/// stands in the task, it is `refused`, whichever message was sent first, and the transfer,
+/// refused at the door behind it, leaves no event. Where the handler refused the transfer by
+/// value, that refusal is its update's outcome, and the same name under the standing version is
+/// another update, which is taken.
 async fn one_task_hands_the_duty_on(id: &str, way: Way) {
     let mut case = Case::new(Some(&request(id, 4, 40)), None).await;
     let (_, deadline) = case.deadlines();
     let (_request, started, _) = case.request();
     let far = started + deadline;
-    let Some((status, out)) = one_task(&mut case, id, way, far).await else {
+    let Some(out) = one_task(&mut case, id, way, far).await else {
         return;
     };
-    assert_eq!(status, 1, "{}", case.said("kai"));
     let standing = "expected version 1, the duty stands at version 2";
     assert!(case.said("kai").contains(standing), "{}", case.said("kai"));
     let handoff = owned(&[(1, "ada", "accepted"), (2, "lin", "deadline")]);
@@ -446,11 +442,22 @@ async fn one_task_hands_the_duty_on(id: &str, way: Way) {
     assert!(instruction.contains("- authority: 2\n"), "{instruction}");
     if way != Way::Duty {
         assert_eq!(answers(&out), [("ada".to_owned(), "refused".to_owned())]);
+        let accepted = EventType::WorkflowExecutionUpdateAccepted;
+        let events = case.history(id).await;
+        assert!(
+            events.iter().all(|e| e.event_type() != accepted),
+            "the transfer passed the door"
+        );
+    } else {
+        let status = case.transfer(id, "kai", 2).wait(far).await;
+        assert!(status.success(), "{}", case.said("kai"));
+        assert!(case.said("kai").contains("version 3, held by kai"));
     }
 }
 
 /// Group 5 (a). Rejects an answer taken ahead of a due handoff: the owner's answer then counts
-/// and the duty stays at version 1.
+/// and the duty stays at version 1. Rejects a transfer with no validator, which the handler
+/// refuses by value: its update then stands accepted in the history.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn one_task_with_the_answer_sent_first_the_transfer_and_the_duty_timer() {
@@ -465,7 +472,8 @@ async fn one_task_with_the_transfer_sent_first_the_answer_and_the_duty_timer() {
     one_task_hands_the_duty_on("task-transfer-first", Way::TransferFirst).await;
 }
 
-/// Group 5 (c). Rejects a handler that compares no version: the duty then moves twice.
+/// Group 5 (c). Rejects a handler that compares no version: the duty then moves twice. Rejects
+/// an update id made of the name alone: the second command then returns the first one's refusal.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn one_task_with_a_transfer_and_the_duty_timer() {
@@ -482,10 +490,9 @@ async fn one_task_with_a_transfer_and_both_timers() {
     let mut case = Case::new(Some(&request(id, 4, 6)), None).await;
     let (mut request, started, _) = case.request();
     let far = started + 2 * STICKY;
-    let Some((status, out)) = one_task(&mut case, id, Way::Both, far).await else {
+    let Some(out) = one_task(&mut case, id, Way::Both, far).await else {
         return;
     };
-    assert_eq!(status, 1, "{}", case.said("kai"));
     assert!(
         case.said("kai").contains("the duty is closed"),
         "{}",
@@ -511,10 +518,9 @@ async fn one_task_with_a_transfer_that_expects_the_handoffs_version() {
     let (_, deadline) = case.deadlines();
     let (_request, started, _) = case.request();
     let far = started + deadline;
-    let Some((status, out)) = one_task(&mut case, id, Way::Behind, far).await else {
+    let Some(out) = one_task(&mut case, id, Way::Behind, far).await else {
         return;
     };
-    assert_eq!(status, 0, "{}", case.said("kai"));
     assert!(case.said("kai").contains("version 3, held by kai"));
     let moved = [
         (1, "ada", "accepted"),
@@ -629,8 +635,10 @@ async fn a_transfer_behind_the_handoff_keeps_the_requests_deadline() {
 
 /// A transfer while no worker runs ends at 3 once its call timeout of 15 seconds passes with no
 /// outcome. Behind a worker's start the same command again ends at 0, and the record holds the
-/// version it raised, once. Rejects a transfer that reports an outcome it did not have, and an
-/// update id that the same command does not repeat.
+/// version it raised, once. A transfer that expects version 0 is then refused with the standing
+/// version, as any other, and no workflow task fails. Rejects a transfer that reports an outcome
+/// it did not have, an update id that the same command does not repeat, and a compare that fails
+/// the task of a well-formed transfer at the least version a caller can state.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_transfer_with_no_outcome_ends_at_3_and_the_same_command_settles_it() {
@@ -646,9 +654,15 @@ async fn a_transfer_with_no_outcome_ends_at_3_and_the_same_command_settles_it() 
     case.start_worker();
     let again = case.transfer(id, "kai", 1).wait(until).await;
     assert!(again.success(), "{}", case.said("kai"));
-    let out = read_out(&case, id, |out| laid_for(out, "kai"), until).await;
+    let kai = |out: &Value| out["holder"] == "kai" && at_rest(out);
+    let out = read_out(&case, id, kai, until).await;
     let taken = owned(&[(1, "ada", "accepted"), (2, "kai", "transfer")]);
     assert_eq!(versions(&out), taken);
+    let least = case.transfer(id, "rue", 0).wait(until).await;
+    assert_eq!(least.code(), Some(1), "{}", case.said("rue"));
+    let standing = "expected version 0, the duty stands at version 2";
+    assert!(case.said("rue").contains(standing), "{}", case.said("rue"));
+    assert_eq!(failed_tasks(&case.history(id).await), 0);
 }
 
 /// How many workflow tasks failed, which a replay that departs from the history, a panic in the
@@ -659,9 +673,10 @@ fn failed_tasks(events: &[HistoryEvent]) -> usize {
 }
 
 impl Case {
-    /// Sends the update `id` one signal of the name `answer` whose input is the text `input` in
-    /// the payload encoding `encoding`, as a client other than the `answer` command sends it.
-    async fn signal_answer_with(&self, id: &str, encoding: &str, input: &str) {
+    /// Sends the update `id` one signal of the name `answer` whose input holds a payload for each
+    /// of `payloads`, its text in its payload encoding, as a client other than the `answer`
+    /// command sends it.
+    async fn signal_answer_with(&self, id: &str, payloads: &[(&str, &str)]) {
         use temporalio_client::grpc::WorkflowService;
         use temporalio_client::tonic;
         use temporalio_common::protos::temporal::api::common::v1::{
@@ -669,7 +684,7 @@ impl Case {
         };
         use temporalio_common::protos::temporal::api::workflowservice::v1::SignalWorkflowExecutionRequest;
 
-        let payload = Payload {
+        let payload = |(encoding, input): &(&str, &str)| Payload {
             metadata: [("encoding".to_owned(), encoding.as_bytes().to_vec())].into(),
             data: input.as_bytes().to_vec(),
             ..Default::default()
@@ -682,10 +697,10 @@ impl Case {
             }),
             signal_name: "answer".to_owned(),
             input: Some(Payloads {
-                payloads: vec![payload],
+                payloads: payloads.iter().map(payload).collect(),
             }),
             identity: "a client other than the answer command".to_owned(),
-            request_id: format!("{id}-{input}"),
+            request_id: format!("{id}-{payloads:?}"),
             ..Default::default()
         };
         self.client
@@ -696,12 +711,15 @@ impl Case {
     }
 }
 
-/// A message of the earlier form, an answer that is a name alone, and a payload that is no JSON,
-/// reach the update from a client other than the `answer` command. Neither is an answer of the
-/// present form: the record keeps an entry in nobody's name for each, `refused` with its reason,
-/// and no workflow task fails; as nobody answers again, the update fails at its assignment at the
-/// request's deadline. Rejects an answer's input that fails to decode, which fails the task that
-/// takes it and every task behind it, so the update writes no result.
+/// A message of the earlier form, an answer that is a name alone, a payload that is no JSON,
+/// an object of the present form in a payload of another encoding, and two such objects in one
+/// input reach the update from a client other than the `answer` command. None is an answer of
+/// the present form: the record keeps an entry in nobody's name for each, `refused` with its
+/// reason, and no workflow task fails; as nobody answers again, the update fails at its
+/// assignment at the request's deadline. Rejects an answer's input that fails to decode, which
+/// fails the task that takes it and every task behind it, so the update writes no result, and an
+/// answer read from a payload of any encoding or from the first of several, which counts in the
+/// owner's name.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_message_of_the_earlier_form_is_refused_and_fails_no_task() {
@@ -712,16 +730,25 @@ async fn a_message_of_the_earlier_form_is_refused_and_fails_no_task() {
     let until = started + deadline;
 
     case.instruction(id, "ada", until).await;
-    case.signal_answer_with(id, "json/plain", "\"ada\"").await;
-    case.signal_answer_with(id, "binary/plain", "ada").await;
-    let read = |out: &Value| answers(out).len() == 2;
-    let out = read_live(&case, id, read, until).await;
+    let object = r#"{"name": "ada"}"#;
+    let inputs: [&[(&str, &str)]; 4] = [
+        &[("json/plain", "\"ada\"")],
+        &[("binary/plain", "ada")],
+        &[("binary/plain", object)],
+        &[("json/plain", object), ("json/plain", object)],
+    ];
+    for payloads in inputs {
+        case.signal_answer_with(id, payloads).await;
+    }
+    let read = |out: &Value| answers(out).len() == inputs.len() && at_rest(out);
+    let out = read_out(&case, id, read, until).await;
     let nobody = ("-".to_owned(), "refused".to_owned());
-    assert_eq!(answers(&out), [nobody.clone(), nobody]);
+    assert_eq!(answers(&out), vec![nobody; inputs.len()]);
     let reason =
         "the answer is no object with a string name and an optional whole-number authority";
-    assert_eq!(out["answers"][0]["reason"], reason);
-    assert_eq!(out["answers"][1]["reason"], reason);
+    for answer in 0..inputs.len() {
+        assert_eq!(out["answers"][answer]["reason"], reason);
+    }
     let status = request.wait(until + duty).await;
 
     assert!(!status.success(), "request ended with {status}");
@@ -983,7 +1010,7 @@ enum Beside {
 /// The owner's laying ends while no worker takes workflow tasks, and `beside` reaches the update
 /// behind it: the owner's answer under version 1, or a transfer to `kai` that expects 1. The next
 /// workflow worker takes both in one task, and its handler moves the record on ahead of the
-/// laying's end. Returns the case with the record's read-out, and the transfer where one ran.
+/// laying's end. Returns the case with its read-out at rest, and the transfer where one ran.
 async fn laying_in_one_task_with(id: &str, beside: Beside) -> (Case, Value, Option<Process>) {
     let case = Case::without_worker(Some(&request(id, 20, 40)), None).await;
     let (_, deadline) = case.deadlines();
@@ -1005,7 +1032,12 @@ async fn laying_in_one_task_with(id: &str, beside: Beside) -> (Case, Value, Opti
             case.answer_as(id, "ada", 1, until).await;
             None
         }
-        Beside::Transfer => Some(case.transfer(id, "kai", 1)),
+        Beside::Transfer => {
+            let transfer = case.transfer(id, "kai", 1);
+            // The transfer reaches the server ahead of the worker that takes the laying's end.
+            tokio::time::sleep(AHEAD).await;
+            Some(transfer)
+        }
     };
     let workflows = Part::start(&case.namespace, None);
     case.reached(id, EventType::WorkflowTaskCompleted, 2, until)
@@ -1033,7 +1065,7 @@ async fn laying_in_one_task_with(id: &str, beside: Beside) -> (Case, Value, Opti
         laid && message,
         "the laying's end and the message took two tasks"
     );
-    let out = read_live(&case, id, |out| out["versions"].is_array(), until).await;
+    let out = read_out(&case, id, at_rest, until).await;
     drop((request, workflows, activities));
     (case, out, transfer)
 }

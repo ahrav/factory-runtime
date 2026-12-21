@@ -14,9 +14,9 @@ use temporalio_sdk::ApplicationFailure;
 use super::ACTIVITY_TIMEOUT;
 use crate::update::record::{Acted, Reading};
 use crate::update::{
-    applier_instruction, assignment_instruction, install_instruction, publish_once, replace, run,
-    stated_authority, verifier_instruction, FormatError, Request, RequestFile, RunError, Stage,
-    UpdateResult, APPLY, INSTALL, VERIFY,
+    applier_instruction, assignment_instruction, deepest_standing, install_instruction,
+    publish_once, replace, run, stated_authority, sync, verifier_instruction, Durable, Failure,
+    FormatError, Request, RequestFile, RunError, Stage, UpdateResult, APPLY, INSTALL, VERIFY,
 };
 
 /// The applier's status for a refusal at the target (the parent's D4).
@@ -70,8 +70,7 @@ impl Activities {
         let request = &admit(input.file)?;
         let path = request.instruction(&input.name);
         holder_directory(&path)?;
-        let own = |version| assignment_instruction(request, &input.name, version);
-        Ok(lay(&path, &own, input.version)?)
+        Ok(lay_instruction(request, &input.name, input.version)?)
     }
 
     /// Installs the version at the target by the applier's command, on an instruction with no
@@ -83,12 +82,8 @@ impl Activities {
         input: Act,
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(input.file)?;
-        let dir = stage_directory(&request, INSTALL)?;
-        run_applier(
-            &self.apply,
-            &install_instruction(&request, input.version),
-            &dir,
-        )
+        let instruction = install_instruction(&request, input.version);
+        run_applier(&self.apply, &request, INSTALL, &instruction)
     }
 
     #[activity]
@@ -98,16 +93,12 @@ impl Activities {
         input: Act,
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(input.file)?;
-        let dir = stage_directory(&request, APPLY)?;
-        run_applier(
-            &self.apply,
-            &applier_instruction(&request, input.version),
-            &dir,
-        )
+        let instruction = applier_instruction(&request, input.version);
+        run_applier(&self.apply, &request, APPLY, &instruction)
     }
 
     /// Returns what the verifier's evidence states, which a failure carries as well where the
-    /// verifier wrote evidence.
+    /// evidence is a regular file whose syncs passed.
     #[activity]
     pub fn verify(
         self: Arc<Self>,
@@ -115,8 +106,8 @@ impl Activities {
         file: RequestFile,
     ) -> Result<Reading, ActivityError> {
         let request = admit(file)?;
-        let dir = stage_directory(&request, VERIFY)?;
-        run_stage(&self.verify, &verifier_instruction(&request), &dir, reading)
+        let instruction = verifier_instruction(&request);
+        run_stage(&self.verify, &request, VERIFY, &instruction, reading)
     }
 
     /// Retries with the same `Reply` write the same result to the same path.
@@ -124,58 +115,71 @@ impl Activities {
     pub fn reply(_ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
         let request = &admit(reply.file)?;
         let result = UpdateResult::of(request.id(), reply.answered_by, reply.ended);
-        if let Some(parent) = request.result().parent() {
-            fs::create_dir_all(parent).map_err(|e| FormatError::io(parent, e))?;
-        }
-        Ok(result.write(request.result())?)
+        Ok(write_result(request, &result)?)
     }
 }
 
-/// `run_applier` runs the applier's `command` on `instruction` for `ACTIVITY_TIMEOUT` at most, as
-/// [`run_stage`] does, and returns its evidence where it passed. A failure's details are the
-/// run's [`Acted`]: a refusal at the target, status 3 with evidence, which the engine does not
-/// retry, or another failure with the evidence it wrote.
-fn run_applier(
-    command: &[String],
-    instruction: &str,
-    dir: &Path,
-) -> Result<PathBuf, ActivityError> {
-    match run(command, instruction, dir, ACTIVITY_TIMEOUT) {
-        Ok(evidence) => Ok(evidence),
-        Err(RunError::Failed(failure)) => {
-            let evidence = failure.evidence_written.then(|| failure.evidence.clone());
-            let ended = match evidence {
-                Some(evidence) if failure.status.code() == Some(REFUSED) => {
-                    Acted::Refused(evidence)
-                }
-                evidence => Acted::Failed(evidence),
-            };
-            let refused = matches!(ended, Acted::Refused(_));
-            let message = RunError::Failed(failure).to_string();
-            Err(ActivityError::application(
-                ApplicationFailure::builder(message)
-                    .details(ended)
-                    .non_retryable(refused)
-                    .build(),
-            ))
-        }
-        Err(error) => Err(error.into()),
-    }
+/// Lays the instruction of `name` for `request`. Ahead of the publication it syncs each
+/// directory from `assignments` up to the result's directory, whether or not this call created
+/// it; where the result's directory did not stand at the start, it syncs on up to the deepest
+/// directory that did. The publication then syncs the instruction's content and its directory.
+/// `Ok` means that the instruction was visible and that each of those syncs returned 0 in this
+/// call. The instruction states `version`, the authority version that `name` holds.
+fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), FormatError> {
+    let stood = deepest_standing(request.beside());
+    let path = request.instruction(name);
+    let owner = path.parent().unwrap_or(Path::new("/"));
+    fs::create_dir_all(owner).map_err(|e| FormatError::io(owner, e))?;
+    let assignments = owner.parent().unwrap_or(owner);
+    sync(Durable::Directories {
+        from: assignments,
+        upto: &stood,
+    })?;
+    let own = |version| assignment_instruction(request, name, version);
+    lay(&path, &own, version)
 }
 
-/// `run_stage` returns what `read` makes of the evidence, and includes it in the application
-/// failure's details only when `failure.evidence_written` is true. The command runs for
-/// `ACTIVITY_TIMEOUT` at most: the runner stops it there, so the activity returns and frees its
-/// slot of the worker.
+/// Writes `result` for `request`. Where the result's directory did not stand at the start, it
+/// syncs each level above it up to the deepest directory that did, then publishes; the
+/// publication syncs the result's content and its directory. `Ok` means that the result was
+/// visible and that each of those syncs returned 0 in this call.
+fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatError> {
+    let beside = request.beside();
+    let stood = deepest_standing(beside);
+    fs::create_dir_all(beside).map_err(|e| FormatError::io(beside, e))?;
+    if let Some(above) = beside.parent().filter(|_| stood != beside) {
+        sync(Durable::Directories {
+            from: above,
+            upto: &stood,
+        })?;
+    }
+    result.write(request.result())
+}
+
+/// `run_stage` runs `command` for the stage at `runs/<id>/<stage>` beside the result of
+/// `request`, and returns what `read` makes of the evidence; it includes that in the application
+/// failure's details only when `failure.evidence_written` is true. Wherever the command wrote
+/// evidence, it first syncs the evidence's content and then each directory from the attempt's up
+/// to the result's directory, and on up to the deepest directory that stood when the call began:
+/// a stage's end that names evidence stands behind those syncs. A sync that fails ends the call
+/// with a retryable failure whose message names the path and that carries no evidence. A run
+/// that wrote no evidence, ran to its limit or failed to run syncs nothing. The command runs in
+/// the worker's working directory, and the stage's directory holds the attempt's files. The
+/// limit, `ACTIVITY_TIMEOUT`, bounds the command alone: the runner stops it there. The syncs
+/// behind the command have no bound of their own.
+///
+/// When the evidence path is a symbolic link, `sync_evidence` returns a `FormatError::io` that
+/// names the evidence path.
 fn run_stage<T: Serialize + Send + Sync + 'static>(
     command: &[String],
+    request: &Request,
+    stage: &str,
     instruction: &str,
-    dir: &Path,
     read: impl Fn(PathBuf) -> T,
 ) -> Result<T, ActivityError> {
-    match run(command, instruction, dir, ACTIVITY_TIMEOUT) {
+    match staged(command, request, stage, instruction)? {
         Ok(evidence) => Ok(read(evidence)),
-        Err(RunError::Failed(failure)) => {
+        Err(failure) => {
             let details = failure
                 .evidence_written
                 .then(|| read(failure.evidence.clone()));
@@ -185,6 +189,79 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
                     .maybe_details(details)
                     .build(),
             ))
+        }
+    }
+}
+
+/// `run_applier` runs the applier's `command` for the stage as [`run_stage`] does, with the same
+/// syncs of its evidence, and returns its evidence where it passed. A failure's details are the
+/// run's [`Acted`]: a refusal at the target, status 3 with evidence, which the engine does not
+/// retry, or another failure with the evidence it wrote.
+fn run_applier(
+    command: &[String],
+    request: &Request,
+    stage: &str,
+    instruction: &str,
+) -> Result<PathBuf, ActivityError> {
+    let failure = match staged(command, request, stage, instruction)? {
+        Ok(evidence) => return Ok(evidence),
+        Err(failure) => failure,
+    };
+    let evidence = failure.evidence_written.then(|| failure.evidence.clone());
+    let ended = match evidence {
+        Some(evidence) if failure.status.code() == Some(REFUSED) => Acted::Refused(evidence),
+        evidence => Acted::Failed(evidence),
+    };
+    let refused = matches!(ended, Acted::Refused(_));
+    let message = RunError::Failed(failure).to_string();
+    Err(ActivityError::application(
+        ApplicationFailure::builder(message)
+            .details(ended)
+            .non_retryable(refused)
+            .build(),
+    ))
+}
+
+/// Runs `command` for the stage and syncs the evidence it wrote, as [`run_stage`] states: the
+/// evidence of a run that passed, or the failed run, whose evidence, where it wrote some, synced.
+fn staged(
+    command: &[String],
+    request: &Request,
+    stage: &str,
+    instruction: &str,
+) -> Result<Result<PathBuf, Failure>, ActivityError> {
+    let dir = stage_directory(request, stage)?;
+    let stood = deepest_standing(request.beside());
+    let sync_evidence = |evidence: &Path| {
+        let entry = fs::symlink_metadata(evidence).map_err(|e| FormatError::io(evidence, e))?;
+        if !entry.is_file() {
+            let problem = "expected a regular file: the syncs reach no name behind a link";
+            let linked = std::io::Error::new(std::io::ErrorKind::InvalidInput, problem);
+            return Err(FormatError::io(evidence, linked));
+        }
+        sync(Durable::File {
+            path: evidence,
+            handle: None,
+        })?;
+        sync(Durable::Directories {
+            from: evidence.parent().unwrap_or(evidence),
+            upto: &stood,
+        })
+    };
+    match run(command, instruction, &dir, ACTIVITY_TIMEOUT) {
+        Ok(evidence) => {
+            sync_evidence(&evidence)?;
+            Ok(Ok(evidence))
+        }
+        Err(RunError::Failed(failure)) => {
+            if failure.evidence_written {
+                if let Err(error) = sync_evidence(&failure.evidence) {
+                    // The message keeps the run's own failure behind the sync's.
+                    let message = format!("{error}; the run: {}", RunError::Failed(failure));
+                    return Err(ActivityError::application(ApplicationFailure::new(message)));
+                }
+            }
+            Ok(Err(failure))
         }
         Err(error) => Err(error.into()),
     }
@@ -290,10 +367,9 @@ fn stage_directory(request: &Request, stage: &str) -> Result<PathBuf, ActivityEr
 /// refused; a failed read of a file that stands there is reported by the read's error, and the
 /// file and its directory are synced before `Ok(())`. The layings of one name take turns under a
 /// lock of its directory, so a late laying of a lower version that read a lower one cannot
-/// rename its file over a later version's.
+/// rename its file over a later version's. The directory of `path` must stand.
 fn lay(path: &Path, own: &dyn Fn(u64) -> String, version: u64) -> Result<(), FormatError> {
     let parent = path.parent().unwrap_or(Path::new("/"));
-    fs::create_dir_all(parent).map_err(|e| FormatError::io(parent, e))?;
     let turn = fs::File::open(parent).and_then(|dir| dir.lock().map(|()| dir));
     let _turn = turn.map_err(|e| FormatError::io(parent, e))?;
     let text = own(version);
@@ -313,6 +389,9 @@ fn lay(path: &Path, own: &dyn Fn(u64) -> String, version: u64) -> Result<(), For
         laid => laid,
     }
 }
+
+#[cfg(test)]
+mod order;
 
 #[cfg(test)]
 mod tests {
@@ -417,7 +496,7 @@ mod tests {
             .and_then(|_| {
                 let path = request.instruction("ada");
                 holder_directory(&path)?;
-                Ok(lay(&path, &|_| "# Assignment\n".into(), 1)?)
+                Ok(lay_instruction(&request, "ada", 1)?)
             });
         let through = dir.join("elsewhere").join("ada").exists();
         let made = dir.join("sub").exists();
@@ -529,16 +608,19 @@ mod tests {
     /// A standing instruction is replaced only where its bytes are this request's own for this
     /// holder at the lower version they state: the owner's own, laid before the duty went to
     /// another holder and back, is replaced; another request's of the same id that states a
-    /// lower version, and a file that states a higher one, stay and the laying is refused (panel
+    /// lower version, a file that states a higher one, and the request's own of a higher version,
+    /// which a late laying of a lower one meets, stay and the laying is refused (panel
     /// finding C22), which fails the assignment where the record is still at this version, as
     /// `tests/transitions.rs` holds for a laying that fails. Rejects the base's laying, which
-    /// judged a standing file by its stated version alone, and one that keeps every lower file.
+    /// judged a standing file by its stated version alone, one that keeps every lower file, and
+    /// one that replaces its own instruction of any other version.
     #[test]
     fn lay_replaces_its_own_earlier_instruction_alone() {
         let dir = std::env::temp_dir().join(format!("factory-runtime-ver-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let request = request_in(&dir, "result.json");
         let path = request.instruction("ada");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
         let own = |version| assignment_instruction(&request, "ada", version);
         let other = |version| own(version).replace("Add a row", "Remove a row");
         lay(&path, &own, 1).unwrap();
@@ -547,13 +629,41 @@ mod tests {
         let lower = lay(&path, &own, 3).map_err(|e| (e, fs::read_to_string(&path).unwrap()));
         fs::write(&path, other(5)).unwrap();
         let higher = lay(&path, &own, 3).map_err(|e| (e, fs::read_to_string(&path).unwrap()));
+        fs::write(&path, own(5)).unwrap();
+        let later = lay(&path, &own, 3).map_err(|e| (e, fs::read_to_string(&path).unwrap()));
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(back.unwrap(), own(3), "the owner's own earlier instruction");
-        for (laid, kept) in [(lower, other(1)), (higher, other(5))] {
-            let (refused, standing) = laid.expect_err("another request's instruction stands");
+        for (laid, kept) in [(lower, other(1)), (higher, other(5)), (later, own(5))] {
+            let (refused, standing) = laid.expect_err("no earlier instruction of its own stands");
             assert!(matches!(refused, FormatError::Stands { .. }), "{refused:?}");
             assert_eq!(standing, kept);
         }
+    }
+
+    /// The layings of one name take turns: while another holds the lock of the instruction's
+    /// directory a laying waits and lays nothing, and it lays once that lock is released. Rejects
+    /// a laying with no turn, whose late lower version can rename its file over a higher one
+    /// that came to stand between its read and its publication.
+    #[test]
+    fn lay_waits_its_turn_under_the_lock_of_its_directory() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-turn-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("update-7.md");
+        let turn = fs::File::open(&dir).unwrap();
+        turn.lock().unwrap();
+        let laying = std::thread::spawn({
+            let path = path.clone();
+            move || lay(&path, &|_| "# Assignment\n".into(), 1)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let early = path.exists();
+        turn.unlock().unwrap();
+        let laid = laying.join().unwrap();
+        let stands = fs::read_to_string(&path);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(!early, "the laying did not wait for its turn");
+        laid.unwrap();
+        assert_eq!(stands.unwrap(), "# Assignment\n");
     }
 
     /// A regular file standing at the name that cannot be read is reported by the read's error,
