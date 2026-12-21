@@ -35,7 +35,11 @@ repository's root, the commands stop at the first one that fails and stop the wo
 
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
 it starts the scripts in its own working directory. On SIGTERM or SIGINT it takes no new task,
-waits for the scripts it runs, reports them and ends at status 0. `request` starts the update and
+waits for the scripts it runs, reports them and ends at status 0. It keeps no run of a workflow
+between tasks: each workflow task replays the update's history whole, at the tasks' own times, so
+an answer, a timer's end or an activity's end is judged in the task that reads it also where a
+read of the record reached a worker ahead of that task; the price is time on a long history.
+`request` starts the update and
 waits for its reply. It refuses, ahead of any start, a request file whose text is larger than
 196,608 bytes (192 KiB) of UTF-8, since each carried form escapes the text again and the engine
 refuses a payload above its limit: measured on a quote-dense request, at 256 KiB the record's
@@ -55,7 +59,8 @@ a failed application, of a request that waits for its worker, of a worker that s
 request's deadline, of a linked `assignments` directory, of a worker stopped over an open
 application, of a request file that the reader refuses, which fails the update ahead of every
 activity, of a result named as the runtime's directory `runs`, which the activities refuse, of
-an answer that waits with the start, and of the record read out at three moments, and beside the
+an answer that waits with the start, of the record read out at three moments, and of a read of it
+under way behind a killed worker, across an answer and across the duty's timer, and beside the
 cases of the authority version: two competing transfers, one answer delivered twice, a worker
 killed and started again behind the duty's deadline, one workflow task that holds a transfer
 with an answer and timers in four ways, a transfer in one task with an application's end, a

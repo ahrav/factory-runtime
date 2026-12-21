@@ -10,9 +10,9 @@ use super::*;
 use serde_json::Value;
 use std::time::UNIX_EPOCH;
 
-/// How long a workflow task waits on a killed worker's sticky queue before another worker may
-/// take it, the SDK's default of 10 seconds, with a margin: the bound of each wait behind a
-/// killed worker.
+/// The bound of each wait behind a killed worker: the 10 seconds that a workflow task waited on a
+/// killed worker's own queue while the worker kept runs between tasks, with a margin. The worker
+/// keeps none now (issue #122), so the task goes to the next worker that polls.
 const STICKY: Duration = Duration::from_secs(15);
 
 impl Case {
@@ -349,15 +349,14 @@ fn time_of(event: &HistoryEvent) -> SystemTime {
 }
 
 /// Group 5's fixture: a first worker takes the acceptance, which arms the timers, and lays the
-/// owner's instruction, and is killed; the messages of `way` are sent, the timer's moment passes,
-/// and a second worker starts, whose first task holds a transfer to `kai` that expects the first
+/// owner's instruction, and is killed; the messages of `way` are sent, its timers fire, and a
+/// second worker starts, whose first task holds a transfer to `kai` that expects the first
 /// version. It returns the record at rest behind the task, or none where the
 /// history does not show the timer's firing and the messages in that one task, which it
 /// reports: such a run does not count. A transfer that ends with no outcome, or one that expects
 /// the handoff's version and is refused, is no arrangement that was not shown: the case fails
 /// on it, as on any status but its way's behind the duty's deadline, read ahead of the history.
 async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<Value> {
-    let (duty, deadline) = case.deadlines();
     case.instruction(id, "ada", far).await;
     case.reached(id, EventType::WorkflowTaskCompleted, 2, far)
         .await;
@@ -382,12 +381,14 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<V
         Way::Duty | Way::Both => case.transfer(id, "kai", 1),
         Way::Behind => case.transfer(id, "kai", 2),
     };
-    let due = if way == Way::Both { deadline } else { duty };
-    case.sleep_behind_start(id, due, far).await;
+    let timers = if way == Way::Both { 2 } else { 1 };
+    // The worker starts behind the timers' firing: no task waits on the killed worker's own queue
+    // (issue #122), so a worker started at their moment can take the task ahead of the firing.
+    case.reached(id, EventType::TimerFired, timers, far).await;
     case.start_worker();
     let (status, answered_at) = ended(&mut transfer, far).await;
-    // No outcome in the call timeout is no arrangement: the task waits the sticky queue's 10
-    // seconds at most, inside that timeout's 15.
+    // No outcome in the call timeout is no arrangement: the worker starts behind the timers'
+    // firing and takes the task at once, inside that timeout's 15 seconds.
     let refused = i32::from(way != Way::Behind);
     assert_eq!(status.code(), Some(refused), "{}", case.said("kai"));
 
@@ -399,7 +400,6 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<V
     let task = &events[from..to];
     let count = |kind| task.iter().filter(|e| e.event_type() == kind).count();
     let signals = usize::from(matches!(way, Way::AnswerFirst | Way::TransferFirst));
-    let timers = if way == Way::Both { 2 } else { 1 };
     let taken = |kind| {
         let at = events.iter().position(|e| e.event_type() == kind);
         at.is_some_and(|at| ends.iter().rposition(|&end| end < at) == Some(tasks))
