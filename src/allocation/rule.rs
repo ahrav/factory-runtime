@@ -1,0 +1,265 @@
+//! The rule (D4 to D7 of the specification of scaling, issue #73, with the corrections its
+//! comments state): from one key's limits, its leads, its open duties' summaries, its unsettled
+//! moves, what the record keeps of the rule's last evaluation of the key, the names that other
+//! keys' open duties and unsettled moves hold, and the task's time, which duty moves to which
+//! lead, how many leads are asked for and which asked leads retire.
+//!
+//! [`rule`] reads no clock, file or engine, and takes no order from how its inputs are listed:
+//! every order it uses ends in an id, a name or a number. A key is a scope and a responsibility,
+//! and every input but `others` is the key's own. Keeping the spare moment, settling a move and
+//! numbering a lead are the record's.
+//!
+//! Each duty counts once, at the lead its summary names. A move counts toward its target and off
+//! its source while its duty's summary names the source at the version the move expects; at any
+//! other version, or once the summary names another holder, the duty counts at that holder and
+//! the move counts no more. As a move's target a lead's room still counts a duty that a move
+//! takes off it, and the ask credits that place as it credits an asked lead's room.
+
+use std::collections::BTreeSet;
+use std::time::{Duration, SystemTime};
+
+use super::Limit;
+use crate::update::record::Summary;
+
+/// A lead of the key on the allocation's record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lead {
+    /// A lead the factory named: a holder that a duty's summary named, from the moment the record
+    /// first read it. It is never retired.
+    Named { name: String, since: SystemTime },
+    /// A lead the runtime asked for, by its number, with the name its counted answer gave; none
+    /// while it is asked and has not answered.
+    Asked { number: u64, name: Option<String> },
+}
+
+impl Lead {
+    /// The name the lead serves under, where it serves.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Lead::Named { name, .. } => Some(name),
+            Lead::Asked { name, .. } => name.as_deref(),
+        }
+    }
+
+    /// The lead's number, where the runtime asked for it.
+    pub fn number(&self) -> Option<u64> {
+        match self {
+            Lead::Named { .. } => None,
+            Lead::Asked { number, .. } => Some(*number),
+        }
+    }
+
+    /// D6's joining order: the leads the factory named by the moment the record first read each,
+    /// then by name, then the asked ones by number.
+    fn joining(&self) -> (Option<u64>, Option<SystemTime>, &str) {
+        match self {
+            Lead::Named { name, since } => (None, Some(*since), name),
+            Lead::Asked { number, .. } => (Some(*number), None, ""),
+        }
+    }
+}
+
+/// A move: the duty by its request's id, its source and its target, and the version its transfer
+/// expects, the one the duty's summary held when the rule sent it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Move {
+    pub request: String,
+    pub from: String,
+    pub to: String,
+    pub expect: u64,
+}
+
+/// What the record keeps of the rule's last evaluation of a key: the moment of the first task of
+/// the unbroken run of spare that stands, where one stands; the `leads_at_most` the rule last
+/// used; and the asked leads, by number, it marked as leaving by a lowered bound.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    pub spare_since: Option<SystemTime>,
+    pub bound: Option<u64>,
+    pub marked: Vec<u64>,
+}
+
+/// One evaluation's ruling for a key: the transfers, the ask and the retirements, in that order,
+/// and beside them what the record keeps of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ruling {
+    /// The transfers, in the order the rule placed their duties.
+    pub transfers: Vec<Move>,
+    /// How many leads to ask for.
+    pub ask: u64,
+    /// The asked leads to retire, by number, the last asked first.
+    pub retirements: Vec<u64>,
+    /// Whether spare holds at this task.
+    pub spare: bool,
+    /// The asked leads that are leaving, by number.
+    pub leaving: Vec<u64>,
+    /// D7's `waiting`, where the key has limits.
+    pub waiting: Option<u64>,
+    /// The `leads_at_most` this evaluation used, where the key has limits.
+    pub bound: Option<u64>,
+    /// The asked leads marked as leaving by a lowered bound, by number.
+    pub marked: Vec<u64>,
+}
+
+/// D8's `rule` for one key: `limit` where the factory supplied one for the key, the key's `leads`
+/// on record, the summaries of its open duties, its unsettled `moves`, what the record `kept` of
+/// the last evaluation, the names that `others`, the other keys' open duties and unsettled moves,
+/// hold, and the task's time `at`. `held_at_most` is 1 or more, as the limits' reader gives it.
+///
+/// A key with no limit gets no transfer and no ask, and each lead asked for it is leaving. With a
+/// limit, the rule first marks, where the bound fell below the one it last used, the asked leads
+/// above the bound in joining order, and keeps a mark while its lead stays above the bound. Spare
+/// holds where the key has an asked lead, each lead ahead of the last asked one counts at most
+/// `held_at_most` duties or counts only work that ends where it stands (held, `may_move` false and
+/// no move), and the last asked lead's duties fit the room of the serving leads ahead; once it has
+/// lasted `spare_seconds` from `kept.spare_since`, or from `at` where none stands, the last asked
+/// lead is leaving. A duty is independent where `may_move` holds and no move of it is unsettled.
+/// Each lead's newest independent duties above `held_at_most`, and every independent duty of a
+/// leaving lead, wait; the key's waiting duties go, oldest `accepted_at` first, then by id, each
+/// to the first serving lead in joining order that is not leaving and has room. The ask is for
+/// the leads the duties that found no target need, less the room of the asked leads that have not
+/// answered and the places that moves free, inside `leads_at_most`. A leaving lead retires where
+/// no open duty and no move of the key names it and `others` holds no name of it.
+pub fn rule(
+    limit: Option<&Limit>,
+    leads: &[Lead],
+    duties: &[Summary],
+    moves: &[Move],
+    kept: &Kept,
+    others: &[String],
+    at: SystemTime,
+) -> Ruling {
+    let mut order: Vec<&Lead> = leads.iter().collect();
+    order.sort_by(|a, b| a.joining().cmp(&b.joining()));
+    let asked: BTreeSet<u64> = order.iter().filter_map(|l| l.number()).collect();
+    let holds = |d: &Summary, name: &str| d.holder.as_deref() == Some(name);
+    // D6's gate: no open duty and no move names the lead, of this key or of another.
+    let free = |number: &u64| {
+        let lead = order.iter().find(|l| l.number() == Some(*number));
+        lead.and_then(|l| l.name()).is_none_or(|name| {
+            !duties.iter().any(|d| holds(d, name))
+                && !moves.iter().any(|m| m.from == name || m.to == name)
+                && !others.iter().any(|other| other == name)
+        })
+    };
+    let Some(limit) = limit else {
+        return Ruling {
+            retirements: asked.iter().rev().filter(|n| free(n)).copied().collect(),
+            leaving: asked.into_iter().collect(),
+            ..Ruling::default()
+        };
+    };
+    let (h, bound) = (limit.held_at_most, limit.leads_at_most);
+    let unsettled = |d: &Summary| moves.iter().any(|m| m.request == d.request);
+    // The target of the move that carries the duty, while its summary names the move's source at
+    // the version the move expects.
+    let flight = |d: &Summary| {
+        let carries = |m: &&Move| holds(d, &m.from) && m.expect == d.authority_version;
+        let mine = moves.iter().filter(|m| m.request == d.request);
+        mine.filter(carries).map(|m| m.to.as_str()).min()
+    };
+    let count = |test: &dyn Fn(&Summary) -> bool| duties.iter().filter(|d| test(d)).count() as u64;
+    // D4's count of the lead's duties, each duty once.
+    let load = |name: &str| count(&|d| flight(d).map_or(holds(d, name), |to| to == name));
+    // The lead's room as a move's target.
+    let room = |name: &str| {
+        let toward = count(&|d| flight(d) == Some(name));
+        h.saturating_sub(count(&|d| holds(d, name)) + toward)
+    };
+    // The lead's work that ends where it stands.
+    let ended = |name: &str| {
+        count(&|d| holds(d, name) && d.state == "held" && !d.may_move && !unsettled(d))
+    };
+
+    // A lowered bound marks the asked leads above it, and a mark stands while its lead does.
+    let above = |number: &u64| {
+        let place = order.iter().position(|l| l.number() == Some(*number));
+        place.is_some_and(|place| place as u64 >= bound)
+    };
+    let mut marked: BTreeSet<u64> = kept.marked.iter().copied().collect();
+    if kept.bound.is_some_and(|saved| bound < saved) {
+        marked.extend(asked.iter().filter(|n| above(n)));
+    }
+    marked.retain(|n| above(n));
+    let mut leaving = marked.clone();
+
+    let last = order.iter().rposition(|l| l.number().is_some());
+    let spare = last.is_some_and(|last| {
+        let ahead = &order[..last];
+        let within = |name: &str| load(name) <= h || load(name) == ended(name);
+        let serving = |l: &&&Lead| l.number().is_none_or(|n| !leaving.contains(&n));
+        let room = (ahead.iter().filter(serving).filter_map(|l| l.name()))
+            .map(|name| h.saturating_sub(load(name)))
+            .fold(0, u64::saturating_add);
+        ahead.iter().filter_map(|l| l.name()).all(within)
+            && order[last].name().map_or(0, load) <= room
+    });
+    // A moment that the span takes past what a moment holds is one no task reaches.
+    let lasted = spare
+        && kept.spare_since.map_or(limit.spare_seconds == 0, |since| {
+            let span = Duration::from_secs(limit.spare_seconds);
+            since.checked_add(span).is_some_and(|due| at >= due)
+        });
+    if let Some(last) = last.filter(|_| lasted) {
+        leaving.extend(order[last].number());
+    }
+    let is_leaving = |l: &Lead| l.number().is_some_and(|n| leaving.contains(&n));
+
+    let mut waiting: Vec<&Summary> = Vec::new();
+    for lead in &order {
+        let Some(name) = lead.name() else { continue };
+        let mut mine: Vec<&Summary> = (duties.iter())
+            .filter(|d| holds(d, name) && d.may_move && !unsettled(d))
+            .collect();
+        mine.sort_by(|a, b| (b.accepted_at, &b.request).cmp(&(a.accepted_at, &a.request)));
+        let above = match is_leaving(lead) {
+            true => mine.len(),
+            false => usize::try_from(load(name).saturating_sub(h)).unwrap_or(usize::MAX),
+        };
+        waiting.extend(mine.into_iter().take(above));
+    }
+    waiting.sort_by(|a, b| (a.accepted_at, &a.request).cmp(&(b.accepted_at, &b.request)));
+    let targets: Vec<&str> = (order.iter().filter(|l| !is_leaving(l)))
+        .filter_map(|l| l.name())
+        .collect();
+    let mut transfers: Vec<Move> = Vec::new();
+    let mut unplaced: u64 = 0;
+    for duty in waiting {
+        let from = duty.holder.as_deref().unwrap_or_default();
+        let sent = |to: &str| transfers.iter().filter(|m| m.to == to).count() as u64;
+        match targets
+            .iter()
+            .find(|&&to| to != from && room(to) > sent(to))
+        {
+            Some(to) => transfers.push(Move {
+                request: duty.request.clone(),
+                from: from.to_owned(),
+                to: (*to).to_owned(),
+                expect: duty.authority_version,
+            }),
+            None => unplaced += 1,
+        }
+    }
+
+    let pending = order
+        .iter()
+        .filter(|l| l.name().is_none() && !is_leaving(l));
+    let places = (targets.iter())
+        .map(|&name| h.saturating_sub(load(name)).saturating_sub(room(name)))
+        .fold(0, u64::saturating_add);
+    let credit = (pending.count() as u64)
+        .saturating_mul(h)
+        .saturating_add(places);
+    let short = unplaced.saturating_sub(credit);
+    let budget = bound.saturating_sub(leads.len() as u64);
+    Ruling {
+        transfers,
+        ask: short.div_ceil(h).min(budget),
+        retirements: leaving.iter().rev().filter(|n| free(n)).copied().collect(),
+        spare,
+        leaving: leaving.iter().copied().collect(),
+        waiting: Some(unplaced),
+        bound: Some(bound),
+        marked: marked.into_iter().collect(),
+    }
+}
