@@ -1211,14 +1211,19 @@ fn a_meters_window_ends_at_its_end_and_not_at_its_finish() {
 
 /// The warm update's workflow has closed where its history records the close, and not at its
 /// reply's completion; and the idle window is quiet where no timer fired and no activity was
-/// scheduled inside it, as the duty deadline's handoff to the successor does. Rejects a warm
-/// update taken as done at its result, whose workflow's last task still runs into the readings,
-/// and an idle window that a handoff falls inside and is read all the same.
+/// scheduled inside it, as the duty deadline's handoff to the successor does, the owner's
+/// assignment that laid the instruction aside. Rejects a warm update taken as done at its
+/// result, whose workflow's last task still runs into the readings, an idle window that a
+/// handoff falls inside and is read all the same, and one refused for the owner's assignment
+/// where the instruction's coarse change time reads ahead of its scheduling.
 #[test]
 fn a_workflow_closes_at_its_close_and_an_idle_window_holds_no_timer_or_activity() {
+    use temporalio_common::protos::temporal::api::common::v1::ActivityType;
     use temporalio_common::protos::temporal::api::enums::v1::EventType::{self, *};
-    use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
+    use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
+    use temporalio_common::protos::temporal::api::history::v1::*;
     let t = |s: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 + s);
+    // Each activity scheduled is an assignment, by the name the stack records.
     let history = |kinds: &[(EventType, u64)]| -> Vec<HistoryEvent> {
         (1..)
             .zip(kinds)
@@ -1226,6 +1231,16 @@ fn a_workflow_closes_at_its_close_and_an_idle_window_holds_no_timer_or_activity(
                 event_id,
                 event_time: Some(t(*s).into()),
                 event_type: *kind as i32,
+                attributes: (*kind == ActivityTaskScheduled).then(|| {
+                    Attributes::ActivityTaskScheduledEventAttributes(
+                        ActivityTaskScheduledEventAttributes {
+                            activity_type: Some(ActivityType {
+                                name: "Activities::assign".into(),
+                            }),
+                            ..Default::default()
+                        },
+                    )
+                }),
                 ..Default::default()
             })
             .collect()
@@ -1273,6 +1288,22 @@ fn a_workflow_closes_at_its_close_and_an_idle_window_holds_no_timer_or_activity(
             "{kind:?} behind the window"
         );
     }
+    // The instruction's change time, on the kernel's coarse clock, reads 5 ms ahead of the
+    // server's stamp of the owner's assignment that laid it: the window is quiet all the same,
+    // and a successor's assignment or a timer inside it still is not.
+    let mut coarse = history(&waiting);
+    coarse[2].event_time = Some((t(2) + Duration::from_millis(5)).into());
+    assert!(drive::quiet(&coarse, t(2), t(62)), "the owner's assignment");
+    for (kind, s) in [(TimerFired, 22), (ActivityTaskScheduled, 22)] {
+        let mut handoff = history(&[&waiting[..], &[(kind, s)]].concat());
+        handoff[2].event_time = coarse[2].event_time;
+        let inside = !drive::quiet(&handoff, t(2), t(62));
+        assert!(inside, "{kind:?} behind the owner's assignment");
+    }
+    // A history that schedules no assignment does not show the owner's, so it is not quiet.
+    let mut other = history(&waiting);
+    other[2].attributes = None;
+    assert!(!drive::quiet(&other, t(2), t(62)), "no assignment");
 }
 
 /// An activity stands open at a moment where the history schedules it by then and completes it

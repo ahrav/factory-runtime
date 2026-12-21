@@ -134,7 +134,9 @@ moment the run sees the last result, whatever the starts' replies do, and also f
 completion, that is each `completed` update; in `idle` over the window, from the run's sight of
 the instruction, which must come within 50 ms of its appearance, to the window's end. A timer
 that fires or an activity scheduled inside the idle window, as a duty deadline shorter than the
-instruction's latency gives, makes the run invalid.
+instruction's latency gives, makes the run invalid; the owner's assignment, which laid the
+instruction, is ahead of the window whatever its stamp reads, since a file's change time is the
+kernel's coarse clock and can stand up to a tick ahead of the server's stamp of it.
 Each reading of it comes from a census of `/proc` that the census behind it agrees with, each
 member standing in both with the same time of its reaped children, so a process reaped while
 the census reads is counted once; where no pair agrees within 100 censuses the run has no

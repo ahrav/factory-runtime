@@ -830,12 +830,26 @@ pub fn closed(events: &[HistoryEvent]) -> bool {
 }
 
 /// Whether the history holds no timer that fired and no activity scheduled behind `from` and at
-/// or ahead of `to`: the workflow waited, as it does on an answer, over that time.
+/// or ahead of `to`: the workflow waited, as it does on an answer, over that time. The owner's
+/// assignment, the history's first scheduling of an assignment, laid the instruction whose
+/// appearance is `from`, so its scheduling is ahead of the window whatever its stamp reads: a
+/// file's change time is the kernel's coarse clock, which can stand up to a tick ahead of the
+/// server's stamp of that scheduling. A history with no assignment scheduled is not quiet.
 pub fn quiet(events: &[HistoryEvent], from: SystemTime, to: SystemTime) -> bool {
+    let assign = ActivityDefinition::name(&Activities::assign);
+    let owners = events.iter().find(|event| {
+        matches!(&event.attributes,
+            Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled))
+            if scheduled.activity_type.as_ref().is_some_and(|kind| kind.name == assign))
+    });
+    let Some(owners) = owners else {
+        return false;
+    };
     !events.iter().any(|event| {
         let kind = event.event_type();
         let inside = at(event).is_some_and(|t| t > from && t <= to);
         inside
+            && event.event_id != owners.event_id
             && matches!(
                 kind,
                 EventType::TimerFired | EventType::ActivityTaskScheduled
