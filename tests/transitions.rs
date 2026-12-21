@@ -1518,17 +1518,24 @@ fn trace(nodes: &[Node], mut node: usize, last: String) -> String {
 }
 
 /// Walks by `walk` every order of deliveries from the accepted request brought through `course`,
-/// each event of it in a task of its own, and holds the rules at each one. Two records that
+/// each event of it in a task of its own, and holds the rules at each one; the model judges
+/// each task of the course as it judges each delivery. Two records that
 /// differ in their answers alone are one node, so the answers of every order end the walk. The
 /// task of a message stays open while the rules hold an answer of it counted with what it made
 /// due unopened: a message at the same moment joins that task, and every other delivery stands
 /// behind the driver's step, which the walk takes as the workflow's driver does.
 fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
     let (mut first, mut rules) = (accepted(), Rules::new());
+    let mut model = model::Model::default();
     for (event, t) in course {
+        let before = read_out(&first);
         first = record::task(first, vec![event.clone()], *t);
         rules.read(event, *t);
         rules.drive();
+        if let Err(broken) = model.step((&before, None), (event, *t), &read_out(&first)) {
+            let behind = t.duration_since(at(0)).unwrap_or_default();
+            return Err(format!("the course's {event:?} at {behind:?}: {broken}"));
+        }
     }
     let now = course.last().map_or(at(0), |(_, t)| *t);
     let mut nodes: Vec<Node> = vec![(first, now, rules, None)];
@@ -1538,7 +1545,6 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
     let mut seen = Seen::default();
     seen.insert(&read_out(&nodes[0].0), now, &nodes[0].2);
     let (mut deliveries, mut next) = (0, 0);
-    let mut model = model::Model::default();
     while next < nodes.len() {
         let (record, now, was, _) = nodes[next].clone();
         let out = seen.keys[next].0.clone();
