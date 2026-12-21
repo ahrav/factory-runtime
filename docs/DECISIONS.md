@@ -355,7 +355,7 @@ allow.
 ## 2026-12-21: Replay is held between a head and its base
 
 **Decision:** from this entry's landing, `./check.sh` builds the head's merge
-base with `origin/main`, else `HEAD^1`, or the commit that `FACTORY_RUNTIME_REPLAY_BASE`
+base with `refs/remotes/origin/main`, else `HEAD^1`, or the commit that `FACTORY_RUNTIME_REPLAY_BASE`
 names, beside the head, and runs one case that carries an update across the
 two builds both ways: each build's worker carries to its result an update that
 the other build's worker started, with its history replayed, and the four
@@ -369,7 +369,10 @@ declare a break of replay.
 
 **Reason:** the requirement asks for replay across an upgrade and a rollback,
 and at a landing the head's pair is the base branch and the combined commit:
-the upgrade one way and the rollback the other. The case reads "replayed"
+the upgrade one way and the rollback the other. At a landing the default
+gives `HEAD^1` only where the local `refs/remotes/origin/main` is the
+landing's first parent or holds the landing, and
+`FACTORY_RUNTIME_REPLAY_BASE=HEAD^1` names the landing's exact pair. The case reads "replayed"
 from the history, its first task behind the stop on the workflow's own queue
 and no failed task, and not from a passing result. The price: a second build
 in the command's cache, about 2 GB, and its first build's time.

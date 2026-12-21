@@ -88,10 +88,13 @@ Its rules are plain tests on rows written by hand, and the reader's on events wr
 At a landing the check runs on the combined commit, whose first parent is the base branch. Its
 pair is then the build that ran before the landing and the one that runs behind it: an update
 that the base's worker started ends under the landing's worker, which is the upgrade, and one
-that the landing's worker started ends under the base's, which is the rollback; there the earlier
-build is `HEAD^1`. At a pull request's head the pair is the head and its merge base with
-`origin/main`, so a change in any commit of the branch stands in the pair, where `HEAD^1` alone
-pairs the branch's last two commits. The variable names the commit a reader wants beside the head.
+that the landing's worker started ends under the base's, which is the rollback. There the
+default gives `HEAD^1` only where the local `refs/remotes/origin/main` is the landing's first
+parent or holds the landing, and `FACTORY_RUNTIME_REPLAY_BASE=HEAD^1` names the landing's exact
+pair. At a pull request's head the pair is the head and its merge base with
+`refs/remotes/origin/main`, so a change in any commit of the branch stands in the pair, where
+`HEAD^1` alone pairs the branch's last two commits. The variable names the commit a reader wants
+beside the head.
 
 ### The engine's rule, and what a contributor keeps
 
