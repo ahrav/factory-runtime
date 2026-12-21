@@ -135,7 +135,9 @@ case "$name $*" in
     # each revision of the file as the commit beside it, and archives a commit as a tree of two
     # files, of which one is named for the commit, with a time of the year 2000, as a commit's
     # time lies ahead of a build's. Its line merge-base names HEAD's merge base with origin/main,
-    # and a line equal names a commit whose source diff finds equal to HEAD's.
+    # and a line equal names a commit whose source diff finds equal to HEAD's. A line whose third
+    # word is tree names a tree, also behind ^{commit}, as git reads it behind a colon as the
+    # path's; git peels an id of a commit's line, and of no tree's, to a commit.
     [ -f "$STAND_IN_WORLD/commits" ] || exit 0
     case "$1 $2" in
     "rev-parse --show-toplevel") pwd ;;
@@ -145,6 +147,7 @@ case "$name $*" in
         revision=${4%"^{commit}"} awk '
             $1 == ENVIRON["revision"] { print $2; found = 1 } END { exit !found }
             "^" $1 == ENVIRON["revision"] { print "^" $2; found = 1 }
+            $2 == ENVIRON["revision"] && $3 != "tree" { print $2; found = 1; exit }
         ' "$STAND_IN_WORLD/commits"
         ;;
     "archive "*)
@@ -674,6 +677,8 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     assert_eq!(handed(&calls), None, "{calls}");
 
     let commits = format!("HEAD^1 {FIRST_PARENT}\nother {OTHER}\nno-worker {NO_WORKER}\n");
+    // A revision behind a colon that names a tree.
+    let commits = format!("{commits}HEAD:sample 3333333333333333333333333333333333333333 tree\n");
     fs::write(world.dir.join("commits"), commits).expect("the commits");
     // The variable's commit by the case's name, the status, the start of the step's line, the
     // commit whose program the tests get, and the commit whose id and program the cache holds.
@@ -686,6 +691,7 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         ("built", 0, format!("the earlier build of {FIRST_PARENT} took "), Some(FIRST_PARENT), Some(FIRST_PARENT)),
         ("base-missing", 1, "FACTORY_RUNTIME_REPLAY_BASE names no commit: missing".to_owned(), None, Some(FIRST_PARENT)),
         ("base-^other", 1, "FACTORY_RUNTIME_REPLAY_BASE names no commit: ^other".to_owned(), None, Some(FIRST_PARENT)),
+        ("base-HEAD:sample", 1, "FACTORY_RUNTIME_REPLAY_BASE names no commit: HEAD:sample".to_owned(), None, Some(FIRST_PARENT)),
     ];
     for (case, code, start, program, kept) in steps {
         let (status, output, calls) = world.next(case);
