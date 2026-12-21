@@ -1157,6 +1157,11 @@ mod tests {
         let writes = "1 write(3</u/f>, \"a\", 1 <unfinished ...>\n2 write(4</u/f>, \"b\", 1) = 1\n\
                       1 <... write resumed>) = 1\n";
         assert!(refusal(writes, &f, &[("f", Some("ba"))]).contains("overlap"));
+        // A removal around a make of the same name: the record does not say which came last.
+        let name = "1 unlinkat(AT_FDCWD</u>, \"f\", 0 <unfinished ...>\n\
+                    2 openat(AT_FDCWD</u>, \"f\", O_WRONLY|O_CREAT, 0666) = 4</u/f>\n\
+                    1 <... unlinkat resumed>) = 0\n";
+        assert!(refusal(name, &f, &[]).contains("line 3: two calls overlap, on f and on f"));
         let sync = "1 fsync(4</u> <unfinished ...>\n\
                     2 linkat(AT_FDCWD</u>, \"a\", AT_FDCWD</u>, \"b\", 0) = 0\n\
                     1 <... fsync resumed>) = 0\n";
