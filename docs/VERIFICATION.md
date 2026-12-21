@@ -172,3 +172,5 @@ removal, removes nothing and fails with the line that names the directory.
 Where `replay` stands without the stage's mark,
 the file `mark` that the stage writes in the directory it makes, the stage names it, removes
 nothing and fails.
+Where `replay` is a symbolic link, or `replay.lock`, `mark` or `id` is a link or no plain file,
+the stage names that entry, removes nothing and fails, ahead of any open that could wait.

@@ -536,6 +536,30 @@ fn run(case: &str, trace: bool) -> Run {
         }
         _ => {}
     }
+    // The stage's entries where they are links or no plain files, with its mark where it stands.
+    if let "linked" | "lock-fifo" | "mark-fifo" | "id-link" = case {
+        let (theirs, replay) = (world.dir.join("theirs"), world.dir.join("cache/replay"));
+        fs::create_dir(&theirs).expect("a directory of the caller's");
+        let mark = "factory-runtime check.sh: the earlier build's directory\n";
+        fs::write(theirs.join("mark"), mark).expect("the stage's mark");
+        if case == "linked" {
+            symlink(&theirs, &replay).expect("a link at replay");
+        } else if case != "lock-fifo" {
+            fs::rename(&theirs, &replay).expect("the stage's directory");
+        }
+        let fifo = |at: PathBuf| output(Command::new("mkfifo").arg(at));
+        match case {
+            "lock-fifo" => drop(fifo(world.dir.join("cache/replay.lock"))),
+            "mark-fifo" => {
+                fs::remove_file(replay.join("mark")).expect("no mark");
+                drop(fifo(replay.join("mark")));
+            }
+            "id-link" => symlink(&theirs, replay.join("id")).expect("a link at id"),
+            _ => {}
+        }
+        let commits = format!("HEAD^1 {FIRST_PARENT}\n");
+        fs::write(world.dir.join("commits"), commits).expect("the commits");
+    }
     if case == "archive" || case == "fetched" {
         let path = if case == "archive" {
             &world.archive
@@ -922,6 +946,10 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("replay-base", 1, "FACTORY_RUNTIME_REPLAY_BASE is set, and the tree is the top level of no repository", false, 1),
         ("dot-git", 1, "the tree holds .git, and git reads it as the top level of no repository (git: )", false, 1),
         ("unmarked", 1, "/cache/replay stands without the mark of the earlier build's directory; it is left as it stands", false, 3),
+        ("linked", 1, "/cache/replay is a symbolic link or no plain directory; it is left as it stands", false, 3),
+        ("lock-fifo", 1, "/cache/replay.lock is a symbolic link or no plain file; it is left as it stands", false, 2),
+        ("mark-fifo", 1, "/cache/replay/mark is a symbolic link or no plain file; it is left as it stands", false, 3),
+        ("id-link", 1, "/cache/replay/id is a symbolic link or no plain file; it is left as it stands", false, 3),
     ];
     for (case, status, line, started, cached) in cases {
         let run = run(case, false);

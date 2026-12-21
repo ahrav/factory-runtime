@@ -368,9 +368,16 @@ if [ -n "$earlier" ]; then
     ! git diff --quiet "$earlier" HEAD -- src Cargo.toml Cargo.lock ||
         step "the two builds' src, Cargo.toml and Cargo.lock are equal: the case shows the harness alone"
     # The record of a build: the commit, the machine and the compiler's version line, one line. The
-    # stage reads one byte past it and its line's end, from a plain file, and compares the whole.
+    # stage reads one byte past it and its line's end, and compares the whole.
     record="$earlier ${platform##* } $("$RUSTC" --version)"
     mkdir -p -- "$CACHE"
+    # Each entry of the stage is its own plain directory or file and no link; on any other the
+    # command ends with a line that names it, ahead of an open that could wait.
+    own() {
+        [ ! -L "$1" ] && { [ ! -e "$1" ] || [ "$2" "$1" ]; } ||
+            fail "$1 is a symbolic link or no plain ${3:-file}; it is left as it stands"
+    }
+    own "$replay.lock" -f
     # The lock serializes access to $replay from the mark check through the lay, build, and copy.
     exec {lock}>>"$replay.lock"
     flock -n "$lock" || {
@@ -383,14 +390,16 @@ if [ -n "$earlier" ]; then
         made=$(mktemp -d "$replay.XXXXXX") && printf '%s\n' "$mark" >"$made/mark"
         mv -T -- "$made" "$replay"
     fi
+    own "$replay" -d directory
+    own "$replay/mark" -f
+    own "$replay/id" -f
     [ "$(cat -- "$replay/mark" 2>/dev/null)" = "$mark" ] ||
         fail "$replay stands without the mark of the earlier build's directory; it is left as it" \
             "stands"
     program=$replay/target/debug/factory-runtime
     # The stage's own copy of the program, which a later run keeps; cargo's output is a cache alone.
     kept=$replay/factory-runtime
-    recorded=$([ -f "$replay/id" ] && [ ! -L "$replay/id" ] &&
-        head -c "$((${#record} + 2))" -- "$replay/id"; echo .)
+    recorded=$(head -c "$((${#record} + 2))" -- "$replay/id" 2>/dev/null; echo .)
     built_at=$(now)
     if [ "$recorded" = "$record"$'\n.' ] && [ -f "$kept" ] && [ ! -L "$kept" ]; then
         step "the earlier build of $earlier is kept"
