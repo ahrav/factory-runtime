@@ -2,7 +2,9 @@
 //! record behind one event at the task's time, and [`open`] names what a record keeps open.
 //! Neither reads a clock, a file or an engine: the task's time is an argument. [`task`] applies
 //! the events of one workflow task in their one written order, and [`Record::read_out`] writes a
-//! record whole as one JSON object.
+//! record whole as one JSON object. [`Record::work_state`], [`Record::may_move`] and
+//! [`Record::summary`] give what the allocation of the duty's namespace reads of it, and read no
+//! clock, file or engine either.
 //!
 //! The rules are the parent specification's D2 and D3. A duty has an authority version, 1 at the
 //! acceptance, and a holder; a transfer that expects the present version raises it by one and
@@ -425,11 +427,7 @@ impl Record {
             version: VERSION,
             request: self.request.file(),
             accepted_at: Moment(self.accepted_at),
-            state: match (&self.opened, &self.holder) {
-                (None, _) => "closed",
-                (Some(_), None) => "unassigned",
-                (Some(_), Some(_)) => "held",
-            },
+            state: self.state(),
             holder: self.holder.as_deref(),
             authority_version: self.version(),
             versions: &self.versions,
@@ -481,6 +479,64 @@ impl Record {
             Open::Apply => named("apply", None, Some(self.request.runs().join(APPLY))),
             Open::Verify => named("verify", None, Some(self.request.runs().join(VERIFY))),
             Open::Reply { .. } => named("reply", None, Some(self.request.result().to_owned())),
+        }
+    }
+
+    /// The record's state as its read-out names it: `closed` once the result is fixed, else
+    /// `unassigned` while no one holds the duty, else `held`.
+    pub fn state(&self) -> &'static str {
+        match (&self.opened, &self.holder) {
+            (None, _) => "closed",
+            (Some(_), None) => "unassigned",
+            (Some(_), Some(_)) => "held",
+        }
+    }
+
+    /// The state of the duty's work (D7 of the specification of scaling), the first that holds of
+    /// what [`open`] names: an application or a verification, [`WorkState::Active`]; a laying or
+    /// the resolution, [`WorkState::Queued`]; the holder's answer, [`WorkState::Idle`]; timers
+    /// alone, [`WorkState::Blocked`]. A closed record has none, also while its reply is open.
+    /// Each kind of open item has its arm, so a kind added later builds only with its own.
+    pub fn work_state(&self) -> Option<WorkState> {
+        let word = |item: &Open| match item {
+            Open::Apply | Open::Verify => Some(WorkState::Active),
+            Open::Lay { .. } | Open::Resolve => Some(WorkState::Queued),
+            Open::Answer => Some(WorkState::Idle),
+            Open::Timer { .. } => Some(WorkState::Blocked),
+            // A reply stands open on a closed record alone.
+            Open::Reply { .. } => None,
+        };
+        self.opened.as_ref()?;
+        open(self).iter().filter_map(word).min()
+    }
+
+    /// Whether the duty may move: it is held, no answer counted and no task read its own
+    /// deadline, which is where the record keeps the duty's timer open. It is false from the
+    /// task that reads that deadline on, whoever holds the duty then, and behind a transfer over
+    /// an open application.
+    pub fn may_move(&self) -> bool {
+        self.state() == "held" && self.answered_by.is_none() && !self.duty_read
+    }
+
+    /// The summary the duty tells the allocation, as its `number`th tell: the request's id and
+    /// address, the acceptance and the request's deadline, the holder, the version that stands
+    /// with its cause, the successor, the state, the work state and [`Record::may_move`]. It
+    /// reads the record alone.
+    pub fn summary(&self, number: u64) -> Summary {
+        Summary {
+            request: self.request.id().to_owned(),
+            number,
+            scope: self.request.scope().to_owned(),
+            responsibility: self.request.responsibility().to_owned(),
+            accepted_at: self.accepted_at,
+            closes_by: self.due(Deadline::Request),
+            holder: self.holder.clone(),
+            authority_version: self.version(),
+            cause: self.versions.last().map(|v| v.cause.to_owned()),
+            successor: self.successor.clone(),
+            state: self.state().to_owned(),
+            work_state: self.work_state(),
+            may_move: self.may_move(),
         }
     }
 

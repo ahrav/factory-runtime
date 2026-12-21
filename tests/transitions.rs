@@ -17,7 +17,13 @@
 //! compare, a transition that takes any answer, one that sets the request's deadline again at a
 //! handoff or a transfer, a stage left open at or behind the request's deadline, a holder that
 //! stays the owner's behind the handoff, and a read-out that states a result ahead of its file
-//! or drops what a failed end brought.
+//! or drops what a failed end brought. At every record it reaches the walk also holds W1 of the
+//! specification of scaling: an open record has the one work state and the `may_move` that the
+//! rules give from the stage, whether the present instruction stands and whether a task read the
+//! duty's deadline, and a closed one has none and may not move; and the walk counts the open
+//! records of each word, those that may move and those that may not, each count failing at 0.
+//! Rejects a duty counted under no word or a word other than the rules', a closed duty with a
+//! word, and `may_move` behind a read deadline or over an open application.
 //!
 //! Group 2, one task's events: the deadlines first by the task's time, then the answers, the
 //! transfers, and last the ends. Rejects an answer taken ahead of a due handoff, an end counted
@@ -27,6 +33,9 @@
 //! Group 3, a request with no pair (the parent's D8): the duty is unassigned until the
 //! resolution of its address returns. Rejects an answer counted while the duty is unassigned,
 //! and an unresolved address that waits for a deadline.
+//!
+//! Group 4, the summary a duty tells the allocation: each field as written by hand from the
+//! case's request and events, and one JSON object of the summary's table alone.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -34,7 +43,9 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use factory_runtime::update::record::{self, Deadline, Ended, Event, Open, Reading, Record};
+use factory_runtime::update::record::{
+    self, Deadline, Ended, Event, Open, Reading, Record, Summary, WorkState,
+};
 use factory_runtime::update::{rfc3339, Holding, Request, RequestFile, Stage};
 use serde_json::{json, Map, Value};
 
@@ -461,6 +472,20 @@ impl Rules {
         assigning.then(|| (self.holds().to_owned(), self.version()))
     }
 
+    /// The work state and `may_move` the rules give (W1 of the specification of scaling), from
+    /// the stage, whether the present instruction stands and whether a task read the duty's
+    /// deadline: an open application or verification is `active`; an open assignment is `queued`
+    /// while its laying is owed and `idle` once the instruction stands; a closed duty has none.
+    /// The duty may move in the assignment alone, until a task reads its own deadline.
+    fn work(&self) -> (Option<WorkState>, bool) {
+        match self.stage() {
+            None => (None, false),
+            Some(Stage::Assignment) if self.laid => (Some(WorkState::Idle), !self.duty_read),
+            Some(Stage::Assignment) => (Some(WorkState::Queued), !self.duty_read),
+            Some(Stage::Application | Stage::Verification) => (Some(WorkState::Active), false),
+        }
+    }
+
     /// Reads one event that reached the update in a task at `t`. The end of a laying that
     /// stands is listed where it is the laying the rules name, or the one a step of the same
     /// task stopped naming; a laying stops being named, other than by its own end, where the
@@ -781,6 +806,9 @@ fn hold(
     if opens(&Open::Apply) && rules.counted.is_none() || opens(&Open::Verify) && !rules.applied {
         return Err("P8: a stage is open with no answer that counted or no passed application");
     }
+    if (after.work_state(), after.may_move()) != rules.work() {
+        return Err("W1: the work state or may_move is not the one the rules give");
+    }
     Ok(())
 }
 
@@ -911,11 +939,16 @@ impl Seen {
     }
 }
 
-/// What a walk that held every rule covered: its nodes, its deliveries and each result it fixed.
+/// What a walk that held every rule covered: its nodes, its deliveries, each result it fixed, and
+/// W1's counts over its nodes: the open records of each work state, those that may move, and
+/// the open ones that may not.
 struct Report {
     nodes: usize,
     deliveries: usize,
     results: Vec<Ended>,
+    worked: HashMap<WorkState, usize>,
+    movable: usize,
+    held_in_place: usize,
 }
 
 /// The deliveries from the accepted request to the node `node`, then `last`.
@@ -1001,15 +1034,32 @@ fn walk() -> Result<Report, String> {
         next += 1;
     }
     let mut results: Vec<Ended> = Vec::new();
-    for (record, ..) in &nodes {
+    let (mut worked, mut movable, mut held_in_place) = (HashMap::new(), 0, 0);
+    for (node, (record, _, rules, _)) in nodes.iter().enumerate() {
         if let Some(ended) = record.result().filter(|ended| !results.contains(ended)) {
             results.push(ended.clone());
+        }
+        let work = (record.work_state(), record.may_move());
+        if work != rules.work() {
+            let broken = "W1: the work state or may_move is not the one the rules give";
+            return Err(trace(&nodes, node, broken.to_owned()));
+        }
+        if let Some(word) = work.0 {
+            *worked.entry(word).or_insert(0) += 1;
+            if work.1 {
+                movable += 1;
+            } else {
+                held_in_place += 1;
+            }
         }
     }
     Ok(Report {
         nodes: nodes.len(),
         deliveries,
         results,
+        worked,
+        movable,
+        held_in_place,
     })
 }
 
@@ -1022,6 +1072,21 @@ fn every_order_of_events_holds_the_rules() {
         "the walk: {} nodes, {} deliveries",
         report.nodes, report.deliveries
     );
+    // W1: each count fails at 0, so the walk reaches every word that a record at this base
+    // reaches, and open records that may move and that may not. No record here keeps timers
+    // alone open, so no count of `blocked` is asserted.
+    let count = |word| report.worked.get(&word).copied().unwrap_or(0);
+    let counts = [
+        ("active", count(WorkState::Active)),
+        ("queued", count(WorkState::Queued)),
+        ("idle", count(WorkState::Idle)),
+        ("may move", report.movable),
+        ("open, may not move", report.held_in_place),
+    ];
+    eprintln!("W1's counts: {counts:?}");
+    for (name, counted) in counts {
+        assert!(counted > 0, "W1: no record of the walk is {name}");
+    }
     let mut ends: Vec<Ended> = vec![
         Ok(evidence("passed")),
         Err((Stage::Assignment, None)),
@@ -1362,5 +1427,176 @@ fn an_unassigned_duty_waits_for_its_resolution_alone() {
     let out = read_out(&over);
     for field in ["holder", "versions", "successor"] {
         assert!(out.get(field).is_none(), "{field}: {out}");
+    }
+}
+
+/// The summary of `record`'s `number`th tell as written here by hand from the walk's request:
+/// its id and address, the acceptance, the request's deadline 120 seconds behind it, and the
+/// authority and state the case names.
+fn told(
+    number: u64,
+    authority: Option<(&str, u64, &str, &str)>,
+    state: &str,
+    work_state: Option<WorkState>,
+    may_move: bool,
+) -> Summary {
+    let (holder, version, cause, successor) = match authority {
+        Some((holder, version, cause, successor)) => (
+            Some(holder.to_owned()),
+            version,
+            Some(cause.to_owned()),
+            Some(successor.to_owned()),
+        ),
+        None => (None, 1, None, None),
+    };
+    Summary {
+        request: "walk-1".to_owned(),
+        number,
+        scope: "reports".to_owned(),
+        responsibility: "board".to_owned(),
+        accepted_at: at(0),
+        closes_by: at(120),
+        holder,
+        authority_version: version,
+        cause,
+        successor,
+        state: state.to_owned(),
+        work_state,
+        may_move,
+    }
+}
+
+/// Group 4, the summary a duty tells the allocation (D1 and D7 of the specification of scaling),
+/// for a record of each word a record at this base reaches and for a closed one, each field
+/// written by hand from the case's request and events: the cause reads `accepted`, `deadline`
+/// and `transfer` in turn. A duty whose own deadline a task read while the successor held it
+/// keeps its version and may not move, and nor may one moved over an open application. Rejects
+/// a word taken from the stage alone, a word on a closed record or on one whose reply is open,
+/// a `may_move` that holds behind a read deadline or over an open application, a cause of an
+/// earlier version, and a summary that carries a field of the record beyond its table.
+#[test]
+fn a_summary_states_the_duty_as_its_record_holds_it() {
+    let queued = accepted();
+    let ada = |version, cause| Some((OWNER, version, cause, SUCCESSOR));
+    let first = ada(1, "accepted");
+    assert_eq!(
+        queued.summary(1),
+        told(1, first, "held", Some(WorkState::Queued), true)
+    );
+    let idle = record::transition(queued, &laid(OWNER, 1, true), at(1));
+    assert_eq!(
+        idle.summary(2),
+        told(2, first, "held", Some(WorkState::Idle), true)
+    );
+    let handed = record::task(idle.clone(), Vec::new(), at(DUTY_SECONDS));
+    let lin = |version, cause| Some((SUCCESSOR, version, cause, SUCCESSOR));
+    assert_eq!(
+        handed.summary(3),
+        told(
+            3,
+            lin(2, "deadline"),
+            "held",
+            Some(WorkState::Queued),
+            false
+        )
+    );
+
+    let moved = record::transition(accepted(), &transfer(SUCCESSOR, 1), at(1));
+    assert_eq!(
+        moved.summary(1),
+        told(1, lin(2, "transfer"), "held", Some(WorkState::Queued), true)
+    );
+    let read = record::task(moved, Vec::new(), at(DUTY_SECONDS));
+    assert_eq!(read.version(), 2);
+    assert_eq!(
+        read.summary(2),
+        told(
+            2,
+            lin(2, "transfer"),
+            "held",
+            Some(WorkState::Queued),
+            false
+        )
+    );
+
+    let applying = record::transition(idle, &answer(OWNER), at(2));
+    assert_eq!(
+        applying.summary(3),
+        told(3, first, "held", Some(WorkState::Active), false)
+    );
+    let over = record::transition(applying, &transfer(STRANGER, 1), at(3));
+    let noor = Some((STRANGER, 2, "transfer", SUCCESSOR));
+    assert_eq!(
+        over.summary(4),
+        told(4, noor, "held", Some(WorkState::Active), false)
+    );
+    let failed = record::transition(over, &Event::Applied(Err(None)), at(4));
+    assert!(matches!(record::open(&failed)[..], [Open::Reply { .. }]));
+    assert_eq!(failed.summary(5), told(5, noor, "closed", None, false));
+    let replied = record::transition(failed, &Event::Replied { ok: true }, at(5));
+    assert_eq!(replied.summary(6), told(6, noor, "closed", None, false));
+}
+
+/// The summary encodes for the engine as one JSON object of the table's fields alone, with no
+/// file, no version and no engine name; a field that holds nothing is left out, and the object
+/// decodes to the summary it came from. An unassigned duty has no holder, cause or successor,
+/// reads version 1, is `queued` and may not move. Rejects a summary that carries the request's
+/// file or a version, and an unassigned duty read as idle, blocked or free to move.
+#[test]
+fn a_summary_encodes_as_one_object_of_its_table() {
+    let waiting = unassigned();
+    assert_eq!(waiting.work_state(), Some(WorkState::Queued));
+    assert!(!waiting.may_move());
+    let summary = waiting.summary(1);
+    assert_eq!(
+        summary,
+        told(1, None, "unassigned", Some(WorkState::Queued), false)
+    );
+    let held = accepted().summary(7);
+    for (summary, fields) in [
+        (
+            summary,
+            &[
+                "request",
+                "number",
+                "scope",
+                "responsibility",
+                "accepted_at",
+                "closes_by",
+                "authority_version",
+                "state",
+                "work_state",
+                "may_move",
+            ][..],
+        ),
+        (
+            held,
+            &[
+                "request",
+                "number",
+                "scope",
+                "responsibility",
+                "accepted_at",
+                "closes_by",
+                "holder",
+                "authority_version",
+                "cause",
+                "successor",
+                "state",
+                "work_state",
+                "may_move",
+            ][..],
+        ),
+    ] {
+        let encoded = serde_json::to_value(&summary).expect("a summary encodes");
+        let names: Vec<&str> = (encoded.as_object().expect("one JSON object").keys())
+            .map(String::as_str)
+            .collect();
+        let mut expected = fields.to_vec();
+        expected.sort_unstable();
+        assert_eq!(names, expected);
+        assert_eq!(encoded["work_state"], "queued");
+        let decoded: Summary = serde_json::from_value(encoded).expect("a summary decodes");
+        assert_eq!(decoded, summary);
     }
 }
