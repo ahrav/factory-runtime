@@ -287,18 +287,17 @@ A request with no pair is `unassigned`: the record names one activity,
 transfer meanwhile is refused with the reason `the duty is unassigned`, and
 the resolution's return gives the holder and the successor of version 1,
 with the cause `accepted` and the moment of that return, and the holder's
-instruction. A resolution that finds no holder, or a worker given no file,
-fails the update at once at `assignment`, with no second attempt: no holder
-can answer, and waiting changes nothing.
+instruction; a return at or behind the duty's deadline hands the duty to the
+successor in the same step, as a held duty's first task there does. A
+resolution that finds no holder, or a worker given no file, fails the update
+at once at `assignment`, with no second attempt: no holder can answer, and
+waiting changes nothing.
 
-The worker takes an optional `--holders <file>`: one JSON object of `version`
-0, read by the request's rules, whose `holders` lists entries of `scope`,
-`responsibility`, `owner` and `successor`; an entry's field is refused by its
-place, `holders[<n>].<field>`, and an address that stands twice by the later
-entry's `responsibility`. The worker reads the file once, at its start, ahead
-of its connection: a change of the file takes effect at the worker's next
-start, and a file it cannot read by these rules ends the worker above status
-0 ahead of its first task. The file is the caller's; the runtime reads it and
+The worker takes an optional `--holders <file>`, read by the request's rules
+as the README states its form. It reads the file once, at its start, ahead of
+its connection: a change of the file takes effect at the worker's next start,
+and a file it cannot read ends the worker above status 0 ahead of its first
+task. The file is the caller's; the runtime reads it and
 grants no use by it, keeps no copy of it in a store, and has no second source
 of who holds a duty: the resolution's result stands in the workflow's history
 and its holder in the record.

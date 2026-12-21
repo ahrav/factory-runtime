@@ -222,7 +222,7 @@ fn alphabet() -> Vec<Event> {
     let actions = [timer(Deadline::Duty), timer(Deadline::Request)]
         .into_iter()
         .chain(lays)
-        .chain([Open::Apply, Open::Verify, reply]);
+        .chain([Open::Resolve, Open::Apply, Open::Verify, reply]);
     answers()
         .into_iter()
         .chain(transfers())
@@ -976,4 +976,7 @@ fn an_unassigned_duty_waits_for_its_resolution_alone() {
     let missing = record::transition(unassigned(), &Event::Resolved(None), at(1));
     assert_eq!(missing.result(), Some(&Err((Stage::Assignment, None))));
     assert_eq!(missing.ends(), [(Stage::Assignment, at(1))]);
+    let due = vec![Event::Due(Deadline::Request)];
+    let spent = record::task(unassigned(), due, at(DEADLINE_SECONDS));
+    assert_eq!(spent.result(), Some(&Err((Stage::Assignment, None))));
 }

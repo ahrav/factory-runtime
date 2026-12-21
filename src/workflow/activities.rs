@@ -19,11 +19,11 @@ use crate::update::{
 };
 
 /// The activities, with the two commands the worker runs them on and the holders file it read
-/// at its start, where it was given one.
+/// at its start, the default where it was given none.
 pub struct Activities {
     apply: Vec<String>,
     verify: Vec<String>,
-    holders: Option<Holders>,
+    holders: Holders,
 }
 
 /// The input of [`Activities::assign`]: the request's file, and the name of the duty's holder
@@ -46,8 +46,8 @@ pub struct Reply {
 
 impl Activities {
     /// The worker takes `apply` and `verify` as command argument vectors, and the holders file
-    /// it read where it was given one.
-    pub fn new(apply: Vec<String>, verify: Vec<String>, holders: Option<Holders>) -> Self {
+    /// it read.
+    pub fn new(apply: Vec<String>, verify: Vec<String>, holders: Holders) -> Self {
         Activities {
             apply,
             verify,
@@ -59,31 +59,25 @@ impl Activities {
 #[activities]
 impl Activities {
     /// Resolves the request's address to the holding that the worker's holders file names for
-    /// it. Where the file names none, or the worker was given no file, it fails with no further
-    /// attempt: no holder can answer, and waiting changes nothing.
+    /// it. Where the file names none, a worker given no file among them, it fails with no
+    /// further attempt: no holder can answer, and waiting changes nothing. It reads the request
+    /// by the one reader and touches no file.
     #[activity]
     pub fn resolve(
         self: Arc<Self>,
         _ctx: ActivityContext,
         file: RequestFile,
     ) -> Result<Holding, ActivityError> {
-        let request = admit(file)?;
+        let request = Request::parse(file)?;
         let (scope, responsibility) = (request.scope(), request.responsibility());
-        let found = self
-            .holders
-            .as_ref()
-            .map(|h| h.holding(scope, responsibility));
-        let missing = match found {
-            Some(Some(holding)) => return Ok(holding.clone()),
-            Some(None) => format!(
-                "the holders file names no holder of scope {scope} and responsibility \
+        let found = self.holders.holding(scope, responsibility).cloned();
+        found.ok_or_else(|| {
+            let missing = format!(
+                "the worker's holders file names no holder of scope {scope} and responsibility \
                  {responsibility}"
-            ),
-            None => "the worker was given no holders file".to_owned(),
-        };
-        Err(ActivityError::application(
-            ApplicationFailure::non_retryable(missing),
-        ))
+            );
+            ActivityError::application(ApplicationFailure::non_retryable(missing))
+        })
     }
 
     /// Lays the instruction of the holder the record names: the owner, the successor, or another

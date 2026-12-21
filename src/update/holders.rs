@@ -31,8 +31,8 @@ impl Holding {
 }
 
 /// A holders file that the reader accepted: each address, a scope and a responsibility, with
-/// its holding.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// its holding. A worker given no file holds the default, which names no address.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Holders(BTreeMap<(String, String), Holding>);
 
 impl Holders {
@@ -55,8 +55,7 @@ impl Holders {
         let entries = fields.entries("holders")?;
         fields.finish()?;
         let mut holders = BTreeMap::new();
-        for (n, mut entry) in entries.into_iter().enumerate() {
-            let place = format!("holders[{n}]");
+        for (place, mut entry) in entries {
             let read = || {
                 let scope = entry.string("scope")?;
                 let responsibility = entry.string("responsibility")?;

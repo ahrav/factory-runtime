@@ -684,9 +684,11 @@ impl Part {
                     None => options
                         .register_workflow::<DashboardUpdate>()
                         .expect("the workflow registers"),
-                    Some((apply, verify)) => {
-                        options.register_activities(Activities::new(apply, verify, None))
-                    }
+                    Some((apply, verify)) => options.register_activities(Activities::new(
+                        apply,
+                        verify,
+                        Default::default(),
+                    )),
                 };
                 let build = WorkerDeploymentOptions::from_build_id("stack-part".to_owned());
                 let options = options.deployment_options(build).build();
@@ -722,7 +724,7 @@ impl Drop for Part {
 
 impl Case {
     /// Waits until the history of `id` holds `count` events of the kind `kind`.
-    async fn reached(&self, id: &str, kind: EventType, count: usize, until: Instant) {
+    pub(super) async fn reached(&self, id: &str, kind: EventType, count: usize, until: Instant) {
         loop {
             let events = self.history(id).await;
             let held = events.iter().filter(|e| e.event_type() == kind).count();

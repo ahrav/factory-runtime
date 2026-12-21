@@ -205,7 +205,7 @@ fn a_request_outside_the_rules_is_refused_by_the_field_name() {
             edited(
                 REQUEST,
                 r#""version": 0,"#,
-                "\"version\": 1,\n  \"scope\": \"ops\",",
+                "\"version\": 1,\n  \"region\": \"ops\",",
             ),
             "version",
         ),
@@ -341,7 +341,7 @@ fn a_request_outside_the_rules_is_refused_by_the_field_name() {
             edited(
                 REQUEST,
                 r#""version": 0,"#,
-                "\"version\": 1,\n  \"scope\": 1e400,",
+                "\"version\": 1,\n  \"region\": 1e400,",
             ),
             "version",
         ),
@@ -1431,16 +1431,6 @@ fn a_request_names_its_address_with_its_pair_or_with_none() {
             "responsibility",
         ),
         (
-            "no scope and no pair",
-            edited(&unpaired, SCOPE, ""),
-            "scope",
-        ),
-        (
-            "no responsibility and no pair",
-            edited(&unpaired, RESPONSIBILITY, ""),
-            "responsibility",
-        ),
-        (
             "an owner alone",
             edited(REQUEST, SUCCESSOR, ""),
             "successor",
@@ -1531,6 +1521,15 @@ fn a_holders_file_outside_the_rules_is_refused_by_the_field_name() {
         (
             "no version",
             edited(HOLDERS, "\"version\": 0,\n", ""),
+            "version",
+        ),
+        (
+            "another version beside an unknown field",
+            edited(
+                HOLDERS,
+                r#""version": 0,"#,
+                "\"version\": 1,\n  \"spare\": 1,",
+            ),
             "version",
         ),
         (

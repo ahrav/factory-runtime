@@ -38,10 +38,9 @@ command of the worker is split into words at blank space and started with no she
 runs once for a request and the verifier up to 3 times, each run for up to 60 seconds; a run
 that outlives its 60 seconds keeps running, and the runtime stops no process. The worker reads
 the holders file once, at its start, and resolves from it the address of a request that names
-no owner and successor. `transfer` ends at
-0 where the record took the next version and its holder, at 1 where the update refused it, and
-at 3 where no outcome came in 15 seconds. `record` writes the update's record as a worker
-returns it, and waits up to 15 seconds for one.";
+no owner and successor. `transfer` ends at 0 where the record took the next version and its
+holder, at 1 where the update refused it, and at 3 where no outcome came in 15 seconds.
+`record` writes the update's record as a worker returns it, and waits up to 15 seconds for one.";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -91,8 +90,8 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let apply = words("--apply", apply)?;
     let verify = words("--verify", verify)?;
     let holders = match holders {
-        Some(file) => Some(Holders::read(file).map_err(|e| located(file, e))?),
-        None => None,
+        Some(file) => Holders::read(file).map_err(|e| located(file, e))?,
+        None => Holders::default(),
     };
     let client = connect().await?;
     let runtime = Runtime::from_current_tokio(Default::default())

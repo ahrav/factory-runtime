@@ -8,7 +8,6 @@
 use super::record::read_out;
 use super::transfer::{answers, owned, versions, Part};
 use super::*;
-use factory_runtime::update::Holders;
 use serde_json::Value;
 
 /// The pair of every request of the cases, as `request` writes it, which a request of its
@@ -57,6 +56,8 @@ async fn a_request_with_no_pair_completes_under_the_holder_its_file_names() {
     let (mut request, started, _) = case.request();
     let until = started + deadline;
     case.accepted(id, until).await;
+    case.reached(id, EventType::WorkflowTaskCompleted, 1, until)
+        .await;
 
     let waiting = read_out(&case, id, |out| out["state"] == "unassigned", until).await;
     let kinds: Vec<&Value> = (waiting["open"].as_array().expect("what is open").iter())
@@ -76,7 +77,8 @@ async fn a_request_with_no_pair_completes_under_the_holder_its_file_names() {
 
     let first = case.instruction(id, "noor", until).await;
     assert!(first.contains("- authority: 1\n"), "{first}");
-    let held = read_out(&case, id, |out| out["holder"] == "noor", until).await;
+    let laid = |out: &Value| out["holder"] == "noor" && out.get("instructions").is_some();
+    let held = read_out(&case, id, laid, until).await;
     assert_eq!(versions(&held), owned(&[(1, "noor", "accepted")]));
     assert_eq!(held["successor"], "sol");
     let status = case.transfer(id, "kai", 1).wait(until).await;
@@ -122,8 +124,12 @@ async fn a_request_with_no_pair_completes_under_the_holder_its_file_names() {
         .await
         .expect("describe the workflow");
     let run_id = described.run_id().to_owned();
-    assert!(!run_id.is_empty() && !case.namespace.is_empty());
-    let engine = [case.namespace.as_str(), TASK_QUEUE, run_id.as_str()];
+    let task_queue = described.task_queue().to_owned();
+    let engine = [
+        case.namespace.as_str(),
+        task_queue.as_str(),
+        run_id.as_str(),
+    ];
     let mut dirs = vec![case.dir.path().to_path_buf()];
     let mut scanned = 0;
     while let Some(dir) = dirs.pop() {
@@ -160,7 +166,7 @@ async fn a_pair_the_request_names_stands_over_the_file() {
     let until = started + deadline;
 
     case.instruction(id, "ada", until).await;
-    let held = read_out(&case, id, |out| out["state"] == "held", until).await;
+    let held = read_out(&case, id, |out| out.get("instructions").is_some(), until).await;
     assert_eq!(held["holder"], "ada");
     assert_eq!(held["successor"], "lin");
     assert_eq!(versions(&held), owned(&[(1, "ada", "accepted")]));
@@ -192,7 +198,6 @@ async fn an_address_the_file_lacks_fails_the_assignment_at_once() {
         .replace(r#""board""#, r#""monthly-board""#);
     let mut case = Case::without_worker(Some(&text), None).await;
     case.dir.write("holders.json", HOLDERS);
-    Holders::read(&case.path("holders.json")).expect("the case's holders file reads");
     let (duty, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;

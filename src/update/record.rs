@@ -6,17 +6,18 @@
 //!
 //! The rules are the parent specification's D2, D3 and D8. A request that names no pair is
 //! unassigned: its address is resolved by one activity, no answer or transfer counts until the
-//! resolution returns, and a resolution that finds no holder fails the assignment at once. A
-//! duty has an authority version, 1 at the acceptance, and a holder; a transfer that expects the
-//! present version raises it by one and
-//! names the holder, and the duty's deadline hands the duty to the successor by the same step,
-//! once. A task reads in this order: the request's deadline and a handoff that is due, both by
-//! the task's time, then the task's answers, its transfers, and last the ends of what the
-//! record keeps open; an end of an action the record no longer names counts for nothing. An
-//! answer counts where the assignment is open, it is in the holder's name, and it names the
-//! present version, or names none while that version is the first its name holds; any other
-//! answer changes nothing beyond its own entry. A stage fails where its activity fails or the
-//! request's deadline comes over it; one result is fixed once, and one reply writes it.
+//! resolution returns, and a resolution that finds no holder fails the assignment at once; one
+//! that returns at or behind the duty's deadline hands the duty to the successor in the same
+//! task. A duty has an authority version, 1 at the acceptance or at the resolution's return, and
+//! a holder; a transfer that expects the present version raises it by one and names the holder,
+//! and the duty's deadline hands the duty to the successor by the same step, once. A task reads
+//! in this order: the request's deadline and a handoff that is due, both by the task's time,
+//! then the task's answers, its transfers, and last the ends of what the record keeps open; an
+//! end of an action the record no longer names counts for nothing. An answer counts where the
+//! assignment is open, it is in the holder's name, and it names the present version, or names
+//! none while that version is the first its name holds; any other answer changes nothing beyond
+//! its own entry. A stage fails where its activity fails or the request's deadline comes over
+//! it; one result is fixed once, and one reply writes it.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -83,8 +84,8 @@ pub enum Event {
     /// The timer of this deadline fired. It wakes the workflow and decides nothing: a deadline
     /// counts by the task's time.
     Due(Deadline),
-    /// The resolution of the request's address ended: the holding it found, or none where its
-    /// attempts are spent.
+    /// The resolution of the request's address ended: the holding it found, or none where the
+    /// file names none or the resolution's attempts are spent.
     Resolved(Option<Holding>),
 }
 
@@ -212,7 +213,8 @@ struct Answer {
 struct Action {
     number: usize,
     kind: &'static str,
-    holder: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    holder: Option<String>,
     version: u64,
     started_at: Moment,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -226,7 +228,7 @@ struct Action {
 
 /// The record of one update: the whole state of its control. It changes by [`transition`]
 /// alone. Each moment in it other than `accepted_at` is the workflow's time at the task that
-/// made the transition; the acceptance's version takes `accepted_at`.
+/// made the transition; the version of a request's pair takes `accepted_at`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
     /// The accepted request, which carries its file as the workflow's input held it.
@@ -241,7 +243,7 @@ pub struct Record {
     /// Whom the duty's deadline hands the duty to; none while the duty is unassigned.
     successor: Option<String>,
     /// Whether the first task at or behind the duty's deadline that found the assignment open
-    /// has read it.
+    /// and held has read it.
     duty_read: bool,
     /// The name whose answer counted, once one did.
     answered_by: Option<String>,
@@ -422,8 +424,8 @@ impl Record {
 
     /// Reads the deadlines that the task's time `at` reaches, in D2's order: the request's
     /// deadline ends the open stage, and the duty's, read once by the first task at or behind it
-    /// that finds the assignment open, hands the duty to the successor where another holds it.
-    /// A second reading at the same time changes nothing.
+    /// that finds the assignment open and held, hands the duty to the successor where another
+    /// holds it. A second reading at the same time changes nothing.
     fn reckon(&mut self, at: SystemTime) {
         if self.opened.is_some() && at >= self.due(Deadline::Request) {
             self.close(Err(None), at);
@@ -490,28 +492,29 @@ impl Record {
     }
 
     /// Reads an answer in `name` that names `authority` at `at`, and keeps it with its verdict.
-    /// It counts where D3 lets it, and then opens the application; any other answer is refused
-    /// with its reason and changes nothing else.
+    /// It counts where D3 and D8 let it, and then opens the application; any other answer is
+    /// refused with its reason and changes nothing else.
     fn judge(&mut self, name: Option<&str>, authority: Option<u64>, at: SystemTime) {
         let version = self.version();
-        let holder = self.holder.as_deref();
         let first = |name: &str| self.versions.iter().find(|v| v.holder == name);
-        let reason = match (&self.opened, name, authority) {
+        let reason = match (&self.opened, self.holder.as_deref(), name, authority) {
             (None, ..) => Some("the duty is closed".to_owned()),
-            (_, None, _) => Some(
+            (_, _, None, _) => Some(
                 "the answer is no object with a string name and an optional whole-number authority"
                     .to_owned(),
             ),
-            (Some(Opened::Assignment { .. }), ..) if holder.is_none() => {
+            (Some(Opened::Assignment { .. }), None, ..) => {
                 Some("the duty is unassigned".to_owned())
             }
-            (Some(Opened::Assignment { .. }), Some(name), _) if Some(name) != holder => {
-                Some(format!("the duty is {}'s", holder.unwrap_or_default()))
+            (Some(Opened::Assignment { .. }), Some(holder), Some(name), _) if name != holder => {
+                Some(format!("the duty is {holder}'s"))
             }
-            (Some(Opened::Assignment { .. }), _, Some(named)) if named != version => Some(format!(
-                "the answer names version {named}, and the duty stands at version {version}"
-            )),
-            (Some(Opened::Assignment { .. }), Some(name), None)
+            (Some(Opened::Assignment { .. }), _, _, Some(named)) if named != version => {
+                Some(format!(
+                    "the answer names version {named}, and the duty stands at version {version}"
+                ))
+            }
+            (Some(Opened::Assignment { .. }), _, Some(name), None)
                 if first(name).is_some_and(|v| v.version != version) =>
             {
                 Some(format!(
@@ -544,7 +547,7 @@ impl Record {
         self.actions.push(Action {
             number: self.actions.len() + 1,
             kind,
-            holder: self.holder.clone().unwrap_or_default(),
+            holder: self.holder.clone(),
             version: self.version(),
             started_at: Moment(at),
             ended_at: None,
@@ -631,9 +634,10 @@ struct Opening {
 /// The record behind `event`, which reached it in a task at the workflow's time `at`, read behind
 /// the deadlines that `at` reaches. An answer is kept with its verdict; a refused one changes
 /// nothing else. A transfer that [`Record::refusal`] takes raises the version for its holder,
-/// and a refused one changes nothing. Any other event the record does not wait for leaves it
-/// equal: the end of a laying of another name or version than the one to lay, the end of a stage
-/// that is not open, a timer, a second reply's end.
+/// and a refused one changes nothing. The resolution's return takes its holding under the first
+/// version, or fails the assignment where it found none. Any other event the record does not
+/// wait for leaves it equal: the end of a laying of another name or version than the one to lay,
+/// the end of a stage that is not open, a timer, a second reply's end.
 pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
     record.reckon(at);
     let opened = record.opened.clone();
@@ -661,6 +665,7 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
             match resolved {
                 Some(holding) => {
                     record.hold(holding.clone(), at);
+                    // The duty's deadline, which an unassigned duty leaves unread, is read now.
                     record.reckon(at);
                 }
                 None => record.close(Err(None), at),
@@ -718,20 +723,20 @@ pub fn open(record: &Record) -> Vec<Open> {
         due: record.due(deadline),
     };
     let mut open = vec![timer(Deadline::Request)];
-    match opened {
-        Opened::Assignment { .. } if record.holder.is_none() => open.push(Open::Resolve),
-        Opened::Assignment { laid } => {
+    match (opened, &record.holder) {
+        (Opened::Assignment { .. }, None) => open.push(Open::Resolve),
+        (Opened::Assignment { laid }, Some(holder)) => {
             if !record.duty_read {
                 open.push(timer(Deadline::Duty));
             }
             if !laid {
-                let (name, version) = (record.holder.clone().unwrap_or_default(), record.version());
+                let (name, version) = (holder.clone(), record.version());
                 open.push(Open::Lay { name, version });
             }
             open.push(Open::Answer);
         }
-        Opened::Application => open.push(Open::Apply),
-        Opened::Verification => open.push(Open::Verify),
+        (Opened::Application, _) => open.push(Open::Apply),
+        (Opened::Verification, _) => open.push(Open::Verify),
     }
     open
 }

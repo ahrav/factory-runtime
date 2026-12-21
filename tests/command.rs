@@ -94,3 +94,31 @@ fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.starts_with("usage:"), "{stderr}");
 }
+
+/// The worker reads its holders file at its start, ahead of its connection: a file of another
+/// version, and a file that is not there, each end it at status 1 with the refusal named, ahead
+/// of the missing server variables. Rejects a worker that reads the file at a resolution, or
+/// takes no account of it.
+#[test]
+fn worker_refuses_a_holders_file_it_cannot_read_at_its_start() {
+    let dir = TempDir::new();
+    let later = dir.write("holders.json", r#"{"version": 1, "holders": []}"#);
+    let missing = dir.path().join("missing.json");
+    for (file, named) in [(&later, "field `version`"), (&missing, "missing.json")] {
+        let file = file.to_str().expect("a UTF-8 path");
+        let args = [
+            "worker",
+            "--apply",
+            "sh a",
+            "--verify",
+            "sh v",
+            "--holders",
+            file,
+        ];
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(1), "{file}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(named) && stderr.contains(file), "{stderr}");
+        assert!(!stderr.contains("TEMPORAL_"), "{stderr}");
+    }
+}

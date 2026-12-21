@@ -128,9 +128,10 @@ other is refused by the missing field's name. A pair the request names holds the
 acceptance, whatever a holders file says, as the shipped request's pair does. A request with no
 pair is `unassigned` until one activity resolves its address from the worker's holders file:
 no answer or transfer counts meanwhile, and nothing else starts. The resolution gives the holder
-and the successor of version 1, and the instruction is laid for that holder. Where the file
-names no holder of the address, or the worker was given no file, the update fails at once at
-`assignment`, well inside its deadlines.
+and the successor of version 1, and the instruction is laid for that holder; a resolution that
+returns at or behind the duty's deadline hands the duty to the successor in the same step. Where
+the file names no holder of the address, or the worker was given no file, the update fails at
+once at `assignment`, well inside its deadlines.
 
 The holders file is one JSON object of `version` 0, read by the request's rules: the version
 first, and a missing, unknown or repeated field, or a value outside the rules, refused by the
@@ -146,15 +147,13 @@ field's name, an entry's field by its place, `holders[<n>].<field>`:
 Each name is an id, the successor differs from the owner, and an address stands at most once.
 The worker reads the file once, at its start: a change of the file takes effect at the worker's
 next start, and a file it cannot read by these rules ends the worker above status 0 at its
-start, ahead of its first task. The file is the caller's; the runtime reads it and grants no use
-by it.
+start, ahead of its first task. The resolution runs on whichever worker of the namespace takes
+it, so every worker of a namespace is started with the same file. The file is the caller's; the
+runtime reads it and grants no use by it.
 
-The request's id is the update's id in the engine and the one name of the engine's in the files:
-it stands, equal, in the request, the record, each instruction and the result through every
-transfer. The runtime writes no namespace, task queue's name or run id into an instruction, an
-evidence file, the result or the record's read-out; text that a request itself carries is the
-requester's. Its two adapter boundaries stay the instruction with its `answer` command, and the
-process runner with its two commands.
+The request's id stands, equal, in the request, the record, each instruction and the result
+through every transfer, and the runtime writes no namespace, task queue's name or run id into a
+file an update lays or reads out.
 
 ## The record
 
@@ -178,7 +177,8 @@ events:
   while a stage is open, `closed` once the result is fixed.
 - `holder`: who holds the duty: the owner, and the holder of each later version; left out while
   the duty is unassigned, as `versions` and `successor` are.
-- `authority_version`: the duty's authority version, 1 at the acceptance.
+- `authority_version`: the duty's authority version, 1 at the acceptance and while the duty is
+  unassigned.
 - `versions`: each version with its holder, its cause (`accepted`, `transfer` or `deadline`) and
   when the record took it.
 - `successor`: whom the duty's deadline hands the duty to.
