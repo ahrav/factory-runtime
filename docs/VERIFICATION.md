@@ -102,9 +102,10 @@ cannot pass for one that holds. The case fails on the tree ahead of the ordered 
 - A call stands where it returned. Two calls that overlap and are not refused (two changes of
   different entries, or a sync that ends behind a change of another entry) are taken in the
   order of their returns.
-- The round trip cannot show a change that one recorded call made and a later call undid ahead
-  of the reply: neither the replay's comparison nor the parser's refusal sees it. A call that the
-  recorder did not keep can be seen only by its effect on the directory behind the reply.
+- A change that a kept call made is replayed with its own crash points or refused. What nothing
+  sees is a change that a call the recorder did not keep made and a later call undid ahead of
+  the reply: the round trip compares the directory behind the reply, so a call that was not
+  kept shows only by its effect there.
 - The engine's history is taken as durable, and a state is read as it lies: no state is handed
   back to a worker, and no rule speaks of what the engine was told.
 - One scenario of the shipped example, on one host, shell, kernel and file system; a handoff, a
