@@ -69,14 +69,14 @@ pub enum Event {
     },
     /// A transfer of the duty to `to` that expects the version `expect`.
     Transfer { to: String, expect: u64 },
-    /// The laying of this name's instruction under this version ended: it stands, or its
-    /// attempts are spent.
+    /// The laying of this name's instruction under this version ended: it stands, or it ended
+    /// for good.
     Laid {
         name: String,
         version: u64,
         ok: bool,
     },
-    /// The application ended: it passed with its evidence, or its attempt failed, with the
+    /// The application ended: it passed with its evidence, or it failed for good, with the
     /// evidence it wrote where it wrote one.
     Applied(Result<PathBuf, Option<PathBuf>>),
     /// The verification ended: it passed with what its evidence states, or it failed for good,

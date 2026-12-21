@@ -37,7 +37,7 @@
 //! tried again; a verifier whose run's mark reads an exit above 0 beside its evidence judged no,
 //! and is run up to three times. Where the
 //! engine ends an activity's tries at its bound, the driver hands the record no end: the timer
-//! of that bound ends the stage or the owner's turn. An action that the record no longer names
+//! of that bound ends the stage or the holder's turn. An action that the record no longer names
 //! is left to run to its bound, and its end counts for nothing.
 //!
 //! An applier's or a verifier's command runs up to its limit of 60 seconds, at which the worker
@@ -380,7 +380,7 @@ async fn next_task(
 /// error, which ends the workflow. An activity whose tries the engine ended at its bound hands
 /// the record no end, and neither does one whose bound has come at `at`, which starts nothing, as
 /// a timeout of 0 would read as none: the timer of that bound, which the record names beside it,
-/// ends the stage or the owner's turn.
+/// ends the stage or the holder's turn.
 fn begin<'a>(
     ctx: &'a WorkflowContext<DashboardUpdate>,
     file: &RequestFile,

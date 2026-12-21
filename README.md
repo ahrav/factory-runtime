@@ -80,8 +80,9 @@ behind a worker that died behind the start, and a script named through a shell, 
 `sh apply.sh`, counts as started once the shell starts. Every write of an update runs in an
 activity, and the engine tries each activity again with no count of attempts, 1 second behind
 the first try and twice as long behind each later one, up to 30 seconds, until the deadline that
-bounds it: the resolution of an address until the request's deadline; the owner's instruction
-until the duty's deadline; the successor's, the application
+bounds it: the resolution of an address until the request's deadline; an instruction until the
+duty's deadline while that deadline would hand the duty to the successor, and any other until the
+request's; the application
 and the verification until the request's; the reply, whose equal retry counts as written, with
 no bound. The engine counts a deadline's timeout from the worker's completion of the task that
 schedules the activity: a few milliseconds behind the task's start, up to the workflow task's
@@ -95,7 +96,7 @@ hangs with no evidence is stopped at its 60 seconds and run again until the requ
 same at every attempt: a request that the reader refuses; an entry at a publication's name
 other than its own (at the result's path anything readable but its own equal result, another
 request's result among it; at an instruction's name other bytes, a link or a directory); a link
-where the runtime expects its directory; a name neither the owner's nor the successor's; a
+where the runtime expects its directory; a holders file that names no holder of the address; a
 program that does not stand or may not be run, with its reason in the attempt's `output.log`;
 and an applier that started and did not pass, which fails the update at `application`, also
 where it passed and a sync of its evidence failed. A verifier that ends above status 0 with
@@ -103,7 +104,7 @@ evidence judges no, and the verification fails at its third judged no: the runne
 run's exit code to `status` beside its evidence, and a run that passed, also one whose
 completion never reached the engine, and a run stopped at its limit, which has no `status`,
 count for nothing. Where the engine ends a stage's tries at its deadline, the deadline's timer ends the stage,
-so no refused write ends a stage early, and an owner's instruction refused to the duty's deadline
+so no refused write ends a stage early, and a holder's instruction refused to the duty's deadline
 hands the duty to the successor. The worker kills the process group of an applier or a verifier
 that reaches its 60 seconds, so a hung script holds the worker no longer; an applier stopped
 there can leave the target changed in part, and a process that left the script's group runs on.
@@ -221,7 +222,7 @@ delivered answer or transfer, or a laid instruction, completes nothing by itself
 instruction is laid for whoever holds the duty, also a name the request does not hold; a laying
 replaces a standing file only where its bytes are exactly this request's own instruction for that
 holder at a lower version, and is refused by any other, one of a higher version among them; one
-that fails to its attempts' end fails the update at once at `assignment`. A workflow
+that ends for good, as at such a refusal, fails the update at once at `assignment`. A workflow
 task reads, in this order, the request's deadline and a handoff that is due, both by the task's
 time, then its answers, its transfers, and last the ends of what the update waits for; an end of
 something the record no longer names counts for nothing. The target holds no version, so an

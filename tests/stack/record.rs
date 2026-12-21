@@ -273,9 +273,9 @@ printf '# Application\\n\\nLeft the target.\\n' >\"$2\"
 ! grep -q '^- request: failed-apply$' \"$1\"
 ";
 
-/// Two failed ends and two reads with no record, on one worker. A verification that fails to its
-/// attempts' end: the record behind the result holds the result as the file holds it, and on the
-/// verification's entry the last attempt's evidence, which stands, and the revision that
+/// Two failed ends and two reads with no record, on one worker. A verification that fails at its
+/// third judged no: the record behind the result holds the result as the file holds it, and on the
+/// verification's entry the last judged run's evidence, which stands, and the revision that
 /// evidence states, the dashboard's SHA-256, which is `target_revision`; the failure carries
 /// that revision with `absent`. An application that fails behind its evidence: its one entry
 /// holds that evidence, and the result names none. Then `record` for an id the server does not

@@ -805,7 +805,7 @@ impl Case {
     }
 }
 
-/// The duty's timer fires and the laying of the owner's instruction fails to its attempts' end,
+/// The duty's timer fires and the laying of the owner's instruction fails for good,
 /// a directory standing at its name, while no worker takes workflow tasks, and the next one takes
 /// both in one task. The task reads the duty's deadline ahead of its ends: the duty goes to the
 /// successor under version 2, the failed laying is the end of an action the record no longer
