@@ -654,6 +654,47 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     left_nothing("built", &run, 3);
 }
 
+/// D1: the stage works in the cache's directory under a lock. The test holds that lock, by
+/// flock(2) as the program `flock` takes it, so this case runs the host's `flock` and no
+/// stand-in. Rejects a stage that takes no lock, which lays and builds beside the holder.
+#[test]
+fn the_earlier_build_waits_for_the_lock_of_the_caches_directory() {
+    let world = world("locked");
+    fs::remove_file(world.dir.join("bin/flock")).expect("no stand-in of flock");
+    fs::write(
+        world.dir.join("commits"),
+        format!("HEAD^1 {FIRST_PARENT}\n"),
+    )
+    .expect("the commits");
+    let lock = File::create(world.dir.join("cache/replay.lock")).expect("the lock's file");
+    lock.lock().expect("the lock");
+    let mut command = world.start("locked", false);
+    let read = |name| fs::read_to_string(world.dir.join(name)).unwrap_or_default();
+    // The command ends, or is killed, where it does not wait: the world's end follows either way.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !read("output").contains("check.sh: the earlier build waits for the lock of ")
+        && command.try_wait().expect("the command's state").is_none()
+    {
+        if Instant::now() > deadline {
+            let _ = command.kill();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (waits, built) = (read("output"), read("calls").contains("cargo build"));
+    let made = world.dir.join("cache/replay").exists();
+    lock.unlock().expect("the lock's release");
+    let run = world.end(command);
+    assert!(
+        waits.contains("check.sh: the earlier build waits for the lock of "),
+        "the command did not wait for the lock: {}",
+        run.output
+    );
+    assert!(!built && !made, "the stage worked while the lock was held");
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    assert!(run.calls.contains("cargo build"), "{}", run.calls);
+    left_nothing("locked", &run, 3);
+}
+
 #[test]
 fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
     // The case, its status, the end of its line (PORT stands for the taken port and SHARE for the

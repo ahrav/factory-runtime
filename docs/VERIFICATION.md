@@ -28,7 +28,11 @@ Plain `cargo test` holds the stage on stand-ins of `git` and `cargo`
 directory, of the program built from the tree of the first parent, the same program where the
 build is kept, and the variable's commit's program behind another commit's build, from that
 commit's tree alone; a commit with no worker's program fails the command and leaves no id and no
-program, and the next commit is built anew.
+program, and the next commit is built anew. One more test holds the cache's lock itself and
+shows the stage waiting for it with no directory made and nothing built; it runs the host's
+`flock`. What only a real build shows stays with the runs of a pull request's body: cargo's
+clean of the package's artifacts and the laid files' times, either of which alone keeps another
+commit's artifacts from reading fresh, and a file system mounted below the tree.
 
 The case, `replay::an_update_ends_under_the_other_build_with_its_history_replayed` in
 `tests/stack/replay.rs`, runs one schedule in four runs side by side, each in a namespace and a
