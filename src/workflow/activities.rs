@@ -589,7 +589,8 @@ mod tests {
     /// Each entry that a laying, a stage and a reply create for a request takes the request
     /// file's access bits, each row by hand: a file at 640 gives files of 640 and directories of
     /// 750, one at 266, which its owner does not read, so that its open is refused and its bytes
-    /// are not compared, gives 600 and 700, one at 751 gives files of 640, with no execute bit,
+    /// are not compared, gives 600 and 700 (a row passed over for a user whom no mode keeps from
+    /// the file, whose open is not refused), one at 751 gives files of 640, with no execute bit,
     /// and directories of 751, one at 400 gives 400 under 700, and one that is gone at the
     /// creation, or whose path names a directory by then, gives 600 and 700; each less the bits
     /// the umask masks, which a directory made at 777 shows, and the modes handed to the create
@@ -630,10 +631,17 @@ mod tests {
                 bits => fs::set_permissions(&file, fs::Permissions::from_mode(bits)).unwrap(),
             }
             if bits == 0o266 {
-                let denied = fs::File::open(&file).map_err(|e| e.kind()).err();
+                // A user whom no mode keeps from a file, root among them, opens it.
+                let Err(denied) = fs::File::open(&file) else {
+                    eprintln!(
+                        "a file at 266 opens for this user, so no open is refused: row passed over"
+                    );
+                    fs::remove_dir_all(&dir).unwrap();
+                    continue;
+                };
                 assert_eq!(
-                    denied,
-                    Some(std::io::ErrorKind::PermissionDenied),
+                    denied.kind(),
+                    std::io::ErrorKind::PermissionDenied,
                     "266: the open"
                 );
             }
