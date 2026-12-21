@@ -1048,6 +1048,24 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A link at `holds` beside the result ends the take of a laying or an application and the
+    /// reply at once, and nothing is laid through it. Rejects an activity that follows the link.
+    #[test]
+    fn a_holds_directory_that_is_a_link_ends_the_take_and_the_reply() {
+        let dir = hold_dir("holds-link");
+        fs::create_dir(dir.join("elsewhere")).unwrap();
+        let request = request_in(&dir, "result.json");
+        std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("holds")).unwrap();
+        let ends = [take_path(&request), replied(&request, &completed())];
+        let laid = fs::read_dir(dir.join("elsewhere")).unwrap().count();
+        fs::remove_dir_all(&dir).unwrap();
+        for end in ends {
+            let refused = format!("{:?}", end.expect_err("a link at holds"));
+            assert!(refused.contains("is a link"), "{refused}");
+        }
+        assert_eq!(laid, 0, "an activity laid a file through the link");
+    }
+
     /// The message of a failed run, which the engine keeps in the update's history, holds the
     /// run's end and the path of the attempt's `output.log`, and no line of the command's output,
     /// which stands in that log; behind an evidence sync that failed it holds the same, with the
