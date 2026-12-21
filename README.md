@@ -94,8 +94,9 @@ searchable by the user that runs `request`. `request` also refuses an entry of a
 stands at the request's `result` path, so a rerun in the directory of an earlier run takes, beside
 the new id, another `result`, or the earlier result moved away.
 
-The example's applier takes no lock: it checks the dashboard and appends its line in two steps,
-and a lock between two updates of one dashboard is still owed.
+The example's applier holds an exclusive `flock` of `dashboard.lock` beside the dashboard over
+its check and its write, as "The authority version and the transfer" says, so two updates of one
+dashboard at once each add their line.
 
 Each worker of a namespace runs updates that any client of the namespace starts, with the
 worker's own

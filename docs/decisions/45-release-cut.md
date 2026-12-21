@@ -8,8 +8,7 @@ summed without its debug sections and its build id. A reader's build by that lin
 record's platform with its two compilers, has the record's sum. The manifest's `build.sha256`
 stays the sum of `Cargo.lock`, an input of the build. The contract's fixtures under
 `docs/contract/v0` hold refusals of the two readers by their fields, four repeated fields among
-them; part 9 of the contract names the refusals that no test holds. The example's applier checks
-a copy of the dashboard for a NUL byte, read once.
+them; part 9 of the contract names the refusals that no test holds.
 
 **Reason:** the binary holds the paths of its tree, of its cargo home and of its target
 directory, and the documented line named the target directory anew at every run, so no two
@@ -21,8 +20,6 @@ compilers the record names. As an outside reader measured at
 told a right reader from 37 of 87 wrong readers with one rule broken, and with the 49 added files
 from 84 of 87; at this change's head the same script, whose reader is older than the address,
 kills 30 of the result reader's 32 mutants.
-The applier's two reads of the dashboard made a line that another update appended between them
-fail that update at `application`.
 
 **What would change it:** a pin of the C toolchain in the tree, which would let the record leave
 `cc --version` out; a build that holds no path, which would let the sum be of the binary as it

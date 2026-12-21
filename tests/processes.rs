@@ -676,9 +676,9 @@ fn a_line_another_writer_appends_during_an_application_stands() {
 }
 
 /// Appliers of many requests at once on one dashboard each add their line: none fails and every
-/// line stands. Rejects a check for a NUL byte that reads the dashboard twice, which takes a line
-/// that another applier appends between the two reads for a NUL byte and fails its application:
-/// of 100 appliers 32 at a time on one dashboard, 22 to 38 ended so in each of 10 runs.
+/// line stands. Rejects an applier that takes no lock, whose rename drops a line that another
+/// applier wrote between its read of the dashboard and its rename: with the example's applier
+/// and its `flock` taken out, the case failed in each of 10 runs.
 #[test]
 fn appliers_at_once_on_one_dashboard_each_add_their_line() {
     let (dir, _) = shipped_request();
