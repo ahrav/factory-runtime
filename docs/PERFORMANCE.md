@@ -55,6 +55,7 @@ or sets another.
 - The owner's answer in `load`: 100 ms behind its instruction's appearance.
 - The runs of a report, `--runs`: 5 runs, also the fewest an arm that a comparison judges.
 - The bound on a late send: 100 ms behind its moment.
+- The bound on the clocks' drift: 5 ms between two readings of the watch, 100 ms apart.
 - The grace of the wait for results: 60 seconds behind the latest request deadline a run started.
 - The idle window, `--seconds` of `idle`: 60 seconds from the instruction's appearance.
 - The recovery's rate, `--rate` of `recovery`: 8 updates a second.
@@ -86,13 +87,21 @@ accepted request is the workflow's start event, and the queue delay ends at its 
 workflow task. The end-to-end latency ends at the completion of the reply, the activity that
 writes the result file, as the history records it, a moment at or behind the result file's
 appearance. A run takes the median and the p95 of each over every update it started, by
-nearest rank: the ⌈p·n/100⌉-th smallest.
+nearest rank: the ⌈p·n/100⌉-th smallest. A result's time is its appearance at its name, the
+runtime's link of it into place, read as the file's change time, as an instruction's is; it
+must stand at or behind its update's acceptance and at or ahead of its reply's completion, and
+no pair of an update's times may stand reversed, else the run is invalid.
+
+The server's stamps, the files' times and the moments of the schedule and of the kill are all
+read on the host's wall clock. A watch reads that clock against the monotonic clock every
+100 ms, from the run's start to its line, and a drift between two readings of more than 5 ms,
+as a step of the wall clock or a suspend of the host gives, makes the run invalid.
 
 Every update started is counted once: `completed` behind a passed verification, `timed out`
-where its `failed` result was written at or behind its request's deadline counted from its
+where its `failed` result appeared at or behind its request's deadline counted from its
 acceptance, and `failed` for any other `failed` result. A run waits until every update it
 started has its result, and no longer than the grace. Verified completions a second, a figure
-of `load` and of `recovery`, are the `completed` updates whose result was written inside the
+of `load` and of `recovery`, are the `completed` updates whose result appeared inside the
 arrival window, over that window's length; `idle` has no arrival window.
 
 Correctness is read from the files behind each run: every update started has its one result,

@@ -32,6 +32,9 @@ pub const RECOVERY_SECONDS: u64 = 10;
 pub const RECOVERY_ANSWER_MS: u64 = 1_000;
 /// The threshold of a comparison, as a share of the base arm's median.
 pub const THRESHOLD: f64 = 0.1;
+/// How far the wall clock may run apart from the monotonic clock between two readings of the
+/// two, one behind the other, before a run is invalid.
+pub const CLOCK_MS: u64 = 5;
 
 /// The groups whose CPU time and memory a run reads, in the order of every reading.
 pub const GROUPS: [&str; 3] = ["worker", "server", "database"];
@@ -69,6 +72,16 @@ pub fn first_late(
         .zip(sent)
         .position(|(k, at)| late(send_at(k, interval), *at, bound))?;
     Some((found, sent[found] - send_at(found as u64, interval)))
+}
+
+/// How far the wall clock ran apart from the monotonic clock between two readings of both: its
+/// advance from `wall_from` to `wall_to` against the monotonic clock's `monotonic`, either way, a
+/// wall clock that went back counted with the whole of its way back.
+pub fn drift(monotonic: Duration, wall_from: SystemTime, wall_to: SystemTime) -> Duration {
+    match wall_to.duration_since(wall_from) {
+        Ok(wall) => wall.abs_diff(monotonic),
+        Err(back) => back.duration() + monotonic,
+    }
 }
 
 /// How an update ended, as a report counts it.

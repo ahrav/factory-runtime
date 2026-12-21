@@ -27,7 +27,9 @@ use temporalio_common::ActivityDefinition;
 
 use crate::meter::{children, stat, Meter, Stack};
 use crate::record::{line, oracle, Fault, Kind, Run, Times, Update, Window};
-use crate::rules::{first_late, send_at, GRACE_SECONDS, GROUPS, LATE_MS, LOAD_ANSWER_MS};
+use crate::rules::{
+    drift, first_late, send_at, CLOCK_MS, GRACE_SECONDS, GROUPS, LATE_MS, LOAD_ANSWER_MS,
+};
 
 /// How often the owner, the waits and the reading of a history look again.
 const POLL: Duration = Duration::from_millis(10);
@@ -313,6 +315,83 @@ impl Drop for Owner {
     }
 }
 
+/// How often the watch of the clocks reads them.
+const CLOCK_LOOK: Duration = Duration::from_millis(100);
+
+/// The host's two clocks read as a pair: the wall clock read between two readings of the
+/// monotonic clock no more than a millisecond apart, so the pair stands for one moment.
+pub fn clocks() -> (Instant, SystemTime) {
+    loop {
+        let (before, wall, after) = (Instant::now(), SystemTime::now(), Instant::now());
+        if after.duration_since(before) <= Duration::from_millis(1) {
+            return (before, wall);
+        }
+    }
+}
+
+/// A watch of the host's clocks over a run. Every time a run reads is on the wall clock: the
+/// server's stamps, the files' times, and the schedule's and the kill's moments, so a step of
+/// it, or a suspend of the host, which the monotonic clock does not take, moves those times
+/// against one another. A thread of its own reads the clocks by `read` each [`CLOCK_LOOK`] and
+/// keeps the greatest drift between two readings one behind the other, by [`drift`].
+pub struct Clocks {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<Duration>>,
+}
+
+impl Clocks {
+    pub fn watch(mut read: impl FnMut() -> (Instant, SystemTime) + Send + 'static) -> Clocks {
+        let stop: Arc<AtomicBool> = Arc::default();
+        let stopped = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let (mut last, mut worst) = (read(), Duration::ZERO);
+            loop {
+                let stopping = stopped.load(Ordering::SeqCst);
+                let now = read();
+                let monotonic = now.0.saturating_duration_since(last.0);
+                worst = worst.max(drift(monotonic, last.1, now.1));
+                last = now;
+                if stopping {
+                    return worst;
+                }
+                std::thread::park_timeout(CLOCK_LOOK);
+            }
+        });
+        Clocks {
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    /// Ends the watch with a last reading: a fault where the clocks drifted apart by more than
+    /// [`CLOCK_MS`] between two readings.
+    pub fn check(mut self) -> Result<(), Fault> {
+        self.stop.store(true, Ordering::SeqCst);
+        let thread = self.thread.take().expect("the watch's thread");
+        thread.thread().unpark();
+        let worst = thread
+            .join()
+            .map_err(|_| Fault("the watch of the clocks ended".into()))?;
+        if worst > Duration::from_millis(CLOCK_MS) {
+            return Err(Fault(format!(
+                "the host's wall clock moved {} ms apart from its monotonic clock, past the bound \
+                 of {CLOCK_MS} ms; the run is invalid",
+                worst.as_millis()
+            )));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Clocks {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = &self.thread {
+            thread.thread().unpark();
+        }
+    }
+}
+
 /// An update laid ahead of its send: the instruction of its owner and of its successor, the
 /// answer's delay, the update as a line counts it, and its request.
 struct Prepared {
@@ -330,6 +409,7 @@ pub struct Driver {
     client: Client,
     namespace: String,
     example: PathBuf,
+    clocks: Option<Clocks>,
     work: Workdir,
 }
 
@@ -372,6 +452,7 @@ impl Driver {
             work: Workdir::new(&namespace)?,
             namespace,
             example,
+            clocks: Some(Clocks::watch(clocks)),
         };
         for script in ["apply.sh", "verify.sh"] {
             let copied = fs::copy(driver.example.join(script), driver.work.0.join(script));
@@ -408,6 +489,12 @@ impl Driver {
 
     fn worker_pid(&self) -> u32 {
         self.worker.as_ref().expect("the run's worker").id()
+    }
+
+    /// Ends the watch of the clocks, kept from the driver's start: a fault where they drifted
+    /// apart over the run.
+    fn clocks_held(&mut self) -> Result<(), Fault> {
+        self.clocks.take().map_or(Ok(()), Clocks::check)
     }
 
     /// Lays the update `id`: a directory of its own with the example's request, with the id and
@@ -455,6 +542,7 @@ impl Driver {
                 line: format!("- {} (request {id})", request.change()),
                 deadline: Duration::from_secs(request.deadline_seconds()),
                 times: None,
+                appeared: None,
             },
             request,
         })
@@ -562,6 +650,7 @@ impl Driver {
                         )));
                     }
                     update.times = times;
+                    update.appeared = appeared(&update.result).ok();
                     break;
                 }
                 tokio::time::sleep(POLL).await;
@@ -579,7 +668,7 @@ impl Driver {
         let until = last_wait(std::slice::from_ref(&warm));
         self.wait(std::slice::from_ref(&warm.update), until).await?;
         match oracle(std::slice::from_ref(&warm.update))?.first() {
-            Some((Outcome::Completed, _)) => Ok(()),
+            Some(Outcome::Completed) => Ok(()),
             _ => Err(Fault("update warm: it did not complete".into())),
         }
     }
@@ -624,7 +713,7 @@ async fn start_one(client: Client, request: Request) -> Result<(), Fault> {
 /// The moment a file of the runtime appeared at its name: the runtime lays it under another name,
 /// syncs it and links it into place, and the link sets the inode's change time, where the file's
 /// modification time stands at its writing ahead of the sync.
-fn appeared(path: &Path) -> std::io::Result<SystemTime> {
+pub fn appeared(path: &Path) -> std::io::Result<SystemTime> {
     use std::os::unix::fs::MetadataExt;
     let metadata = fs::metadata(path)?;
     let nanos = u32::try_from(metadata.ctime_nsec()).unwrap_or(0);
@@ -758,6 +847,7 @@ pub async fn load(
             figures.insert(format!("{group}_peak_mib"), json!(peak[at]));
         }
     }
+    driver.clocks_held()?;
     line(&Run {
         parameters,
         kind: Kind::Load(window),
@@ -808,6 +898,7 @@ pub async fn idle(
         figures.insert(format!("{group}_idle_cpu_s"), json!(cpu_ms[at] / 1e3));
         figures.insert(format!("{group}_peak_mib"), json!(peak[at]));
     }
+    driver.clocks_held()?;
     line(&Run {
         parameters,
         kind: Kind::Idle,
@@ -894,6 +985,7 @@ pub async fn recovery(
         }
     }
     driver.histories(&mut updates, until).await?;
+    driver.clocks_held()?;
     line(&Run {
         parameters,
         kind: Kind::Recovery { window, kill, open },

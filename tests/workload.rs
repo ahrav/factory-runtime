@@ -70,26 +70,25 @@ fn update(dir: &TempDir, id: &str, outcome: Option<Outcome>, held: usize) -> Upd
         line,
         deadline: Duration::from_secs(120),
         times: None,
+        appeared: outcome.map(|_| SystemTime::now()),
     }
 }
 
-/// The moment the result of `update` was written.
+/// The moment the result of `update` appeared.
 fn written(update: &Update) -> SystemTime {
-    fs::metadata(&update.result)
-        .and_then(|m| m.modified())
-        .expect("the result's time")
+    update.appeared.expect("the result's time")
 }
 
-/// Times whose acceptance stands `accepted_ago` ahead of the result's writing, with the first
-/// workflow task and the reply `queue_ms` and `latency_ms` behind the acceptance, and a second
-/// task a millisecond ahead of the reply.
-fn times(update: &Update, accepted_ago: Duration, queue_ms: u64, latency_ms: u64) -> Times {
-    let accepted = written(update) - accepted_ago;
+/// Times whose acceptance stands `latency_ms` ahead of the result's appearance, with the first
+/// workflow task `queue_ms` behind the acceptance, a second task a millisecond ahead of the
+/// reply, and the reply's completion at the result's appearance.
+fn times(update: &Update, queue_ms: u64, latency_ms: u64) -> Times {
     let ms = Duration::from_millis;
+    let accepted = written(update) - ms(latency_ms);
     Times {
         accepted,
         tasks: vec![accepted + ms(queue_ms), accepted + ms(latency_ms - 1)],
-        replied: Some(accepted + ms(latency_ms)),
+        replied: Some(written(update)),
     }
 }
 
@@ -107,11 +106,11 @@ fn load_run(updates: Vec<Update>, start: SystemTime, end: SystemTime) -> Run {
 
 /// A run of four updates, three completed with their lines once and one failed at its
 /// deadline, makes the line of the figures worked by hand: queue delays of 10, 20, 30 and 40 ms
-/// and latencies of 100 to 400 ms give a median at rank 2 of 4 and a p95 at rank 4; two
-/// completions written inside a window of 20 seconds, the third behind it, give 0.1 a second;
-/// 300 ms of the worker's CPU over three completed updates give 100 ms each. Rejects a latency
-/// over completed updates alone, whose p95 would read 300 ms, and a rate that counts the
-/// completion behind the window, which would read 0.15.
+/// and latencies of 100, 200 and 300 ms and 121 s give a median at rank 2 of 4 and a p95 at rank
+/// 4; two completions that appeared inside a window of 20 seconds, the third behind it, give
+/// 0.1 a second; 300 ms of the worker's CPU over three completed updates give 100 ms each.
+/// Rejects a latency over completed updates alone, whose p95 would read 300 ms, and a rate that
+/// counts the completion behind the window, which would read 0.15.
 #[test]
 fn a_correct_run_makes_its_line_with_the_figures_worked_by_hand() {
     let dir = TempDir::new();
@@ -121,17 +120,14 @@ fn a_correct_run_makes_its_line_with_the_figures_worked_by_hand() {
         update(&dir, "u-3", Some(Outcome::Completed), 1),
         update(&dir, "u-4", Some(Outcome::Failed(Stage::Assignment)), 0),
     ];
-    for (n, update) in (1..).zip(updates.iter_mut()) {
-        // The failed one was written 121 seconds behind its acceptance, past its deadline.
-        let ago = Duration::from_secs(if n == 4 { 121 } else { 1 });
-        update.times = Some(times(update, ago, 10 * n, 100 * n));
-    }
     let start = written(&updates[0]) - Duration::from_secs(10);
     let end = start + Duration::from_secs(20);
-    let behind = fs::File::options().write(true).open(&updates[2].result);
-    behind
-        .and_then(|file| file.set_modified(end + Duration::from_secs(1)))
-        .expect("move the third result behind the window");
+    updates[2].appeared = Some(end + Duration::from_secs(1));
+    for (n, update) in (1..).zip(updates.iter_mut()) {
+        // The failed one appeared 121 seconds behind its acceptance, past its deadline.
+        let latency = if n == 4 { 121_000 } else { 100 * n };
+        update.times = Some(times(update, 10 * n, latency));
+    }
     let line = line(&load_run(updates, start, end)).expect("a correct run has a line");
     let line: Value = serde_json::from_str(&line).expect("the line is JSON");
     assert_eq!(line["workload"], rules::WORKLOAD);
@@ -144,7 +140,7 @@ fn a_correct_run_makes_its_line_with_the_figures_worked_by_hand() {
     assert_eq!(figure("queue_delay_median_ms"), 20.0);
     assert_eq!(figure("queue_delay_p95_ms"), 40.0);
     assert_eq!(figure("latency_median_ms"), 200.0);
-    assert_eq!(figure("latency_p95_ms"), 400.0);
+    assert_eq!(figure("latency_p95_ms"), 121_000.0);
     assert_eq!(figure("verified_per_second"), 0.1);
     assert_eq!(figure("worker_cpu_per_completion_ms"), 100.0);
     // Every name the line holds stands in the report's table.
@@ -168,7 +164,7 @@ fn the_p95_of_twenty_updates_is_the_nineteenth_smallest() {
         .collect();
     // The slowest update stands first, so no figure rests on the updates' order.
     for (n, update) in (1..=20).rev().zip(updates.iter_mut()) {
-        update.times = Some(times(update, Duration::from_secs(1), n, 10 * n));
+        update.times = Some(times(update, n, 10 * n));
     }
     let now = SystemTime::now();
     let line = line(&load_run(updates, now, now + Duration::from_secs(1)));
@@ -193,6 +189,7 @@ fn faulted(outcome: Option<Outcome>, held: usize) -> Fault {
     let mut updates = vec![good, bad];
     let now = SystemTime::now();
     for update in &mut updates {
+        update.appeared = update.appeared.map(|_| now);
         update.times = Some(Times {
             accepted: now,
             tasks: vec![now],
@@ -235,7 +232,7 @@ fn a_completed_update_with_no_reply_in_its_history_is_a_fault_and_no_figure() {
         update(&dir, "u-2", Some(Outcome::Completed), 1),
     ];
     for update in &mut updates {
-        update.times = Some(times(update, Duration::from_secs(1), 10, 100));
+        update.times = Some(times(update, 10, 100));
     }
     updates[1].times.as_mut().expect("times").replied = None;
     let now = SystemTime::now();
@@ -283,16 +280,17 @@ fn a_failed_updates_target_is_asked_nothing() {
             held,
         );
         let ended = record::oracle(&[failed]).expect("no fault");
-        assert_eq!(ended[0].0, Outcome::Failed(Stage::Verification));
+        assert_eq!(ended[0], Outcome::Failed(Stage::Verification));
     }
 }
 
 /// A recovery run reads the times worked by hand from the kill. Two updates stand open: one
 /// with tasks a second ahead of the kill and 2 seconds behind it and its result half a second
 /// behind, the other with a task 3 seconds behind the kill and its result 1.5 seconds behind.
-/// They give 2 s to the first task behind the kill, 1.5 s to the last result, and no completion
-/// inside an arrival window that ends at the kill. A third update, closed ahead of the kill, has
-/// its closing task a second behind the kill. Rejects a first task taken over every task, which
+/// They give 2 s to the first task behind the kill and 1.5 s to the last result. A third update,
+/// closed ahead of the kill with its result a second ahead of it, has its closing task a second
+/// behind the kill, and is the one completion inside an arrival window of 10 seconds that ends
+/// at the kill: 0.1 a second. Rejects a first task taken over every task, which
 /// reads 0, over every update, which reads 1, the latest task in place of the first, which
 /// reads 3, and the first result in place of the last, which reads 0.5. A run with none open is
 /// invalid, and an open update that failed is a fault.
@@ -308,20 +306,18 @@ fn a_recovery_reads_its_times_from_the_kill_and_needs_its_open_updates_completed
         replied: Some(written(&done)),
     });
     let mut later = update(&dir, "u-2", Some(Outcome::Completed), 1);
-    let moved = fs::File::options().write(true).open(&later.result);
-    moved
-        .and_then(|file| file.set_modified(kill + Duration::from_millis(1_500)))
-        .expect("move the second result");
+    later.appeared = Some(kill + Duration::from_millis(1_500));
     later.times = Some(Times {
         accepted: kill - s(1),
         tasks: vec![kill + s(3)],
         replied: Some(written(&later)),
     });
     let mut failed = update(&dir, "u-3", Some(Outcome::Failed(Stage::Application)), 0);
-    failed.times = Some(times(&failed, s(1), 10, 100));
+    failed.times = Some(times(&failed, 10, 100));
     // An update that was not open at the kill: its closing task behind the kill is no task of
     // the recovery.
     let mut closed = update(&dir, "u-4", Some(Outcome::Completed), 1);
+    closed.appeared = Some(kill - s(1));
     closed.times = Some(Times {
         accepted: kill - s(3),
         tasks: vec![kill - s(2), kill + s(1)],
@@ -344,7 +340,7 @@ fn a_recovery_reads_its_times_from_the_kill_and_needs_its_open_updates_completed
     let figure = |name: &str| line["figures"][name].as_f64().expect(name);
     assert!((figure("recovery_first_task_s") - 2.0).abs() < 1e-9);
     assert!((figure("recovery_last_result_s") - 1.5).abs() < 1e-9);
-    assert_eq!(figure("verified_per_second"), 0.0);
+    assert_eq!(figure("verified_per_second"), 0.1);
     assert_eq!(
         record::line(&run(vec![done], vec![]))
             .expect_err("none open")
@@ -356,6 +352,111 @@ fn a_recovery_reads_its_times_from_the_kill_and_needs_its_open_updates_completed
             .expect_err("open and failed")
             .0,
         "update u-3: open at the kill, it did not end completed"
+    );
+}
+
+/// A result whose time stands ahead of its update's acceptance, or behind its reply's completion,
+/// leaves the run with no figure, as a step of the wall clock between the two sets it; so does a
+/// pair of times the clocks reversed, as a first task ahead of the acceptance, where the line
+/// would read a delay of 0. A result at its reply's completion, as the reply links it ahead of
+/// its end, has its figures. Rejects a line that takes the result's time unchecked against its
+/// history, and one that reads a reversed pair as 0.
+#[test]
+fn a_result_or_a_task_out_of_its_historys_order_is_a_fault_and_no_figure() {
+    let dir = TempDir::new();
+    let mut one = update(&dir, "u-1", Some(Outcome::Completed), 1);
+    one.times = Some(times(&one, 10, 100));
+    let now = written(&one);
+    let run = |one: &Update| {
+        line(&load_run(
+            vec![one.clone()],
+            now,
+            now + Duration::from_secs(1),
+        ))
+    };
+    assert!(run(&one).is_ok(), "a result at its reply");
+    let outside =
+        "update u-1: its result appeared outside its history, ahead of its acceptance or \
+                   behind its reply";
+    for moved in [now - Duration::from_secs(1), now + Duration::from_millis(1)] {
+        let mut moved_one = one.clone();
+        moved_one.appeared = Some(moved);
+        assert_eq!(run(&moved_one).expect_err("out of its history").0, outside);
+    }
+    let mut reversed = one.clone();
+    let accepted = reversed.times.as_ref().expect("times").accepted;
+    reversed.times.as_mut().expect("times").tasks[0] = accepted - Duration::from_millis(1);
+    let fault = run(&reversed).expect_err("a task ahead of its acceptance");
+    assert_eq!(fault.0, "update u-1: its times stand reversed");
+}
+
+/// A file's appearance at its name is read from its change time, which its link into place sets,
+/// and not from its modification time, which stands at its writing ahead of its sync and its
+/// link: a file whose modification time is set an hour back appeared at or behind the moment
+/// the test took ahead of its writing. Rejects a reading of the modification time.
+#[test]
+fn a_files_appearance_is_its_change_time_and_not_its_modification_time() {
+    let dir = TempDir::new();
+    let ahead = SystemTime::now() - Duration::from_secs(1);
+    let path = dir.write("result.json", "{}");
+    let file = fs::File::options()
+        .write(true)
+        .open(&path)
+        .expect("the file");
+    file.set_modified(ahead - Duration::from_secs(3_600))
+        .expect("its modification time");
+    let appeared = drive::appeared(&path).expect("its appearance");
+    assert!(appeared >= ahead, "{appeared:?} stands ahead of {ahead:?}");
+}
+
+/// The drift of the wall clock from the monotonic clock between two readings, by values worked
+/// by hand: a wall clock that went 1 s while the monotonic clock went 1 s drifted none, one that
+/// went 1.5 s drifted 0.5 s, one that went 0.5 s drifted 0.5 s, and one that went 0.2 s back
+/// drifted 1.2 s. Rejects a drift that takes a wall clock gone back as gone none.
+#[test]
+fn the_wall_clocks_drift_is_read_against_the_monotonic_clock_either_way() {
+    let (s, ms) = (Duration::from_secs, Duration::from_millis);
+    let at = SystemTime::UNIX_EPOCH + s(1_000);
+    assert_eq!(rules::drift(s(1), at, at + s(1)), Duration::ZERO);
+    assert_eq!(rules::drift(s(1), at, at + ms(1_500)), ms(500));
+    assert_eq!(rules::drift(s(1), at, at + ms(500)), ms(500));
+    assert_eq!(rules::drift(s(1), at, at - ms(200)), ms(1_200));
+}
+
+/// The watch of the clocks, on a made clock, finds a step of the wall clock of a second between
+/// two readings and leaves the run with no figure, where a made clock whose two halves go
+/// together passes. Rejects a watch that compares the clocks over the whole run alone, which a
+/// step and its way back pass.
+#[test]
+fn a_step_of_the_wall_clock_over_a_run_leaves_it_with_no_figure() {
+    use std::time::Instant;
+    // A made clock that goes 100 ms a reading on both halves, its wall clock stepped a second
+    // forward at the third reading and back at the sixth where `step` is set.
+    let made = |step: bool| {
+        let (start, wall) = (
+            Instant::now(),
+            SystemTime::UNIX_EPOCH + Duration::from_secs(1_000),
+        );
+        let mut readings = 0u32;
+        move || {
+            readings += 1;
+            let gone = Duration::from_millis(100) * readings;
+            let stepped = step && (3..6).contains(&readings);
+            let wall = wall + gone + Duration::from_secs(u64::from(stepped));
+            (start + gone, wall)
+        }
+    };
+    let watch = drive::Clocks::watch(made(false));
+    std::thread::sleep(Duration::from_millis(350));
+    assert_eq!(watch.check(), Ok(()));
+    let watch = drive::Clocks::watch(made(true));
+    std::thread::sleep(Duration::from_millis(750));
+    let fault = watch.check().expect_err("a step");
+    assert!(
+        fault
+            .0
+            .starts_with("the host's wall clock moved 1000 ms apart"),
+        "{fault}"
     );
 }
 
@@ -1486,6 +1587,10 @@ fn the_definitions_state_the_programs_defaults() {
         ),
         ("The runs", format!("{} runs", rules::RUNS)),
         ("The bound on a late send", format!("{} ms", rules::LATE_MS)),
+        (
+            "The bound on the clocks' drift",
+            format!("{} ms", rules::CLOCK_MS),
+        ),
         ("The grace", format!("{} seconds", rules::GRACE_SECONDS)),
         (
             "The idle window",

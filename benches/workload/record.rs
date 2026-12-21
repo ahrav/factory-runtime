@@ -33,7 +33,8 @@ pub struct Times {
 }
 
 /// One update of a run: its id, its result file, its target file, the line its change adds, its
-/// request's deadline and its times.
+/// request's deadline, its times, and the moment its result appeared at its name, which the
+/// runtime links into place: the file's change time, read behind the run's wait.
 #[derive(Clone, Debug)]
 pub struct Update {
     pub id: String,
@@ -42,6 +43,7 @@ pub struct Update {
     pub line: String,
     pub deadline: Duration,
     pub times: Option<Times>,
+    pub appeared: Option<SystemTime>,
 }
 
 /// The arrival window of a run.
@@ -89,18 +91,19 @@ pub struct Run {
     pub figures: Map<String, Value>,
 }
 
-/// An update's times as the line reads them, its reply recorded.
+/// An update's times as the line reads them, its reply recorded, with its result's appearance.
 struct Read<'a> {
     accepted: SystemTime,
     first_task: SystemTime,
     replied: SystemTime,
+    appeared: SystemTime,
     tasks: &'a [SystemTime],
 }
 
-/// How each update ended, by the files, with its result's time: every update started has its
-/// one result, naming its request, and every `completed` one has its line exactly once in its
-/// target. A failed or timed-out update's target is asked nothing.
-pub fn oracle(updates: &[Update]) -> Result<Vec<(Outcome, SystemTime)>, Fault> {
+/// How each update ended, by the files: every update started has its one result, naming its
+/// request, and every `completed` one has its line exactly once in its target. A failed or
+/// timed-out update's target is asked nothing.
+pub fn oracle(updates: &[Update]) -> Result<Vec<Outcome>, Fault> {
     updates
         .iter()
         .map(|update| {
@@ -114,9 +117,6 @@ pub fn oracle(updates: &[Update]) -> Result<Vec<(Outcome, SystemTime)>, Fault> {
             if result.id != update.id {
                 return Err(fault(format!("its result names {}", result.id)));
             }
-            let written = fs::metadata(path)
-                .and_then(|metadata| metadata.modified())
-                .map_err(|e| fault(format!("its result's time does not read: {e}")))?;
             if result.outcome == Outcome::Completed {
                 let text = fs::read_to_string(&update.target)
                     .map_err(|e| fault(format!("its target does not read: {e}")))?;
@@ -127,34 +127,53 @@ pub fn oracle(updates: &[Update]) -> Result<Vec<(Outcome, SystemTime)>, Fault> {
                     )));
                 }
             }
-            Ok((result.outcome, written))
+            Ok(result.outcome)
         })
         .collect()
 }
 
-/// The run's line of JSON, or the fault that leaves it with no figure.
+/// The seconds from `earlier` to `later` of `what`; a fault where `later` stands ahead,
+/// which no run's own course gives, so that a pair the clocks reversed is no figure of 0.
+fn seconds(later: SystemTime, earlier: SystemTime, what: &str) -> Result<f64, Fault> {
+    let elapsed = later.duration_since(earlier);
+    let reversed = |_| Fault(format!("{what}: its times stand reversed"));
+    Ok(elapsed.map_err(reversed)?.as_secs_f64())
+}
+
+/// The run's line of JSON, or the fault that leaves it with no figure. Each update's result must
+/// appear at or behind its acceptance and at or ahead of its reply's completion, as one clock
+/// records them; else the times are no update's.
 pub fn line(run: &Run) -> Result<String, Fault> {
     let outcomes = oracle(&run.updates)?;
     let mut read = Vec::new();
     for update in &run.updates {
+        let id = &update.id;
         let found = update.times.as_ref().and_then(|t| {
             Some(Read {
                 accepted: t.accepted,
                 first_task: t.tasks.first().copied()?,
                 replied: t.replied?,
+                appeared: SystemTime::UNIX_EPOCH,
                 tasks: &t.tasks,
             })
         });
-        let no_reply = || Fault(format!("update {}: no reply in its history", update.id));
-        read.push(found.ok_or_else(no_reply)?);
+        let no_reply = || Fault(format!("update {id}: no reply in its history"));
+        let mut found = found.ok_or_else(no_reply)?;
+        let unread = || Fault(format!("update {id}: its result's time does not read"));
+        found.appeared = update.appeared.ok_or_else(unread)?;
+        if found.appeared < found.accepted || found.appeared > found.replied {
+            return Err(Fault(format!(
+                "update {id}: its result appeared outside its history, ahead of its acceptance \
+                 or behind its reply"
+            )));
+        }
+        read.push(found);
     }
     let ends: Vec<Ended> = outcomes
         .iter()
         .zip(&run.updates)
         .zip(&read)
-        .map(|(((outcome, written), update), t)| {
-            ended(*outcome, *written, t.accepted, update.deadline)
-        })
+        .map(|((outcome, update), t)| ended(*outcome, t.appeared, t.accepted, update.deadline))
         .collect();
     let count = |kind| ends.iter().filter(|e| **e == kind).count();
     let completed = count(Ended::Completed);
@@ -165,31 +184,36 @@ pub fn line(run: &Run) -> Result<String, Fault> {
         "timed_out": count(Ended::TimedOut),
     });
     let mut figures = run.figures.clone();
-    let since = |later: SystemTime, earlier: SystemTime| {
-        let elapsed = later.duration_since(earlier).unwrap_or_default();
-        elapsed.as_secs_f64()
-    };
-    // The completed updates whose result was written inside the window, over its length.
-    let verified = |window: &Window| {
-        let inside = outcomes.iter().filter(|(outcome, written)| {
-            *outcome == Outcome::Completed && *written >= window.start && *written <= window.end
+    // The completed updates whose result appeared inside the window, over its length.
+    let verified = |window: &Window| -> Result<Value, Fault> {
+        let inside = (outcomes.iter().zip(&read)).filter(|(outcome, t)| {
+            **outcome == Outcome::Completed
+                && t.appeared >= window.start
+                && t.appeared <= window.end
         });
-        json!(inside.count() as f64 / since(window.end, window.start))
+        let length = seconds(window.end, window.start, "the window")?;
+        Ok(json!(inside.count() as f64 / length))
+    };
+    let ids = || {
+        run.updates
+            .iter()
+            .map(|update| format!("update {}", update.id))
     };
     match &run.kind {
         Kind::Load(window) => {
-            let queue: Vec<f64> = read
-                .iter()
-                .map(|t| since(t.first_task, t.accepted))
-                .collect();
-            let latency: Vec<f64> = read.iter().map(|t| since(t.replied, t.accepted)).collect();
+            let queue = (read.iter().zip(ids()))
+                .map(|(t, id)| seconds(t.first_task, t.accepted, &id))
+                .collect::<Result<Vec<f64>, Fault>>()?;
+            let latency = (read.iter().zip(ids()))
+                .map(|(t, id)| seconds(t.replied, t.accepted, &id))
+                .collect::<Result<Vec<f64>, Fault>>()?;
             for (name, values) in [("queue_delay", &queue), ("latency", &latency)] {
                 for (rank, label) in [(50, "median"), (95, "p95")] {
                     let value = nearest_rank(values, rank).map(|seconds| seconds * 1e3);
                     figures.insert(format!("{name}_{label}_ms"), json!(value));
                 }
             }
-            figures.insert("verified_per_second".into(), verified(window));
+            figures.insert("verified_per_second".into(), verified(window)?);
             for group in GROUPS {
                 let cpu = run
                     .figures
@@ -207,7 +231,7 @@ pub fn line(run: &Run) -> Result<String, Fault> {
                 return Err(Fault("no update stood open at the kill".into()));
             }
             for &at in open {
-                if outcomes[at].0 != Outcome::Completed {
+                if outcomes[at] != Outcome::Completed {
                     let id = &run.updates[at].id;
                     let fault = format!("update {id}: open at the kill, it did not end completed");
                     return Err(Fault(fault));
@@ -221,10 +245,14 @@ pub fn line(run: &Run) -> Result<String, Fault> {
                 .filter(|task| task > kill)
                 .min()
                 .ok_or_else(|| Fault("no workflow task started behind the kill".into()))?;
-            let last = open.iter().map(|&at| outcomes[at].1).max().unwrap_or(*kill);
-            figures.insert("verified_per_second".into(), verified(window));
-            figures.insert("recovery_first_task_s".into(), json!(since(first, *kill)));
-            figures.insert("recovery_last_result_s".into(), json!(since(last, *kill)));
+            let last = open.iter().max_by_key(|&&at| read[at].appeared);
+            let last = last.map_or(0, |&at| at);
+            figures.insert("verified_per_second".into(), verified(window)?);
+            let first = seconds(first, *kill, "the recovery")?;
+            figures.insert("recovery_first_task_s".into(), json!(first));
+            let id = format!("update {}", run.updates[last].id);
+            let last = seconds(read[last].appeared, *kill, &id)?;
+            figures.insert("recovery_last_result_s".into(), json!(last));
             counts["open_at_kill"] = json!(open.len());
         }
     }
