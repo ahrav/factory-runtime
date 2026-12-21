@@ -362,8 +362,12 @@ the ends to the record behind them.
 
 The answer's signal takes the raw payloads: one JSON payload of an object
 with a string `name` and, where given, a whole-number `authority` is an
-answer, and any other input, of any encoding, is an answer in nobody's name,
-kept `refused` with its reason; no input fails a task. The `transfer` update
+answer, its other fields passed over whatever their values, and any other
+input, of any encoding, is an answer in nobody's name, kept `refused` with
+its reason. The one input that still fails a task is a payload the SDK takes
+as a reference to external storage, which it refuses while it decodes the
+task, ahead of every handler; `docs/TRUST.md` holds who may reach the
+server. The `transfer` update
 decodes an object of `to` and `expect`; an input it cannot decode is rejected
 by the SDK ahead of the validator, leaves no event and fails no task.
 

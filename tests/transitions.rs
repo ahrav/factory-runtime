@@ -213,14 +213,15 @@ fn alphabet() -> Vec<Event> {
 
 /// Each event that `record` lets an engine deliver at the walk's moment `now` or behind it, with
 /// the moment of its task: an answer at any moment, a transfer at any moment where `expected`
-/// holds of the version it expects, either end of each open activity, and each open timer at its
-/// due moment or behind it. An answer and a transfer pass over the last second ahead of the
-/// request's deadline, which stands on the same side of both due moments as the duty's due
-/// moment does.
+/// holds of the version it expects, either end of each open activity, each open timer at its
+/// due moment or behind it, and the end of the laying the task at `now` stopped naming, in that
+/// task (`unnamed`). An answer and a transfer pass over the last second ahead of the request's
+/// deadline, which stands on the same side of both due moments as the duty's due moment does.
 fn deliveries_of(
     record: &Record,
     now: SystemTime,
     expected: &dyn Fn(u64) -> bool,
+    unnamed: &Option<(String, u64, SystemTime)>,
 ) -> Vec<(Event, SystemTime)> {
     let from = |start: SystemTime| moments().into_iter().filter(move |t| *t >= start);
     let mut delivered: Vec<(Event, SystemTime)> = Vec::new();
@@ -243,6 +244,9 @@ fn deliveries_of(
         for event in ends_of(&action) {
             delivered.extend(from(start).map(|t| (event.clone(), t)));
         }
+    }
+    if let Some((name, version, _)) = unnamed.as_ref().filter(|(.., t)| *t == now) {
+        delivered.extend([true, false].map(|ok| (laid(name, *version, ok), now)));
     }
     delivered
 }
@@ -273,6 +277,10 @@ struct Rules {
     /// How each action ended, the application's and then the verification's: `open` from the
     /// task that opens its stage.
     outcomes: Vec<&'static str>,
+    /// The laying the rules last stopped naming ahead of its end, with the moment of that task.
+    unnamed: Option<(String, u64, SystemTime)>,
+    /// The moment of the delivery that named the present laying.
+    since: SystemTime,
 }
 
 impl Rules {
@@ -289,6 +297,8 @@ impl Rules {
             replied: None,
             stood: Vec::new(),
             outcomes: Vec::new(),
+            unnamed: None,
+            since: at(0),
         }
     }
 
@@ -356,9 +366,61 @@ impl Rules {
         }
     }
 
+    /// The laying the rules name: the holder's under the present version while the assignment
+    /// is open and its instruction does not stand.
+    fn lay(&self) -> Option<(String, u64)> {
+        let assigning = self.stage() == Some(Stage::Assignment) && !self.laid;
+        assigning.then(|| (self.holds().to_owned(), self.version()))
+    }
+
+    /// Reads one event that reached the update in a task at `t`. The end of a laying that
+    /// stands is listed where it is the laying the rules name, or the one a step of the same
+    /// task stopped naming; a laying stops being named, other than by its own end, where the
+    /// version moves on, an answer counts or the stage closes.
+    fn read(&mut self, event: &Event, t: SystemTime) {
+        let named = self.lay();
+        let own = |name: &String, version: &u64| named == Some((name.clone(), *version));
+        if let Event::Laid {
+            name,
+            version,
+            ok: true,
+        } = event
+        {
+            if !own(name, version) && self.unnamed == Some((name.clone(), *version, t)) {
+                self.stood.push((name.clone(), *version));
+            }
+        }
+        if let Event::Laid { name, version, .. } = event {
+            if self
+                .unnamed
+                .as_ref()
+                .is_some_and(|(n, v, at)| n == name && v == version && *at == t)
+            {
+                self.unnamed = None;
+            }
+        }
+        let earlier = matches!(self.unnamed, Some((.., at)) if at == t);
+        let started = self.since < t;
+        self.step(event, t);
+        let failed =
+            matches!(event, Event::Laid { name, version, ok: false } if own(name, version));
+        let ended = matches!(event, Event::Laid { name, version, .. } if own(name, version));
+        if self.lay().is_some() && self.lay() != named {
+            self.since = t;
+        }
+        if named.is_some() && self.lay() != named && !ended && !earlier && started {
+            self.unnamed = named.clone().map(|(name, version)| (name, version, t));
+        }
+        // A laying that fails to its end stops being named by its own end, and the record
+        // keeps no laying behind it, unless a step of the same task stopped naming another.
+        if failed && !earlier {
+            self.unnamed = None;
+        }
+    }
+
     /// Reads one event that reached the update in a task at `t`, behind the deadlines `t`
     /// reaches.
-    fn read(&mut self, event: &Event, t: SystemTime) {
+    fn step(&mut self, event: &Event, t: SystemTime) {
         // A laying that stands is listed ahead of the deadlines of its task.
         if let Event::Laid {
             name,
@@ -432,7 +494,7 @@ fn timer(deadline: Deadline) -> Open {
 
 /// A measure that every event that changes a record must raise: the stage, the version, the
 /// reading of the duty's deadline, then the laying.
-fn rank(record: &Record) -> (u8, u64, bool, bool) {
+fn rank(record: &Record) -> (u8, u64, bool, bool, usize) {
     let open = record::open(record);
     let phase = match (record.stage(), record.replied()) {
         (Some(Stage::Assignment), _) => 0,
@@ -443,7 +505,10 @@ fn rank(record: &Record) -> (u8, u64, bool, bool) {
     };
     let read = phase == 0 && !open.contains(&timer(Deadline::Duty));
     let laid = phase == 0 && !open.iter().any(|action| matches!(action, Open::Lay { .. }));
-    (phase, record.version(), read, laid)
+    let listed = read_out(record)["instructions"]
+        .as_array()
+        .map_or(0, Vec::len);
+    (phase, record.version(), read, laid, listed)
 }
 
 /// Holds the rules of group 1 over one delivery: `before`, with the rules `was` up to it, took
@@ -666,6 +731,10 @@ fn walk() -> Result<Report, String> {
         untimed(&mut out);
         let mut rules = rules.clone();
         rules.ends.iter_mut().for_each(|(_, t)| *t = at(0));
+        // Of the laying named and the one last unnamed, a rule reads whether a task ahead of
+        // `t` named the first, and the second only where `t` unnamed it.
+        rules.since = if rules.since < t { at(0) } else { t };
+        rules.unnamed = rules.unnamed.filter(|(.., at)| *at == t);
         format!("{out} {t:?} {rules:?}")
     };
     let mut seen = HashSet::from([key(&read_out(&nodes[0].0), at(0), &nodes[0].2)]);
@@ -675,7 +744,7 @@ fn walk() -> Result<Report, String> {
         let out = read_out(&record);
         // One taken transfer a walk; behind it, the transfers that expect a former version.
         let stale = |expect: u64| was.transfers() < 1 || expect < was.version();
-        let delivered = deliveries_of(&record, now, &stale);
+        let delivered = deliveries_of(&record, now, &stale, &was.unnamed);
         for event in alphabet() {
             let after = record::transition(record.clone(), &event, now);
             let message = matches!(event, Event::Transfer { .. });
@@ -833,6 +902,40 @@ fn a_stages_end_in_a_task_at_the_request_deadline_fails_that_stage() {
     assert_eq!(read_out(&late)["instructions"][0]["to"], OWNER);
 }
 
+/// Group 2: the workflow judges a task's messages in their handlers and hands the task's ends
+/// to the record behind them, so a laying that stands, in the task of an answer that counts, of
+/// a transfer that is taken, or at the duty's deadline, reaches the record behind the step that
+/// stopped naming it; the record lists its instruction all the same, as `task` does with the
+/// laying read first. Rejects a record whose instructions depend on whether a message shared the
+/// laying's task (a finding of a second reviewer, W1).
+#[test]
+fn a_laying_that_stands_is_listed_behind_the_messages_of_its_task() {
+    let behind = |message: Event, at: SystemTime| {
+        let moved = record::transition(accepted(), &message, at);
+        let driven = record::task(moved, vec![laid(OWNER, 1, true)], at);
+        let first = record::task(accepted(), vec![message, laid(OWNER, 1, true)], at);
+        (read_out(&driven), read_out(&first))
+    };
+    for (message, at) in [
+        (answer(OWNER), at(1)),
+        (transfer(STRANGER, 1), at(1)),
+        (answer(STRANGER), at(DUTY_SECONDS)),
+    ] {
+        let (driven, written) = behind(message.clone(), at);
+        assert_eq!(
+            driven["instructions"][0]["to"], OWNER,
+            "{message:?}: {driven}"
+        );
+        assert_eq!(acting(&driven), acting(&written), "{message:?}");
+    }
+    let later = record::transition(accepted(), &answer(OWNER), at(1));
+    let late = record::task(later, vec![laid(OWNER, 1, true)], at(DUTY_SECONDS - 1));
+    assert!(
+        read_out(&late).get("instructions").is_none(),
+        "a later task listed it"
+    );
+}
+
 /// Group 2: the answers of a task come ahead of its transfers, and its transfers ahead of its
 /// ends, whatever order they reach it in: the owner's answer counts and the transfer of the same
 /// task still raises the version over the open application; a transfer hands the duty on ahead
@@ -886,27 +989,33 @@ fn a_transfer_in_one_task_with_the_applications_end_starts_no_second_application
 }
 
 /// Group 2: a transfer to a name that is no id of a request's form, such as one that leaves its
-/// directory, is refused and leaves the record equal, since the name becomes the path of its
-/// instruction. Rejects a transfer that admits any name.
+/// directory or one longer than a request's names may be, is refused and leaves the record
+/// equal, since the name becomes a directory of its instruction's path. Rejects a transfer that
+/// admits any name, which raises the version and then fails the update at its laying.
 #[test]
 fn a_transfer_to_no_name_is_refused_and_changes_nothing() {
-    for name in ["../lin", "", "lin kai"] {
+    let long = "k".repeat(201);
+    for name in ["../lin", "", "lin kai", &long] {
         let refused = accepted().refusal(name, 1).expect("no name is refused");
-        assert!(refused.contains("field `to`"), "{refused}");
+        assert!(
+            refused.contains("field `to`") || refused.contains("at most 200"),
+            "{refused}"
+        );
         assert_eq!(
             record::task(accepted(), vec![transfer(name, 1)], at(0)),
             accepted()
         );
     }
+    assert_eq!(accepted().refusal(&"k".repeat(200), 1), None);
 }
 
 /// Group 2: the answer's input in each form: an object with a string `name` and a whole-number
-/// `authority`, or no `authority`, answers in that name, an unknown field aside; any other value
-/// answers in nobody's name. Rejects an answer read by a name alone, and one whose version does
-/// not read as a whole number.
+/// `authority`, or no `authority`, answers in that name, an unknown field of any JSON value
+/// aside; any other input answers in nobody's name. Rejects an answer read by a name alone, one
+/// whose version does not read as a whole number, and one refused for a field it does not know.
 #[test]
 fn an_answer_is_an_object_with_a_name_and_an_optional_whole_number_version() {
-    let read = |text: &str| Event::answer_of(&serde_json::from_str(text).expect("JSON"));
+    let read = |text: &str| Event::answer_of(text.as_bytes());
     let nobody = Event::Answer {
         name: None,
         authority: None,
@@ -917,7 +1026,14 @@ fn an_answer_is_an_object_with_a_name_and_an_optional_whole_number_version() {
             answer_as(OWNER, Some(2)),
         ),
         (r#"{"name": "ada", "spare": true}"#, answer(OWNER)),
+        (
+            r#"{"name": "ada", "authority": 1, "spare": 1e400}"#,
+            answer_as(OWNER, Some(1)),
+        ),
+        (r#"{"name": "ada", "authority": 1e400}"#, nobody.clone()),
         (r#""ada""#, nobody.clone()),
+        ("ada", nobody.clone()),
+        ("", nobody.clone()),
         (r#"{"name": "ada", "authority": "2"}"#, nobody.clone()),
         (r#"{"name": "ada", "authority": -1}"#, nobody.clone()),
         (r#"{"name": "ada", "authority": null}"#, nobody.clone()),

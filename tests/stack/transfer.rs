@@ -323,6 +323,8 @@ enum Way {
     Duty,
     /// The transfer alone; both timers fired.
     Both,
+    /// The transfer alone, expecting the version the duty's deadline takes; its timer fired.
+    Behind,
 }
 
 /// Group 5's made delay: the transfer reaches the server this long ahead of the answer sent
@@ -370,6 +372,7 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<(
             transfer
         }
         Way::Duty | Way::Both => case.transfer(id, "kai", 1),
+        Way::Behind => case.transfer(id, "kai", 2),
     };
     let due = if way == Way::Both { deadline } else { duty };
     case.sleep_behind_start(id, due, far).await;
@@ -484,6 +487,32 @@ async fn one_task_with_a_transfer_and_both_timers() {
     assert!(!status.success(), "request ended with {status}");
     assert_eq!(case.result(id).outcome, Outcome::Failed(Stage::Assignment));
     assert_eq!(case.assignments(), ["ada/task-both-timers.md"]);
+}
+
+/// Group 5 beside (c): the transfer of the one task expects version 2, which the duty's
+/// deadline takes ahead of it in D2's order, though the record of the last task stands at 1.
+/// The transfer ends at 0 with version 3 held by `kai`. Rejects a validator that refuses at the
+/// door, by the record of the last task, a transfer that the task's own order takes (a finding of
+/// a second reviewer, W2).
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn one_task_with_a_transfer_that_expects_the_handoffs_version() {
+    let id = "task-behind-handoff";
+    let mut case = Case::new(Some(&request(id, 4, 40)), None).await;
+    let (_, deadline) = case.deadlines();
+    let (_request, started, _) = case.request();
+    let far = started + deadline;
+    let Some((status, out)) = one_task(&mut case, id, Way::Behind, far).await else {
+        return;
+    };
+    assert_eq!(status, 0, "{}", case.said("kai"));
+    assert!(case.said("kai").contains("version 3, held by kai"));
+    let moved = [
+        (1, "ada", "accepted"),
+        (2, "lin", "deadline"),
+        (3, "kai", "transfer"),
+    ];
+    assert_eq!(versions(&out), owned(&moved));
 }
 
 /// Group 6, a transfer behind the handoff, then no answer: the transfer that expects version 2
