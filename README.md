@@ -240,7 +240,10 @@ request's deadline, which then closes the assignment with no turn of the success
 blocked in a file call that never returns keeps its activity slot, and a worker whose 100 slots
 are held starts no activity until it is started again. A directory under `runs` that takes no
 name for longer than an action's attempts fails the update at its stage, with the effect that
-the read states, and a command that cannot start is counted as an attempt.
+the read states, and a command that cannot start is counted as an attempt. An install or a read
+that the record no longer names is left to run: while the update waits for its reply,
+such an attempt can still make its files and start its command once a refused directory opens,
+inside its bound.
 
 The example's applier holds an exclusive `flock` of `dashboard.lock` beside the dashboard over
 its check and its write, as "The authority version and the transfer" says, so two updates of one

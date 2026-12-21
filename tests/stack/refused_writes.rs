@@ -506,8 +506,10 @@ async fn other_bytes_at_an_instructions_name_fail_the_assignment_at_once() {
 /// 12 seconds, says that the update's end was not seen inside its wait and names the result's
 /// path; with the directory open
 /// again, the reply's next try writes the result, which reads `failed` at `assignment`, and a
-/// second `request` of the file starts nothing and says so. With the result then removed, as a
-/// caller who clears the path to ask again leaves it, nothing stands at the result's path and no
+/// second `request` of the file starts nothing and says so. With the result and the runs of the
+/// id then removed, as a caller who clears the path to ask again leaves them (the install of the
+/// handoff's version, left to run behind the update's close, makes its files inside its attempt
+/// once the directory opens), nothing stands at the result's path and no
 /// runs of the id stand, and a third `request` of the file starts nothing by the engine's word
 /// alone and says how the update of its id ended. No line of any of them holds the engine's
 /// words. By the engine's spacing the case takes near 19 seconds. Rejects a `request` that waits
@@ -574,6 +576,10 @@ async fn request_ends_at_status_3_over_an_update_that_is_open_and_names_its_resu
     );
     assert!(told_again.contains(&ended), "{told_again}");
     fs::remove_file(&path).expect("remove the result");
+    let runs = case.path(&format!("runs/{id}"));
+    if runs.exists() {
+        fs::remove_dir_all(&runs).expect("remove the runs of the id");
+    }
     let third = case
         .start("request-third", &["request", file])
         .wait(until)
