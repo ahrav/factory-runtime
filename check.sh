@@ -385,22 +385,25 @@ if [ -n "$earlier" ]; then
         if [ -e "$replay/tree" ] && ! unmounted "$replay/tree" </proc/self/mountinfo; then
             fail "$replay/tree was not removed, since a file system is mounted at it or below it"
         fi
-        # $replay/id identifies the archived commit after its build succeeds. tar -m gives the
-        # laid files the extraction time, because archived commit times can predate the target's
-        # artifacts.
+        # $replay/id identifies the archived commit after its build succeeds.
         rm -f -- "$replay/id"
-        rm -rf --one-file-system -- "$replay/tree" || fail "$replay/tree was not removed"
         rm -f -- "$program"
         # {lock}>&- closes the lock's descriptor for each child, so the command's shell alone holds
         # the lock and no process the build leaves behind holds it on.
         CARGO_BUILD_BUILD_DIR=$replay/target run cargo clean --locked --manifest-path \
             "$repo/Cargo.toml" --target-dir "$replay/target" --package factory-runtime {lock}>&-
-        mkdir -- "$replay/tree"
-        run git archive --format=tar --output="$replay/tree.tar" "$earlier" {lock}>&-
-        run tar -xmf "$replay/tree.tar" -C "$replay/tree" {lock}>&-
-        rm -f -- "$replay/tree.tar"
+        # The tree and its archive stand in the scratch directory, which the teardown removes, so
+        # an archive or an extraction that a killed shell leaves behind writes nothing a later run
+        # reads; cargo's own lock on the build directory orders two builds in $replay/target.
+        # tar -m gives the laid files the extraction time, because archived commit times can
+        # predate the target's artifacts.
+        tree=$scratch/earlier-tree
+        mkdir -- "$tree"
+        run git archive --format=tar --output="$tree.tar" "$earlier" {lock}>&-
+        run tar -xmf "$tree.tar" -C "$tree" {lock}>&-
+        rm -f -- "$tree.tar"
         CARGO_BUILD_BUILD_DIR=$replay/target run cargo build --locked --manifest-path \
-            "$replay/tree/Cargo.toml" --target-dir "$replay/target" --bin factory-runtime {lock}>&- &&
+            "$tree/Cargo.toml" --target-dir "$replay/target" --bin factory-runtime {lock}>&- &&
             [ -f "$program" ] ||
             fail "the earlier build of $earlier failed: its program factory-runtime was not built"
         printf '%s\n' "$earlier" >"$replay/id"

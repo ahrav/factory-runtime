@@ -635,10 +635,10 @@ fn a_run_on_an_empty_cache_fetches_the_archive_from_its_release_and_caches_it() 
 /// D1 and V4, in a world that is a repository: the command hands the tests a copy, in its
 /// scratch directory, of the program built from the tree of the commit it names, laid whole.
 /// Rejects a stage that hands on no program, a caller's or the cache's own path; that keeps
-/// another commit's program, lays a tree over the one before, or neither cleans the package's
-/// artifacts nor lays the tree with the time of its laying; that builds `HEAD` or reads no
-/// variable; that goes on without a program that was not built or behind a variable that names
-/// no commit; and that passes over a clone with no first parent without its line.
+/// another commit's program, lays a tree over the one before or in the cache, or neither cleans
+/// the package's artifacts nor lays the tree with the time of its laying; that builds `HEAD` or
+/// reads no variable; that goes on without a program that was not built or behind a variable
+/// that names no commit; and that passes over a clone with no first parent without its line.
 #[test]
 fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     let world = world("built");
@@ -698,6 +698,15 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         assert_eq!(id, kept.map(|commit| format!("{commit}\n")), "{case}");
         let built = replay.join("target/debug/factory-runtime").exists();
         assert_eq!(built, kept.is_some(), "{case}: the cache's program");
+        // A rebuild lays its tree in the scratch directory, and `replay` holds no tree.
+        for build in calls.lines().filter_map(|l| l.strip_prefix("cargo build ")) {
+            let mut words = build.split(' ').skip_while(|w| *w != "--manifest-path");
+            let tree = Path::new(words.nth(1).unwrap_or_default());
+            let laid = tree.starts_with(&world.tmp);
+            assert!(laid, "{case}: a tree outside the scratch: {build}");
+        }
+        let laid = ["tree", "tree.tar"].map(|name| replay.join(name).exists());
+        assert_eq!(laid, [false; 2], "{case}: replay holds a tree or tree.tar");
     }
     // Where origin/main resolves, the default is HEAD's merge base with it, unless that is HEAD;
     // the stage names a pair of equal source.

@@ -11,14 +11,18 @@ Ahead of the ignored tests, `./check.sh` builds a second build of the runtime be
 the commit that `FACTORY_RUNTIME_REPLAY_BASE` names, else HEAD's merge base with `origin/main`
 where that is not HEAD, else `HEAD^1`, the commit the head stands
 on. It builds that commit in one directory of its cache, `replay` under `FACTORY_RUNTIME_CACHE`,
-under a lock that covers the lay, the build and the copy. The directory holds the commit's tree,
-a target directory that the stage sets itself, and the id of the commit whose build ended whole
+under a lock that covers the lay, the build and the copy. The directory holds a target directory
+that the stage sets itself, and the id of the commit whose build ended whole
 there. Where that id differs from the commit, or the program `debug/factory-runtime` of that
-target directory is missing, the stage removes the id first, then the tree, the worker's program
-and the package's own artifacts; it lays the commit's tree by `git archive`, builds
+target directory is missing, the stage removes the id first, then the worker's program
+and the package's own artifacts; it lays the commit's tree by `git archive` in the command's
+scratch directory, which the command's teardown removes, so that an archive or an extraction
+that a killed command leaves behind writes nothing a later run reads, and builds
 `cargo build --locked --bin factory-runtime` by the head's pinned toolchain, with the target and
-the build directory both set to that directory, and writes the id last, once the program stands
-at `debug/factory-runtime`. Where the id is the commit's and the program stands, the build is
+the build directory both set to that directory; cargo's own lock on the build directory orders
+two builds there. It writes the id last, once the program stands
+at `debug/factory-runtime`. A `replay/tree` that an earlier revision of the stage laid is left as
+it stands. Where the id is the commit's and the program stands, the build is
 kept. Either way the stage copies the program into the command's scratch directory and hands the
 copy to the tests in `FACTORY_RUNTIME_REPLAY_PROGRAM`, so no test holds a path that a later stage
 for another commit writes again. The stage prints the commit, a line where the two builds' `src`,
@@ -29,7 +33,8 @@ Plain `cargo test` holds the stage on stand-ins of `git` and `cargo`
 directory, of the program built from the tree of the first parent, the same program where the
 build is kept, and the variable's commit's program behind another commit's build, from that
 commit's tree alone; a commit with no worker's program fails the command and leaves no id and no
-program, and the next commit is built anew. The stand-in of cargo keeps an artifact that no file
+program, and the next commit is built anew; each rebuild lays its tree in the scratch directory
+and leaves no `tree` and no `tree.tar` in `replay`. The stand-in of cargo keeps an artifact that no file
 of the laid tree is newer than, as cargo does, and the stand-in of git archives a tree of an
 earlier time, so the tests get the named commit's program only where the stage cleans the
 package's artifacts or lays the tree with the time of its laying; it does both, and either
