@@ -1,6 +1,6 @@
-//! The reading rules that the request, the holders file and the result share: one JSON object
-//! whose `version` is 0, read field by field so that every refusal names its field; and the
-//! RFC 3339 form of a moment.
+//! The reading rules that the request, the holders file, the limits' file and the result share:
+//! one JSON object whose `version` is 0, read field by field so that every refusal names its
+//! field; and the RFC 3339 form of a moment.
 
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
@@ -162,6 +162,21 @@ impl Fields {
                 format!("expected whole seconds, found {}", found.get()),
             )
         })
+    }
+
+    /// Takes a field that must hold a whole number of 1 or more.
+    pub(crate) fn positive(&mut self, name: &str) -> Result<u64, FormatError> {
+        let found = self.0.remove(name).ok_or_else(|| refuse(name, "missing"))?;
+        match serde_json::from_str::<u64>(found.get()) {
+            Ok(number) if number > 0 => Ok(number),
+            _ => Err(refuse(
+                name,
+                format!(
+                    "expected a whole number of 1 or more, found {}",
+                    found.get()
+                ),
+            )),
+        }
     }
 
     /// Takes a field that must hold a list of JSON objects, each read as the file is, with no

@@ -1,6 +1,7 @@
 //! The limits' file: one JSON object of `version` 0 that names the directory of the leads'
 //! instructions and, for each scope and responsibility, the factory's limits.
 
+use crate::update::{check_id, refuse, Fields, FormatError, MAX_DEADLINE_SECONDS};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -27,6 +28,68 @@ pub struct Limits {
 }
 
 impl Limits {
+    /// The one reader of a limits' file, by the request's rules, from the file's absolute path
+    /// and its text alone: no file, no clock and no working directory. It refuses a `path` that
+    /// is not absolute or holds a NUL, as a value of `path`; a text that is not one JSON object,
+    /// as such, with no field named; and, each by the field's name, another version, a repeated
+    /// field, a missing field, a value of another type and an unknown field.
+    ///
+    /// `instructions` is a directory read against the directory of `path`, with its `.` parts
+    /// dropped. `limits` lists objects of `scope`, `responsibility`, `leads_at_most`,
+    /// `held_at_most` and `spare_seconds`, all required: the first two are ids by the request's
+    /// rule, the two bounds whole numbers of 1 or more, and `spare_seconds` whole seconds of at
+    /// most 100 years. The field of an entry reads `limits[<n>].<field>`, the first entry's `n`
+    /// being 0, an entry that is no object `limits[<n>]`, and a key that stands a second time is
+    /// refused by that entry's `responsibility`. An empty list is taken and rules no key.
+    ///
+    /// Reading the file authorizes nothing and lays nothing under `instructions`.
+    pub fn parse(path: &str, text: &str) -> Result<Limits, FormatError> {
+        let path = Path::new(path);
+        if !path.is_absolute() || path.to_string_lossy().contains('\0') {
+            return Err(refuse(
+                "path",
+                "expected the limits' file's absolute path, free of NUL",
+            ));
+        }
+        let mut fields = Fields::parse(text.as_bytes())?;
+        let named = fields.string("instructions")?;
+        let entries = fields.entries("limits")?;
+        fields.finish()?;
+        let base = path.parent().unwrap_or(path);
+        let instructions = base.join(named).components().collect();
+        let mut limits = BTreeMap::new();
+        for (place, mut entry) in entries {
+            let read = || {
+                let scope = entry.string("scope")?;
+                let responsibility = entry.string("responsibility")?;
+                let limit = Limit {
+                    leads_at_most: entry.positive("leads_at_most")?,
+                    held_at_most: entry.positive("held_at_most")?,
+                    spare_seconds: entry.seconds("spare_seconds")?,
+                };
+                entry.finish()?;
+                check_id("scope", &scope)?;
+                check_id("responsibility", &responsibility)?;
+                if limit.spare_seconds > MAX_DEADLINE_SECONDS {
+                    return Err(refuse(
+                        "spare_seconds",
+                        format!("expected at most {MAX_DEADLINE_SECONDS}, 100 years"),
+                    ));
+                }
+                Ok(((scope, responsibility), limit))
+            };
+            let (key, limit) = read().map_err(|e| e.within(&place))?;
+            if limits.insert(key, limit).is_some() {
+                let problem = "the scope and responsibility stand at an earlier entry";
+                return Err(refuse(&format!("{place}.responsibility"), problem));
+            }
+        }
+        Ok(Limits {
+            instructions,
+            limits,
+        })
+    }
+
     /// The directory under which the runtime lays the leads' instructions.
     pub fn instructions(&self) -> &Path {
         &self.instructions

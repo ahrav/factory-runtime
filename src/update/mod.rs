@@ -16,12 +16,13 @@ mod runner;
 #[cfg(test)]
 pub(crate) use durable::recorder;
 pub(crate) use durable::{deepest_standing, sync, Durable};
+pub(crate) use format::{check_id, refuse, Fields};
 pub use format::{rfc3339, FormatError};
 pub use holders::{Holders, Holding};
 pub(crate) use instruction::stated_authority;
 pub use instruction::{applier_instruction, assignment_instruction, verifier_instruction};
 pub use request::{Request, RequestFile};
-pub(crate) use request::{APPLY, VERIFY};
+pub(crate) use request::{APPLY, MAX_DEADLINE_SECONDS, VERIFY};
 pub(crate) use result::{publish_once, replace};
 pub use result::{Outcome, Stage, UpdateResult};
 pub use runner::{run, Failure, RunError};
