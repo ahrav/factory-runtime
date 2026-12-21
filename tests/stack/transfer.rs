@@ -40,17 +40,18 @@ impl Case {
         assert!(status.success(), "answer --as {name} ended with {status}");
     }
 
-    /// Starts `transfer` of the request `id` to `to` expecting `expect`; its output goes to
-    /// `transfer-<to>.log`.
+    /// Starts `transfer` of the request `id` to `to` expecting `expect`; its standard output goes
+    /// to `transfer-<to>.out.log` and its standard error to `transfer-<to>.log`.
     pub(super) fn transfer(&self, id: &str, to: &str, expect: u64) -> Process {
         let expect = expect.to_string();
         let args = ["transfer", "--request", id, "--to", to, "--expect", &expect];
         self.start(&format!("transfer-{to}"), &args)
     }
 
-    /// What the `transfer` command to `to` wrote.
+    /// What the `transfer` command to `to` wrote: its standard output, then its standard error.
     pub(super) fn said(&self, to: &str) -> String {
-        fs::read_to_string(self.path(&format!("transfer-{to}.log"))).expect("read the log")
+        let name = format!("transfer-{to}");
+        self.out(&name) + &self.log(&name)
     }
 
     pub(super) async fn history(&self, id: &str) -> Vec<HistoryEvent> {
