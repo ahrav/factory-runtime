@@ -265,9 +265,10 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The verifier's items stand behind a line of a mebibyte, and a revision longer than
-    /// `ITEM_BYTES` is not kept. Rejects a reading that copies a revision of any length into the
-    /// activity's value, which can pass the engine's payload limit (panel findings C8, C9).
+    /// The verifier's items stand behind a line of a mebibyte; a revision whose line is
+    /// `ITEM_BYTES` long with its end is kept, and one a byte longer is not. Rejects a reading
+    /// that copies a revision of any length into the activity's value, which can pass the
+    /// engine's payload limit (panel findings C8, C9), and a bound one byte off.
     #[test]
     fn reading_keeps_items_of_a_bounded_length_behind_a_long_line() {
         let dir =
@@ -281,13 +282,13 @@ mod tests {
         )
         .unwrap();
         let read = reading(path.clone());
-        let over = dir.join("over.md");
-        fs::write(
-            &over,
-            format!("- revision: {}\n- found: absent\n", "r".repeat(300)),
-        )
-        .unwrap();
-        let overlong = reading(over);
+        // The item's name is 12 bytes and the line's end one: 243 more make a line of 256.
+        let [exact, over] = [243, 244].map(|length| {
+            let path = dir.join(format!("revision-{length}.md"));
+            let items = format!("- revision: {}\n- found: absent\n", "r".repeat(length));
+            fs::write(&path, items).unwrap();
+            reading(path)
+        });
         let first = dir.join("first.md");
         let items = "- revision: r1\n- found: unknown\n- revision: r2\n- found: present\n";
         fs::write(&first, format!("- revision: {}\n{items}", "r".repeat(300))).unwrap();
@@ -295,8 +296,9 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(read.revision.as_deref(), Some("r1"));
         assert_eq!(read.found.as_deref(), Some("present"));
-        assert_eq!(overlong.revision, None);
-        assert_eq!(overlong.found.as_deref(), Some("absent"));
+        assert_eq!(exact.revision, Some("r".repeat(243)));
+        assert_eq!(over.revision, None);
+        assert_eq!(over.found.as_deref(), Some("absent"));
         assert_eq!(
             (first.revision, first.found),
             (None, None),
