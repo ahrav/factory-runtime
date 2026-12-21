@@ -1609,6 +1609,21 @@ fn a_holders_file_outside_the_rules_is_refused_by_the_field_name() {
             "holders[0].scope",
         ),
         (
+            "a scope that holds a character no id holds",
+            edited(HOLDERS, r#""reports""#, r#""re/ports""#),
+            "holders[0].scope",
+        ),
+        (
+            "a responsibility that is no id",
+            edited(HOLDERS, r#""weekly-board""#, r#""weekly board""#),
+            "holders[1].responsibility",
+        ),
+        (
+            "a successor that is no id",
+            edited(HOLDERS, r#""successor": "sol""#, r#""successor": "s.ol""#),
+            "holders[0].successor",
+        ),
+        (
             "a successor equal to its owner",
             edited(HOLDERS, r#""successor": "sol""#, r#""successor": "noor""#),
             "holders[0].successor",

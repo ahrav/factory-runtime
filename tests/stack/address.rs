@@ -9,6 +9,7 @@ use super::record::read_out;
 use super::transfer::{answers, owned, versions, Part};
 use super::*;
 use serde_json::Value;
+use temporalio_common::protos::temporal::api::enums::v1::RetryState;
 
 /// The pair of every request of the cases, as `request` writes it, which a request of its
 /// address alone leaves out.
@@ -43,8 +44,11 @@ const WORKER: [&str; 7] = [
 /// version 2 with its instruction, and that name's answer completes the update. The request's
 /// id is equal in the request, the record, both instructions and the result, and no file under
 /// the case's directory, the read-outs among them, holds the case's namespace, the task queue's
-/// name or the run id. Rejects a holder taken from a default, an answer counted while the duty
-/// is unassigned, and an engine name in a laid or read-out file.
+/// name or the run id. Behind the update the case writes another holder for the address into the
+/// worker's file, and a second request with no pair is still resolved to the holder the worker
+/// read at its start. Rejects a holder taken from a default, an answer counted while the duty
+/// is unassigned, an engine name in a laid or read-out file, and a worker that reads its file
+/// again at a resolution.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_request_with_no_pair_completes_under_the_holder_its_file_names() {
@@ -154,6 +158,18 @@ async fn a_request_with_no_pair_completes_under_the_holder_its_file_names() {
             assert!(!text.contains(name), "a read-out holds {name}: {text}");
         }
     }
+
+    // The worker read its file once, at its start: a file that names another holder behind it
+    // changes no resolution of that worker.
+    case.dir
+        .write("holders.json", &HOLDERS.replace("noor", "rue"));
+    let later = "address-later";
+    let text = super::request(later, 20, 30)
+        .replace(PAIR, "")
+        .replace("result.json", "later.json");
+    case.start_carried(later, &text).await;
+    let again = read_out(&case, later, |out| out.get("instructions").is_some(), until).await;
+    assert_eq!(again["holder"], "noor", "{again}");
 }
 
 /// Group 4, a pair that the file contradicts: the request names its pair, and the worker's
@@ -193,8 +209,9 @@ async fn a_pair_the_request_names_stands_over_the_file() {
 /// Group 5, an address that the file lacks: the request names its address alone, which no entry
 /// of the worker's holders file names. An answer sent ahead of the worker's start is recorded
 /// `refused`, no instruction is laid, and the update fails at its assignment well inside both
-/// deadlines. Rejects a duty that waits to its deadline for a holder nobody names, and a holder
-/// taken from a default.
+/// deadlines, behind a resolution that the engine records as one it tries no more. Rejects a
+/// duty that waits to its deadline for a holder nobody names, a holder taken from a default,
+/// and a resolution tried again for a holder that no attempt can find.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_address_the_file_lacks_fails_the_assignment_at_once() {
@@ -230,6 +247,18 @@ async fn an_address_the_file_lacks_fails_the_assignment_at_once() {
     assert_eq!(answers(&closed), [("noor".into(), "refused".into())]);
     assert_eq!(closed["answers"][0]["reason"], "the duty is unassigned");
     assert!(closed.get("versions").is_none(), "{closed}");
+    let events = case.history(id).await;
+    let tried_no_more = |event: &HistoryEvent| {
+        matches!(
+            &event.attributes,
+            Some(Attributes::ActivityTaskFailedEventAttributes(failed))
+                if failed.retry_state() == RetryState::NonRetryableFailure
+        )
+    };
+    assert!(
+        events.iter().any(tried_no_more),
+        "the resolution that found no holder was left to be tried again"
+    );
 }
 
 #[tokio::test]

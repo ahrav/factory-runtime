@@ -1210,9 +1210,12 @@ fn resolved(owner: &str, successor: &str) -> Event {
 /// resolution alone is open beside the request's timer, and an answer or a transfer counts for
 /// nothing until the resolution returns. The return names the holder and the successor under
 /// version 1, with the holder's laying; a return at or behind the duty's deadline hands the duty
-/// to the successor in the same task; a resolution that finds no holder fails the assignment at
-/// once. Rejects an answer counted while the duty is unassigned, a holder taken from a default,
-/// and an unresolved address that waits for the deadline.
+/// to the successor in the same task; a return in a task at the request's deadline counts for
+/// nothing, as every other end there; a resolution that finds no holder fails the assignment at
+/// once, and the duty it closes refuses a transfer as closed. Rejects an answer counted while
+/// the duty is unassigned, a holder taken from a default, an unresolved address that waits for
+/// the deadline, a return read ahead of the request's deadline, which names a holder on a duty
+/// that is closed, and a closed duty that still reads as unassigned to a transfer.
 #[test]
 fn an_unassigned_duty_waits_for_its_resolution_alone() {
     let waiting = unassigned();
@@ -1266,7 +1269,18 @@ fn an_unassigned_duty_waits_for_its_resolution_alone() {
     let missing = record::transition(unassigned(), &Event::Resolved(None), at(1));
     assert_eq!(missing.result(), Some(&Err((Stage::Assignment, None))));
     assert_eq!(missing.ends(), [(Stage::Assignment, at(1))]);
+    assert_eq!(
+        missing.refusal(OWNER, 1).as_deref(),
+        Some("the duty is closed")
+    );
     let due = vec![Event::Due(Deadline::Request)];
     let spent = record::task(unassigned(), due, at(DEADLINE_SECONDS));
     assert_eq!(spent.result(), Some(&Err((Stage::Assignment, None))));
+    let returned = resolved(STRANGER, SUCCESSOR);
+    let over = record::transition(unassigned(), &returned, at(DEADLINE_SECONDS));
+    assert_eq!(over.result(), Some(&Err((Stage::Assignment, None))));
+    let out = read_out(&over);
+    for field in ["holder", "versions", "successor"] {
+        assert!(out.get(field).is_none(), "{field}: {out}");
+    }
 }
