@@ -28,7 +28,10 @@
 //! request's deadline, a holder that stays the owner's behind the handoff, a read-out that states
 //! a result ahead of its file or drops what a failed end brought, an instruction, an answer or an
 //! action under a version whose install has not returned, a late end of an action left open that
-//! counts, a retry with no read, and a reply with no install.
+//! counts, a retry with no read, and a reply with no install. At every delivery, ahead of the
+//! rules, the model of the two transitions (`transitions/model.rs`) judges the step by the
+//! read-outs ahead of it and behind it, and the walk of every order of events fails where the
+//! model counts one of its states or kinds of step 0 times.
 //!
 //! Group 2, one task's events: the deadlines first by the task's time, then the answers, the
 //! transfers, and last the ends. Rejects an answer taken ahead of a due handoff, an end counted
@@ -1620,8 +1623,9 @@ fn results() -> Vec<Ended> {
     ends
 }
 
-/// Group 1: every order of deliveries holds the rules, and the walk reaches each end the rules
-/// name, so no rule holds for want of a record that reaches it.
+/// Group 1: every order of deliveries holds the rules and the model of the two transitions
+/// (`transitions/model.rs`), the model counts every state and kind of step above 0, and the walk
+/// reaches each end the rules name, so no rule holds for want of a record that reaches it.
 #[test]
 fn every_order_of_events_holds_the_rules() {
     let walk = Walk {
@@ -1634,14 +1638,14 @@ fn every_order_of_events_holds_the_rules() {
         "the walk: {} nodes, {} deliveries",
         report.nodes, report.deliveries
     );
-    let mut reached = report.results;
-    reached.sort_by_key(|ended| format!("{ended:?}"));
-    assert_eq!(reached, results());
     let counted = report
         .model
         .counted()
         .unwrap_or_else(|zero| panic!("{zero}"));
     eprintln!("the model counted {counted}");
+    let mut reached = report.results;
+    reached.sort_by_key(|ended| format!("{ended:?}"));
+    assert_eq!(reached, results());
 }
 
 /// Group 1, the attempts: from the owner's counted answer every order of the ends, with no
