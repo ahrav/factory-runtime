@@ -112,10 +112,10 @@ One pull request cuts a release, on `main`:
 5. The author's run at the pull request's head ahead of the records: the commit, the platform,
    the three plain checks and `./check.sh`, each with its status and its counts (tests passed and
    ignored, stack cases run), in the pull request's body.
-6. The records. Once the branch holds `main`'s head with the version, the notes and the manifest,
+6. The records, from the cut after v0.1.0, whose own records are written on `main` behind its
+   tag. Once the branch holds `main`'s head with the version, the notes and the manifest,
    each kind's command runs at that head from an anonymous clone, for local checks and recovery
-   the clean checkout's build and check of "Behind the landing" (a detached checkout, a new and
-   empty `CARGO_TARGET_DIR`, `cargo build --locked` and `./check.sh`), and the records of "The
+   the clean checkout's line of "Behind the landing", step 1, whole, and the records of "The
    records" are the branch's last commit, which changes files under `release/evidence/v<version>/`
    alone. Where `main` moves under the cut, the branch
    takes it in, the author's run of step 5 and each kind's command run again at the new head, and
@@ -173,18 +173,24 @@ tag and no release.
    build id, which the linker computes over them.
 
    Each build and test of this section names a new, empty target directory, so that Cargo runs
-   binaries built from the cloned source. A run that fails is repaired
-   on `main` and repeated at the repaired commit, and no tag stands until one passed; from the
-   cut after v0.1.0, the repair also writes the release's records again by step 6 of the cut.
-   From the cut after v0.1.0, the same clone also holds the records to the landed commit ahead of
-   the tag:
+   binaries built from the cloned source. From the cut after v0.1.0, where `<commit>` is the
+   landing's merge commit, the same clone also holds the records to it ahead of the tag, once for
+   each commit that a row of the cut's table names, as `<the commit the records name>`:
 
        git merge-base --is-ancestor <the commit the records name> <commit> &&
-           git diff --name-only --no-renames <the commit the records name> <commit>
+           git merge-base --is-ancestor <commit> origin/main &&
+           git diff --name-only --no-renames <the commit the records name> <commit> |
+           awk -v dir='release/evidence/v<version>/' 'index($0, dir) != 1 { bad = 1 } END { exit bad || NR == 0 }'
 
-   It ends at status 0 and prints paths under `release/evidence/v<version>/` alone; where it does
-   not, no tag stands, and the records are written again by step 6 of the cut. It runs once for
-   each commit that a row of the cut's table names, as `<the commit the records name>`.
+   It ends at status 0 only where the commit the records name is an ancestor of `<commit>`,
+   `<commit>` is an ancestor of `main` as the clone fetched it, and the diff of paths prints at
+   least one path and every path under `release/evidence/v<version>/`: the same commit on both
+   sides prints none and fails. The tag of step 2 is made only behind a run that passed and, from
+   the cut after v0.1.0, a status 0 of this hold. A run that fails is repaired on `main` and
+   repeated at the repaired commit. From the cut after v0.1.0, where the run or the hold fails,
+   the repair lands on `main`; the records are written again at the repaired head and land by
+   steps 6 to 8 of the cut; the clean checkout runs again at that landing, the hold runs at it,
+   and the tag takes that landing.
 2. **The tag.** The annotated tag at the commit that the clean checkout's record that passed
    names, made only where the id names that commit, and pushed only where it was made:
 
@@ -249,11 +255,14 @@ tag and no release.
 - A reader's build by the line of step 1 of "Behind the landing", on the record's platform and
   with its two compilers, the `rustc` and the `cc` that the record names, has the record's sum.
 - From the cut after v0.1.0, `release/evidence/v<version>/records.tsv` stands at the tag's
-  commit, and its rows name the commit the records name. Where the tag stands at the cut's
-  landing, a merge commit, and `main` did not move under the cut, the two trees differ by the
-  records alone, so this command prints paths under `release/evidence/v<version>/` alone:
+  commit, and its rows name the commit the records name. For each such commit, the hold of step 1
+  of "Behind the landing" ends at status 0 in a clone of the tag, with the tag's commit as
+  `<commit>`:
 
-      git diff --name-only --no-renames <the commit the records name> 'v<version>^{commit}'
+      git merge-base --is-ancestor <the commit the records name> 'v<version>^{commit}' &&
+          git merge-base --is-ancestor 'v<version>^{commit}' origin/main &&
+          git diff --name-only --no-renames <the commit the records name> 'v<version>^{commit}' |
+          awk -v dir='release/evidence/v<version>/' 'index($0, dir) != 1 { bad = 1 } END { exit bad || NR == 0 }'
 
   The tag of v0.1.0 holds no records: its records are written behind the tag, on `main`. The
   records of local checks and of recovery name the tag's commit; a record whose command the

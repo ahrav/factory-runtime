@@ -458,12 +458,13 @@ mod tests {
         )
     }
 
-    /// A result failed at its verification that names the evidence at `evidence`.
+    /// A result failed at its verification that names the evidence at `evidence`, where the
+    /// verifier's read found the change absent.
     fn failed_verification(evidence: &str) -> String {
         format!(
             "{{\"version\": 0, \"id\": \"rules\", \"outcome\": \"failed\", \
              \"failed_stage\": \"verification\", \"answered_by\": \"ada\", \
-             \"evidence\": \"{evidence}\", \"live_adoption\": \"pending\"}}\n"
+             \"effect\": \"absent\", \"evidence\": \"{evidence}\", \"live_adoption\": \"pending\"}}\n"
         )
     }
 
