@@ -17,8 +17,8 @@ use crate::update::hold::{self, Hold};
 use crate::update::record::Reading;
 use crate::update::{
     applier_instruction, assignment_instruction, attempts, deepest_standing, publish_once, run,
-    sync, verifier_instruction, Attempt, Durable, FormatError, Request, RequestFile, RunError,
-    Stage, UpdateResult, APPLY, VERIFY,
+    sync, sync_directory, verifier_instruction, Attempt, Durable, FormatError, Request,
+    RequestFile, RunError, Stage, UpdateResult, APPLY, VERIFY,
 };
 
 /// The activities, with the two commands the worker runs them on.
@@ -142,9 +142,10 @@ fn replied(request: &Request, result: &UpdateResult) -> Result<(), ActivityError
 /// Takes the hold of the request's result path, then looks at that path behind every take,
 /// linked or equal: another's hold ends the activity at once with the holder named, and an entry
 /// at the path ends it at once as well, since a holder that replied and released has left its
-/// result there. Behind that entry it first removes its own hold, which it may have linked behind
-/// its own update's reply, so that no hold stays behind an update that ended; a system error is
-/// tried again.
+/// result there. Behind that entry it first syncs the result's directory, so that the entry's
+/// name is durable, and then removes the hold where the line is its own, which it may have linked
+/// behind its own update's reply, so that no hold stays behind an update that replied; a system
+/// error is tried again.
 fn take_path(request: &Request) -> Result<(), ActivityError> {
     holds_directory(request)?;
     hold::take(request).map_err(|error| match error {
@@ -156,6 +157,7 @@ fn take_path(request: &Request) -> Result<(), ActivityError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(classified(FormatError::io(path, error))),
         Ok(_) => {
+            sync_directory(path).map_err(classified)?;
             hold::release(request).map_err(classified)?;
             let ended = format!(
                 "{}: an entry stands at the result's path, so this update lays, applies and \

@@ -129,7 +129,7 @@ fn stop_signal(kind: SignalKind) -> Result<Signal, String> {
 /// nothing, ends at status 1 and says so, and adds, where the server holds that update, whether
 /// it is open or how it ended. Where nothing stands at the result's path and the hold of another
 /// id, or an entry that reads as no hold, stands on it, it starts nothing, ends at status 1 and
-/// says why, by [`held_elsewhere`]. Else it starts
+/// says why, by [`held_elsewhere`] or [`no_hold`]. Else it starts
 /// the update with the file's path and text and waits for its end, no longer than the request's
 /// deadline and `REPLY_MARGIN`; the wait holds nothing durable, and the update goes on behind
 /// the command's end. [`report`] says how the update stands.
@@ -165,8 +165,8 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
                 "{}: the hold of this id stands on the result's path",
                 hold.display()
             )),
-            Hold::Of(holder) => return Err(held_elsewhere(&request, Some(holder)).await),
-            Hold::Unread => return Err(held_elsewhere(&request, None).await),
+            Hold::Of(holder) => return Err(held_elsewhere(&request, &holder).await),
+            Hold::Unread => return Err(no_hold(&request)),
         },
     };
     let standing = standing
@@ -345,48 +345,61 @@ async fn held(client: &Client, request: &Request) -> Option<String> {
     let handle = client.get_workflow_handle::<DashboardUpdate>(request.id());
     let described = handle.describe(WorkflowDescribeOptions::default()).await;
     let standing = stands(request);
-    Some(match described.ok()?.status() {
-        WorkflowExecutionStatus::Running => {
-            format!(
-                "the update of this id is open, and {}",
-                standing.open(request)
-            )
-        }
-        _ => format!("the update of this id {}", standing.ended(request)),
+    Some(match open(described.ok()?.status())? {
+        true => format!(
+            "the update of this id is open, and {}",
+            standing.open(request)
+        ),
+        false => format!("the update of this id {}", standing.ended(request)),
     })
 }
 
-/// The refusal of a request whose result's path holds the hold of another request, `holder`, or
-/// an entry that reads as no hold, `None`. For a holder it asks the server, in this namespace,
-/// whether the holder's update is open, and says that the holder holds the path while its update
-/// is open, or paused; that its update ended, with the file to remove once no update writes at
-/// the path; that the server does not know the id, with the same step; or, where no connection
-/// or no answer came, that the server gave no word of the holder's update. For an entry that
-/// reads as no hold it says which file to remove once no update writes at the path.
-async fn held_elsewhere(request: &Request, holder: Option<String>) -> String {
+/// Whether an update of `status` is open: `true` while it runs or is paused, `false` once it
+/// closed, and `None` for a status this build does not name.
+fn open(status: WorkflowExecutionStatus) -> Option<bool> {
+    use WorkflowExecutionStatus::{
+        Canceled, Completed, ContinuedAsNew, Failed, Paused, Running, Terminated, TimedOut,
+    };
+    match status {
+        Running | Paused => Some(true),
+        Completed | Failed | Canceled | Terminated | TimedOut | ContinuedAsNew => Some(false),
+        _ => None,
+    }
+}
+
+/// The refusal of a request whose result's path holds a file that reads as no hold: the file to
+/// remove once no update writes at the path.
+fn no_hold(request: &Request) -> String {
+    let (id, file, path) = (request.id(), request.hold(), request.result());
+    let (file, path) = (file.display(), path.display());
+    format!(
+        "request {id}: {file} reads as no hold: remove {file} once no update writes at {path}, so \
+         this request starts nothing"
+    )
+}
+
+/// The refusal of a request whose result's path holds the hold of another request, `holder`: it
+/// asks the server, in this namespace, whether the holder's update is open, and says that the
+/// holder holds the path while its update is open, or paused; that its update ended, with the file
+/// to remove once no update writes at the path; that the server does not know the id, with the
+/// same step; or, where no connection or no answer came, or a status this build does not name,
+/// that the server gave no word of the holder's update.
+async fn held_elsewhere(request: &Request, holder: &str) -> String {
     let (id, file, path) = (request.id(), request.hold(), request.result());
     let (file, path) = (file.display(), path.display());
     let free = format!("remove {file} once no update writes at {path}");
-    let Some(holder) = holder else {
-        return format!(
-            "request {id}: {file} reads as no hold: {free}, so this request starts nothing"
-        );
-    };
     let status = match connect().await {
         Ok(client) => {
-            let handle = client.get_workflow_handle::<DashboardUpdate>(&holder);
+            let handle = client.get_workflow_handle::<DashboardUpdate>(holder);
             Some(handle.describe(WorkflowDescribeOptions::default()).await)
         }
         Err(_) => None,
     };
-    use WorkflowExecutionStatus::{
-        Canceled, Completed, ContinuedAsNew, Failed, Paused, Running, Terminated, TimedOut,
-    };
-    let said = match status.map(|described| described.map(|d| d.status())) {
-        Some(Ok(Running | Paused)) => {
+    let said = match status.map(|described| described.map(|d| open(d.status()))) {
+        Some(Ok(Some(true))) => {
             format!("request {holder} holds the result's path {path}, and its update is open")
         }
-        Some(Ok(Completed | Failed | Canceled | Terminated | TimedOut | ContinuedAsNew)) => {
+        Some(Ok(Some(false))) => {
             format!("request {holder} holds the result's path {path}, and its update ended: {free}")
         }
         Some(Err(WorkflowInteractionError::NotFound(_))) => format!(

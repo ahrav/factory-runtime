@@ -104,7 +104,8 @@ A result's path is held by one update at a time. An update takes the path's hold
 its laying, its application and its reply, each by the writer's once-only publication, so that of
 two takers one links and the other reads the line that stands; an equal line counts as taken.
 A laying or an application that reads another's line, or that finds an entry at the result's path
-behind its take, ends at once and removes the hold it took there: a laying that ends so fails the
+behind its take, ends at once; one that finds such an entry first removes the hold where the line
+is its own. A laying that ends so fails the
 update at `assignment` with nothing laid, or at `application` where an answer counted ahead of its
 end, and an application that ends so fails it at `application` with no command started. A reply
 under another's hold writes nothing and ends at once, unless its own equal result stands at the
@@ -113,7 +114,8 @@ path, it reads the hold, and where the hold of another id stands there it asks t
 own namespace, whether that id's update is open, starts nothing and ends at status 1 with one
 line: that the holder holds the path and its update is open; that the holder's update ended, with
 the hold's file to remove once no update writes at the path; that the server does not know the
-holder's id, with the same step; or, where the server gave no answer, that it gave no word of the
+holder's id, with the same step; or, where the server gave no answer or a status this build does
+not name, that it gave no word of the
 holder's update. A file that reads as no hold is named the same way, with the step to remove it.
 Its own id's hold refuses it as a
 later `request` of the file. It also refuses an id whose instruction stands under `assignments/`
@@ -146,12 +148,14 @@ an earlier build started with an owner's or a successor's name of over 200 bytes
 on this build, whose reader refuses it; and a write ahead of an applier's start that hangs past
 its attempt's timeout of 70 seconds lets the engine start the next attempt, which finds no log
 and can start a second applier: each attempt starts at most one, and that case stays open. At a
-second place the same limit of a write that hangs, read and not run: an attempt of a reply that
-hangs past its attempt's timeout, between its read of the hold and its removal, can remove the
-hold of a later request once its own result was moved away, and one that hangs between its take
-and its result's link can link its result at the path of a later holder; an attempt of an
-application that hangs past its timeout ahead of its take can, once the path is free again, take
-the hold and start its applier behind an update that failed. An update that this build did not
+second place the same limit of a write that hangs, read and not run: an attempt of a reply, a
+laying or an application that hangs past its attempt's timeout, between its read of the hold and
+its removal, can remove the hold of a later request once its own result was moved away, and an
+attempt of a reply that hangs between its take
+and its result's link can link its result at the path of a later holder; an attempt of a laying or
+an application that hangs past its timeout ahead of its take can, once the path is free again,
+take the hold, lay its instruction or start its applier behind an update that ended, and leave
+that hold. An update that this build did not
 start, open across the change of build, and a duty resumed past its application hold nothing
 until their next laying, application or reply, so a second request can be admitted beside them.
 
