@@ -250,20 +250,30 @@ fn inside(root: &str, path: &str) -> Option<String> {
     }
 }
 
-/// The op of one call on the update's directory at `root`: none for a failed call, a call
-/// outside the directory, a copy out of it and an open that neither makes nor cuts a file. A
-/// call that the replay does not know and that touches the directory is refused, and so is a
-/// known one between the directory and outside or on a path it cannot place, and a write into
-/// the directory whose bytes the record cut.
+/// The op of one call on the update's directory at `root`: none for a failed call. A call whose
+/// return the record does not show, as of a process that ended inside it, may have run: it is
+/// refused where it would be an op of the directory or cannot be placed.
 fn op(call: &Call, root: &str) -> Result<Option<Op>, String> {
-    let count = call
-        .ret
-        .split(['<', ' '])
-        .next()
-        .and_then(|n| n.parse::<usize>().ok());
-    let Some(count) = count else {
-        return Ok(None);
-    };
+    let ret = call.ret.split(['<', ' ']).next().unwrap_or_default();
+    match ret.parse::<usize>() {
+        Ok(count) => placed(call, root, count),
+        Err(_) if ret == "-1" => Ok(None),
+        Err(_) => match placed(call, root, 0) {
+            Ok(None) => Ok(None),
+            _ => Err(format!(
+                "a call {} whose return the record does not show",
+                call.name
+            )),
+        },
+    }
+}
+
+/// The op of one call that returned `count`: none for a call outside the directory, a copy out
+/// of it and an open that neither makes nor cuts a file. A call that the replay does not know
+/// and that touches the directory is refused, and so is a known one between the directory and
+/// outside or on a path it cannot place, and a write into the directory whose bytes the record
+/// cut.
+fn placed(call: &Call, root: &str, count: usize) -> Result<Option<Op>, String> {
     let arg = |i: usize| call.args.get(i).map_or("", String::as_str);
     let name = call.name.as_str();
     let paths = match name {
@@ -1184,5 +1194,11 @@ mod tests {
         assert!(refusal(unread, &[], &[]).contains("does not know"));
         let bytes = "1 mknodat(AT_FDCWD</u>, \"\\xff\", S_IFREG|0644) = 0\n";
         assert!(refusal(bytes, &[], &[]).contains("does not know"));
+        // A call whose return the record does not show may have run: in the directory it is
+        // refused, and outside it is no op.
+        let unseen = "1 write(3</u/f>, \"\\x61\", 1) = ?\n";
+        assert!(refusal(unseen, &f, &f).contains("line 1: a call write whose return"));
+        let unseen = "1 write(3</v/x>, \"\\x61\", 1) = ?\n";
+        assert_eq!(refusal(unseen, &[], &[]), "replayed");
     }
 }

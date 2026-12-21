@@ -31,6 +31,8 @@ A record it cannot account for ends the replay, with the record's line. It refus
 
 - a line that is no call, signal or exit, a resume of no call or of a call of another name, a
   second start of one process ahead of its first's end, and a call that never ended;
+- a call in the directory whose return the record does not show, as of a process that ended
+  inside it: it is no failed call, and it may have run;
 - a call it does not know that touches the directory or names a path relative to the working
   directory, or that names an fd whose path the record shows in a form the replay cannot read;
 - a call it knows through an fd that the tracer marks `(deleted)`, a file whose name was
