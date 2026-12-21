@@ -1,6 +1,8 @@
 //! The release's manifest, `release/contract-release.json`, held to the tree that holds it: each
 //! part it names stands, its contract version is the `version` of each request that its fixtures
-//! take, and the lock file reads at its sum. The rules are what a release must hold, as
+//! take, and the lock file reads at its sum. The records of a release's evidence, under
+//! `release/evidence/`, are held to the table beside them, and the records that
+//! `docs/ADOPTION.md` names to those tables. The rules are what a release must hold, as
 //! `docs/RELEASING.md` states them; the test reads the tree's own files alone and follows no
 //! path out of the tree.
 
@@ -112,9 +114,10 @@ fn lock_sum(tree: &Path) -> String {
         .to_owned()
 }
 
-/// Whether `sum` is 64 lower-case hex digits.
-fn is_sum(sum: &str) -> bool {
-    sum.len() == 64 && sum.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+/// Whether `text` is `digits` lower-case hex digits, as `sha256sum` prints a sum and git a full
+/// commit id.
+fn is_hex(text: &str, digits: usize) -> bool {
+    text.len() == digits && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Every fault of the manifest is listed, with the sum to write where the sum is the fault.
@@ -168,7 +171,7 @@ fn the_manifest_names_parts_that_stand_and_the_lock_file_at_its_sum() {
                 faults.push(format!("build.path: expected {LOCK:?}"));
             }
             match build.get("sha256").and_then(Value::as_str) {
-                Some(written) if !is_sum(written) => faults.push(format!(
+                Some(written) if !is_hex(written, 64) => faults.push(format!(
                     "build.sha256: {written:?} is not 64 lower-case hex digits; write {sum}"
                 )),
                 Some(written) if written != sum => faults.push(format!(
@@ -198,8 +201,8 @@ fn package_version(tree: &Path) -> String {
 }
 
 /// The files that a release holds by path, as `docs/RELEASING.md` lists them under "What a
-/// release holds", stand in the tree, the notes of the package's version among them: a cut that
-/// moves the version and leaves its notes unwritten fails here.
+/// release holds", its records aside, stand in the tree, the notes of the package's version among
+/// them: a cut that moves the version and leaves its notes unwritten fails here.
 #[test]
 fn the_files_of_a_release_stand_with_the_notes_of_the_packages_version() {
     let tree = tree();
@@ -225,5 +228,274 @@ fn the_files_of_a_release_stand_with_the_notes_of_the_packages_version() {
     assert!(
         missing.is_empty(),
         "a release holds these files, which do not stand: {missing:?}"
+    );
+}
+
+/// The directory of a release's records, one directory `v<version>` a release.
+const EVIDENCE: &str = "release/evidence";
+/// The table of a directory of records, and its first line, the names of its columns.
+const TABLE: &str = "records.tsv";
+const COLUMNS: &str = "kind\tversion\tcommit\tplatform\trecord";
+/// The kinds of evidence a table's row may name: the five whose records this repository writes,
+/// as `docs/ADOPTION.md` names them.
+const KINDS: [&str; 5] = [
+    "local checks",
+    "recovery",
+    "rollback",
+    "budgets",
+    "rollback rehearsal",
+];
+/// The headings a record holds, each as a line `## <heading>`: the version stands under the
+/// first and the commit under the second.
+const HEADINGS: [&str; 5] = [
+    "Release",
+    "Run",
+    "Commands",
+    "Run it again",
+    "What this record does not show",
+];
+/// The parts that put an absolute path under a home or a temporary directory, wherever in the
+/// path they stand: `/home/<user>`, `/Users/<user>`, `/root`, `/tmp` and `/var/tmp` among them.
+const PRIVATE: [&str; 4] = ["home", "Users", "root", "tmp"];
+/// The document of uses, which names records by their paths.
+const ADOPTION: &str = "docs/ADOPTION.md";
+
+/// Where `release/evidence` stands as anything but a directory reached through no link, its
+/// fault: a link at `release` or at `release/evidence`, or an entry that is no directory. No
+/// read follows a link.
+fn evidence_fault(tree: &Path) -> Option<String> {
+    let linked = ["release", EVIDENCE].into_iter().any(|path| {
+        let entry = tree.join(path).symlink_metadata();
+        entry.is_ok_and(|entry| entry.file_type().is_symlink())
+    });
+    if linked {
+        return Some(format!("{EVIDENCE} is reached through a link"));
+    }
+    let entry = tree.join(EVIDENCE).symlink_metadata().ok()?;
+    (!entry.is_dir()).then(|| format!("{EVIDENCE} is no directory"))
+}
+
+/// The entries of `release/evidence`, each by its name and whether it is a directory, in order;
+/// none where it does not stand or has a fault. A link is not followed.
+fn evidence(tree: &Path) -> Vec<(String, bool)> {
+    if evidence_fault(tree).is_some() {
+        return Vec::new();
+    }
+    let mut entries: Vec<(String, bool)> = fs::read_dir(tree.join(EVIDENCE))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            (name, entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        })
+        .collect();
+    entries.sort();
+    entries
+}
+
+/// The rows of the table of the directory `at`, each as its cells, behind its first line; the
+/// fault where the table is no regular file, does not read or its first line is not the columns'
+/// names. A link is not followed.
+fn table(tree: &Path, at: &str) -> Result<Vec<Vec<String>>, String> {
+    let path = format!("{at}/{TABLE}");
+    if !tree
+        .join(&path)
+        .symlink_metadata()
+        .is_ok_and(|entry| entry.is_file())
+    {
+        return Err(format!("{path} is no regular file"));
+    }
+    let text = fs::read_to_string(tree.join(&path)).map_err(|error| format!("{path}: {error}"))?;
+    let mut lines = text.lines();
+    if lines.next() != Some(COLUMNS) {
+        return Err(format!("{path}: its first line is not {COLUMNS:?}"));
+    }
+    Ok(lines
+        .map(|line| line.split('\t').map(str::to_owned).collect())
+        .collect())
+}
+/// The text under the line `## <heading>`, up to the next heading of that level, where it stands.
+fn section(text: &str, heading: &str) -> Option<String> {
+    let line = format!("## {heading}");
+    let mut lines = text.lines().skip_while(|each| *each != line);
+    lines.next()?;
+    Some(
+        lines
+            .take_while(|each| !each.starts_with("## "))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+/// The words of `text`, read between spaces, quotes, brackets and the separators `:`, `=`, `,`,
+/// `;` and `|`, each without a stop, a `!` or a `?` at its end.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c.is_whitespace() || "`'\"()[]{}<>:=,;|".contains(c))
+        .map(|word| word.trim_end_matches(['.', '!', '?']))
+}
+
+/// The absolute paths among the words of `text` that hold a part of `PRIVATE`. A word that
+/// begins with `//` and not `///` is the rest of a URL behind its scheme, and no path.
+fn private_paths(text: &str) -> Vec<&str> {
+    words(text)
+        .filter(|word| {
+            word.starts_with('/') && !(word.starts_with("//") && !word.starts_with("///"))
+        })
+        .filter(|word| word.split('/').any(|part| PRIVATE.contains(&part)))
+        .collect()
+}
+
+/// The faults of the record that a row of the directory `at` names: a name that is no Markdown
+/// file's beside the table, an entry that is no regular file, a heading it lacks, the row's
+/// version not a word under `Release`, the row's commit not a word under `Run`, and each path
+/// under a home or a temporary directory.
+fn record_faults(tree: &Path, at: &str, record: &str, version: &str, commit: &str) -> Vec<String> {
+    if record.contains('/') || !record.ends_with(".md") {
+        return vec![format!("{record:?} is no name of a Markdown file in {at}")];
+    }
+    let path = tree.join(at).join(record);
+    if !path.symlink_metadata().is_ok_and(|entry| entry.is_file()) {
+        return vec![format!("{at}/{record} is no regular file")];
+    }
+    let Ok(text) = fs::read_to_string(&path) else {
+        return vec![format!("{at}/{record} does not read as text")];
+    };
+    let sections = HEADINGS.map(|heading| section(&text, heading));
+    let mut faults: Vec<String> = HEADINGS
+        .iter()
+        .zip(&sections)
+        .filter(|(_, found)| found.is_none())
+        .map(|(heading, _)| format!("{at}/{record} lacks the heading \"## {heading}\""))
+        .collect();
+    let [release, run, ..] = &sections;
+    let names_version =
+        |text: &str| words(text).any(|word| word.strip_prefix('v').unwrap_or(word) == version);
+    if release.as_deref().is_some_and(|text| !names_version(text)) {
+        faults.push(format!(
+            "{at}/{record} names no version {version} under Release"
+        ));
+    }
+    if run
+        .as_deref()
+        .is_some_and(|text| !words(text).any(|word| word == commit))
+    {
+        faults.push(format!("{at}/{record} names no commit {commit} under Run"));
+    }
+    for private in private_paths(&text) {
+        faults.push(format!(
+            "{at}/{record} holds {private:?}, a path under a home or a temporary directory"
+        ));
+    }
+    faults
+}
+/// Each directory of records that stands is held to its table: each row names one of the kinds
+/// this repository supplies, at most once, the directory's version, a full commit id, no private
+/// path, and a record that stands beside it with its headings, its version and its commit and no
+/// private path; each other entry of the directory is a record that a row names; and
+/// `release/evidence` holds directories alone and is reached through no link. A tree with no
+/// directory of records, such as a cut's head whose version has moved, passes.
+#[test]
+fn each_table_of_records_names_records_that_stand_with_its_version_and_commit() {
+    let tree = tree();
+    let mut faults: Vec<String> = evidence_fault(&tree).into_iter().collect();
+    for (dir, is_dir) in evidence(&tree) {
+        let at = format!("{EVIDENCE}/{dir}");
+        if !is_dir {
+            faults.push(format!("{at} is no directory of records"));
+            continue;
+        }
+        let rows = match table(&tree, &at) {
+            Ok(rows) => rows,
+            Err(fault) => {
+                faults.push(fault);
+                continue;
+            }
+        };
+        let mut kinds: Vec<&str> = Vec::new();
+        let mut named = vec![TABLE];
+        for (number, cells) in rows.iter().enumerate() {
+            let row = format!("{at}/{TABLE}, row {}", number + 1);
+            let [kind, version, commit, _platform, record] = cells.as_slice() else {
+                faults.push(format!(
+                    "{row}: expected 5 cells between tabs, found {}",
+                    cells.len()
+                ));
+                continue;
+            };
+            if !KINDS.contains(&kind.as_str()) {
+                faults.push(format!("{row}: {kind:?} is none of the kinds {KINDS:?}"));
+            } else if kinds.contains(&kind.as_str()) {
+                faults.push(format!("{row}: the kind {kind:?} stands in an earlier row"));
+            }
+            kinds.push(kind);
+            if format!("v{version}") != dir {
+                faults.push(format!(
+                    "{row}: the version {version:?} is not the directory's"
+                ));
+            }
+            if !is_hex(commit, 40) {
+                faults.push(format!("{row}: {commit:?} is not 40 lower-case hex digits"));
+            }
+            for private in private_paths(&cells.join("\t")) {
+                faults.push(format!(
+                    "{row}: {private:?} is a path under a home or a temporary directory"
+                ));
+            }
+            if named.contains(&record.as_str()) {
+                faults.push(format!(
+                    "{row}: the record {record:?} is the table or named by an earlier row"
+                ));
+                continue;
+            }
+            named.push(record);
+            let found = record_faults(&tree, &at, record, version, commit);
+            faults.extend(found.into_iter().map(|fault| format!("{row}: {fault}")));
+        }
+        for entry in fs::read_dir(tree.join(&at)).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !named.contains(&name.as_str()) {
+                faults.push(format!("{at}/{name}: no row of {TABLE} names it"));
+            }
+        }
+    }
+    assert!(
+        faults.is_empty(),
+        "the records under {EVIDENCE} break the rules of a release:\n{}",
+        faults.join("\n")
+    );
+}
+
+/// Each path under `release/evidence` ending in `.md` that `docs/ADOPTION.md` names is a record
+/// that a row of its directory's table names, so the document names no record that has left.
+#[test]
+fn each_record_the_document_of_uses_names_is_one_a_table_names() {
+    let tree = tree();
+    let text = fs::read_to_string(tree.join(ADOPTION)).expect("docs/ADOPTION.md reads");
+    let named: Vec<String> = evidence(&tree)
+        .into_iter()
+        .filter(|(_, is_dir)| *is_dir)
+        .flat_map(|(dir, _)| {
+            let at = format!("{EVIDENCE}/{dir}");
+            let rows = table(&tree, &at).unwrap_or_default();
+            rows.into_iter()
+                .filter_map(|cells| cells.get(4).map(|record| format!("{at}/{record}")))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let unnamed: Vec<&str> = text
+        .match_indices(EVIDENCE)
+        .map(|(start, _)| {
+            let rest = &text[start..];
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c)))
+                .unwrap_or(rest.len());
+            rest[..end].trim_end_matches('.')
+        })
+        .filter(|path| path.ends_with(".md") && !named.iter().any(|record| record == path))
+        .collect();
+    assert!(
+        unnamed.is_empty(),
+        "{ADOPTION} names records that no row of a table under {EVIDENCE} names: {unnamed:?}"
     );
 }
