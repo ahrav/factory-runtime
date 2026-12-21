@@ -491,8 +491,9 @@ mod tests {
 
     /// The halt of a failed sync behind the rename asks no removal of the staging name the rename
     /// gave up, a stop asks none, and each failure ahead of the rename asks one (round 1's C5,
-    /// with W4). Rejects a cleanup by the staging name behind a published set, and a sync's
-    /// failure mapped to a failure ahead of the rename. No run fails a directory's sync.
+    /// with W4). Rejects a cleanup by the staging name behind a published set, and `unsynced`
+    /// returning a failure ahead of the rename; that the sync's failure takes `unsynced` is read in
+    /// the code, since no run fails a directory's sync.
     #[test]
     fn only_a_failure_ahead_of_the_rename_removes_the_staging_directory() {
         let ahead = Halt::from("a file the record names does not read".to_owned());
