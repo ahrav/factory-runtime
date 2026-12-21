@@ -28,6 +28,13 @@ does. `may_move` holds where the record is held, no answer counted and no task
 read the duty's own deadline. A duty's summary is made from its record and
 the count of its tells alone; it reads the address from the record's request.
 
+An open install, the kind the transfer of authority added, reads `active`: an
+install is an action on the target. A record in the state `moving` whose
+install's attempts are spent keeps timers alone and reads `blocked`.
+`may_move` is false in the state `moving`: a moving duty is not held. A duty
+that a transfer took over an open application is assigned anew, so it may
+move again once its install returns, where no task read its deadline.
+
 **Reason:** the file is the one input of the budget, read by the one set of
 rules every file of the runtime is read by, and the four words are what the
 counts of the allocation read. The resolution comes ahead of any holder's

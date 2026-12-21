@@ -20,9 +20,11 @@ pub(crate) use format::{check_id, holds_string, refuse, Fields};
 pub use format::{rfc3339, FormatError};
 pub use holders::{Holders, Holding};
 pub(crate) use instruction::stated_authority;
-pub use instruction::{applier_instruction, assignment_instruction, verifier_instruction};
+pub use instruction::{
+    applier_instruction, assignment_instruction, install_instruction, verifier_instruction,
+};
 pub use request::{Request, RequestFile};
-pub(crate) use request::{APPLY, MAX_DEADLINE_SECONDS, VERIFY};
+pub(crate) use request::{APPLY, INSTALL, MAX_DEADLINE_SECONDS, VERIFY};
 pub(crate) use result::{publish_once, replace};
 pub use result::{Outcome, Stage, UpdateResult};
 pub use runner::{run, Failure, RunError};

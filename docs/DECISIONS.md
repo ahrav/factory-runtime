@@ -812,3 +812,156 @@ capability is ready for assessment, and the first capability is.
 
 **What would change it:** a capability that cannot be assessed without the
 duty contract.
+
+## 2026-12-21: A loss of power is checked by the crash states of one recorded update
+
+**Decision:** the ordered syncs are held by a stack case that records the
+file system calls of one update of the shipped example under `strace`,
+replays them on the update's directory, builds the states that the least
+`fsync(2)` promises allow behind each op there, each call one step, and
+judges each distinct state by the runtime's own readers on four rules:
+`whole`, `evidence`, `target` and `published`. The model is the one the
+ordered syncs hold to, stated in [VERIFICATION.md](VERIFICATION.md). The
+recorder is `strace`, a tool of the check and a prerequisite of `./check.sh`,
+as the design note's D11 asks: where it is absent, older than 6.6 or cannot
+trace a child, the command fails at its step "the tracer", ahead of the three
+checks, and the case run alone fails, each with one line that names it;
+where it traces a child and refuses the recorder's filter of calls
+alone, the case fails, since that filter is the case's own. The plain tests,
+which hold the model, the replay and the rules on records written by hand,
+need no tracer, and the tests that run `check.sh` itself lay a stand-in of
+`strace` beside those of the other programs.
+
+**Reason:** no test can cut power on a host that gives no root, and a check of
+the order of the calls alone says nothing of which states that order leaves.
+The recorder was weighed against a committed record, which stays green when
+the syncs are reverted and is no public text, and against a recorder in Rust,
+which would bring the tree's first `unsafe` and a direct dependency. A
+recorded run reads the code of its own commit, and the record stays in the
+case's temporary directory.
+
+**What would change it:** a host or a file system that promises less than
+`fsync(2)`, a rule that breaks under a journaling file system's model and
+holds under this one, or a second scenario whose record shows a defect.
+
+## 2026-12-21: A request's text holds at most 192 KiB
+
+**Decision:** the request's one reader, `Request::parse`, refuses a text of
+more than 196,608 bytes (192 KiB), counted in UTF-8 bytes over the whole text
+as the file gave it, by the field `text`, with the text's size and the bound.
+The command reads no more of a file than one byte above the bound and refuses
+a longer one in the reader's words, ahead of any start; the workflow and each
+activity refuse such a text by the reader the same way. A worker of this build
+does not carry on an update that an earlier build started with a longer text,
+since its reader refuses that text on replay; issue 13 holds a history to the
+build that wrote it. The entry "A request has one form and one reader" stays
+as written: the text still stands in each payload, and this bound holds what
+the text costs there.
+
+**Reason:** the engine refuses a payload above its limit, and each carried
+form escapes the text again: up to twice its bytes in the workflow's or an
+activity's input, and up to four times in the record's read-out as a query's
+encoded answer. A request near the largest that started had its target
+changed and got no reply, since its reply's input was above the limit (issue
+75). Measured on one quote-dense request with short, fixed names and paths:
+at 256 KiB of text the encoded read-out at the acceptance was 1,048,901
+bytes, above 1 MiB, the cap that the query's handler holds that answer to
+(issue 69); at 192 KiB the serialized
+`RequestFile` is 393,070 bytes and the encoded read-out 786,757 bytes, which
+leaves 261,819 bytes of that 1 MiB for other record data. These are one
+fixture's sizes and no maxima over all valid requests; `tests/read_out.rs`
+holds them as ceilings, so a format that grows them fails a check. The reader
+also refuses a carried path of more than 4,096 bytes, by the field `path`: a
+path the system opened is at most 4,095 bytes, so the bound refuses no file the
+command reads, and a client that starts the workflow itself can no longer make
+a reply's input larger than one payload by the path it carries.
+
+**What would change it:** a carried form that escapes the text no further, a
+record that reads out in parts, or a request inside the bound that the engine
+refuses at a payload's limit.
+
+## 2026-12-21: The target admits by version, in one step with the change
+
+**Decision:** the target refuses a former holder's action by the version alone
+(the parent's D4). Every instruction to the applier states the authority
+version in `- authority: <n>`; one with no change is an install. The target's
+side keeps, for each request id, the highest version it admitted, none
+reading as 0, and under one mutual exclusion compares, refuses a lower
+version at status 3 with evidence of both versions and the target unchanged,
+stores the version, and makes the change unless the target holds that
+request's change already. The applier's command installs each version a
+transfer or the handoff takes, ahead of anything else under it: until the
+install has returned the duty is `moving`, no instruction is laid, no answer
+counts and no application starts; its return makes the duty `held` where the
+version is still the record's, and the version's entry states that moment.
+An install with its attempts spent leaves the duty moving to the request's
+deadline, unless a transfer or the handoff takes a further version first. A
+refusal is recorded `refused`, as the engine's non-retryable
+failure, and one under the present version fails its stage.
+
+This changes the entry above, "A transfer is one update", on one point: a
+transfer over an open application no longer leaves the stage as it is. That
+entry read D3 narrowly, as the lead ruled, while nothing fenced the target and
+left to this unit what a new holder may start over an application of unknown
+end; with the fence in place D3's words hold, as the lead confirmed for this
+unit. Between this unit and the close's, a second application behind an entry
+of unknown end relies on the applier's own look at the target ahead of its
+write (the shipped applier looks under its lock); the close puts a read of
+the target ahead of it. The
+application is left to run, its entry ends `unknown` and its later end
+counts for nothing, and the stage goes back to the assignment of the new
+holder, who answers under the new version. A transfer over an open
+verification does the same with it, so nothing of a former version closes
+the duty ahead of the new version's install (panel finding C11). The
+duty's deadline is read once by the first task at or behind it over any open
+stage, and hands the duty on only where that task finds the assignment open,
+so an application that gives way to an assignment behind that deadline meets
+no handoff.
+
+One departure stands until the next unit (U4), which reads the target behind
+an entry of unknown end and owns the close: a result that fails at the
+assignment behind a transfer over an application or a verification names
+that stage and no `answered_by`, as the
+result's format asks today, where D6 would name the application and the
+holder whose answer counted last; the change can stand at the target behind
+such a result. An install left open at a close keeps its
+entry `open`, as an application does at the request's deadline.
+
+The example's applier keeps one file `<id>.authority` a request beside
+`dashboard.md` and takes `flock` of `dashboard.lock` beside them for its
+whole run: its look for the request's line and its append, which stood in two
+steps, moved under the lock with the compare and the store. The store writes
+a new file, syncs it, renames it into place and syncs the target directory,
+under the lock and ahead of the applier's return, a failed sync failing the
+applier, so a version the record shows as installed is one the disk holds.
+Weighed against `flock`: a lock made by `mkdir`, which needs no program
+beyond POSIX but stays behind a killed holder and holds every later applier
+out; and a rename of the stored file with no lock, which leaves the look and
+the append in two steps. `flock` of util-linux is the one program the example
+adds, and the kernel releases its lock once no process of the holder holds
+the file open. The new version is written and synced by `dd conv=fsync`
+through one descriptor. The application replaces the dashboard by one
+rename, as the store does its version: the dashboard's bytes and the line go
+into a file `mktemp` makes for the run, with the dashboard's mode, synced
+through its descriptor, renamed onto the dashboard's name, and the name
+synced, so a kill leaves the dashboard whole as it was or whole with the
+line and no run reads a last line for a cut of its own; this takes the place
+of the completion in place of a last line that a killed append cut (the
+second review round, C3), which could extend another request's line.
+
+The walk of `tests/transitions.rs` now delivers each install's and each
+application's three ends by the runner's report, and reaches 11,897 records
+where it reached 3,367; `serde_json` is built at full optimization in the
+dev profile, which takes that run from 135 to 99 seconds.
+
+**Reason:** a version that the target learns ahead of the successor's first
+instruction leaves no window for the former holder's write, and a compare,
+a store, a look and a change under one lock that dies with its holder keep
+both the version and the change exact under a killed applier, two requests
+and a late action, with no workflow in the path. A refusal by version alone
+needs no clock and no state of the runtime at the target.
+
+**What would change it:** a second target, which keeps its own stored
+version and mutual exclusion; or a party other than the worker's user
+inside the target's directory, which docs/TRUST.md leaves outside this
+increment.

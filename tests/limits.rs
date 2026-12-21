@@ -12,7 +12,9 @@
 //! with the entries in another order, or with two spellings of one directory, are equal limits;
 //! two that differ in one number or in `instructions` are not. Rejects a reader that takes a key
 //! twice or a bound of 0, that names an entry's fault by the field alone, that reads
-//! `instructions` against the working directory, or that compares the entries as a list.
+//! `instructions` against the working directory, that compares the entries as a list, that runs a
+//! key's two names together, that sees a key twice only where its entries stand side by side, or
+//! that takes a number with a fraction part or an exponent as a whole number.
 
 use factory_runtime::allocation::{Limit, Limits};
 use std::path::Path;
@@ -83,6 +85,27 @@ fn a_limits_file_is_taken_with_its_fields_in_any_order() {
     assert_eq!(both.limit("audits", "board"), Some(&one));
     assert_eq!(both.limit("audits", "ledger"), None);
 
+    // The two names of a key stay apart: two keys whose names run together to one text, with a
+    // `-`, a `_` or nothing between them, are two keys, listed by scope and then responsibility.
+    for (scope, responsibility, short_scope, long_responsibility) in [
+        ("north-west", "board", "north", "west-board"),
+        ("north_west", "board", "north", "west_board"),
+        ("northwest", "board", "north", "westboard"),
+    ] {
+        let two = format!(
+            "{}, {}",
+            entry(scope, responsibility),
+            entry(short_scope, long_responsibility)
+        );
+        let apart = read(&file("leads", &two));
+        let keys: Vec<(&str, &str)> = apart.entries().map(|(key, _)| key).collect();
+        let listed = [(short_scope, long_responsibility), (scope, responsibility)];
+        assert_eq!(keys, listed);
+        assert_eq!(apart.limit(scope, responsibility), Some(&THREE_TWO_SIX));
+        let found = apart.limit(short_scope, long_responsibility);
+        assert_eq!(found, Some(&THREE_TWO_SIX));
+    }
+
     let shuffled = r#"{"limits": [{"spare_seconds": 600, "held_at_most": 2,
         "responsibility": "ledger", "leads_at_most": 3, "scope": "reports"},
         {"held_at_most": 2, "scope": "reports", "spare_seconds": 600, "leads_at_most": 3,
@@ -95,17 +118,20 @@ fn a_limits_file_is_taken_with_its_fields_in_any_order() {
     assert_eq!(empty.limit("reports", "board"), None);
 }
 
-/// `instructions` is read against the file's directory with its `.` parts dropped and nothing
-/// read from the file system, so a relative spelling and the absolute one of one directory are
-/// equal limits; a `..` stays as it is written.
+/// `instructions` is read against the file's directory with its `.` parts, a repeated `/` and a
+/// trailing `/` dropped and nothing read from the file system, so a relative spelling and the
+/// absolute one of one directory are equal limits; a `..` stays as it is written. The file's own
+/// path is absolute and free of NUL.
 #[test]
 fn instructions_are_read_against_the_files_directory() {
     let one = entry("reports", "board");
     let spellings = [
         "leads",
         "./leads/",
+        ".//leads//",
         "/factories/north/leads",
         "/factories/./north/leads",
+        "/factories//north/leads",
     ];
     for spelling in spellings {
         let limits = read(&file(spelling, &one));
@@ -121,10 +147,13 @@ fn instructions_are_read_against_the_files_directory() {
     assert_ne!(up, read(&file("leads", &one)));
     let relative = Limits::parse("limits.json", &file("leads", &one)).unwrap_err();
     assert_eq!(relative.field(), Some("path"));
+    let nul = Limits::parse("/factories/nor\0th/limits.json", &file("leads", &one)).unwrap_err();
+    assert_eq!(nul.field(), Some("path"));
 }
 
 /// `spare_seconds` takes 0 and the 100 years of 365 days of a request's deadline, 3153600000
-/// seconds, and refuses a second more; a scope or responsibility is an id of any length.
+/// seconds, and refuses a second more; a bound takes the greatest whole number of the file's
+/// rules, 18446744073709551615; a scope or responsibility is an id of any length.
 #[test]
 fn the_bounds_take_their_edges() {
     let spare = |seconds: &str| {
@@ -152,6 +181,20 @@ fn the_bounds_take_their_edges() {
     );
     assert_eq!(refused(&spare("3153600001")), "limits[0].spare_seconds");
 
+    let greatest = Limit {
+        leads_at_most: 18_446_744_073_709_551_615,
+        held_at_most: 18_446_744_073_709_551_615,
+        spare_seconds: 600,
+    };
+    let bounds = FIELDS.map(|(n, v)| match n {
+        "leads_at_most" | "held_at_most" => (n, "18446744073709551615"),
+        _ => (n, v),
+    });
+    assert_eq!(
+        read(&second(&bounds)).limit("reports", "board"),
+        Some(&greatest)
+    );
+
     let (scope, responsibility) = ("r".repeat(201), format!("{}-2_B", "b".repeat(201)));
     let limits = read(&file("leads", &entry(&scope, &responsibility)));
     assert_eq!(limits.limit(&scope, &responsibility), Some(&THREE_TWO_SIX));
@@ -164,8 +207,17 @@ fn limits_are_equal_as_a_set_by_key() {
     let forward = read(&file("leads", &format!("{board}, {ledger}")));
     let backward = read(&file("leads", &format!("{ledger}, {board}")));
     assert_eq!(forward, backward);
-    let other = board.replace(r#""held_at_most": 2"#, r#""held_at_most": 4"#);
-    assert_ne!(read(&file("leads", &format!("{other}, {ledger}"))), forward);
+    for (number, other) in [
+        (r#""leads_at_most": 3"#, r#""leads_at_most": 4"#),
+        (r#""held_at_most": 2"#, r#""held_at_most": 4"#),
+        (r#""spare_seconds": 600"#, r#""spare_seconds": 601"#),
+    ] {
+        let other = read(&file(
+            "leads",
+            &format!("{}, {ledger}", board.replace(number, other)),
+        ));
+        assert_ne!(other, forward, "{number}");
+    }
     assert_ne!(read(&file("asks", &format!("{board}, {ledger}"))), forward);
     assert_ne!(read(&file("leads", &board)), forward);
 }
@@ -228,12 +280,17 @@ fn each_fault_is_refused_by_its_fields_name() {
     case(top(r#""limits": []"#), "instructions");
     case(top(r#""instructions": 7, "limits": []"#), "instructions");
     case(top(r#""instructions": "", "limits": []"#), "instructions");
+    case(
+        top(r#""instructions": "lea\u0000ds", "limits": []"#),
+        "instructions",
+    );
     case(top(r#""instructions": "leads""#), "limits");
     case(top(r#""instructions": "leads", "limits": {}"#), "limits");
-    case(
-        file("leads", &format!("{}, 4", entry("reports", "ledger"))),
-        "limits[1]",
-    );
+    case(top(r#""instructions": "leads", "limits": null"#), "limits");
+    for no_object in ["4", "null", r#""board""#, "[]"] {
+        let entries = format!("{}, {no_object}", entry("reports", "ledger"));
+        case(file("leads", &entries), "limits[1]");
+    }
     case(
         changed("responsibility", r#""ledger""#),
         "limits[1].responsibility",
@@ -244,6 +301,12 @@ fn each_fault_is_refused_by_its_fields_name() {
         _ => (n, v),
     });
     case(second(&twice), "limits[1].responsibility");
+    let apart = [
+        entry("reports", "ledger"),
+        entry("reports", "board"),
+        entry("reports", "ledger"),
+    ];
+    case(file("leads", &apart.join(", ")), "limits[2].responsibility");
     case(
         second(&[FIELDS.as_slice(), &[("note", "1")]].concat()),
         "limits[1].note",
@@ -270,11 +333,13 @@ fn each_fault_is_refused_by_its_fields_name() {
         case(second(&rest), &format!("limits[1].{name}"));
     }
     for name in ["leads_at_most", "held_at_most"] {
-        for bad in ["0", "1.5", r#""2""#, "-1", "null"] {
+        // 18446744073709551616 is one past the greatest whole number of the file's rules.
+        let over = "18446744073709551616";
+        for bad in ["0", "1.5", r#""2""#, "-1", "null", "2.0", "1e0", over] {
             case(changed(name, bad), &format!("limits[1].{name}"));
         }
     }
-    for bad in ["1.5", r#""600""#, "-1", "null"] {
+    for bad in ["1.5", r#""600""#, "-1", "null", "600.0", "6e2"] {
         case(changed("spare_seconds", bad), "limits[1].spare_seconds");
     }
     for (text, field) in cases {
