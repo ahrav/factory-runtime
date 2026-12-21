@@ -290,10 +290,11 @@ impl Request {
     /// Whether `path` names the result's entry: its parent directory, as a writer of `path`
     /// reaches it, is the result's by device and inode, and its final name is the result's by
     /// `Request::one_name` under the directory's rule, or finds, no link followed, the standing
-    /// result of one link. Where the names are one without regard to case a failed lookup is the
-    /// error, but for a result's directory that is plainly absent, by [`absent`].
+    /// result of one link. Where the names are one without regard to case a failed lookup, or a
+    /// parent that is no directory, is the error, but for a result's directory plainly absent.
     pub fn is_result(&self, path: &Path) -> io::Result<bool> {
-        let id = |dir: &Path| fs::metadata(dir).map(|dir| (dir.dev(), dir.ino()));
+        // The trailing separator that `join("")` adds asks the kernel for a directory.
+        let id = |dir: &Path| fs::metadata(dir.join("")).map(|dir| (dir.dev(), dir.ino()));
         let at = |path: &Path| fs::symlink_metadata(path).map(|f| (f.dev(), f.ino(), f.nlink()));
         let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
         let dir = parent.unwrap_or(Path::new("."));

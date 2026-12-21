@@ -756,8 +756,10 @@ fn a_result_through_a_directory_that_does_not_stand_is_refused() {
 /// separator, a `..` behind a directory, behind a link to it, and behind a removed directory
 /// that this process holds open, which no path names. So does a request whose own result is
 /// spelled through the link. A sibling, the name in another directory and a link to the result
-/// are other entries, and a `..` behind a file is an error. Rejects a comparison of the two
-/// paths as text or as they resolve, and a `..` folded without reading what stands ahead of it.
+/// are other entries; a `..` behind a file, and a file as the parent on either side, are errors
+/// (`NotADirectory`, the later review's finding on the directory's lookup). Rejects a comparison
+/// of the two paths as text or as they resolve, a `..` folded without reading what stands ahead
+/// of it, and a parent's lookup that takes any entry.
 #[test]
 fn the_results_entry_is_told_in_each_spelling_and_a_sibling_is_not() {
     let dir = TempDir::new();
@@ -783,6 +785,15 @@ fn the_results_entry_is_told_in_each_spelling_and_a_sibling_is_not() {
     }
     dir.write("out/notes.txt", "");
     assert!(told(&format!("{base}/out/notes.txt/../result.json")).is_err());
+    // A file as the parent, on either side, is no directory to compare.
+    let filed = edited(REQUEST, "out/result.json", "out/notes.txt/result.json");
+    let filed = Request::read(&dir.write("filed.json", &filed)).expect("it reads");
+    for kind in [
+        told(&format!("{base}/out/notes.txt/result.json")),
+        filed.is_result(&dir.path().join("out/result.json")),
+    ] {
+        assert_eq!(kind.map_err(|e| e.kind()), Err(ErrorKind::NotADirectory));
+    }
     let through = edited(REQUEST, "out/result.json", "link/../result.json");
     let linked = Request::read(&dir.write("linked.json", &through)).expect("it reads");
     let same = format!("{base}/out/result.json");
