@@ -199,15 +199,18 @@ version ends it at status 3, with evidence of both versions in the list items `-
 version anew in a file of its own, renames it onto `<id>.authority`, and syncs the file and its
 name in the target directory ahead of its return, a failed write, rename or sync failing it, so a
 version the record shows as installed is one the disk holds; an
-install then ends at status 0, and an application appends its line unless a line of the request
-stands, and ends at status 0. A last line with no newline that ends with no marker and is a
-prefix of the application's line is an append that a kill cut, and the application completes it
-in place. An instruction with no version, or with no request or target,
-ends it at status 2 with no evidence. The names `dashboard.lock`, `<id>.authority` and those
-that begin `.authority-stage.` in the target directory are the applier's own: a request, its
+install then ends at status 0, and an application writes the dashboard anew with its line unless a
+line of the request stands, and ends at status 0. It replaces the dashboard by one rename: its
+bytes and the line, a newline ahead of the line where the last line has none, go into a file of
+its own with the dashboard's mode, synced, renamed onto `dashboard.md`, and the name synced. A
+reader sees the dashboard whole as it was or whole with the line, never a part of it, and the
+file's identity changes at each application. An instruction with no version, or with no request
+or target, ends it at status 2 with no evidence. The names `dashboard.lock`, `<id>.authority`
+and those that begin `.authority-stage.` or `.dashboard-stage.` in the target directory are the
+applier's own: a request, its
 result and a file `record --out` writes take none of them. The example needs `flock` of
-util-linux beside the programs it used before: the store's `mktemp`, `dd`, `sync` and `mv` are
-of coreutils, as its `cat` and `tail` are.
+util-linux beside the programs it used before: its `mktemp`, `dd`, `sync`, `mv` and
+`chmod` are of coreutils, as its `cat` and `tail` are.
 
 ## The address and the holders file
 

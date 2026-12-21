@@ -574,7 +574,14 @@ out; and a rename of the stored file with no lock, which leaves the look and
 the append in two steps. `flock` of util-linux is the one program the example
 adds, and the kernel releases its lock once no process of the holder holds
 the file open. The new version is written and synced by `dd conv=fsync`
-through one descriptor.
+through one descriptor. The application replaces the dashboard by one
+rename, as the store does its version: the dashboard's bytes and the line go
+into a file `mktemp` makes for the run, with the dashboard's mode, synced
+through its descriptor, renamed onto the dashboard's name, and the name
+synced, so a kill leaves the dashboard whole as it was or whole with the
+line and no run reads a last line for a cut of its own; this takes the place
+of the completion in place of a last line that a killed append cut (the
+second review round, C3), which could extend another request's line.
 
 The walk of `tests/transitions.rs` now delivers each install's and each
 application's three ends by the runner's report, and reaches 11,897 records

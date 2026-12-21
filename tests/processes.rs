@@ -529,29 +529,79 @@ fn a_line_of_the_request_that_ends_in_a_carriage_return_counts() {
     assert!(evidence.contains(&format!("> {LINE}\n")), "{evidence}");
 }
 
-/// An append that a kill cut leaves a prefix of its line with no newline and no marker; the next
-/// application, under a higher version, completes that line in place, so the dashboard holds the
-/// request's line once and whole (panel finding C31). A line that ends with the marker counts as
-/// the request's, cut or not, by the rule of the first increment's applier. Rejects an applier
-/// that appends its line beside the cut one, and one that extends a last line of another writer
-/// that holds no more than the list item's "- ".
+/// The applier replaces the dashboard by one rename (the second review round, C3): killed ahead
+/// of its rename, it leaves the dashboard's bytes as they were, and the next application writes
+/// the line once. Rejects an append in place, which a kill can cut.
 #[test]
-fn an_application_completes_an_append_that_a_kill_cut() {
+fn an_applier_killed_ahead_of_its_rename_leaves_the_dashboard_as_it_was() {
     let (dir, request) = shipped_request();
-    act(&dir, &install_instruction(&request, 2), "install").expect("the install passes");
-    let cuts = [&LINE[..20], &LINE[..LINE.len() - 1]];
-    for (cut, stage) in cuts.into_iter().zip(["apply", "apply-later"]) {
-        dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{cut}"));
-        act(&dir, &applier_instruction(&request, 2), stage).expect("the applier passes");
-        assert_eq!(dashboard(&dir), format!("{DASHBOARD}{LINE}\n"), "{cut}");
+    let kill = "#!/bin/sh\ncase $* in *dashboard.md) kill -KILL $PPID; exit 9 ;; esac\n\
+                exec \"$REAL_MV\" \"$@\"\n";
+    let real_mv = on_path("mv");
+    let vars = [("REAL_MV", real_mv.as_path())];
+    let command = standing_in(&dir, "kill-bin", &[("mv", kill)], &vars);
+    let instruction = applier_instruction(&request, 1);
+    let killed = failure(run(&command, &instruction, &dir.path().join("killed")));
+    assert_eq!(
+        killed.status.code(),
+        None,
+        "the applier ended by its signal"
+    );
+    assert_eq!(dashboard(&dir), DASHBOARD);
+    apply(&dir, &request, "apply").expect("the applier passes");
+    assert_eq!(dashboard(&dir), format!("{DASHBOARD}{LINE}\n"));
+}
+
+/// A last line with no newline is another writer's whole line, whatever it holds: one that ends
+/// with another request's marker and is a prefix of this request's line stays whole, and both
+/// verifiers pass (the second review round, C3, and the hosted reviewer's run). Rejects an
+/// applier that completes a last line in place as a cut append.
+#[test]
+fn a_last_line_with_no_newline_that_is_a_prefix_of_the_line_stays_whole() {
+    let (dir, _) = shipped_request();
+    let seeds = [
+        (
+            "beta",
+            "Show the queue",
+            "alpha",
+            "Show the queue (request beta) in the sidebar",
+        ),
+        ("old", "foo", "new", "foo (request old) bar"),
+    ];
+    for (other, earlier, id, change) in seeds {
+        let tail = format!("- {earlier} (request {other})");
+        dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{tail}"));
+        let (other, request) = (
+            request_with(&dir, other, earlier),
+            request_with(&dir, id, change),
+        );
+        act(&dir, &applier_instruction(&request, 1), id).expect("the applier passes");
+        let line = format!("- {change} (request {id})");
+        assert_eq!(dashboard(&dir), format!("{DASHBOARD}{tail}\n{line}\n"));
+        verify(&dir, &other).expect("the other request's verifier passes");
         verify(&dir, &request).expect("the verifier passes");
     }
-    // A last line that holds no more than the list item's "- " is no cut append: it stands.
-    for (tail, stage) in [("-", "apply-dash"), ("- ", "apply-item")] {
-        dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{tail}"));
-        act(&dir, &applier_instruction(&request, 2), stage).expect("the applier passes");
-        assert_eq!(dashboard(&dir), format!("{DASHBOARD}{tail}\n{LINE}\n"));
-    }
+}
+
+/// A change of 204,800 bytes on a dashboard whose last line has no newline is written whole, on
+/// a line of its own, and the dashboard keeps its mode (the second review round, C3). Rejects a
+/// line passed as one argument of a program, which the bound of an argument stops, and a staged
+/// file left with `mktemp`'s mode.
+#[test]
+fn a_change_longer_than_an_argument_is_written_whole() {
+    let (dir, _) = shipped_request();
+    let change = "x".repeat(204_800);
+    let request = request_with(&dir, "long", &change);
+    let path = dir.write("dashboard/dashboard.md", "# Dashboard");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).expect("set the mode");
+    act(&dir, &applier_instruction(&request, 1), "apply").expect("the applier passes");
+    let line = format!("- {change} (request long)");
+    assert_eq!(dashboard(&dir), format!("# Dashboard\n{line}\n"));
+    let mode = fs::metadata(&path)
+        .expect("the dashboard stands")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o640);
 }
 
 /// A writer that appends while the applier stands behind its scan keeps its line: an applier
@@ -1355,8 +1405,14 @@ fn an_application_under_a_former_version_is_refused_at_the_target() {
 
 /// A second request of the shipped form on the same target, with the id `id`.
 fn other_request(dir: &TempDir, id: &str) -> Request {
+    request_with(dir, id, "Show the count of builds that passed this week")
+}
+
+/// A request of the shipped form on the same target, with the id `id` and the change `change`.
+fn request_with(dir: &TempDir, id: &str, change: &str) -> Request {
     let shipped = fs::read_to_string(example("request.json")).expect("read the shipped request");
     let text = shipped.replace("\"dashboard-update-1\"", &format!("\"{id}\""));
+    let text = text.replace("Show the count of builds that passed this week", change);
     Request::read(&dir.write(&format!("{id}.json"), &text)).expect("the request reads")
 }
 
