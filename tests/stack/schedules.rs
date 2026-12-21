@@ -183,6 +183,50 @@ fn activity<A: ActivityDefinition>(activity: A) -> Entry {
     Entry::Activity(ActivityDefinition::name(&activity).to_string())
 }
 
+/// The history of `id` must hold a `verify` schedule behind the transfer's accepted update, and
+/// every `assign` or `verify` schedule behind that acceptance must follow the install's
+/// completion.
+async fn behind_the_install(case: &Case, id: &str) {
+    let events = driver::history(case, id).await;
+    let of = |event: &HistoryEvent, activity: &str| match &event.attributes {
+        Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled)) => {
+            (scheduled.activity_type.as_ref()).is_some_and(|kind| kind.name == activity)
+        }
+        _ => false,
+    };
+    let [lay, install, verify] = [
+        ActivityDefinition::name(&Activities::assign),
+        ActivityDefinition::name(&Activities::install),
+        ActivityDefinition::name(&Activities::verify),
+    ]
+    .map(|name| name.to_string());
+    let accepted = |e: &&HistoryEvent| e.event_type() == EventType::WorkflowExecutionUpdateAccepted;
+    let accepted = events
+        .iter()
+        .find(accepted)
+        .expect("the transfer's accepted update");
+    let scheduled = (events.iter().find(|e| of(e, &install))).expect("the install's schedule");
+    let returned = events.iter().find(|e| match &e.attributes {
+        Some(Attributes::ActivityTaskCompletedEventAttributes(completed)) => {
+            completed.scheduled_event_id == scheduled.event_id
+        }
+        _ => false,
+    });
+    let returned = returned.expect("order not held: the install did not return");
+    let behind = |e: &&HistoryEvent| e.event_id > accepted.event_id;
+    let named: Vec<&HistoryEvent> = (events.iter().filter(behind))
+        .filter(|e| of(e, &lay) || of(e, &verify))
+        .collect();
+    assert!(
+        named.iter().any(|e| of(e, &verify)),
+        "order not held: no read behind the transfer"
+    );
+    assert!(
+        named.iter().all(|e| e.event_id > returned.event_id),
+        "order not held: a laying or a read scheduled ahead of the install's return"
+    );
+}
+
 /// Schedule 1, a former holder's write between a transfer and the install's store, in the order
 /// of [`FORMER_WRITE`]. Expected, by the read ahead of a retry: `kai`'s instruction only behind
 /// the install's return, one read that finds the change, no application under version 2,
@@ -265,6 +309,7 @@ async fn a_former_holders_write_between_a_transfer_and_the_installs_store_counts
         activity(Activities::verify),
     ];
     case.listed(id, &named).await;
+    behind_the_install(&case, id).await;
 }
 
 /// Schedule 2, the worker killed between an effect's end and its acknowledgement, with no
