@@ -80,22 +80,32 @@ fn request_refuses_an_id_whose_runs_cannot_be_looked_up() {
     use std::os::unix::fs::PermissionsExt;
     let (dir, file) = request(r#""ada""#, r#""ada""#);
     let runs = dir.path().join("runs");
-    fs::create_dir(&runs).expect("lay runs");
-    fs::set_permissions(&runs, fs::Permissions::from_mode(0o600)).expect("close runs");
     let id = runs.join("dashboard-update-1");
+    fs::create_dir_all(&id).expect("lay earlier runs");
+    fs::set_permissions(&runs, fs::Permissions::from_mode(0o600)).expect("close runs");
     let denied = id
         .symlink_metadata()
         .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
-    let output = denied.then(|| run(&["request", &file]));
+    let outputs = denied.then(|| {
+        let unseen = run(&["request", &file]);
+        dir.write("result.json", "an earlier result\n");
+        (unseen, run(&["request", &file]))
+    });
     fs::set_permissions(&runs, fs::Permissions::from_mode(0o700)).expect("open runs");
-    let Some(output) = output else {
+    let Some((unseen, standing)) = outputs else {
         eprintln!("runs takes a search under mode 600 here: case passed over");
         return;
     };
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(unseen.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&unseen.stderr);
     let named = format!("{}: Permission denied", id.display());
     assert!(stderr.contains(&named), "{stderr}");
+    assert_eq!(standing.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&standing.stderr);
+    assert!(
+        stderr.contains("a file stands at the result's path"),
+        "{stderr}"
+    );
 }
 
 #[test]

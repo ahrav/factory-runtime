@@ -145,17 +145,17 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         )),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
-    let ran = match runs.symlink_metadata() {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Ok(_) => true,
-        Err(e) => return Err(format!("{}: {e}", runs.display())),
+    let standing = match standing {
+        Some(refused) => Some(refused),
+        None => match runs.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Ok(_) => Some(format!(
+                "{}: the runs of this id stand beside the result",
+                runs.display()
+            )),
+            Err(e) => return Err(format!("{}: {e}", runs.display())),
+        },
     };
-    let standing = standing.or_else(|| {
-        ran.then(|| {
-            let runs = runs.display();
-            format!("{runs}: the runs of this id stand beside the result")
-        })
-    });
     if let Some(refused) = standing {
         let held = match connect().await {
             Ok(client) => held(&client, &request).await,
