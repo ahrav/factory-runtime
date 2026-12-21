@@ -588,7 +588,8 @@ mod tests {
 
     /// Each entry that a laying, a stage and a reply create for a request takes the request
     /// file's access bits, each row by hand: a file at 640 gives files of 640 and directories of
-    /// 750, one at 266, which its owner does not read, gives 666 and 777, one at 400 gives 400
+    /// 750, one at 266, which its owner does not read, so that its open is refused and its bytes
+    /// are not compared, gives 600 and 700, one at 400 gives 400
     /// under 700, and one that is gone at the creation, or whose path names a directory by then,
     /// gives 600 and 700; each less the bits the umask masks, which a directory made at 777
     /// shows, and the modes handed to the create calls hold no masked bit either. The evidence is
@@ -608,7 +609,7 @@ mod tests {
         // place, then its files' and directories'.
         let rows = [
             (0o640, 0o640, 0o750),
-            (0o266, 0o666, 0o777),
+            (0o266, 0o600, 0o700),
             (0o400, 0o400, 0o700),
             (0, 0o600, 0o700),
             (0o40755, 0o600, 0o700),
@@ -624,6 +625,14 @@ mod tests {
                     .and_then(|()| fs::create_dir(&file))
                     .unwrap(),
                 bits => fs::set_permissions(&file, fs::Permissions::from_mode(bits)).unwrap(),
+            }
+            if bits == 0o266 {
+                let denied = fs::File::open(&file).map_err(|e| e.kind()).err();
+                assert_eq!(
+                    denied,
+                    Some(std::io::ErrorKind::PermissionDenied),
+                    "266: the open"
+                );
             }
             let handed = request.modes();
             // The reply comes first here, so that each of the three creates its own directories.

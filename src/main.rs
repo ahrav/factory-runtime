@@ -333,7 +333,7 @@ const TRIES: usize = 3;
 /// Where a file stands at `out`, or a link to one, the new file is created owner-only and given
 /// that file's access bits ahead of the write, by [`carry`], and a link is itself replaced; where
 /// nothing stands there, it is created at the file mode that [`modes`] gives for the request file
-/// that the record `text` names. An entry that is no regular file, such as a
+/// and the text that the record `text` names. An entry that is no regular file, such as a
 /// directory or a socket, is refused. No staging name is the final name of `result`.
 fn replace(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<(), String> {
     for _ in 0..TRIES {
@@ -355,9 +355,10 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("{}: {e}", out.display())),
         Err(_) => None,
     };
-    // Where nothing stands at `out`: the request file's path as the record carries it.
+    // Where nothing stands at `out`: the request file's path and text as the record carries them.
     let record = serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
     let request = Path::new(record["request"]["path"].as_str().unwrap_or_default());
+    let said = record["request"]["text"].as_str();
     let (staged, mut file) = (0..)
         .find_map(|n: u64| {
             let mut staged = name.to_owned();
@@ -366,7 +367,10 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
             let staged = out.with_file_name(staged);
             let mut options = File::options();
             options.write(true).create_new(true);
-            options.mode(kept.as_ref().map_or_else(|| modes(request).0, |_| 0o600));
+            options.mode(
+                kept.as_ref()
+                    .map_or_else(|| modes(request, said).0, |_| 0o600),
+            );
             match options.open(&staged) {
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => None,
                 created => Some(
@@ -511,19 +515,41 @@ mod tests {
         }
     }
 
-    /// A new record whose text names no request file that an absolute path reaches is its owner's
-    /// alone, 600 less the umask's bits, and holds the text whole: for a relative path to a file
-    /// of the working directory, the check's script at 755; a device; a directory; a path to
-    /// nothing; a text with no path; and one that is no JSON. Rejects a mode taken from the
-    /// working directory's file or from an entry that is no regular file: the script and the
-    /// directory give an owner's execute bit at umask 022 and at 077 (the panel's C5 and C32).
+    /// A new record whose text names no request file that an absolute path reaches with the
+    /// record's `request.text` in it is its owner's alone, 600 less the umask's bits, and holds the
+    /// text whole: for a relative path to a file of the working directory, the check's script at
+    /// 755, with its own bytes as the text; a device, `/dev/null`, with an empty text; a directory;
+    /// a path to nothing; an empty regular file at 644 at an absolute path, with no text; a text
+    /// with no path; and one that is no JSON. Rejects a mode taken from the working directory's
+    /// file or from an entry that is no regular file: the script and the directory give an owner's
+    /// execute bit at umask 022 and at 077 (the panel's C5 and C32), `/dev/null` 644 at 022; and a
+    /// missing text taken for an empty file's, 644 at 022 (issue #124, decision 1).
     #[test]
     fn a_new_record_is_its_owners_alone_where_its_text_names_no_request_file() {
-        let dir = std::env::temp_dir().join(format!("factory-runtime-none-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let out = dir.join("record.json");
-        let named = ["check.sh", "/dev/null", "/", "/no/such/request.json"]
-            .map(|path| format!("{}\n", serde_json::json!({ "request": { "path": path } })));
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-none-{}", std::process::id()));
+        let (empty, out) = (dir.join("empty.json"), dir.join("out/record.json"));
+        fs::create_dir(&dir)
+            .and_then(|()| fs::create_dir(dir.join("out")))
+            .and_then(|()| fs::write(&empty, ""))
+            .and_then(|()| fs::set_permissions(&empty, fs::Permissions::from_mode(0o644)))
+            .unwrap();
+        let script = fs::read_to_string("check.sh").unwrap();
+        let empty = empty.to_str().unwrap();
+        let named = [
+            ("check.sh", Some(script.as_str())),
+            ("/dev/null", Some("")),
+            ("/", Some("")),
+            ("/no/such/request.json", Some("")),
+            (empty, None),
+        ]
+        .map(|(path, text)| {
+            let mut record = serde_json::json!({ "request": { "path": path } });
+            if let Some(text) = text {
+                record["request"]["text"] = text.into();
+            }
+            format!("{record}\n")
+        });
         let texts = named
             .iter()
             .map(String::as_str)
@@ -536,7 +562,12 @@ mod tests {
                 replace(&out, OsStr::new("record.json"), Path::new(""), text).unwrap();
                 let written = fs::read_to_string(&out).unwrap();
                 let mode = fs::metadata(&out).unwrap().mode() & 0o7777;
-                (text, written, mode, fs::read_dir(&dir).unwrap().count())
+                (
+                    text,
+                    written,
+                    mode,
+                    fs::read_dir(dir.join("out")).unwrap().count(),
+                )
             })
             .collect();
         fs::remove_dir_all(&dir).unwrap();

@@ -377,26 +377,43 @@ impl Request {
             .join(format!("{}.md", self.id))
     }
 
-    /// The modes of a new file and of a new directory of this request: [`modes`] of its file.
+    /// The modes of a new file and of a new directory of this request: [`modes`] of its file and
+    /// its text.
     pub fn modes(&self) -> (u32, u32) {
-        modes(Path::new(&self.file.path))
+        modes(Path::new(&self.file.path), Some(&self.file.text))
     }
 }
 
 /// The modes, a file's and then a directory's, at which the runtime creates an entry for the
-/// request whose file stands at `request`, by that file's metadata at this call. A file takes
-/// the request file's access bits and owner read; a directory takes owner `rwx` and the request
-/// file's group and other bits, with search where read stands. They are 600 and 700 where
-/// `request` is not absolute, as every carried path is, or resolves to no regular file. A link
-/// is followed, as the reader follows it; one of a process's own, such as `/dev/stdin`, resolves
-/// in the calling process, and what it names there lends its bits. Neither mode holds a bit that
-/// the calling thread's umask masks, as `/proc/thread-self/status` gives it (no group or other
-/// bit where that gives none): under a parent's default ACL the kernel applies no umask to a
-/// create call's mode.
-pub fn modes(request: &Path) -> (u32, u32) {
-    let entry = fs::metadata(request).ok();
-    let entry = entry.filter(|entry| request.is_absolute() && entry.is_file());
-    let bits = entry.map_or(0o600, |entry| entry.mode() & 0o777 | 0o400);
+/// request whose file stands at `request` with the accepted `text`, by that file at this call.
+/// Only an absolute path that resolves to a regular file, opened with no wait on a writer, whose
+/// handle is a regular file and gives the text's bytes and then its end, lends its bits: a file
+/// takes its access bits and owner read; a directory takes owner `rwx` and its group and other
+/// bits, with search where read stands. Any other path, file or text, a missing text and a failed
+/// open or read among them, gives 600 and 700. A link is followed, as the reader follows it; one
+/// of a process's own, such as `/dev/stdin`, resolves in the calling process. Neither mode holds
+/// a bit that the calling thread's umask masks, as `/proc/thread-self/status` gives it (no group
+/// or other bit where that gives none): under a parent's default ACL the kernel applies no umask
+/// to a create call's mode.
+pub fn modes(request: &Path, text: Option<&str>) -> (u32, u32) {
+    use rustix::fs::{Mode, OFlags};
+    let eligible = request.is_absolute() && fs::metadata(request).is_ok_and(|f| f.is_file());
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = eligible.then(|| rustix::fs::open(request, flags, Mode::empty()).ok());
+    handed(file.flatten().map(fs::File::from), text)
+}
+
+/// The modes that [`modes`] gives for `file`, opened at a request's path, and the request's `text`.
+pub(crate) fn handed(file: Option<fs::File>, text: Option<&str>) -> (u32, u32) {
+    let lent = file.zip(text).and_then(|(file, text)| {
+        let entry = file.metadata().ok().filter(fs::Metadata::is_file)?;
+        let mut bytes = Vec::new();
+        file.take(text.len() as u64 + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        (bytes == text.as_bytes()).then_some(entry.mode())
+    });
+    let bits = lent.map_or(0o600, |mode| mode & 0o777 | 0o400);
     let status = fs::read("/proc/thread-self/status").unwrap_or_default();
     let kept = !umask_in(&status).unwrap_or(0o077);
     let dirs = 0o700 | bits & 0o077 | (bits & 0o044) >> 2;
@@ -468,7 +485,45 @@ fn resolved(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::umask_in;
+    use super::{handed, umask_in};
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    /// The calculation of the modes on a handle that reads the request's bytes: a file opened
+    /// while its owner reads it and then set to 266 still lends its bits, as a read that succeeds
+    /// does. By hand, 266 with owner read is 666, and a directory 777 with search where read
+    /// stands; umask 022 leaves 644 and 755, the modes handed to the create calls. Rejects a clear
+    /// owner read bit taken for a failed read, 600 and 700, and group and other write left to the
+    /// kernel's masking, 666 and 777 (issue #124, decision 2). The umask is set in a child.
+    #[test]
+    fn a_readable_handle_at_266_that_gives_the_requests_bytes_lends_its_bits() {
+        const CHILD: &str = "FACTORY_RUNTIME_HANDLE_AT_266";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let (dir, request) = (Path::new(&dir), Path::new(&dir).join("request.json"));
+            let file = fs::File::open(&request).unwrap();
+            fs::set_permissions(&request, fs::Permissions::from_mode(0o266)).unwrap();
+            let (files, dirs) = handed(Some(file), Some("{}\n"));
+            fs::write(dir.join("found"), format!("{files:o} {dirs:o}")).unwrap();
+            return;
+        }
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-handle-{}", std::process::id()));
+        fs::create_dir(&dir)
+            .and_then(|()| fs::write(dir.join("request.json"), "{}\n"))
+            .unwrap();
+        let child = std::process::Command::new("sh")
+            .args(["-c", r#"umask 022 && exec "$@""#, "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "update::request::tests::a_readable_handle_at_266_that_gives_the_requests_bytes_lends_its_bits"])
+            .env(CHILD, &dir)
+            .output()
+            .unwrap();
+        let found = fs::read_to_string(dir.join("found"));
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(child.status.success(), "{child:?}");
+        assert_eq!(found.unwrap(), "644 755");
+    }
 
     /// By hand: a status whose task name is no UTF-8 gives the umask its own line states, 022,
     /// and one with no such line, or with a line that holds no octal number, gives none. Rejects
