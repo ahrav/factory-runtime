@@ -908,6 +908,7 @@ fn a_census_that_a_reap_cuts_across_gives_no_cpu_time() {
         ticks,
         children_ticks,
         started: 1,
+        flags: 0,
     };
     let table = |stats: &[(u32, meter::Stat)]| stats.iter().copied().collect::<HashMap<_, _>>();
     let roots = [10, 20, 30];
@@ -958,6 +959,32 @@ fn a_member_whose_memory_does_not_read_leaves_the_group_with_no_memory_figure() 
         fault.0.starts_with("the memory of process 7 does not read"),
         "{fault}"
     );
+}
+
+/// In the worker's group a member other than its root that bears the kernel's mark of a process
+/// created and not yet executing a program, 0x40 in its flags word, is left out of the memory
+/// sum, as a child the worker spawned shares its address space until its exec; in another group
+/// the mark keeps its member, as a database server process forked with an address space of its
+/// own. From a made process directory: the worker 1 of 100 KiB with a marked child 2 of 100 KiB
+/// and a child 3 of 30 KiB without the mark sums 130, and the server 4 of 50 KiB with a marked
+/// child 5 of 7 KiB sums 57. Rejects a sum over every member, which reads 230 for the worker,
+/// and one that leaves the mark out in every group, which reads 50 for the server.
+#[test]
+fn a_child_of_the_worker_that_has_not_executed_is_left_out_of_its_memory() {
+    let dir = TempDir::new();
+    let process = |pid: u32, parent: u32, flags: u64, kib: u64| {
+        let at = dir.path().join(pid.to_string());
+        fs::create_dir(&at).expect("a process's directory");
+        let stat = format!("{pid} (p) S {parent} 0 0 0 -1 {flags} 0 0 0 0 0 0 0 0 20 0 1 0 9\n");
+        fs::write(at.join("stat"), stat).expect("its record");
+        fs::write(at.join("smaps_rollup"), format!("Pss: {kib} kB\n")).expect("its memory");
+    };
+    process(1, 0, 0x400100, 100);
+    process(2, 1, 0x400140, 100);
+    process(3, 1, 0x400100, 30);
+    process(4, 0, 0x400100, 50);
+    process(5, 4, 0x400040, 7);
+    assert_eq!(meter::pss_kib(dir.path(), [1, 4, 9]), Ok([130, 57, 0]));
 }
 
 /// Whether this process runs the test `test` alone. Where it does not, it runs the test in a
@@ -1113,6 +1140,7 @@ fn a_processs_record_is_read_whatever_bytes_its_name_holds() {
         ticks: 11,
         children_ticks: 15,
         started: 999,
+        flags: 4194560,
     };
     assert_eq!(table.get(&42), Some(&expected));
     assert_eq!(table.len(), 1);

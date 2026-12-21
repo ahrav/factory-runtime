@@ -145,7 +145,9 @@ Each reading of it comes from a census of `/proc` that the census behind it agre
 member standing in both with the same time of its reaped children, so a process reaped while
 the census reads is counted once; where no pair agrees within 100 censuses the run has no
 figure. Memory is the peak of the group's summed proportional set size, sampled each second,
-every member's read: a member whose record does not read leaves the run with no figure. One stack
+every member's read: a member whose record does not read leaves the run with no figure. A child
+of the worker that has not yet executed its program, which shares the worker's address space
+until then, is not counted in a memory sample. One stack
 serves every run of a command, so a report states the order of its runs.
 
 ## The report
