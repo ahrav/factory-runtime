@@ -426,7 +426,11 @@ This changes the entry above, "A transfer is one update", on one point: a
 transfer over an open application no longer leaves the stage as it is. That
 entry read D3 narrowly, as the lead ruled, while nothing fenced the target and
 left to this unit what a new holder may start over an application of unknown
-end; with the fence in place D3's words hold. The
+end; with the fence in place D3's words hold, as the lead confirmed for this
+unit. Between this unit and the close's, a second application behind an entry
+of unknown end relies on the applier's own look at the target ahead of its
+write (the shipped applier looks under its lock); the close puts a read of
+the target ahead of it. The
 application is left to run, its entry ends `unknown` and its later end
 counts for nothing, and the stage goes back to the assignment of the new
 holder, who answers under the new version. A transfer over an open
