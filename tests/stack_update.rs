@@ -940,6 +940,41 @@ async fn a_request_one_byte_above_the_texts_bound_is_refused_ahead_of_any_start(
     assert_eq!(case.dashboard(), DASHBOARD);
 }
 
+/// A quote-dense request of exactly the text's bound, each quote spelled `\"` in the file, is
+/// held, answered and closed on the stack: the record reads out while it is held and behind its
+/// result, `request` gets its reply at status 0, and the target holds the change once. Rejects a
+/// bound at which the reply's input or the record's read-out is larger than one payload.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_quote_dense_request_at_the_texts_bound_gets_its_reply() {
+    let id = "text-at-bound";
+    let short = request(id, 20, 120);
+    let room = TEXT_BOUND - short.replace(CHANGE, "").len();
+    let change = format!("{}{}", "x".repeat(room % 2), r#"\""#.repeat(room / 2));
+    let text = short.replace(CHANGE, &change);
+    assert_eq!(text.len(), TEXT_BOUND);
+    let case = Case::new(Some(&text), None).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    let (held, _) = case.record(id, "held.json", until).await;
+    assert!(held.success(), "record ended with {held} while held");
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = request.wait(until).await;
+    assert!(status.success(), "request ended with {status}");
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some("ada"));
+    let (closed, _) = case.record(id, "closed.json", until).await;
+    assert!(closed.success(), "record ended with {closed} once closed");
+    let marker = format!(" (request {id})");
+    let board = case.dashboard();
+    let lines = board.lines().filter(|line| line.ends_with(&marker)).count();
+    assert_eq!(lines, 1, "the target holds the change other than once");
+}
+
 /// A request that the reader accepts and `check_paths` refuses fails in its activities with
 /// nothing laid: a client of the case's own starts the workflow with a carried form whose result
 /// is named `runs`, the runtime's directory, which the `request` command refuses ahead of any
