@@ -116,6 +116,18 @@ fn taken(events: &[HistoryEvent]) -> bool {
     ends && events.iter().any(signaled)
 }
 
+/// The process id of the worker that completed each workflow task of `events`, in their order. A
+/// worker names itself to the engine as its process id, `@` and its host.
+fn completed_by(events: &[HistoryEvent]) -> Vec<&str> {
+    let tasks = events.iter().filter_map(|event| match &event.attributes {
+        Some(Attributes::WorkflowTaskCompletedEventAttributes(completed)) => {
+            completed.identity.split('@').next()
+        }
+        _ => None,
+    });
+    tasks.collect()
+}
+
 /// Resets the update's sticky task queue through the client, so that the server hands the next
 /// task to the workflow's own queue with the whole history, at once and not behind the timeout
 /// of a task on the killed worker's queue.
@@ -163,6 +175,7 @@ async fn run(id: &'static str, first: &Path, second: &Path) -> Ran {
     let (duty, _) = case.deadlines();
 
     let first_worker = start(first, "worker-1", &WORKER);
+    let first_id = first_worker.child.id().to_string();
     let started = Instant::now();
     let mut request = start(first, "request", &["request", file]);
     let until = started + duty;
@@ -175,7 +188,8 @@ async fn run(id: &'static str, first: &Path, second: &Path) -> Ran {
     // The drop kills the worker by SIGKILL and reaps it.
     drop(first_worker);
     reset(&case, id).await;
-    let _second_worker = start(second, "worker-2", &WORKER);
+    let second_worker = start(second, "worker-2", &WORKER);
+    let second_id = second_worker.child.id().to_string();
     answer(&case, second, id, OWNER, until).await;
     let status = loop {
         let events = checked(&case, id).await;
@@ -212,6 +226,16 @@ async fn run(id: &'static str, first: &Path, second: &Path) -> Ran {
         Some((TASK_QUEUE, TaskQueueKind::Normal)),
         "{id}: the first task behind the stop went to another queue; the rows:\n{rows:#?}"
     );
+    let ahead = completed_by(&events[..stopped]).len();
+    let workers = completed_by(&events);
+    let side = |task| if task < ahead { &first_id } else { &second_id };
+    let sides: Vec<&str> = (0..workers.len()).map(|task| side(task).as_str()).collect();
+    assert_eq!(
+        workers, sides,
+        "{id}: the process ids of the workers that completed the workflow tasks, against the \
+         first worker's for each task ahead of the stop and the second's for each behind it; \
+         the rows:\n{rows:#?}"
+    );
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Completed, "{id}");
@@ -229,11 +253,13 @@ async fn run(id: &'static str, first: &Path, second: &Path) -> Ran {
 }
 
 /// V1 and V2: each run carries its update to a completed result in the owner's name, with the
-/// request's line once in the target, 0 failed and 0 timed-out workflow tasks and its first task
-/// behind the stop on the workflow's own queue; the results are equal but for id and directory,
-/// and the lists are equal. Rejects an earlier build whose commands differ in kind at one
-/// position, whose first task behind the stop fails, and one whose timers start in the other
-/// order, whose list reads them apart.
+/// request's line once in the target, 0 failed and 0 timed-out workflow tasks, its first task
+/// behind the stop on the workflow's own queue, and each workflow task completed by the worker of
+/// its side of the stop; the results are equal but for id and directory, and the lists are equal.
+/// Rejects an earlier build whose commands differ in kind at one position, whose first task
+/// behind the stop fails; one whose timers start in the other order, whose list reads them apart;
+/// and a run whose first worker outlives the stop and takes a task behind it, under which a
+/// crossing replays nothing.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_update_ends_under_the_other_build_with_its_history_replayed() {
@@ -272,4 +298,17 @@ async fn an_update_ends_under_the_other_build_with_its_history_replayed() {
             one.id, other.id, one.id, one.rows, other.id, other.rows
         );
     }
+}
+
+/// Rejects a command that hands the earlier build's program on under another name than the one
+/// the case reads, or under none: the case would run the head alone and pass.
+#[test]
+fn the_command_hands_the_program_on_in_the_variable_the_case_reads() {
+    let command = Path::new(env!("CARGO_MANIFEST_DIR")).join("check.sh");
+    let command = fs::read_to_string(command).expect("read check.sh");
+    let handed = format!("export {EARLIER}=$scratch/earlier-factory-runtime\n");
+    assert!(
+        command.contains(&handed),
+        "check.sh holds no line {handed:?}"
+    );
 }

@@ -44,10 +44,13 @@ prints a failed task's cause and message or a timed-out task's kind of timeout, 
 history's rows. Each run shows `request` at status
 0; 0 failed and 0 timed-out workflow tasks; the first workflow task behind the stop on the
 workflow's own queue, which holds that the second worker replayed the whole history, the first
-build's answer in it; a `completed` result in the owner's name; and the request's line once in
-the target. The four results are equal but for the request's id and the run's directory, and the
+build's answer in it; each workflow task ahead of the stop completed by the first worker's
+process and each behind it by the second's, read from the process id by which the history names
+the worker that completed a task; a `completed` result in the owner's name; and the request's
+line once in the target. The four results are equal but for the request's id and the run's directory, and the
 four histories read equal as lists. With no earlier program the head runs alone. The case prints
-each run's programs.
+each run's programs, and a plain test of its module holds that the command hands the earlier
+build's program on in the variable the case reads.
 
 ### The list
 
