@@ -273,3 +273,29 @@ milestone's bound of 650 and 500.
 **What would change it:** an engine whose histories, read as the kinds of
 their events and what names each command, a driver of the two functions
 cannot keep equal to those of the workflow it replaces.
+
+## 2026-12-21: Replay is held between a head and the commit it stands on
+
+**Decision:** from this entry's landing, `./check.sh` builds the commit the
+head stands on, `HEAD^1`, or the commit that `FACTORY_RUNTIME_REPLAY_BASE`
+names, beside the head, and runs one case that carries an update across the
+two builds both ways: each build's worker carries to its result an update that
+the other build's worker started, with its history replayed, and the four
+histories of the case read equal as lists (`docs/VERIFICATION.md`, "Replay
+across two builds"). This takes the place of issue 13's line "Within M2 a
+history is replayable by the build that wrote it and by no other", under which
+issues 22 and 28 to 31 landed. A change that the case refuses, a change of the
+kind, the name or the order of the commands that its schedule reaches, also
+behind the SDK's `patched`, comes to the maintainer until a pull request can
+declare a break of replay.
+
+**Reason:** the requirement asks for replay across an upgrade and a rollback,
+and at a landing the head's pair is the base branch and the combined commit:
+the upgrade one way and the rollback the other. The case reads "replayed"
+from the history, its first task behind the stop on the workflow's own queue
+and no failed task, and not from a passing result. The price: a second build
+in the command's cache, about 1.9 GB, and its first build's time.
+
+**What would change it:** a release, whose upgrade and rollback instructions
+name the builds to hold; or a unit that must change the commands of an open
+update ahead of the first release, which brings the declared break forward.
