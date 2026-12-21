@@ -22,6 +22,29 @@ fn run<S: AsRef<OsStr>>(args: &[S]) -> Output {
     command(args).output().expect("run the binary")
 }
 
+/// The usage as a call for help prints it, each line written here by hand.
+const USAGE: &str = "usage:
+  factory-runtime worker --apply <command> --verify <command>
+  factory-runtime request <file>
+  factory-runtime answer --request <id> --as <name>
+  factory-runtime record --request <id> --out <file>
+  factory-runtime --help
+The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
+server holds the namespace already, since no command creates one. The two options of worker
+and of answer go in either order.
+worker: each command is split into words at blank space and started with no shell, so no word
+of it holds a blank: name a script by a path free of blanks. The applier runs once for a
+request and the verifier up to 3 times, each run for up to 60 seconds; the worker kills the
+process group of a run that reaches its 60 seconds. On SIGTERM or SIGINT the worker takes no
+new task, waits for the commands it runs and ends at status 0.
+request: waits for the update's reply and prints its outcome with the result's path. Beside
+the result, the files of a failed application or verification stand under runs/<id>/, and any
+instruction that a failed assignment laid under assignments/.
+answer: prints that the server took the answer; the result's answered_by names whose answer
+counted.
+record: writes the update's record as a worker returns it, and waits up to 15 seconds for one.
+";
+
 fn request(from: &str, to: &str) -> (TempDir, String) {
     let dir = TempDir::new();
     let text = fs::read_to_string(example("request.json")).expect("read the shipped request");
@@ -93,9 +116,12 @@ fn request_refuses_a_file_that_stands_at_the_result_path() {
     );
 }
 
-/// The refusal reports the update's outcome when the result matches the request's id. A
-/// different id, a symlink to the matching result, or a file over 64 KiB yields the plain
-/// refusal.
+/// The refusal reports the update's outcome when the result matches the request's id, and reads
+/// a file of exactly 64 KiB. A different id, a symlink to the matching result, or a file one
+/// byte over 64 KiB yields the plain refusal. The runs of the id stand beside each entry, as
+/// behind an update that ran from this directory: the entry at the result's path is looked at
+/// first. Rejects a bound that leaves a file of exactly 64 KiB unread, and a look at the runs
+/// ahead of the result, which tells the caller of a completed update that it may be open.
 #[test]
 fn request_tells_how_the_update_of_its_id_ended_where_its_result_stands() {
     let completed = r#"{"version": 0, "id": "dashboard-update-1", "outcome": "completed",
@@ -103,17 +129,21 @@ fn request_tells_how_the_update_of_its_id_ended_where_its_result_stands() {
     let failed = r#"{"version": 0, "id": "dashboard-update-1", "outcome": "failed",
         "failed_stage": "application", "answered_by": "ada", "live_adoption": "pending"}"#;
     let other = completed.replace("dashboard-update-1", "another-update");
-    // Trailing spaces keep the JSON valid and push the result past 64 KiB.
-    let padded = format!("{completed}{}", " ".repeat(64 * 1024));
+    // Trailing spaces keep the JSON valid and bring the result to 64 KiB and to one byte more.
+    let bound = format!("{completed}{}", " ".repeat(64 * 1024 - completed.len()));
+    let past = format!("{bound} ");
+    assert_eq!((bound.len(), past.len()), (65536, 65537));
     let cases = [
         (completed, false, Some("completed")),
         (failed, false, Some("failed at application")),
         (other.as_str(), false, None),
         (completed, true, None),
-        (padded.as_str(), false, None),
+        (bound.as_str(), false, Some("completed")),
+        (past.as_str(), false, None),
     ];
     for (standing, linked, ended) in cases {
         let (dir, file) = request(r#""ada""#, r#""ada""#);
+        fs::create_dir_all(dir.path().join("runs/dashboard-update-1")).expect("lay earlier runs");
         let result = dir.path().join("result.json");
         if linked {
             let kept = dir.write("kept.json", standing);
@@ -136,7 +166,7 @@ fn request_tells_how_the_update_of_its_id_ended_where_its_result_stands() {
                 result.display()
             ),
         };
-        assert_eq!(stderr, told, "linked: {linked}");
+        assert_eq!(stderr, told, "linked: {linked}, {} bytes", standing.len());
     }
 }
 
@@ -222,9 +252,11 @@ fn a_missing_request_file_is_named_once() {
     assert_eq!(stderr.matches(file).count(), 1, "{stderr}");
 }
 
-/// Each misuse prints the usage on the standard error and then, last, the line that names what
-/// was wrong, at status 2, with nothing on the standard output. Rejects a command that prints
-/// the usage alone, and one that prints the fault ahead of it.
+/// Each misuse prints the usage on the standard error and then, last, the one line that names
+/// what was wrong, at status 2, with nothing on the standard output; the standard error is the
+/// usage whole and that line. Rejects a command that prints the usage alone, one that prints
+/// the fault ahead of it, one whose usage lost a sentence, and one that prints a word with a
+/// line break as it stands, which splits the last line.
 #[test]
 fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
     let not_utf8 = OsStr::from_bytes(b"request\xff");
@@ -237,11 +269,15 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
         "sh",
         "verify.sh",
     ];
-    let cases: [(Vec<&OsStr>, &str); 8] = [
+    let cases: [(Vec<&OsStr>, &str); 9] = [
         (vec![], "no command was given"),
         (
             vec![OsStr::new("deliver")],
             "`deliver` is none of the commands worker, request, answer and record",
+        ),
+        (
+            vec![OsStr::new("de\nliver")],
+            r"`de\nliver` is none of the commands worker, request, answer and record",
         ),
         (vec![not_utf8], "an argument is not UTF-8 text"),
         (
@@ -271,24 +307,19 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.starts_with("usage:\n"), "{args:?}: {stderr}");
-        let last = stderr.lines().last().unwrap_or_default();
-        assert_eq!(last, format!("factory-runtime: {named}"), "{args:?}");
+        let told = format!("{USAGE}factory-runtime: {named}\n");
+        assert_eq!(stderr, told, "{args:?}");
     }
 }
 
-/// A call for help is no misuse: the usage goes to the standard output alone, at status 0.
+/// A call for help is no misuse: the usage goes to the standard output alone, whole, at status
+/// 0. Rejects a usage that lost or changed a line of what the commands take, need and print.
 #[test]
 fn help_prints_the_usage_to_the_standard_output_at_status_0() {
     for word in ["--help", "-h", "help"] {
         let output = run(&[word]);
         assert_eq!(output.status.code(), Some(0), "{word}");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(stdout.starts_with("usage:\n"), "{word}: {stdout}");
-        assert!(
-            stdout.contains("\n  factory-runtime --help\n"),
-            "{word}: {stdout}"
-        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), USAGE, "{word}");
         assert!(output.stderr.is_empty(), "{word}");
     }
 }
@@ -353,8 +384,10 @@ fn no_connection_names_its_cause_and_the_server_the_commands_need() {
 }
 
 /// A service at the address that answers in another protocol than the server's gets the same
-/// line, with its cause in plain words and no type of the library. Rejects the library's
-/// answer printed in its debug form, which names its types inside braces.
+/// line, with its cause in plain words and no type of the library. The cause's words vary with
+/// the moment the service closes the connection, so the case holds the line's two ends, a cause
+/// between them, and no word of the library's types. Rejects the library's answer printed in
+/// its debug form, which names its types inside braces, and a line with nothing as its cause.
 #[test]
 fn a_service_of_another_protocol_at_the_address_is_named_in_plain_words() {
     use std::io::{Read, Write};
@@ -375,17 +408,20 @@ fn a_service_of_another_protocol_at_the_address_is_named_in_plain_words() {
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
     let start = format!("factory-runtime: no connection to the Temporal server at {address}: ");
-    assert!(stderr.starts_with(&start), "{stderr}");
     let end = "; the commands need a server that listens at the address TEMPORAL_ADDRESS names\n";
-    assert!(stderr.ends_with(end), "{stderr}");
+    let cause = stderr
+        .strip_prefix(start.as_str())
+        .and_then(|rest| rest.strip_suffix(end));
+    assert!(cause.is_some_and(|cause| !cause.is_empty()), "{stderr}");
     for word in ["Status", "tonic", "Error", "{", "get_system_info"] {
         assert!(!stderr.contains(word), "{word}: {stderr}");
     }
 }
 
 /// A line that cannot be written changes no status: a refusal whose standard error is a full
-/// device ends at the refusal's status 1, and a call for help whose standard output is one ends
-/// at 0. Rejects a command that prints by a macro that panics there, which ends at 101.
+/// device ends at the refusal's status 1, a misuse whose standard error is one ends at 2, and a
+/// call for help whose standard output is one ends at 0. Rejects a command that prints by a
+/// macro that panics there, which ends at 101.
 #[test]
 fn a_line_that_cannot_be_written_leaves_the_status_as_it_is() {
     let full = || {
@@ -399,6 +435,11 @@ fn a_line_that_cannot_be_written_leaves_the_status_as_it_is() {
         .status()
         .expect("run the binary");
     assert_eq!(refused.code(), Some(1));
+    let misused = command(&["deliver"])
+        .stderr(Stdio::from(full()))
+        .status()
+        .expect("run the binary");
+    assert_eq!(misused.code(), Some(2));
     let helped = command(&["--help"])
         .stdout(Stdio::from(full()))
         .status()
