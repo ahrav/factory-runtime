@@ -34,6 +34,7 @@ A record it cannot account for ends the replay, with the record's line. It refus
   one's end, and a call that never ended;
 - a call in the directory whose return the record does not show, as of a process that ended
   inside it: it is no failed call, and it may have run;
+- a sync that returned other than 0 or a failure, wherever it lies;
 - a call it does not know that touches the directory or names a path relative to the working
   directory, that names an fd whose path the record shows in a form the replay cannot read, or
   that changes the file of an fd for which the record shows no path;
