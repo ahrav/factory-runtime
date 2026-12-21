@@ -116,16 +116,38 @@ fn held(path: &Path, reader: impl Read, bytes: u64, stated: &str) -> Result<(), 
     Ok(())
 }
 
+/// The length of the entry at `path`, whose kind is read with no link followed: a link, a named
+/// pipe, a device, a socket or a directory is refused by name ahead of any open.
+fn plain(path: &Path) -> Result<u64, String> {
+    use std::os::unix::fs::FileTypeExt;
+    let meta = fs::symlink_metadata(path).map_err(|e| fault(path, e))?;
+    let kind = meta.file_type();
+    let found = [
+        (kind.is_symlink(), "a link"),
+        (kind.is_fifo(), "a named pipe"),
+        (kind.is_block_device() || kind.is_char_device(), "a device"),
+        (kind.is_socket(), "a socket"),
+        (kind.is_dir(), "a directory"),
+    ];
+    match found.iter().find(|(is, _)| *is) {
+        Some((_, found)) => Err(fault(path, format!("expected a plain file, found {found}"))),
+        None => Ok(meta.len()),
+    }
+}
+
 /// Holds the checkpoint at `dir` whole (the parent's D2) and returns the record it holds. In
 /// this order: the manifest reads; `record.json` has the length and the digest the manifest
 /// states and reads in as a record; the paths the record names are the manifest's, each once
 /// and in the record's order, compared as text; and each copy under `files/` has its entry's
 /// length and digest. The refusal is one line that names the first file that fails.
+/// Each file it reads is plain.
 pub fn check(dir: &Path) -> Result<Record, String> {
     let manifest_path = dir.join("manifest.json");
+    plain(&manifest_path)?;
     let bytes = fs::read(&manifest_path).map_err(|e| fault(&manifest_path, e))?;
     let manifest = Manifest::parse(&bytes).map_err(|e| fault(&manifest_path, e))?;
     let record_path = dir.join("record.json");
+    plain(&record_path)?;
     let bytes = fs::read(&record_path).map_err(|e| fault(&record_path, e))?;
     let stated = &manifest.record;
     held(&record_path, &bytes[..], stated.bytes, &stated.sha256)?;
@@ -150,6 +172,7 @@ pub fn check(dir: &Path) -> Result<Record, String> {
     }
     for entry in &manifest.files {
         let copy = dir.join("files").join(&entry.copy);
+        plain(&copy)?;
         let file = File::open(&copy).map_err(|e| fault(&copy, e))?;
         held(&copy, file, entry.bytes, &entry.sha256)?;
     }

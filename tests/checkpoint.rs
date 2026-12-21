@@ -725,6 +725,45 @@ fn a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named() {
     );
 }
 
+/// The checkpoint of the closed duty with three copies, behind `damage`, refused with `line` by
+/// `next` within ten seconds, in which `{dir}` stands for the checkpoint's directory.
+#[track_caller]
+fn refused_at_once(damage: impl FnOnce(&Path), line: &str) {
+    let dir = checkpoint(&verified(), &[ADA_MD, APPLIED_MD, VERIFIED_MD]);
+    damage(dir.path());
+    let bin = env!("CARGO_BIN_EXE_factory-runtime");
+    let output = Command::new("timeout")
+        .args(["10", bin, "next", "--from"])
+        .arg(dir.path())
+        .output()
+        .expect("run the binary under timeout");
+    let line = line.replace("{dir}", &dir.path().display().to_string());
+    refused(&output, &line);
+}
+
+/// Group 2: an entry that is no plain file is refused by name ahead of its open. A named pipe at
+/// `record.json`, which an open would wait on for a writer without end, is refused at once, and
+/// a link at a copy whose target holds the copy's bytes is refused. Rejects a check that opens
+/// an entry with no look at its kind, or follows a link.
+#[test]
+fn an_entry_that_is_no_plain_file_is_refused_by_name_ahead_of_its_open() {
+    refused_at_once(
+        |dir| {
+            fs::remove_file(dir.join("record.json")).expect("remove the record");
+            let made = Command::new("mkfifo").arg(dir.join("record.json")).status();
+            assert!(made.expect("run mkfifo").success(), "a named pipe");
+        },
+        "{dir}/record.json: expected a plain file, found a named pipe",
+    );
+    refused_at_once(
+        |dir| {
+            fs::rename(dir.join("files/ada.md"), dir.join("ada.md")).expect("move a copy");
+            std::os::unix::fs::symlink("../ada.md", dir.join("files/ada.md")).expect("a link");
+        },
+        "{dir}/files/ada.md: expected a plain file, found a link",
+    );
+}
+
 /// Group 2: a refusal is one line whatever the set and its directory's name hold. A manifest
 /// whose `version` is an array over three lines, an entry's path and a path of the record that
 /// hold an escape and a line feed, and a directory whose own name holds both are each refused in
