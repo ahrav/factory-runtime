@@ -1374,4 +1374,73 @@ mod tests {
             "the hold went ahead of the sync"
         );
     }
+
+    /// A request of `id` from a file of its own in `dir`, with the text of `dir/request.json`,
+    /// which [`request_in`] wrote: its result is the same path.
+    fn request_of(dir: &Path, id: &str) -> Request {
+        let file = dir.join(format!("{id}.json"));
+        let text = fs::read_to_string(dir.join("request.json")).unwrap();
+        fs::write(&file, text.replace("update-7", id)).unwrap();
+        Request::read(&file).unwrap()
+    }
+
+    /// Another request's hold behind A's late stages (the check's line on C4): behind A's reply,
+    /// A's laying runs late and links a fresh hold; at its sync behind its look, held by the
+    /// recorder, A's reply runs again as behind a lost completion and releases it, the result
+    /// moves away, and B takes the path. Then A's application runs late and A's reply again. Each
+    /// ends at once, B's hold stands behind each, and C's take is refused. Rejects a release of a
+    /// hold that names another id, and a take that counts another id's line as its own.
+    #[test]
+    fn a_late_stage_and_a_reply_run_again_leave_a_later_requests_hold() {
+        let dir = hold_dir("late-stages");
+        let a = request_in(&dir, "result.json");
+        let (b, c) = (request_of(&dir, "update-8"), request_of(&dir, "update-9"));
+        replied(&a, &completed()).unwrap();
+        recorder::start(None, Some(&a.hold()));
+        assigned(&a, "ada", 1).expect_err("a result stands");
+        let behind = recorder::take()
+            .iter()
+            .position(|c| c.path == a.beside() && c.stands);
+        let (again, moved, later) = (a.clone(), dir.join("moved.json"), b.clone());
+        recorder::start(None, None);
+        recorder::on(behind.expect("a sync behind the look"), move || {
+            replied(&again, &completed()).unwrap();
+            fs::rename(again.result(), moved).unwrap();
+            assigned(&later, "ada", 1).unwrap();
+        });
+        let late: [&dyn Fn() -> Result<(), ActivityError>; 3] =
+            [&|| assigned(&a, "ada", 1), &|| take_path(&a), &|| {
+                replied(&a, &completed())
+            }];
+        let ends = late.map(|stage| {
+            let ended = stage().map_err(|e| handed(e).0);
+            let third = take_path(&c).map_err(|e| handed(e).0);
+            (ended, Hold::read(&b.hold()), third)
+        });
+        recorder::take();
+        fs::remove_dir_all(&dir).unwrap();
+        for (ended, stands, third) in ends {
+            assert_eq!(ended, Err(false), "a late stage of A did not end at once");
+            assert_eq!(stands, Hold::Of("update-8".into()), "B's hold went");
+            assert_eq!(third, Err(false), "C's take passed beside B's hold");
+        }
+    }
+
+    /// A's late laying with no later request: behind A's reply and the move of its result, it
+    /// takes a fresh hold, finds the path free and lays its instruction, and its hold stands:
+    /// the README's limit of a laying that runs behind its update's reply. `request` names such
+    /// a file with the step that removes it: `held_path`'s group 3 case on the stack.
+    #[test]
+    fn a_late_laying_behind_a_moved_result_leaves_its_own_hold() {
+        let dir = hold_dir("late-laying");
+        let a = request_in(&dir, "result.json");
+        replied(&a, &completed()).unwrap();
+        fs::rename(a.result(), dir.join("moved.json")).unwrap();
+        let late = assigned(&a, "ada", 1).map_err(|e| format!("{e:?}"));
+        let (stands, laid) = (Hold::read(&a.hold()), a.instruction("ada").is_file());
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(late, Ok(()));
+        assert_eq!(stands, Hold::Of("update-7".into()));
+        assert!(laid, "the late laying laid no instruction");
+    }
 }
