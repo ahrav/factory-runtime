@@ -179,9 +179,10 @@ impl StageLists {
     }
 }
 
-/// A stage's lists where the result's directory stands, and where the request names a result
-/// in `x/y`, which does not stand, beside the fixture, which does.
-const STAGE_LISTS: [StageLists; 2] = [
+/// A stage's lists where the result's directory stands, where the request names a result in
+/// `x/y`, which does not stand, beside the fixture, which does, and where it names one in `x`,
+/// so that the one level above the result's directory is the deepest that stood.
+const STAGE_LISTS: [StageLists; 3] = [
     StageLists {
         result: "result.json",
         first: &[
@@ -220,6 +221,26 @@ const STAGE_LISTS: [StageLists; 2] = [
             "x/y/runs/update-7",
             "x/y/runs",
             "x/y",
+        ],
+    },
+    StageLists {
+        result: "x/result.json",
+        first: &[
+            "x/runs/update-7/apply/attempt-1/evidence.md",
+            "x/runs/update-7/apply/attempt-1",
+            "x/runs/update-7/apply",
+            "x/runs/update-7",
+            "x/runs",
+            "x",
+            ".",
+        ],
+        again: &[
+            "x/runs/update-7/apply/attempt-2/evidence.md",
+            "x/runs/update-7/apply/attempt-2",
+            "x/runs/update-7/apply",
+            "x/runs/update-7",
+            "x/runs",
+            "x",
         ],
     },
 ];
@@ -402,7 +423,7 @@ const ASSIGN_CREATED_AGAIN_EQUAL: [&str; 4] = [
     "x/y/assignments/ada",
 ];
 
-const SEQUENCES: [Sequence; 7] = [
+const SEQUENCES: [Sequence; 8] = [
     Sequence {
         name: "assign, fresh",
         result: "result.json",
@@ -449,6 +470,32 @@ const SEQUENCES: [Sequence; 7] = [
         ],
         again_unlinked: &ASSIGN_CREATED_AGAIN,
         again_linked: &ASSIGN_CREATED_AGAIN_EQUAL,
+    },
+    Sequence {
+        name: "assign, the result's directory alone created",
+        result: "x/result.json",
+        equal_standing: false,
+        call: assign,
+        published: instruction_path,
+        calls: &[
+            ("x/assignments", false),
+            ("x", false),
+            (".", false),
+            ("x/assignments/ada/<staging> by handle", false),
+            ("x/assignments/ada", true),
+        ],
+        again_unlinked: &[
+            "x/assignments",
+            "x",
+            "x/assignments/ada/<staging> by handle",
+            "x/assignments/ada",
+        ],
+        again_linked: &[
+            "x/assignments",
+            "x",
+            "x/assignments/ada/update-7.md by handle",
+            "x/assignments/ada",
+        ],
     },
     Sequence {
         name: "reply, fresh",
@@ -546,8 +593,8 @@ fn staged(path: &Path) -> usize {
 /// link; a result in a directory that does not stand has each level above it synced ahead of
 /// the publication, also where the result's directory alone is created and its parent is the one
 /// level above. Rejects a name synced behind its end, which reads `true` at its sync, a file
-/// synced through another handle than the one that wrote or read it, and a reply that syncs no
-/// level above a result's directory it created where that level is the deepest that stood.
+/// synced through another handle than the one that wrote or read it, and a function that syncs
+/// no level above a result's directory it created where that one level is the deepest that stood.
 #[test]
 fn assign_and_reply_sync_each_name_ahead_of_the_publication_that_needs_it() {
     for sequence in &SEQUENCES {
