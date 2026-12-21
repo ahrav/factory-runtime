@@ -1770,14 +1770,18 @@ mod steps {
                 "a timed-out install recorded completed",
                 moving(KAI, "transfer", 5),
                 (timed_out, 6),
-                returned(),
+                put(returned(), "/actions/0/evidence", Value::Null),
                 (S3, NOT_REPORTED),
             ),
             refused(
-                "a read of no report recorded completed and present",
+                "a read of no report recorded completed",
                 reading(),
                 (lost_read, 122),
-                found(),
+                put(
+                    put(found(), "/actions/2/evidence", Value::Null),
+                    "/actions/2/found",
+                    Value::Null,
+                ),
                 (S3, NOT_REPORTED),
             ),
             refused(
