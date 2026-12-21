@@ -194,7 +194,11 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
         assert_eq!(listed, items);
     }
     let verify = verifier_instruction(&request);
-    for item in ["`- revision: `", "`- found: present`", "`- found: absent`"] {
+    for item in [
+        "`- revision: `",
+        "passes with `present`",
+        "fails with `absent`",
+    ] {
         assert!(verify.contains(item), "{item} is not stated: {verify}");
     }
 }

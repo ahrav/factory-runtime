@@ -57,9 +57,10 @@ pub fn verifier_instruction(request: &Request) -> String {
          change once. Write as evidence the line you read, and end above status 0 where the \
          check fails. State in the evidence the target's revision as a list item that begins \
          `- revision: `, and whether the target holds the change as a list item that reads \
-         `- found: present` or `- found: absent`. A read states the change present only where it \
-         passes with `present`, and absent only where it fails with `absent`; any other read is \
-         read again. The first line that begins with each item's name counts, up to 256 bytes.",
+         `- found: present` or `- found: absent`. Behind an application whose end the worker did \
+         not see, a read states the change present only where it passes with `present`, and \
+         absent only where it fails with `absent`; any other such read is inconclusive. The \
+         first line that begins with each item's name counts, up to 256 bytes.",
     )
 }
 
