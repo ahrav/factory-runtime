@@ -216,7 +216,11 @@ fn the_files_of_a_release_stand_with_the_notes_of_the_packages_version() {
     ];
     let missing: Vec<&str> = files
         .into_iter()
-        .filter(|file| !tree.join(file).is_file())
+        .filter(|file| {
+            // A link is no file of the release: its entry is read, and the link is not followed.
+            let entry = tree.join(file).symlink_metadata();
+            !entry.is_ok_and(|entry| entry.is_file())
+        })
         .collect();
     assert!(
         missing.is_empty(),
