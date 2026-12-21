@@ -228,6 +228,17 @@ impl UpdateResult {
         Self::parse(bytes).is_ok_and(|standing| standing.same_as(self))
     }
 
+    /// Settles an equal result that stands at `path` as [`UpdateResult::write`] does, and writes
+    /// nothing: `Ok(true)` behind the syncs of that file and its directory, `Ok(false)` where
+    /// nothing stands at `path`, and [`FormatError::Stands`] for another entry, which stays.
+    pub(crate) fn settle_standing(&self, path: &Path) -> Result<bool, FormatError> {
+        let path = &std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
+        match standing(path, &|bytes| self.stands_in(bytes))? {
+            Some(file) => settle(&file, path).map(|()| true),
+            None => Ok(false),
+        }
+    }
+
     /// Result equality compares evidence paths as written because `Path` equality treats `/a/`
     /// and `/a` as equal.
     fn same_as(&self, other: &Self) -> bool {

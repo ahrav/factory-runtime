@@ -1,11 +1,12 @@
 //! The files and the processes of one dashboard update: the versioned request and result files,
-//! the three instructions rendered from a request, the local process runner, and the record of an
-//! update with its two functions.
+//! the three instructions rendered from a request, the hold of a result's path, the local process
+//! runner, and the record of an update with its two functions.
 //! The directories this module works in are trusted as `docs/TRUST.md` states, and a failure
 //! that needs another party inside them is outside this increment.
 
 mod durable;
 mod format;
+pub mod hold;
 mod instruction;
 pub mod record;
 mod request;

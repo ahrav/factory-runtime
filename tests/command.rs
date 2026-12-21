@@ -87,6 +87,45 @@ fn request_refuses_a_runs_directory_that_is_a_link() {
     assert!(stderr.contains(&named), "{stderr}");
 }
 
+/// An instruction of the request's id that stands under `assignments/` beside the result, under
+/// another name than the request's owner, with no runs, is refused with the file named, ahead of
+/// any connection. Rejects a `request` with no look at the instructions, which goes on to its
+/// connection, where an earlier update's instruction would have an owner answer for this change.
+#[test]
+fn request_refuses_an_id_whose_instruction_stands_beside_the_result() {
+    let (dir, file) = request(r#""ada""#, r#""ada""#);
+    fs::create_dir_all(dir.path().join("assignments/noor")).expect("lay an owner's directory");
+    let laid = dir.write("assignments/noor/dashboard-update-1.md", "# Assignment\n");
+    let output = run(&["request", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let named = format!(
+        "{}: an instruction of this id stands beside the result, so this request starts nothing",
+        laid.display()
+    );
+    assert!(stderr.contains(&named), "{stderr}");
+}
+
+/// A file at the hold's path that reads as no hold is named, with the step that frees the path,
+/// ahead of any connection.
+#[test]
+fn request_names_a_hold_that_reads_as_no_hold() {
+    let (dir, file) = request(r#""ada""#, r#""ada""#);
+    fs::create_dir(dir.path().join("holds")).expect("lay the holds directory");
+    let hold = dir.write("holds/result.json", "no hold");
+    let output = run(&["request", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let named = format!(
+        "{} reads as no hold: remove {} once no update writes at {}",
+        hold.display(),
+        hold.display(),
+        dir.path().join("result.json").display()
+    );
+    assert!(stderr.contains(&named), "{stderr}");
+    assert!(!dir.path().join("assignments").exists());
+}
+
 /// A `result` spelled `sub/../result.json`, with no directory `sub` beside the request, reads to
 /// nothing until a write makes `sub`, and to `result.json` from then: the command refuses it by
 /// its field ahead of any connection, where a result stands at `result.json`, and makes no `sub`.

@@ -646,7 +646,7 @@ fn the_second_doors_refusals_stand_in_the_reader() {
     read(&edited(REQUEST, r#""deadline_seconds": 30"#, largest)).expect("100 years");
 }
 
-/// `Request::check_paths` holds a read request's paths to the runtime's two directories beside
+/// `Request::check_paths` holds a read request's paths to the runtime's three directories beside
 /// the result, a rule outside the reader.
 #[test]
 fn a_request_that_meets_the_runtimes_directories_is_refused_by_check_paths() {
@@ -656,8 +656,10 @@ fn a_request_that_meets_the_runtimes_directories_is_refused_by_check_paths() {
     let cases = [
         (r#""out/result.json""#, r#""out/runs""#, "result"),
         (r#""out/result.json""#, r#""out/assignments""#, "result"),
+        (r#""out/result.json""#, r#""out/holds""#, "result"),
         (r#""board""#, r#""out/assignments/mira""#, "target"),
         (r#""board""#, r#""out/runs/update-7/apply""#, "target"),
+        (r#""board""#, r#""out/holds/board""#, "target"),
     ];
     for (from, to, field) in cases {
         let error = read(&edited(REQUEST, from, to))

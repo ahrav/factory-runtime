@@ -18,6 +18,8 @@ mod support;
 
 #[path = "stack/driver.rs"]
 mod driver;
+#[path = "stack/held_path.rs"]
+mod held_path;
 #[path = "stack/record.rs"]
 mod record;
 #[path = "stack/refused_writes.rs"]

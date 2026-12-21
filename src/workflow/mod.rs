@@ -20,7 +20,9 @@
 //! as written, has no bound. A failure that every attempt would meet ends an activity at once:
 //! a refusal of the request's rules, an entry that stands at a publication's name, a link where
 //! the runtime expects its directory, a command that cannot start, and an applier that started,
-//! so that one update starts its applier at most once. A system error on the runtime's own
+//! so that one update starts its applier at most once; and another's hold on the result's path,
+//! or an entry at that path behind the take of a laying or an application, so that at one result
+//! path at most one update lays, applies and writes. A system error on the runtime's own
 //! files, a start refused for want of a resource, and a verifier that wrote no evidence, which
 //! did not judge, are tried again; a verifier that judged no is run up to three times. Where the
 //! engine ends an activity's tries at its bound, the driver hands the record no end: the timer

@@ -10,9 +10,12 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use factory_runtime::connection::Target;
+use factory_runtime::update::hold::Hold;
 use factory_runtime::update::{FormatError, Outcome, Request, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
-use temporalio_client::errors::{WorkflowGetResultError, WorkflowStartError};
+use temporalio_client::errors::{
+    WorkflowGetResultError, WorkflowInteractionError, WorkflowStartError,
+};
 use temporalio_client::tonic::Code;
 use temporalio_client::{
     Client, WorkflowDescribeOptions, WorkflowExecutionStatus, WorkflowGetResultOptions,
@@ -40,7 +43,8 @@ task, waits for its running activities and ends at status 0. `request` waits for
 end up to the request's deadline and 12 seconds more: it ends at 0 where the result reads
 completed, at 1 where it reads failed or no result of the request stands, and at 3 where the
 update is open or the server gave no word of it to the wait; the update goes on behind it. A
-later `request` of the same file starts nothing and says how the update stands. `record` writes
+later `request` of the same file starts nothing and says how the update stands, and a `request`
+on a result's path that another update holds starts nothing and names the holder. `record` writes
 the update's record as a worker returns it, and waits up to 15 seconds for one.";
 
 #[tokio::main]
@@ -116,9 +120,12 @@ fn stop_signal(kind: SignalKind) -> Result<Signal, String> {
 }
 
 /// `request` reads the file once and holds its paths to the runtime's directories. Where an entry
-/// stands at the result's path or the runs of its id stand beside the result, or where the
-/// namespace holds an update of its id, it starts nothing, ends at status 1 and says so, and
-/// adds, where the server holds that update, whether it is open or how it ended. Else it starts
+/// stands at the result's path, the hold of its own id stands on that path, the runs of its id
+/// stand beside the result, or an instruction of its id stands under `assignments/` there, or
+/// where the namespace holds an update of its id, it starts nothing, ends at status 1 and says so,
+/// and adds, where the server holds that update, whether it is open or how it ended. Where the
+/// hold of another id, or an entry that reads as no hold, stands on the path, it starts nothing,
+/// ends at status 1 and says why, by [`held_elsewhere`]. Else it starts
 /// the update with the file's path and text and waits for its end, no longer than the request's
 /// deadline and `REPLY_MARGIN`; the wait holds nothing durable, and the update goes on behind
 /// the command's end. [`report`] says how the update stands.
@@ -145,13 +152,31 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         )),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
-    let standing = standing.or_else(|| {
-        let ran = runs.symlink_metadata().is_ok();
-        ran.then(|| {
-            let runs = runs.display();
-            format!("{runs}: the runs of this id stand beside the result")
+    let hold = request.hold();
+    let standing = match (standing, Hold::read(&hold)) {
+        (Some(standing), _) => Some(standing),
+        (None, Hold::Free) => None,
+        (None, Hold::Of(holder)) if holder == id => Some(format!(
+            "{}: the hold of this id stands on the result's path",
+            hold.display()
+        )),
+        (None, other) => return Err(held_elsewhere(&request, other).await),
+    };
+    let standing = standing
+        .or_else(|| {
+            let ran = runs.symlink_metadata().is_ok();
+            ran.then(|| {
+                let runs = runs.display();
+                format!("{runs}: the runs of this id stand beside the result")
+            })
         })
-    });
+        .or_else(|| {
+            let laid = request.standing_instruction()?;
+            Some(format!(
+                "{}: an instruction of this id stands beside the result",
+                laid.display()
+            ))
+        });
     if let Some(refused) = standing {
         let held = match connect().await {
             Ok(client) => held(&client, &request).await,
@@ -285,7 +310,13 @@ impl Standing {
             Standing::Entry(why) => {
                 format!("ended with no result of its own: the entry at {path} {why}")
             }
-            Standing::Nothing => format!("ended with no result: nothing stands at {path}"),
+            Standing::Nothing => match Hold::read(&request.hold()) {
+                Hold::Of(holder) if holder != request.id() => format!(
+                    "ended with no result: nothing stands at {path}, and request {holder} holds \
+                     that path"
+                ),
+                _ => format!("ended with no result: nothing stands at {path}"),
+            },
         }
     }
 
@@ -314,6 +345,48 @@ async fn held(client: &Client, request: &Request) -> Option<String> {
         }
         _ => format!("the update of this id {}", standing.ended(request)),
     })
+}
+
+/// The refusal of a request whose result's path holds the hold of another id, or an entry that
+/// reads as no hold: it asks the server, in this namespace, whether the update of the holder's id
+/// is open, and says that the holder holds the path while it is open, that its update ended and
+/// which file to remove where it ended, and, where the server does not know the id or the entry
+/// reads as no hold, which file to remove once no update writes at the path.
+async fn held_elsewhere(request: &Request, hold: Hold) -> String {
+    let (id, file, path) = (request.id(), request.hold(), request.result());
+    let (file, path) = (file.display(), path.display());
+    let free = format!("remove {file} once no update writes at {path}");
+    let said = match hold {
+        Hold::Of(holder) => {
+            let status = match connect().await {
+                Ok(client) => {
+                    let handle = client.get_workflow_handle::<DashboardUpdate>(&holder);
+                    Some(handle.describe(WorkflowDescribeOptions::default()).await)
+                }
+                Err(_) => None,
+            };
+            match status.map(|described| described.map(|d| d.status())) {
+                Some(Ok(WorkflowExecutionStatus::Running)) => {
+                    format!(
+                        "request {holder} holds the result's path {path}, and its update is open"
+                    )
+                }
+                Some(Ok(_)) => format!(
+                    "request {holder} holds the result's path {path}, and its update ended: \
+                     remove {file} to free the path"
+                ),
+                Some(Err(WorkflowInteractionError::NotFound(_))) => {
+                    format!("{file} holds the path for request {holder}, which the server does not know: {free}")
+                }
+                _ => format!(
+                    "request {holder} holds the result's path {path}, and the server gave no word \
+                     of its update"
+                ),
+            }
+        }
+        _ => format!("{file} reads as no hold: {free}"),
+    };
+    format!("request {id}: {said}, so this request starts nothing")
 }
 
 /// The refusal of a later request of a file, `refused`, with how the server holds the update

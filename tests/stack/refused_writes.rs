@@ -47,13 +47,13 @@ fn takes_a_name(dir: &Path) -> bool {
 }
 
 /// What the process that wrote `log` in the case's directory said.
-fn said(case: &Case, log: &str) -> String {
+pub(super) fn said(case: &Case, log: &str) -> String {
     fs::read_to_string(case.path(log)).unwrap_or_else(|e| panic!("read {log}: {e}"))
 }
 
 /// A made applier: it notes its start in `applications.log`, which the case lays ahead, and
 /// then applies as the shipped applier does.
-const COUNTING_APPLIER: &str = "#!/bin/sh
+pub(super) const COUNTING_APPLIER: &str = "#!/bin/sh
 echo started >> applications.log
 exec sh apply.sh \"$1\" \"$2\"
 ";
@@ -311,11 +311,13 @@ const OTHER_RESULT: &str = r#"{"version": 0, "id": "another-update", "outcome": 
   "answered_by": "ada", "evidence": "/evidence.md", "live_adoption": "pending"}
 "#;
 
-/// Group 5, an end no retry cures, at the reply: behind the request's start, which found no
-/// result, the case lays another request's result at the path. The reply ends at once and
-/// leaves it as it stands, and `request` ends at status 1 and names that request's id. Rejects
-/// the other id's result tried again, behind which the reply rides out the request's deadline
-/// and the case's wait for `request` ends at that deadline.
+/// Group 5, an end no retry cures, behind a result that came to stand: behind the request's
+/// start, which found no result, the case lays another request's result at the path. The
+/// application looks at the path behind its take of the hold and ends at once with no applier
+/// started, the reply ends at once at that result and removes its own hold, and the result stays
+/// as it stands; `request` ends at status 1 and names that request's id. Rejects the other id's
+/// result tried again, behind which the reply rides out the request's deadline and the case's
+/// wait for `request` ends at that deadline, and a reply that leaves its hold behind such an end.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn another_requests_result_at_the_path_ends_the_reply_at_once() {
@@ -343,6 +345,11 @@ async fn another_requests_result_at_the_path_ends_the_reply_at_once() {
         OTHER_RESULT
     );
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Failed);
+    assert_eq!(said(&case, "applications.log"), "", "an applier started");
+    assert!(
+        !case.path("holds/result.json").exists(),
+        "a hold of its own stands behind the reply's end at another result"
+    );
 }
 
 /// Group 5, an end no retry cures, at a laying: behind the request's start, with no worker yet,

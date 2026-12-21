@@ -47,7 +47,8 @@ update is open at the end of its wait or the server gave no answer to the wait, 
 the result stands or will stand. The update goes on behind the end of its `request`, and the
 same file asks again: a later `request` of it starts nothing, ends at status 1, and says whether
 the update of its id is open or how it ended; `record` shows how it stands. A request of a new
-`id`, once the server admits it, starts the change a second time. `./check.sh` runs these commands as its whole-run case, beside
+`id`, once the server admits it and its result's path is free, starts the change a second time.
+`./check.sh` runs these commands as its whole-run case, beside
 cases of a stopped lead, of a reported success over an unchanged target, of no answer at all, of
 a failed application, of a request that waits for its worker, of a worker that starts behind the
 request's deadline, of a linked `assignments` directory, of a worker stopped over an open
@@ -55,7 +56,9 @@ application, of a request file that the reader refuses, which fails the update a
 activity, of a result named as the runtime's directory `runs`, which the activities refuse, of
 an answer that waits with the start, of the record read out at three moments, of directories
 that the file system closes for some seconds or to a deadline, of entries that stand at a
-publication's name, and of a `request` that ends over an open update; each case runs in a
+publication's name, of a `request` that ends over an open update, of a second request on the
+result's path of an open one, of two requests on one path at one moment, and of holds that an
+ended update or an unknown id left; each case runs in a
 namespace of its own, and the cases run side by side.
 
 The example's verifier reads the dashboard once and ends its evidence with the list item
@@ -96,6 +99,40 @@ target can still change behind the reply. A rerun of the example in the same nam
 new id in `request.json`, in the instruction's path that the script waits for and in the
 `answer` command.
 
+A result's path is held by one update at a time. An update takes the path's hold, the file
+`holds/<the result's file name>` beside the result, whose one line is the request's id, ahead of
+its laying, its application and its reply, each by the writer's once-only publication, so that of
+two takers one links and the other reads the line that stands; an equal line counts as taken.
+A laying or an application that reads another's line, or that finds an entry at the result's path
+behind its take, ends at once: the update fails at `assignment` with nothing laid, or at
+`application` with no command started where an answer counted ahead of the laying's end. A reply
+under another's hold writes nothing and ends at once, unless its own equal result stands at the
+path, which it settles. `request` writes no hold. At its start, behind its look at the result's
+path, it reads the hold, and where the hold of another id stands there it asks the server, in its
+own namespace, whether that id's update is open, starts nothing and ends at status 1 with one
+line: that the holder holds the path and its update is open; that the holder's update ended, with
+the hold's file to remove; or, for an id the server does not know or a file that reads as no
+hold, the file to remove once no update writes at the path. Its own id's hold refuses it as a
+later `request` of the file. It also refuses an id whose instruction stands under `assignments/`
+beside the result, under any name, as one whose runs stand, since an earlier update's instruction
+of that id would else have an owner answer for another change. Of two requests that pass these
+looks at one moment the link decides: the other's activities end at once, its update fails, and
+its `request` says that the update ended with no result and who holds the path, read from the
+hold's file where it still stands.
+
+What frees a path is a reply, behind its result's publication and behind an end at once at
+another entry at the result's path: it removes the hold where the line is its own. An update that
+was ended from outside, or that failed ahead of its reply, leaves the hold it took; that file is
+the operator's to remove once no update writes at the path, and `request` names it. One result
+directory is served by one namespace: a hold of another namespace is read by what this one knows
+of its id. Read from the design and not run, one window stays open: a request file started in a
+second namespace that serves the same result directory, ahead of the first start's laying, is not
+told apart from the first at the hold, which holds the same id, and nothing orders the two
+starts' applications, so the change can be applied by both, or by one with a result that reads
+`failed` at `application` beside a change that stands. A portable checkpoint passes holds over:
+a hold is an installation's claim for an open update, and a resumed duty takes its hold where it
+next lays, applies or replies.
+
 The limits of the retries. A refusal that names the path itself, as a directory that takes no
 name, is tried until its holder's deadline and no further. A reply's system error that time does
 not cure keeps the update open until it is ended from outside. While a result waits for its
@@ -103,7 +140,10 @@ disk the duty is outside a safe pause. Read in the engine's source and not run: 
 an earlier build started with an owner's or a successor's name of over 200 bytes does not replay
 on this build, whose reader refuses it; and a write ahead of an applier's start that hangs past
 its attempt's timeout of 70 seconds lets the engine start the next attempt, which finds no log
-and can start a second applier: each attempt starts at most one, and that case stays open.
+and can start a second applier: each attempt starts at most one, and that case stays open. At a
+second place the same limit of a write that hangs, read and not run: an attempt of a reply that
+hangs past its attempt's timeout, between its read of the hold and its removal, can remove the
+hold of a later request once its own result was moved away.
 
 The worker runs every update that a client of its namespace starts, with the worker's own
 permissions and at the paths the request names, so its Temporal server admits trusted clients

@@ -10,6 +10,8 @@ use std::{fs, io};
 pub(crate) const ASSIGNMENTS: &str = "assignments";
 /// The directory of the stages' attempts that the runtime lays beside the result.
 pub(crate) const RUNS: &str = "runs";
+/// The directory of the holds that the runtime lays beside the result: one file a result's path.
+pub(crate) const HOLDS: &str = "holds";
 /// The name of the application's directory under `runs/<id>/`. The runner numbers each run's
 /// directory under it, `attempt-<n>`, so a retry and a run that is still alive never share one.
 pub(crate) const APPLY: &str = "apply";
@@ -182,10 +184,10 @@ impl Request {
         Ok(())
     }
 
-    /// `ASSIGNMENTS` and `RUNS` are reserved names in `result`'s directory: `result` must have a
-    /// distinct name within its resolved parent directory. The resolved `target` must lie outside
-    /// both trees formed by joining that parent with each reserved name. These rules resolve the
-    /// paths in the file system, so they stand outside the reader, behind it.
+    /// `ASSIGNMENTS`, `RUNS` and `HOLDS` are reserved names in `result`'s directory: `result` must
+    /// have a distinct name within its resolved parent directory. The resolved `target` must lie
+    /// outside the three trees formed by joining that parent with each reserved name. These rules
+    /// resolve the paths in the file system, so they stand outside the reader, behind it.
     ///
     /// Where `result` holds a `..`, its path up to and including the last `..` must be a
     /// directory that stands: the file system reads `sub/..` as nothing while `sub` does not
@@ -221,7 +223,7 @@ impl Request {
         let beside = resolved(self.beside());
         let result = beside.join(self.result.file_name().unwrap_or_default());
         let target = resolved(&self.target);
-        for name in [ASSIGNMENTS, RUNS] {
+        for name in [ASSIGNMENTS, RUNS, HOLDS] {
             let tree = beside.join(name);
             if result == tree {
                 return Err(refuse(
@@ -285,7 +287,7 @@ impl Request {
         &self.result
     }
 
-    /// The result's directory, in which the runtime lays its two trees.
+    /// The result's directory, in which the runtime lays its three trees.
     pub(crate) fn beside(&self) -> &Path {
         self.result.parent().unwrap_or(Path::new("/"))
     }
@@ -301,6 +303,23 @@ impl Request {
             .join(ASSIGNMENTS)
             .join(name)
             .join(format!("{}.md", self.id))
+    }
+
+    /// `holds/<the result's file name>` beside the result file: the hold of the result's path.
+    pub fn hold(&self) -> PathBuf {
+        let name = self.result.file_name().unwrap_or_default();
+        self.beside().join(HOLDS).join(name)
+    }
+
+    /// The first instruction of this id that stands under `assignments/` beside the result, under
+    /// any name, as a directory listing gives the names; `None` where none stands or the
+    /// directory cannot be listed.
+    pub fn standing_instruction(&self) -> Option<PathBuf> {
+        let names = fs::read_dir(self.beside().join(ASSIGNMENTS)).ok()?;
+        let file = format!("{}.md", self.id);
+        names
+            .filter_map(|name| Some(name.ok()?.path().join(&file)))
+            .find(|path| path.symlink_metadata().is_ok())
     }
 }
 

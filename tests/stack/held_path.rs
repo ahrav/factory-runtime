@@ -1,0 +1,261 @@
+//! The hold of a result's path: two requests of two ids on one result path. A request that
+//! names the path of an update that is open starts nothing and names the holder; of two
+//! requests that both pass the looks of `request`, the hold's link decides, and exactly one
+//! changes the target; a reply frees the path, and a hold that an ended update left is named
+//! until it is removed. The cases use the harness's own polls and no made delay.
+
+use super::refused_writes::{said, COUNTING_APPLIER};
+use super::*;
+
+use temporalio_client::WorkflowTerminateOptions;
+
+/// Writes the request of `id` beside the case's own, on the same result path, and returns the
+/// path of its file.
+fn beside(case: &Case, id: &str) -> String {
+    let file = case
+        .dir
+        .write(&format!("request-{id}.json"), &request(id, 20, 60));
+    file.to_str().expect("a UTF-8 path").to_owned()
+}
+
+/// Whether the case's namespace holds an update of `id`.
+async fn known(case: &Case, id: &str) -> bool {
+    case.client
+        .get_workflow_handle::<DashboardUpdate>(id)
+        .describe(WorkflowDescribeOptions::default())
+        .await
+        .is_ok()
+}
+
+/// Waits for the request `process` of `id` to end, and fails the case at once where an
+/// instruction of `id` comes to stand first, or where it has not ended at `until`.
+async fn ended_with_nothing_laid(
+    case: &Case,
+    process: &mut Process,
+    id: &str,
+    until: Instant,
+) -> ExitStatus {
+    let laid = case.path(&format!("assignments/ada/{id}.md"));
+    loop {
+        if let Some(status) = process.child.try_wait().expect("look at the process") {
+            return status;
+        }
+        assert!(
+            !laid.exists(),
+            "request {id} was started and its instruction laid at {}",
+            laid.display()
+        );
+        assert!(
+            Instant::now() < until,
+            "{} did not end in time",
+            process.name
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// What a refused second request left: no instruction and no runs of its id, no update of its
+/// id in the engine, and the target as it was.
+async fn left_nothing(case: &Case, id: &str) {
+    assert!(!case.path(&format!("assignments/ada/{id}.md")).exists());
+    assert!(!case.path(&format!("runs/{id}")).exists());
+    assert!(!known(case, id).await, "the engine holds an update of {id}");
+    assert_eq!(case.dashboard(), DASHBOARD);
+}
+
+/// Group 1, critical: while the first request waits for its answer, a second request of
+/// another id names its result path. The second ends at status 1 with the first id named,
+/// leaves nothing, and the first is answered and completes with its one result, behind which
+/// no hold stands. At the base the second is started and its instruction laid. Rejects a hold
+/// that `request` does not read, and one that the laying does not take, under which the first
+/// holds nothing while it waits for its answer.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_second_request_on_an_open_updates_path_starts_nothing_and_names_the_holder() {
+    let (first, second) = ("first-holder", "second-comer");
+    let case = Case::new(Some(&request(first, 20, 60)), None).await;
+    let file = beside(&case, second);
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.wait_for(&format!("assignments/ada/{first}.md"), until)
+        .await;
+    let mut later = case.start("request-second", &["request", &file]);
+    let status = ended_with_nothing_laid(&case, &mut later, second, until).await;
+    let told = said(&case, "request-second.log");
+    assert_eq!(status.code(), Some(1), "the second request said {told:?}");
+    let named = format!(
+        "request {second}: request {first} holds the result's path {}, and its update is open",
+        case.path("result.json").display()
+    );
+    assert!(told.contains(&named), "{told}");
+    left_nothing(&case, second).await;
+
+    assert!(case.answer(first, "ada", until).await.success());
+    let status = request.wait(until).await;
+    assert!(status.success(), "the first request ended with {status}");
+    assert_eq!(case.result(first).outcome, Outcome::Completed);
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(first)));
+    assert!(
+        !case.path("holds/result.json").exists(),
+        "a hold stands behind the reply"
+    );
+}
+
+/// The names under `dir` of the case's directory, in order.
+fn names(case: &Case, dir: &str) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(case.path(dir))
+        .unwrap_or_else(|e| panic!("list {dir}: {e}"))
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// Group 2, critical: two requests of two ids on one result path start with no worker, so both
+/// pass the looks of `request`, and both are answered ahead of the worker's start, so each
+/// update's first task starts its laying and its application together. The link of the hold
+/// decides: exactly one request ends at status 0, the other at 1 with the winner named, and the
+/// result's directory holds one instruction, one id under `runs/`, one result and no hold, with
+/// the change once and one start of the applier. Rejects an application that takes no hold,
+/// under which the loser, answered ahead of its laying's end, applies its change as well.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn of_two_requests_answered_ahead_of_the_worker_exactly_one_changes_the_target() {
+    let (north, south) = ("north-update", "south-update");
+    let mut case =
+        Case::without_worker(Some(&request(north, 20, 60)), Some(COUNTING_APPLIER)).await;
+    case.dir.write("applications.log", "");
+    let file = beside(&case, south);
+    let (_, deadline) = case.deadlines();
+    let (mut first, started, _) = case.request();
+    let mut second = case.start("request-south", &["request", &file]);
+    let until = started + deadline;
+
+    for id in [north, south] {
+        case.accepted(id, until).await;
+        assert!(case.answer(id, "ada", until).await.success());
+    }
+    case.start_worker();
+    let statuses = [first.wait(until).await, second.wait(until).await];
+
+    let logs = [said(&case, "request.log"), said(&case, "request-south.log")];
+    let codes = statuses.map(|status| status.code());
+    let (winner, loser, told) = match codes {
+        [Some(0), Some(1)] => (north, south, &logs[1]),
+        [Some(1), Some(0)] => (south, north, &logs[0]),
+        _ => panic!("not one request completed: {codes:?}, {logs:?}"),
+    };
+    assert!(told.contains(&format!("request {winner}")), "{told}");
+    assert_eq!(case.assignments(), [format!("ada/{winner}.md")]);
+    assert_eq!(names(&case, "runs"), [winner]);
+    assert_eq!(case.result(winner).outcome, Outcome::Completed);
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(winner)));
+    assert!(!case.dashboard().contains(&line(loser)));
+    assert_eq!(said(&case, "applications.log"), "started\n");
+    assert!(
+        names(&case, "holds").is_empty(),
+        "a hold stands behind both ends"
+    );
+}
+
+/// Group 3, an update ended from outside: the first update is terminated while it waits for its
+/// answer, and leaves its hold. A second request of another id names the first as ended and the
+/// hold's file to remove, and starts nothing; once the file is gone, the same request is admitted
+/// and completes. Rejects a `request` that reads a hold as open whatever the engine says, which
+/// names no file, and one that admits a request over a hold that an ended update left.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_hold_that_an_ended_update_left_is_named_until_it_is_removed() {
+    let (first, second) = ("ended-holder", "after-the-end");
+    let case = Case::new(Some(&request(first, 20, 60)), None).await;
+    let file = beside(&case, second);
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.wait_for(&format!("assignments/ada/{first}.md"), until)
+        .await;
+    let ended = WorkflowTerminateOptions::builder()
+        .reason("the case ends the update from outside")
+        .build();
+    case.client
+        .get_workflow_handle::<DashboardUpdate>(first)
+        .terminate(ended)
+        .await
+        .expect("end the update from outside");
+    let status = request.wait(until).await;
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "request said {:?}",
+        said(&case, "request.log")
+    );
+    let hold = case.path("holds/result.json");
+    assert_eq!(
+        fs::read_to_string(&hold).expect("read the hold"),
+        format!("{first}\n")
+    );
+
+    let mut later = case.start("request-second", &["request", &file]);
+    let status = ended_with_nothing_laid(&case, &mut later, second, until).await;
+    let told = said(&case, "request-second.log");
+    assert_eq!(status.code(), Some(1), "the second request said {told:?}");
+    let named = format!(
+        "request {first} holds the result's path {}, and its update ended: remove {} to free \
+         the path, so this request starts nothing",
+        case.path("result.json").display(),
+        hold.display()
+    );
+    assert!(told.contains(&named), "{told}");
+    left_nothing(&case, second).await;
+
+    fs::remove_file(&hold).expect("remove the hold");
+    let mut admitted = case.start("request-admitted", &["request", &file]);
+    case.wait_for(&format!("assignments/ada/{second}.md"), until)
+        .await;
+    assert!(case.answer(second, "ada", until).await.success());
+    let status = admitted.wait(until).await;
+    assert!(status.success(), "the admitted request ended with {status}");
+    assert_eq!(case.result(second).outcome, Outcome::Completed);
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(second)));
+    assert!(!hold.exists(), "a hold stands behind the reply");
+}
+
+/// Group 3, a hold of an id that the engine does not know: `request` names the file to remove
+/// once no update writes at the path, and starts nothing. Rejects a `request` that reads an id
+/// the server does not know as an update that ended, or as no hold.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_hold_of_an_id_the_engine_does_not_know_is_named_and_starts_nothing() {
+    let id = "beside-a-stranger";
+    let case = Case::new(Some(&request(id, 20, 60)), None).await;
+    fs::create_dir(case.path("holds")).expect("make the holds directory");
+    let hold = case.dir.write("holds/result.json", "stranger-update\n");
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let status = ended_with_nothing_laid(&case, &mut request, id, started + deadline).await;
+
+    let told = said(&case, "request.log");
+    assert_eq!(status.code(), Some(1), "request said {told:?}");
+    let named = format!(
+        "{} holds the path for request stranger-update, which the server does not know: remove \
+         {} once no update writes at {}",
+        hold.display(),
+        hold.display(),
+        case.path("result.json").display()
+    );
+    assert!(told.contains(&named), "{told}");
+    left_nothing(&case, id).await;
+    assert_eq!(
+        fs::read_to_string(&hold).expect("read the hold"),
+        "stranger-update\n"
+    );
+}
