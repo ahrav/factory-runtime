@@ -34,10 +34,12 @@
 //! The resolution tries to the request's deadline, and a miss takes no second attempt. An
 //! action that the record no longer names is left to run, and its end counts for nothing.
 //!
-//! The worker kills the process group of an applier or a verifier that runs for 60 seconds, so a
-//! command that hangs holds its activity slot no longer than that, also behind a close's step
-//! that ended at its bound; an application stopped there ends `unknown`, since it can have
-//! changed the target in part.
+//! The worker kills the process group of an applier or a verifier at the command's end and
+//! where it runs for 60 seconds, so a command that hangs holds its activity slot no longer than
+//! that, also behind a close's step that ended at its bound; an application stopped there ends
+//! `unknown`, since it can have changed the target in part. A process of a command's group takes
+//! no step of its own behind the report of the command's end, and the worker waits for the
+//! command's own process alone.
 
 mod activities;
 
