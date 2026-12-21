@@ -15,6 +15,8 @@
 mod common;
 mod support;
 
+#[path = "stack/address.rs"]
+mod address;
 #[path = "stack/driver.rs"]
 mod driver;
 #[path = "stack/record.rs"]
@@ -397,7 +399,8 @@ fn schedules(event: &HistoryEvent, activity: &str) -> bool {
 /// A request of a case's own, in the shipped request's form with its own id and deadlines.
 fn request(id: &str, duty_deadline_seconds: u64, deadline_seconds: u64) -> String {
     format!(
-        "{{\"version\": 0, \"id\": \"{id}\", \"target\": \"dashboard\", \"change\": \"{CHANGE}\", \
+        "{{\"version\": 0, \"id\": \"{id}\", \"scope\": \"reports\", \"responsibility\": \"board\", \
+         \"target\": \"dashboard\", \"change\": \"{CHANGE}\", \
          \"owner\": \"ada\", \"successor\": \"lin\", \
          \"duty_deadline_seconds\": {duty_deadline_seconds}, \
          \"deadline_seconds\": {deadline_seconds}, \"result\": \"result.json\"}}\n"
@@ -831,14 +834,23 @@ async fn a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_refused_request_file_fails_the_update_ahead_of_every_activity() {
-    let id = "refused-file";
-    let staging = ".result-staging-1-0";
-    let valid = request(id, 5, 30);
-    let mut case = Case::without_worker(Some(&valid), None).await;
+    let valid = request("refused-file", 5, 30);
+    let text = valid.replace("\"result.json\"", "\".result-staging-1-0\"");
+    refused_ahead_of_every_activity(&valid, "refused-file", &text, "result").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_request_started_under_another_id_fails_the_update_ahead_of_every_activity() {
+    let valid = request("own-id", 5, 30);
+    refused_ahead_of_every_activity(&valid, "other-id", &valid, "id").await;
+}
+
+async fn refused_ahead_of_every_activity(valid: &str, id: &str, text: &str, field: &str) {
+    let mut case = Case::without_worker(Some(valid), None).await;
     let (_, deadline) = case.deadlines();
-    let text = valid.replace("\"result.json\"", &format!("\"{staging}\""));
     let until = Instant::now() + deadline;
-    let file = case.start_carried(id, &text).await;
+    let file = case.start_carried(id, text).await;
     assert!(case.answer(id, "ada", until).await.success());
     case.start_worker();
 
@@ -862,9 +874,10 @@ async fn a_refused_request_file_fails_the_update_ahead_of_every_activity() {
             _ => None,
         })
         .expect("the history holds the failure");
-    assert!(failure.contains("field `result`"), "{failure}");
-    let refusal = Request::parse(file).expect_err("the reader refuses the text");
-    assert_eq!(failure, refusal.to_string());
+    assert!(failure.contains(&format!("field `{field}`")), "{failure}");
+    if let Err(refusal) = Request::parse(file) {
+        assert_eq!(failure, refusal.to_string());
+    }
     // The request's deadline counts from the server's acceptance, the history's first event.
     let at = |event: &HistoryEvent| {
         let time = event.event_time.as_ref().expect("an event's time");
@@ -883,7 +896,7 @@ async fn a_refused_request_file_fails_the_update_ahead_of_every_activity() {
         .filter(|event| event.event_type() == EventType::ActivityTaskScheduled)
         .count();
     assert_eq!(scheduled, 0, "activities were scheduled for a refused file");
-    for name in ["assignments", "runs", "result.json", staging] {
+    for name in ["assignments", "runs", "result.json", ".result-staging-1-0"] {
         assert!(!case.path(name).exists(), "{name} stands");
     }
     assert_eq!(case.dashboard(), DASHBOARD);
