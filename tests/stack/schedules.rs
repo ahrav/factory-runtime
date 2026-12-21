@@ -14,19 +14,60 @@ use serde_json::Value;
 /// its made applier.
 const DEADLINE: u64 = 30;
 
-/// The shell's wait of a made applier, up to [`DEADLINE`], for `condition` to succeed; a wait
-/// that runs out ends the applier at status 1.
+/// The moment `until` as a made applier's shell reads it: hundredths of a second of the host's
+/// uptime, which no change of the wall clock moves.
+fn uptime_at(until: Instant) -> u64 {
+    let uptime = fs::read_to_string("/proc/uptime").expect("the host's uptime");
+    let now: f64 = (uptime.split(' ').next())
+        .and_then(|seconds| seconds.parse().ok())
+        .expect("the uptime in seconds");
+    let left = until.saturating_duration_since(Instant::now());
+    ((now + left.as_secs_f64()) * 100.0) as u64
+}
+
+/// The shell's wait of a made applier for `condition` to succeed, inside the request's
+/// deadline: the case writes the moment that deadline passes to the file `until` of its
+/// directory ([`Case::bound`]), and a wait that reaches that moment, or reads none, as behind
+/// the directory's removal, ends the applier at status 1.
 fn wait_for(condition: &str) -> String {
-    let tenths = DEADLINE * 10;
     format!(
-        "tenths=0
-until {condition}; do
-    tenths=$((tenths + 1))
-    [ \"$tenths\" -le {tenths} ] || exit 1
+        "until {condition}; do
+    read -r up rest </proc/uptime
+    [ \"${{up%.*}}${{up#*.}}\" -lt \"$(cat until)\" ] || exit 1
     sleep 0.1
 done
 "
     )
+}
+
+/// The bound of [`wait_for`]: a wait whose condition never holds ends at status 1 at the moment
+/// the case wrote, and at once where the case wrote none. Rejects a wait that counts a budget
+/// of its own from its start, which would run on for [`DEADLINE`] seconds here.
+#[test]
+fn a_made_appliers_wait_ends_at_the_moment_the_case_wrote() {
+    let dir = TempDir::new();
+    let script = format!("{}echo met\n", wait_for("[ -e never ]"));
+    let wait = || {
+        let started = Instant::now();
+        let shell = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .current_dir(dir.path())
+            .output()
+            .expect("run the wait");
+        (shell.status.code(), shell.stdout, started.elapsed())
+    };
+    let (status, said, took) = wait();
+    assert_eq!((status, said.as_slice()), (Some(1), &b""[..]), "no moment");
+    assert!(took < Duration::from_secs(1), "no moment: {took:?}");
+    let bound = Duration::from_millis(500);
+    let until = uptime_at(Instant::now() + bound);
+    dir.write("until", &format!("{until}\n"));
+    let (status, said, took) = wait();
+    assert_eq!((status, said.as_slice()), (Some(1), &b""[..]), "a moment");
+    assert!(
+        took >= bound - POLL && took < bound + Duration::from_secs(2),
+        "the wait took {took:?} against {bound:?}"
+    );
 }
 
 /// A made applier: it notes in the order record that it runs under its instruction's kind and
@@ -105,6 +146,12 @@ const KILLED: [&str; 6] = [
 ];
 
 impl Case {
+    /// Writes for the made applier the moment `until` passes, which bounds each wait of its
+    /// shell ([`wait_for`]).
+    fn bound(&self, until: Instant) {
+        self.dir.write("until", &format!("{}\n", uptime_at(until)));
+    }
+
     /// Writes `line` to the order record, in one write.
     fn note(&self, line: &str) {
         let mut file = (fs::OpenOptions::new().create(true).append(true))
@@ -543,6 +590,7 @@ async fn a_former_holders_write_between_a_transfer_and_the_installs_store_counts
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;
+    case.bound(until);
 
     case.instruction(id, "ada", until).await;
     case.answer_as(id, "ada", 1, until).await;
@@ -628,6 +676,7 @@ async fn the_worker_killed_between_an_effects_end_and_its_acknowledgement_reads_
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;
+    case.bound(until);
 
     case.instruction(id, "ada", until).await;
     case.answer_as(id, "ada", 1, until).await;

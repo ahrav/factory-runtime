@@ -295,7 +295,9 @@ Each cited property's trace runs against the implementation in a stack case, und
 Two orders that no unit's case holds run on the stack (`tests/stack/schedules.rs`), each a named
 order of events with its expected end, held by gates and no made delay. A schedule waits by the
 engine, by a gate file, for a process's end, or for its worker's stop as the operating system
-reports it, inside its request's deadline from its start.
+reports it, inside its request's deadline from its start: the case writes the moment that
+deadline passes for its made applier, whose shell's waits end at it, and awaits each answer of
+the engine it asks for, the history and the sticky queue's reset among them, inside it.
 
 1. *A former holder's write between a transfer and the install's store*
    (`a_former_holders_write_between_a_transfer_and_the_installs_store_counts_once`). The owner
