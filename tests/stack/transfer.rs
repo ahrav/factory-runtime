@@ -897,3 +897,94 @@ async fn a_transfer_in_one_task_with_the_applications_end_applies_once() {
         .collect();
     assert_eq!(kinds, ["apply", "verify"], "{out}");
 }
+
+/// The message a case sends in the task of the owner's laying's end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    Answer,
+    Transfer,
+}
+
+/// The owner's laying ends while no worker takes workflow tasks, and `beside` reaches the update
+/// behind it: the owner's answer under version 1, or a transfer to `kai` that expects 1. The next
+/// workflow worker takes both in one task, and its handler moves the record on ahead of the
+/// laying's end. Returns the case with the record's read-out, and the transfer where one ran.
+async fn laying_in_one_task_with(id: &str, beside: Beside) -> (Case, Value, Option<Process>) {
+    let case = Case::without_worker(Some(&request(id, 20, 40)), None).await;
+    let (_, deadline) = case.deadlines();
+    let script = |name: &str| format!("sh {}", case.path(name).display());
+    let (apply, verify) = (script(case.applier), script("verify.sh"));
+    let workflows = Part::start(&case.namespace, None);
+    let (request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.accepted(id, until).await;
+    case.reached(id, EventType::WorkflowTaskCompleted, 1, until)
+        .await;
+    drop(workflows);
+    let activities = Part::start(&case.namespace, Some((&apply, &verify)));
+    case.reached(id, EventType::ActivityTaskCompleted, 1, until)
+        .await;
+    let transfer = match beside {
+        Beside::Answer => {
+            case.answer_as(id, "ada", 1, until).await;
+            None
+        }
+        Beside::Transfer => Some(case.transfer(id, "kai", 1)),
+    };
+    let workflows = Part::start(&case.namespace, None);
+    case.reached(id, EventType::WorkflowTaskCompleted, 2, until)
+        .await;
+    let events = case.history(id).await;
+    let ends: Vec<usize> = (0..events.len())
+        .filter(|&i| completed(&events[i]))
+        .collect();
+    let task = &events[ends[0]..ends[1]];
+    let laid = task
+        .iter()
+        .any(|e| e.event_type() == EventType::ActivityTaskCompleted);
+    let signalled = task
+        .iter()
+        .any(|e| e.event_type() == EventType::WorkflowExecutionSignaled);
+    let accepted = events[ends[1]..]
+        .iter()
+        .take_while(|e| e.event_type() != EventType::WorkflowTaskScheduled)
+        .any(|e| e.event_type() == EventType::WorkflowExecutionUpdateAccepted);
+    let message = match beside {
+        Beside::Answer => signalled,
+        Beside::Transfer => accepted,
+    };
+    assert!(
+        laid && message,
+        "the laying's end and the message took two tasks"
+    );
+    let out = read_out(&case, id, |out| out["versions"].is_array(), until).await;
+    drop((request, workflows, activities));
+    (case, out, transfer)
+}
+
+/// The owner's laying ends in one task with the owner's answer, which counts in its handler
+/// ahead of the laying's end, and with a transfer that is taken in its handler: the record lists
+/// the owner's instruction under version 1 in both, as `record::task` lists a laying that stands
+/// read first. Rejects a driver whose record drops a laying that stands where a message of its
+/// task moved the record on (the second reviewer's W1, the panel's C56).
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_laying_that_stands_is_listed_behind_an_answer_or_a_transfer_of_its_task() {
+    for (id, beside) in [
+        ("laying-beside-answer", Beside::Answer),
+        ("laying-beside-transfer", Beside::Transfer),
+    ] {
+        let (case, out, transfer) = laying_in_one_task_with(id, beside).await;
+        if let Some(mut transfer) = transfer {
+            let status = transfer.wait(Instant::now() + STICKY).await;
+            assert!(status.success(), "{}", case.said("kai"));
+        }
+        let laid = &out["instructions"][0];
+        assert_eq!(
+            (&laid["to"], &laid["version"]),
+            (&"ada".into(), &1.into()),
+            "{out}"
+        );
+    }
+}
