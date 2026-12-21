@@ -841,7 +841,7 @@ fn a_key_with_no_limit_gets_no_transfer_or_ask_and_its_asked_leads_retire_by_the
     let mut world = World::new(None, leads, duties);
     world.kept = kept(2);
     // The entry was removed: both asked leads leave, lead 1 retires at once, and nia, which d2
-    // names, stays. No spare, no `waiting`, no bound.
+    // names, stays. When the key has no limit, an asked lead of the key preserves its last bound.
     let expected = Ruling {
         transfers: vec![],
         ask: 0,
@@ -849,7 +849,7 @@ fn a_key_with_no_limit_gets_no_transfer_or_ask_and_its_asked_leads_retire_by_the
         spare: false,
         leaving: vec![1, 2],
         waiting: None,
-        bound: None,
+        bound: Some(2),
         marked: vec![],
     };
     assert_eq!(world.rule(), expected);
@@ -860,6 +860,77 @@ fn a_key_with_no_limit_gets_no_transfer_or_ask_and_its_asked_leads_retire_by_the
         ..expected
     };
     assert_eq!(world.rule(), both);
+}
+
+#[test]
+fn a_removed_and_restored_entry_keeps_the_bound_last_used_and_the_marks_across_the_gap() {
+    let leads = vec![
+        named("ada", 1),
+        asked(1, Some("nia")),
+        asked(2, Some("noor")),
+    ];
+    let duties = vec![
+        answered(duty("d1", 1, "ada", 1)),
+        answered(duty("d2", 2, "nia", 2)),
+        answered(duty("d3", 3, "noor", 2)),
+    ];
+    // The kept mark stands for a lowering from 3 to 2 that marked noor, the holder of d3. The
+    // entry is removed: both asked leads leave, d2 and d3 hold them, and the bound and the mark
+    // carry over.
+    let mut gap = World::new(None, leads.clone(), duties.clone());
+    gap.kept = Kept {
+        spare_since: None,
+        bound: Some(2),
+        marked: vec![2],
+    };
+    let removed = Ruling {
+        transfers: vec![],
+        ask: 0,
+        retirements: vec![],
+        spare: false,
+        leaving: vec![1, 2],
+        waiting: None,
+        bound: Some(2),
+        marked: vec![2],
+    };
+    assert_eq!(gap.rule(), removed);
+    // Restoring the entry at the retained bound of 2 preserves the mark on noor, the third lead
+    // in joining order.
+    let mut back = World::new(Some(limit(2, 1, 2)), leads, duties);
+    back.kept = Kept {
+        spare_since: None,
+        bound: removed.bound,
+        marked: removed.marked.clone(),
+    };
+    let restored = Ruling {
+        transfers: vec![],
+        ask: 0,
+        retirements: vec![],
+        spare: false,
+        leaving: vec![2],
+        waiting: Some(0),
+        bound: Some(2),
+        marked: vec![2],
+    };
+    assert_eq!(back.rule(), restored);
+    // Restoring the entry from the pre-removal bound and mark yields the same ruling.
+    back.kept = gap.kept.clone();
+    assert_eq!(back.rule(), restored);
+    // Kept at 3 with no mark, the gap carries 3, and the return at 2 marks noor as a lowering.
+    gap.kept = kept(3);
+    back.kept = Kept {
+        bound: gap.rule().bound,
+        ..Kept::default()
+    };
+    assert_eq!(back.kept.bound, Some(3));
+    assert_eq!(back.rule(), restored);
+    // When the entry is absent and the key has neither asked leads nor open duties, the ruling
+    // clears the retained bound.
+    let empty = World {
+        kept: kept(3),
+        ..World::new(None, vec![], vec![])
+    };
+    assert_eq!(empty.rule().bound, None);
 }
 
 #[test]

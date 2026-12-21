@@ -95,9 +95,11 @@ pub struct Ruling {
     pub leaving: Vec<u64>,
     /// D7's `waiting`, where the key has limits.
     pub waiting: Option<u64>,
-    /// The `leads_at_most` this evaluation used, where the key has limits.
+    /// When the key has a limit, `bound` records its `leads_at_most`. When `limit` is `None`,
+    /// `bound` retains `kept.bound` while the key has an asked lead or an open duty.
     pub bound: Option<u64>,
-    /// The asked leads marked as leaving by a lowered bound, by number.
+    /// `marked` lists the numbers of asked leads that a lowered bound marks as leaving. When
+    /// `limit` is `None`, the asked leads retain their kept marks.
     pub marked: Vec<u64>,
 }
 
@@ -145,8 +147,15 @@ pub fn rule(
         })
     };
     let Some(limit) = limit else {
+        let stands = !asked.is_empty() || !duties.is_empty();
         return Ruling {
             retirements: asked.iter().rev().filter(|n| free(n)).copied().collect(),
+            bound: kept.bound.filter(|_| stands),
+            marked: asked
+                .iter()
+                .filter(|n| kept.marked.contains(n))
+                .copied()
+                .collect(),
             leaving: asked.into_iter().collect(),
             ..Ruling::default()
         };

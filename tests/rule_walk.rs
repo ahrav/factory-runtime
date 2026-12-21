@@ -463,13 +463,19 @@ fn checker(w: &World, key: u8) -> Expected {
         Who::Factory(_) => None,
     };
     let asked: Vec<u32> = leads.iter().filter_map(number).collect();
+    let memory = &w.checker[key as usize];
     let Some((bound, h, span)) = w.limits[key as usize] else {
+        // When the key has no limit, an asked lead or an open duty of the key preserves its last
+        // bound, and each asked lead its mark.
+        let stands = !asked.is_empty() || w.duties.iter().any(|d| d.key == key);
         return Expected {
             spare: false,
             lasted: false,
             leaving: asked.iter().copied().collect(),
-            marks: BTreeSet::new(),
-            bound: None,
+            marks: (memory.marked.iter().copied())
+                .filter(|n| asked.contains(n))
+                .collect(),
+            bound: memory.bound.filter(|_| stands),
             waiting: None,
             placed: Vec::new(),
             unplaced: Vec::new(),
@@ -487,7 +493,6 @@ fn checker(w: &World, key: u8) -> Expected {
     let above = |n: u32| {
         (leads.iter().position(|l| *l == Who::Asked(n))).is_some_and(|i| i as u64 >= bound)
     };
-    let memory = &w.checker[key as usize];
     let mut marks = memory.marked.clone();
     if memory.bound.is_some_and(|saved| bound < saved) {
         marks.extend(asked.iter().copied().filter(|&n| above(n)));
