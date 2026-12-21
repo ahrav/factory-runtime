@@ -15,6 +15,9 @@
 # "(request <id>)"; it states no finding for any other reading.
 #
 # A marker immediately before a trailing carriage return matches the "(request <id>)" suffix.
+#
+# From GNU coreutils 8.24, `sync FILE` syncs the named file and exits with a nonzero status if
+# that sync fails.
 set -eu
 
 instruction=$1
