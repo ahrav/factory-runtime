@@ -252,16 +252,16 @@ mod tests {
         judge.judge(&replayed).broken
     }
 
+    /// The malformed text is staged and synced ahead of its link, so the result never stands
+    /// empty: `whole` breaks behind the link, op 4, on the text alone. Rejects a `whole` that
+    /// asks only that the file holds bytes.
     #[test]
     fn whole_breaks_where_a_malformed_result_stands() {
         let malformed = |root: &str| {
-            let hand = Hand::new(root)
-                .make("result.json")
-                .write("result.json", "{}\n");
-            let after = tree_of(&[("result.json", Some("{}\n"))]);
-            (hand.sync("result.json").sync(""), after)
+            let hand = Hand::new(root).publish(STAGING, "result.json", "{}\n", true);
+            (hand.sync(""), tree_of(&[("result.json", Some("{}\n"))]))
         };
-        assert_eq!(broken(malformed), BTreeMap::from([("whole", 1)]));
+        assert_eq!(broken(malformed), BTreeMap::from([("whole", 4)]));
         let staged = |root: &str| {
             let hand = Hand::new(root).publish(STAGING, "result.json", NOBODY, true);
             (hand.sync(""), tree_of(&[("result.json", Some(NOBODY))]))
