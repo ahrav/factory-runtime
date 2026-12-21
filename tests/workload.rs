@@ -460,20 +460,48 @@ fn a_comparison_judges_no_figure_that_a_run_holds_no_value_of() {
 }
 
 /// A script that outlived its worker is stopped with its group only where its id still names the
-/// process of its noted start time: a group led by a process of another start, as one that took
-/// a reaped script's id, runs on. Rejects a stop by the id alone, which kills that group.
+/// process of its noted start time and that process is this process's own: a group led by a
+/// process of another start runs on, as one that took a reaped script's id, and so does a
+/// member that another process holds. Rejects a stop by the id alone, which kills the other
+/// group, and a stop that signals the leader alone, which leaves its member running.
 #[test]
 fn a_script_is_stopped_only_where_its_id_still_names_it() {
     use std::os::unix::process::CommandExt;
-    let mut other = std::process::Command::new("sleep");
-    let mut other = other.arg("30").process_group(0).spawn().expect("a group");
-    let pid = other.id();
+    let mut group = std::process::Command::new("sh");
+    let group = group.args(["-c", "sleep 30 & wait"]).process_group(0);
+    let pid = group.spawn().expect("a group").id();
     let started = meter::stat(pid).expect("its stat").1;
+    let member = loop {
+        if let Some(&member) = meter::descendants(pid).first() {
+            break member;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let member_started = meter::stat(member).expect("the member's stat").1;
+    // The state behind the command's closing parenthesis: `Z` once it has ended.
+    let ended = |p: u32| {
+        let stat = fs::read_to_string(format!("/proc/{p}/stat"));
+        stat.map_or(true, |stat| stat.contains(") Z"))
+    };
+    assert!(
+        drive::stop(member, member_started).is_err(),
+        "out of the hold"
+    );
     assert_eq!(drive::stop(pid, started + 1), Ok(()));
-    let alive = other.try_wait().expect("its state").is_none();
-    assert!(alive, "the other group was killed");
+    assert!(!ended(pid) && !ended(member), "the other group was killed");
     assert_eq!(drive::stop(pid, started), Ok(()));
-    assert!(meter::stat(pid).is_none(), "the script runs on");
+    let waited = |p| {
+        (0..100).any(|_| {
+            ended(p) || {
+                std::thread::sleep(Duration::from_millis(10));
+                false
+            }
+        })
+    };
+    assert!(
+        meter::stat(pid).is_none() && waited(member),
+        "its member runs on"
+    );
 }
 
 /// An activity stands open at a moment where the history schedules it by then and completes it
