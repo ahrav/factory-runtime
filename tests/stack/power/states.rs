@@ -56,7 +56,8 @@ enum Op {
     Append(String, Vec<u8>),
     Link(String, String),
     /// A rename of the first name onto the second, which it may replace where `replace` holds:
-    /// two changes, the second name's and the first's.
+    /// two changes, the second name's and the first's, which are one choice where one
+    /// directory holds both names.
     Rename {
         from: String,
         to: String,
@@ -490,12 +491,15 @@ struct Node {
 }
 
 /// A change of an entry: the name `name` in the directory `dir` comes to name the node `to`, or
-/// goes where `to` is none. It is open until a sync of its directory.
+/// goes where `to` is none. It is open until a sync of its directory. `choice` is the change
+/// whose choice it follows: itself, or the first of the two changes of a rename inside one
+/// directory.
 struct Change {
     dir: usize,
     name: String,
     to: Option<usize>,
     open: bool,
+    choice: usize,
 }
 
 /// A crash point: how many changes were made ahead of it, the open ones, and each node's contents
@@ -573,6 +577,7 @@ impl Model {
             name,
             to,
             open: true,
+            choice: self.changes.len(),
         });
     }
 
@@ -644,6 +649,10 @@ impl Model {
                 let (from_dir, from_name, _) = self.entry(from)?;
                 self.change(dir, name, Some(node));
                 self.change(from_dir, from_name, None);
+                if from_dir == dir {
+                    let last = self.changes.len() - 1;
+                    self.changes[last].choice = last - 1;
+                }
                 format!("rename {} {}", public(from), public(to))
             }
             Op::Remove(path) => {
@@ -711,9 +720,9 @@ impl Model {
         }
     }
 
-    /// The tree at `point` with each closed change and each open one that `with` takes, and each
-    /// file with its content at the place `version` gives among its contents there, the last
-    /// beyond them.
+    /// The tree at `point` with each closed change and each open one whose choice `with` takes,
+    /// and each file with its content at the place `version` gives among its contents there, the
+    /// last beyond them.
     fn tree(
         &self,
         point: &Point,
@@ -722,7 +731,7 @@ impl Model {
     ) -> Tree {
         let mut names = self.base.clone();
         for (at, change) in self.changes[..point.made].iter().enumerate() {
-            if point.open.contains(&at) && !with(at) {
+            if point.open.contains(&at) && !with(change.choice) {
                 continue;
             }
             let key = (change.dir, change.name.clone());
@@ -765,7 +774,7 @@ impl Model {
             self.tree(point, &all, &synced),
             self.tree(point, &all, &whole),
         ];
-        for &open in &point.open {
+        for &open in point.open.iter().filter(|&&c| self.changes[c].choice == c) {
             let with = self.makers(point, open);
             states.push(self.tree(point, &|c| with.contains(&c), &synced));
             states.push(self.tree(point, &|c| c != open, &whole));
@@ -784,7 +793,7 @@ impl Model {
         states
     }
 
-    /// The open change `open` with the open changes at `point` that made the directories on its
+    /// The open choice `open` with the open changes at `point` that made the directories on its
     /// path.
     fn makers(&self, point: &Point, open: usize) -> BTreeSet<usize> {
         let (mut with, mut dir) = (BTreeSet::from([open]), self.changes[open].dir);
@@ -974,13 +983,21 @@ mod tests {
 
     const ROOT: &str = "/u";
 
-    /// The states at crash point `point` of `hand`, the last where it is `None`; `hand` replays to
-    /// `after` from nothing.
-    fn states_at(hand: &Hand, after: &Tree, point: Option<usize>) -> Vec<Tree> {
-        let replay = replay(&hand.text, ROOT, &Tree::new(), after, &[]).expect("it replays");
+    /// The distinct states at crash point `point` of `hand`, the last where it is `None`, on a
+    /// directory that stood as `before` ahead of it; `hand` replays to `after`.
+    fn trees(hand: &Hand, before: &Tree, after: &Tree, point: Option<usize>) -> BTreeSet<Tree> {
+        let replay = replay(&hand.text, ROOT, before, after, &[]).expect("it replays");
         let point = point.unwrap_or(replay.points.len() - 1);
         let states = replay.points[point].iter();
         states.map(|&state| replay.states[state].clone()).collect()
+    }
+
+    /// The states at crash point `point` of `hand`, the last where it is `None`; `hand` replays to
+    /// `after` from nothing.
+    fn states_at(hand: &Hand, after: &Tree, point: Option<usize>) -> Vec<Tree> {
+        trees(hand, &Tree::new(), after, point)
+            .into_iter()
+            .collect()
     }
 
     /// A file's sync leaves its name open, and a directory's sync leaves the content open, closes
@@ -1165,6 +1182,39 @@ mod tests {
             "{:?}",
             last.collect::<Vec<_>>()
         );
+    }
+
+    /// A rename inside one directory is one change of it. Ahead of the directory's sync, a
+    /// durable staged file renamed onto a durable target leaves the starting tree or the target
+    /// with the new bytes alone, and behind two creates each subset of the creates with either
+    /// tree. Rejects a rename replayed as two choices, which lays both names on the new file and
+    /// the old target alone, and omits the tree that keeps both creates and loses the rename.
+    #[test]
+    fn a_rename_inside_one_directory_is_one_change() {
+        let (start, renamed) = (
+            [("d", Some("old")), ("s", Some("new"))],
+            [("d", Some("new"))],
+        );
+        let hand = Hand::new(ROOT).rename("s", "d", "0");
+        let states = trees(&hand, &tree_of(&start), &tree_of(&renamed), None);
+        assert_eq!(states, BTreeSet::from([tree_of(&start), tree_of(&renamed)]));
+        // The creates kept by the bits 1 and 2, with the rename's tree where the bit 4 stands.
+        let subset = |bits: usize| {
+            let mut entries = if bits & 4 == 0 {
+                start.to_vec()
+            } else {
+                renamed.to_vec()
+            };
+            let made = [("a", Some("")), ("b", Some(""))].into_iter().enumerate();
+            entries.extend(
+                made.filter(|(i, _)| bits >> i & 1 == 1)
+                    .map(|(_, entry)| entry),
+            );
+            tree_of(&entries)
+        };
+        let hand = Hand::new(ROOT).make("a").make("b").rename("s", "d", "0");
+        let states = trees(&hand, &tree_of(&start), &subset(7), None);
+        assert_eq!(states, (0..8).map(subset).collect());
     }
 
     /// A write that another process's lines split is joined and placed where it returned; a
