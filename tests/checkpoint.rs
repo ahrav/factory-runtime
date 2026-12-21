@@ -1338,6 +1338,35 @@ async fn a_copy_takes_its_file_s_access_bits() {
     assert_eq!(copy.permissions().mode() & 0o777, 0o740);
 }
 
+/// A file whose ACL reads `user::rw-, user:<the caller>:rw-, group::---, mask::rw-, other::---`
+/// has the mode 0660, and its copy, which carries no ACL, gets 0600. Rejects a copy whose group
+/// takes the ACL's mask. Passed over where the file system refuses the attribute.
+#[tokio::test]
+async fn a_copy_of_a_file_with_an_acl_gives_its_group_no_more_than_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let work = TempDir::new();
+    let text = lay(&work, &awaiting(), &[ADA_MD]);
+    let file = work.path().join("assignments/ada/form-1.md");
+    // The attribute's form: a version of 2, then each entry's tag and bits in one word, and its id.
+    let user = rustix::process::getuid().as_raw();
+    let words = [
+        2, 0x6_0001, !0, 0x6_0002, user, 0x4, !0, 0x6_0010, !0, 0x20, !0,
+    ];
+    let acl: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let flags = rustix::fs::XattrFlags::empty();
+    if let Err(e) = rustix::fs::setxattr(&file, "system.posix_acl_access", &acl, flags) {
+        eprintln!("passed over: the file system refuses an ACL here: {e}");
+        return;
+    }
+    let mode = |path: &Path| fs::metadata(path).expect("a file").permissions().mode() & 0o777;
+    assert_eq!(mode(&file), 0o660);
+    let to = work.path().join("checkpoint");
+    let staging = checkpoint::staging(&to).expect("a name");
+    let exported = run_export(&work, &staging, vec![text.clone(), text], None).await;
+    assert_eq!(exported, Ok(()));
+    assert_eq!(mode(&to.join("files/1-form-1.md")), 0o600);
+}
+
 /// A destination whose name is 255 bytes exports, its staging name cut to fit beside it (second
 /// round, C12). Rejects a staging name that grows with the destination's.
 #[tokio::test]

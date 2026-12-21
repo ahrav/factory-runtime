@@ -383,7 +383,7 @@ async fn stage_and_rename(
         let target = files.join(&copy);
         // The copy is created owner-only and given its file's bits and group ahead of its first byte.
         let mut file = created(&target, 0o600)?;
-        carry(&file, &meta).map_err(|e| fault(&target, e))?;
+        carry(&file, &meta, path).map_err(|e| fault(&target, e))?;
         let copying = Copying {
             source,
             target: &target,
@@ -463,19 +463,28 @@ impl Read for Copying<'_> {
 
 /// Gives `file` the access bits of `kept`, and its group where the caller may give it; where the
 /// group stays another, that group has no more access than others have. Set-ID and sticky bits
-/// are left off, and an ACL is not carried.
-pub fn carry(file: &File, kept: &fs::Metadata) -> io::Result<()> {
+/// are left off, and an ACL is not carried; the group is held so too where `from` carries one.
+pub fn carry(file: &File, kept: &fs::Metadata, from: &Path) -> io::Result<()> {
     if file.metadata()?.gid() != kept.gid() {
         let _ = std::os::unix::fs::fchown(file, None, Some(kept.gid()));
     }
     let carried = file.metadata()?.gid() == kept.gid();
-    file.set_permissions(fs::Permissions::from_mode(access(kept.mode(), carried)))
+    let bits = access(kept.mode(), carried, extended(from)?);
+    file.set_permissions(fs::Permissions::from_mode(bits))
 }
 
-/// The access bits of `mode`, its group's held to its others' where its group is not `carried`.
-pub fn access(mode: u32, carried: bool) -> u32 {
+/// Whether `from` carries an extended access ACL; a file system that keeps none gives `false`.
+fn extended(from: &Path) -> io::Result<bool> {
+    match rustix::fs::getxattr_query(from, "system.posix_acl_access") {
+        Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => Ok(false),
+        held => held.map(|_| true).map_err(io::Error::from),
+    }
+}
+
+/// The access bits of `mode`, its group's held to its others' unless `carried` and not `extended`.
+pub fn access(mode: u32, carried: bool, extended: bool) -> u32 {
     let bits = mode & 0o777;
-    if carried {
+    if carried && !extended {
         bits
     } else {
         bits & (!0o070 | bits << 3)
@@ -648,7 +657,16 @@ mod tests {
     /// (second round, C1); no run here makes a directory of a second group.
     #[test]
     fn a_copy_gives_another_group_no_more_than_others() {
-        assert_eq!([access(0o640, false), access(0o640, true)], [0o600, 0o640]);
+        assert_eq!(access(0o640, false, false), 0o600);
+        assert_eq!(access(0o640, true, false), 0o640);
+    }
+
+    /// A file of 0660 that carries an extended ACL gives its copy 0600, and with none 0660 where
+    /// its group is carried, by hand. Rejects a copy whose group takes the ACL's mask.
+    #[test]
+    fn an_acl_s_mask_gives_the_copy_s_group_no_more_than_others() {
+        assert_eq!(access(0o660, true, true), 0o600);
+        assert_eq!(access(0o660, true, false), 0o660);
     }
 
     /// A relative destination is the working directory's, spelled as given, and an absolute one

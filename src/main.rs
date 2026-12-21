@@ -310,7 +310,7 @@ fn publish(out: &Path, name: &OsStr, text: &str) -> Result<bool, String> {
     tests::rival(out);
     let renamed = kept.is_some();
     let written = kept
-        .map_or(Ok(()), |kept| carry(&file, &kept))
+        .map_or(Ok(()), |kept| carry(&file, &kept, out))
         .and_then(|()| file.write_all(text.as_bytes()))
         .map_err(|e| format!("{}: {e}", staged.display()))
         .and_then(|()| {
@@ -506,7 +506,8 @@ mod tests {
         let meta = fs::metadata(&out).unwrap();
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!((meta.mode() & 0o7777, meta.gid()), (0o640, group));
-        assert_eq!([access(0o640, false), access(0o674, false)], [0o600, 0o644]);
-        assert_eq!(access(0o2664, true), 0o664);
+        assert_eq!(access(0o640, false, false), 0o600);
+        assert_eq!(access(0o674, false, false), 0o644);
+        assert_eq!(access(0o2664, true, false), 0o664);
     }
 }

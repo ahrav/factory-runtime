@@ -237,7 +237,11 @@ access bits and, where the caller may give it, its group, by the function `recor
 file by; a group it cannot give has no more access than others, and the users of the file's own
 group are others to the copy then; no ACL is carried (`a_copy_takes_its_file_s_access_bits`; in `src/checkpoint.rs`,
 `a_copy_gives_another_group_no_more_than_others`, by hand, since no run here makes a directory of a
-second group). On a file system that keeps no access bits, the mount's mask decides a copy's bits
+second group). Where a file carries an extended access ACL, its group bits are the ACL's mask,
+and its copy's group has no more access than others, as has the group of the file `record --out`
+writes in place of such a file (`a_copy_of_a_file_with_an_acl_gives_its_group_no_more_than_others`,
+passed over where the file system takes no ACL, and by hand in `src/checkpoint.rs`). On a file
+system that keeps no access bits, the mount's mask decides a copy's bits
 where it takes the change, and the export reads no bits back; where it refuses the change, the
 export ends with its error (no case shows either). `record.json`
 and the manifest take the caller's umask, as a new file of `record --out` does, and where the
