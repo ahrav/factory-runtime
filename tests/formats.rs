@@ -799,6 +799,25 @@ fn the_results_entry_is_told_in_each_spelling_and_a_sibling_is_not() {
     assert!(told(&format!("/proc/self/fd/{fd}/../result.json")).unwrap());
 }
 
+/// Where the result's directory is not found, `Request::is_result` takes it for another only where
+/// its first component that does not resolve is no entry at all, with no `..` behind it, and else
+/// is an error: `sub/..` with `sub` absent and a link `alias` that dangles to `missing/..` are the
+/// destination's directory once the runtime makes `sub` or `missing`. Rejects every `NotFound`
+/// of the result's side taken for no match (the later review's critical finding on `is_result`).
+#[test]
+fn a_results_directory_is_another_where_it_is_plainly_absent_alone() {
+    let dir = TempDir::new();
+    std::os::unix::fs::symlink("missing/..", dir.path().join("alias")).expect("lay the link");
+    let out = dir.path().join("result.json");
+    let told = |result: &str| {
+        let text = edited(REQUEST, "out/result.json", result);
+        let request = Request::read(&dir.write("request.json", &text)).expect("it reads");
+        request.is_result(&out)
+    };
+    assert!(!told("absent/result.json").unwrap());
+    assert!(told("sub/../result.json").is_err() && told("alias/result.json").is_err());
+}
+
 /// `Request::one_name` with the directory's rule given as a value: `Record.json` is the result
 /// `record.json` under a rule that folds case and another name under one that does not, and a
 /// name that differs by more than case is another under both. On a directory, a second hard link

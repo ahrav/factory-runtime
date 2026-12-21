@@ -291,7 +291,7 @@ impl Request {
     /// reaches it, is the result's by device and inode, and its final name is the result's by
     /// `Request::one_name` under the directory's rule, or finds, no link followed, the standing
     /// result of one link. Where the names are one without regard to case a failed lookup is the
-    /// error, but for a result's directory that does not stand yet.
+    /// error, but for a result's directory that is plainly absent, by [`absent`].
     pub fn is_result(&self, path: &Path) -> io::Result<bool> {
         let id = |dir: &Path| fs::metadata(dir).map(|dir| (dir.dev(), dir.ino()));
         let at = |path: &Path| fs::symlink_metadata(path).map(|f| (f.dev(), f.ino(), f.nlink()));
@@ -301,7 +301,7 @@ impl Request {
         let near = Self::one_name(path, &self.result, true);
         let alone = matches!((at(path), at(&self.result)), (Ok(a), Ok(b)) if a == b && a.2 == 1);
         let shared = id(dir).and_then(|out| match id(self.beside()) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && absent(self.beside()) => Ok(false),
             at => Ok(at? == out),
         });
         Ok(shared.or_else(|e| if near { Err(e) } else { Ok(false) })?
@@ -334,6 +334,22 @@ impl Request {
             .join(name)
             .join(format!("{}.md", self.id))
     }
+}
+
+/// Whether `dir`, which a lookup did not find, does not stand yet: its first component that does
+/// not resolve is no entry at all, no link followed, and no `..` stands behind it.
+fn absent(dir: &Path) -> bool {
+    let parts: Vec<Component> = dir.components().collect();
+    let mut at = PathBuf::new();
+    for (n, part) in parts.iter().enumerate() {
+        at.push(part);
+        if fs::metadata(&at).is_err() {
+            let none =
+                fs::symlink_metadata(&at).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+            return none && !parts[n..].contains(&Component::ParentDir);
+        }
+    }
+    false
 }
 
 /// Whether directory `dir` folds case: its attribute `FS_CASEFOLD_FL` (`0x4000_0000` in the

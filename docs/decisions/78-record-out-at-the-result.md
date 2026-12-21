@@ -16,7 +16,10 @@ result that stands whatever the attribute says. A file of more links is
 another entry, and a link at the destination is not followed, since the writer
 replaces the link itself. It writes nothing either where the names are one
 without regard to case and a directory's lookup or the call fails, but for a
-result's directory that does not stand yet, or where the read-out carries no
+result's directory that plainly does not stand yet: its first component that
+does not resolve is no entry at all, no link followed, with no `..` behind it,
+while a dangling link or a `..` behind a missing component may come to resolve
+to the destination's directory. It writes nothing where the read-out carries no
 request that reads. The workflow, the result's writer and the formats stay as
 they are. Open: every other file of the update's directories, a rename by
 another party between the comparison and the write, an output on another file
