@@ -29,7 +29,7 @@ use tokio::signal::unix::{signal, Signal, SignalKind};
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// `RESULT_BYTES` limits the size of an existing result that `request` reads to report an
-/// earlier outcome; a larger entry gets the plain refusal unread.
+/// earlier outcome; of a larger entry it reads one byte more and gives the plain refusal.
 const RESULT_BYTES: u64 = 64 * 1024;
 
 const USAGE: &str = "usage:
@@ -187,7 +187,7 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
     match path.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Ok(entry) => {
-            let readable = entry.is_file() && entry.len() <= RESULT_BYTES;
+            let readable = entry.is_file();
             return Err(standing(path, readable, file, request.id()));
         }
         Err(e) => return Err(format!("{}: {e}", path.display())),
@@ -280,12 +280,14 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
 }
 
 /// `standing` formats the refusal for an occupied result path. The caller sets `readable` for a
-/// regular file of at most [`RESULT_BYTES`]; when that file reads as the result of the
-/// request's own id, the refusal says how that update ended.
+/// regular file; when at most [`RESULT_BYTES`] of it, read from the open file, read as the
+/// result of the request's own id, the refusal says how that update ended.
 fn standing(path: &Path, readable: bool, file: &Path, id: &str) -> String {
     let earlier = readable
-        .then(|| UpdateResult::read(path).ok())
+        .then(|| io::read_to_string(io::Read::take(File::open(path).ok()?, RESULT_BYTES + 1)).ok())
         .flatten()
+        .filter(|text| text.len() as u64 <= RESULT_BYTES)
+        .and_then(|text| UpdateResult::parse(text.as_bytes()).ok())
         .filter(|result| result.id == id);
     match earlier {
         Some(result) => {

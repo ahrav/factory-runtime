@@ -116,7 +116,9 @@ impl UpdateResult {
         Self::parse(&bytes)
     }
 
-    fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
+    /// Reads a result from the `bytes` of a file by the rules that [`read`](Self::read) states
+    /// for its text.
+    pub fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
         let mut fields = Fields::parse(bytes)?;
         let id = fields.string("id")?;
         check_id("id", &id)?;
