@@ -57,6 +57,11 @@ const DUTY_SECONDS: u64 = 20;
 const DEADLINE_SECONDS: u64 = 120;
 /// Why the engine ended an attempt with no report, as the walk delivers it.
 const LOST: &str = "it missed its heartbeat";
+/// Why an entry that was open ends `unknown` with no end of its own, as the read-out states it:
+/// the duty moved to a further version at a transfer or the handoff, or it ended, in a close or
+/// at a fixed result.
+const MOVED: &str = "the duty moved while it was open";
+const ENDED: &str = "the duty ended while it was open";
 
 /// The moment `seconds` behind the walk's acceptance, which stands off a whole second, as an
 /// engine records a start.
@@ -420,14 +425,16 @@ enum Phase {
 }
 
 /// An install, an application or a read as the rules open and end it: its kind, its version,
-/// how it ended, what a read stated of the change or, on an application, what a read behind it
-/// found, the evidence its end brought and, on a read, the revision.
+/// how it ended, why its end is unknown, what a read stated of the change or, on an
+/// application, what a read behind it found, the evidence its end brought and, on a read, the
+/// revision.
 #[derive(Clone, Debug, PartialEq)]
 struct Entry {
     kind: &'static str,
     version: u64,
     holder: Option<String>,
     outcome: &'static str,
+    reason: Option<String>,
     found: Option<&'static str>,
     evidence: Option<PathBuf>,
     revision: Option<String>,
@@ -442,6 +449,7 @@ impl Rules {
             version: self.version(),
             holder: self.holds().map(str::to_owned),
             outcome: "open",
+            reason: None,
             found: None,
             evidence: None,
             revision: None,
@@ -621,19 +629,21 @@ impl Rules {
         Some(entry).filter(|e| e.kind == kind && e.outcome == "open")
     }
 
-    /// Every open entry ends `unknown`: its process is left to run.
-    fn leave(&mut self) {
+    /// Every open entry ends `unknown` for `reason`: its process is left to run.
+    fn leave(&mut self, reason: &str) {
         for entry in &mut self.actions {
             if entry.outcome == "open" {
                 entry.outcome = "unknown";
+                entry.reason = Some(reason.to_owned());
             }
         }
     }
 
     /// The next version for `holder` by `cause`, with its install open; an open entry ends
-    /// `unknown`, and an open application gives way to the assignment of the holder.
+    /// `unknown`, since the duty moved or, where the close takes the version, ended, and an open
+    /// application gives way to the assignment of the holder.
     fn raise(&mut self, holder: Option<&str>, cause: &'static str) {
-        self.leave();
+        self.leave(if cause == "close" { ENDED } else { MOVED });
         self.versions.push((holder.map(str::to_owned), cause));
         self.laid = false;
         if self.phase == Some(Phase::Application) {
@@ -654,7 +664,7 @@ impl Rules {
 
     /// Fixes the result, and every open entry ends `unknown`.
     fn fix(&mut self, ended: Ended) {
-        self.leave();
+        self.leave(ENDED);
         self.phase = None;
         self.ended = Some(ended);
     }
@@ -885,7 +895,7 @@ impl Rules {
             }
             Event::Installed { number, ended } => {
                 if let Some(entry) = self.open("install", *number) {
-                    (entry.outcome, entry.evidence) = act(ended);
+                    (entry.outcome, entry.evidence, entry.reason) = act(ended);
                     match ended {
                         Acted::Completed(_) if closing => self.opening("verify"),
                         _ if closing => self.closed(Stated::Unread),
@@ -897,7 +907,7 @@ impl Rules {
             }
             Event::Applied { number, ended } => {
                 if let Some(entry) = self.open("apply", *number) {
-                    (entry.outcome, entry.evidence) = act(ended);
+                    (entry.outcome, entry.evidence, entry.reason) = act(ended);
                     match ended {
                         Acted::Completed(_) => self.phase = Some(Phase::Verification),
                         Acted::Refused(_) => self.fail(),
@@ -922,12 +932,13 @@ impl Rules {
         let Some(entry) = self.open("verify", number) else {
             return;
         };
-        let (outcome, read) = match ended {
-            Read::Passed(read) => ("completed", Some(read)),
-            Read::Failed(read) => ("failed", read.as_ref()),
-            Read::Unknown(_) => ("unknown", None),
+        let (outcome, read, reason) = match ended {
+            Read::Passed(read) => ("completed", Some(read), None),
+            Read::Failed(read) => ("failed", read.as_ref(), None),
+            Read::Unknown(reason) => ("unknown", None, Some(reason.clone())),
         };
         entry.outcome = outcome;
+        entry.reason = reason;
         entry.found = found;
         entry.evidence = read.map(|read| read.evidence.clone());
         entry.revision = read.and_then(|read| read.revision.clone());
@@ -975,14 +986,14 @@ fn timer(deadline: Deadline) -> Open {
     }
 }
 
-/// The outcome and the evidence an action's entry takes from how it ended: by the runner's
-/// report, or `unknown` with none.
-fn act(ended: &Acted) -> (&'static str, Option<PathBuf>) {
+/// The outcome, the evidence and the reason an action's entry takes from how it ended: by the
+/// runner's report, or `unknown` with no evidence and the reason no report came.
+fn act(ended: &Acted) -> (&'static str, Option<PathBuf>, Option<String>) {
     match ended {
-        Acted::Completed(evidence) => ("completed", Some(evidence.clone())),
-        Acted::Refused(evidence) => ("refused", Some(evidence.clone())),
-        Acted::Failed(evidence) => ("failed", evidence.clone()),
-        Acted::Unknown(_) => ("unknown", None),
+        Acted::Completed(evidence) => ("completed", Some(evidence.clone()), None),
+        Acted::Refused(evidence) => ("refused", Some(evidence.clone()), None),
+        Acted::Failed(evidence) => ("failed", evidence.clone(), None),
+        Acted::Unknown(reason) => ("unknown", None, Some(reason.clone())),
     }
 }
 
@@ -1253,18 +1264,19 @@ fn hold(
         .as_array()
         .map_or(&[][..], Vec::as_slice);
     let keys = [
-        "kind", "version", "holder", "outcome", "found", "evidence", "revision",
+        "kind", "version", "holder", "outcome", "reason", "found", "evidence", "revision",
     ];
-    let actions: Vec<[Value; 7]> = (entries.iter())
+    let actions: Vec<[Value; 8]> = (entries.iter())
         .map(|entry| keys.map(|key| entry[key].clone()))
         .collect();
-    let opened: Vec<[Value; 7]> = (rules.actions.iter())
+    let opened: Vec<[Value; 8]> = (rules.actions.iter())
         .map(|e| {
             [
                 e.kind.into(),
                 e.version.into(),
                 json!(e.holder),
                 e.outcome.into(),
+                json!(e.reason),
                 e.found.into(),
                 json!(e.evidence),
                 json!(e.revision),
@@ -1273,8 +1285,22 @@ fn hold(
         .collect();
     if actions != opened {
         return Err(
-            "D5: the actions, their holders, outcomes, findings, evidence or revisions differ",
+            "D5: the actions, their holders, outcomes, reasons, findings, evidence or revisions differ",
         );
+    }
+    // An entry's start and its end are the moment of the task that opened and that ended it,
+    // and an entry has an end exactly where it is no longer open.
+    let (moment, stood) = (json!(rfc3339(t)), out_before["actions"].as_array());
+    for (at, entry) in entries.iter().enumerate() {
+        let earlier = stood.and_then(|stood| stood.get(at));
+        let open = entry["outcome"] == "open";
+        let ended = !open && earlier.is_none_or(|earlier| earlier["outcome"] == "open");
+        if open != entry["ended_at"].is_null()
+            || earlier.is_none() && entry["started_at"] != moment
+            || ended && entry["ended_at"] != moment
+        {
+            return Err("D5: an entry's start or end is not the moment of the task that made it");
+        }
     }
     let installed = |version: u64| {
         let completed =
