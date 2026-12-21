@@ -1,5 +1,6 @@
 //! The result file: the one reply to a request, written once.
 
+use super::durable::{sync, Durable};
 use super::format::{check_id, refuse, Fields, FormatError, VERSION};
 use super::record::Ended;
 use serde::{Deserialize, Serialize};
@@ -203,8 +204,8 @@ impl UpdateResult {
     /// directory must exist, and its own name in its parent is the caller's to make durable. A
     /// sync error can leave the result at `path` with its durability unconfirmed. A writer that
     /// crashes can leave its staging file behind. The writer syncs no file that the result
-    /// names: the evidence file and its directories are the caller's to make durable ahead of
-    /// the write.
+    /// names: the evidence file and its directories are the caller's to make durable, ahead of
+    /// the return of the activity that reports the evidence, and so ahead of the write.
     ///
     /// The check of the entry at `path` and its open are two steps. A party that writes in the
     /// result's directory can swap a regular file there for a FIFO or a symbolic link between
@@ -370,8 +371,8 @@ fn standing(path: &Path, same: &dyn Fn(&[u8]) -> bool) -> Result<Option<File>, F
     }
 }
 
-/// Writes `text` to a new file beside `path` and returns its path only after `sync_all`
-/// succeeds, so the caller links a complete file.
+/// Writes `text` to a new file beside `path` and returns its path only after the sync
+/// of its content succeeds, so the caller links a complete file.
 fn stage(path: &Path, text: &str) -> Result<PathBuf, FormatError> {
     let (staged, mut file) = loop {
         let n = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
@@ -382,14 +383,20 @@ fn stage(path: &Path, text: &str) -> Result<PathBuf, FormatError> {
             Err(error) => return Err(FormatError::io(&staged, error)),
         }
     };
-    match file
+    let written = file
         .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all())
-    {
+        .map_err(|error| FormatError::io(&staged, error))
+        .and_then(|()| {
+            sync(Durable::File {
+                path: &staged,
+                handle: Some(&file),
+            })
+        });
+    match written {
         Ok(()) => Ok(staged),
         Err(error) => {
             let _ = fs::remove_file(&staged);
-            Err(FormatError::io(&staged, error))
+            Err(error)
         }
     }
 }
@@ -397,23 +404,25 @@ fn stage(path: &Path, text: &str) -> Result<PathBuf, FormatError> {
 /// Syncs the equal result's file through `standing`, the handle that read it, then the parent
 /// directory of `path`.
 fn settle(standing: &File, path: &Path) -> Result<(), FormatError> {
-    standing
-        .sync_all()
-        .map_err(|error| FormatError::io(path, error))?;
+    sync(Durable::File {
+        path,
+        handle: Some(standing),
+    })?;
     sync_directory(path)
 }
 
-/// Syncs the directory that holds `path`.
+/// Syncs the directory that holds `path`: a walk of one level.
 fn sync_directory(path: &Path) -> Result<(), FormatError> {
-    let mut directory = path.to_path_buf();
-    directory.pop();
-    File::open(&directory)
-        .and_then(|handle| handle.sync_all())
-        .map_err(|error| FormatError::io(&directory, error))
+    let directory = path.parent().unwrap_or(Path::new("/"));
+    sync(Durable::Directories {
+        from: directory,
+        upto: directory,
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::durable::recorder;
     use super::*;
 
     /// `STANDING` represents `completed()` and supplies the exact bytes `publish` must preserve.
@@ -445,22 +454,42 @@ mod tests {
         }
     }
 
+    /// What `publish_behind` leaves: the publication's end, the text that stands at the path,
+    /// the count of the directory's entries, and each sync from the stage on, by the name of
+    /// what it synced and whether it went through a handle the writer held.
+    struct Behind {
+        outcome: Result<(), FormatError>,
+        text: String,
+        count: usize,
+        synced: Vec<(&'static str, bool)>,
+    }
+
     /// `publish_behind` simulates a competing writer creating `result.json` between `stage` and
     /// `publish`.
-    fn publish_behind(
-        name: &str,
-        result: &UpdateResult,
-        standing: &str,
-    ) -> (Result<(), FormatError>, String, usize) {
+    fn publish_behind(name: &str, result: &UpdateResult, standing: &str) -> Behind {
         let dir = unit_dir(name);
         let path = dir.join("result.json");
+        recorder::start(None, None);
         let staged = stage(&path, &result.render().unwrap()).unwrap();
         fs::write(&path, standing).unwrap();
         let outcome = publish(&staged, &path, &|bytes| result.stands_in(bytes));
+        let names = [(&staged, "<staging>"), (&path, "result.json"), (&dir, ".")];
+        let synced = recorder::take()
+            .iter()
+            .map(|call| {
+                let named = names.iter().find(|(at, _)| **at == call.path);
+                (named.map_or("another path", |(_, name)| name), call.held)
+            })
+            .collect();
         let text = fs::read_to_string(&path).unwrap();
         let count = fs::read_dir(&dir).unwrap().count();
         fs::remove_dir_all(&dir).unwrap();
-        (outcome, text, count)
+        Behind {
+            outcome,
+            text,
+            count,
+            synced,
+        }
     }
 
     #[test]
@@ -469,21 +498,28 @@ mod tests {
             outcome: Outcome::Failed(Stage::Verification),
             ..completed()
         };
-        let (outcome, text, count) = publish_behind("different", &other, STANDING);
+        let behind = publish_behind("different", &other, STANDING);
         assert!(
-            matches!(outcome, Err(FormatError::Stands { .. })),
-            "{outcome:?}"
+            matches!(behind.outcome, Err(FormatError::Stands { .. })),
+            "{:?}",
+            behind.outcome
         );
-        assert_eq!(text, STANDING);
-        assert_eq!(count, 1, "the staging name is gone");
+        assert_eq!(behind.text, STANDING);
+        assert_eq!(behind.count, 1, "the staging name is gone");
     }
 
+    /// An equal result that another writer linked first counts as written by the equal retry's
+    /// sequence, worked by hand from ticket 42's order: behind its own staging file, the writer
+    /// that lost the link syncs the standing file through the handle that read it, then the
+    /// directory. Rejects a lost link that returns `Ok` with no sync of the file it settles on.
     #[test]
     fn an_equal_result_linked_first_counts_as_written_and_stays() {
-        let (outcome, text, count) = publish_behind("equal", &completed(), STANDING);
-        assert!(outcome.is_ok(), "{outcome:?}");
-        assert_eq!(text, STANDING);
-        assert_eq!(count, 1, "the staging name is gone");
+        let behind = publish_behind("equal", &completed(), STANDING);
+        assert!(behind.outcome.is_ok(), "{:?}", behind.outcome);
+        assert_eq!(behind.text, STANDING);
+        assert_eq!(behind.count, 1, "the staging name is gone");
+        let by_hand = [("<staging>", true), ("result.json", true), (".", false)];
+        assert_eq!(behind.synced, by_hand);
     }
 
     /// A writer whose directory was replaced between its stage and its link must not publish
