@@ -19,13 +19,13 @@
 //! installed at the target by the applier's command ahead of anything else under it. Until that
 //! install has returned the duty is moving: no instruction is laid, no answer counts and nothing
 //! else starts under the version, and an install's return makes the duty held under it where it
-//! is still the record's version. An application or an install that is open when the duty moves
-//! is left to run, its entry ends `unknown`, and its later end counts for nothing; the duty's
-//! next holder is assigned anew. A refusal at the target ends its entry `refused` and is never
-//! retried; one under the present version fails its stage. An install whose attempts are spent
-//! leaves the duty moving, with nothing started under its version, until the request's deadline
-//! fails it, unless a transfer or the handoff takes a further version or an open verification
-//! closes it first.
+//! is still the record's version. An install, an application or a verification that is open
+//! when the duty moves is left to run, its entry ends `unknown`, and its later end counts for
+//! nothing; the duty's next holder is assigned anew. A refusal at the target ends its entry
+//! `refused` and is never retried; one under the present version fails its stage. An install
+//! whose attempts are spent leaves the duty moving, with nothing started under its version,
+//! until the request's deadline fails it, unless a transfer or the handoff takes a further
+//! version first.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -160,26 +160,17 @@ impl Event {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Open {
     /// The timer of `deadline`, due at `due`.
-    Timer {
-        deadline: Deadline,
-        due: SystemTime,
-    },
+    Timer { deadline: Deadline, due: SystemTime },
     /// Lay the instruction of this name under this version.
-    Lay {
-        name: String,
-        version: u64,
-    },
+    Lay { name: String, version: u64 },
     /// An answer is awaited: the one in the holder's name. It starts nothing.
     Answer,
     /// Install this version at the target.
-    Install {
-        version: u64,
-    },
+    Install { version: u64 },
     /// Apply the change under this version.
-    Apply {
-        version: u64,
-    },
-    Verify,
+    Apply { version: u64 },
+    /// Verify the change under this version.
+    Verify { version: u64 },
     /// Write the one result.
     Reply {
         answered_by: Option<String>,
@@ -447,7 +438,7 @@ impl Record {
             Open::Answer => named("answer", Some(&self.holder), None),
             Open::Install { .. } => named("install", None, Some(self.request.runs().join(INSTALL))),
             Open::Apply { .. } => named("apply", None, Some(self.request.runs().join(APPLY))),
-            Open::Verify => named("verify", None, Some(self.request.runs().join(VERIFY))),
+            Open::Verify { .. } => named("verify", None, Some(self.request.runs().join(VERIFY))),
             Open::Reply { .. } => named("reply", None, Some(self.request.result().to_owned())),
         }
     }
@@ -498,14 +489,15 @@ impl Record {
         }
     }
 
-    /// Takes the next version at `at` for `to` by `cause`, and opens its install. An install or an
-    /// application that is open is left to run and its entry ends `unknown`; an open application
-    /// gives way to an assignment of `to`, and an open assignment waits for the instruction of
-    /// `to`. An open verification goes on under its own version, since it changes nothing.
+    /// Takes the next version at `at` for `to` by `cause`, and opens its install. An install, an
+    /// application or a verification that is open is left to run and its entry ends `unknown`; an
+    /// open application or verification gives way to an assignment of `to`, and an open
+    /// assignment waits for the instruction of `to`, so nothing of a former version closes the
+    /// duty ahead of the new version's install (panel finding C11).
     fn raise(&mut self, to: String, cause: &'static str, at: SystemTime) {
         self.unname(at);
         for action in &mut self.actions {
-            if action.outcome == "open" && matches!(action.kind, "install" | "apply") {
+            if action.outcome == "open" {
                 action.ended_at = Some(Moment(at));
                 action.outcome = "unknown";
             }
@@ -518,15 +510,16 @@ impl Record {
             installed_at: None,
         });
         match self.opened {
-            Some(Opened::Application) => {
-                self.ends.push((Stage::Application, at));
+            Some(Opened::Application | Opened::Verification) => {
+                let stage = self.stage().expect("a stage is open");
+                self.ends.push((stage, at));
                 self.answered_by = None;
                 self.opened = Some(Opened::Assignment { laid: false });
             }
             Some(Opened::Assignment { .. }) => {
                 self.opened = Some(Opened::Assignment { laid: false })
             }
-            Some(Opened::Verification) | None => {}
+            None => {}
         }
         self.holder = to;
         self.open_action("install", at);
@@ -675,8 +668,8 @@ impl Record {
     }
 
     /// Ends the open action of `kind` at `at` with `outcome`, its evidence and its revision. At
-    /// most one action of each kind is open: a raise ends an open install or application, and an
-    /// open verification is the stage's own.
+    /// most one action of each kind is open: a raise ends every open action, and a stage opens
+    /// one.
     fn end(
         &mut self,
         kind: &str,
@@ -876,7 +869,9 @@ pub fn open(record: &Record) -> Vec<Open> {
         Opened::Application => open.push(Open::Apply {
             version: record.version(),
         }),
-        Opened::Verification => open.push(Open::Verify),
+        Opened::Verification => open.push(Open::Verify {
+            version: record.version(),
+        }),
     }
     open
 }

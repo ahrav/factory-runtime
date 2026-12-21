@@ -1285,6 +1285,34 @@ fn a_request_under_version_1_is_admitted_beside_another_at_2() {
     assert_eq!(stored(&dir, b.id()).as_deref(), Some("1\n"));
 }
 
+/// The store writes no file it did not make: a caller's file at the name a fixed staging file
+/// would take, `<id>.authority.new`, keeps its bytes through an install and a second one under
+/// the same version (panel finding C1), and a directory at `<id>.authority` fails the install
+/// with no evidence and holds nothing of it (C61). Rejects a fixed staging name that is
+/// truncated and renamed, and a rename into a directory that stands at the stored name.
+#[test]
+fn the_store_writes_no_file_it_did_not_make() {
+    let (dir, request) = shipped_request();
+    let caller = dir.write("dashboard/dashboard-update-1.authority.new", "a result\n");
+    for stage in ["install", "install-again"] {
+        act(&dir, &install_instruction(&request, 2), stage).expect("the install passes");
+    }
+    assert_eq!(fs::read_to_string(&caller).unwrap(), "a result\n");
+    assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
+
+    let b = other_request(&dir, "dashboard-update-2");
+    let held = dir.path().join("dashboard/dashboard-update-2.authority");
+    fs::create_dir(&held).unwrap();
+    let failed = failure(act(&dir, &install_instruction(&b, 1), "install-b"));
+    assert_ne!(failed.status.code(), Some(0));
+    assert!(!failed.evidence.exists());
+    assert_eq!(
+        fs::read_dir(&held).unwrap().count(),
+        0,
+        "the version went into the directory"
+    );
+}
+
 /// The whole second `secs` seconds from now, a stand-in's bound.
 fn bound(secs: u64) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);

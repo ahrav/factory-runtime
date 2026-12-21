@@ -135,13 +135,13 @@ or the handoff takes is installed at the target by the applier's command first: 
 install has returned the duty is `moving`, and no instruction is laid, no answer counts and no
 application starts under the version; behind its return the duty is `held` and the holder's
 instruction is laid, or, where the version moved meanwhile, the present version's install runs.
-An application that is open when the duty moves is left to run: its entry in the record ends
-`unknown` and stays so, its files stand in its own attempt directory, and the next holder is
-assigned anew and answers under the new version. An install whose attempts are spent leaves the
-duty `moving`, with nothing started under its version, until the request's deadline fails the
-update, unless a transfer or the handoff takes a further version or an open verification closes
-the update first. A refusal at the target ends its
-entry `refused` and is never retried; one under the present version fails its stage.
+An application or a verification that is open when the duty moves is left to run: its entry in
+the record ends `unknown` and stays so, its files stand in its own attempt directory, and the
+next holder is assigned anew and answers under the new version. An install whose attempts are
+spent leaves the duty `moving`, with nothing started under its version, until the request's
+deadline fails the update, unless a transfer or the handoff takes a further version first. A
+refusal at the target ends its entry `refused` and is never retried; one under the present
+version fails its stage.
 
 The example's applier keeps, beside `dashboard.md`, one file `<id>.authority` for each request
 id, which holds the highest version it admitted for that request, and takes an exclusive `flock`
@@ -149,13 +149,17 @@ of `dashboard.lock` beside them for the whole of its run, which the kernel relea
 process of the holder holds the file open, so a killed applier leaves no lock behind. Under that
 lock it compares the instruction's version with the stored one, none reading as 0. A lower
 version ends it at status 3, with evidence of both versions in the list items `- stated: <n>` and
-`- stored: <n>`, and leaves the dashboard and the stored version as they were. Else it stores a
-higher version and syncs the file and its name in the target directory ahead of its return, a
-failed sync failing it, so a version the record shows as installed is one the disk holds; an
+`- stored: <n>`, and leaves the dashboard and the stored version as they were. Else it writes the
+version anew in a file of its own, renames it onto `<id>.authority`, and syncs the file and its
+name in the target directory ahead of its return, a failed write, rename or sync failing it, so a
+version the record shows as installed is one the disk holds; an
 install then ends at status 0, and an application appends its line unless a line of the request
 stands, and ends at status 0. An instruction with no version, or with no request or target,
-ends it at status 2 with no evidence. The example needs `flock` of util-linux beside the programs
-it used before: the store's `dd`, `sync` and `mv` are of coreutils, as its `cat` and `tail` are.
+ends it at status 2 with no evidence. The names `dashboard.lock`, `<id>.authority` and those
+that begin `.authority-stage.` in the target directory are the applier's own: a request, its
+result and a file `record --out` writes take none of them. The example needs `flock` of
+util-linux beside the programs it used before: the store's `mktemp`, `dd`, `sync` and `mv` are
+of coreutils, as its `cat` and `tail` are.
 
 ## The record
 

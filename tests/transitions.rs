@@ -189,7 +189,7 @@ fn ends_of(action: &Open) -> Vec<Event> {
                 ended,
             })
             .to_vec(),
-        Open::Verify => vec![
+        Open::Verify { .. } => vec![
             Event::Verified(Ok(reading("passed"))),
             Event::Verified(Err(Some(reading("failed")))),
             Event::Verified(Err(None)),
@@ -238,11 +238,12 @@ fn alphabet() -> Vec<Event> {
         })
     });
     let acts = (1..=4).flat_map(|version| [Open::Install { version }, Open::Apply { version }]);
+    // A verification's ends name no version, so one stands for every version.
     let actions = [timer(Deadline::Duty), timer(Deadline::Request)]
         .into_iter()
         .chain(lays)
         .chain(acts)
-        .chain([Open::Verify, reply]);
+        .chain([Open::Verify { version: 1 }, reply]);
     answers()
         .into_iter()
         .chain(transfers())
@@ -427,19 +428,20 @@ impl Rules {
         self.stage().is_some() && expect == self.version() && to != self.holds()
     }
 
-    /// The next version for `to` by `cause`, with its install open: an open install or
-    /// application ends `unknown`, an open application gives way to the assignment of `to`, and
+    /// The next version for `to` by `cause`, with its install open: every open action ends
+    /// `unknown`, an open application or verification gives way to the assignment of `to`, and
     /// an open assignment waits for its instruction.
     fn raise(&mut self, to: &str, cause: &'static str) {
         for act in &mut self.acts {
-            if act.2 == "open" && act.0 != "verify" {
+            if act.2 == "open" {
                 act.2 = "unknown";
             }
         }
         self.versions.push((to.to_owned(), cause));
         self.laid = false;
-        if self.stage() == Some(Stage::Application) {
+        if self.stage().is_some() {
             self.counted = None;
+            self.applied = false;
         }
         self.acts.push(opened("install", self.version()));
     }
@@ -740,8 +742,12 @@ fn hold(
         return Err("a version states an install's return other than where its install returned");
     }
     let moving = rules.stage().is_some() && !rules.held();
-    let acting_open =
-        |action: &Open| matches!(action, Open::Lay { .. } | Open::Answer | Open::Apply { .. });
+    let acting_open = |action: &Open| {
+        matches!(
+            action,
+            Open::Lay { .. } | Open::Answer | Open::Apply { .. } | Open::Verify { .. }
+        )
+    };
     if moving && open.iter().any(acting_open) {
         return Err("T2: an instruction or an action is open under a version not installed");
     }
@@ -849,13 +855,18 @@ fn hold(
         {
             return Err("P6: an answer counted and no application is open");
         }
-        Some(Stage::Verification) if !opens(&Open::Verify) => {
+        Some(Stage::Verification)
+            if !opens(&Open::Verify {
+                version: rules.version(),
+            }) =>
+        {
             return Err("P6: the application passed and no verification is open");
         }
         _ => {}
     }
     let applying = open.iter().any(|a| matches!(a, Open::Apply { .. }));
-    if applying && rules.counted.is_none() || opens(&Open::Verify) && !rules.applied {
+    let verifying = open.iter().any(|a| matches!(a, Open::Verify { .. }));
+    if applying && rules.counted.is_none() || verifying && !rules.applied {
         return Err("P8: a stage is open with no answer that counted or no passed application");
     }
     Ok(())
@@ -897,7 +908,9 @@ fn read_out_holds(out: &Value, open: &[Open], rules: &Rules) -> Result<(), &'sta
             Open::Apply { .. } => {
                 json!({ "kind": "apply", "evidence": "/updates/runs/walk-1/apply" })
             }
-            Open::Verify => json!({ "kind": "verify", "evidence": "/updates/runs/walk-1/verify" }),
+            Open::Verify { .. } => {
+                json!({ "kind": "verify", "evidence": "/updates/runs/walk-1/verify" })
+            }
             Open::Reply { .. } => json!({ "kind": "reply", "evidence": "/updates/result.json" }),
         })
         .collect();
@@ -1253,6 +1266,35 @@ fn a_task_reads_its_answers_then_its_transfers_then_its_ends() {
         two.refusal(SUCCESSOR, 1).as_deref(),
         Some("expected version 1, the duty stands at version 2")
     );
+}
+
+/// Group 2: a transfer in one task with the passed end of the open verification reads ahead of
+/// that end: the verification's entry ends `unknown`, the end closes nothing, and the duty moves
+/// to the successor under version 2 with its install open and no result (panel finding C11).
+/// Rejects a verification of a former version that closes the duty ahead of the new version's
+/// install.
+#[test]
+fn a_transfer_in_one_task_with_the_verifications_end_closes_nothing() {
+    let applying = record::transition(accepted(), &answer(OWNER), at(0));
+    let applied = Event::Applied {
+        version: 1,
+        ended: Acted::Completed(application()),
+    };
+    let verifying = record::transition(applying, &applied, at(0));
+    let events = vec![
+        Event::Verified(Ok(reading("passed"))),
+        transfer(SUCCESSOR, 1),
+    ];
+    let moved = record::task(verifying, events, at(1));
+    assert_eq!(moved.result(), None);
+    assert_eq!(
+        (moved.stage(), moved.version()),
+        (Some(Stage::Assignment), 2)
+    );
+    assert!(record::open(&moved).contains(&Open::Install { version: 2 }));
+    let out = read_out(&moved);
+    assert_eq!(out["actions"][1]["kind"], "verify");
+    assert_eq!(out["actions"][1]["outcome"], "unknown");
 }
 
 /// Group 2: a transfer in one task with the end of the open application reads ahead of that end

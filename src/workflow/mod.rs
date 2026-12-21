@@ -381,7 +381,7 @@ fn begin<'a>(
                 Ok(Event::Applied { version, ended })
             })
         }
-        Open::Verify => {
+        Open::Verify { .. } => {
             let verified =
                 ctx.execute_activity(Activities::verify, file, options(ACTIVITY_ATTEMPTS));
             Box::pin(async move {
@@ -406,13 +406,18 @@ fn begin<'a>(
     }
 }
 
-/// `acted` reads how an install or an application ended: its evidence, or what its final
-/// attempt's failure details carry, a failure with no evidence where they carry nothing.
+/// `acted` reads how an install or an application ended: its evidence where the activity
+/// returned, else what its final attempt's failure details carry, a refusal or a failure; a
+/// failure whose details carry nothing, or carry a completion, is a failure, with the evidence it
+/// names.
 fn acted(ended: Result<PathBuf, ActivityExecutionError>) -> Acted {
-    ended.map_or_else(
-        |error| reported(&error).unwrap_or(Acted::Failed(None)),
-        Acted::Completed,
-    )
+    match ended {
+        Ok(evidence) => Acted::Completed(evidence),
+        Err(error) => match reported(&error) {
+            Some(Acted::Completed(evidence)) => Acted::Failed(Some(evidence)),
+            reported => reported.unwrap_or(Acted::Failed(None)),
+        },
+    }
 }
 
 /// `reported` reads what the final attempt's application failure details carry: how an install

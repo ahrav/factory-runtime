@@ -438,8 +438,8 @@ install has returned the duty is `moving`, no instruction is laid, no answer
 counts and no application starts; its return makes the duty `held` where the
 version is still the record's, and the version's entry states that moment.
 An install with its attempts spent leaves the duty moving to the request's
-deadline, unless a transfer or the handoff takes a further version or an open
-verification closes it first. A refusal is recorded `refused`, as the engine's non-retryable
+deadline, unless a transfer or the handoff takes a further version first. A
+refusal is recorded `refused`, as the engine's non-retryable
 failure, and one under the present version fails its stage.
 
 This changes the entry above, "A transfer is one update", on one point: a
@@ -454,22 +454,20 @@ the target ahead of it. The
 application is left to run, its entry ends `unknown` and its later end
 counts for nothing, and the stage goes back to the assignment of the new
 holder, who answers under the new version. A transfer over an open
-verification leaves the verification to run, since it changes nothing. The
+verification does the same with it, so nothing of a former version closes
+the duty ahead of the new version's install (panel finding C11). The
 duty's deadline is read once by the first task at or behind it over any open
 stage, and hands the duty on only where that task finds the assignment open,
 so an application that gives way to an assignment behind that deadline meets
 no handoff.
 
-Two departures stand until the next unit (U4), which reads the target behind
-an entry of unknown end and owns the close. A verification that a transfer
-finds open goes on under its own version while the duty is `moving`, a state
-the parent's table of the transfer leaves out, and its end closes the duty as
-before; D5 would end it `unknown` and ask a second answer and application for
-a change already read. And a result that fails at the assignment behind a
-transfer over an application names that stage and no `answered_by`, as the
+One departure stands until the next unit (U4), which reads the target behind
+an entry of unknown end and owns the close: a result that fails at the
+assignment behind a transfer over an application or a verification names
+that stage and no `answered_by`, as the
 result's format asks today, where D6 would name the application and the
 holder whose answer counted last; the change can stand at the target behind
-such a result. An install or a verification left open at a close keeps its
+such a result. An install left open at a close keeps its
 entry `open`, as an application does at the request's deadline.
 
 The example's applier keeps one file `<id>.authority` a request beside
