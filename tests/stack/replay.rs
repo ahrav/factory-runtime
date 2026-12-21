@@ -117,15 +117,36 @@ fn taken(events: &[HistoryEvent]) -> bool {
 }
 
 /// The process id of the worker that completed each workflow task of `events`, in their order. A
-/// worker names itself to the engine as its process id, `@` and its host.
+/// worker names itself to the engine as its process id, `@` and its host. A completed task with no
+/// attributes fails the reading.
 fn completed_by(events: &[HistoryEvent]) -> Vec<&str> {
-    let tasks = events.iter().filter_map(|event| match &event.attributes {
-        Some(Attributes::WorkflowTaskCompletedEventAttributes(completed)) => {
-            completed.identity.split('@').next()
-        }
-        _ => None,
-    });
+    let completed = |event: &&HistoryEvent| event.event_type() == EventType::WorkflowTaskCompleted;
+    let tasks = events
+        .iter()
+        .filter(completed)
+        .map(|event| match &event.attributes {
+            Some(Attributes::WorkflowTaskCompletedEventAttributes(completed)) => {
+                completed.identity.split('@').next().unwrap_or_default()
+            }
+            _ => panic!(
+                "the completed workflow task of event {} has no attributes",
+                event.event_id
+            ),
+        });
     tasks.collect()
+}
+
+/// Rejects a reading that passes over a completed workflow task with no attributes, under which
+/// such a task reads as no task, and the tasks behind it as their neighbours'.
+#[test]
+#[should_panic(expected = "the completed workflow task of event 4 has no attributes")]
+fn a_completed_task_with_no_attributes_fails_the_reading() {
+    let event = HistoryEvent {
+        event_id: 4,
+        event_type: EventType::WorkflowTaskCompleted as i32,
+        ..Default::default()
+    };
+    completed_by(&[event]);
 }
 
 /// Resets the update's sticky task queue through the client, so that the server hands the next
