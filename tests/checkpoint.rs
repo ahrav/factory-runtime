@@ -764,6 +764,27 @@ fn an_entry_that_is_no_plain_file_is_refused_by_name_ahead_of_its_open() {
     );
 }
 
+/// Group 2: a `record.json` longer than the manifest states is refused with both counts ahead of
+/// its read. It is a sparse file of a tebibyte, which a read of it whole would ask memory for:
+/// rejects a check that reads a file whole ahead of comparing its length.
+#[test]
+fn a_record_longer_than_the_manifest_states_is_refused_by_its_length_ahead_of_its_read() {
+    let tebibyte: u64 = 1 << 40;
+    let line = format!(
+        "{{dir}}/record.json: {tebibyte} bytes, where the manifest states {}",
+        verified().len()
+    );
+    let grow = |dir: &Path| {
+        let record = fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join("record.json"));
+        record
+            .and_then(|file| file.set_len(tebibyte))
+            .expect("grow the record");
+    };
+    refused_at_once(grow, &line);
+}
+
 /// Group 2: a refusal is one line whatever the set and its directory's name hold. A manifest
 /// whose `version` is an array over three lines, an entry's path and a path of the record that
 /// hold an escape and a line feed, and a directory whose own name holds both are each refused in
