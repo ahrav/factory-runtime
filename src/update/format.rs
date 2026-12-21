@@ -52,6 +52,17 @@ impl FormatError {
             path: path.to_path_buf(),
         }
     }
+
+    /// The refusal of a field of the entry `place` of a list, named as `<place>.<field>`.
+    pub(crate) fn within(self, place: &str) -> Self {
+        match self {
+            FormatError::Field { field, problem } => FormatError::Field {
+                field: format!("{place}.{field}"),
+                problem,
+            },
+            other => other,
+        }
+    }
 }
 
 impl fmt::Display for FormatError {
@@ -150,6 +161,30 @@ impl Fields {
                 format!("expected whole seconds, found {}", found.get()),
             )
         })
+    }
+
+    /// Takes a field that must hold a list of JSON objects, each read as the file is, with no
+    /// version of its own: a repeated field of an entry is refused here, and an entry that is no
+    /// object as well, each by its place, `<name>[<n>]`, where the first entry's `n` is 0.
+    pub(crate) fn entries(&mut self, name: &str) -> Result<Vec<Fields>, FormatError> {
+        let found = self.0.remove(name).ok_or_else(|| refuse(name, "missing"))?;
+        let items: Vec<Box<RawValue>> = serde_json::from_str(found.get()).map_err(|_| {
+            refuse(
+                name,
+                format!("expected a list of objects, found {}", found.get()),
+            )
+        })?;
+        let entry = |(n, item): (usize, Box<RawValue>)| {
+            let place = format!("{name}[{n}]");
+            match serde_json::from_str::<Distinct>(item.get()) {
+                Err(_) => Err(refuse(&place, "expected an object")),
+                Ok(Distinct { repeated, .. }) if !repeated.is_empty() => {
+                    Err(refuse(&format!("{place}.{}", repeated[0]), "repeated"))
+                }
+                Ok(Distinct { fields, .. }) => Ok(Fields(fields)),
+            }
+        };
+        items.into_iter().enumerate().map(entry).collect()
     }
 
     /// Refuses a field that no rule took, naming one of them.

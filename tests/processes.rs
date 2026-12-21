@@ -578,6 +578,8 @@ fn a_change_with_shell_and_printf_characters_reaches_the_target_as_written() {
         r#"{
   "version": 0,
   "id": "special-1",
+  "scope": "reports",
+  "responsibility": "board",
   "target": "dashboard",
   "change": "  Count 100%s of \"builds\" & a \\n $HOME *  twice ",
   "owner": "ada",

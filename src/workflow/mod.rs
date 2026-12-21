@@ -24,8 +24,9 @@
 //! refuses it by value.
 //!
 //! The application has one attempt: an attempt that timed out can still be running, so a timeout
-//! or an applier failure fails the application. Laying an instruction, verifying and replying
-//! have three attempts each. An action that the record no longer names is left to run, and its
+//! or an applier failure fails the application. Resolving an address, laying an instruction,
+//! verifying and replying have three attempts each; a resolution that finds no holder takes no
+//! second attempt. An action that the record no longer names is left to run, and its
 //! end counts for nothing.
 
 mod activities;
@@ -60,7 +61,7 @@ pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
 
 /// A working value: how long one attempt of an activity may run.
 const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
-/// `assign`, `verify`, and `reply` share this attempt limit.
+/// `resolve`, `assign`, `verify`, and `reply` share this attempt limit.
 const ACTIVITY_ATTEMPTS: u32 = 3;
 const APPLY_ATTEMPTS: u32 = 1;
 
@@ -193,7 +194,7 @@ impl DashboardUpdate {
         match record.transfer(&input.to, input.expect, at) {
             Ok(()) => Transferred::Accepted {
                 version: record.version(),
-                holder: record.holder().to_owned(),
+                holder: input.to,
             },
             Err(reason) => Transferred::Refused { reason },
         }
@@ -326,6 +327,11 @@ fn begin<'a>(
                 let ok = laid.await.is_ok();
                 Ok(Event::Laid { name, version, ok })
             })
+        }
+        Open::Resolve => {
+            let resolved =
+                ctx.execute_activity(Activities::resolve, file, options(ACTIVITY_ATTEMPTS));
+            Box::pin(async move { Ok(Event::Resolved(resolved.await.ok())) })
         }
         Open::Apply => {
             let applied = ctx.execute_activity(Activities::apply, file, options(APPLY_ATTEMPTS));

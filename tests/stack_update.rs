@@ -14,6 +14,8 @@
 mod common;
 mod support;
 
+#[path = "stack/address.rs"]
+mod address;
 #[path = "stack/record.rs"]
 mod record;
 #[path = "stack/transfer.rs"]
@@ -358,7 +360,8 @@ fn schedules(event: &HistoryEvent, activity: &str) -> bool {
 /// A request of a case's own, in the shipped request's form with its own id and deadlines.
 fn request(id: &str, duty_deadline_seconds: u64, deadline_seconds: u64) -> String {
     format!(
-        "{{\"version\": 0, \"id\": \"{id}\", \"target\": \"dashboard\", \"change\": \"{CHANGE}\", \
+        "{{\"version\": 0, \"id\": \"{id}\", \"scope\": \"reports\", \"responsibility\": \"board\", \
+         \"target\": \"dashboard\", \"change\": \"{CHANGE}\", \
          \"owner\": \"ada\", \"successor\": \"lin\", \
          \"duty_deadline_seconds\": {duty_deadline_seconds}, \
          \"deadline_seconds\": {deadline_seconds}, \"result\": \"result.json\"}}\n"

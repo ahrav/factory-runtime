@@ -1,6 +1,7 @@
 //! The request file: one dashboard update, as the requester wrote it.
 
 use super::format::{check_id, holds_string, refuse, Fields, FormatError};
+use super::holders::Holding;
 use super::result::holds_result;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{Deserializer, MapAccess, Visitor};
@@ -74,10 +75,11 @@ impl<'de> Visitor<'de> for RequestFileVisitor {
 pub struct Request {
     file: RequestFile,
     id: String,
+    scope: String,
+    responsibility: String,
     target: PathBuf,
     change: String,
-    owner: String,
-    successor: String,
+    pair: Option<Holding>,
     duty_deadline_seconds: u64,
     deadline_seconds: u64,
     result: PathBuf,
@@ -112,10 +114,12 @@ impl Request {
     /// a value of another type, an empty string, a string with a NUL in it and an unknown field.
     ///
     /// The text's relative paths are read against the directory of the file's path and come out
-    /// absolute. The values are then held to the rules in this order: `id` is an id; the
-    /// target, so read, is one line of text, since it stands in the instructions as one line;
-    /// `change` is one line of text; `owner` and `successor` are ids, since each names a
-    /// directory, and they differ; `duty_deadline_seconds` is below `deadline_seconds`, which is
+    /// absolute. `owner` and `successor` are a pair that the request may leave out whole: one
+    /// without the other is refused by the missing one's name. The values are then held to the
+    /// rules in this order: `id`, `scope` and `responsibility` are ids; the target, so read, is
+    /// one line of text, since it stands in the instructions as one line; `change` is one line
+    /// of text; `owner` and `successor`, where given, are ids, since each names a directory, and
+    /// they differ; `duty_deadline_seconds` is below `deadline_seconds`, which is
     /// at most 100 years; the `result` path ends with a file name outside the writer's staging
     /// names, not with `/` or `/.`; the id and the result's file name hold at most 200 bytes.
     ///
@@ -135,10 +139,19 @@ impl Request {
         let mut base = path.to_path_buf();
         base.pop();
         let id = fields.string("id")?;
+        let scope = fields.string("scope")?;
+        let responsibility = fields.string("responsibility")?;
         let target = base.join(fields.string("target")?);
         let change = fields.string("change")?;
-        let owner = fields.string("owner")?;
-        let successor = fields.string("successor")?;
+        let pair = match (
+            fields.optional_string("owner")?,
+            fields.optional_string("successor")?,
+        ) {
+            (Some(owner), Some(successor)) => Some(Holding { owner, successor }),
+            (None, None) => None,
+            (Some(_), None) => return Err(refuse("successor", "missing beside the owner")),
+            (None, Some(_)) => return Err(refuse("owner", "missing beside the successor")),
+        };
         let duty_deadline_seconds = fields.seconds("duty_deadline_seconds")?;
         let deadline_seconds = fields.seconds("deadline_seconds")?;
         let result = base.join(fields.string("result")?);
@@ -146,10 +159,11 @@ impl Request {
         let request = Request {
             file,
             id,
+            scope,
+            responsibility,
             target,
             change,
-            owner,
-            successor,
+            pair,
             duty_deadline_seconds,
             deadline_seconds,
             result,
@@ -162,6 +176,8 @@ impl Request {
     /// [`Request::parse`] states them.
     fn hold_to_rules(&self) -> Result<(), FormatError> {
         check_id("id", &self.id)?;
+        check_id("scope", &self.scope)?;
+        check_id("responsibility", &self.responsibility)?;
         if self.target.to_string_lossy().contains(['\n', '\r']) {
             let problem = "expected a path that, read against the request's directory, is one line";
             return Err(refuse("target", problem));
@@ -169,13 +185,8 @@ impl Request {
         if self.change.contains(['\n', '\r']) {
             return Err(refuse("change", "expected one line of text"));
         }
-        check_id("owner", &self.owner)?;
-        check_id("successor", &self.successor)?;
-        if self.successor == self.owner {
-            return Err(refuse(
-                "successor",
-                "expected a name other than the owner's",
-            ));
+        if let Some(pair) = &self.pair {
+            pair.check()?;
         }
         if self.duty_deadline_seconds >= self.deadline_seconds {
             return Err(refuse(
@@ -256,14 +267,20 @@ impl Request {
         &self.change
     }
 
-    /// The name of the duty's owner, an id.
-    pub fn owner(&self) -> &str {
-        &self.owner
+    /// The scope of the request's address, an id.
+    pub fn scope(&self) -> &str {
+        &self.scope
     }
 
-    /// The name of the owner's successor, an id other than the owner's.
-    pub fn successor(&self) -> &str {
-        &self.successor
+    /// The responsibility of the request's address, an id.
+    pub fn responsibility(&self) -> &str {
+        &self.responsibility
+    }
+
+    /// The duty's owner and successor where the request names them; else the address resolves
+    /// them.
+    pub fn pair(&self) -> Option<&Holding> {
+        self.pair.as_ref()
     }
 
     /// The duty's deadline, in whole seconds from the moment the request is accepted.

@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use factory_runtime::connection::Target;
-use factory_runtime::update::{FormatError, Outcome, Request, UpdateResult};
+use factory_runtime::update::{FormatError, Holders, Outcome, Request, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, Transfer, Transferred, TASK_QUEUE};
 use temporalio_client::errors::WorkflowUpdateError;
 use temporalio_client::tonic::Code;
@@ -28,7 +28,7 @@ const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
 
 const USAGE: &str = "usage:
-  factory-runtime worker --apply <command> --verify <command>
+  factory-runtime worker --apply <command> --verify <command> [--holders <file>]
   factory-runtime request <file>
   factory-runtime answer --request <id> --as <name> [--authority <n>]
   factory-runtime transfer --request <id> --to <name> --expect <n>
@@ -36,7 +36,9 @@ const USAGE: &str = "usage:
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names. Each
 command of the worker is split into words at blank space and started with no shell. The applier
 runs once for a request and the verifier up to 3 times, each run for up to 60 seconds; a run
-that outlives its 60 seconds keeps running, and the runtime stops no process. `transfer` ends at
+that outlives its 60 seconds keeps running, and the runtime stops no process. The worker reads
+the holders file once, at its start, and resolves from it the address of a request that names
+no owner and successor. `transfer` ends at
 0 where the record took the next version and its holder, at 1 where the update refused it, and
 at 3 where no outcome came in 15 seconds. `record` writes the update's record as a worker
 returns it, and waits up to 15 seconds for one.";
@@ -54,7 +56,10 @@ async fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let version = |n: &str| n.parse::<u64>().ok();
     let ran = match (args.as_slice(), args.last().and_then(|n| version(n))) {
-        (["worker", "--apply", apply, "--verify", verify], _) => worker(apply, verify).await,
+        (["worker", "--apply", apply, "--verify", verify], _) => worker(apply, verify, None).await,
+        (["worker", "--apply", apply, "--verify", verify, "--holders", holders], _) => {
+            worker(apply, verify, Some(Path::new(holders))).await
+        }
         (["request", file], _) => request(Path::new(file)).await,
         (["answer", "--request", id, "--as", name], _) => answer(id, name, None).await,
         (["answer", "--request", id, "--as", name, "--authority", _], Some(n)) => {
@@ -79,18 +84,23 @@ async fn main() -> ExitCode {
 }
 
 /// Registers the workflow and its activities on the task queue and runs until it is
-/// terminated. Where the namespace is missing it ends with the worker's message: the runtime
-/// creates no namespace.
-async fn worker(apply: &str, verify: &str) -> Result<ExitCode, String> {
+/// terminated. It reads the holders file at `holders` once, ahead of its connection, and ends
+/// above status 0 where the file cannot be read by its rules. Where the namespace is missing it
+/// ends with the worker's message: the runtime creates no namespace.
+async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<ExitCode, String> {
     let apply = words("--apply", apply)?;
     let verify = words("--verify", verify)?;
+    let holders = match holders {
+        Some(file) => Some(Holders::read(file).map_err(|e| located(file, e))?),
+        None => None,
+    };
     let client = connect().await?;
     let runtime = Runtime::from_current_tokio(Default::default())
         .map_err(|e| format!("no worker runtime: {e}"))?;
     let options = WorkerOptions::new(TASK_QUEUE)
         .register_workflow::<DashboardUpdate>()
         .map_err(|e| format!("the workflow did not register: {e}"))?
-        .register_activities(Activities::new(apply, verify))
+        .register_activities(Activities::new(apply, verify, holders))
         // A named build id: without one the SDK checksums the whole executable at each start.
         .deployment_options(WorkerDeploymentOptions::from_build_id(
             env!("CARGO_PKG_VERSION").to_owned(),

@@ -51,7 +51,9 @@ delivered twice, a worker killed and started again behind the duty's deadline, o
 that holds a transfer with an answer and timers in four ways, a transfer behind the handoff, a
 transfer that no worker takes within its call timeout, a
 message that is no answer of the present form, and a failed laying in the task of the duty's
-timer; each case runs in a namespace of its own, and the cases run side by side.
+timer, and beside the cases of the address: a request with no pair, resolved from a holders file
+and scanned for the engine's names, a pair that the file contradicts, and an address that the
+file lacks; each case runs in a namespace of its own, and the cases run side by side.
 
 The example's verifier reads the dashboard once and ends its evidence with the list item
 `- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with
@@ -116,6 +118,44 @@ time, then its answers, its transfers, and last the ends of what the update wait
 something the record no longer names counts for nothing. The target holds no version, so an
 application that a former holder's answer started can still change it behind a transfer.
 
+## The address and the holders file
+
+    factory-runtime worker --apply "sh apply.sh" --verify "sh verify.sh" --holders holders.json
+
+A request names its address, `scope` and `responsibility`, each of ASCII letters, digits, `-`
+and `_`, as an id is. `owner` and `successor` are a pair it may leave out whole; one without the
+other is refused by the missing field's name. A pair the request names holds the duty at the
+acceptance, whatever a holders file says, as the shipped request's pair does. A request with no
+pair is `unassigned` until one activity resolves its address from the worker's holders file:
+no answer or transfer counts meanwhile, and nothing else starts. The resolution gives the holder
+and the successor of version 1, and the instruction is laid for that holder. Where the file
+names no holder of the address, or the worker was given no file, the update fails at once at
+`assignment`, well inside its deadlines.
+
+The holders file is one JSON object of `version` 0, read by the request's rules: the version
+first, and a missing, unknown or repeated field, or a value outside the rules, refused by the
+field's name, an entry's field by its place, `holders[<n>].<field>`:
+
+    {
+      "version": 0,
+      "holders": [
+        { "scope": "dashboards", "responsibility": "build-report", "owner": "ada", "successor": "lin" }
+      ]
+    }
+
+Each name is an id, the successor differs from the owner, and an address stands at most once.
+The worker reads the file once, at its start: a change of the file takes effect at the worker's
+next start, and a file it cannot read by these rules ends the worker above status 0 at its
+start, ahead of its first task. The file is the caller's; the runtime reads it and grants no use
+by it.
+
+The request's id is the update's id in the engine and the one name of the engine's in the files:
+it stands, equal, in the request, the record, each instruction and the result through every
+transfer. The runtime writes no namespace, task queue's name or run id into an instruction, an
+evidence file, the result or the record's read-out; text that a request itself carries is the
+requester's. Its two adapter boundaries stay the instruction with its `answer` command, and the
+process runner with its two commands.
+
 ## The record
 
     factory-runtime record --request dashboard-update-1 --out record.json
@@ -134,14 +174,17 @@ events:
 - `request`: the accepted request as the runtime carries it, its file's path and text.
 - `accepted_at`: the workflow's start time as the engine recorded it; both deadlines count from
   it.
-- `state`: `held` while a stage is open, `closed` once the result is fixed.
-- `holder`: who holds the duty: the owner, and the holder of each later version.
+- `state`: `unassigned` while a request with no pair waits for its address's resolution, `held`
+  while a stage is open, `closed` once the result is fixed.
+- `holder`: who holds the duty: the owner, and the holder of each later version; left out while
+  the duty is unassigned, as `versions` and `successor` are.
 - `authority_version`: the duty's authority version, 1 at the acceptance.
 - `versions`: each version with its holder, its cause (`accepted`, `transfer` or `deadline`) and
   when the record took it.
 - `successor`: whom the duty's deadline hands the duty to.
 - `target_revision`: the target's revision as the latest verification read it.
-- `open`: what the update waits for: its timers with their due moments, the laying of an
+- `open`: what the update waits for: its timers with their due moments, the resolution of the
+  address, the laying of an
   instruction with its file, the answer with the holder's name, the application or the
   verification with the directory of its evidence, and the reply with the result's file.
 - `instructions`: each instruction that stands: to whom, its version, its file and when it was
