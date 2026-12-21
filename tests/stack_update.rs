@@ -14,6 +14,8 @@
 mod common;
 mod support;
 
+#[path = "stack/effect.rs"]
+mod effect;
 #[path = "stack/record.rs"]
 mod record;
 #[path = "stack/refusal.rs"]
@@ -27,7 +29,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
 use common::{example, TempDir};
-use factory_runtime::update::{Outcome, Request, RequestFile, Stage, UpdateResult};
+use factory_runtime::update::{Effect, Outcome, Request, RequestFile, Stage, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
 use temporalio_client::{
     Client, WorkflowDescribeOptions, WorkflowExecutionStatus, WorkflowFetchHistoryOptions,
@@ -543,9 +545,13 @@ echo started >> applications.log
 exit 1
 ";
 
+/// An applier that fails: each failed application is followed by a read of the target, which
+/// finds the change absent and alone lets a further application start, and the update fails at
+/// `application` with `effect` `absent` and the evidence of that read. Rejects a retry with no
+/// read, and a failed result that says nothing of the target.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
-async fn a_failed_application_fails_the_update_with_one_application_started() {
+async fn a_failed_application_fails_the_update_with_the_change_read_absent() {
     let id = "failed-application";
     let case = Case::new(Some(&request(id, 20, 120)), Some(FAILING_APPLIER)).await;
     let (_, deadline) = case.deadlines();
@@ -561,15 +567,15 @@ async fn a_failed_application_fails_the_update_with_one_application_started() {
     assert_eq!(case.dashboard(), DASHBOARD);
     let started_runs =
         fs::read_to_string(case.path("applications.log")).expect("read the applier's runs");
-    assert_eq!(
-        started_runs, "started\n",
-        "the applier started more than once"
-    );
-    assert!(!case.path("runs/failed-application/verify").exists());
+    assert!(started_runs.starts_with("started\n"), "{started_runs}");
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Failed(Stage::Application));
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
-    assert_eq!(result.evidence, None);
+    assert_eq!(result.effect, Some(Effect::Absent));
+    let evidence = result.evidence.expect("the read's evidence");
+    assert!(evidence.starts_with(case.path("runs/failed-application/verify")));
+    let read = fs::read_to_string(&evidence).expect("read the read's evidence");
+    assert!(read.contains("- found: absent\n"), "{read}");
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
 }
 

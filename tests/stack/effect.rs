@@ -1,0 +1,234 @@
+//! The uncertain effect on the stack (the parent specification's D5 and D6, E1 and E2): a reply
+//! that comes late behind a missed heartbeat, a worker killed behind the effect and ahead of its
+//! acknowledgement, and the control, the request's deadline over an applier that writes later.
+//! Each made applier appends its line with no look, so a second application leaves the line
+//! twice. Every expectation comes from D5 and D6 and from what a case reads at the target, in
+//! the result file and in the record; the cases read the result and the record as JSON.
+
+use super::record::read_out;
+use super::*;
+use factory_runtime::update::rfc3339;
+use serde_json::Value;
+
+/// A made applier: it appends the line with no look, writes its evidence, and then sends its
+/// worker the signal `signal` once, by the process id the case recorded.
+fn signalling(signal: &str) -> String {
+    format!(
+        "#!/bin/sh
+set -eu
+field() {{ sed -n \"s/^- $1: //p\" \"$2\"; }}
+target=$(field target \"$1\")
+printf -- '- %s (request %s)\\n' \"$(field change \"$1\")\" \"$(field request \"$1\")\" \\
+    >>\"$target/dashboard.md\"
+printf '# Application\\n\\nAppended the line.\\n' >\"$2\"
+[ -e signalled ] || {{ : >signalled; kill -{signal} \"$(cat worker.pid)\"; }}
+"
+    )
+}
+
+/// The control's one made delay: its applier waits this long ahead of an application's write.
+const LATE: Duration = Duration::from_secs(17);
+
+/// A made applier: it waits [`LATE`] ahead of an application, and then, under the lock of the
+/// example's applier, compares the instruction's version with the stored one, refuses a lower
+/// one at status 3, stores a higher one and appends the line with no look; an instruction with
+/// no change is an install, which it runs at once.
+fn late_applier() -> String {
+    format!(
+        "#!/bin/sh
+set -eu
+field() {{ sed -n \"s/^- $1: //p\" \"$2\"; }}
+id=$(field request \"$1\") target=$(field target \"$1\")
+change=$(field change \"$1\") authority=$(field authority \"$1\")
+[ -z \"$change\" ] || sleep {late}
+exec 9>>\"$target/dashboard.lock\"
+flock 9
+stored=$(cat \"$target/$id.authority\" 2>/dev/null || echo 0)
+if [ \"$authority\" -lt \"$stored\" ]; then
+    printf '# Refused\\n\\n- stated: %s\\n- stored: %s\\n' \"$authority\" \"$stored\" >\"$2\"
+    exit 3
+fi
+printf '%s\\n' \"$authority\" >\"$target/$id.authority\"
+[ -z \"$change\" ] || printf -- '- %s (request %s)\\n' \"$change\" \"$id\" >>\"$target/dashboard.md\"
+printf '# Done\\n\\nUnder version %s.\\n' \"$authority\" >\"$2\"
+",
+        late = LATE.as_secs()
+    )
+}
+
+/// How long the delayed reply's case holds its worker stopped: past the heartbeat timeout of
+/// 3 seconds.
+const RESUME_AFTER: Duration = Duration::from_secs(6);
+
+impl Case {
+    /// Writes the worker's process id where the made appliers read it.
+    fn record_worker(&self) {
+        let worker = self.worker.as_ref().expect("a worker runs");
+        self.dir.write("worker.pid", &worker.child.id().to_string());
+    }
+}
+
+/// The actions of a read-out as `(kind, outcome, found)`, `found` empty where it states none.
+fn entries(out: &Value) -> Vec<[String; 3]> {
+    let entries = out["actions"].as_array().map_or(&[][..], Vec::as_slice);
+    let text = |entry: &Value, name: &str| entry[name].as_str().unwrap_or_default().to_owned();
+    (entries.iter())
+        .map(|a| ["kind", "outcome", "found"].map(|name| text(a, name)))
+        .collect()
+}
+
+fn entry(kind: &str, outcome: &str, found: &str) -> [String; 3] {
+    [kind, outcome, found].map(str::to_owned)
+}
+
+/// The record's actions behind an application of unknown end that a read found present.
+fn read_present() -> [[String; 3]; 2] {
+    [
+        entry("apply", "unknown", "present"),
+        entry("verify", "completed", "present"),
+    ]
+}
+
+/// Holds that the update `id`, whose `request` ended at `until` at the latest, completed in the
+/// owner's name with the line once and one result, and that its record holds one application of
+/// unknown end and a read that found the change, whose evidence the result names; returns the
+/// closed record.
+async fn completed_once(case: &Case, id: &str, request: &mut Process, until: Instant) -> Value {
+    let status = request.wait(until).await;
+    assert!(status.success(), "request ended with {status}");
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some("ada"));
+    let closed = read_out(case, id, |out| out["state"] == "closed", until).await;
+    assert_eq!(entries(&closed), read_present(), "{closed}");
+    let evidence = closed["actions"][1]["evidence"].as_str().map(PathBuf::from);
+    assert_eq!(result.evidence, evidence, "the result names another read");
+    closed
+}
+
+/// Group 3, a delayed reply: the made applier appends the line, writes its evidence and stops
+/// the worker's own process once; the case resumes it past the heartbeat timeout, so the
+/// applier's report comes late. The application's entry ends `unknown` by its missed
+/// heartbeat, as the record states it, the next action on the target is a read, which finds the
+/// change present, and the update completes with the line once and one result. Rejects a retry
+/// with no read, which leaves the line twice, and a late completion that is counted.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_delayed_reply_is_read_before_a_retry_and_completes_once() {
+    let id = "delayed-reply";
+    let case = Case::new(Some(&request(id, 20, 30)), Some(&signalling("STOP"))).await;
+    case.record_worker();
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    case.wait_for("signalled", until).await;
+    tokio::time::sleep(RESUME_AFTER).await;
+    let pid = fs::read_to_string(case.path("worker.pid")).expect("the worker's id");
+    let resumed = Command::new("kill").args(["-CONT", &pid]).status();
+    assert!(
+        resumed.expect("run kill").success(),
+        "the worker was not resumed"
+    );
+
+    let closed = completed_once(&case, id, &mut request, until).await;
+    assert_eq!(closed["actions"][0]["reason"], "it missed its heartbeat");
+}
+
+/// Group 4, the crash behind the effect: the made applier appends the line, writes its evidence
+/// and kills its worker once, ahead of the application's acknowledgement, and a worker starts
+/// again. The record holds one application, of unknown end, and a read that found the change,
+/// and the update completes with the line once and one result. Rejects a retry with no read,
+/// the engine's or the workflow's, which leaves the line twice.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_crash_behind_the_effect_is_read_before_a_retry_and_completes_once() {
+    let id = "crash-behind-effect";
+    let mut case = Case::new(Some(&request(id, 20, 30)), Some(&signalling("KILL"))).await;
+    case.record_worker();
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    let worker = case.worker.as_mut().expect("a worker runs");
+    let killed = worker.wait(until).await;
+    assert!(!killed.success(), "the worker ended with {killed}");
+    case.start_worker();
+
+    completed_once(&case, id, &mut request, until).await;
+}
+
+/// Group 5, the control: the request's deadline of 6 seconds comes over an application whose
+/// made applier waits [`LATE`] ahead of its write, behind the deadline and the close's two
+/// bounds. The close takes the next version with no holder, installs it, reads the target and
+/// replies: the update fails at `application` with `effect` `absent` and the evidence of the
+/// close's read. The late applier is refused at its write, and the dashboard and the result
+/// stand unchanged behind its end. The expectation holds where the close's install returned
+/// ahead of the applier's write, which the case reads from the record and from the applier's
+/// evidence; where it did not, the case reports it and counts for nothing. Rejects a reply at
+/// the timer with no install, behind which the late write lands, and a read with no install.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn the_deadline_over_a_late_applier_closes_and_states_the_effect_absent() {
+    let id = "late-applier";
+    let case = Case::new(Some(&request(id, 5, 6)), Some(&late_applier())).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline + LATE;
+
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = request.wait(until).await;
+    assert!(!status.success(), "request ended with {status}");
+    let replied = fs::read_to_string(case.path("result.json")).expect("read the result");
+    let late = format!("runs/{id}/apply/attempt-1/evidence.md");
+    case.wait_for(&late, until).await;
+    let late = case.path(&late);
+
+    let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let written = fs::metadata(&late).and_then(|m| m.modified());
+    let written = rfc3339(written.expect("the late write's time"));
+    let close = &closed["versions"][1];
+    let installed = close["installed_at"].as_str().unwrap_or_default();
+    if installed.is_empty() || installed > written.as_str() {
+        eprintln!("the close's install did not return ahead of the late write: not counted");
+        return;
+    }
+    let result: Value = serde_json::from_str(&replied).expect("the result is JSON");
+    let failed = ["outcome", "failed_stage", "effect"].map(|name| result[name].clone());
+    assert_eq!(failed, ["failed", "application", "absent"], "{result}");
+    assert_eq!(close["cause"], "close", "{closed}");
+    assert!(
+        close.get("holder").is_none(),
+        "a name holds the close: {closed}"
+    );
+    let read = [
+        entry("apply", "unknown", "absent"),
+        entry("install", "completed", ""),
+        entry("verify", "failed", "absent"),
+    ];
+    assert_eq!(entries(&closed), read, "{closed}");
+    assert_eq!(result["evidence"], closed["actions"][2]["evidence"]);
+    let refused = fs::read_to_string(&late).expect("read the late evidence");
+    assert!(refused.contains("- stored: 2\n"), "{refused}");
+    assert_eq!(
+        case.dashboard(),
+        DASHBOARD,
+        "the late write changed the target"
+    );
+    let behind = fs::read_to_string(case.path("result.json")).expect("read the result");
+    assert_eq!(behind, replied, "the result changed behind the late write");
+    let read_at = closed["actions"][2]["ended_at"]
+        .as_str()
+        .unwrap_or_default();
+    let taken = close["at"].as_str().unwrap_or_default();
+    eprintln!("the close of {id}: taken at {taken}, installed at {installed}, read at {read_at}");
+}

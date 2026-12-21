@@ -1,19 +1,22 @@
 //! The activities of the dashboard update: each touches files or runs a process, outside the
-//! replayed workflow code.
+//! replayed workflow code. An install, an application and a read heartbeat while their process
+//! runs, and sync the evidence they return ahead of their end, so the record enters an end that
+//! the disk holds.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 
 use serde::{Deserialize, Serialize};
 use temporalio_macros::activities;
 use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::ApplicationFailure;
 
-use crate::update::record::{Acted, Reading};
+use super::HEARTBEAT_INTERVAL;
+use crate::update::record::{Acted, Ended, Reading};
 use crate::update::{
     applier_instruction, assignment_instruction, install_instruction, publish_once, replace, run,
-    stated_authority, verifier_instruction, FormatError, Request, RequestFile, RunError, Stage,
+    stated_authority, verifier_instruction, FormatError, Request, RequestFile, RunError,
     UpdateResult, APPLY, INSTALL, VERIFY,
 };
 
@@ -48,8 +51,8 @@ pub struct Act {
 pub struct Reply {
     pub(super) file: RequestFile,
     pub(super) answered_by: Option<String>,
-    /// The verifier's evidence, or the failed stage with the evidence its final attempt reported.
-    pub(super) ended: Result<PathBuf, (Stage, Option<PathBuf>)>,
+    /// The verifier's evidence, or the failed stage with what the result states of the target.
+    pub(super) ended: Ended,
 }
 
 impl Activities {
@@ -77,31 +80,25 @@ impl Activities {
     #[activity]
     pub fn install(
         self: Arc<Self>,
-        _ctx: ActivityContext,
+        ctx: ActivityContext,
         input: Act,
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(input.file)?;
         let dir = stage_directory(&request, INSTALL)?;
-        run_applier(
-            &self.apply,
-            &install_instruction(&request, input.version),
-            &dir,
-        )
+        let instruction = install_instruction(&request, input.version);
+        heartbeating(&ctx, || run_applier(&self.apply, &instruction, &dir))
     }
 
     #[activity]
     pub fn apply(
         self: Arc<Self>,
-        _ctx: ActivityContext,
+        ctx: ActivityContext,
         input: Act,
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(input.file)?;
         let dir = stage_directory(&request, APPLY)?;
-        run_applier(
-            &self.apply,
-            &applier_instruction(&request, input.version),
-            &dir,
-        )
+        let instruction = applier_instruction(&request, input.version);
+        heartbeating(&ctx, || run_applier(&self.apply, &instruction, &dir))
     }
 
     /// Returns what the verifier's evidence states, which a failure carries as well where the
@@ -109,12 +106,15 @@ impl Activities {
     #[activity]
     pub fn verify(
         self: Arc<Self>,
-        _ctx: ActivityContext,
+        ctx: ActivityContext,
         file: RequestFile,
     ) -> Result<Reading, ActivityError> {
         let request = admit(file)?;
         let dir = stage_directory(&request, VERIFY)?;
-        run_stage(&self.verify, &verifier_instruction(&request), &dir, reading)
+        let instruction = verifier_instruction(&request);
+        heartbeating(&ctx, || {
+            run_stage(&self.verify, &instruction, &dir, reading)
+        })
     }
 
     /// Retries with the same `Reply` write the same result to the same path.
@@ -129,32 +129,58 @@ impl Activities {
     }
 }
 
+/// `heartbeating` runs `work` while a thread of its own records a heartbeat of the activity
+/// every [`HEARTBEAT_INTERVAL`], from the start until `work` returns, so the engine sees the
+/// attempt alive while its process runs and ends it where the worker stops or dies.
+fn heartbeating<T>(ctx: &ActivityContext, work: impl FnOnce() -> T) -> T {
+    let runtime = tokio::runtime::Handle::current();
+    let (done, stop) = mpsc::channel::<()>();
+    let ctx = ctx.clone();
+    std::thread::scope(|scope| {
+        scope.spawn(move || loop {
+            let _ = runtime.block_on(ctx.record_heartbeat(()));
+            if stop.recv_timeout(HEARTBEAT_INTERVAL) != Err(mpsc::RecvTimeoutError::Timeout) {
+                return;
+            }
+        });
+        let out = work();
+        drop(done);
+        out
+    })
+}
+
+/// `durable` syncs the evidence file at `evidence` ahead of an end that names it.
+fn durable(evidence: &Path) -> Result<(), ActivityError> {
+    fs::File::open(evidence)
+        .and_then(|file| file.sync_all())
+        .map_err(|e| FormatError::io(evidence, e).into())
+}
+
 /// `run_applier` runs the applier's `command` on `instruction` and returns its evidence where it
 /// passed.
 /// A failure's details are the run's [`Acted`]: a refusal at the target, status 3 with evidence,
-/// which the engine does not retry, or another failure with the evidence it wrote.
+/// or another failure with the evidence it wrote. Evidence it names is synced first.
 fn run_applier(
     command: &[String],
     instruction: &str,
     dir: &Path,
 ) -> Result<PathBuf, ActivityError> {
     match run(command, instruction, dir) {
-        Ok(evidence) => Ok(evidence),
+        Ok(evidence) => durable(&evidence).map(|()| evidence),
         Err(RunError::Failed(failure)) => {
             let evidence = failure.evidence_written.then(|| failure.evidence.clone());
+            if let Some(evidence) = &evidence {
+                durable(evidence)?;
+            }
             let ended = match evidence {
                 Some(evidence) if failure.status.code() == Some(REFUSED) => {
                     Acted::Refused(evidence)
                 }
                 evidence => Acted::Failed(evidence),
             };
-            let refused = matches!(ended, Acted::Refused(_));
             let message = RunError::Failed(failure).to_string();
             Err(ActivityError::application(
-                ApplicationFailure::builder(message)
-                    .details(ended)
-                    .non_retryable(refused)
-                    .build(),
+                ApplicationFailure::builder(message).details(ended).build(),
             ))
         }
         Err(error) => Err(error.into()),
@@ -162,7 +188,8 @@ fn run_applier(
 }
 
 /// `run_stage` returns what `read` makes of the evidence, and includes it in the application
-/// failure's details only when `failure.evidence_written` is true.
+/// failure's details only when `failure.evidence_written` is true. Evidence it names is synced
+/// first.
 fn run_stage<T: Serialize + Send + Sync + 'static>(
     command: &[String],
     instruction: &str,
@@ -170,8 +197,11 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
     read: impl Fn(PathBuf) -> T,
 ) -> Result<T, ActivityError> {
     match run(command, instruction, dir) {
-        Ok(evidence) => Ok(read(evidence)),
+        Ok(evidence) => durable(&evidence).map(|()| read(evidence)),
         Err(RunError::Failed(failure)) => {
+            if failure.evidence_written {
+                durable(&failure.evidence)?;
+            }
             let details = failure
                 .evidence_written
                 .then(|| read(failure.evidence.clone()));

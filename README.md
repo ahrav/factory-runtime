@@ -53,19 +53,38 @@ transfer that no worker takes within its call timeout, a
 message that is no answer of the present form, a failed laying in the task of the duty's
 timer, and a former holder's late application, which the target refuses behind a transfer; the
 case of the stopped lead also runs the shipped applier under the former version behind the
-handoff, which the target refuses. Each case runs in a namespace of its own, and the cases run
-side by side.
+handoff, which the target refuses; and beside the cases of the uncertain effect: a reply that
+comes late behind a missed heartbeat, a worker killed behind the effect and ahead of its
+acknowledgement, and the request's deadline over an applier that writes behind it. Each case
+runs in a namespace of its own, and the cases run side by side.
 
 The example's verifier reads the dashboard once and ends its evidence with the list item
 `- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with
 `- found: present` where it passes or `- found: absent` where no line of the dashboard ends with
 `(request <id>)`; it states no finding for any other reading.
 
-The applier runs once for an application: where it fails, or runs past its 60 seconds, the update
-fails at `application`. An install, laying an instruction and verifying each have up to 3
-attempts of 60 seconds. Where the request's deadline passes over an open application or verification, or an
-application's 60 seconds pass while its process runs, the reply names that stage and the runtime
-stops no process, so the target can still change behind the reply. A rerun of the example in the
+Each run of the applier or the verifier is one attempt of up to 60 seconds, with a heartbeat
+each second and a heartbeat timeout of 3 seconds, and the engine retries none of them: the
+update counts up to 3 attempts of an install, of an application and of a read under each
+authority version, a read's behind the latest application; these are working values. Laying an
+instruction and replying each have up to 3 attempts of 60 seconds. An attempt that ends with
+no report of its run, past its bound, behind a missed heartbeat, never started, or left open at
+a transfer or the update's end, ends `unknown`, and its later report counts for nothing. Behind
+an application that failed or ended `unknown`, the next action on the target is the
+verifier's read: a read that finds the change present completes the update with no second
+application, one that finds it absent alone lets a further application start, and one that
+finds neither is read again. Where the update ends, at the request's deadline or otherwise, with
+no such read behind the latest application, over an action that is open or an application of
+unknown end, the update closes: it takes the next authority version, which no name holds,
+installs it at the target, which then refuses every action under an earlier version, reads the
+target and replies, the install and the read each in one attempt inside 5 seconds, a working
+value. A result that failed at `application` or `verification` states `effect`: `applied` or
+`absent` with the evidence of the read that found it so, or `unread` with no evidence where
+the close's install or read did not end inside its bound or no read found either; a result
+that reads `unread` says nothing of the target. A change found behind the deadline leaves the
+result `failed`, with `applied`. The runtime stops no process: a run that outlives its attempt
+keeps running, and the target refuses it once a later version is installed. A
+rerun of the example in the
 same namespace takes a new id in `request.json`, in the instruction's path that the script waits
 for and in the `answer` command: `request` refuses an id whose `runs/<id>` stands beside the
 result.
@@ -130,9 +149,11 @@ application starts under the version; behind its return the duty is `held` and t
 instruction is laid, or, where the version moved meanwhile, the present version's install runs.
 An application that is open when the duty moves is left to run: its entry in the record ends
 `unknown` and stays so, its files stand in its own attempt directory, and the next holder is
-assigned anew and answers under the new version. An install whose attempts are spent leaves the
-duty `moving` until the request's deadline fails the update. A refusal at the target ends its
-entry `refused` and is never retried; one under the present version fails its stage.
+assigned anew and answers under the new version; behind the install's return the verifier
+reads the target ahead of any application under that version. An install whose attempts are
+spent leaves the duty `moving` until the request's deadline fails the update. A refusal at the
+target ends its entry `refused` and is never retried; one under the present version fails its
+stage.
 
 The example's applier keeps, beside `dashboard.md`, one file `<id>.authority` for each request
 id, which holds the highest version it admitted for that request, and takes an exclusive `flock`
@@ -168,11 +189,14 @@ events:
   it.
 - `state`: `held` while a stage is open under the first version or one whose install returned,
   `moving` while the
-  install of the present version has not returned, `closed` once the result is fixed.
-- `holder`: who holds the duty: the owner, and the holder of each later version.
+  install of the present version has not returned, `closing` while the update's close installs
+  its version and reads the target, `closed` once the result is fixed.
+- `holder`: who holds the duty: the owner, and the holder of each later version; no name holds
+  the close's version.
 - `authority_version`: the duty's authority version, 1 at the acceptance.
-- `versions`: each version with its holder, its cause (`accepted`, `transfer` or `deadline`),
-  when the record took it and, for each version but the first, when its install returned.
+- `versions`: each version with its holder, its cause (`accepted`, `transfer`, `deadline` or
+  `close`), when the record took it and, for each version but the first, when its install
+  returned.
 - `successor`: whom the duty's deadline hands the duty to.
 - `target_revision`: the target's revision as the latest verification read it.
 - `open`: what the update waits for: its timers with their due moments, the laying of an
@@ -182,10 +206,11 @@ events:
   laid.
 - `answers`: each answer the update read: the name and the version it named where it named
   them, when, and `counted`, or `refused` with the reason.
-- `actions`: each install, application and verification the workflow starts, one activity with
-  the engine's retries inside it: its number, `install`, `apply` or `verify`, its holder and
-  version, its start and end, `open`, `completed`, `failed`, `refused`, or `unknown` where the
-  duty moved while it was open, its evidence and, on a verification, the revision.
+- `actions`: each install, application and read of the verifier the workflow starts, each one
+  attempt: its number, `install`, `apply` or `verify`, its holder and version, its start and
+  end, `open`, `completed`, `failed`, `refused`, or `unknown` with the `reason` no report of its
+  run came, its evidence, `found` with what a read found of the change and, on an application,
+  what a read behind it found, and, on a read, the revision.
 - `result`: the result as the reply wrote it.
 
 ## What the runtime owns

@@ -4,7 +4,7 @@
 //! the events of one workflow task in their one written order, and [`Record::read_out`] writes a
 //! record whole as one JSON object.
 //!
-//! The rules are the parent specification's D2 and D3. A duty has an authority version, 1 at the
+//! The rules are the parent specification's D2 to D6. A duty has an authority version, 1 at the
 //! acceptance, and a holder; a transfer that expects the present version raises it by one and
 //! names the holder, and the duty's deadline hands the duty to the successor by the same step,
 //! once. A task reads in this order: the request's deadline and a handoff that is due, both by
@@ -12,18 +12,27 @@
 //! record keeps open; an end of an action the record no longer names counts for nothing. An
 //! answer counts where the assignment is open, it is in the holder's name, and it names the
 //! present version, or names none while that version is the first its name holds; any other
-//! answer changes nothing beyond its own entry. A stage fails where its activity fails or the
-//! request's deadline comes over it; one result is fixed once, and one reply writes it.
+//! answer changes nothing beyond its own entry.
 //!
-//! The target admits by version (the parent's D4): a version a transfer or the handoff takes is
-//! installed at the target by the applier's command ahead of anything else under it. Until that
-//! install has returned the duty is moving: no instruction is laid, no answer counts and nothing
-//! else starts under the version, and an install's return makes the duty held under it where it
-//! is still the record's version. An application or an install that is open when the duty moves
-//! is left to run, its entry ends `unknown`, and its later end counts for nothing; the duty's
-//! next holder is assigned anew. A refusal at the target ends its entry `refused` and is never
-//! retried; one under the present version fails its stage, and an install whose attempts are
-//! spent leaves the duty moving until the request's deadline fails it.
+//! The target admits by version (D4): a version a transfer or the handoff takes is installed at
+//! the target by the applier's command ahead of anything else under it. Until that install has
+//! returned the duty is moving: no instruction is laid, no answer counts and nothing else
+//! starts under the version. A refusal at the target ends its entry `refused` and is never
+//! retried; one under the present version fails its stage.
+//!
+//! Each install, application and read of the verifier is one entry of the record, one engine
+//! attempt, and the record counts them (D5): [`ATTEMPTS`] of each kind under a version, a read
+//! counted behind the latest application. An entry ends once: `completed`, `refused` or
+//! `failed` by the runner's report, or `unknown` where no report came, its bound passed, its
+//! heartbeat missed, or the duty moved or ended while it was open; a later end counts for
+//! nothing. Behind an application that ended `failed` or `unknown`, the next action on the
+//! target, once no install is due, is a read: one that states the change present completes the
+//! update, one that states it absent alone lets a further application start, and an
+//! inconclusive one is read again. A duty that ends with no read that stated the change behind
+//! its latest application, over an action that is open or an application of unknown end, is
+//! closing: the next version with no holder, its install, then a read, each in one attempt,
+//! fix the result. A result that failed at the application or the verification states the
+//! effect the read gave, or `unread` (D6).
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -32,35 +41,60 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use super::format::{check_id, rfc3339, VERSION};
 use super::request::{APPLY, INSTALL, VERIFY};
-use super::{Request, RequestFile, Stage, UpdateResult};
+use super::{Effect, Request, RequestFile, Stage, UpdateResult};
 
-/// How an update ended: the verifier's evidence, or the failed stage with the evidence that the
-/// verifier's last attempt reported, where it reported one.
-pub type Ended = Result<PathBuf, (Stage, Option<PathBuf>)>;
+/// How an update ended: the evidence of the verifier's read that completed it, or the failed
+/// stage with what the result states of the target, which a failed assignment leaves out.
+pub type Ended = Result<PathBuf, (Stage, Option<Stated>)>;
 
 /// The authority version a duty takes at its acceptance.
 const FIRST: u64 = 1;
 
-/// How an install or an application ended, by the runner's report alone: status 0 with evidence,
-/// a refusal at the target (status 3 with evidence), or any other end, with the evidence it
-/// wrote where it wrote one.
+/// A working value: how many attempts an install, an application and a read each take under
+/// one version; a read counts behind the latest application.
+pub const ATTEMPTS: usize = 3;
+
+/// What a failed result states of the target: the change applied or absent, with the evidence
+/// of the read that stated it, or unread.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Stated {
+    Applied(PathBuf),
+    Absent(PathBuf),
+    Unread,
+}
+
+impl Stated {
+    /// The effect as a result file names it, with the evidence it names.
+    pub fn split(self) -> (Effect, Option<PathBuf>) {
+        match self {
+            Stated::Applied(evidence) => (Effect::Applied, Some(evidence)),
+            Stated::Absent(evidence) => (Effect::Absent, Some(evidence)),
+            Stated::Unread => (Effect::Unread, None),
+        }
+    }
+}
+
+/// How an install or an application ended: by the runner's report, status 0 with evidence, a
+/// refusal at the target (status 3 with evidence), or any other end, with the evidence it wrote
+/// where it wrote one; or with no report of the runner, for the reason given.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Acted {
     Completed(PathBuf),
     Refused(PathBuf),
     Failed(Option<PathBuf>),
+    Unknown(String),
 }
 
-impl Acted {
-    /// The outcome of the action's entry, with its evidence.
-    fn entry(&self) -> (&'static str, Option<PathBuf>) {
-        match self {
-            Acted::Completed(evidence) => ("completed", Some(evidence.clone())),
-            Acted::Refused(evidence) => ("refused", Some(evidence.clone())),
-            Acted::Failed(evidence) => ("failed", evidence.clone()),
-        }
-    }
+/// How a read of the verifier ended: it passed, with what its evidence states; it failed, with
+/// what its evidence states where it wrote evidence; or no report of the runner came, for the
+/// reason given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Read {
+    Passed(Reading),
+    Failed(Option<Reading>),
+    Unknown(String),
 }
 
 /// What the verifier's evidence states: the target's revision, in a list item
@@ -71,6 +105,19 @@ pub struct Reading {
     pub evidence: PathBuf,
     pub revision: Option<String>,
     pub found: Option<String>,
+}
+
+impl Read {
+    /// What the read states of the change: `present` where it passed and its evidence says so,
+    /// `absent` where it failed and its evidence says so, and nothing where it is inconclusive:
+    /// another status, no evidence, no such statement, or no report.
+    fn states(&self) -> Option<&'static str> {
+        match self {
+            Read::Passed(read) if read.found.as_deref() == Some("present") => Some("present"),
+            Read::Failed(Some(read)) if read.found.as_deref() == Some("absent") => Some("absent"),
+            _ => None,
+        }
+    }
 }
 
 /// The deadline a timer serves.
@@ -101,13 +148,12 @@ pub enum Event {
         version: u64,
         ok: bool,
     },
-    /// The install of this version ended.
-    Installed { version: u64, ended: Acted },
-    /// The application under this version ended.
-    Applied { version: u64, ended: Acted },
-    /// The verification ended: it passed with what its evidence states, or its attempts are
-    /// spent, with what the last one's evidence states where it wrote one.
-    Verified(Result<Reading, Option<Reading>>),
+    /// The install of the entry `number` ended.
+    Installed { number: usize, ended: Acted },
+    /// The application of the entry `number` ended.
+    Applied { number: usize, ended: Acted },
+    /// The read of the entry `number` ended.
+    Verified { number: usize, ended: Read },
     /// The reply ended: the result is written, or the reply's attempts are spent.
     Replied { ok: bool },
     /// The timer of this deadline fired. It wakes the workflow and decides nothing: a deadline
@@ -142,30 +188,31 @@ impl Event {
     }
 }
 
-/// What a record keeps open, which [`open`] names. A driver starts each once.
+/// What a record keeps open, which [`open`] names. A driver starts each once: an install, an
+/// application and a read name their entry's number, so each attempt is one of its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Open {
     /// The timer of `deadline`, due at `due`.
-    Timer {
-        deadline: Deadline,
-        due: SystemTime,
-    },
+    Timer { deadline: Deadline, due: SystemTime },
     /// Lay the instruction of this name under this version.
-    Lay {
-        name: String,
-        version: u64,
-    },
+    Lay { name: String, version: u64 },
     /// An answer is awaited: the one in the holder's name. It starts nothing.
     Answer,
-    /// Install this version at the target.
+    /// Install this version at the target; a close's install runs inside the close's bound.
     Install {
+        number: usize,
         version: u64,
+        closing: bool,
     },
     /// Apply the change under this version.
-    Apply {
+    Apply { number: usize, version: u64 },
+    /// Read the target by the verifier, under this version; a close's read runs inside the
+    /// close's bound.
+    Verify {
+        number: usize,
         version: u64,
+        closing: bool,
     },
-    Verify,
     /// Write the one result.
     Reply {
         answered_by: Option<String>,
@@ -183,6 +230,10 @@ enum Opened {
     },
     Application,
     Verification,
+    /// The duty ended at this stage with no read that stated the change behind its latest
+    /// application, over an action open or an application of unknown end: the close installs
+    /// the next version, which no name holds, then reads, and the read fixes the result.
+    Closing(Stage),
 }
 
 impl Opened {
@@ -191,6 +242,7 @@ impl Opened {
             Opened::Assignment { .. } => Stage::Assignment,
             Opened::Application => Stage::Application,
             Opened::Verification => Stage::Verification,
+            Opened::Closing(stage) => *stage,
         }
     }
 }
@@ -205,12 +257,13 @@ impl Serialize for Moment {
     }
 }
 
-/// An authority version: its holder, why the record took it and when, and when its install
-/// returned; the first version takes no install.
+/// An authority version: its holder, which the close's version leaves out, why the record took
+/// it and when, and when its install returned; the first version takes no install.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct Version {
     version: u64,
-    holder: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    holder: Option<String>,
     cause: &'static str,
     at: Moment,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -240,24 +293,34 @@ struct Answer {
     reason: Option<String>,
 }
 
-/// An install, an application or a verification the record opened, which the driver starts as
-/// one activity with the engine's retries inside it; its `outcome` reads `open`, `completed`,
-/// `failed`, `refused`, or `unknown` where the duty moved while it was open.
+/// An install, an application or a read the record opened, which the driver starts as one
+/// engine attempt. Its `outcome` reads `open`, `completed`, `failed`, `refused`, or `unknown`,
+/// with the `reason` no report came; `found` states what a read stated of the change and, on an
+/// application, what the read behind it found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct Action {
     number: usize,
     kind: &'static str,
-    holder: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    holder: Option<String>,
     version: u64,
     started_at: Moment,
     #[serde(skip_serializing_if = "Option::is_none")]
     ended_at: Option<Moment>,
     outcome: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     evidence: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    found: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     revision: Option<String>,
 }
+
+/// Why an entry that was open ends `unknown` by the record's own step.
+const MOVED: &str = "the duty moved while it was open";
+const ENDED: &str = "the duty ended while it was open";
 
 /// The record of one update: the whole state of its control. It changes by [`transition`]
 /// alone. Each moment in it other than `accepted_at` is the workflow's time at the task that
@@ -268,15 +331,15 @@ pub struct Record {
     request: Request,
     /// The workflow's start time as the engine recorded it; both deadlines count from it.
     accepted_at: SystemTime,
-    /// The duty's holder: the holder of the version that stands.
-    holder: String,
+    /// The duty's holder: the holder of the version that stands; none under the close's.
+    holder: Option<String>,
     /// Each authority version in the order the record took them; the last one stands.
     versions: Vec<Version>,
     /// Whom the duty's deadline hands the duty to.
     successor: String,
     /// Whether the first task at or behind the duty's deadline over an open stage has read it.
     duty_read: bool,
-    /// The name whose answer counted, once one did.
+    /// The name whose answer counted last, once one did.
     answered_by: Option<String>,
     /// The stage that is open; none once the result is fixed.
     opened: Option<Opened>,
@@ -286,7 +349,7 @@ pub struct Record {
     instructions: Vec<Instruction>,
     /// Each answer read, in the order of their reading.
     answers: Vec<Answer>,
-    /// Each install, application and verification opened, in order.
+    /// Each install, application and read opened, in order; at most one is open at a time.
     actions: Vec<Action>,
     /// The result, once it is fixed.
     result: Option<Ended>,
@@ -300,10 +363,10 @@ impl Record {
     pub fn accept(request: Request, accepted_at: SystemTime) -> Record {
         let owner = request.owner().to_owned();
         Record {
-            holder: owner.clone(),
+            holder: Some(owner.clone()),
             versions: vec![Version {
                 version: FIRST,
-                holder: owner.clone(),
+                holder: Some(owner),
                 cause: "accepted",
                 at: Moment(accepted_at),
                 installed_at: None,
@@ -331,16 +394,17 @@ impl Record {
         self.accepted_at
     }
 
+    /// The name whose answer counted last, once one did.
     pub fn answered_by(&self) -> Option<&str> {
         self.answered_by.as_deref()
     }
 
-    /// Who holds the duty.
-    pub fn holder(&self) -> &str {
-        &self.holder
+    /// Who holds the duty; nobody under the close's version.
+    pub fn holder(&self) -> Option<&str> {
+        self.holder.as_deref()
     }
 
-    /// The stage that is open; none once the result is fixed.
+    /// The stage that is open, or at which a closing duty ended; none once the result is fixed.
     pub fn stage(&self) -> Option<Stage> {
         self.opened.as_ref().map(Opened::stage)
     }
@@ -370,10 +434,11 @@ impl Record {
             accepted_at: Moment(self.accepted_at),
             state: match self.opened {
                 None => "closed",
+                Some(Opened::Closing(_)) => "closing",
                 Some(_) if self.moving() => "moving",
                 Some(_) => "held",
             },
-            holder: &self.holder,
+            holder: self.holder.as_deref(),
             authority_version: self.version(),
             versions: &self.versions,
             successor: &self.successor,
@@ -410,6 +475,7 @@ impl Record {
             name: name.map(str::to_owned),
             evidence,
         };
+        let runs = |stage| Some(self.request.runs().join(stage));
         match action {
             Open::Timer { deadline, due } => Opening {
                 deadline: Some(*deadline),
@@ -419,10 +485,10 @@ impl Record {
             Open::Lay { name, .. } => {
                 named("lay", Some(name), Some(self.request.instruction(name)))
             }
-            Open::Answer => named("answer", Some(&self.holder), None),
-            Open::Install { .. } => named("install", None, Some(self.request.runs().join(INSTALL))),
-            Open::Apply { .. } => named("apply", None, Some(self.request.runs().join(APPLY))),
-            Open::Verify => named("verify", None, Some(self.request.runs().join(VERIFY))),
+            Open::Answer => named("answer", self.holder.as_deref(), None),
+            Open::Install { .. } => named("install", None, runs(INSTALL)),
+            Open::Apply { .. } => named("apply", None, runs(APPLY)),
+            Open::Verify { .. } => named("verify", None, runs(VERIFY)),
             Open::Reply { .. } => named("reply", None, Some(self.request.result().to_owned())),
         }
     }
@@ -432,18 +498,62 @@ impl Record {
         self.versions.last().map_or(FIRST, |v| v.version)
     }
 
-    /// Whether the duty is moving: a transfer or the handoff took the present version, and its
-    /// install has not returned.
+    /// Whether the present version waits for its install: a transfer, the handoff or the close
+    /// took it, and its install has not returned.
     fn moving(&self) -> bool {
         let version = self.versions.last();
         version.is_some_and(|v| v.version > FIRST && v.installed_at.is_none())
     }
 
-    /// The present version, where its install is open.
-    fn installing(&self) -> Option<u64> {
+    /// The entry that is open, where one is.
+    fn open_entry(&self) -> Option<&Action> {
+        self.actions.iter().find(|a| a.outcome == "open")
+    }
+
+    /// The latest application, where one started.
+    fn latest_apply(&self) -> Option<&Action> {
+        self.actions.iter().rev().find(|a| a.kind == "apply")
+    }
+
+    /// The latest read behind the latest application that stated the change present or
+    /// absent. A read opens only once no other action is open, so each read behind an
+    /// application's entry started behind its end.
+    fn statement(&self) -> Option<&Action> {
+        let behind = self.latest_apply()?.number;
+        let after = self.actions.iter().rev().take_while(|a| a.number > behind);
+        after
+            .filter(|a| a.kind == "verify")
+            .find(|a| a.found.is_some())
+    }
+
+    /// Whether a read is due: the latest application ended `failed` or `unknown`, and no read
+    /// behind it stated the change.
+    fn read_due(&self) -> bool {
+        let uncertain = |a: &Action| matches!(a.outcome, "failed" | "unknown");
+        self.latest_apply().is_some_and(uncertain) && self.statement().is_none()
+    }
+
+    /// How many entries of `kind` the present version opened, a read counted behind the latest
+    /// application.
+    fn count(&self, kind: &str) -> usize {
         let version = self.version();
-        let open = |a: &&Action| a.kind == "install" && a.outcome == "open" && a.version == version;
-        self.actions.iter().find(open).map(|action| action.version)
+        let behind = match kind {
+            "verify" => self.latest_apply().map_or(0, |a| a.number),
+            _ => 0,
+        };
+        let counted = |a: &&Action| a.kind == kind && a.version == version && a.number > behind;
+        self.actions.iter().filter(counted).count()
+    }
+
+    /// What the result states of the target: the effect that the read behind the latest
+    /// application stated, with its evidence, or unread.
+    fn stated(&self) -> Stated {
+        let read = self.statement();
+        match read.map(|a| (a.found, a.evidence.clone())) {
+            Some((Some("present"), Some(evidence))) => Stated::Applied(evidence),
+            Some((Some("absent"), Some(evidence))) => Stated::Absent(evidence),
+            _ => Stated::Unread,
+        }
     }
 
     /// The due moment of `deadline`: the acceptance plus the request's whole seconds.
@@ -455,54 +565,61 @@ impl Record {
         self.accepted_at + Duration::from_secs(seconds)
     }
 
+    /// Whether a stage is open and the duty is not closing.
+    fn running(&self) -> bool {
+        matches!(
+            self.opened,
+            Some(Opened::Assignment { .. } | Opened::Application | Opened::Verification)
+        )
+    }
+
     /// Reads the deadlines that the task's time `at` reaches, in D2's order: the request's
-    /// deadline ends the open stage, and the duty's, read once by the first task at or behind it,
+    /// deadline ends the duty, and the duty's, read once by the first task at or behind it,
     /// hands the duty to the successor where that task finds the assignment open and another
     /// holder than the successor. So an application that a transfer behind the duty's deadline
     /// gives way to meets no handoff. A second reading at the same time changes nothing.
     fn reckon(&mut self, at: SystemTime) {
-        if self.opened.is_some() && at >= self.due(Deadline::Request) {
-            self.close(Err(None), at);
+        if self.running() && at >= self.due(Deadline::Request) {
+            self.fail(at);
         }
-        if self.opened.is_some() && !self.duty_read && at >= self.due(Deadline::Duty) {
+        if self.running() && !self.duty_read && at >= self.due(Deadline::Duty) {
             self.duty_read = true;
             let assigning = matches!(self.opened, Some(Opened::Assignment { .. }));
-            if assigning && self.holder != self.successor {
+            if assigning && self.holder.as_deref() != Some(&self.successor) {
                 self.raise(self.successor.clone(), "deadline", at);
             }
         }
     }
 
-    /// Takes the next version at `at` for `to` by `cause`, and opens its install. An install or an
-    /// application that is open is left to run and its entry ends `unknown`; an open application
-    /// gives way to an assignment of `to`, and an open assignment waits for the instruction of
-    /// `to`. An open verification goes on under its own version, since it changes nothing.
+    /// Takes the next version at `at` for `to` by `cause`, with its install open: an open
+    /// application gives way to an assignment of `to`, an open assignment waits for the
+    /// instruction of `to`, and an open verification reads again once the install returned.
     fn raise(&mut self, to: String, cause: &'static str, at: SystemTime) {
-        for action in &mut self.actions {
-            if action.outcome == "open" && matches!(action.kind, "install" | "apply") {
-                action.ended_at = Some(Moment(at));
-                action.outcome = "unknown";
-            }
-        }
-        self.versions.push(Version {
-            version: self.version() + 1,
-            holder: to.clone(),
-            cause,
-            at: Moment(at),
-            installed_at: None,
-        });
         match self.opened {
             Some(Opened::Application) => {
                 self.ends.push((Stage::Application, at));
-                self.answered_by = None;
                 self.opened = Some(Opened::Assignment { laid: false });
             }
             Some(Opened::Assignment { .. }) => {
                 self.opened = Some(Opened::Assignment { laid: false })
             }
-            Some(Opened::Verification) | None => {}
+            _ => {}
         }
-        self.holder = to;
+        self.take(Some(to), cause, at);
+    }
+
+    /// Takes the next version at `at` for `holder`, nobody for the close's, by `cause`, and opens
+    /// its install. An entry that is open is left to run, and ends `unknown`.
+    fn take(&mut self, holder: Option<String>, cause: &'static str, at: SystemTime) {
+        self.leave_open(MOVED, at);
+        self.versions.push(Version {
+            version: self.version() + 1,
+            holder: holder.clone(),
+            cause,
+            at: Moment(at),
+            installed_at: None,
+        });
+        self.holder = holder;
         self.open_action("install", at);
     }
 
@@ -521,18 +638,18 @@ impl Record {
     }
 
     /// Why the record as it stands refuses a transfer to `to` that expects `expect`, in one
-    /// line, or none where it takes it. A transfer's validator reads the record as the earlier
-    /// messages of its task left it, ahead of that task's deadlines; [`Record::transfer`] reads
-    /// it again behind them.
+    /// line, or none where it takes it: a closing duty is closed. A transfer's validator reads
+    /// the record as the earlier messages of its task left it, ahead of that task's deadlines;
+    /// [`Record::transfer`] reads it again behind them.
     pub fn refusal(&self, to: &str, expect: u64) -> Option<String> {
         let version = self.version();
-        if self.opened.is_none() {
+        if !self.running() {
             Some("the duty is closed".to_owned())
         } else if expect != version {
             Some(format!(
                 "expected version {expect}, the duty stands at version {version}"
             ))
-        } else if to == self.holder {
+        } else if Some(to) == self.holder.as_deref() {
             Some(format!("{to} holds the duty at version {version}"))
         } else {
             check_id("to", to).err().map(|refused| refused.to_string())
@@ -544,9 +661,14 @@ impl Record {
     /// with its reason and changes nothing else.
     fn judge(&mut self, name: Option<&str>, authority: Option<u64>, at: SystemTime) {
         let version = self.version();
-        let first = |name: &str| self.versions.iter().find(|v| v.holder == name);
+        let holder = self.holder.as_deref().unwrap_or_default();
+        let first = |name: &str| {
+            self.versions
+                .iter()
+                .find(|v| v.holder.as_deref() == Some(name))
+        };
         let reason = match (&self.opened, name, authority) {
-            (None, ..) => Some("the duty is closed".to_owned()),
+            (None | Some(Opened::Closing(_)), ..) => Some("the duty is closed".to_owned()),
             (_, None, _) => Some(
                 "the answer is no object with a string name and an optional whole-number authority"
                     .to_owned(),
@@ -554,8 +676,8 @@ impl Record {
             (Some(Opened::Assignment { .. }), Some(_), _) if self.moving() => Some(format!(
                 "the duty moves to version {version}, whose install has not returned"
             )),
-            (Some(Opened::Assignment { .. }), Some(name), _) if name != self.holder => {
-                Some(format!("the duty is {}'s", self.holder))
+            (Some(Opened::Assignment { .. }), Some(name), _) if name != holder => {
+                Some(format!("the duty is {holder}'s"))
             }
             (Some(Opened::Assignment { .. }), _, Some(named)) if named != version => Some(format!(
                 "the answer names version {named}, and the duty stands at version {version}"
@@ -573,7 +695,9 @@ impl Record {
         };
         if reason.is_none() {
             self.answered_by = name.map(str::to_owned);
-            self.pass(Opened::Application, "apply", at);
+            self.ends.push((Stage::Assignment, at));
+            self.opened = Some(Opened::Application);
+            self.advance(at);
         }
         self.answers.push(Answer {
             name: name.map(str::to_owned),
@@ -588,15 +712,7 @@ impl Record {
         });
     }
 
-    /// Ends the open stage at `at` and opens `next`, with its action of `kind` under the holder.
-    fn pass(&mut self, next: Opened, kind: &'static str, at: SystemTime) {
-        self.open_action(kind, at);
-        if let Some(opened) = self.opened.replace(next) {
-            self.ends.push((opened.stage(), at));
-        }
-    }
-
-    /// Opens an action of `kind` at `at` under the holder and the present version.
+    /// Opens an entry of `kind` at `at` under the holder and the present version.
     fn open_action(&mut self, kind: &'static str, at: SystemTime) {
         self.actions.push(Action {
             number: self.actions.len() + 1,
@@ -606,38 +722,194 @@ impl Record {
             started_at: Moment(at),
             ended_at: None,
             outcome: "open",
+            reason: None,
             evidence: None,
+            found: None,
             revision: None,
         });
     }
 
-    /// Ends the open action of `kind` at `at` with `outcome`, its evidence and its revision. At
-    /// most one action of each kind is open: a raise ends an open install or application, and an
-    /// open verification is the stage's own.
-    fn end(
-        &mut self,
-        kind: &str,
-        at: SystemTime,
-        outcome: &'static str,
-        evidence: Option<PathBuf>,
-        revision: Option<String>,
-    ) {
-        let open = |a: &&mut Action| a.kind == kind && a.outcome == "open";
-        if let Some(action) = self.actions.iter_mut().find(open) {
-            action.ended_at = Some(Moment(at));
-            action.outcome = outcome;
-            action.evidence = evidence;
-            action.revision = revision;
+    /// Ends at `at` the entry `number` of `kind` where it is open, and returns it for its end;
+    /// none where it ended already or is another, so its end counts for nothing.
+    fn ending(&mut self, number: usize, kind: &str, at: SystemTime) -> Option<&mut Action> {
+        let open = |a: &&mut Action| a.number == number && a.kind == kind && a.outcome == "open";
+        let action = self.actions.iter_mut().find(open)?;
+        action.ended_at = Some(Moment(at));
+        Some(action)
+    }
+
+    /// Ends each open entry at `at` as `unknown`, for `reason`: its process is left to run.
+    fn leave_open(&mut self, reason: &str, at: SystemTime) {
+        for action in &mut self.actions {
+            if action.outcome == "open" {
+                action.ended_at = Some(Moment(at));
+                action.outcome = "unknown";
+                action.reason = Some(reason.to_owned());
+            }
         }
     }
 
-    /// Ends the open stage at `at` and fixes the result: the verifier's evidence, or the stage's
-    /// failure with the evidence the verifier reported where it reported one.
-    fn close(&mut self, ended: Result<PathBuf, Option<PathBuf>>, at: SystemTime) {
+    /// Opens the next action on the target at `at` where none is open and the duty runs: the
+    /// install of the present version while it is due; else a read where one is due behind the
+    /// latest application; else in the application an application, and in the verification a
+    /// read. An action whose attempts under the version are spent opens no more: a spent install
+    /// leaves the duty moving to the request's deadline (D4), and a spent application or read
+    /// ends the duty.
+    fn advance(&mut self, at: SystemTime) {
+        let kind = match &self.opened {
+            _ if !self.running() || self.open_entry().is_some() => return,
+            _ if self.moving() => "install",
+            _ if self.read_due() => "verify",
+            Some(Opened::Application) => "apply",
+            Some(Opened::Verification) => "verify",
+            _ => return,
+        };
+        if self.count(kind) < ATTEMPTS {
+            self.open_action(kind, at);
+        } else if kind != "install" {
+            self.fail(at);
+        }
+    }
+
+    /// Ends the duty at `at` with a failure of the open stage, the application where one
+    /// started under an open assignment. A failed assignment is the result at once. Else, where
+    /// no read behind the latest application stated the change and an action is open or an
+    /// application ended `unknown`, the duty closes: the next version with no holder takes its
+    /// install, and the close's read fixes the result (E2). Else the result states what that
+    /// read stated, or unread.
+    fn fail(&mut self, at: SystemTime) {
+        let stage = match &self.opened {
+            Some(Opened::Assignment { .. }) if self.latest_apply().is_some() => Stage::Application,
+            Some(opened) if self.running() => opened.stage(),
+            _ => return,
+        };
+        let unknown = |a: &Action| a.kind == "apply" && a.outcome == "unknown";
+        let uncertain = self.open_entry().is_some() || self.actions.iter().any(unknown);
+        if stage == Stage::Assignment {
+            self.fix(Err((stage, None)), at);
+        } else if self.statement().is_none() && uncertain {
+            if let Some(opened) = self.opened.replace(Opened::Closing(stage)) {
+                self.ends.push((opened.stage(), at));
+            }
+            self.leave_open(ENDED, at);
+            self.take(None, "close", at);
+        } else {
+            let stated = self.stated();
+            self.fix(Err((stage, Some(stated))), at);
+        }
+    }
+
+    /// Fixes the result at `at` and ends the stage that is open, where the duty was not closing;
+    /// an entry still open ends `unknown`.
+    fn fix(&mut self, ended: Ended, at: SystemTime) {
         if let Some(opened) = self.opened.take() {
-            let stage = opened.stage();
-            self.ends.push((stage, at));
-            self.result = Some(ended.map_err(|evidence| (stage, evidence)));
+            if !matches!(opened, Opened::Closing(_)) {
+                self.ends.push((opened.stage(), at));
+            }
+            self.leave_open(ENDED, at);
+            self.result = Some(ended);
+        }
+    }
+
+    /// Fixes the result of a closing duty at `at`, failed at its stage with `stated`.
+    fn closed(&mut self, stated: Stated, at: SystemTime) {
+        if let Some(Opened::Closing(stage)) = self.opened {
+            self.fix(Err((stage, Some(stated))), at);
+        }
+    }
+
+    /// Reads the end of the install `number` at `at`: a return makes the duty held under its
+    /// version, and opens the close's read in a close; a refusal fails the stage; any other end
+    /// is retried while its attempts allow, and leaves a close unread.
+    fn installed(&mut self, number: usize, ended: &Acted, at: SystemTime) {
+        let Some(entry) = self.ending(number, "install", at) else {
+            return;
+        };
+        (entry.outcome, entry.evidence, entry.reason) = ended.entry();
+        let closing = matches!(self.opened, Some(Opened::Closing(_)));
+        match ended {
+            Acted::Completed(_) => {
+                if let Some(installed) = self.versions.last_mut() {
+                    installed.installed_at = Some(Moment(at));
+                }
+                if closing {
+                    self.open_action("verify", at);
+                }
+            }
+            _ if closing => self.closed(Stated::Unread, at),
+            Acted::Refused(_) => self.fail(at),
+            _ => {}
+        }
+        self.advance(at);
+    }
+
+    /// Reads the end of the application `number` at `at`: a pass opens the verification, a
+    /// refusal fails the stage, and any other end leaves a read due (E1).
+    fn applied(&mut self, number: usize, ended: &Acted, at: SystemTime) {
+        let Some(entry) = self.ending(number, "apply", at) else {
+            return;
+        };
+        (entry.outcome, entry.evidence, entry.reason) = ended.entry();
+        match ended {
+            Acted::Completed(_) => {
+                self.ends.push((Stage::Application, at));
+                self.opened = Some(Opened::Verification);
+            }
+            Acted::Refused(_) => self.fail(at),
+            _ => {}
+        }
+        self.advance(at);
+    }
+
+    /// Reads the end of the read `number` at `at`, and enters what it stated on the latest
+    /// application. A close's read fixes the result. A passed verification, or a read that
+    /// states the change present, completes the update; any other read lets the next action
+    /// start, a further application behind one that states the change absent alone.
+    fn verified(&mut self, number: usize, ended: &Read, at: SystemTime) {
+        let found = ended.states();
+        let Some(entry) = self.ending(number, "verify", at) else {
+            return;
+        };
+        let read = match ended {
+            Read::Passed(read) => Some(read),
+            Read::Failed(read) => read.as_ref(),
+            Read::Unknown(_) => None,
+        };
+        entry.outcome = match ended {
+            Read::Passed(_) => "completed",
+            Read::Failed(_) => "failed",
+            Read::Unknown(_) => "unknown",
+        };
+        if let Read::Unknown(reason) = ended {
+            entry.reason = Some(reason.clone());
+        }
+        entry.evidence = read.map(|read| read.evidence.clone());
+        entry.revision = read.and_then(|read| read.revision.clone());
+        entry.found = found;
+        let applied = self.actions.iter_mut().rev().find(|a| a.kind == "apply");
+        if let Some(applied) = applied.filter(|_| found.is_some()) {
+            applied.found = found;
+        }
+        match (&self.opened, ended) {
+            (Some(Opened::Closing(_)), _) => self.closed(self.stated(), at),
+            (Some(opened), Read::Passed(read))
+                if *opened == Opened::Verification || found == Some("present") =>
+            {
+                self.fix(Ok(read.evidence.clone()), at)
+            }
+            _ => self.advance(at),
+        }
+    }
+}
+
+impl Acted {
+    /// The outcome of the action's entry, with its evidence and the reason an end is unknown.
+    fn entry(&self) -> (&'static str, Option<PathBuf>, Option<String>) {
+        match self {
+            Acted::Completed(evidence) => ("completed", Some(evidence.clone()), None),
+            Acted::Refused(evidence) => ("refused", Some(evidence.clone()), None),
+            Acted::Failed(evidence) => ("failed", evidence.clone(), None),
+            Acted::Unknown(reason) => ("unknown", None, Some(reason.clone())),
         }
     }
 }
@@ -649,7 +921,8 @@ struct ReadOut<'a> {
     request: &'a RequestFile,
     accepted_at: Moment,
     state: &'static str,
-    holder: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    holder: Option<&'a str>,
     authority_version: u64,
     versions: &'a [Version],
     successor: &'a str,
@@ -686,8 +959,7 @@ struct Opening {
 /// nothing else. A transfer that [`Record::refusal`] takes raises the version for its holder,
 /// and a refused one changes nothing. Any other event the record does not wait for leaves it
 /// equal: the end of a laying of another name or version than the one to lay, or one laid while
-/// the duty moves, the end of an install or an application under a former version, the end of a
-/// stage that is not open, a timer, a second reply's end.
+/// the duty moves, the end of an entry that is not open, a timer, a second reply's end.
 pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
     record.reckon(at);
     let opened = record.opened.clone();
@@ -697,7 +969,9 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
             let _ = record.transfer(to, *expect, at);
         }
         (Some(Opened::Assignment { laid: false }), Event::Laid { name, version, ok })
-            if *name == record.holder && *version == record.version() && !record.moving() =>
+            if record.holder.as_deref() == Some(name)
+                && *version == record.version()
+                && !record.moving() =>
         {
             if *ok {
                 record.instructions.push(Instruction {
@@ -708,45 +982,12 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
                 });
                 record.opened = Some(Opened::Assignment { laid: true });
             } else {
-                record.close(Err(None), at);
+                record.fail(at);
             }
         }
-        (Some(_), Event::Installed { version, ended }) if record.installing() == Some(*version) => {
-            let (outcome, evidence) = ended.entry();
-            record.end("install", at, outcome, evidence, None);
-            match ended {
-                Acted::Completed(_) => {
-                    if let Some(installed) = record.versions.last_mut() {
-                        installed.installed_at = Some(Moment(at));
-                    }
-                }
-                Acted::Refused(_) => record.close(Err(None), at),
-                Acted::Failed(_) => {}
-            }
-        }
-        (Some(Opened::Application), Event::Applied { version, ended })
-            if *version == record.version() =>
-        {
-            let (outcome, evidence) = ended.entry();
-            record.end("apply", at, outcome, evidence, None);
-            match ended {
-                Acted::Completed(_) => record.pass(Opened::Verification, "verify", at),
-                _ => record.close(Err(None), at),
-            }
-        }
-        (Some(Opened::Verification), Event::Verified(ended)) => {
-            let (evidence, revision) = match ended {
-                Ok(read) | Err(Some(read)) => (Some(read.evidence.clone()), read.revision.clone()),
-                Err(None) => (None, None),
-            };
-            let outcome = if ended.is_ok() { "completed" } else { "failed" };
-            record.end("verify", at, outcome, evidence.clone(), revision);
-            let ended = match evidence {
-                Some(evidence) if ended.is_ok() => Ok(evidence),
-                evidence => Err(evidence),
-            };
-            record.close(ended, at);
-        }
+        (_, Event::Installed { number, ended }) => record.installed(*number, ended, at),
+        (_, Event::Applied { number, ended }) => record.applied(*number, ended, at),
+        (_, Event::Verified { number, ended }) => record.verified(*number, ended, at),
         (None, Event::Replied { ok }) if record.result.is_some() && record.replied.is_none() => {
             record.replied = Some(*ok);
         }
@@ -755,13 +996,13 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
     record
 }
 
-/// What `record` keeps open, in the order a driver starts it: the request's timer while a stage
-/// is open; in the assignment, the duty's timer until a task reads the duty's deadline; the
-/// install of the present version while it is open; in the assignment of a duty that is held,
-/// the holder's laying under the present version while its instruction does not stand, and the
-/// awaited answer; the application or the verification; once the result is fixed, the reply
-/// alone until it ends; then nothing. A timer names a moment the task that named it has not
-/// reached.
+/// What `record` keeps open, in the order a driver starts it: while a stage is open and the
+/// duty does not close, the request's timer, and in the assignment the duty's timer until a
+/// task reads the duty's deadline; the open install, application or read; in the assignment of
+/// a duty that is held, the holder's laying under the present version while its instruction
+/// does not stand, and the awaited answer. A closing duty keeps its install or its read open
+/// alone; once the result is fixed, the reply alone until it ends; then nothing. A timer names
+/// a moment the task that named it has not reached.
 pub fn open(record: &Record) -> Vec<Open> {
     let Some(opened) = &record.opened else {
         return match (&record.result, record.replied) {
@@ -772,6 +1013,26 @@ pub fn open(record: &Record) -> Vec<Open> {
             _ => Vec::new(),
         };
     };
+    let closing = matches!(opened, Opened::Closing(_));
+    let action = record.open_entry().map(|a| {
+        let (number, version) = (a.number, a.version);
+        match a.kind {
+            "install" => Open::Install {
+                number,
+                version,
+                closing,
+            },
+            "apply" => Open::Apply { number, version },
+            _ => Open::Verify {
+                number,
+                version,
+                closing,
+            },
+        }
+    });
+    if closing {
+        return action.into_iter().collect();
+    }
     let timer = |deadline| Open::Timer {
         deadline,
         due: record.due(deadline),
@@ -780,22 +1041,15 @@ pub fn open(record: &Record) -> Vec<Open> {
     if matches!(opened, Opened::Assignment { .. }) && !record.duty_read {
         open.push(timer(Deadline::Duty));
     }
-    if let Some(version) = record.installing() {
-        open.push(Open::Install { version });
-    }
-    match opened {
-        Opened::Assignment { .. } if record.moving() => {}
-        Opened::Assignment { laid } => {
-            if !laid {
-                let (name, version) = (record.holder.clone(), record.version());
-                open.push(Open::Lay { name, version });
-            }
-            open.push(Open::Answer);
+    open.extend(action);
+    if let (Opened::Assignment { laid }, false, Some(name)) =
+        (opened, record.moving(), &record.holder)
+    {
+        if !laid {
+            let (name, version) = (name.clone(), record.version());
+            open.push(Open::Lay { name, version });
         }
-        Opened::Application => open.push(Open::Apply {
-            version: record.version(),
-        }),
-        Opened::Verification => open.push(Open::Verify),
+        open.push(Open::Answer);
     }
     open
 }

@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use factory_runtime::connection::Target;
 use factory_runtime::update::{FormatError, Outcome, Request, UpdateResult};
-use factory_runtime::workflow::{Activities, DashboardUpdate, Transfer, Transferred, TASK_QUEUE};
+use factory_runtime::workflow::{
+    Activities, DashboardUpdate, Transfer, Transferred, HEARTBEAT_INTERVAL, TASK_QUEUE,
+};
 use temporalio_client::errors::WorkflowUpdateError;
 use temporalio_client::tonic::Code;
 use temporalio_client::{
@@ -34,13 +36,15 @@ const USAGE: &str = "usage:
   factory-runtime transfer --request <id> --to <name> --expect <n>
   factory-runtime record --request <id> --out <file>
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names. Each
-command of the worker is split into words at blank space and started with no shell. The applier
-runs once for each application and up to 3 times for each install of a version, and the
-verifier up to 3 times, each run for up to 60 seconds; a run
-that outlives its 60 seconds keeps running, and the runtime stops no process. `transfer` ends at
-0 where the record took the next version and its holder, at 1 where the update refused it, and
-at 3 where no outcome came in 15 seconds. `record` writes the update's record as a worker
-returns it, and waits up to 15 seconds for one.";
+command of the worker is split into words at blank space and started with no shell. Each run of
+the applier or the verifier is one attempt of up to 60 seconds with a heartbeat each second and
+a heartbeat timeout of 3 seconds, and the update counts up to 3 runs of each under an authority
+version; a run that outlives its attempt keeps running, and the runtime stops no process. Behind
+an application whose end the update did not see, the verifier reads the target before anything
+else runs on it, so the applier runs again only behind a read that found the change absent.
+`transfer` ends at 0 where the record took the next version and its holder, at 1 where the
+update refused it, and at 3 where no outcome came in 15 seconds. `record` writes the update's
+record as a worker returns it, and waits up to 15 seconds for one.";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -92,6 +96,8 @@ async fn worker(apply: &str, verify: &str) -> Result<ExitCode, String> {
         .register_workflow::<DashboardUpdate>()
         .map_err(|e| format!("the workflow did not register: {e}"))?
         .register_activities(Activities::new(apply, verify))
+        // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
+        .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
         // A named build id: without one the SDK checksums the whole executable at each start.
         .deployment_options(WorkerDeploymentOptions::from_build_id(
             env!("CARGO_PKG_VERSION").to_owned(),
@@ -171,10 +177,12 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Outcome::Failed(stage) => {
+            let effect = result.effect.map(|e| format!(", effect {}", e.name()));
             println!(
-                "request {}: failed at {}; result {}",
+                "request {}: failed at {}{}; result {}",
                 result.id,
                 stage.name(),
+                effect.unwrap_or_default(),
                 path.display()
             );
             Ok(ExitCode::FAILURE)

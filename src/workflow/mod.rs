@@ -23,11 +23,14 @@
 //! compares again behind its own task's deadlines, and raises the version in the same step or
 //! refuses it by value.
 //!
-//! The application has one attempt: an attempt that timed out can still be running, so a timeout
-//! or an applier failure fails the application. An install, laying an instruction, verifying and
-//! replying have three attempts each: an install that runs twice stores one version, and a
-//! refusal is not retried. An action that the record no longer names is left to run, and its
-//! end counts for nothing.
+//! Install, apply and verify are actions on the target, and each runs as one engine attempt under
+//! the start-to-close bound and a heartbeat timeout, with no retry of the engine's: the record
+//! counts the attempts and opens each one as an entry of its own, which the driver starts by its
+//! number. The close's install and read each run inside the close's bound from their schedule, so
+//! one that never starts ends there too. Laying an instruction and replying are the workflow's
+//! own writes and keep three engine attempts each: a laying that runs twice lays one file, and
+//! a reply that runs twice writes one result. An action that the record no longer names is left
+//! to run, and its end counts for nothing.
 
 mod activities;
 
@@ -48,23 +51,30 @@ use temporalio_common::protos::temporal::api::common::v1::Payload;
 use temporalio_common::RetryPolicy;
 use temporalio_macros::{workflow, workflow_methods};
 use temporalio_sdk::{
-    ActivityExecutionError, ActivityOptions, ApplicationFailure, SyncWorkflowContext, TimerOptions,
-    WaitConditionOptions, WorkflowCancellationToken, WorkflowContext, WorkflowContextView,
-    WorkflowResult,
+    ActivityCloseTimeouts, ActivityExecutionError, ActivityOptions, ApplicationFailure,
+    SyncWorkflowContext, TimeoutType, TimerOptions, WaitConditionOptions,
+    WorkflowCancellationToken, WorkflowContext, WorkflowContextView, WorkflowResult,
 };
 
-use crate::update::record::{self, Acted, Event, Open, Record};
+use crate::update::record::{self, Acted, Event, Open, Read, Record};
 use crate::update::{Request, RequestFile};
 use activities::{Act, Assignment, Reply};
 
 /// The task queue on which the worker polls and the command starts the workflow.
 pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
 
-/// A working value: how long one attempt of an activity may run.
+/// A working value: how long one attempt of an activity may run from its start.
 const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
-/// `install`, `assign`, `verify`, and `reply` share this attempt limit.
-const ACTIVITY_ATTEMPTS: u32 = 3;
-const APPLY_ATTEMPTS: u32 = 1;
+/// A working value: how long an install, an application or a read may go with no heartbeat.
+const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
+/// A working value: how often an activity heartbeats while its process runs, and the longest
+/// the worker holds a heartbeat back; the worker takes it as its heartbeats' throttle.
+pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
+/// A working value: how long each step of the close, its install and its read, may take from
+/// its schedule.
+const CLOSE_STEP: Duration = Duration::from_secs(5);
+/// The engine's attempts of the workflow's own writes, `assign` and `reply`.
+const WRITE_ATTEMPTS: u32 = 3;
 
 /// One dashboard update. Its id is the request's.
 #[workflow]
@@ -195,7 +205,7 @@ impl DashboardUpdate {
         match record.transfer(&input.to, input.expect, at) {
             Ok(()) => Transferred::Accepted {
                 version: record.version(),
-                holder: record.holder().to_owned(),
+                holder: input.to,
             },
             Err(reason) => Transferred::Refused { reason },
         }
@@ -323,35 +333,45 @@ fn begin<'a>(
                 name: name.clone(),
                 version,
             };
-            let laid = ctx.execute_activity(Activities::assign, input, options(ACTIVITY_ATTEMPTS));
+            let laid = ctx.execute_activity(Activities::assign, input, writes());
             Box::pin(async move {
                 let ok = laid.await.is_ok();
                 Ok(Event::Laid { name, version, ok })
             })
         }
-        Open::Install { version } => {
+        Open::Install {
+            number,
+            version,
+            closing,
+        } => {
             let input = Act { file, version };
-            let installed =
-                ctx.execute_activity(Activities::install, input, options(ACTIVITY_ATTEMPTS));
+            let installed = ctx.execute_activity(Activities::install, input, acts(closing));
             Box::pin(async move {
                 let ended = acted(installed.await);
-                Ok(Event::Installed { version, ended })
+                Ok(Event::Installed { number, ended })
             })
         }
-        Open::Apply { version } => {
+        Open::Apply { number, version } => {
             let input = Act { file, version };
-            let applied = ctx.execute_activity(Activities::apply, input, options(APPLY_ATTEMPTS));
+            let applied = ctx.execute_activity(Activities::apply, input, acts(false));
             Box::pin(async move {
                 let ended = acted(applied.await);
-                Ok(Event::Applied { version, ended })
+                Ok(Event::Applied { number, ended })
             })
         }
-        Open::Verify => {
-            let verified =
-                ctx.execute_activity(Activities::verify, file, options(ACTIVITY_ATTEMPTS));
+        Open::Verify {
+            number, closing, ..
+        } => {
+            let verified = ctx.execute_activity(Activities::verify, file, acts(closing));
             Box::pin(async move {
-                let ended = verified.await.map_err(|e| reported(&e));
-                Ok(Event::Verified(ended))
+                let ended = match verified.await {
+                    Ok(reading) => Read::Passed(reading),
+                    Err(error) => match unreported(&error) {
+                        Some(reason) => Read::Unknown(reason),
+                        None => Read::Failed(reported(&error)),
+                    },
+                };
+                Ok(Event::Verified { number, ended })
             })
         }
         Open::Reply { answered_by, ended } => {
@@ -360,8 +380,7 @@ fn begin<'a>(
                 answered_by,
                 ended,
             };
-            let replied =
-                ctx.execute_activity(Activities::reply, reply, options(ACTIVITY_ATTEMPTS));
+            let replied = ctx.execute_activity(Activities::reply, reply, writes());
             Box::pin(async move {
                 replied.await?;
                 Ok(Event::Replied { ok: true })
@@ -371,17 +390,37 @@ fn begin<'a>(
     }
 }
 
-/// `acted` reads how an install or an application ended: its evidence, or what its final
-/// attempt's failure details carry, a failure with no evidence where they carry nothing.
+/// `acted` reads how an install or an application ended: its evidence, or what its attempt's
+/// failure details carry, a failure with no evidence where they carry nothing; an attempt that
+/// the engine ended with no report of the activity's ends `unknown`.
 fn acted(ended: Result<PathBuf, ActivityExecutionError>) -> Acted {
-    ended.map_or_else(
-        |error| reported(&error).unwrap_or(Acted::Failed(None)),
-        Acted::Completed,
-    )
+    match ended {
+        Ok(evidence) => Acted::Completed(evidence),
+        Err(error) => match unreported(&error) {
+            Some(reason) => Acted::Unknown(reason),
+            None => reported(&error).unwrap_or(Acted::Failed(None)),
+        },
+    }
 }
 
-/// `reported` reads what the final attempt's application failure details carry: how an install
-/// or an application ended, or what the verifier's evidence states.
+/// Why an attempt ended with no report of its activity, where it did: its bound passed, it
+/// missed its heartbeat or it never started, or the engine ended it otherwise. An application
+/// failure is the activity's own report.
+fn unreported(error: &ActivityExecutionError) -> Option<String> {
+    let reason = match error.cause() {
+        Some(IncomingError::Application(_)) => return None,
+        Some(IncomingError::Timeout(timeout)) => match timeout.timeout_type() {
+            TimeoutType::Heartbeat => "it missed its heartbeat",
+            TimeoutType::ScheduleToStart => "it never started",
+            _ => "it passed its bound",
+        },
+        _ => "the engine ended it with no report",
+    };
+    Some(reason.to_owned())
+}
+
+/// `reported` reads what the attempt's application failure details carry: how an install or an
+/// application ended, or what the verifier's evidence states.
 fn reported<T: DeserializeOwned + 'static>(error: &ActivityExecutionError) -> Option<T> {
     match error.cause()? {
         IncomingError::Application(failure) => failure.details::<T>().ok().flatten(),
@@ -389,8 +428,27 @@ fn reported<T: DeserializeOwned + 'static>(error: &ActivityExecutionError) -> Op
     }
 }
 
-fn options(attempts: u32) -> ActivityOptions {
+/// The options of the workflow's own writes: the engine retries them.
+fn writes() -> ActivityOptions {
     ActivityOptions::with_start_to_close_timeout(ACTIVITY_TIMEOUT)
-        .retry_policy(RetryPolicy::builder().maximum_attempts(attempts).build())
+        .retry_policy(
+            RetryPolicy::builder()
+                .maximum_attempts(WRITE_ATTEMPTS)
+                .build(),
+        )
+        .build()
+}
+
+/// The options of an action on the target: one engine attempt under the heartbeat timeout,
+/// inside the close's bound from its schedule in a close, else inside the start-to-close bound.
+fn acts(closing: bool) -> ActivityOptions {
+    let bound = if closing {
+        ActivityCloseTimeouts::ScheduleToClose(CLOSE_STEP)
+    } else {
+        ActivityCloseTimeouts::StartToClose(ACTIVITY_TIMEOUT)
+    };
+    ActivityOptions::with_close_timeouts(bound)
+        .heartbeat_timeout(HEARTBEAT_TIMEOUT)
+        .retry_policy(RetryPolicy::builder().maximum_attempts(1).build())
         .build()
 }

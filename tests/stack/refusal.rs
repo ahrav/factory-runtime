@@ -49,9 +49,11 @@ fn written_at(path: &Path) -> SystemTime {
 /// to `kai`. The record holds the late attempt `unknown` at once; `kai`'s instruction stands
 /// only behind the install's return, with the target holding version 2; the late attempt is
 /// refused at the target, with its evidence in its own attempt directory, leaves the dashboard
-/// as it was, and stays `unknown` behind its end; `kai`'s answer completes the update with the
-/// change once and one result. Rejects a version the target learns from the successor's first
-/// action, which admits the late write, and a late completion that is counted.
+/// as it was, and stays `unknown` behind its end; behind the install's return the target is
+/// read ahead of any application under version 2, and finds the change absent; `kai`'s answer
+/// completes the update with the change once and one result. Rejects a version the target
+/// learns from the successor's first action, which admits the late write, a late completion
+/// that is counted, and an application behind the late attempt with no read.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_former_holders_late_action_is_refused_at_the_target() {
@@ -90,7 +92,7 @@ async fn a_former_holders_late_action_is_refused_at_the_target() {
     assert_eq!(held["state"], "held");
     assert!(held["versions"][1]["installed_at"].is_string(), "{held}");
     let taken = [("apply", 1, "unknown"), ("install", 2, "completed")];
-    assert_eq!(actions(&held), taken);
+    assert!(actions(&held).starts_with(&taken), "{held}");
     let install = held["actions"][1]["evidence"]
         .as_str()
         .expect("the install's evidence");
@@ -119,12 +121,14 @@ async fn a_former_holders_late_action_is_refused_at_the_target() {
     assert_eq!(result.outcome, Outcome::Completed);
     assert_eq!(result.answered_by.as_deref(), Some("kai"));
     let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
-    let completed = [("apply", 2, "completed"), ("verify", 2, "completed")];
+    let read = ("verify", 2, "failed");
+    let completed = [read, ("apply", 2, "completed"), ("verify", 2, "completed")];
     assert_eq!(
         actions(&closed),
         [&taken[..], &completed].concat(),
-        "the late end counted"
+        "the late end counted, or no read came ahead of the application"
     );
+    assert_eq!(closed["actions"][0]["found"], "absent", "{closed}");
     assert!(case
         .path(&format!("runs/{id}/apply/attempt-2/evidence.md"))
         .is_file());
