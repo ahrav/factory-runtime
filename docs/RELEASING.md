@@ -17,6 +17,9 @@ A release holds, by path, at its tag:
 - the license, `LICENSE`;
 - its notes, `release/notes/v<version>.md`.
 
+`cargo test --locked --test release` holds that each file this list names by its path stands, the
+notes at the package's version among them.
+
 ## Two numbers
 
 - The package's version, in `Cargo.toml`, names a release: `<version>`, such as `0.1.0`, the tag
@@ -126,8 +129,9 @@ tag and no release.
 
 - The tag `v<version>` names the commit that the clean checkout's record names, as
   `git rev-parse 'v<version>^{commit}'` prints it; `git rev-parse v<version>` alone prints the id
-  of the annotated tag's own object.
-- At that commit, `cargo test --locked --test release` passes, and the files of "What a release
-  holds" stand.
+  of the annotated tag's own object. The record stands on the release's issue, which the notes
+  name under "Where the runs stand".
+- At that commit, `cargo test --locked --test release` passes: it holds the manifest and the
+  files of "What a release holds".
 - A tag is made once and never moved. A release that needs a change is a new release, with its
   own number, notes and tag.

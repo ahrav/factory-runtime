@@ -187,3 +187,39 @@ fn the_manifest_names_parts_that_stand_and_the_lock_file_at_its_sum() {
         faults.join("\n")
     );
 }
+
+/// The package's version, as the first `version` line of the tree's `Cargo.toml` states it.
+fn package_version(tree: &Path) -> String {
+    let text = fs::read_to_string(tree.join("Cargo.toml")).expect("Cargo.toml reads");
+    text.lines()
+        .find_map(|line| line.strip_prefix("version = \"")?.strip_suffix('"'))
+        .expect("Cargo.toml states the package's version")
+        .to_owned()
+}
+
+/// The files that a release holds by path, as `docs/RELEASING.md` lists them under "What a
+/// release holds", stand in the tree, the notes of the package's version among them: a cut that
+/// moves the version and leaves its notes unwritten fails here.
+#[test]
+fn the_files_of_a_release_stand_with_the_notes_of_the_packages_version() {
+    let tree = tree();
+    let notes = format!("release/notes/v{}.md", package_version(&tree));
+    let files = [
+        "README.md",
+        "docs/contract/v0.md",
+        "docs/RELEASING.md",
+        "docs/VERSIONS.md",
+        "check.sh",
+        MANIFEST,
+        "LICENSE",
+        notes.as_str(),
+    ];
+    let missing: Vec<&str> = files
+        .into_iter()
+        .filter(|file| !tree.join(file).is_file())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "a release holds these files, which do not stand: {missing:?}"
+    );
+}
