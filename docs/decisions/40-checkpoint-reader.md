@@ -14,15 +14,22 @@ states are left out (D3). It rebuilds the holder from the last version and the
 open stage from the entries, and beside the comparison it holds what the
 read-out writes back as read: `versions` to the first holding (the request's
 pair at the acceptance, or its address's resolution beside the successor) and
-then the next number by a transfer or the deadline, each instruction to a version
-its name holds, the duty's timer of an open assignment to whether a task read
-the duty's deadline, and each action's end moment to its outcome. A safe
+then the next number by a transfer to another name or by the deadline to the
+successor, each at a moment the other entries bear out; each instruction to a
+version its name held at its moment and to the request's file for that name;
+the counted answer to a version that stood at its moment; the actions to the
+counted answer and to each other; the duty's timer of an open assignment to
+whether a task read the duty's deadline; and each action's end moment to its
+outcome and its start. A checkpoint whose record names one file under two
+spellings is refused. A safe
 pause is one predicate, `record::safe_pause`: the record keeps open its timers
 and the awaited answer alone, and no action reads `open` (D4).
 `factory-runtime next --from <dir> [--at <time>]` checks the set, refuses a
 record outside a safe pause with the open item named, takes each deadline due
 at `--at` by the transition function, the request's first, and prints the
-lines `next: `, `revision: ` and `open: ` (D6); it calls no connection. The
+lines `next: `, `revision: ` and `open: ` (D6); it calls no connection, starts
+no runtime, reads the present moment behind the check of the set, and refuses
+a moment ahead of the last one the record states. The
 digest is SHA-256 by the crate `aws-lc-rs` 1.20.0, licensed
 `ISC AND (Apache-2.0 OR ISC)`, which the build compiled already behind the
 client's TLS, named by one line of `Cargo.toml` with its default features off;

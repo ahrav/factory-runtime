@@ -51,7 +51,11 @@
 //! yet laid, an application that reads `open`, and a closed duty with an entry that reads `open`
 //! are each refused at status 1 with that item named, and `--at` with no time behind it prints
 //! the usage at status 2. Rejects a reader that needs a connection, one that counts a deadline
-//! from its own start, and one that names an action over an unseen end.
+//! from its own start, and one that names an action over an unseen end. A duty behind a
+//! transfer prints its holder's answer under the version that stands, a transfer's laying is
+//! refused and a refused transfer changes nothing; `next` starts no runtime, reads the present
+//! moment behind the check of the set, and refuses a moment ahead of the last one the record
+//! states.
 
 mod common;
 
