@@ -140,7 +140,8 @@ cannot pass for one that holds. The case fails on the tree ahead of the ordered 
 Ahead of the ignored tests, `./check.sh` builds a second build of the runtime beside the head:
 the commit that `FACTORY_RUNTIME_REPLAY_BASE` names, else HEAD's merge base with
 `refs/remotes/origin/main` where that is not HEAD, else `HEAD^1`, the commit the head stands
-on. It builds that commit in one directory of its cache, `replay` under `FACTORY_RUNTIME_CACHE`,
+on; with the word `stack`, which runs no test, it builds none. It builds that commit in one
+directory of its cache, `replay` under `FACTORY_RUNTIME_CACHE`,
 under a lock that covers the lay, the build and the copy. The directory holds a target directory
 that the stage sets itself, the stage's own copy of the program, `factory-runtime`, and `id`, the
 record of the build that ended whole there: one line of the commit's id, the machine (`uname -m`)
@@ -296,9 +297,8 @@ passes over the earlier build with one line, and the case runs the head alone:
     check.sh: the two-build runs did not run: <the reason>
 
 The reasons: `the tree is the top level of no repository` and `HEAD has no first parent in this
-clone`. A host with no `git` fails the command at its three checks, ahead of the stage, since
-`cargo test` runs git for the test that the tree holds no Python and for the test of the commit
-hook; the stage's own check for `git` is a second guard, whose line reads `git is not on the
+clone`. A host with no `git` fails the command at its prerequisites, ahead of every build and of
+the stage; the stage's own check for `git` is a second guard, whose line reads `git is not on the
 PATH`, as a pass-over where the variable is unset and as a failure where it is set. The command
 fails where the variable names no commit, or is set where the tree is the top level of no
 repository; where the tree holds `.git` and git reads no repository there; where `flock` or

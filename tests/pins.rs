@@ -4,11 +4,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-#[allow(dead_code)]
 mod common;
 
-const STEP_2: &str = "# 2. The three checks.";
+const STEP_2: &str = "# 2. The prerequisites";
 const FILES: [&str; 4] = [
     "check.sh",
     "rust-toolchain.toml",

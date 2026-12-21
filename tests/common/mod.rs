@@ -1,4 +1,5 @@
 //! Support for the tests: temporary directories and the shipped example's files.
+#![allow(dead_code, reason = "each test crate uses a part of it")]
 
 use std::fs;
 use std::io::ErrorKind;
@@ -65,7 +66,6 @@ pub fn example(name: &str) -> PathBuf {
 /// `base` it is read for and whether it names a mount point there or below. `base` holds no byte
 /// that the list escapes. The directory is also named with two leading slashes, which the kernel
 /// writes as one.
-#[allow(dead_code)]
 pub fn mount_lists(base: &str) -> [(String, String, bool); 7] {
     const ROOT_MOUNT: &str = "22 1 259:1 / / rw,relatime shared:1 - ext4 /dev/root rw\n";
     assert!(!base.contains([' ', '\t', '\n', '\\']), "{base}");
