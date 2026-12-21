@@ -2045,13 +2045,19 @@ fn an_applier_behind_the_kill_of_the_locks_holder_makes_its_change() {
 /// Stand-ins for a compare and a store at once: `mv` marks `$HELD` and holds the install between
 /// its write of the new version and its rename until `$ARRIVED` stands or the clock reaches
 /// `$BOUND`, and ends at status 7 with no rename where `$ARRIVED` never stood, so a run with no
-/// contention fails (panel round 2, C60); `flock` marks `$ARRIVED` ahead of the real `flock`.
+/// contention fails (panel round 2, C60); then it holds the install until `$ENDED` stands or 1
+/// second has passed; `flock` marks `$ARRIVED` ahead of the real `flock`.
 const HOLD_STORE: &str = "#!/bin/sh
 : >\"$HELD\"
 while [ ! -e \"$ARRIVED\" ] && [ \"$(date +%s)\" -lt \"$BOUND\" ]; do
     sleep 0.05
 done
 [ -e \"$ARRIVED\" ] || exit 7
+i=0
+while [ ! -e \"$ENDED\" ] && [ $i -lt 20 ]; do
+    sleep 0.05
+    i=$((i + 1))
+done
 exec \"$REAL_MV\" \"$@\"
 ";
 const ARRIVE: &str = "#!/bin/sh
@@ -2061,9 +2067,10 @@ exec \"$REAL_FLOCK\" \"$@\"
 
 /// Group 3, a compare and a store at once: the install of version 2 is held between its write
 /// and its rename of the stored version until an application under version 1 has reached the
-/// lock. The install ends at status 0, and the application at status 3 with the dashboard's
-/// bytes as they were and version 2 stored. Rejects a compare or a store outside the lock: the
-/// application reads no version, stores 1 and appends its line.
+/// lock, which is the mark its stand-in waits for twice. The install ends at status 0, and the
+/// application at status 3 with the dashboard's bytes as they were and version 2 stored.
+/// Rejects a compare or a store outside the lock: the application reads no version, stores 1
+/// and appends its line.
 #[test]
 fn an_application_that_meets_an_install_at_the_lock_is_refused() {
     let (dir, request) = shipped_request();
@@ -2073,6 +2080,7 @@ fn an_application_that_meets_an_install_at_the_lock_is_refused() {
     let marks = [
         ("HELD", held.as_path()),
         ("ARRIVED", &arrived),
+        ("ENDED", &arrived),
         ("BOUND", Path::new(&bound)),
     ];
     let vars = [&marks[..], &[("REAL_MV", real_mv.as_path())]].concat();
@@ -2092,6 +2100,48 @@ fn an_application_that_meets_an_install_at_the_lock_is_refused() {
     assert_eq!(failure(ended).status.code(), Some(3));
     assert_eq!(dashboard(&dir), DASHBOARD);
     assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
+}
+
+/// Group 3, two installs at once: the install of version 3 is held between its write and its
+/// rename of the stored version until the install of version 2 has reached the lock, and from
+/// there until that install has ended, or for the case's one made delay of 1 second where the
+/// lock keeps it out. The install of version 3 ends at status 0, and the install of version 2
+/// at status 3 with version 3 stored. Rejects an install that takes the lock shared, which
+/// reads no version, stores 2 and ends at status 0 beside the other, and an install that
+/// compares with a version it read ahead of the lock, which stores 2 over 3.
+#[test]
+fn an_install_of_a_former_version_that_meets_an_install_at_the_lock_is_refused() {
+    let (dir, request) = shipped_request();
+    let (held, arrived) = (dir.path().join("held"), dir.path().join("arrived"));
+    let ended = dir.path().join("ended");
+    let bound = bound(5);
+    let (real_mv, real_flock) = (on_path("mv"), on_path("flock"));
+    let marks = [
+        ("HELD", held.as_path()),
+        ("ARRIVED", &arrived),
+        ("ENDED", &ended),
+        ("BOUND", Path::new(&bound)),
+    ];
+    let vars = [&marks[..], &[("REAL_MV", real_mv.as_path())]].concat();
+    let install = standing_in(&dir, "install-bin", &[("mv", HOLD_STORE)], &vars);
+    let vars = [&marks[..], &[("REAL_FLOCK", real_flock.as_path())]].concat();
+    let former = standing_in(&dir, "former-bin", &[("flock", ARRIVE)], &vars);
+
+    let (instruction, stage) = (install_instruction(&request, 3), dir.path().join("install"));
+    let installing = std::thread::spawn(move || run(&install, &instruction, &stage));
+    wait_for(&held);
+    let (instruction, stage) = (install_instruction(&request, 2), dir.path().join("former"));
+    let arriving = std::thread::spawn(move || {
+        let ran = run(&former, &instruction, &stage);
+        fs::write(ended, "").expect("mark the former install's end");
+        ran
+    });
+    let installed = installing.join().expect("the install returns");
+    installed.expect("the install passes");
+    let refused = failure(arriving.join().expect("the former install returns"));
+    assert_eq!(refused.status.code(), Some(3));
+    assert_eq!(dashboard(&dir), DASHBOARD);
+    assert_eq!(stored(&dir, request.id()).as_deref(), Some("3\n"));
 }
 
 /// A stand-in for an applier that another request's overlaps: `mv` marks `$HELD` and holds the
