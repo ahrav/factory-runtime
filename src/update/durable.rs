@@ -57,7 +57,7 @@ pub(crate) fn deepest_standing(dir: &Path) -> PathBuf {
 fn sync_one(path: &Path, handle: Option<&File>) -> Result<(), FormatError> {
     let synced = |file: &File| {
         #[cfg(test)]
-        if let Some(error) = recorder::note(path) {
+        if let Some(error) = recorder::note(path, handle.is_some()) {
             return Err(error);
         }
         file.sync_all()
@@ -73,17 +73,20 @@ fn sync_one(path: &Path, handle: Option<&File>) -> Result<(), FormatError> {
 }
 
 /// The stand-in for the sync in the crate's own tests: set by a test for its thread, it notes
-/// each call's path, with whether a name the test watches stands at the call, and fails the call
-/// the test chooses in place of syncing it. A thread with no recorder syncs as the runtime does.
+/// each call's path, with whether the caller handed its own handle and whether a name the test
+/// watches stands at the call, and fails the call the test chooses in place of syncing it. A
+/// thread with no recorder syncs as the runtime does.
 #[cfg(test)]
 pub(crate) mod recorder {
     use std::cell::RefCell;
     use std::io;
     use std::path::{Path, PathBuf};
 
-    /// One call of the helper: the path it syncs, and whether the watched name stood at it.
+    /// One call of the helper: the path it syncs, whether the caller handed the handle that
+    /// wrote or read the file, and whether the watched name stood at it.
     pub(crate) struct Call {
         pub path: PathBuf,
+        pub held: bool,
         pub stands: bool,
     }
 
@@ -116,8 +119,14 @@ pub(crate) mod recorder {
             .unwrap_or_default()
     }
 
-    /// Notes a call of the helper at `path`, and returns the error it is to fail with.
-    pub(super) fn note(path: &Path) -> Option<io::Error> {
+    /// How many calls this thread's recorder has noted so far; 0 with no recorder.
+    pub(crate) fn noted() -> usize {
+        RECORDER.with(|cell| cell.borrow().as_ref().map_or(0, |r| r.calls.len()))
+    }
+
+    /// Notes a call of the helper at `path`, `held` where the caller handed its handle, and
+    /// returns the error it is to fail with.
+    pub(super) fn note(path: &Path, held: bool) -> Option<io::Error> {
         RECORDER.with(|cell| {
             let mut cell = cell.borrow_mut();
             let recorder = cell.as_mut()?;
@@ -128,6 +137,7 @@ pub(crate) mod recorder {
             let index = recorder.calls.len();
             recorder.calls.push(Call {
                 path: path.to_path_buf(),
+                held,
                 stands,
             });
             (recorder.fail == Some(index)).then(|| rustix::io::Errno::IO.into())
@@ -151,5 +161,26 @@ mod tests {
             matches!(&refused, Err(FormatError::Io { path, .. }) if path == from),
             "{refused:?}"
         );
+    }
+
+    /// With no recorder on the thread the helper asks the kernel. Linux, the README's platform,
+    /// refuses a sync of `/dev/null` with `EINVAL`, since that device has no sync of its own: the
+    /// helper ends with an error that names the path, through a handle its caller holds and
+    /// through one it opens. Rejects a helper that makes no sync call and one that drops the
+    /// call's error; the order tests' own syncs are the calls that pass. What this claims: that
+    /// the call is made and its failure kept; nothing of the disk behind a loss of power.
+    #[test]
+    fn a_sync_that_the_kernel_refuses_fails_with_its_path() {
+        let null = Path::new("/dev/null");
+        let held = File::open(null).unwrap();
+        for handle in [None, Some(&held)] {
+            let refused = sync(Durable::File { path: null, handle });
+            let Err(FormatError::Io { path, source }) = &refused else {
+                panic!("a handle held: {}: {refused:?}", handle.is_some());
+            };
+            assert_eq!(path, null);
+            assert_eq!(source.kind(), ErrorKind::InvalidInput, "{source}");
+            assert!(source.to_string().starts_with("the sync failed: "));
+        }
     }
 }

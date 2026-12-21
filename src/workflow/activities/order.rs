@@ -5,7 +5,9 @@
 //! `assign` syncs each directory from `assignments` up to the result's ahead of the publication,
 //! and `reply` the levels above the result's directory that it created; the publication syncs,
 //! fresh, the staging file, then (behind the link) its directory, and for an equal file that
-//! stands, that file, then its directory.
+//! stands, that file, then its directory. A file's sync goes through the handle that wrote or
+//! read it where the function holds one: the publication's files do, shown as `<path> by handle`,
+//! and a stage's evidence, which its command wrote, does not.
 //!
 //! What these tests claim: that each sync was called, in that order, ahead of the function's
 //! return, and that a failed sync fails the function. They claim nothing of the disk behind a
@@ -51,7 +53,8 @@ impl Fixture {
     }
 
     /// Each call's path relative to the fixture, `.` for the fixture itself, with a staging
-    /// file's name shown as `<staging>`.
+    /// file's name shown as `<staging>`, and ` by handle` behind the path of a call that went
+    /// through a handle its caller held.
     fn paths(&self, calls: &[Call]) -> Vec<String> {
         calls
             .iter()
@@ -64,9 +67,14 @@ impl Fixture {
                     }
                     _ => path.to_path_buf(),
                 };
-                match path.to_string_lossy() {
+                let shown = match path.to_string_lossy() {
                     shown if shown.is_empty() => ".".to_owned(),
                     shown => shown.into_owned(),
+                };
+                if call.held {
+                    format!("{shown} by handle")
+                } else {
+                    shown
                 }
             })
             .collect()
@@ -107,10 +115,15 @@ fn links_evidence(status: u8) -> Vec<String> {
 }
 
 /// The stage `stage` of `request`, run on `command` with the recorder failing call `fail`: the
-/// calls, and the end.
+/// calls, the end, and how many syncs stood noted when the stage read its evidence.
 fn stage(request: &Request, stage: &str, command: &[String], fail: Option<usize>) -> StageEnd {
     recorder::start(fail, None);
-    let ended = run_stage(command, request, stage, "# Stage\n", identity);
+    let read_behind = std::cell::Cell::new(None);
+    let read = |evidence| {
+        read_behind.set(Some(recorder::noted()));
+        evidence
+    };
+    let ended = run_stage(command, request, stage, "# Stage\n", read);
     let calls = recorder::take();
     let ended = ended.map_err(|error| match error {
         ActivityError::Application(failure) => {
@@ -127,12 +140,19 @@ fn stage(request: &Request, stage: &str, command: &[String], fail: Option<usize>
         }
         other => panic!("expected an application failure, found {other:?}"),
     });
-    StageEnd { calls, ended }
+    StageEnd {
+        calls,
+        ended,
+        read_behind: read_behind.get(),
+    }
 }
 
 struct StageEnd {
     calls: Vec<Call>,
     ended: Result<PathBuf, Failed>,
+    /// How many syncs the recorder had noted when the stage read its evidence, for its return or
+    /// for its failure's details; `None` where it read none.
+    read_behind: Option<usize>,
 }
 
 /// A stage's failure: its message, and whether its details carry the evidence.
@@ -207,9 +227,10 @@ const STAGE_LISTS: [StageLists; 2] = [
 /// Group 1, critical: at the return of each stage, `apply` and `verify`, on success and on a
 /// failure that carries the evidence, the evidence, the attempt's directory, the stage's,
 /// `runs/<id>`, `runs` and the result's directory stand synced, in that order; where the stage
-/// created the result's directory, each level above it up to the deepest that stood. A failure
-/// with no evidence syncs nothing. Rejects the syncs in the reply alone, and a walk that ends
-/// below the result's directory.
+/// created the result's directory, each level above it up to the deepest that stood. The stage
+/// reads its evidence, for its return and for a failure's details, behind the last of those
+/// syncs. A failure with no evidence syncs nothing. Rejects the syncs in the reply alone, a walk
+/// that ends below the result's directory, and a reading taken ahead of the syncs.
 ///
 /// When the evidence path names a symbolic link, the stage reports the path and fails before the
 /// first sync for statuses 0 and 1.
@@ -223,6 +244,7 @@ fn a_stage_syncs_its_evidence_and_each_level_up_to_the_results_directory_ahead_o
             let case = format!("{}, {name}, status {status}", lists.result);
             let first = StageLists::of(lists.first, name);
             assert_eq!(fixture.paths(&end.calls), first, "{case}");
+            assert_eq!(end.read_behind, Some(first.len()), "{case}: the read");
             match (status, end.ended) {
                 (0, Ok(evidence)) => assert!(evidence.ends_with("attempt-1/evidence.md")),
                 (1, Err(failed)) => assert!(failed.carries_evidence, "{case}"),
@@ -358,29 +380,29 @@ fn result_path(request: &Request) -> PathBuf {
 const ASSIGN_FRESH: [&str; 4] = [
     "assignments",
     ".",
-    "assignments/ada/<staging>",
+    "assignments/ada/<staging> by handle",
     "assignments/ada",
 ];
 const ASSIGN_EQUAL: [&str; 4] = [
     "assignments",
     ".",
-    "assignments/ada/update-7.md",
+    "assignments/ada/update-7.md by handle",
     "assignments/ada",
 ];
 const ASSIGN_CREATED_AGAIN: [&str; 4] = [
     "x/y/assignments",
     "x/y",
-    "x/y/assignments/ada/<staging>",
+    "x/y/assignments/ada/<staging> by handle",
     "x/y/assignments/ada",
 ];
 const ASSIGN_CREATED_AGAIN_EQUAL: [&str; 4] = [
     "x/y/assignments",
     "x/y",
-    "x/y/assignments/ada/update-7.md",
+    "x/y/assignments/ada/update-7.md by handle",
     "x/y/assignments/ada",
 ];
 
-const SEQUENCES: [Sequence; 6] = [
+const SEQUENCES: [Sequence; 7] = [
     Sequence {
         name: "assign, fresh",
         result: "result.json",
@@ -390,7 +412,7 @@ const SEQUENCES: [Sequence; 6] = [
         calls: &[
             ("assignments", false),
             (".", false),
-            ("assignments/ada/<staging>", false),
+            ("assignments/ada/<staging> by handle", false),
             ("assignments/ada", true),
         ],
         again_unlinked: &ASSIGN_FRESH,
@@ -405,7 +427,7 @@ const SEQUENCES: [Sequence; 6] = [
         calls: &[
             ("assignments", true),
             (".", true),
-            ("assignments/ada/update-7.md", true),
+            ("assignments/ada/update-7.md by handle", true),
             ("assignments/ada", true),
         ],
         again_unlinked: &[],
@@ -422,7 +444,7 @@ const SEQUENCES: [Sequence; 6] = [
             ("x/y", false),
             ("x", false),
             (".", false),
-            ("x/y/assignments/ada/<staging>", false),
+            ("x/y/assignments/ada/<staging> by handle", false),
             ("x/y/assignments/ada", true),
         ],
         again_unlinked: &ASSIGN_CREATED_AGAIN,
@@ -434,9 +456,9 @@ const SEQUENCES: [Sequence; 6] = [
         equal_standing: false,
         call: reply,
         published: result_path,
-        calls: &[("<staging>", false), (".", true)],
-        again_unlinked: &["<staging>", "."],
-        again_linked: &["result.json", "."],
+        calls: &[("<staging> by handle", false), (".", true)],
+        again_unlinked: &["<staging> by handle", "."],
+        again_linked: &["result.json by handle", "."],
     },
     Sequence {
         name: "reply, the equal retry",
@@ -444,9 +466,9 @@ const SEQUENCES: [Sequence; 6] = [
         equal_standing: true,
         call: reply,
         published: result_path,
-        calls: &[("result.json", true), (".", true)],
+        calls: &[("result.json by handle", true), (".", true)],
         again_unlinked: &[],
-        again_linked: &["result.json", "."],
+        again_linked: &["result.json by handle", "."],
     },
     Sequence {
         name: "reply, the result's directory created",
@@ -457,11 +479,21 @@ const SEQUENCES: [Sequence; 6] = [
         calls: &[
             ("x", false),
             (".", false),
-            ("x/y/<staging>", false),
+            ("x/y/<staging> by handle", false),
             ("x/y", true),
         ],
-        again_unlinked: &["x/y/<staging>", "x/y"],
-        again_linked: &["x/y/result.json", "x/y"],
+        again_unlinked: &["x/y/<staging> by handle", "x/y"],
+        again_linked: &["x/y/result.json by handle", "x/y"],
+    },
+    Sequence {
+        name: "reply, the result's directory alone created",
+        result: "x/result.json",
+        equal_standing: false,
+        call: reply,
+        published: result_path,
+        calls: &[(".", false), ("x/<staging> by handle", false), ("x", true)],
+        again_unlinked: &["x/<staging> by handle", "x"],
+        again_linked: &["x/result.json by handle", "x"],
     },
 ];
 
@@ -512,7 +544,10 @@ fn staged(path: &Path) -> usize {
 /// Fresh, `assignments` and the result's directory are synced ahead of the instruction's link;
 /// the equal retry starts with the file standing, syncs it and its directory, and makes no
 /// link; a result in a directory that does not stand has each level above it synced ahead of
-/// the publication. Rejects a name synced behind its end, which reads `true` at its sync.
+/// the publication, also where the result's directory alone is created and its parent is the one
+/// level above. Rejects a name synced behind its end, which reads `true` at its sync, a file
+/// synced through another handle than the one that wrote or read it, and a reply that syncs no
+/// level above a result's directory it created where that level is the deepest that stood.
 #[test]
 fn assign_and_reply_sync_each_name_ahead_of_the_publication_that_needs_it() {
     for sequence in &SEQUENCES {
