@@ -122,7 +122,9 @@ One pull request cuts a release, on `main`:
 7. A second party's run of the same checks at the pull request's head, recorded on the pull
    request. The author's run and the records' runs are at the commit the records name, the second
    party's at the head above it, and the two trees differ by files under
-   `release/evidence/v<version>/` alone.
+   `release/evidence/v<version>/` alone. The author also runs the checks of step 5 again at the
+   pull request's head, in its body, so that a merge reads the author's run, the second party's
+   and each hosted check at the one commit id it lands.
 8. The landing, by a merge commit, so that the commit the records name stands in `main`'s history
    below the landing; a squash or a rebase leaves it out of that history.
 
