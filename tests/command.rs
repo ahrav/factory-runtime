@@ -146,8 +146,9 @@ fn request_refuses_an_id_whose_instruction_stands_beside_the_result() {
     assert!(stderr.contains(&named), "{stderr}");
 }
 
-/// A file at the hold's path that reads as no hold is named, with the step that frees the path,
-/// ahead of any connection.
+/// An entry at the hold's path that reads as no hold is named, with what it is not, ahead of any
+/// connection: a file of other bytes, and another request's result under `holds/result.json/`,
+/// which stays. Rejects advice to remove the entry whatever it is.
 #[test]
 fn request_names_a_hold_that_reads_as_no_hold() {
     let (dir, file) = request(r#""ada""#, r#""ada""#);
@@ -157,12 +158,18 @@ fn request_names_a_hold_that_reads_as_no_hold() {
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
     let named = format!(
-        "{} reads as no hold: remove {} once no update writes at {}",
+        "{} stands at the hold's path of {path} and reads as no hold: remove it only where you \
+         know it as the hold of an update that ended, once no update writes at {path}",
         hold.display(),
-        hold.display(),
-        dir.path().join("result.json").display()
+        path = dir.path().join("result.json").display()
     );
     assert!(stderr.contains(&named), "{stderr}");
+    fs::remove_file(&hold).expect("remove the file");
+    fs::create_dir(&hold).expect("lay another request's result directory");
+    let result = dir.write("holds/result.json/deep.json", "another request's result\n");
+    let under = run(&["request", &file]);
+    assert!(String::from_utf8_lossy(&under.stderr).contains(&named));
+    assert!(result.is_file(), "the other request's result went");
     assert!(!dir.path().join("assignments").exists());
 }
 

@@ -423,14 +423,16 @@ fn open(status: WorkflowExecutionStatus) -> Option<bool> {
     }
 }
 
-/// The refusal of a request whose result's path holds a file that reads as no hold: the file to
-/// remove once no update writes at the path.
+/// The refusal of a request whose result's path holds at its hold's path an entry that reads as
+/// no hold, which can be another request's result: the entry, what it is not, and that it is the
+/// operator's to remove only where they know it as the hold of an update that ended.
 fn no_hold(request: &Request) -> String {
     let (id, file, path) = (request.id(), request.hold(), request.result());
     let (file, path) = (file.display(), path.display());
     format!(
-        "request {id}: {file} reads as no hold: remove {file} once no update writes at {path}, so \
-         this request starts nothing"
+        "request {id}: {file} stands at the hold's path of {path} and reads as no hold: remove it \
+         only where you know it as the hold of an update that ended, once no update writes at \
+         {path}, so this request starts nothing"
     )
 }
 

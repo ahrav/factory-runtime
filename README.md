@@ -145,7 +145,9 @@ line: that the holder holds the path and its update is open; that the holder's u
 the hold's file to remove once no update writes at the path; that the server does not know the
 holder's id, with the same step; or, where the server gave no answer or a status this build does
 not name, that it gave no word of the
-holder's update. A file that reads as no hold is named the same way, with the step to remove it.
+holder's update. An entry at the hold's path that reads as no hold, which can be another
+request's result, is named as such, with the step to remove it only where the operator knows it
+as the hold of an update that ended.
 Its own id's hold refuses it as a
 later `request` of the file. It also refuses an id whose instruction stands under `assignments/`
 beside the result, under any name, as one whose runs stand, since an earlier update's instruction
@@ -199,7 +201,11 @@ that hold. A reply whose completion did not reach the engine, as where its worke
 release, runs again behind that release: once its result was moved away, it can publish that
 result again at a path where `request` has since admitted another id, whose laying then ends at
 that entry, or end at once under that id's hold and fail its update behind the result it
-delivered. An update that this build did not
+delivered. A laying or an application whose end the engine did not record runs again behind
+that end: ahead of its update's reply it takes its equal hold and goes on as before, and behind
+that reply, once the result was moved away, it takes the freed hold, lays its instruction or
+ends at its applier's log, and leaves that hold, or ends at once under the hold of an id that
+`request` has since admitted. An update that this build did not
 start, open across the change of build, and a duty resumed past its application hold nothing
 until their next laying, application or reply, so a second request can be admitted beside them.
 
