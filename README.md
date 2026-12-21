@@ -35,21 +35,35 @@ repository's root, the commands stop at the first one that fails and stop the wo
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
 it starts the scripts in its own working directory. On SIGTERM, SIGINT or SIGHUP it takes no new
 task, waits for the scripts it runs, reports them and ends at status 0, also where it was started
-with that signal ignored, as `nohup` starts it with SIGHUP. The stop goes to the
-worker's process alone, and whoever sends it waits longer than a script's 60 seconds before it
-kills: a signal that reaches a script as well ends that script, whose failure the worker then
-reports, and a worker killed over an open application loses its outcome. Under systemd that is
-`KillMode=mixed` with `TimeoutStopSec` above 60 seconds, since the default
-`KillMode=control-group` signals the scripts with the worker; a container runtime's default of
-10 seconds ahead of its kill is too short. The tree ships no unit file. The stop relies on the
-server's dynamic configuration key `frontend.enableCancelWorkerPollsOnShutdown`, which the local
-stack sets: with it the worker runs and reports an activity task that the engine handed it in the
-moment of the signal, and without it the worker ends at status 0 over that task, which the engine
-holds as started for its 60 seconds. The key does not reach a workflow task: one that the engine
-handed the worker in the moment of the signal is neither run nor given back, and the update
-stands for the engine's 10 seconds until another worker takes the task, so an answer sent inside
-a duty can be read behind the duty's deadline, where it counts for nothing and the duty goes to
-the successor.
+with that signal ignored, as `nohup` starts it with SIGHUP: a worker that is to outlive its
+terminal is started in a session of its own, as `setsid` starts it, where no hangup of the
+terminal reaches it. The stop goes to the worker's process alone, and whoever sends it waits
+longer than a script's 60 seconds before it kills, with time behind the script for the worker's
+syncs and its report, which have no bound of their own: a signal that reaches a script as well
+ends that script, whose failure the worker then reports, and a worker killed over an open
+application loses its outcome. Under systemd that is `KillMode=mixed` with `TimeoutStopSec` above
+60 seconds, since the default `KillMode=control-group` signals the scripts with the worker; a
+container runtime's default of 10 seconds ahead of its kill is too short. The tree ships no unit
+file.
+
+The stop relies on the server's dynamic configuration key
+`frontend.enableCancelWorkerPollsOnShutdown`, which the local stack sets. A worker reads it once,
+at its start, as a capability of its namespace, so the key stands ahead of the workers' start.
+Without the key the worker ends its polls at the signal, and an activity task that the engine
+handed to one of them in that moment can be lost: the worker ends at status 0 with the task
+neither run nor given back, and the engine holds the attempt as started for its timeout, 60
+seconds for a script; behind it a verification takes its next attempt, and an application, which
+has one attempt, fails the update with no applier run. With the key the server ends the worker's
+polls, and the worker runs and reports a task that reached it through one of them. A task handed
+out in the moment in which the server ends the polls can still be lost, since the SDK takes the
+first poll that the server ended as the end of them all. With the key the worker ends once the
+server has ended its polls: while the server does not answer, a stopped worker does not end by
+itself, where without the key it ends in half a minute, and the stopper's kill ends it. The key
+does not reach a workflow task: one that the engine handed the worker in the moment of the signal
+is neither run nor given back, and the update stands until that task's timeout, 10 seconds by the
+server's default, which the runtime does not set, and a worker's next poll behind it, so an
+answer sent inside a duty can be read behind the duty's deadline, where it counts for nothing and
+the duty goes to the successor.
 
 `request` starts the update and
 waits for its reply. The owner `ada` finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
@@ -88,9 +102,10 @@ seconds. The worker kills the process group of an applier or a verifier that rea
 seconds, so a hung script holds the worker no longer; an applier stopped there can leave the
 target changed in part, and a process that left the script's group runs on. A script's work ends
 with its leader, the process the worker started: at the leader's end, by an exit at any status
-or by a signal, the worker kills the rest of the group as it does at the 60 seconds, so nothing
-of the group outlives the report of the script's end; a process that must outlive its script
-leaves the group. Where the request's
+or by a signal, the worker kills the rest of the group as it does at the 60 seconds, so no
+process of the group takes a step of its own behind the report of the script's end. The worker
+waits for the leader alone: a system call that a killed process was inside can still finish
+behind that report. A process that must outlive its script leaves the group. Where the request's
 deadline passes over an open application or verification, the reply names that stage, and the
 stage's script runs on until it ends or reaches its 60 seconds, so the target can still change
 behind the reply. A rerun of the example in the
