@@ -114,7 +114,10 @@ pub struct Ruling {
 ///
 /// A key with no limit gets no transfer and no ask, and each lead asked for it is leaving. With a
 /// limit, the rule first marks, where the bound fell below the one it last used, the asked leads
-/// above the bound in joining order, and keeps a mark while its lead stays above the bound. Spare
+/// above the bound in joining order, and keeps a mark while its lead stays above the bound; toward
+/// the bound a lead the factory named counts only where it holds an open duty that no unsettled
+/// move takes off it, a move toward it counting nothing, while the ask's budget counts every lead
+/// of the key. Spare
 /// holds where the key has an asked lead, each lead ahead of the last asked one counts at most
 /// `held_at_most` duties or counts only work that stays where it stands (held, `may_move` false and
 /// no move), and the last asked lead's duties fit the room of the serving leads ahead; once it has
@@ -187,8 +190,15 @@ pub fn rule(
     };
 
     // A lowered bound marks the asked leads above it, and a mark stands while its lead does.
+    // Toward the bound a lead the factory named counts only where it holds an open duty that no
+    // unsettled move takes off it.
+    let counts = |l: &&&Lead| {
+        let stays = |name: &str| duties.iter().any(|d| holds(d, name) && flight(d).is_none());
+        l.number().is_some() || l.name().is_some_and(stays)
+    };
     let above = |number: &u64| {
-        let place = order.iter().position(|l| l.number() == Some(*number));
+        let mut counted = order.iter().filter(counts);
+        let place = counted.position(|l| l.number() == Some(*number));
         place.is_some_and(|place| place as u64 >= bound)
     };
     let mut marked: BTreeSet<u64> = kept.marked.iter().copied().collect();

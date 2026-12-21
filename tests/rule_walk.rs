@@ -493,8 +493,13 @@ fn checker(w: &World, key: u8) -> Expected {
         };
     };
     let t = Tally { w, key, h };
+    // Toward a lowered bound a lead the factory named counts only where it holds an open duty that
+    // no unsettled move takes off it; a move toward it counts nothing.
+    let stays = |l: Who| t.tally(|d| d.told.holder == l && t.counts_at(d) == l) > 0;
+    let counted = |l: &&Who| number(l).is_some() || stays(**l);
     let above = |n: u32| {
-        (leads.iter().position(|l| *l == Who::Asked(n))).is_some_and(|i| i as u64 >= bound)
+        let mut inside = leads.iter().filter(counted);
+        (inside.position(|l| *l == Who::Asked(n))).is_some_and(|i| i as u64 >= bound)
     };
     let mut marks = memory.marked.clone();
     if memory.bound.is_some_and(|saved| bound < saved) {
