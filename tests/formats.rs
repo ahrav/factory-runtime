@@ -829,6 +829,36 @@ fn a_results_directory_is_another_where_it_is_plainly_absent_alone() {
     assert!(told("sub/../result.json").is_err() && told("alias/result.json").is_err());
 }
 
+/// Tells this test binary, run again as a child, the request whose result it asks for from a
+/// working directory it removed.
+const REMOVED_CWD: &str = "FACTORY_RUNTIME_TEST_REMOVED_CWD";
+
+/// A child enters `out/sub`, removes it, and asks `Request::is_result` of `../result.json`,
+/// which is the result `out/result.json`. Rejects a guard that makes the destination absolute
+/// first, which fails there, and takes the failure for no match (the later review's finding).
+#[test]
+fn from_a_removed_working_directory_the_results_entry_is_told() {
+    if let Some(request) = std::env::var_os(REMOVED_CWD) {
+        let request = Request::read(Path::new(&request)).expect("it reads");
+        let sub = request.result().with_file_name("sub");
+        std::env::set_current_dir(&sub).expect("enter out/sub");
+        fs::remove_dir(&sub).expect("remove out/sub");
+        let told = request.is_result(Path::new("../result.json"));
+        std::process::exit(if told.is_ok_and(|told| told) { 3 } else { 4 });
+    }
+    let dir = TempDir::new();
+    fs::create_dir_all(dir.path().join("out/sub")).expect("lay out/sub");
+    let child = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        .args([
+            "--exact",
+            "from_a_removed_working_directory_the_results_entry_is_told",
+        ])
+        .env(REMOVED_CWD, dir.write("request.json", REQUEST))
+        .output()
+        .expect("run this test again as a child");
+    assert_eq!(child.status.code(), Some(3), "{child:?}");
+}
+
 /// `Request::one_name` with the directory's rule given as a value: `Record.json` is the result
 /// `record.json` under a rule that folds case and another name under one that does not, and a
 /// name that differs by more than case is another under both. On a directory, a second hard link
