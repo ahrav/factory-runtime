@@ -430,16 +430,22 @@ fn the_options_of_a_command_are_taken_in_either_order() {
             "{args:?}"
         );
     }
-    // Each option of `worker` binds its own value in either order: the empty command is named
-    // by its option ahead of the connection. Rejects an order that swaps the two values.
+    // Each option of `worker` binds its own value in either order, with `--holders` behind them
+    // or without: the empty command is named by its option ahead of the connection and the
+    // holders file. Rejects an order that swaps the two values, and an order with `--holders`
+    // that is not taken.
     let cases: [(&[&str], &str); 4] = [
         (&["worker", "--apply", "", "--verify", "true"], "--apply"),
         (&["worker", "--verify", "true", "--apply", ""], "--apply"),
         (&["worker", "--apply", "true", "--verify", ""], "--verify"),
         (&["worker", "--verify", "", "--apply", "true"], "--verify"),
     ];
-    for (args, flag) in cases {
-        let output = run(args);
+    for ((args, flag), holders) in cases
+        .into_iter()
+        .flat_map(|case| [&[][..], &["--holders", "h.json"]].map(|holders| (case, holders)))
+    {
+        let args = [args, holders].concat();
+        let output = run(&args);
         assert_eq!(output.status.code(), Some(1), "{args:?}");
         let told = format!("factory-runtime: the command of {flag} holds no word\n");
         assert_eq!(String::from_utf8_lossy(&output.stderr), told, "{args:?}");
