@@ -386,7 +386,8 @@ impl Record {
     /// differ. Beside that comparison it refuses a text that is not one JSON object of `version`
     /// 0, a member or an entry's field of another name, a word or a moment of another form, a
     /// request its reader refuses, a `holder` that is neither the request's owner nor its
-    /// successor, and `versions` other than the one entry that the acceptance makes.
+    /// successor, `versions` other than the one entry that the acceptance makes, and an action
+    /// that states an end moment while it reads `open`, or none while it reads an end.
     /// The result of a reply not yet written is rebuilt and never read out, so the comparison
     /// does not hold it.
     ///
@@ -456,6 +457,14 @@ impl Record {
                     ))
                 }
             };
+            // An action's end and its moment are written together, and an open one states none.
+            if (action.outcome == "open") == action.ended_at.is_some() {
+                let problem = format!(
+                    "action {}: expected an end moment with an ended outcome alone",
+                    action.number
+                );
+                return Err(refuse("actions", problem));
+            }
             ends.extend(action.ended_at.map(|Moment(at)| (stage, at)));
         }
         let ended = match (counted, verification(&actions)) {
