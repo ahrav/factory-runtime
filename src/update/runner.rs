@@ -106,8 +106,8 @@ impl std::error::Error for RunError {}
 /// `evidence.md`, both in the attempt directory. Standard output and standard error go to
 /// `output.log` in the attempt directory; it keeps the whole output, and the attempt
 /// directories stay after the run: bounding and removing them are the caller's. The runner
-/// syncs none of the attempt's files or directories; making the evidence durable ahead of a
-/// result that names it is the caller's as well. The run
+/// syncs none of the attempt's files or directories; making the evidence durable is the
+/// caller's as well, ahead of the return of the activity that reports it. The run
 /// passes where the process ends at status 0 and the evidence file holds text. The runner reads
 /// the evidence file to its end to judge that, 64 KiB at a time, so the file's size bounds
 /// the time of the check and not the runner's memory. On success,

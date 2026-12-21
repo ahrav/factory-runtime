@@ -15,8 +15,9 @@ use temporalio_sdk::ApplicationFailure;
 use super::ACTIVITY_TIMEOUT;
 use crate::update::record::Reading;
 use crate::update::{
-    applier_instruction, assignment_instruction, publish_once, run, verifier_instruction,
-    FormatError, Request, RequestFile, RunError, Stage, UpdateResult, APPLY, VERIFY,
+    applier_instruction, assignment_instruction, deepest_standing, publish_once, run, sync,
+    verifier_instruction, Durable, FormatError, Request, RequestFile, RunError, Stage,
+    UpdateResult, APPLY, VERIFY,
 };
 
 /// The activities, with the two commands the worker runs them on.
@@ -61,7 +62,7 @@ impl Activities {
         }
         let path = request.instruction(&input.name);
         owner_directory(&path)?;
-        Ok(lay(&path, &assignment_instruction(request, &input.name))?)
+        Ok(lay_instruction(request, &input.name)?)
     }
 
     #[activity]
@@ -71,12 +72,12 @@ impl Activities {
         file: RequestFile,
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(file)?;
-        let dir = stage_directory(&request, APPLY)?;
-        run_stage(&self.apply, &applier_instruction(&request), &dir, identity)
+        let instruction = applier_instruction(&request);
+        run_stage(&self.apply, &request, APPLY, &instruction, identity)
     }
 
     /// Returns what the verifier's evidence states, which a failure carries as well where the
-    /// verifier wrote evidence.
+    /// evidence is a regular file whose syncs passed.
     #[activity]
     pub fn verify(
         self: Arc<Self>,
@@ -84,8 +85,8 @@ impl Activities {
         file: RequestFile,
     ) -> Result<Reading, ActivityError> {
         let request = admit(file)?;
-        let dir = stage_directory(&request, VERIFY)?;
-        run_stage(&self.verify, &verifier_instruction(&request), &dir, reading)
+        let instruction = verifier_instruction(&request);
+        run_stage(&self.verify, &request, VERIFY, &instruction, reading)
     }
 
     /// Retries with the same `Reply` write the same result to the same path.
@@ -93,26 +94,98 @@ impl Activities {
     pub fn reply(_ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
         let request = &admit(reply.file)?;
         let result = UpdateResult::of(request.id(), reply.answered_by, reply.ended);
-        if let Some(parent) = request.result().parent() {
-            fs::create_dir_all(parent).map_err(|e| FormatError::io(parent, e))?;
-        }
-        Ok(result.write(request.result())?)
+        Ok(write_result(request, &result)?)
     }
 }
 
-/// `run_stage` returns what `read` makes of the evidence, and includes it in the application
-/// failure's details only when `failure.evidence_written` is true. The command runs for
-/// `ACTIVITY_TIMEOUT` at most: the runner stops it there, so the activity returns and frees its
-/// slot of the worker.
+/// Lays the instruction of `name` for `request`. Ahead of the publication it syncs each
+/// directory from `assignments` up to the result's directory, whether or not this call created
+/// it; where the result's directory did not stand at the start, it syncs on up to the deepest
+/// directory that did. The publication then syncs the instruction's content and its directory.
+/// `Ok` means that the instruction was visible and that each of those syncs returned 0 in this
+/// call.
+fn lay_instruction(request: &Request, name: &str) -> Result<(), FormatError> {
+    let stood = deepest_standing(request.beside());
+    let path = request.instruction(name);
+    let owner = path.parent().unwrap_or(Path::new("/"));
+    fs::create_dir_all(owner).map_err(|e| FormatError::io(owner, e))?;
+    let assignments = owner.parent().unwrap_or(owner);
+    sync(Durable::Directories {
+        from: assignments,
+        upto: &stood,
+    })?;
+    lay(&path, &assignment_instruction(request, name))
+}
+
+/// Writes `result` for `request`. Where the result's directory did not stand at the start, it
+/// syncs each level above it up to the deepest directory that did, then publishes; the
+/// publication syncs the result's content and its directory. `Ok` means that the result was
+/// visible and that each of those syncs returned 0 in this call.
+fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatError> {
+    let beside = request.beside();
+    let stood = deepest_standing(beside);
+    fs::create_dir_all(beside).map_err(|e| FormatError::io(beside, e))?;
+    if let Some(above) = beside.parent().filter(|_| stood != beside) {
+        sync(Durable::Directories {
+            from: above,
+            upto: &stood,
+        })?;
+    }
+    result.write(request.result())
+}
+
+/// `run_stage` runs `command` for the stage at `runs/<id>/<stage>` beside the result of
+/// `request`, and returns what `read` makes of the evidence; it includes that in the application
+/// failure's details only when `failure.evidence_written` is true. Wherever the command wrote
+/// evidence, it first syncs the evidence's content and then each directory from the attempt's up
+/// to the result's directory, and on up to the deepest directory that stood when the call began:
+/// a stage's end that names evidence stands behind those syncs. A sync that fails ends the call
+/// with a retryable failure whose message names the path and that carries no evidence. A run
+/// that wrote no evidence, ran to its limit or failed to run syncs nothing. The command runs in
+/// the worker's working directory, and the stage's directory holds the attempt's files. The
+/// limit, `ACTIVITY_TIMEOUT`, bounds the command alone: the runner stops it there. The syncs
+/// behind the command have no bound of their own.
+///
+/// When the evidence path is a symbolic link, `sync_evidence` returns a `FormatError::io` that
+/// names the evidence path.
 fn run_stage<T: Serialize + Send + Sync + 'static>(
     command: &[String],
+    request: &Request,
+    stage: &str,
     instruction: &str,
-    dir: &Path,
     read: impl Fn(PathBuf) -> T,
 ) -> Result<T, ActivityError> {
-    match run(command, instruction, dir, ACTIVITY_TIMEOUT) {
-        Ok(evidence) => Ok(read(evidence)),
+    let dir = stage_directory(request, stage)?;
+    let stood = deepest_standing(request.beside());
+    let sync_evidence = |evidence: &Path| {
+        let entry = fs::symlink_metadata(evidence).map_err(|e| FormatError::io(evidence, e))?;
+        if !entry.is_file() {
+            let problem = "expected a regular file: the syncs reach no name behind a link";
+            let linked = std::io::Error::new(std::io::ErrorKind::InvalidInput, problem);
+            return Err(FormatError::io(evidence, linked));
+        }
+        sync(Durable::File {
+            path: evidence,
+            handle: None,
+        })?;
+        sync(Durable::Directories {
+            from: evidence.parent().unwrap_or(evidence),
+            upto: &stood,
+        })
+    };
+    match run(command, instruction, &dir, ACTIVITY_TIMEOUT) {
+        Ok(evidence) => {
+            sync_evidence(&evidence)?;
+            Ok(read(evidence))
+        }
         Err(RunError::Failed(failure)) => {
+            if failure.evidence_written {
+                if let Err(error) = sync_evidence(&failure.evidence) {
+                    // The message keeps the run's own failure behind the sync's.
+                    let message = format!("{error}; the run: {}", RunError::Failed(failure));
+                    return Err(ActivityError::application(ApplicationFailure::new(message)));
+                }
+            }
             let details = failure
                 .evidence_written
                 .then(|| read(failure.evidence.clone()));
@@ -223,13 +296,13 @@ fn stage_directory(request: &Request, stage: &str) -> Result<PathBuf, ActivityEr
 /// `lay` publishes the instruction once, by the result writer's publication: an existing file at
 /// `path` whose bytes match `text.as_bytes()` counts as laid, another entry stays and is refused,
 /// a failed read of a file that stands there is reported by the read's error, and the file and
-/// its directory are synced before `Ok(())`.
+/// its directory are synced before `Ok(())`. The directory of `path` must stand.
 fn lay(path: &Path, text: &str) -> Result<(), FormatError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| FormatError::io(parent, e))?;
-    }
     publish_once(path, text, &|bytes| bytes == text.as_bytes())
 }
+
+#[cfg(test)]
+mod order;
 
 #[cfg(test)]
 mod tests {
@@ -334,7 +407,7 @@ mod tests {
             .and_then(|_| {
                 let path = request.instruction("ada");
                 owner_directory(&path)?;
-                Ok(lay(&path, "# Assignment\n")?)
+                Ok(lay_instruction(&request, "ada")?)
             });
         let through = dir.join("elsewhere").join("ada").exists();
         let made = dir.join("sub").exists();

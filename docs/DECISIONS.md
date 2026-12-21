@@ -320,3 +320,34 @@ walk of `tests/transitions.rs` keys its records by their read-out with no
 
 **What would change it:** a reader that needs a time with no task behind it,
 or a record whose read-out outgrows a query's payload.
+
+## 2026-12-21: An end that names a file stands behind the syncs of that file and of its names
+
+**Decision:** the runtime holds to the least that `fsync(2)` promises: a
+file's content is durable once that file was synced, and a name once the
+directory that holds it was synced behind the name's creation; a sync that
+returned 0 is taken as kept. Ahead of an activity's return it syncs what the
+end asserts: a stage's evidence, then each directory from its attempt's up to
+the result's; each directory from `assignments` up to the result's, then the
+instruction's publication; the result's publication; and, where the attempt
+created the result's directory, each level above it up to the deepest that
+stood. One helper holds every sync, and a sync that fails fails its attempt
+with the path named. The example's verifier syncs the dashboard with
+`sync FILE` of GNU coreutils 8.24 or later ahead of its one read.
+
+**Reason:** an end reported to the engine is the first durable record that
+names a file, and a worker started again acts on it. A model that takes no
+more than `fsync(2)` promises holds on each host and file system that keeps
+that promise, beyond the one the tests run on, where a stronger reading of
+one file system would not.
+The cost, one update of the shipped example from the start of `request` to
+its end with the owner answering at once, 5 runs of each by turns on one
+local stack (debug builds, XFS): a median of 131 ms (127 to 138) with the
+syncs and 119 ms (118 to 127) with this change's syncs taken out, the
+verifier's among them; an outside read had put the ordered syncs at 7 to 8
+ms on an update of 117 ms.
+
+**What would change it:** a file system or a host whose sync promises less
+than `fsync(2)` states, an update whose syncs cost more than its budget once
+M6 sets one, or a test that cuts power and shows a state the model does not
+allow.
