@@ -843,7 +843,9 @@ impl Record {
             };
             let read =
                 action.revision.is_none() || action.kind == "verify" && action.evidence.is_some();
-            let raise = version_of(action.version + 1).map(|next| next.at);
+            // The next version, found with no arithmetic past the form's greatest number; an
+            // action under a version that `versions` does not give stood under none.
+            let raise = (action.version.checked_add(1).and_then(version_of)).map(|next| next.at);
             let blank = action.evidence.is_none() && action.revision.is_none();
             // An open action has written nothing yet, one the next step ended `unknown` neither,
             // and a completed one names its evidence; a verification is never refused.

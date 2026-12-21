@@ -2615,3 +2615,38 @@ fn a_refused_install_ends_the_assignment_in_the_read_in() {
     let ended = [(Stage::Assignment, moment("2026-01-01T00:00:05.250Z"))];
     assert_eq!(read.ends(), &ended[..]);
 }
+
+/// The read of the last merge, finding 9: an action under a version that `versions` does not
+/// give is refused at `actions`, also under the greatest version the form can state. The
+/// owner's application refused at 3 s behind the answer at 2 s, built by the transition
+/// function, with its version made 18446744073709551615. Rejects a read-in that computes that
+/// version's successor before it finds the version.
+#[test]
+fn an_action_under_the_greatest_version_is_refused_by_its_field() {
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let history = [
+        (
+            Event::answer_of(br#"{"name": "ada"}"#),
+            "2026-01-01T00:00:02.000Z",
+        ),
+        (
+            Event::Applied {
+                version: 1,
+                ended: Acted::Refused(Some(APPLIED_MD.0.into())),
+            },
+            "2026-01-01T00:00:03.000Z",
+        ),
+        (Event::Replied { ok: true }, "2026-01-01T00:00:03.000Z"),
+    ];
+    let built = history.iter().fold(start, |r, (event, at)| {
+        record::transition(r, event, moment(at))
+    });
+    let acting = "\"version\": 1,\n      \"started_at\"";
+    let text = edited(
+        &built.read_out(),
+        acting,
+        &acting.replace('1', &u64::MAX.to_string()),
+    );
+    let refusal = Record::read_in(&text).expect_err(&text);
+    assert_eq!(refusal.field(), Some("actions"), "{refusal}\n{text}");
+}
