@@ -31,7 +31,8 @@
 //!
 //! The worker kills the process group of an applier or a verifier at the command's end and
 //! where it runs to its attempt's timeout, so a command that hangs holds its activity slot no
-//! longer than that, and nothing of a command's group works behind the end its activity reports.
+//! longer than that, and a process of a command's group takes no step of its own behind the
+//! command's end; the worker waits for the command's own process alone.
 
 mod activities;
 

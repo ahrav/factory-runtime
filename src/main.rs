@@ -42,7 +42,7 @@ The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPAC
 command of the worker is split into words at blank space and started with no shell. The applier
 runs once for a request and the verifier up to 3 times, each run for up to 60 seconds; the
 worker kills a run's process group where its command ends and where the run reaches its 60
-seconds, so nothing of the group runs behind the run's end. On SIGTERM, SIGINT or SIGHUP the
+seconds, and waits for the command's own process alone. On SIGTERM, SIGINT or SIGHUP the
 worker takes no new task, waits for its running activities and ends at status 0. `transfer`
 ends at 0 where the record took the next version and its holder, at 1 where the update refused
 it, and at 3 with no connection or no outcome in 15 seconds. `record` writes the update's record as a
@@ -133,7 +133,8 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     Ok(ExitCode::SUCCESS)
 }
 
-/// Takes the signal `kind` from its default, which ends the process at once.
+/// Takes the signal `kind` from the disposition the worker was started with: the default, which
+/// ends the process at once, or an ignore, as `nohup` leaves it for SIGHUP.
 fn stop_signal(kind: SignalKind) -> Result<Signal, String> {
     signal(kind).map_err(|e| format!("no handler of a stop signal: {e}"))
 }
