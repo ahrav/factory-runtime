@@ -1302,8 +1302,12 @@ fn the_store_writes_no_file_it_did_not_make() {
 
     let b = other_request(&dir, "dashboard-update-2");
     let held = dir.path().join("dashboard/dashboard-update-2.authority");
-    fs::create_dir(&held).unwrap();
-    let failed = failure(act(&dir, &install_instruction(&b, 1), "install-b"));
+    let real_mv = on_path("mv");
+    let vars = [("HELD", held.as_path()), ("REAL_MV", real_mv.as_path())];
+    let make_dir = "#!/bin/sh\nmkdir \"$HELD\"\nexec \"$REAL_MV\" \"$@\"\n";
+    let command = standing_in(&dir, "dir-bin", &[("mv", make_dir)], &vars);
+    let instruction = install_instruction(&b, 1);
+    let failed = failure(run(&command, &instruction, &dir.path().join("install-b")));
     assert_ne!(failed.status.code(), Some(0));
     assert!(!failed.evidence.exists());
     assert_eq!(
@@ -1311,6 +1315,36 @@ fn the_store_writes_no_file_it_did_not_make() {
         0,
         "the version went into the directory"
     );
+}
+
+/// Each admitted run writes the version anew (panel finding C6): behind an install whose sync of
+/// the stored version fails, an install under the same version publishes a file of its own at
+/// the stored name and ends at status 0. Rejects an equal-version run that skips its write and
+/// takes a later bare sync for the failed one.
+#[test]
+fn an_install_behind_a_failed_sync_writes_the_version_anew() {
+    use std::os::unix::fs::MetadataExt;
+    let (dir, request) = shipped_request();
+    let (failed_once, real_sync) = (dir.path().join("failed-once"), on_path("sync"));
+    let vars = [
+        ("FAILED", failed_once.as_path()),
+        ("REAL_SYNC", real_sync.as_path()),
+    ];
+    let fail_once = "#!/bin/sh\n[ -e \"$FAILED\" ] || { : >\"$FAILED\"; exit 1; }\n\
+                     exec \"$REAL_SYNC\" \"$@\"\n";
+    let command = standing_in(&dir, "sync-bin", &[("sync", fail_once)], &vars);
+    let instruction = install_instruction(&request, 2);
+    let failed = failure(run(&command, &instruction, &dir.path().join("install")));
+    assert_ne!(failed.status.code(), Some(0));
+    let store = dir.path().join("dashboard/dashboard-update-1.authority");
+    let first = fs::metadata(&store).expect("the first rename stands").ino();
+    act(&dir, &instruction, "install-again").expect("the second install passes");
+    assert_ne!(
+        fs::metadata(&store).unwrap().ino(),
+        first,
+        "the second install wrote nothing"
+    );
+    assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
 }
 
 /// The whole second `secs` seconds from now, a stand-in's bound.

@@ -189,11 +189,16 @@ fn ends_of(action: &Open) -> Vec<Event> {
                 ended,
             })
             .to_vec(),
-        Open::Verify { .. } => vec![
-            Event::Verified(Ok(reading("passed"))),
-            Event::Verified(Err(Some(reading("failed")))),
-            Event::Verified(Err(None)),
-        ],
+        Open::Verify { version } => [
+            Ok(reading("passed")),
+            Err(Some(reading("failed"))),
+            Err(None),
+        ]
+        .map(|ended| Event::Verified {
+            version: *version,
+            ended,
+        })
+        .to_vec(),
         Open::Reply { .. } => [true, false].map(|ok| Event::Replied { ok }).to_vec(),
         Open::Answer => Vec::new(),
     }
@@ -237,13 +242,18 @@ fn alphabet() -> Vec<Event> {
             version,
         })
     });
-    let acts = (1..=4).flat_map(|version| [Open::Install { version }, Open::Apply { version }]);
-    // A verification's ends name no version, so one stands for every version.
+    let acts = (1..=4).flat_map(|version| {
+        [
+            Open::Install { version },
+            Open::Apply { version },
+            Open::Verify { version },
+        ]
+    });
     let actions = [timer(Deadline::Duty), timer(Deadline::Request)]
         .into_iter()
         .chain(lays)
         .chain(acts)
-        .chain([Open::Verify { version: 1 }, reply]);
+        .chain([reply]);
     answers()
         .into_iter()
         .chain(transfers())
@@ -576,7 +586,9 @@ impl Rules {
                     self.acts.push(opened("verify", self.version()));
                 }
             }
-            Event::Verified(ended) if stage == Stage::Verification => {
+            Event::Verified { version, ended }
+                if stage == Stage::Verification && *version == self.version() =>
+            {
                 let outcome = if ended.is_ok() { "completed" } else { "failed" };
                 let read = ended.clone().map_or_else(|read| read, Some);
                 let (evidence, revision) = read.map(|r| (r.evidence, r.revision)).unzip();
@@ -1168,7 +1180,11 @@ fn a_stages_end_in_a_task_at_the_request_deadline_fails_that_stage() {
     let ended = task(applying.clone(), applied(1));
     assert_eq!(ended.result().cloned(), failed(Stage::Application));
     let verifying = record::transition(applying, &applied(1), at(0));
-    let ends = vec![Event::Verified(Ok(reading("passed"))), due];
+    let passed = Event::Verified {
+        version: 1,
+        ended: Ok(reading("passed")),
+    };
+    let ends = vec![passed, due];
     let verified = record::task(verifying, ends, at(DEADLINE_SECONDS));
     assert_eq!(verified.result().cloned(), failed(Stage::Verification));
 
@@ -1282,7 +1298,10 @@ fn a_transfer_in_one_task_with_the_verifications_end_closes_nothing() {
     };
     let verifying = record::transition(applying, &applied, at(0));
     let events = vec![
-        Event::Verified(Ok(reading("passed"))),
+        Event::Verified {
+            version: 1,
+            ended: Ok(reading("passed")),
+        },
         transfer(SUCCESSOR, 1),
     ];
     let moved = record::task(verifying, events, at(1));

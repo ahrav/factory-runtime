@@ -381,12 +381,12 @@ fn begin<'a>(
                 Ok(Event::Applied { version, ended })
             })
         }
-        Open::Verify { .. } => {
+        Open::Verify { version } => {
             let verified =
                 ctx.execute_activity(Activities::verify, file, options(ACTIVITY_ATTEMPTS));
             Box::pin(async move {
                 let ended = verified.await.map_err(|e| reported(&e));
-                Ok(Event::Verified(ended))
+                Ok(Event::Verified { version, ended })
             })
         }
         Open::Reply { answered_by, ended } => {

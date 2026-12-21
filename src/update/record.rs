@@ -109,9 +109,12 @@ pub enum Event {
     Installed { version: u64, ended: Acted },
     /// The application under this version ended.
     Applied { version: u64, ended: Acted },
-    /// The verification ended: it passed with what its evidence states, or its attempts are
-    /// spent, with what the last one's evidence states where it wrote one.
-    Verified(Result<Reading, Option<Reading>>),
+    /// The verification under this version ended: it passed with what its evidence states, or
+    /// its attempts are spent, with what the last one's evidence states where it wrote one.
+    Verified {
+        version: u64,
+        ended: Result<Reading, Option<Reading>>,
+    },
     /// The reply ended: the result is written, or the reply's attempts are spent.
     Replied { ok: bool },
     /// The timer of this deadline fired. It wakes the workflow and decides nothing: a deadline
@@ -800,7 +803,9 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
                 _ => record.close(Err(None), at),
             }
         }
-        (Some(Opened::Verification), Event::Verified(ended)) => {
+        (Some(Opened::Verification), Event::Verified { version, ended })
+            if *version == record.version() =>
+        {
             let (evidence, revision) = match ended {
                 Ok(read) | Err(Some(read)) => (Some(read.evidence.clone()), read.revision.clone()),
                 Err(None) => (None, None),

@@ -241,7 +241,13 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
             },
             3000,
         ),
-        (Event::Verified(Ok(read)), 4250),
+        (
+            Event::Verified {
+                version: 1,
+                ended: Ok(read),
+            },
+            4250,
+        ),
         (Event::Replied { ok: true }, 5000),
     ];
     // While the reply is open the read-out is CLOSED with no result, and with the open reply

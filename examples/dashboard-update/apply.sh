@@ -9,8 +9,9 @@
 # of dashboard.lock beside them, which the kernel releases once no process of its holder holds
 # the file open, so a killed holder leaves no lock behind. Under that lock it compares the
 # instruction's version with the stored one: a lower one ends it at status 3, with evidence of
-# both versions, and leaves the target and the stored version as they were. Else it writes the
-# version anew in a file of its own, renames it onto <id>.authority, and syncs that file and its
+# both versions, and leaves the target and the stored version as they were. Else, for a version
+# above 0, it writes the version anew in a file of its own, renames it onto <id>.authority, and
+# syncs that file and its
 # name in the target directory, a failed write, rename or sync failing the applier; an install
 # then ends at status 0, and an application appends the line
 # "- <change> (request <id>)" to dashboard.md unless a line that ends with "(request <id>)"
