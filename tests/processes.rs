@@ -1586,12 +1586,14 @@ fn an_applier_behind_the_kill_of_the_locks_holder_makes_its_change() {
 
 /// Stand-ins for a compare and a store at once: `mv` marks `$HELD` and holds the install between
 /// its write of the new version and its rename until `$ARRIVED` stands or the clock reaches
-/// `$BOUND`; `flock` marks `$ARRIVED` ahead of the real `flock`.
+/// `$BOUND`, and ends at status 7 with no rename where `$ARRIVED` never stood, so a run with no
+/// contention fails (panel round 2, C60); `flock` marks `$ARRIVED` ahead of the real `flock`.
 const HOLD_STORE: &str = "#!/bin/sh
 : >\"$HELD\"
 while [ ! -e \"$ARRIVED\" ] && [ \"$(date +%s)\" -lt \"$BOUND\" ]; do
     sleep 0.05
 done
+[ -e \"$ARRIVED\" ] || exit 7
 exec \"$REAL_MV\" \"$@\"
 ";
 const ARRIVE: &str = "#!/bin/sh
