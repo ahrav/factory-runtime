@@ -19,8 +19,8 @@ encoded answer. A request near the largest that started had its target
 changed and got no reply, since its reply's input was above the limit (issue
 75). Measured on one quote-dense request with short, fixed names and paths:
 at 256 KiB of text the encoded read-out at the acceptance was 1,048,901
-bytes, above 1 MiB, which issue 75 names as the cap proposed for that answer
-and which no code of this change holds; at 192 KiB the serialized
+bytes, above 1 MiB, the cap that the query's handler holds that answer to
+(issue 69); at 192 KiB the serialized
 `RequestFile` is 393,070 bytes and the encoded read-out 786,757 bytes, which
 leaves 261,819 bytes of that 1 MiB for other record data. These are one
 fixture's sizes and no maxima over all valid requests; `tests/read_out.rs`

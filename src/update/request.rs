@@ -23,7 +23,7 @@ pub(crate) const MAX_NAME_BYTES: usize = 200;
 /// The reader refuses a request whose text holds more than 192 KiB, counted in UTF-8 bytes: the
 /// engine refuses a payload above its limit, and each carried form escapes the text again.
 /// Measured on a quote-dense request, the record's read-out as a query's encoded answer already
-/// exceeded 1 MiB, the cap proposed for that answer, at 256 KiB at acceptance; at 192 KiB it
+/// exceeded 1 MiB, the cap on that answer, at 256 KiB at acceptance; at 192 KiB it
 /// was 786,757 bytes, leaving 261,819 bytes of that 1 MiB for other record data.
 const MAX_TEXT_BYTES: usize = 192 * 1024;
 /// The reader refuses a carried path of more than 4,096 bytes: a path the system opened is at
