@@ -13,7 +13,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -413,12 +413,17 @@ fn world(case: &str) -> World {
 /// Finds and ends the processes that work in one of the world's directories: those that the
 /// command started, and theirs.
 fn remaining(world: &World) -> Vec<String> {
+    left_in(&[&world.dir, &world.tmp])
+}
+
+/// Finds and ends the processes that work in one of `dirs`.
+fn left_in(dirs: &[&Path]) -> Vec<String> {
     let mut found = Vec::new();
     for process in fs::read_dir("/proc").expect("/proc").flatten() {
         let Ok(directory) = fs::read_link(process.path().join("cwd")) else {
             continue;
         };
-        if directory.starts_with(&world.dir) || directory.starts_with(&world.tmp) {
+        if dirs.iter().any(|dir| directory.starts_with(dir)) {
             let pid = process.file_name().to_string_lossy().into_owned();
             let line = fs::read_to_string(process.path().join("cmdline")).unwrap_or_default();
             let _ = Command::new("kill").args(["-KILL", &pid]).status();
@@ -952,9 +957,8 @@ fn the_check_of_proc_s_namespace_stands_ahead_of_the_probe_of_find() {
 
 /// The stop holds every signal to the job's start, since a job's id can pass to another process
 /// once the job is reaped. No stand-in can give a job's id away, so this case runs the head of
-/// `check.sh`, what stands ahead of step 1, as `tests/pins.rs` runs step 1, on a process that
-/// leads a group: a stop that names another start sends it nothing, and a stop that names its
-/// own start ends it.
+/// `check.sh` on a process that leads a group: a stop that names another start sends it nothing,
+/// and a stop that names its own start ends it.
 #[test]
 fn the_stop_signals_no_process_whose_start_is_not_the_job_s() {
     const STOPS: &str = r#"
@@ -962,30 +966,73 @@ STOP_WAIT_SECONDS=1
 setsid sleep 600 >/dev/null 2>&1 &
 holder=$!
 until kill -0 -- "-$holder" 2>/dev/null; do sleep 0.05; done
-start=$(start_of "$holder")
+start_of "$holder" start
 stop "$holder" "-$holder" "$((start + 1))"
 ! kill -0 "$holder" 2>/dev/null || echo "another start: the process runs on"
 stop "$holder" "-$holder" "$start"
 kill -0 "$holder" 2>/dev/null || echo "its own start: the process has ended"
 kill -KILL "$holder" 2>/dev/null || true
 "#;
+    let (_, output, _) = behind_the_head("stop", STOPS);
+    assert_eq!(
+        output,
+        "another start: the process runs on\nits own start: the process has ended\n"
+    );
+}
+
+/// Runs `script` behind the head of `check.sh`, what stands ahead of step 1, as `tests/pins.rs`
+/// runs step 1, in a directory of its own and in a process group of its own, with its output in
+/// a file. It returns the status, the output and each process left in the directory.
+fn behind_the_head(case: &str, script: &str) -> (Option<ExitStatus>, String, Vec<String>) {
     let tree = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let script = fs::read_to_string(tree.join("check.sh")).expect("check.sh");
-    let step_1 = script.find("\n# 1. ").expect("check.sh has its step 1");
-    let name = format!("one_command-{}-stop", std::process::id());
+    let text = fs::read_to_string(tree.join("check.sh")).expect("check.sh");
+    let step_1 = text.find("\n# 1. ").expect("check.sh has its step 1");
+    let name = format!("one_command-{}-{case}", std::process::id());
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     fs::create_dir(&dir).expect("a new directory for the case");
-    let head = format!("{}{STOPS}", &script[..step_1]);
+    let dir = dir.canonicalize().expect("the case's path");
+    let head = format!("{}{script}", &text[..step_1]);
     fs::write(dir.join("check.sh"), head).expect("the head of check.sh");
-    let ran = Command::new("bash").arg(dir.join("check.sh")).output();
+    let output = File::create(dir.join("output")).expect("the output's file");
+    let mut bash = Command::new("bash");
+    bash.arg(dir.join("check.sh")).process_group(0);
+    bash.stdout(output.try_clone().expect("the output's file"));
+    let mut child = bash.stderr(output).spawn().expect("bash runs");
+    let status = ends_within(&mut child, RUN_WAIT);
+    let left = left_in(&[&dir]);
+    let output = fs::read_to_string(dir.join("output")).unwrap_or_default();
     let _ = fs::remove_dir_all(&dir);
-    let ran = ran.expect("bash runs");
-    assert_eq!(
-        String::from_utf8_lossy(&ran.stdout),
-        "another start: the process runs on\nits own start: the process has ended\n",
-        "{}",
-        String::from_utf8_lossy(&ran.stderr)
-    );
+    (status, output, left)
+}
+
+/// A start read in a command substitution was lost to a TERM sent to the command's group: the
+/// substitution's shell ended by it, the start stood empty and the stop skipped the live job.
+/// The stand-in of `read` holds the read of the start open: once the job runs `sleep` it sends
+/// the TERM to the command's group, and then reads. The job leads a session of its own, and the
+/// server's stand-in, in the command's group, ignores the TERM until the stop's KILL.
+#[test]
+fn a_term_to_the_command_s_group_while_a_job_s_start_is_read_leaves_nothing() {
+    const HELD: &str = r#"
+STOP_WAIT_SECONDS=1
+read() {
+    if [ -n "${holding:-}" ]; then
+        holding=
+        until builtin read -r comm </proc/"$!"/comm && [ "$comm" = sleep ]; do sleep 0.05; done
+        kill -TERM -- "-$$"
+    fi
+    builtin read "$@"
+}
+holding=1
+"#;
+    for spawn in [
+        "spawn job setsid sleep 600",
+        "spawn server_pid sh -c 'trap \"\" TERM; exec sleep 600'",
+    ] {
+        let (status, output, left) = behind_the_head("held", &format!("{HELD}{spawn}\n"));
+        let status = status.and_then(|status| status.signal());
+        assert_eq!(status, Some(15), "{spawn}: {output}");
+        assert!(left.is_empty(), "{spawn} left {left:?}: {output}");
+    }
 }
 
 /// Step 8 reads the server's sockets by find, and the cleanup reads the postmaster's record and

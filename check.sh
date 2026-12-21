@@ -82,28 +82,30 @@ now() {
     echo "${uptime%.*}"
 }
 
-# start_of prints the start of the process $1, in clock ticks since boot, where /proc holds it.
+# start_of sets the variable $2 to the start of the process $1, in clock ticks since boot, where
+# /proc holds it, and empties it elsewhere. It reads in this shell, which holds a group's signal.
 # A process id and its start name one process: the kernel gives an ended process's id again only
 # behind the ids up to pid_max, so the id's new holder starts later.
 start_of() {
     local stat
+    printf -v "$2" %s ''
     { read -r stat </proc/"$1"/stat; } 2>/dev/null || return 1
     # shellcheck disable=SC2086 # the fields behind the command's name split into words
-    set -- ${stat##*) }
-    echo "${20}"
+    set -- "$2" ${stat##*) }
+    printf -v "$1" %s "${21}"
 }
 
 # running checks $1 against the shell's running jobs and against the kernel's record of a process
 # whose parent is this shell and whose start is $2, the job's start at its spawn: the kernel can
 # give a reaped child's id to another process, and inside the cleanup the job table can still
-# list a job that the shell has reaped.
+# list a job that the shell has reaped. A start that could not be read takes a running child.
 running() {
     local start=$2 stat
     [[ -n $1 && $'\n'$(jobs -pr)$'\n' == *$'\n'$1$'\n'* ]] &&
         { read -r stat </proc/"$1"/stat; } 2>/dev/null || return 1
     # shellcheck disable=SC2086 # the fields behind the command's name split into words
     set -- ${stat##*) }
-    [ "$2" = "$$" ] && [ "${20}" = "$start" ]
+    [ "$2" = "$$" ] && [[ -z $start || ${20} = "$start" ]]
 }
 
 # owns tells whether the id $1 still names the job that started at $2: where a process holds
@@ -111,7 +113,7 @@ running() {
 # no new process an id that names a group.
 owns() {
     local start
-    start=$(start_of "$1") || return 0
+    start_of "$1" start || return 0
     [ "$start" = "$2" ]
 }
 
@@ -200,10 +202,10 @@ on_exit() {
     exit "$status"
 }
 
-# end_by saves $1 so on_exit can re-raise the signal after cleanup.
+# end_by saves $1, where no first signal is held, so on_exit can re-raise it after cleanup.
 end_by() {
     trap "" HUP INT TERM
-    signal=$1
+    signal=${signal:-$1}
     # A signal that on_exit takes before it ignores signals leaves the cleanup to on_exit, since an
     # exit inside the EXIT trap would skip it.
     [[ " ${FUNCNAME[*]} " != *" on_exit "* ]] || return 0
@@ -231,7 +233,7 @@ spawn() {
     on_signals hold
     "${@:2}" &
     printf -v "$1" %s "$!"
-    printf -v "$1_start" %s "$(start_of "$!")"
+    start_of "$!" "$1_start" || true
     on_signals end_by
     [ -z "$signal" ] || end_by "$signal"
 }
