@@ -493,6 +493,24 @@ fn a_line_of_the_request_that_ends_in_a_carriage_return_counts() {
     assert!(evidence.contains(&format!("> {LINE}\n")), "{evidence}");
 }
 
+/// An append that a kill cut leaves a prefix of its line with no newline and no marker; the next
+/// application, under a higher version, completes that line in place, so the dashboard holds the
+/// request's line once and whole (panel finding C31). A line that ends with the marker counts as
+/// the request's, cut or not, by the rule of the first increment's applier. Rejects an applier
+/// that appends its line beside the cut one.
+#[test]
+fn an_application_completes_an_append_that_a_kill_cut() {
+    let (dir, request) = shipped_request();
+    act(&dir, &install_instruction(&request, 2), "install").expect("the install passes");
+    let cuts = [&LINE[..20], &LINE[..LINE.len() - 1]];
+    for (cut, stage) in cuts.into_iter().zip(["apply", "apply-later"]) {
+        dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{cut}"));
+        act(&dir, &applier_instruction(&request, 2), stage).expect("the applier passes");
+        assert_eq!(dashboard(&dir), format!("{DASHBOARD}{LINE}\n"), "{cut}");
+        verify(&dir, &request).expect("the verifier passes");
+    }
+}
+
 /// A writer that appends while the applier stands behind its scan keeps its line: an applier
 /// that wrote a copy taken ahead of the scan back over the dashboard would remove it.
 #[test]

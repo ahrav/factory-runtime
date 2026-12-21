@@ -5,7 +5,7 @@
 //! timer. Each expectation comes from D2 and D3 and from what a case reads in the record, the
 //! instruction files, the target, the command's status and the workflow's history.
 
-use super::record::read_out;
+use super::record::{read_live, read_out};
 use super::*;
 use serde_json::Value;
 use std::time::UNIX_EPOCH;
@@ -219,7 +219,7 @@ async fn the_same_answer_twice_applies_the_change_once() {
     case.answer_as(id, "ada", 1, until).await;
     case.answer_as(id, "ada", 1, until).await;
     let twice = |out: &Value| answers(out).len() == 2;
-    let out = read_out(&case, id, twice, until).await;
+    let out = read_live(&case, id, twice, until).await;
     let read = [("ada", "counted"), ("ada", "refused")].map(|(n, v)| (n.into(), v.into()));
     assert_eq!(answers(&out), read);
     assert_eq!(out["answers"][1]["reason"], "an answer counted already");
@@ -416,7 +416,8 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<(
         return None;
     }
     let settled = |out: &Value| match way {
-        Way::Both => out["state"] == "closed",
+        // Closed, the record moves once more at the reply's end.
+        Way::Both => out["state"] == "closed" && out.get("result").is_some(),
         Way::Behind => laid_for(out, "kai"),
         _ => laid_for(out, "lin"),
     };
@@ -521,6 +522,58 @@ async fn one_task_with_a_transfer_that_expects_the_handoffs_version() {
         (3, "kai", "transfer"),
     ];
     assert_eq!(versions(&out), owned(&moved));
+}
+
+/// Group 6 beside the handoff, with no worker until the duty's deadline has passed: the first
+/// workflow task holds the handoff to `lin` and a transfer that expects version 2, so the duty
+/// stands at version 3 with `kai`, the task schedules the install of version 3 alone, and `kai`'s
+/// answer completes the update. Rejects a first task that also schedules the install its
+/// acceptance names, of version 2, which the record no longer names (panel finding C4).
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_first_task_behind_the_handoff_installs_the_records_version_alone() {
+    let id = "first-task-behind-handoff";
+    let mut case = Case::without_worker(Some(&request(id, 2, 40)), None).await;
+    let (duty, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    case.sleep_behind_start(id, duty + Duration::from_secs(1), until)
+        .await;
+    let mut kai = case.transfer(id, "kai", 2);
+    tokio::time::sleep(AHEAD).await;
+    case.start_worker();
+    let status = kai.wait(until).await;
+    assert!(
+        status.success(),
+        "transfer ended with {status}: {}",
+        case.said("kai")
+    );
+    assert!(case.said("kai").contains("version 3, held by kai"));
+    case.instruction(id, "kai", until).await;
+    case.answer_as(id, "kai", 3, until).await;
+    let status = request.wait(until).await;
+    assert!(status.success(), "request ended with {status}");
+
+    let events = case.history(id).await;
+    let accepted = (events.iter())
+        .position(|e| e.event_type() == EventType::WorkflowExecutionUpdateAccepted)
+        .expect("the transfer's acceptance");
+    if events[..accepted].iter().filter(|e| completed(e)).count() != 1 {
+        eprintln!("{id}: the history does not show the transfer in the first task");
+        return;
+    }
+    let installs: Vec<u64> = (events.iter())
+        .filter_map(|e| match &e.attributes {
+            Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled))
+                if scheduled.activity_type.as_ref()?.name.contains("install") =>
+            {
+                let input = scheduled.input.as_ref()?.payloads.first()?;
+                serde_json::from_slice::<Value>(&input.data).ok()?["version"].as_u64()
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(installs, [3], "the versions of the scheduled installs");
 }
 
 /// Group 6, a transfer behind the handoff, then no answer: the transfer that expects version 2
@@ -662,7 +715,7 @@ async fn a_message_of_the_earlier_form_is_refused_and_fails_no_task() {
     case.signal_answer_with(id, "json/plain", "\"ada\"").await;
     case.signal_answer_with(id, "binary/plain", "ada").await;
     let read = |out: &Value| answers(out).len() == 2;
-    let out = read_out(&case, id, read, until).await;
+    let out = read_live(&case, id, read, until).await;
     let nobody = ("-".to_owned(), "refused".to_owned());
     assert_eq!(answers(&out), [nobody.clone(), nobody]);
     let reason =
@@ -971,13 +1024,7 @@ async fn laying_in_one_task_with(id: &str, beside: Beside) -> (Case, Value, Opti
         laid && message,
         "the laying's end and the message took two tasks"
     );
-    // The update runs on behind its laying: the read-out waits for a state that stands, the
-    // result's in the answer's course, or `kai`'s instruction behind the transfer's install.
-    let settled = |out: &Value| {
-        let laid = out["instructions"].as_array().into_iter().flatten();
-        out["state"] == "closed" || laid.into_iter().any(|i| i["to"] == "kai")
-    };
-    let out = read_out(&case, id, settled, until).await;
+    let out = read_live(&case, id, |out| out["versions"].is_array(), until).await;
     drop((request, workflows, activities));
     (case, out, transfer)
 }

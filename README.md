@@ -184,7 +184,9 @@ version anew in a file of its own, renames it onto `<id>.authority`, and syncs t
 name in the target directory ahead of its return, a failed write, rename or sync failing it, so a
 version the record shows as installed is one the disk holds; an
 install then ends at status 0, and an application appends its line unless a line of the request
-stands, and ends at status 0. An instruction with no version, or with no request or target,
+stands, and ends at status 0. A last line with no newline that ends with no marker and is a
+prefix of the application's line is an append that a kill cut, and the application completes it
+in place. An instruction with no version, or with no request or target,
 ends it at status 2 with no evidence. The names `dashboard.lock`, `<id>.authority` and those
 that begin `.authority-stage.` in the target directory are the applier's own: a request, its
 result and a file `record --out` writes take none of them. The example needs `flock` of

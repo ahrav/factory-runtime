@@ -149,7 +149,14 @@ impl DashboardUpdate {
         let at = now(ctx)?;
         if let Some(accepted) = ctx.state_mut(|s| s.accepted.take()) {
             let file = accepted.request().file().clone();
-            for action in record::open(&record::task(accepted, Vec::new(), at)) {
+            // An install comes from the live record alone: where a message of this task moved
+            // the version on, the snapshot's install is one the record no longer names (panel
+            // finding C4).
+            let named = record::open(&record::task(accepted, Vec::new(), at));
+            for action in named
+                .into_iter()
+                .filter(|a| !matches!(a, Open::Install { .. }))
+            {
                 if action != Open::Answer {
                     waiting.push((action.clone(), begin(ctx, &file, &action, at)));
                 }
