@@ -388,10 +388,11 @@ impl Request {
 /// request whose file stands at `request` with the accepted `text`, by that file at this call.
 /// Only an absolute path that resolves to a regular file, opened with no wait on a writer, whose
 /// handle is a regular file and gives the text's bytes and then its end, lends its bits: a file
-/// takes its access bits and owner read; a directory takes owner `rwx` and its group and other
-/// bits, with search where read stands. Any other path, file or text, a missing text and a failed
-/// open or read among them, gives 600 and 700. A link is followed, as the reader follows it; one
-/// of a process's own, such as `/dev/stdin`, resolves in the calling process. Neither mode holds
+/// takes its read and write bits and owner read, and no execute bit; a directory takes owner `rwx`
+/// and its group and other bits, with search where read stands. Any other path, file or text, a
+/// missing text and a failed open or read among them, gives 600 and 700. A link is followed, as
+/// the reader follows it; one of a process's own, such as `/dev/stdin`, resolves in the calling
+/// process. Neither mode holds
 /// a bit that the calling thread's umask masks, as `/proc/thread-self/status` gives it (no group
 /// or other bit where that gives none): under a parent's default ACL the kernel applies no umask
 /// to a create call's mode.
@@ -417,7 +418,7 @@ pub(crate) fn handed(file: Option<fs::File>, text: Option<&str>) -> (u32, u32) {
     let status = fs::read("/proc/thread-self/status").unwrap_or_default();
     let kept = !umask_in(&status).unwrap_or(0o077);
     let dirs = 0o700 | bits & 0o077 | (bits & 0o044) >> 2;
-    (bits & kept, dirs & kept)
+    (bits & 0o666 & kept, dirs & kept)
 }
 
 /// The umask that the text of a task's `/proc` status states, read as bytes, since the task's

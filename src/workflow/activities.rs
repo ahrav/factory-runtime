@@ -589,16 +589,18 @@ mod tests {
     /// Each entry that a laying, a stage and a reply create for a request takes the request
     /// file's access bits, each row by hand: a file at 640 gives files of 640 and directories of
     /// 750, one at 266, which its owner does not read, so that its open is refused and its bytes
-    /// are not compared, gives 600 and 700, one at 400 gives 400
-    /// under 700, and one that is gone at the creation, or whose path names a directory by then,
-    /// gives 600 and 700; each less the bits the umask masks, which a directory made at 777
-    /// shows, and the modes handed to the create calls hold no masked bit either. The evidence is
-    /// the command's. The instruction is laid at version 1 and read, then laid at version 2, so
-    /// the file the walk reads is the one created in the first's place. Rejects a writer left at
-    /// the umask's mode, 644 and 755 at umask 022, the replacement of a lower version's
-    /// instruction among them, a directory with no owner write for a request at 400, a mode that
-    /// leaves the umask to the kernel, and the bits of an entry that is no regular file (issue
-    /// #83).
+    /// are not compared, gives 600 and 700, one at 751 gives files of 640, with no execute bit,
+    /// and directories of 751, one at 400 gives 400 under 700, and one that is gone at the
+    /// creation, or whose path names a directory by then, gives 600 and 700; each less the bits
+    /// the umask masks, which a directory made at 777 shows, and the modes handed to the create
+    /// calls hold no masked bit either. The evidence is the command's. The instruction is laid at
+    /// version 1 and read, then laid at version 2, so the file the walk reads is the one created
+    /// in the first's place. Rejects a writer left at the umask's mode, 644 and 755 at umask 022,
+    /// the replacement of a lower version's instruction among them, a directory with no owner
+    /// write for a request at 400, a mode that leaves the umask to the kernel, and the bits of an
+    /// entry that is no regular file (issue #83); and a file of text with an execute bit, 751
+    /// where 640, and execute bits dropped ahead of the directory's mode, 750 where 751 (issue
+    /// #124, decision 4).
     #[test]
     fn each_entry_made_for_a_request_takes_the_request_files_access_bits() {
         use std::os::unix::fs::PermissionsExt;
@@ -610,6 +612,7 @@ mod tests {
         let rows = [
             (0o640, 0o640, 0o750),
             (0o266, 0o600, 0o700),
+            (0o751, 0o640, 0o751),
             (0o400, 0o400, 0o700),
             (0, 0o600, 0o700),
             (0o40755, 0o600, 0o700),
