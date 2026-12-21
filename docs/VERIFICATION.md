@@ -93,8 +93,10 @@ The variable names the commit a reader wants beside the head, such as the base.
 A worker replays a history by running the workflow again over its events, and the engine's
 library holds each command the workflow gives against the one the history recorded at its place.
 A change stays replayable where it keeps the same commands in the same order for the same events,
-and still reads every payload an earlier build wrote: the workflow's input, each activity's
-result and each message. A contributor keeps both, and runs the case on the change's pair.
+where the later build reads every payload an earlier build wrote (the workflow's input, each
+activity's result and each message), and where the earlier build reads every payload the later
+build writes into a history that the earlier build may carry, as behind a rollback. A contributor
+keeps all three, and runs the case on the change's pair.
 
 What fails the case:
 
