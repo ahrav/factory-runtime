@@ -244,12 +244,13 @@ fn a_change_leaves_every_summary_as_it_stood() {
         ..told("ledger-1", 2, 1, Some("lin"), Some(WorkState::Blocked))
     };
     let held = read(&[tell(&ada), tell(&lin)]);
-    for event in [
-        change(&first(), 0),
-        change(&file(&[]), 0),
-        change(&first(), 4),
+    for (event, version) in [
+        (change(&first(), 0), 1),
+        (change(&file(&[]), 0), 1),
+        (change(&first(), 4), 0),
     ] {
         let changed = record::task(held.clone(), vec![event], at(9));
+        assert_eq!(changed.allocation_version(), version);
         assert_eq!(duties(&changed), [ada.clone(), lin.clone()]);
     }
 }
@@ -318,15 +319,15 @@ fn a_closed_summary_drops_its_duty() {
 #[test]
 fn a_task_at_a_duty_closes_by_drops_it_with_no_tell() {
     let open = told("board-1", 1, 1, Some("ada"), Some(WorkState::Idle));
-    let told = read(&[tell(&open)]);
+    let held = read(&[tell(&open)]);
     let ahead = at(CLOSES) - Duration::from_millis(1);
     assert_eq!(
-        duties(&record::task(told.clone(), vec![], ahead)),
+        duties(&record::task(held.clone(), vec![], ahead)),
         vec![open.clone()]
     );
     for overdue in [at(CLOSES), at(CLOSES + 1)] {
         assert_eq!(
-            record::task(told.clone(), vec![], overdue),
+            record::task(held.clone(), vec![], overdue),
             Record::default()
         );
         let late = record::task(Record::default(), vec![tell(&open)], overdue);
@@ -388,8 +389,8 @@ fn request(id: &str, paired: bool) -> Request {
         "deadline_seconds": {CLOSES}, "result": "result.json"}}"#
     );
     let carried = serde_json::json!({ "path": "/updates/request.json", "text": text });
-    let file: RequestFile = serde_json::from_value(carried).expect("the carried form decodes");
-    Request::parse(file).expect("the request reads")
+    let carried: RequestFile = serde_json::from_value(carried).expect("the carried form decodes");
+    Request::parse(carried).expect("the request reads")
 }
 
 /// The first summary of the real record of a duty accepted at 0 and behind `events`, each in a

@@ -1,4 +1,4 @@
-//! The allocation's record (D2, D3 and D7 of the specification of scaling): the limits a
+//! The allocation's record (D1, D2, D3 and D7 of the specification of scaling): the limits a
 //! factory requested, under a version, and the latest summary of each open duty of the
 //! namespace. It changes by [`transition`] alone, and [`task`] applies the events of one
 //! workflow task in their one written order. Neither reads a clock, a file or an engine: the
@@ -54,7 +54,7 @@ impl Event {
 /// The allocation of one namespace: the standing version with the moment of each version, the
 /// limits that stand, and each open duty's latest summary by its request's id. It starts empty, at
 /// version 0 with no limits and no duty ([`Record::default`]), and changes by [`transition`]
-/// alone. Each moment in it is the time of the task that took its change.
+/// alone. Each moment of `versions` is the time of the task that took its change.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Record {
     /// Each version the record took, with the moment of its task, in order; the last one
@@ -161,8 +161,8 @@ impl Record {
 /// another change changes nothing. A tell whose summary is closed (it names no work state, as a
 /// closed record's alone does) drops its duty; another one stands where the record holds no
 /// summary of its duty or one of a lower `authority_version`, or of the same and a lower
-/// `number`, and else changes nothing. So a tell read twice, or behind a later one, changes
-/// nothing.
+/// `number`, and else changes nothing. So, while its duty stands open, a tell read twice, or
+/// behind a later one, changes nothing.
 pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
     match event {
         Event::Change { path, text, expect } if *expect == record.allocation_version() => {

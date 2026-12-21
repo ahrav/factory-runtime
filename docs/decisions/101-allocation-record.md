@@ -43,7 +43,8 @@ duty and names no engine.
 **Reason:** the engine keeps no order between two tells of one duty and can
 deliver one twice, so the record orders them by their own two numbers; a
 change judged by the version alone tells a repeat from a refusal by what the
-record holds, with no wait. The four counts are written whole so a reader
+record holds, with no wait, while no further change has been taken behind
+it. The four counts are written whole so a reader
 tallies a holder's duties from one entry, and the order of keys and holders
 makes the text a function of the record alone.
 
