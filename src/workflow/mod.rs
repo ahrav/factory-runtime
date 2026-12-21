@@ -286,8 +286,8 @@ fn now(ctx: &WorkflowContext<DashboardUpdate>) -> WorkflowResult<SystemTime> {
 /// placeholder only while `change` runs, and a refusal stays as it stood. Where `change` panics,
 /// the SDK fails the task and drops the worker's copy of the run, placeholder and all; a query
 /// that drove that replay can still be answered from the same copy ahead of its eviction, and
-/// would read the placeholder's empty refusal. No input makes the transition function panic, and
-/// the server takes the first answer to a query's token.
+/// would get the placeholder's empty refusal and no replayed answer. What keeps the placeholder
+/// from every reader is that no input makes the transition function panic.
 fn update(ctx: &WorkflowContext<DashboardUpdate>, change: impl FnOnce(Record) -> Record) {
     ctx.state_mut(|s| {
         s.record = std::mem::replace(&mut s.record, Err(String::new())).map(change);
