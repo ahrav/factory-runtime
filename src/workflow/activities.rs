@@ -119,10 +119,13 @@ fn failed<T: Serialize + Send + Sync + 'static>(
     ActivityError::application(failure)
 }
 
-/// A failure of the request's file or of a publication: a refusal by the format's rules, and an
-/// entry that stands at a publication's name, end at once; a system error is tried again.
+/// Format-rule refusals and occupied publication paths are terminal. The activity marks I/O
+/// errors other than `InvalidFilename` as retryable.
 fn classified(error: FormatError) -> ActivityError {
-    let again = matches!(error, FormatError::Io { .. });
+    let again = match &error {
+        FormatError::Io { source, .. } => source.kind() != std::io::ErrorKind::InvalidFilename,
+        _ => false,
+    };
     failed::<()>(error.to_string(), again, None)
 }
 
@@ -690,6 +693,17 @@ mod tests {
         ];
         let tried: Vec<bool> = kinds.into_iter().map(|e| handed(classified(e)).0).collect();
         assert_eq!(tried, [false, false, true]);
+        // The test expects a 4096-byte path component to trigger a terminal `lay_instruction`
+        // error.
+        let dir = std::env::temp_dir().join(format!("factory-runtime-long-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, &format!("{}/result.json", "a".repeat(4096)));
+        let laid = lay_instruction(&request, "ada").expect_err("a name too long");
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            !handed(classified(laid)).0,
+            "a name too long is tried again"
+        );
     }
 
     /// A run that never started: a program that does not stand ends the application and the

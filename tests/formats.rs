@@ -719,7 +719,7 @@ fn a_result_through_a_directory_that_does_not_stand_is_refused() {
             &format!("\"{result}\""),
         ))
     };
-    let long = format!("{}/../result.json", "a".repeat(256));
+    let long = format!("{}/../result.json", "a".repeat(4096));
     for result in [
         "sub/../result.json",
         "sub/../out/result.json",
