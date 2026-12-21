@@ -576,6 +576,65 @@ mod tests {
         }
     }
 
+    /// A request file whose path comes to hold another text lends its bits to neither the older
+    /// request's new record nor its entries: with a request accepted at 600 and its path then
+    /// holding, at 644, another request of the same byte length or the accepted text with one
+    /// newline more, the older record written to a new output holds that record's bytes whole at
+    /// 600, and the older request's `Request::modes` gives 600 and 700. With the accepted text
+    /// back at the path at 644 they are 644 and 755, by hand. Rejects the bits of whatever file
+    /// stands at the path, 644 where 600 (issue #124, part 1), and a change of the record's writer
+    /// alone, which leaves `Request::modes` at 644 and 755. The umask, 022, is set in a child.
+    #[test]
+    fn a_reused_request_path_lends_its_bits_to_no_older_record_or_entry() {
+        const CHILD: &str = "FACTORY_RUNTIME_REUSED_PATH";
+        let Some(dir) = std::env::var_os(CHILD) else {
+            let base = std::path::absolute(std::env::temp_dir()).unwrap();
+            let dir = base.join(format!("factory-runtime-reused-{}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            let name = "tests::a_reused_request_path_lends_its_bits_to_no_older_record_or_entry";
+            let child = std::process::Command::new("sh")
+                .args(["-c", r#"umask 022 && exec "$@""#, "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env(CHILD, &dir)
+                .output()
+                .unwrap();
+            fs::remove_dir_all(&dir).unwrap();
+            let printed = String::from_utf8_lossy(&child.stdout);
+            assert!(child.status.success(), "{printed}");
+            assert!(printed.contains("1 passed"), "{printed}");
+            return;
+        };
+        let (dir, mode) = (Path::new(&dir), |path| {
+            fs::metadata(path).unwrap().mode() & 0o7777
+        });
+        let (path, out) = (dir.join("request.json"), dir.join("out/record.json"));
+        fs::create_dir(dir.join("out")).unwrap();
+        let accepted = r#"{"version": 0, "id": "update-7", "scope": "reports",
+            "responsibility": "board", "target": "board", "change": "Add a row",
+            "duty_deadline_seconds": 5, "deadline_seconds": 30, "result": "result.json"}"#;
+        fs::write(&path, accepted).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let older = Request::read(&path).unwrap();
+        let record = serde_json::json!({ "version": 0, "request": older.file() });
+        let record = format!("{record}\n");
+        let other = accepted.replace("update-7", "update-8");
+        let rows = [
+            (other.clone(), 0o600, (0o600, 0o700)),
+            (format!("{accepted}\n"), 0o600, (0o600, 0o700)),
+            (accepted.to_owned(), 0o644, (0o644, 0o755)),
+        ];
+        assert_eq!(other.len(), accepted.len());
+        for (text, written, modes) in rows {
+            fs::write(&path, &text).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            replace(&out, OsStr::new("record.json"), Path::new(""), &record).unwrap();
+            let found = (fs::read_to_string(&out).unwrap(), mode(&out), older.modes());
+            fs::remove_file(&out).unwrap();
+            assert_eq!(found, (record.clone(), written, modes), "{text:?}");
+        }
+    }
+
     /// Where the result's final name is the first staging name, no file stands at it while the
     /// record is linked at `out`, nor while it is renamed over the record that stands. Rejects a
     /// staging name taken with no regard to the result's (the later review's finding on `publish`).
