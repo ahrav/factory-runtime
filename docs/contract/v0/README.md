@@ -13,6 +13,9 @@ A file's place says how it reads:
 - `request/not-an-object/` and `result/not-an-object/`: the reader refuses the file as no JSON
   object, with no field named.
 
+`request/accepted/` holds a request with its `owner` and `successor` and one with neither, whose
+address a holders file resolves.
+
 `result/accepted/` holds each shape that the runtime writes: `completed`, in the owner's name and
 in the successor's; `failed` at `assignment`, at `application`, and at `verification` with and
 without the verifier's evidence. Each file is, byte for byte, a result that a run on the local
