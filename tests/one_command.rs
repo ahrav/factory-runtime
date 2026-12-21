@@ -102,7 +102,7 @@ case "$name $*" in
             echo "an ignored test's directory" >>"$STAND_IN_WORLD/calls"
         sleep 600 & wait
         ;;
-    group) exec "$STAND_IN_TEST" --exact stand_in_group ;;
+    group | named) exec "$STAND_IN_TEST" --exact "stand_in_$STAND_IN_CASE" ;;
     orphan-term | orphan-101)
         # A child that ignores TERM outlives this process, which the TERM or its own end at 101
         # ends. The child marks its start once it ignores TERM.
@@ -254,6 +254,24 @@ fn stand_in_group() {
     let calls = OpenOptions::new().append(true).open(world.join("calls"));
     writeln!(calls.expect("the calls"), "a group of its own").expect("the mark");
     let _ = sleep.wait();
+}
+
+/// The stand-in of a process whose name holds a line break: in the case named it writes that name
+/// into its own record in one write, and then, as a world's job, marks it in the calls and waits,
+/// and beside the worlds waits for the end of its input. Under `cargo test` it returns at once.
+#[test]
+fn stand_in_named() {
+    if std::env::var_os("STAND_IN_CASE").is_none_or(|case| case != "named") {
+        return;
+    }
+    fs::write("/proc/self/comm", "two\nlines").expect("a name with a line break");
+    let Some(world) = std::env::var_os("STAND_IN_WORLD").map(PathBuf::from) else {
+        let _ = std::io::stdin().read(&mut [0]);
+        return;
+    };
+    let calls = OpenOptions::new().append(true).open(world.join("calls"));
+    writeln!(calls.expect("the calls"), "a name with a line break").expect("the mark");
+    std::thread::sleep(Duration::from_secs(600));
 }
 
 struct World {
@@ -1162,10 +1180,36 @@ fn a_child_of_a_job_that_ignores_term_is_stopped_behind_the_job_s_end() {
 }
 
 /// The stand-in of cargo's ignored tests starts a command in a process group of its own, inside
-/// the job's session, and the test sends the command a TERM once that command sleeps.
+/// the job's session, and the test sends the command a TERM once that command sleeps. Beside the
+/// run, a process whose name holds a line break stands through the stop's scan of the host.
 #[test]
 fn a_command_in_a_group_of_its_own_inside_a_job_is_stopped_behind_a_term() {
+    let mut named = Command::new(std::env::current_exe().expect("this binary"));
+    named
+        .args(["--exact", "stand_in_named"])
+        .stdin(Stdio::piped());
+    named
+        .env("STAND_IN_CASE", "named")
+        .env_remove("STAND_IN_WORLD");
+    let mut named = named.stdout(Stdio::null()).spawn().expect("a process");
+    let comm = format!("/proc/{}/comm", named.id());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fs::read_to_string(&comm).ok().as_deref() != Some("two\nlines\n") {
+        assert!(Instant::now() < deadline, "no name: {comm}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     ends_by_term("group", Some("a group of its own"), 1);
+    let ran_on = named.try_wait().expect("its state").is_none();
+    drop(named.stdin.take());
+    let _ = named.wait();
+    assert!(ran_on, "the process whose name holds a line break ended");
+}
+
+/// The stand-in of cargo's ignored tests writes a name with a line break into its own record, as
+/// the job's leader, and the test sends the command a TERM once it has.
+#[test]
+fn a_job_whose_name_holds_a_line_break_is_stopped_behind_a_term() {
+    ends_by_term("named", Some("a name with a line break"), 1);
 }
 
 /// The stand-in of cargo's ignored tests ends at 101 and leaves a member of its group that

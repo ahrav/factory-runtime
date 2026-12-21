@@ -83,6 +83,17 @@ now() {
     echo "${uptime%.*}"
 }
 
+# record sets stat to the process $1's record in /proc, read whole, so that a name with a line
+# break cuts none short. It returns 1 where none could be read, and 2 where the record holds fewer
+# than $2 fields behind the name, which running takes as a start that could not be read.
+record() {
+    local fields
+    stat=
+    { read -r -d '' stat </proc/"$1"/stat; } 2>/dev/null || [ -n "$stat" ] || return 1
+    [[ $stat == *') '* ]] && read -ra fields <<<"${stat##*) }" && [ "${#fields[@]}" -ge "$2" ] ||
+        return 2
+}
+
 # start_of sets the variable $2 to the start of the process $1, in clock ticks since boot, where
 # /proc holds it, and empties it elsewhere. It reads in this shell, which holds a group's signal.
 # A process id and its start name one process: the kernel gives an ended process's id again only
@@ -90,7 +101,7 @@ now() {
 start_of() {
     local stat
     printf -v "$2" %s ''
-    { read -r stat </proc/"$1"/stat; } 2>/dev/null || return 1
+    record "$1" 20 || return 1
     # shellcheck disable=SC2086 # the fields behind the command's name split into words
     set -- "$2" ${stat##*) }
     printf -v "$1" %s "${21}"
@@ -103,7 +114,7 @@ start_of() {
 running() {
     local start=$2 stat
     [[ -n $1 && $'\n'$(jobs -pr)$'\n' == *$'\n'$1$'\n'* ]] &&
-        { read -r stat </proc/"$1"/stat; } 2>/dev/null || return 1
+        record "$1" 20 || return $(($? == 1))
     # shellcheck disable=SC2086 # the fields behind the command's name split into words
     set -- ${stat##*) }
     [ "$2" = "$$" ] && [[ -z $start || ${20} = "$start" ]]
@@ -128,13 +139,14 @@ stands() {
     running "$1" "$3" || { [ "$2" = "-$1" ] && owns "$1" "$3" && kill -0 -- "$2" 2>/dev/null; }
 }
 
-# members_of sets members to the processes of the session $1, from the records start_of reads,
-# past each that has ended: no signal reaches it, and it works in no directory. It tells if any.
+# members_of sets members to the processes of the session $1, from the records that record reads,
+# past each that is gone or holds too few fields and each that has ended: no signal reaches an
+# ended one, and it works in no directory. It tells if any.
 members_of() {
     local stat fields
     members=()
-    for stat in /proc/[0-9]*/stat; do
-        { read -r stat <"$stat"; } 2>/dev/null || continue
+    for stat in /proc/[0-9]*; do
+        record "${stat#/proc/}" 4 || continue
         read -ra fields <<<"${stat##*) }"
         [ "${fields[0]}" = Z ] || [ "${fields[3]}" != "$1" ] || members+=("${stat%% *}")
     done
