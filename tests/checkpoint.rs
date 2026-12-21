@@ -641,9 +641,14 @@ fn a_pending_reply_and_a_spent_one_are_each_read_in_as_what_they_are() {
 /// `Z`; and an awaited answer with no instruction to the holder, or beside an answer that counted.
 /// Rejects a read-in that takes `state`, `authority_version`, `open` or the stage on trust.
 /// A duty handed to a name that is neither the request's owner nor its successor is refused at
-/// `holder`.
+/// `holder`, and one whose acceptance took version 2 at `versions`.
 #[test]
 fn a_text_that_no_record_reads_out_as_is_refused() {
+    let second = awaiting().replace("\"authority_version\": 1", "\"authority_version\": 2");
+    let second = second.replace(
+        VERSIONS,
+        &VERSIONS.replace("\"version\": 1", "\"version\": 2"),
+    );
     let stranger = handed().replace("\"lin\"", "\"zed\"");
     let stranger = stranger.replace("\"successor\": \"zed\"", "\"successor\": \"lin\"");
     let unlaid_awaited =
@@ -653,6 +658,7 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
         (unlaid_awaited, "open"),
         (counted_awaited, "open"),
         (stranger, "holder"),
+        (second, "versions"),
         (applying().replace("\"held\"", "\"closed\""), "open"),
         (
             awaiting().replace("\"authority_version\": 1", "\"authority_version\": 2"),
