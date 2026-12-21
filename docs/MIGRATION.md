@@ -30,7 +30,8 @@ manifest's paths, once each and in the record's order, and each copy has its ent
 digest; else it is refused in one line that names the first file that fails
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). A text reads in as a
 record only where the record it builds reads out equal to that text byte for byte, its holder
-is the request's owner or its successor, its `versions` are the acceptance's one entry, and
+is the request's owner or its successor, and the successor in an assignment beside the
+successor's instruction, its `versions` are the acceptance's one entry, and
 each action states an end moment exactly where its outcome is an end
 (`a_text_that_no_record_reads_out_as_is_refused`; in `tests/transitions.rs`,
 `every_order_of_events_holds_the_rules`). Beyond that the read-in holds no entry to the history

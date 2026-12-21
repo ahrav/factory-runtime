@@ -748,7 +748,9 @@ fn a_pending_reply_and_a_spent_one_are_each_read_in_as_what_they_are() {
 /// order than the table's, and a member with other blank space, are refused though the text is
 /// the same JSON value: rejects a comparison that is not byte for byte. A `successor` other than
 /// the request's is refused: rejects a read-in that takes it from the text. An action that reads
-/// `unknown`, which no end reads at this base, is refused.
+/// `unknown`, which no end reads at this base, is refused. The handed duty's text with the owner
+/// made holder and the owner's open list is refused at `holder`, by `next` at status 1: rejects a
+/// read-in that gives the duty back, behind which `next` would print `lay` for the successor.
 #[test]
 fn a_text_that_no_record_reads_out_as_is_refused() {
     let (state, holder) = ("  \"state\": \"held\"", "  \"holder\": \"ada\"");
@@ -768,7 +770,11 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
     let counted_awaited = awaiting().replace("\n}\n", &format!(",\n{ADA_COUNTED}\n}}\n"));
     let applied = format!(",\n{}\n}}\n", list("actions", &[APPLIED]));
     let applied_awaited = awaiting().replace("\n}\n", &applied);
+    let owners = list("open", &[REQUEST_TIMER, DUTY_TIMER, AWAITED]);
+    let both = list("instructions", &[ADA_LAID, LIN_LAID]);
+    let returned = text("held", "ada", &[owners, both]);
     let cases = [
+        (returned.clone(), "holder"),
         (
             awaiting().replace(&format!("{state},\n{holder}"), &swapped),
             "holder",
@@ -815,9 +821,15 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
         let refusal = Record::read_in(&text).expect_err(&text);
         assert_eq!(refusal.field(), Some(field), "{refusal}");
     }
+    let dir = checkpoint(&returned, &[ADA_MD, LIN_MD]);
+    let line = "record.json: field `holder`: expected the successor, whose instruction stands";
+    let at = ["--at", "2026-01-01T00:00:30.000Z"];
+    let line = format!("{}/{line}", dir.path().display());
+    refused(&next(dir.path(), &at), &line);
     for text in [
         awaiting(),
         unlaid(),
+        handed(),
         applying(),
         verified(),
         closed_over_the_application(),
