@@ -33,6 +33,8 @@ kept. Either way the stage copies its copy into the command's scratch directory 
 copy to the tests in `FACTORY_RUNTIME_REPLAY_PROGRAM`, so no test holds a path that a later stage
 for another commit writes again. The stage prints the commit, a line where the two builds' `src`,
 `Cargo.toml` and `Cargo.lock` are equal, and the build's time or that the build is kept.
+Its git calls run with replacement refs off (`GIT_NO_REPLACE_OBJECTS`), so the tree it lays is
+the named commit's.
 
 Plain `cargo test` holds the stage on stand-ins of `git` and `cargo`
 (`tests/one_command.rs`): in a world that is a repository the tests get a copy, in the scratch

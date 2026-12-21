@@ -336,6 +336,8 @@ rm -f -- "$copy"
 # built by the pinned toolchain in one directory of the cache, with a copy of its program in the
 # scratch directory for the ignored tests. Where the variable is unset and no such commit stands
 # in a repository whose top level is the tree, one line says that the two-build runs did not run.
+# Replacement refs are off, so that each git call reads the commit the stage names.
+export GIT_NO_REPLACE_OBJECTS=1
 earlier=
 if [ -n "${FACTORY_RUNTIME_REPLAY_BASE:-}" ]; then
     command -v git >/dev/null || fail "FACTORY_RUNTIME_REPLAY_BASE is set, and git is not on the PATH"

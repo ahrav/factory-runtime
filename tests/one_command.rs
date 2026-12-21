@@ -138,6 +138,8 @@ case "$name $*" in
     # them, and a shallow file and a graft file; the call records each of them that reaches git.
     [ -z "${GIT_DIR+set}${GIT_WORK_TREE+set}${GIT_SHALLOW_FILE+set}${GIT_GRAFT_FILE+set}" ] ||
         echo "git reads GIT_DIR=${GIT_DIR-} GIT_WORK_TREE=${GIT_WORK_TREE-}" >>"$STAND_IN_WORLD/calls"
+    # A call that would read replacement refs records it.
+    [ "${GIT_NO_REPLACE_OBJECTS-}" = 1 ] || echo "git reads replacement refs" >>"$STAND_IN_WORLD/calls"
     # Where the world holds the file commits, git names the tree as a repository's top level and
     # each revision of the file as the commit beside it, and archives a commit as a tree of two
     # files, of which one is named for the commit, with a time of the year 2000, as a commit's
@@ -749,6 +751,7 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         let words = program.map(|commit| format!("commit of-{commit}"));
         assert_eq!(handed(&calls), words, "{case}: {calls}");
         assert!(!calls.contains("holds the lock"), "{case}: {calls}");
+        assert!(!calls.contains("git reads"), "{case}: {calls}");
         let id = fs::read_to_string(replay.join("id")).ok();
         assert_eq!(id, kept.map(|commit| record(&world, commit)), "{case}");
         let built = replay.join("factory-runtime").exists();
