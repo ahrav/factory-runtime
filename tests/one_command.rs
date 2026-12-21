@@ -55,6 +55,9 @@ const STOP_WAIT: &str = "STOP_WAIT_SECONDS=10";
 /// KILL and 1 s behind it, where the cases of setsid and pidlate rest on the 10 s.
 const QUICK: [&str; 4] = ["stands", "ended", "orphan-term", "orphan-101"];
 
+/// The triple that the stand-in of `rustc` names as its host: no machine's, and not the caller's.
+const HOST: &str = "stand-in-host";
+
 /// One script stands in for each program that check.sh starts, under that program's name, and
 /// for `curl` where it fetches. It records each call, and `STAND_IN_CASE` names the one thing
 /// that goes wrong in a case. The arms are read in order, so a narrower pattern stands above a
@@ -70,6 +73,13 @@ case "$name $*" in
     # The pin's channel, and in the case compiler another build of it.
     [ "$STAND_IN_CASE" != compiler ] || build=" 2"
     echo "rustc $(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml) (stand-in${build-})"
+    ;;
+"rustc -vV")
+    # The long version as rustc prints it; in the case hostless it names no host.
+    echo "rustc 0.0.0 (stand-in)"
+    echo "binary: rustc"
+    [ "$STAND_IN_CASE" = hostless ] || echo "host: stand-in-host"
+    echo "release: 0.0.0"
     ;;
 *" --version") echo "$name (PostgreSQL) $STAND_IN_MAJOR.0" ;;
 "initdb --show"*) echo "share_path=$STAND_IN_WORLD/share" >&2 ;;
@@ -125,14 +135,20 @@ case "$name $*" in
     # the tree it was built from, and is built anew where it is missing or a file of the tree is
     # newer than it; clean removes it, and the program is a copy of it. A commit of zeros has no
     # worker's program.
+    # Cargo lays its output in debug/ of the target directory, and under the triple's directory
+    # there where a build target is named: --target stands ahead of CARGO_BUILD_TARGET, and that
+    # ahead of build.target in .cargo/config.toml of the working directory.
     command=$1
+    triple=${CARGO_BUILD_TARGET-$(sed -n 's/^target = "\(.*\)"$/\1/p' .cargo/config.toml 2>/dev/null)}
     while [ $# -gt 1 ]; do
         case $1 in
         --manifest-path) tree=$(dirname "$2") ;;
-        --target-dir) target=$2/debug ;;
+        --target-dir) target=$2 ;;
+        --target) triple=$2 ;;
         esac
         shift
     done
+    target=$target${triple:+/$triple}/debug
     [ "$command" = build ] || { rm -f "$target/deps/factory-runtime"; exit; }
     case $(cat "$tree/commit") in 0000*) exit 101 ;; esac
     [ -e "$target/deps/factory-runtime" ] &&
@@ -890,6 +906,10 @@ fn lay(world: &mut World, case: &str) {
             fs::create_dir(&world.archive).expect("a directory at the cache's entry");
         }
         "dot-git" => fs::create_dir(world.dir.join("tree/.git")).expect("a .git"),
+        "hostless" => {
+            let commits = format!("HEAD^1 {FIRST_PARENT}\n");
+            fs::write(world.dir.join("commits"), commits).expect("the commits");
+        }
         "unmarked" => {
             let caller = world.dir.join("cache/replay/tree");
             fs::create_dir_all(&caller).expect("a replay directory of the caller's");
@@ -903,7 +923,15 @@ fn lay(world: &mut World, case: &str) {
         _ => {}
     }
     // The stage's entries where they are links or no plain files, with its mark where it stands.
-    if let "replay-link" | "lock-fifo" | "mark-fifo" | "id-link" | "target-link" = case {
+    let entry = match case {
+        "id-link" => Some("id".to_owned()),
+        "target-link" => Some("target".to_owned()),
+        "debug-link" => Some("target/debug".to_owned()),
+        "host-link" => Some(format!("target/{HOST}")),
+        "host-debug-link" => Some(format!("target/{HOST}/debug")),
+        _ => None,
+    };
+    if entry.is_some() || matches!(case, "replay-link" | "lock-fifo" | "mark-fifo") {
         let (theirs, replay) = (world.dir.join("theirs"), world.dir.join("cache/replay"));
         fs::create_dir(&theirs).expect("a directory of the caller's");
         let fifo = |at: PathBuf| drop(output(Command::new("mkfifo").arg(at)));
@@ -917,8 +945,11 @@ fn lay(world: &mut World, case: &str) {
             "lock-fifo" => fifo(world.dir.join("cache/replay.lock")),
             _ => fs::rename(&theirs, &replay).expect("the stage's directory"),
         }
-        if let Some(at @ ("id" | "target")) = case.strip_suffix("-link") {
-            symlink(&theirs, replay.join(at)).expect("a link in replay");
+        if let Some(entry) = entry {
+            let at = replay.join(entry);
+            let parent = at.parent().expect("an entry of replay");
+            fs::create_dir_all(parent).expect("the entry's directory");
+            symlink(&theirs, at).expect("a link in replay");
         }
         let commits = format!("HEAD^1 {FIRST_PARENT}\n");
         fs::write(world.dir.join("commits"), commits).expect("the commits");
@@ -1118,7 +1149,8 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     }
     // The tests get a copy of the stage's own copy: another program at cargo's output path behind
     // a kept build reaches no test, and a record with no copy is rebuilt.
-    fs::write(replay.join("target/debug/factory-runtime"), "another").expect("cargo's output");
+    let other = replay.join(format!("target/{HOST}/debug/factory-runtime"));
+    fs::write(other, "another").expect("cargo's output");
     let ours = format!("commit of-{FIRST_PARENT}");
     let (_, output, calls) = world.next("built");
     assert_eq!(handed(&calls).as_deref(), Some(ours.as_str()), "{output}");
@@ -1165,6 +1197,53 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     let run = world.end(last);
     assert_eq!(run.status.code(), Some(0), "{}", run.output);
     left_nothing("built", &run, 3);
+}
+
+/// D1 under a caller's build target. Cargo lays a build's output under the triple's directory
+/// where `--target`, else `CARGO_BUILD_TARGET`, else `build.target` of a configuration file names
+/// one (the Cargo Book, "Build cache"; shown on cargo 1.99.0), and the stand-in lays it there.
+/// Rejects a stage that reads the program at `debug/` of the target directory whatever the
+/// caller's cargo builds for; one that clears the variable and reads no file, or follows the
+/// caller's triple; one that takes the host from the machine's name; and one that names the
+/// target to the build and not to the clean.
+#[test]
+fn the_earlier_build_stands_under_a_caller_s_build_target() {
+    for case in ["target-variable", "target-file"] {
+        let mut world = world(case);
+        let commits = format!("HEAD^1 {FIRST_PARENT}\n");
+        fs::write(world.dir.join("commits"), commits).expect("the commits");
+        if case == "target-variable" {
+            let triple = "the-caller-s-triple".into();
+            world.vars.push(("CARGO_BUILD_TARGET", triple));
+        } else {
+            let config = world.dir.join("tree/.cargo");
+            fs::create_dir(&config).expect("the tree's .cargo");
+            let target = "[build]\ntarget = \"the-caller-s-triple\"\n";
+            fs::write(config.join("config.toml"), target).expect("the caller's file");
+        }
+        let mut command = world.start(case, false);
+        let _ = ends_within(&mut command, RUN_WAIT);
+        // Cargo's output, read ahead of the world's end: under the host's triple, none under the
+        // caller's.
+        let target = world.dir.join("cache/replay/target");
+        let program = target.join(HOST).join("debug/factory-runtime");
+        let laid = [program, target.join("the-caller-s-triple")].map(|at| at.exists());
+        let run = world.end(command);
+        assert_eq!(run.status.code(), Some(0), "{case}: {}", run.output);
+        let handed = format!(": commit of-{FIRST_PARENT}");
+        let earlier = run.calls.lines().find(|l| l.starts_with("earlier "));
+        let got = earlier.is_some_and(|l| l.ends_with(&handed));
+        assert!(got, "{case}: {}", run.calls);
+        assert_eq!(laid, [true, false], "{case}: cargo's output");
+        let named = format!(" --target {HOST} ");
+        for call in ["cargo clean ", "cargo build "] {
+            let mut calls = run.calls.lines().filter(|l| l.starts_with(call));
+            let all = calls.next().is_some_and(|l| l.contains(&named))
+                && calls.all(|l| l.contains(&named));
+            assert!(all, "{case}: {call}names no target: {}", run.calls);
+        }
+        left_nothing(case, &run, 3);
+    }
 }
 
 /// D1: the stage works in the cache's directory under a lock. The test holds that lock by
@@ -1319,6 +1398,10 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("mark-fifo", 1, "/cache/replay/mark is a symbolic link or no plain file; it is left as it stands", false, 3),
         ("id-link", 1, "/cache/replay/id is a symbolic link or no plain file; it is left as it stands", false, 3),
         ("target-link", 1, "/cache/replay/target is a symbolic link or no plain directory; it is left as it stands", false, 3),
+        ("debug-link", 1, "/cache/replay/target/debug is a symbolic link or no plain directory; it is left as it stands", false, 3),
+        ("host-link", 1, "/cache/replay/target/HOST is a symbolic link or no plain directory; it is left as it stands", false, 3),
+        ("host-debug-link", 1, "/cache/replay/target/HOST/debug is a symbolic link or no plain directory; it is left as it stands", false, 3),
+        ("hostless", 1, "the compiler names no host in the output of rustc -vV", false, 1),
     ];
     for (case, status, line, started, cached) in cases {
         let run = run(case, false);
@@ -1327,6 +1410,10 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         let tracer = ["absent", "older", "refused"].contains(&case);
         let built = run.calls.contains("cargo ");
         assert!(!(tracer && built), "{case}: {}", run.calls);
+        // A refused entry and a compiler with no host end the stage ahead of its clean and build.
+        let refused = case.ends_with("-link") || case == "hostless";
+        let worked = ["cargo clean", "cargo build"].map(|call| run.calls.contains(call));
+        assert!(!refused || worked == [false; 2], "{case}: {}", run.calls);
         // An unmarked `replay` keeps the caller's file whole.
         let kept = if case == "unmarked" {
             "the caller's"
@@ -1339,12 +1426,14 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
 
 /// Asserts that a run of `case` ended at `status` with its last line of the command ending on
 /// `line`, where PORT stands for the taken port, SHARE for the world's extension directory,
-/// ENTRY for the cache's entry and ARCHIVE for its name; that the stack started where `started`
+/// ENTRY for the cache's entry, ARCHIVE for its name and HOST for the stand-in compiler's host;
+/// that the stack started where `started`
 /// says; and P2 with `cached` entries in the cache.
 fn ends_on(case: &str, run: &Run, status: i32, line: &str, started: bool, cached: usize) {
     assert_eq!(run.status.code(), Some(status), "{case}: {}", run.output);
     let name = run.url.rsplit('/').next().expect("the archive's name");
     let line = line.replace("PORT", &(run.base + 5).to_string());
+    let line = line.replace("HOST", HOST);
     let line = line.replace("SHARE", &run.share);
     let line = line.replace("ENTRY", &run.archive);
     let line = line.replace("ARCHIVE", name);

@@ -514,8 +514,9 @@ rm -f -- "$copy"
 # 6. The earlier build, for the two-build runs (docs/VERIFICATION.md, "Replay across two
 # builds"): the commit that FACTORY_RUNTIME_REPLAY_BASE names, else the merge base of HEAD and
 # refs/remotes/origin/main where it is another commit than HEAD, else the first parent of HEAD,
-# built by the pinned toolchain in one directory of the cache, with a copy of its program in the
-# scratch directory for the ignored tests. Where the variable is unset and no such commit stands
+# built by the pinned toolchain for the compiler's host in one directory of the cache, with a copy
+# of its program in the scratch directory for the ignored tests. Where the variable is unset and
+# no such commit stands
 # in a repository whose top level is the tree, one line says that the two-build runs did not run.
 # Replacement refs are off, so that each git call reads the commit the stage names.
 export GIT_NO_REPLACE_OBJECTS=1
@@ -565,6 +566,12 @@ if [ -n "$earlier" ]; then
     # The record of a build: the commit, the machine and the compiler's version line, one line. The
     # stage reads one byte past it and its line's end, and compares the whole.
     record="$earlier ${platform##* } $("$RUSTC" --version)"
+    # The stage names its build's target to cargo itself, the compiler's host, so cargo lays the
+    # program under that triple's directory whatever target the caller's variable or
+    # configuration file names. The triple is one word, a directory's name below.
+    host=$("$RUSTC" -vV 2>/dev/null | sed -n 's/^host: //p') &&
+        [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
+        fail "the compiler names no host in the output of $RUSTC -vV"
     mkdir -p -- "$CACHE"
     # Each entry of the stage is its own plain directory or file and no link; on any other the
     # command ends with a line that names it, ahead of an open that could wait.
@@ -590,10 +597,12 @@ if [ -n "$earlier" ]; then
     own "$replay/id" -f
     own "$replay/target" -d directory
     own "$replay/target/debug" -d directory
+    own "$replay/target/$host" -d directory
+    own "$replay/target/$host/debug" -d directory
     [ "$(cat -- "$replay/mark" 2>/dev/null)" = "$mark" ] ||
         fail "$replay stands without the mark of the earlier build's directory; it is left as it" \
             "stands"
-    program=$replay/target/debug/factory-runtime
+    program=$replay/target/$host/debug/factory-runtime
     # The stage's own copy of the program, which a later run keeps; cargo's output is a cache alone.
     kept=$replay/factory-runtime
     recorded=$(head -c "$((${#record} + 2))" -- "$replay/id" 2>/dev/null; echo .)
@@ -614,7 +623,8 @@ if [ -n "$earlier" ]; then
         # child when that shell ends, by any signal; a compiler that cargo started is not tied, and
         # what it writes there behind the stage's copy reaches no test, which gets a copy of that copy.
         CARGO_BUILD_BUILD_DIR=$replay/target run "${tied[@]}" cargo clean --locked --manifest-path \
-            "$repo/Cargo.toml" --target-dir "$replay/target" --package factory-runtime {lock}>&-
+            "$repo/Cargo.toml" --target-dir "$replay/target" --target "$host" \
+            --package factory-runtime {lock}>&-
         # The tree and its archive stand in the scratch directory, which the teardown removes, so
         # an archive or an extraction that a killed shell leaves behind writes nothing a later run
         # reads. tar -m gives the laid files the extraction time, because archived commit times can
@@ -625,7 +635,8 @@ if [ -n "$earlier" ]; then
         run "${tied[@]}" tar -xmf "$tree.tar" -C "$tree" {lock}>&-
         rm -f -- "$tree.tar"
         CARGO_BUILD_BUILD_DIR=$replay/target run "${tied[@]}" cargo build --locked --manifest-path \
-            "$tree/Cargo.toml" --target-dir "$replay/target" --bin factory-runtime {lock}>&- &&
+            "$tree/Cargo.toml" --target-dir "$replay/target" --target "$host" \
+            --bin factory-runtime {lock}>&- &&
             [ -f "$program" ] ||
             fail "the earlier build of $earlier failed: its program factory-runtime was not built"
         # The shell copies the program under a temporary name, renames it, and then writes the id.

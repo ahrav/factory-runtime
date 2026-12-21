@@ -151,10 +151,16 @@ and the package's own artifacts; it lays the commit's tree by `git archive` in t
 scratch directory, which the command's teardown removes, so that an archive or an extraction
 that a killed command leaves behind writes nothing a later run reads, and builds
 `cargo build --locked --bin factory-runtime` by the head's pinned toolchain, with the target and
-the build directory both set to that directory. The kernel ends each of the stage's four long
+the build directory both set to that directory and the build's target named as the compiler's
+host, the `host` of `rustc -vV`. So the earlier build is one for the machine the command runs
+on, and cargo lays it in the same place, whatever build target the caller's `CARGO_BUILD_TARGET`
+or a configuration file names for the head's; under a named target cargo gives a caller's
+`RUSTFLAGS` to the program's own units and to no build script. The kernel ends each of the
+stage's four long
 children (`cargo clean`, `git archive`, `tar`, `cargo build`) by SIGKILL when the command's
 shell ends, by any signal, since `setpriv --pdeathsig KILL` starts it. Behind the build the
-command's shell copies the program from `debug/factory-runtime` to its own copy, under a
+command's shell copies the program from `debug/factory-runtime` under the host's directory of
+the target directory to its own copy, under a
 temporary name and a rename, and writes the record last. The target directory is a build cache
 alone: what a compiler that cargo started, or a caller's build, lays at cargo's output path
 behind the copy reaches no test. A `replay/tree` that an earlier revision of the stage laid is left as
@@ -297,15 +303,16 @@ PATH`, as a pass-over where the variable is unset and as a failure where it is s
 fails where the variable names no commit, or is set where the tree is the top level of no
 repository; where the tree holds `.git` and git reads no repository there; where `flock` or
 `setpriv` is
-missing for a build; and where the variable or the default names a commit whose program
-`factory-runtime` cannot be built, or is built outside `debug/` of the target directory, as under
-a caller's build target. Where the kernel's list of the command's mounts names a mount point at
+missing for a build; where the compiler names no host; and where the variable or the default
+names a commit whose program `factory-runtime` cannot be built. Where the kernel's list of the
+command's mounts names a mount point at
 `replay` or below it, its target directory as well, the stage reads it ahead of a rebuild's first
 removal, removes nothing and fails with the line that names the directory.
 Where `replay` stands without the stage's mark,
 the file `mark` that the stage writes in the directory it makes, the stage names it, removes
 nothing and fails.
-Where `replay`, `replay/target` or its `debug` is a symbolic link or no plain directory, or
+Where `replay`, `replay/target`, its `debug`, its directory of the host's name or that one's
+`debug` is a symbolic link or no plain directory, or
 `replay.lock`, `mark` or `id` a link or no plain file, the
 stage names it, removes nothing and fails ahead of any open that could wait; so does a commit
 whose tree tracks a symbolic link, by the link's name, and a merge base that git fails to compute

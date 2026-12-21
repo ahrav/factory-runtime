@@ -438,7 +438,8 @@ uses:
   `$XDG_CACHE_HOME`, else under `~/.cache`. The earlier build takes one directory there,
   `replay`, beside its lock `replay.lock`; a `replay` that the stage did not make, with no `mark`
   of the stage's in it, or one that is a link, fails the command and stands as it is, as does a
-  lock, mark or record that is a link or no plain file, or a target that is a link. The directory
+  lock, mark or record that is a link or no plain file, or a target, or a directory of cargo's
+  output in it, that is a link. The directory
   holds about 2 GB
   behind its first build, which took 64 seconds with the dependencies on
   an arm64 host, and more where commits of other dependencies were built there (2.4 GB behind
