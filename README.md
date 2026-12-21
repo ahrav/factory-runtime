@@ -504,12 +504,11 @@ uses:
   `replay`, beside its lock `replay.lock`; a `replay` that the stage did not make, with no `mark`
   of the stage's in it, or one that is a link, fails the command and stands as it is, as does a
   lock, mark or record that is a link or no plain file, or a target, or a directory of cargo's
-  output in it, that is a link. The directory
-  holds about 2 GB
-  behind its first build, which took 64 seconds with the dependencies on
-  an arm64 host, and more where commits of other dependencies were built there (2.4 GB behind
-  two). A build behind a changed commit rebuilds the package alone (13 seconds), and the
-  dependencies where they changed (56 seconds); one of the same commit, machine and compiler is kept.
+  output in it, that is a link. The directory holds about 2.2 GB behind its first build, which
+  took 79 seconds with the dependencies on an arm64 host, and more where commits of other
+  dependencies were built there. A build behind a changed commit rebuilds the package alone (16
+  seconds), and the dependencies where they changed (24 seconds where one dependency's features
+  did); one of the same commit, machine and compiler is kept.
 - `FACTORY_RUNTIME_REPLAY_BASE`: the commit of the earlier build, default HEAD's merge base with
   `refs/remotes/origin/main` where it is not HEAD, else `HEAD^1`; empty reads as unset. A value
   that names no commit fails the command.
