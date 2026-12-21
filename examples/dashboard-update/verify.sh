@@ -7,12 +7,20 @@
 # status 2 with no evidence. A command that fails on the way ends it at a status above 0, with
 # no evidence or a short one (`set -e`). It calls no model and reaches no network.
 #
-# It reads the dashboard once, into a copy of its own, and every evidence written behind that
-# read ends with the list item "- revision: <SHA-256 of the bytes read>", followed by
-# "- found: present" where it passes and "- found: absent" where no line ends with
+# It reads the dashboard once, into a copy of its own, behind a sync of the dashboard's content
+# by the `sync FILE` of GNU coreutils, so that the bytes it reads are durable under the model the
+# README states; where that sync fails it ends above status 0 with no evidence. Every evidence
+# written behind that read ends with the list item "- revision: <SHA-256 of the bytes read>",
+# followed by "- found: present" where it passes and "- found: absent" where no line ends with
 # "(request <id>)"; it states no finding for any other reading.
 #
 # A marker immediately before a trailing carriage return matches the "(request <id>)" suffix.
+#
+# From GNU coreutils 8.24, `sync FILE` syncs the named file and exits with a nonzero status if
+# that sync fails. An older `sync` ignores its operand: a run of a distribution's build of 8.22 on
+# Linux arm64 printed "ignoring all arguments", called sync(2), a sync of every file system, and
+# no fsync(2), and ended at status 0 for an operand that does not exist as well, so it reports no
+# failure of the dashboard's sync.
 set -eu
 
 instruction=$1
@@ -45,6 +53,7 @@ copy=$(mktemp)
 # assignment.
 case $copy in /*) ;; *) copy=$PWD/$copy ;; esac
 trap 'rm -f "$copy"' EXIT
+sync -- "$dashboard"
 cat "$dashboard" >"$copy"
 revision=$(sha256sum <"$copy")
 revision=${revision%% *}
