@@ -25,4 +25,6 @@ takes from that room, so these sizes are no bound on a request; that bound is
 another change.
 
 **What would change it:** another message limit, a second buffered query, a
-third command of the request's size in one task, or a read-out in parts.
+third command of the request's size in one task, messages of the transfers
+one task takes that fill the 1 MiB left beside the three parts, or a read-out
+in parts.
