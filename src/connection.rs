@@ -56,14 +56,14 @@ impl std::error::Error for Error {}
 
 /// Why no connection stands, in plain words: the library prints its cause as one error inside
 /// another, so this reads the innermost cause, and the message of a server's answer that holds
-/// none.
+/// none, with each control character of the message escaped.
 fn plain(e: &ClientConnectError) -> String {
     let mut cause: &dyn std::error::Error = e;
     if let ClientConnectError::SystemInfoCallError(status) = e {
         if std::error::Error::source(status).is_none() {
             return match status.message() {
                 "" => status.code().description().to_owned(),
-                message => message.to_owned(),
+                message => message.escape_debug().to_string(),
             };
         }
         cause = status;
@@ -265,7 +265,8 @@ mod tests {
     /// A server's answer to the connection's first call that holds no cause of its own is named
     /// by its message, and by the code's description, the client library's, where the message
     /// is empty. Rejects the answer printed in its debug form, which names the library's types,
-    /// and a line with nothing as its cause.
+    /// a line with nothing as its cause, and a server's line break or escape that reaches the
+    /// terminal.
     #[test]
     fn a_servers_answer_with_no_cause_of_its_own_is_named_in_plain_words() {
         use temporalio_client::tonic::{Code, Status};
@@ -284,6 +285,12 @@ mod tests {
             "no connection to the Temporal server at h.example:7233: The service is currently \
              unavailable; the commands need a server that listens at the address \
              TEMPORAL_ADDRESS names"
+        );
+        assert_eq!(
+            refused("busy\nfactory-runtime: \x1b[2J"),
+            "no connection to the Temporal server at h.example:7233: busy\\nfactory-runtime: \
+             \\u{1b}[2J; the commands need a server that listens at the address TEMPORAL_ADDRESS \
+             names"
         );
     }
 

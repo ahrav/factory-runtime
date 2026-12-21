@@ -591,9 +591,10 @@ fn held(target: &Target, answered: Result<(), tonic::Status>) -> Result<(), Stri
             target.address, target.namespace
         ));
     }
+    // A server's message is outside input: no control character of it reaches the terminal.
     let answer = match status.message() {
-        "" => status.code().description(),
-        message => message,
+        "" => status.code().description().to_owned(),
+        message => message.escape_debug().to_string(),
     };
     Err(format!(
         "the server at {} did not confirm the namespace {}: {answer}",
@@ -685,8 +686,8 @@ mod tests {
     /// namespace. A failure other than a missing namespace refuses the command with the
     /// server's answer, and with the code's description where the answer's message is empty;
     /// the description is the client library's, written here by hand. Rejects a command that
-    /// goes on behind such a failure, one that reads it as a missing namespace, and a line
-    /// with nothing behind its colon.
+    /// goes on behind such a failure, one that reads it as a missing namespace, a line with
+    /// nothing behind its colon, and a server's line break or escape that reaches the terminal.
     #[test]
     fn the_question_for_the_namespace_refuses_each_failure_by_its_own_line() {
         let target = Target {
@@ -707,6 +708,10 @@ mod tests {
         let told = "the server at 127.0.0.1:7233 did not confirm the namespace ns: The service \
                     is currently unavailable";
         assert_eq!(held(&target, Err(wordless)), Err(told.to_owned()));
+        let forged = tonic::Status::new(tonic::Code::Unavailable, "busy\nfactory-runtime: \x1b[2J");
+        let told = "the server at 127.0.0.1:7233 did not confirm the namespace ns: \
+                    busy\\nfactory-runtime: \\u{1b}[2J";
+        assert_eq!(held(&target, Err(forged)), Err(told.to_owned()));
     }
 
     /// Lays another call's record at `out`, at the mode a test set for it, once.
