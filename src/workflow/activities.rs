@@ -30,11 +30,11 @@ const REFUSED: i32 = 3;
 /// runtime's pool for blocking work queues the work ahead of its thread's start, so a start that
 /// the host refuses while no thread of the pool is alive fails the activity and leaves the work
 /// to run once the pool next gets a thread. Here each activity's work runs on a thread of its
-/// own, outside the runtime's context: a start that fails leaves nothing behind, and the
-/// activity fails with the start's error under its stage's retry rule. The worker's activity
-/// slots bound these threads, 100 by the SDK's default: an attempt that the engine ended keeps
-/// its slot until its work returns. Where the macro names the crate, the lint of dead code fails
-/// the checks on this unused function.
+/// own, in the runtime's context of its hand-over as the pool's were: a start that fails leaves
+/// nothing behind, and the activity fails with the start's error under its stage's retry rule.
+/// The worker's activity slots bound these threads, 100 by the SDK's default: an attempt that
+/// the engine ended keeps its slot until its work returns. Where the macro names the crate, the
+/// lint of dead code fails the checks on this unused function.
 mod tokio {
     pub mod task {
         use futures::channel::oneshot;
@@ -57,10 +57,11 @@ mod tokio {
             work: impl FnOnce() -> R + Send + 'static,
         ) -> impl Future<Output = Result<R, io::Error>> {
             let (sent, received) = oneshot::channel();
-            let handed = Instant::now();
+            let (handed, runtime) = (Instant::now(), ::tokio::runtime::Handle::try_current());
             let started = std::thread::Builder::new()
                 .name("activity".to_owned())
                 .spawn(move || {
+                    let _context = runtime.as_ref().map(::tokio::runtime::Handle::enter);
                     HANDED.set(Some(handed));
                     let done = catch_unwind(AssertUnwindSafe(work));
                     sent.send(done).map_err(drop)
@@ -686,11 +687,12 @@ mod tests {
         assert_eq!(started, "started\n");
     }
 
-    /// An activity's work runs on a thread of its own, which knows the moment of its hand-over,
-    /// and gives back its value; a panic of the work reaches the awaiting side as a failure that
-    /// names the panic's message. Each wait is bounded from outside, so a result that never comes
+    /// An activity's work runs on a thread of its own, which knows the moment of its hand-over
+    /// and runs in the runtime's context it was handed over in, and gives back its value; a panic
+    /// of the work reaches the awaiting side as a failure that names the panic's message. The
+    /// waits for the value and the panic are bounded from outside, so a result that never comes
     /// fails the case. Rejects a hand-over to the runtime's pool, a work's panic that leaves the
-    /// future pending, and one reported with no message.
+    /// future pending, one reported with no message, and a thread with no runtime's context.
     #[test]
     fn an_activitys_work_runs_on_a_thread_of_its_own_and_its_panic_fails_the_activity() {
         fn within<R: Send + 'static>(
@@ -709,6 +711,10 @@ mod tests {
             (name, super::tokio::task::handed().is_some())
         };
         assert_eq!(within(thread).unwrap(), (Some("activity".into()), true));
+        let runtime = ::tokio::runtime::Runtime::new().unwrap();
+        let entered = || ::tokio::runtime::Handle::try_current().is_ok();
+        let entered = runtime.block_on(async { super::tokio::task::spawn_blocking(entered).await });
+        assert!(entered.unwrap(), "no runtime's context");
         let panicked = within(|| -> u8 { panic!("a made panic") }).unwrap_err();
         let expected = "the activity's work panicked: a made panic";
         assert_eq!(panicked.to_string(), expected);

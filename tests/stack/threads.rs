@@ -1,15 +1,11 @@
-//! Cases of a worker whose host has no process id left at the moment an activity starts. The
-//! fault is made for the one worker process of the case, by its soft `RLIMIT_NPROC`, and lifted
-//! again; nothing else on the host is touched. Each expectation comes from what the record, the
-//! result and the engine's history state of a stage that failed: where they state that it
-//! failed with nothing started, no applier of that stage starts later (issue 130).
-//!
-//! The three cases reject a worker that runs an activity on its runtime's pool for blocking
-//! work, which queues the work ahead of the thread's start, so that a start that the host
-//! refuses while no thread of the pool is alive fails the activity and leaves its work queued,
-//! to run once the pool next gets a thread. Each also holds that the refused stage made no
-//! directory of its runs while the fault held, so the start refused was the activity's own, not
-//! its command's.
+//! Cases of a worker whose host has no process id left at the moment an activity starts, made
+//! for the case's worker process alone by its soft `RLIMIT_NPROC` and lifted again. Where the
+//! record, the result and the engine's history state that a stage failed with nothing started,
+//! no applier of that stage starts later, and the stage made no directory of its runs under the
+//! fault, so the start refused was the activity's own, not its command's (issue 130). The cases
+//! reject a worker that runs an activity on its runtime's pool for blocking work, which queues
+//! the work ahead of the thread's start: a start that the host refuses while no thread of the
+//! pool is alive fails the activity, and the work runs once the pool next gets a thread.
 
 use super::record::read_out;
 use super::*;

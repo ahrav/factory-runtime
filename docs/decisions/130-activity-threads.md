@@ -1,25 +1,23 @@
 ## 2026-12-21: Each activity on a thread of its own, and no command behind its attempt's allowance
 
 **Decision:** the worker runs each plain `fn` activity's work on a thread
-that it starts for that work alone (`std::thread::Builder::spawn`), outside the
-runtime's context, in place of the runtime's pool for blocking work. The SDK's
-`#[activities]` macro hands that work to `tokio::task::spawn_blocking` by a
-path that names no crate, so a module `tokio` of `src/workflow/activities.rs`
-takes it for every activity of the block there, `resolve`, `assign`,
-`install`, `apply`, `verify` and `reply`, and any later one in it, with no
-change of their signatures; a block in another module would need that module
-in scope. A start that the host refuses returns its error with nothing queued,
-and the activity fails with it under its stage's retry rule; `apply` keeps its
-one attempt. A panic of the work fails the activity with its message. Every
-command starts behind one check of the attempt's allowance, its deadline less
-its start as the engine stamped both, counted on the worker's monotonic clock
-from the work's hand-over to its thread; an attempt past it fails there, with
-nothing made. So a worker's wall clock that differs from the engine's ends no
-attempt early or late, and the time the task took to reach the worker is not
-counted. The worker's activity slots bound the threads, the SDK's default of
-100: an attempt that the engine ended keeps its slot until its work returns,
-which no bound limits behind its command's 60 seconds. The pool had bounded
-its threads at 512 and kept one idle for 10 seconds for the next activity.
+that it starts for that work alone (`std::thread::Builder::spawn`), in the
+runtime's context of its hand-over, in place of the runtime's pool for
+blocking work. The SDK's `#[activities]` macro hands that work to
+`tokio::task::spawn_blocking` by a path that names no crate, so a module
+`tokio` of `src/workflow/activities.rs` takes it for every activity of the
+block there, `resolve`, `assign`, `install`, `apply`, `verify` and `reply`,
+and any later one in it, with no change of their signatures; a block in
+another module would need that module in scope. A start that the host refuses
+returns its error with nothing queued, and the activity fails with it under
+its stage's retry rule; `apply` keeps its one attempt. A panic of the work
+fails the activity with its message. Every command starts behind one check of
+the attempt's allowance, its deadline less its start as the engine stamped
+both, counted on the worker's monotonic clock from the work's hand-over to its
+thread; an attempt past it fails there, with nothing made, and a worker's wall
+clock that differs from the engine's moves that moment neither way. The
+worker's activity slots bound the threads, the SDK's default of 100: an
+attempt that the engine ended keeps its slot until its work returns.
 
 **Reason:** the pool queues the work ahead of its thread's start, and a start
 that finds no thread alive and can start none panics with the work left in the
