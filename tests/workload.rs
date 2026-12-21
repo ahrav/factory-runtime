@@ -7,7 +7,6 @@
 //! no figure: it holds each revision's harness to its own runtime, which a comparison of two
 //! revisions rests on.
 
-#[allow(dead_code)]
 mod common;
 #[allow(dead_code)]
 #[path = "../benches/workload/main.rs"]

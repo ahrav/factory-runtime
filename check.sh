@@ -2,11 +2,18 @@
 # The one command: runs the README's three checks, holds the tree's pins to docs/VERSIONS.md,
 # starts the pinned Temporal server on a PostgreSQL cluster of its own as processes of the caller,
 # runs every test marked #[ignore] on them, and stops and removes what it started, also behind a
-# failed step or an interrupt. Given arguments, it runs them as one command on the stack in place
-# of those tests. Its status is that of its first failed step.
+# failed step or an interrupt. Given arguments whose first word is not `stack`, it runs them as one
+# command on the stack in place of those tests. Its status is that of its first failed step.
+#
+# With the first word `stack` it runs none of the three checks and no test: it holds the pins,
+# checks the prerequisites and the ports, starts the same stack, registers the namespace `default`,
+# prints the line for another shell, and serves until a HUP, an INT or a TERM, behind which it
+# stops and removes what it started. It reads no other argument.
 set -euo pipefail
 # Job control would make setsid fork and exit 0, so run would wait on that launcher, not the step.
 set +o monitor
+serve=
+[ "${1:-}" != stack ] || serve=1
 unset "${!STACK_@}" "${!PG@}" "${!SQL_@}" "${!TEMPORAL_@}"
 
 # The pins. docs/VERSIONS.md names each one; the toolchain's pin is in rust-toolchain.toml and the
@@ -29,6 +36,10 @@ FETCH_BYTES=268435456
 PORT_BASE=${FACTORY_RUNTIME_PORT_BASE:-17230}
 CACHE=${FACTORY_RUNTIME_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/factory-runtime}
 NAMESPACE=factory-runtime-check
+# The namespace that the word `stack` registers, the README's example's, and how long it keeps a
+# closed update: a working value.
+SERVE_NAMESPACE=default
+SERVE_RETENTION=86400s
 
 # The script resolves the caller's relative paths against the caller's directory before the cd.
 # Step 2 checks the physical TMPDIR path so the character restriction applies to symlink targets.
@@ -352,11 +363,16 @@ fail_log() {
     exit "$1"
 }
 
+# missing refuses the program $1, which is not on the PATH, and names the next step.
+missing() {
+    fail "the program $1 is not on the PATH; the README lists the prerequisites"
+}
+
 # 1. Each pin of the tree stands in docs/VERSIONS.md, between backquotes. This step comes first,
 # since the three checks run on the toolchain and the lock file that two of the pins name.
 step "the pins against docs/VERSIONS.md"
-for program in sed awk grep setsid; do
-    command -v "$program" >/dev/null || fail "the program $program is not on the PATH"
+for program in sed awk grep setsid flock; do
+    command -v "$program" >/dev/null || missing "$program"
 done
 # grep would wait on a FIFO there for a writer, and read a device to its end.
 [ -f docs/VERSIONS.md ] || fail "docs/VERSIONS.md is no regular file"
@@ -386,40 +402,13 @@ done
 "$RUSTC" --version | grep -qF "rustc $rust_channel " ||
     fail "the toolchain in use is $("$RUSTC" --version), where the pin is $rust_channel"
 
-# 2. The three checks. The plain run of cargo test here and the run of step 9 take a TMPDIR of
-# their own, which the cleanup removes, so a test that an interrupt ends leaves no entry in the
-# caller's.
-# Ahead of them and of every build, the tracer, a prerequisite of the stack case of a loss of
-# power. The probe traces true with the recorder's options short of its filter: -f follows a
-# child, --kill-on-exit asks for strace 6.6 or later, and -qq, --seccomp-bpf, -y and -xx stand as
-# the case gives them.
-step "the tracer"
-command -v strace >/dev/null || fail "the program strace is absent from the PATH"
-tracer=$(strace -V 2>/dev/null | sed -n '1s/^strace -- version \([0-9][0-9.]*\).*$/\1/p') || true
-printf '%s\n' 6.6 "$tracer" | sort -C -V ||
-    fail "strace is of version ${tracer:-unknown}, older than 6.6"
-strace -f -qq --kill-on-exit --seccomp-bpf -y -xx -o /dev/null true >/dev/null 2>&1 ||
-    fail "strace refused the trace of a child with the recorder's options"
-step "the three checks"
-case $TMPDIR in
-*[!A-Za-z0-9/._+-]*)
-    fail "TMPDIR holds a character that pg_ctl's shell command or postgresql.conf reads as" \
-        "syntax; the path takes A-Z a-z 0-9 / . _ + - alone: $TMPDIR"
-    ;;
-esac
-tests=$(made -d "$TMPDIR/factory-runtime-tests.XXXXXX")
-run cargo fmt --all --check
-run cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-TMPDIR=$tests run cargo test --workspace --all-features --locked
-ignored=$(cargo test --workspace --all-features --locked -- --ignored --list 2>/dev/null) ||
-    fail "cargo test failed to list the tests marked #[ignore]"
-[[ $ignored == *': test'* ]] || fail "no test is marked #[ignore]"
-
-# 3. The prerequisites. find, head and readlink serve the readiness probe of step 8 and the
-# cleanup, and the probe asks find for a link by its target, printed once.
+# 2. The prerequisites, those of the README's list that step 1 did not check. They come ahead of
+# the three checks, so a host that lacks one learns it ahead of every build. find, head and
+# readlink serve the readiness probe of step 8 and the cleanup, and the probe asks find for a link
+# by its target, printed once.
 step "the prerequisites"
-for program in initdb pg_ctl postgres curl tar gzip sha256sum find head readlink; do
-    command -v "$program" >/dev/null || fail "the program $program is not on the PATH"
+for program in initdb pg_ctl postgres git curl tar gzip sha256sum sync find cmp head readlink env; do
+    command -v "$program" >/dev/null || missing "$program"
 done
 [ -n "$(find "/proc/$$/fd" -lname '*' -print -quit 2>/dev/null)" ] ||
     fail "find does not take the test -lname and the actions -print and -quit"
@@ -433,9 +422,27 @@ settings=$(initdb --show -D /nonexistent 2>&1 >/dev/null) || fail "initdb --show
 share=$(sed -n 's/^share_path=//p' <<<"$settings")
 [ -f "$share/extension/btree_gin.control" ] ||
     fail "the PostgreSQL extension btree_gin is not installed under $share/extension"
+case $TMPDIR in
+*[!A-Za-z0-9/._+-]*)
+    fail "TMPDIR holds a character that pg_ctl's shell command or postgresql.conf reads as" \
+        "syntax; the path takes A-Z a-z 0-9 / . _ + - alone: $TMPDIR"
+    ;;
+esac
+# Ahead of the three checks and of every build, the tracer, a prerequisite of the stack case of a
+# loss of power. The probe traces true with the recorder's options short of its filter: -f follows
+# a child, --kill-on-exit asks for strace 6.6 or later, and -qq, --seccomp-bpf, -y and -xx stand
+# as the case gives them.
+step "the tracer"
+command -v strace >/dev/null || fail "the program strace is absent from the PATH"
+tracer=$(strace -V 2>/dev/null | sed -n '1s/^strace -- version \([0-9][0-9.]*\).*$/\1/p') || true
+printf '%s\n' 6.6 "$tracer" | sort -C -V ||
+    fail "strace is of version ${tracer:-unknown}, older than 6.6"
+strace -f -qq --kill-on-exit --seccomp-bpf -y -xx -o /dev/null true >/dev/null 2>&1 ||
+    fail "strace refused the trace of a child with the recorder's options"
 
-# 4. The ports: the base plus a fixed offset for each listener, each free before any start. The
-# names are those that stack/temporal.yaml reads.
+# 3. The ports: the base plus a fixed offset for each listener, each free ahead of the three
+# checks and once more behind them, since a port can be taken during the builds. The names are
+# those that stack/temporal.yaml reads.
 ports=(STACK_POSTGRES_PORT STACK_FRONTEND_PORT STACK_FRONTEND_MEMBERSHIP_PORT STACK_FRONTEND_HTTP_PORT
     STACK_HISTORY_PORT STACK_HISTORY_MEMBERSHIP_PORT STACK_MATCHING_PORT STACK_MATCHING_MEMBERSHIP_PORT
     STACK_WORKER_PORT STACK_WORKER_MEMBERSHIP_PORT)
@@ -451,11 +458,31 @@ PORT_BASE=$((10#$PORT_BASE))
 listening() {
     (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
 }
-for offset in "${!ports[@]}"; do
-    port=$((PORT_BASE + offset))
-    printf -v "${ports[offset]}" %d "$port"
-    ! listening "$port" || fail "the port $port is taken"
-done
+free_ports() {
+    local offset port
+    for offset in "${!ports[@]}"; do
+        port=$((PORT_BASE + offset))
+        printf -v "${ports[offset]}" %d "$port"
+        ! listening "$port" || fail "the port $port is taken; name the first of ${#ports[@]} free" \
+            "ports in FACTORY_RUNTIME_PORT_BASE"
+    done
+}
+free_ports
+
+# 4. The three checks, which the word `stack` skips. The plain run of cargo test here and the run
+# of step 10 take a TMPDIR of their own, which the cleanup removes, so a test that an interrupt
+# ends leaves no entry in the caller's.
+if [ -z "$serve" ]; then
+    step "the three checks"
+    tests=$(made -d "$TMPDIR/factory-runtime-tests.XXXXXX")
+    run cargo fmt --all --check
+    run cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+    TMPDIR=$tests run cargo test --workspace --all-features --locked
+    ignored=$(cargo test --workspace --all-features --locked -- --ignored --list 2>/dev/null) ||
+        fail "cargo test failed to list the tests marked #[ignore]"
+    [[ $ignored == *': test'* ]] || fail "no test is marked #[ignore]"
+    free_ports
+fi
 
 # 5. The server's archive for this platform, held to its sha256 on every run, and the scratch
 # directory that the stack works in. One command
@@ -574,20 +601,43 @@ frontend_serves() {
     curl --disable --silent --fail --noproxy '*' --max-time 2 --output /dev/null \
         "http://127.0.0.1:$STACK_FRONTEND_HTTP_PORT/api/v1/system-info"
 }
+# server_ended waits for the server and ends the command above 0 with its log's last lines.
+server_ended() {
+    local server_status=0
+    wait "$server_pid" || server_status=$?
+    server_pid=
+    fail_log $((server_status ? server_status : 1)) "$scratch/server.log" "the server ended"
+}
 deadline=$(($(now) + FRONTEND_WAIT_SECONDS))
 until server_listens "$STACK_FRONTEND_PORT" && frontend_serves; do
-    if ! running "$server_pid" "$server_pid_start"; then
-        server_status=0
-        wait "$server_pid" || server_status=$?
-        server_pid=
-        fail_log $((server_status ? server_status : 1)) "$scratch/server.log" "the server ended"
-    fi
+    running "$server_pid" "$server_pid_start" || server_ended
     [ "$(now)" -lt "$deadline" ] ||
         fail_log 1 "$scratch/server.log" "the frontend did not serve in ${FRONTEND_WAIT_SECONDS}s"
     sleep 0.5
 done
 
-# 9. Every test marked #[ignore], on the stack. Given arguments, the script runs them as one
+# 9. With the word `stack`: the namespace of the README's example, registered by one call on the
+# frontend's HTTP port, since no command of the runtime registers one; then the line for another
+# shell, the one line on the standard output, and the wait for the server. The branch ends the
+# command: a HUP, INT or TERM ends the wait, and the cleanup stops and removes the stack; a server
+# that ends by itself ends the command above 0.
+if [ -n "$serve" ]; then
+    step "the namespace $SERVE_NAMESPACE"
+    body="{\"namespace\":\"$SERVE_NAMESPACE\",\"workflowExecutionRetentionPeriod\":\"$SERVE_RETENTION\"}"
+    run curl --disable --silent --show-error --noproxy '*' --max-time 30 --output /dev/null \
+        --write-out '%{http_code}' --header 'Content-Type: application/json' --data "$body" \
+        "http://127.0.0.1:$STACK_FRONTEND_HTTP_PORT/api/v1/namespaces" >"$scratch/registered" ||
+        fail_log $? "$scratch/server.log" "the namespace $SERVE_NAMESPACE was not registered"
+    # A status of the 200s alone registers it; a redirect or a refusal does not.
+    answered=$(<"$scratch/registered")
+    [[ $answered == 2[0-9][0-9] ]] || fail_log 1 "$scratch/server.log" \
+        "the namespace $SERVE_NAMESPACE was not registered: the frontend answered $answered"
+    step "the stack serves until an interrupt, which stops and removes it; in another shell:"
+    echo "export TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$SERVE_NAMESPACE"
+    server_ended
+fi
+
+# 10. Every test marked #[ignore], on the stack. Given arguments, the script runs them as one
 # command in their place, with the server's process id and the cluster's directory, and with the
 # scratch directory as the command's TMPDIR, so the teardown removes its files also behind an
 # interrupt.
