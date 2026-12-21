@@ -615,8 +615,12 @@ fn each_missing_program_of_the_readmes_list_is_named_ahead_of_every_build() {
     let readme = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md"))
         .expect("read the README");
     let programs = listed_programs(&readme);
-    // The list of the ticket that moved the step named 12, and a later one names no fewer.
-    assert!(programs.len() >= 12, "the README names {programs:?}");
+    // The list of the ticket that moved the step named 12, and C17 added `find` and `cmp`; a
+    // later one names no fewer.
+    assert!(
+        programs.len() >= 14 && programs.contains(&"cmp"),
+        "the README names {programs:?}"
+    );
     for program in programs {
         let case = format!("no-{program}");
         let run = run(&case, false);
