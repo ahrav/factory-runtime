@@ -2782,3 +2782,73 @@ fn each_passed_application_has_a_verification_of_its_own() {
     let refusal = Record::read_in(&borrowed).expect_err(&borrowed);
     assert_eq!(refusal.field(), Some("actions"), "{refusal}\n{borrowed}");
 }
+
+/// The read of the last merge, finding 12: the document's rules of `actions` hold a counted
+/// answer below a version by the deadline and a verification that ended `unknown` short of the
+/// duty's close. Built by the transition function: the owner's answer under version 1 at 2 s and
+/// its application passed at 3 s, a transfer to `kai` at 5 s, which ends the owner's
+/// verification `unknown`, `kai`'s install's return at 5.25 s and his instruction at 6 s, and a
+/// task at 20 s that hands `kai`'s assignment to the successor under version 3. The text reads in
+/// as itself, in the successor's name under version 3, with the owner's counted answer under
+/// version 1 and the owner's verification ended `unknown` at 5 s ahead of two installs.
+#[test]
+fn a_count_below_the_handoffs_version_and_an_unknown_verification_read_in() {
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let history = [
+        (
+            Event::answer_of(br#"{"name": "ada"}"#),
+            "2026-01-01T00:00:02.000Z",
+        ),
+        (
+            Event::Applied {
+                version: 1,
+                ended: Acted::Completed(APPLIED_MD.0.into()),
+            },
+            "2026-01-01T00:00:03.000Z",
+        ),
+        (
+            Event::Transfer {
+                to: "kai".to_owned(),
+                expect: 1,
+            },
+            "2026-01-01T00:00:05.000Z",
+        ),
+        (
+            Event::Installed {
+                version: 2,
+                ended: Acted::Completed(INSTALLED_MD.0.into()),
+            },
+            "2026-01-01T00:00:05.250Z",
+        ),
+        (
+            Event::Laid {
+                name: "kai".to_owned(),
+                version: 2,
+                ok: true,
+            },
+            "2026-01-01T00:00:06.000Z",
+        ),
+        (
+            Event::Due(record::Deadline::Duty),
+            "2026-01-01T00:00:20.000Z",
+        ),
+    ];
+    let built = history.iter().fold(start, |r, (event, at)| {
+        record::transition(r, event, moment(at))
+    });
+    let text = built.read_out();
+    let unknown =
+        "\"kind\": \"verify\",\n      \"holder\": \"ada\",\n      \"version\": 1,\n      \
+        \"started_at\": \"2026-01-01T00:00:03.000Z\",\n      \
+        \"ended_at\": \"2026-01-01T00:00:05.000Z\",\n      \"outcome\": \"unknown\"\n    },\n    \
+        {\n      \"number\": 3,\n      \"kind\": \"install\"";
+    let third = "\"version\": 3,\n      \"holder\": \"lin\",\n      \"cause\": \"deadline\"";
+    let last = "\"number\": 4,\n      \"kind\": \"install\"";
+    for stated in [ADA_COUNTED, unknown, third, last] {
+        assert!(text.contains(stated), "{stated}\n{text}");
+    }
+    let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    assert_eq!(read.read_out(), text);
+    assert_eq!((read.holder(), read.version()), (Some("lin"), 3));
+    assert_eq!(read.stage(), Some(Stage::Assignment));
+}

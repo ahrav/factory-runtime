@@ -91,15 +91,16 @@ holds each entry to the others, and refuses a text by the field where one does n
   opened; each action stands under a version that
   stood at its start, in that version's
   holder's name, the application under the version the answer counted under and its
-  verification under the same, and a counted answer stands under no version below a version by
-  the deadline
-  (`an_answer_and_its_actions_hold_one_line_of_versions_where_two_stand_at_a_moment`); an open
+  verification under the same, and a counted answer stands against a version by the deadline as
+  the rule of `answers` above holds it
+  (`an_answer_and_its_actions_hold_one_line_of_versions_where_two_stand_at_a_moment`,
+  `a_count_below_the_handoffs_version_and_an_unknown_verification_read_in`); an open
   action names no evidence and no revision and stands under the present version; one that reads
   `unknown` names neither and ended at the next version's step; one the record read ended ahead
   of that step; a completed one names its evidence, and an install completed exactly where its
   version states its return, at that entry's end; a verification is never `refused`; an entry
-  that closed the duty (a refused install, a refused or failed application, an ended
-  verification) is its last; and a held
+  that closed the duty (a refused install, a refused or failed application, a completed or
+  failed verification) is its last; and a held
   duty's open application or verification is its last of that kind; a revision stands on a
   verification beside its evidence alone;
   and each action states an end moment exactly where its outcome is an end, at or behind its
