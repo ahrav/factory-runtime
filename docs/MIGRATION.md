@@ -38,7 +38,9 @@ link, a named pipe, a device, a socket or a directory is refused by name ahead o
 (`a_record_longer_than_the_manifest_states_is_refused_by_its_length_ahead_of_its_read`);
 `manifest.json` states no length of its own and is read whole. The record names each file once
 by its path as text, and a record that names one file under two spellings, such as `a//b` and
-`a/b`, is refused with both named
+`a/b`, is refused with both named: spellings that compare equal as paths, component by
+component; it resolves no `..` and no link, since the reader does not see the host that wrote the
+record
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).
 
 A text reads in as a record only where the record it builds reads out equal to that text byte
@@ -113,8 +115,11 @@ signed (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).
 Each item that a checkpoint carries stands in `record.json`, in the fields below:
 
 - The request: `request`, the request file's path and its whole text, which names the target by
-  its path, the change, the owner, the successor, both deadlines and the result's path
-  (`a_text_that_no_record_reads_out_as_is_refused`).
+  its path, the change, the address (`scope` and `responsibility`), the owner and the successor
+  together where it names its pair, both deadlines and the result's path; the holder and the
+  successor that an address resolved to stand in `versions` and `successor`
+  (`a_text_that_no_record_reads_out_as_is_refused`,
+  `an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`).
 - The target's revision: `target_revision`, the one the latest verification read; a duty that no
   verification has read holds none
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`,
@@ -177,8 +182,9 @@ holds an action that reads `open`
 (`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`). Of what the transfer
 brings, the laying of the new holder's instruction under the raised version is such an item,
 from the transfer or the handoff until that instruction stands: `next` refuses it with `lay`,
-the name and the file named. A transfer opens nothing else and a refused one leaves the record
-as it was; behind the laying a duty that changed hands is at a safe pause, and `next` prints the
+the name and the file named. A transfer opens nothing else, and a refused one adds no version and
+no entry of its own, though the deadlines its task reaches still change the record ahead of it;
+behind the laying a duty that changed hands is at a safe pause, and `next` prints the
 awaited answer in the name of the holder that stands under the version that stands, with both
 deadlines as the record reckons them, the duty's deadline handing it to the successor from
 whoever holds it under the next version
