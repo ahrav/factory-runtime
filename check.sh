@@ -15,18 +15,27 @@ TEMPORAL_SHA256_LINUX_ARM64=d6888a596f677a4b73bdba975a696c3f94a83d8254e5f92b0d76
 TEMPORAL_SHA256_LINUX_AMD64=ea538f63d02a457e00780411768fd0eedaef4077b8c232db2293c7ce6b8250d4
 POSTGRES_MAJOR=17
 
-# Working values: how long the server's frontend may take to listen, and the server to stop.
+# Working values: how long the server's frontend may take to serve; how long a job, what is left
+# of its process group, or the server may take to stop once signalled; how many bytes of a log a
+# failure prints; and the largest download the fetch takes, about three times the size of the
+# arm64 archive.
 FRONTEND_WAIT_SECONDS=120
 STOP_WAIT_SECONDS=30
+LOG_BYTES=16384
+FETCH_BYTES=268435456
 
 PORT_BASE=${FACTORY_RUNTIME_PORT_BASE:-17230}
 CACHE=${FACTORY_RUNTIME_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/factory-runtime}
-TMPDIR=${TMPDIR:-/tmp}
 NAMESPACE=factory-runtime-check
 
 # The script resolves the caller's relative paths against the caller's directory before the cd.
+# TMPDIR is resolved once, physically, so the check of its characters in step 5 reads the path
+# that each mktemp and the cluster use.
 case $CACHE in /*) ;; *) CACHE=$PWD/$CACHE ;; esac
-case $TMPDIR in /*) ;; *) TMPDIR=$PWD/$TMPDIR ;; esac
+TMPDIR=$(CDPATH='' cd -P -- "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P) || {
+    echo "check.sh: TMPDIR names no directory: ${TMPDIR:-/tmp}" >&2
+    exit 1
+}
 case ${RUSTC:-} in /* | '') ;; */*) RUSTC=$PWD/$RUSTC ;; esac
 # Cargo gives the exported RUSTC precedence over its configured compiler.
 export RUSTC=${RUSTC:-rustc}
@@ -43,8 +52,10 @@ step() {
     echo "check.sh: $*" >&2
 }
 
-# What the command started, for the cleanup: nothing until each is set.
+# The cleanup's record, each empty until it is set: what the command made or started, the signal
+# it ends by, and what it could not remove.
 scratch=
+tests=
 partial=
 cluster=
 server_pid=
@@ -66,15 +77,24 @@ running() {
     [[ -n $1 && $'\n'$(jobs -pr)$'\n' == *$'\n'$1$'\n'* ]]
 }
 
-# stop signals $2, the job $1's process id or process group, only while $1 runs: TERM, then KILL
-# once STOP_WAIT_SECONDS have passed.
+# stands tells whether the job $1 runs, or, where $2 names its process group, whether a signal 0
+# reaches a process of that group, since a job's leader can return while its group runs on.
+stands() {
+    running "$1" || { [ "$2" = "-$1" ] && kill -0 -- "$2" 2>/dev/null; }
+}
+
+# stop signals $2, the job $1's process id or process group, while it stands: TERM, then KILL
+# once STOP_WAIT_SECONDS have passed. Where the job runs and no group of its id stands yet, as
+# ahead of its setsid, the signal goes to its process id.
 stop() {
-    local deadline=$(($(now) + STOP_WAIT_SECONDS))
-    ! running "$1" || kill -TERM -- "$2" 2>/dev/null || true
-    while running "$1" && [ "$(now)" -lt "$deadline" ]; do
-        sleep 0.5
+    local deadline=$(($(now) + STOP_WAIT_SECONDS)) name
+    for name in TERM KILL; do
+        ! stands "$1" "$2" || kill -"$name" -- "$2" 2>/dev/null ||
+            ! running "$1" || kill -"$name" -- "$1" 2>/dev/null || true
+        while [ "$name" = TERM ] && stands "$1" "$2" && [ "$(now)" -lt "$deadline" ]; do
+            sleep 0.5
+        done
     done
-    ! running "$1" || kill -KILL -- "$2" 2>/dev/null || true
     wait "$1" 2>/dev/null || true
 }
 
@@ -90,9 +110,11 @@ cleanup() {
     [ -z "$job" ] || stop "$job" "-$job"
     [ -z "$server_pid" ] || stop "$server_pid" "$server_pid"
     if [ -n "$cluster" ]; then
-        # Cleanup can begin before the forked postmaster creates postmaster.pid.
+        # Cleanup can begin before the forked postmaster writes its id to postmaster.pid. It waits
+        # 5 s for a file that holds bytes, from the end of the job that started the cluster or,
+        # with no job, from its own start; a postmaster that writes it later stays.
         for ((tick = 0; tick < 10; tick++)); do
-            [ ! -f "$cluster/postmaster.pid" ] || break
+            [ ! -s "$cluster/postmaster.pid" ] || break
             sleep 0.5
         done
         ! postmaster_running || pg_ctl -D "$cluster" -m fast -w stop >/dev/null 2>&1 ||
@@ -104,6 +126,7 @@ cleanup() {
         fi
     fi
     rm -f -- "$partial" || removed=$partial
+    rm -rf -- "$tests" || removed="${removed:+$removed and }$tests"
     rm -rf -- "$scratch" || removed="${removed:+$removed and }$scratch"
     if [ -n "$removed" ]; then
         echo "check.sh: $removed was not removed" >&2
@@ -162,21 +185,31 @@ spawn() {
 }
 
 # A HUP, INT or TERM delivered to the shell during the wait triggers the cleanup while job still
-# holds the process id.
+# holds the process id. Once the job's leader has returned, what is left of its group is stopped.
 run() {
     local job_status=0
     spawn job setsid "$@"
     wait "$job" || job_status=$?
+    stop "$job" "-$job"
     job=
     return "$job_status"
 }
 
-# Prints a log's last lines with the run's password masked, and ends the command. The password
-# reaches awk through its environment, which no other user of the host can read.
+# made runs mktemp with $@ in a child that ignores HUP, INT and TERM, so an interrupt cannot end
+# it between the entry's creation and its name's print; the trap runs behind the assignment.
+made() {
+    trap '' HUP INT TERM
+    mktemp "$@"
+}
+
+# Prints at most LOG_BYTES of a log's last lines with the run's password masked, cut behind the
+# mask, and ends the command. The password reaches awk through its environment, which no other
+# user of the host can read.
 fail_log() {
     echo "check.sh: the last lines of $(basename "$2"):" >&2
     tail -n 40 "$2" 2>&1 | PASSWORD=${STACK_POSTGRES_PASSWORD:-} \
-        awk 'ENVIRON["PASSWORD"] != "" { gsub(ENVIRON["PASSWORD"], "<password>") } 1' >&2 || true
+        awk 'ENVIRON["PASSWORD"] != "" { gsub(ENVIRON["PASSWORD"], "<password>") } 1' |
+        tail -c "$LOG_BYTES" >&2 || true
     echo "check.sh: ${*:3}" >&2
     exit "$1"
 }
@@ -187,6 +220,8 @@ step "the pins against docs/VERSIONS.md"
 for program in sed awk grep setsid; do
     command -v "$program" >/dev/null || fail "the program $program is not on the PATH"
 done
+# grep would wait on a FIFO there for a writer, and read a device to its end.
+[ -f docs/VERSIONS.md ] || fail "docs/VERSIONS.md is no regular file"
 rust_channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
 [[ -n $rust_channel && $rust_channel != *$'\n'* ]] ||
     fail "rust-toolchain.toml names no channel, or several, in the form channel = \"...\""
@@ -213,20 +248,25 @@ done
 "$RUSTC" --version | grep -qF "rustc $rust_channel " ||
     fail "the toolchain in use is $("$RUSTC" --version), where the pin is $rust_channel"
 
-# 2. The three checks.
+# 2. The three checks. The two runs of cargo test take a TMPDIR of their own, which the cleanup
+# removes, so a test that an interrupt ends leaves no entry in the caller's.
 step "the three checks"
+tests=$(made -d "$TMPDIR/factory-runtime-tests.XXXXXX")
 run cargo fmt --all --check
 run cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-run cargo test --workspace --all-features --locked
+TMPDIR=$tests run cargo test --workspace --all-features --locked
 ignored=$(cargo test --workspace --all-features --locked -- --ignored --list 2>/dev/null) ||
     fail "cargo test failed to list the tests marked #[ignore]"
 [[ $ignored == *': test'* ]] || fail "no test is marked #[ignore]"
 
-# 3. The prerequisites.
+# 3. The prerequisites. find, head and readlink serve the readiness probe of step 8 and the
+# cleanup, and the probe asks find for a link by its name, printed once.
 step "the prerequisites"
-for program in initdb pg_ctl postgres curl tar gzip sha256sum; do
+for program in initdb pg_ctl postgres curl tar gzip sha256sum find head readlink; do
     command -v "$program" >/dev/null || fail "the program $program is not on the PATH"
 done
+[ -n "$(find "/proc/$$/fd" -lname '*' -print -quit 2>/dev/null)" ] ||
+    fail "find does not take the test -lname and the actions -print and -quit"
 for program in initdb pg_ctl postgres; do
     major=$("$program" --version | sed -n 's/^.* (PostgreSQL) \([0-9]*\).*$/\1/p')
     [ "$major" = "$POSTGRES_MAJOR" ] ||
@@ -248,8 +288,10 @@ case $PORT_BASE in
 *[!0-9]* | ??????*) fail "FACTORY_RUNTIME_PORT_BASE is not a port number: $PORT_BASE" ;;
 esac
 PORT_BASE=$((10#$PORT_BASE))
-[ "$PORT_BASE" -ge 1024 ] && [ $((PORT_BASE + ${#ports[@]} - 1)) -le 65535 ] ||
-    fail "FACTORY_RUNTIME_PORT_BASE leaves its ${#ports[@]} ports outside 1024 to 65535: $PORT_BASE"
+# The server keeps each membership port in a column of PostgreSQL's smallint.
+[ "$PORT_BASE" -ge 1024 ] && [ $((PORT_BASE + ${#ports[@]} - 1)) -le 32767 ] ||
+    fail "FACTORY_RUNTIME_PORT_BASE leaves its ${#ports[@]} ports outside 1024 to 32767, the" \
+        "limit of the server's membership ports: $PORT_BASE"
 listening() {
     (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
 }
@@ -270,35 +312,46 @@ case $platform in
 esac
 archive_name=temporal_${TEMPORAL_VERSION}_linux_${arch}.tar.gz
 archive=$CACHE/$archive_name
-case $TMPDIR/$(cd "$TMPDIR" 2>/dev/null && pwd -P) in
+case $TMPDIR in
 *[!A-Za-z0-9/._+-]*)
     fail "TMPDIR holds a character that pg_ctl's shell command or postgresql.conf reads as" \
         "syntax; the path takes A-Z a-z 0-9 / . _ + - alone: $TMPDIR"
     ;;
 esac
-scratch=$(mktemp -d "$TMPDIR/factory-runtime-check.XXXXXX")
+scratch=$(made -d "$TMPDIR/factory-runtime-check.XXXXXX")
 step "the stack in $scratch"
 # tar extracts the copy in the scratch directory whose sum was checked, since the cache's entry
 # can change after the check.
 copy=$scratch/$archive_name
 held() {
-    local digest
-    digest=$(sha256sum <"$copy") && [ "${digest%% *}" = "$sum" ]
+    digest=$(sha256sum <"$copy") && digest=${digest%% *} && [ "$digest" = "$sum" ]
 }
+# The cache's entry is taken where it is a regular file and no link.
+if [ -L "$archive" ] || { [ -e "$archive" ] && [ ! -f "$archive" ]; }; then
+    fail "the cache's entry $archive is a link or no regular file; check.sh takes a regular file"
+fi
 if [ -f "$archive" ]; then
     cp -- "$archive" "$copy"
     if ! held; then
-        rm -f -- "$archive"
-        fail "the archive $archive_name is not at its pinned sha256; it is removed"
+        # The entry goes where its sum still equals the failed copy's, so another run's
+        # publication ahead of this compare stays; one that lands between the compare and the
+        # removal is removed all the same.
+        entry=$(sha256sum <"$archive") || entry=
+        if [ -n "$digest" ] && [ "${entry%% *}" = "$digest" ]; then
+            rm -f -- "$archive"
+            fail "the archive $archive_name is not at its pinned sha256; it is removed"
+        fi
+        fail "the archive $archive_name is not at its pinned sha256; the cache's entry has" \
+            "changed since its copy, and stays"
     fi
 else
     step "fetching $archive_name"
     run curl --disable --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
-        --connect-timeout 30 --max-time 900 --output "$copy" \
+        --connect-timeout 30 --max-time 900 --max-filesize "$FETCH_BYTES" --output "$copy" \
         "https://github.com/temporalio/temporal/releases/download/v$TEMPORAL_VERSION/$archive_name"
     held || fail "the fetched $archive_name is not at its pinned sha256"
     mkdir -p -- "$CACHE"
-    partial=$(mktemp "$archive.XXXXXX")
+    partial=$(made "$archive.XXXXXX")
     cp -- "$copy" "$partial"
     mv -T -- "$partial" "$archive"
     partial=
@@ -306,7 +359,7 @@ fi
 run tar -xzf "$copy" -C "$scratch" temporal-server temporal-sql-tool
 rm -f -- "$copy"
 
-# 6. A scratch directory, and in it a cluster with a user and a password made for the run.
+# 6. A cluster in the scratch directory, with a user and a password made for the run.
 # Shell tracing would print the password in the lines below.
 set +o xtrace
 STACK_POSTGRES_USER=check
@@ -384,7 +437,7 @@ done
 
 # 9. Every test marked #[ignore], on the stack.
 step "the ignored tests on 127.0.0.1:$STACK_FRONTEND_PORT, namespace $NAMESPACE"
-TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE \
+TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE TMPDIR=$tests \
     run cargo test --workspace --all-features --locked -- --ignored --show-output ||
     fail_log $? "$scratch/server.log" "the ignored tests failed"
 running "$server_pid" || fail_log 1 "$scratch/server.log" "the server ended during the tests"

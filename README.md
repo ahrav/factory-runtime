@@ -143,14 +143,16 @@ The prerequisites of `./check.sh`:
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql17-server` and `postgresql17-contrib`).
 - `git`, for the test that the tree holds no Python and the test of the commit hook.
-- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`, `sed`, `grep` and `setsid` (util-linux), and
-  network access to crates.io and to the server's release archive on github.com.
+- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`, `sed`, `grep`, `find`, `head`, `readlink`
+  and `setsid` (util-linux), and network access to crates.io and to the server's release archive
+  on github.com.
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
 runtime and no system service. It reads `TMPDIR` for its scratch directory, a path of the
 characters `A-Z a-z 0-9 / . _ + -`. Two variables move what it uses:
 
-- `FACTORY_RUNTIME_PORT_BASE`: the first of its 10 ports on 127.0.0.1, default 17230.
+- `FACTORY_RUNTIME_PORT_BASE`: the first of its 10 ports on 127.0.0.1, default 17230, from 1024
+  to 32758, since the server keeps each membership port in a column of PostgreSQL's `smallint`.
 - `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, a directory of the caller's
   own outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
 

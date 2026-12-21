@@ -3,15 +3,16 @@
 //! processes and the files that remain, and the processes it did not start.
 //!
 //! A case's world holds a copy of the tree's files; stand-ins of `cargo`, of the PostgreSQL
-//! programs and, for a case each, of `curl` and `uname`, ahead on the `PATH`; and a cache whose
-//! archive holds stand-ins of the server's two programs, with the archive's sum in the place of
-//! the platform's pinned sum in the copy.
+//! programs and, for a case each, of `curl`, `uname`, `setsid`, `mktemp` and `sha256sum`, ahead
+//! on the `PATH`; and a cache whose archive holds stand-ins of the server's two programs, with the
+//! archive's sum in the place of the platform's pinned sum in the copy.
 
+use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -42,14 +43,31 @@ case "$name $*" in
 *" --version") echo "$name (PostgreSQL) $STAND_IN_MAJOR.0" ;;
 "initdb --show"*) echo "share_path=$STAND_IN_WORLD/share" >&2 ;;
 "initdb "*)
+    if [ "$STAND_IN_CASE" = log ]; then
+        # A line of 1 MiB on the log, and a failure.
+        head -c 1048576 /dev/zero | tr '\0' x
+        echo
+        exit 1
+    fi
     mkdir "$2" && : >"$2/postgresql.conf"
     for arg; do
         case $arg in --pwfile=*) cat "${arg#--pwfile=}" >>"$STAND_IN_WORLD/passwords" ;; esac
     done
     ;;
 "pg_ctl "*" start")
-    # The postmaster's stand-in works in the cluster's directory and outlives pg_ctl.
-    cd "$2" && { sleep 600 >/dev/null 2>&1 & echo $! >postmaster.pid; }
+    # The postmaster's stand-in works in the cluster's directory, leads a session of its own as
+    # the real one does, and outlives pg_ctl.
+    cd "$2" || exit
+    if [ "$STAND_IN_CASE" = pidlate ]; then
+        # It lays an empty record and writes its id there 2 s later; the TERM reaches the command
+        # in between.
+        setsid sh -c ': >postmaster.pid; sleep 2; echo $$ >postmaster.pid; exec sleep 600' \
+            >/dev/null 2>&1 &
+        kill -TERM "$PPID"
+    else
+        setsid sleep 600 >/dev/null 2>&1 &
+        echo $! >postmaster.pid
+    fi
     ;;
 "pg_ctl "*" stop")
     pid=$(head -n 1 "$2/postmaster.pid") && kill "$pid" && rm "$2/postmaster.pid"
@@ -64,11 +82,31 @@ case "$name $*" in
     case $STAND_IN_CASE in
     test) exit 101 ;;
     interrupt) sleep 600 & wait ;;
+    orphan-term | orphan-101)
+        # A child that ignores TERM outlives this process, which the TERM or its own end at 101
+        # ends. The child marks its start once it ignores TERM.
+        (
+            trap '' TERM
+            echo "an orphan" >>"$STAND_IN_WORLD/calls"
+            exec sleep 600
+        ) >/dev/null 2>&1 &
+        until grep -q "^an orphan" "$STAND_IN_WORLD/calls"; do sleep 0.05; done
+        [ "$STAND_IN_CASE" != orphan-101 ] || exit 101
+        sleep 600 & wait
+        ;;
     server)
         pid=$(cat "$STAND_IN_WORLD/server.pid") && kill "$pid"
         while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
         ;;
     esac
+    ;;
+"cargo test"*)
+    if [ "$STAND_IN_CASE" = testdir ]; then
+        # A test lays a directory in its TMPDIR and waits until the TERM ends it.
+        mkdir "${TMPDIR:-/tmp}/a-test-s-directory" &&
+            echo "a test's directory" >>"$STAND_IN_WORLD/calls"
+        sleep 600 & wait
+    fi
     ;;
 "temporal-server "*)
     echo $$ >"$STAND_IN_WORLD/server.pid"
@@ -78,9 +116,17 @@ case "$name $*" in
 "curl "*" https://"*)
     # The fetch writes the world's archive to the file that the word ahead of the URL names.
     for arg; do
+        [ "$last" != --max-filesize ] || limit=$arg
         file=$last last=$arg
     done
-    cp "$STAND_IN_WORLD/fetched" "$file"
+    if [ "$STAND_IN_CASE" = large ]; then
+        # It stands for a download of 268435457 bytes: curl ends at 63 where --max-filesize is
+        # under that size, and otherwise writes bytes past the archive's.
+        [ "${limit:-268435457}" -ge 268435457 ] || exit 63
+        cp "$STAND_IN_WORLD/fetched" "$file" && echo x >>"$file"
+    else
+        cp "$STAND_IN_WORLD/fetched" "$file"
+    fi
     ;;
 "curl "*) PATH=${PATH#*:} exec curl "$@" ;;
 "uname "*)
@@ -88,6 +134,36 @@ case "$name $*" in
     # script's parent is the command, and the TERM reaches it while it reads the platform.
     [ "$STAND_IN_CASE" != platform ] || kill -TERM "$PPID"
     PATH=${PATH#*:} exec uname "$@"
+    ;;
+"setsid "*)
+    # The case's first call sends the TERM to the command ahead of the job's own setsid, and a
+    # second or more later the real one starts the step's program. The wait starts no process.
+    if [ "$STAND_IN_CASE" = setsid ] && [ ! -e "$STAND_IN_WORLD/signalled" ]; then
+        : >"$STAND_IN_WORLD/signalled"
+        kill -TERM "$PPID"
+        read -r up _ </proc/uptime
+        end=$((${up%.*} + 2))
+        while read -r up _ </proc/uptime && [ "${up%.*}" -lt "$end" ]; do :; done
+    fi
+    PATH=${PATH#*:} exec setsid "$@"
+    ;;
+"mktemp "*)
+    # The call that the case names creates its entry, signals the command's group and then prints
+    # the entry's name.
+    entry=$(PATH=${PATH#*:} mktemp "$@") || exit
+    case "$*" in *"${STAND_IN_MKTEMP:?}"*) kill -TERM 0 ;; esac
+    echo "$entry"
+    ;;
+"sha256sum "*)
+    # The case's first call lays other bytes at the cache's entry, as a second run's publication
+    # does, ahead of its answer.
+    if [ "$STAND_IN_CASE" = race ] && [ ! -e "$STAND_IN_WORLD/published" ]; then
+        : >"$STAND_IN_WORLD/published"
+        for entry in "$FACTORY_RUNTIME_CACHE"/*; do
+            cp "$STAND_IN_WORLD/laid" "$entry.new" && mv -f "$entry.new" "$entry"
+        done
+    fi
+    PATH=${PATH#*:} exec sha256sum "$@"
     ;;
 esac
 "#;
@@ -123,6 +199,10 @@ struct World {
     base: u16,
     /// Processes under the names of the stack's two programs, which the command did not start.
     bystanders: Vec<Child>,
+    /// Variables that the case sets for the command, over the world's own.
+    vars: Vec<(&'static str, OsString)>,
+    /// The case's own entries under `tmp`, which the scan for the command's entries reads past.
+    kept: Vec<PathBuf>,
 }
 
 /// What a run of the command gave and what it left.
@@ -136,6 +216,8 @@ struct Run {
     /// The count of the cache's entries.
     cached: usize,
     url: String,
+    /// The path of the cache's entry.
+    archive: String,
     /// The directory of the world's PostgreSQL extensions.
     share: String,
     base: u16,
@@ -203,6 +285,15 @@ fn world(case: &str) -> World {
     for name in ["cargo", "curl", "initdb", "pg_ctl", "postgres", "uname"] {
         symlink(&stand_in, dir.join("bin").join(name)).expect("a stand-in on the PATH");
     }
+    let own: &[&str] = match case {
+        "setsid" => &["setsid"],
+        "mktemp-scratch" | "mktemp-partial" => &["mktemp"],
+        "race" => &["sha256sum"],
+        _ => &[],
+    };
+    for name in own {
+        symlink(&stand_in, dir.join("bin").join(name)).expect("the case's stand-in");
+    }
     for name in ["temporal-server", "temporal-sql-tool"] {
         symlink(&stand_in, dir.join("pack").join(name)).expect("a stand-in for the archive");
     }
@@ -254,6 +345,8 @@ fn world(case: &str) -> World {
         url,
         base: free_base(),
         bystanders: bystanders.into(),
+        vars: Vec::new(),
+        kept: Vec::new(),
     }
 }
 
@@ -275,9 +368,26 @@ fn remaining(world: &World) -> Vec<String> {
     found
 }
 
+/// Lists in `left` each entry under `dir` that is none of the case's `kept` entries, and reads
+/// into each kept directory.
+fn scratch_entries(dir: &Path, kept: &[PathBuf], left: &mut Vec<String>) {
+    for entry in fs::read_dir(dir)
+        .expect("a directory of the scratch's parent")
+        .flatten()
+    {
+        let path = entry.path();
+        if !kept.contains(&path) {
+            left.push(format!("the scratch entry {path:?}"));
+        } else if entry.file_type().expect("an entry's type").is_dir() {
+            scratch_entries(&path, kept, left);
+        }
+    }
+}
+
 impl World {
     /// Starts the command where `case` names what goes wrong, with its output in a file, so that
-    /// a process it leaves holds no pipe of the test's.
+    /// a process it leaves holds no pipe of the test's. The command leads a process group of its
+    /// own, so a signal to its group reaches no process of the test's.
     fn start(&self, case: &str, trace: bool) -> Child {
         let output = File::create(self.dir.join("output")).expect("the output's file");
         let path = std::env::var("PATH").expect("a PATH");
@@ -302,18 +412,20 @@ impl World {
             .stdin(Stdio::null())
             .stdout(output.try_clone().expect("the output's file"))
             .stderr(output)
+            .envs(self.vars.iter().map(|(name, value)| (name, value)))
+            .process_group(0)
             .spawn()
             .expect("bash runs")
     }
 
-    /// Sends the command a TERM once the tests run on the stack, and tells whether it did. A
-    /// command that ends ahead of the tests gets none, and one that runs 60 s without them is
+    /// Sends the command a TERM once the calls of the stand-ins hold `mark`, and tells whether it
+    /// did. A command that ends ahead of the mark gets none, and one that runs 60 s without it is
     /// killed, so that the world's end follows in each case.
-    fn term_at_the_tests(&self, command: &mut Child) -> bool {
+    fn term_at(&self, command: &mut Child, mark: &str) -> bool {
         let deadline = Instant::now() + Duration::from_secs(60);
         while command.try_wait().expect("the command's state").is_none() {
             let calls = fs::read_to_string(self.dir.join("calls")).unwrap_or_default();
-            if calls.contains("\non ") {
+            if calls.contains(mark) {
                 output(Command::new("kill").args(["-TERM", &command.id().to_string()]));
                 return true;
             }
@@ -325,14 +437,17 @@ impl World {
         false
     }
 
+    /// Sends the command a TERM once the tests run on the stack, as [`World::term_at`] does.
+    fn term_at_the_tests(&self, command: &mut Child) -> bool {
+        self.term_at(command, "\non ")
+    }
+
     /// Waits for the command and removes the world. A command that does not end within
     /// [`RUN_WAIT`] is killed, and behind the world's end the test fails by that.
     fn end(mut self, mut command: Child) -> Run {
         let ended = ends_within(&mut command, RUN_WAIT);
         let mut left = remaining(&self);
-        for entry in fs::read_dir(&self.tmp).expect("the parent").flatten() {
-            left.push(format!("the scratch entry {:?}", entry.file_name()));
-        }
+        scratch_entries(&self.tmp, &self.kept, &mut left);
         for bystander in &mut self.bystanders {
             if bystander.try_wait().expect("a bystander's state").is_some() {
                 left.push("a process that the command did not start has ended".into());
@@ -346,6 +461,7 @@ impl World {
             .expect("the cache")
             .count();
         let share = self.dir.join("share/extension").display().to_string();
+        let archive = self.archive.display().to_string();
         let _ = fs::remove_dir_all(&self.dir);
         let _ = fs::remove_dir_all(&self.tmp);
         let Some(status) = ended else {
@@ -359,6 +475,7 @@ impl World {
             left,
             cached,
             url: self.url,
+            archive,
             share,
             base: self.base,
         }
@@ -367,7 +484,7 @@ impl World {
 
 /// Runs the command to its end in a new world where `case` names what goes wrong.
 fn run(case: &str, trace: bool) -> Run {
-    let world = world(case);
+    let mut world = world(case);
     let _taken = (case == "port").then(|| {
         TcpListener::bind(("127.0.0.1", world.base + 5)).expect("the port that the case takes")
     });
@@ -376,14 +493,35 @@ fn run(case: &str, trace: bool) -> Run {
         "extension" => {
             fs::remove_file(world.dir.join("share/extension/btree_gin.control")).expect("no file");
         }
-        "fetch" | "fetched" => fs::rename(&world.archive, &fetched).expect("an empty cache"),
+        "fetch" | "fetched" | "large" => {
+            fs::rename(&world.archive, &fetched).expect("an empty cache")
+        }
+        "high-base" => world.base = 32759,
+        "fifo" => {
+            let versions = world.dir.join("tree/docs/VERSIONS.md");
+            fs::remove_file(&versions).expect("the copy of docs/VERSIONS.md");
+            output(Command::new("mkfifo").arg(&versions));
+        }
+        "race" => {
+            fs::copy(&world.archive, world.dir.join("laid")).expect("the bytes to lay");
+        }
+        "linked" => {
+            let elsewhere = world.dir.join("elsewhere.tar.gz");
+            fs::rename(&world.archive, &elsewhere).expect("the archive moved");
+            symlink(&elsewhere, &world.archive).expect("a link at the cache's entry");
+        }
+        "dangling" => {
+            fs::rename(&world.archive, &fetched).expect("an empty cache");
+            let nowhere = world.dir.join("nowhere");
+            symlink(nowhere, &world.archive).expect("a dangling link at the cache's entry");
+        }
         _ => {}
     }
-    if case == "archive" || case == "fetched" {
-        let path = if case == "archive" {
-            &world.archive
-        } else {
+    if case == "archive" || case == "fetched" || case == "race" {
+        let path = if case == "fetched" {
             &fetched
+        } else {
+            &world.archive
         };
         let mut archive = OpenOptions::new().append(true).open(path);
         archive
@@ -486,8 +624,8 @@ fn a_run_on_an_empty_cache_fetches_the_archive_from_its_release_and_caches_it() 
 
 #[test]
 fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
-    // The case, its status, the end of its line (PORT stands for the taken port and SHARE for the
-    // world's extension directory), whether the stack started, and the cache's entries behind it.
+    // The case, its status, the end of its line as `ends_on` reads it, whether the stack started,
+    // and the cache's entries behind it.
     #[rustfmt::skip]
     let cases = [
         ("check", 101, "the three checks", false, 1),
@@ -500,29 +638,39 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("archive", 1, "is not at its pinned sha256; it is removed", false, 0),
     ];
     for (case, status, line, started, cached) in cases {
-        let run = run(case, false);
-        assert_eq!(run.status.code(), Some(status), "{case}: {}", run.output);
-        let line = line.replace("PORT", &(run.base + 5).to_string());
-        let line = line.replace("SHARE", &run.share);
-        let last = run
-            .output
-            .lines()
-            .rfind(|line| line.starts_with("check.sh: "));
-        assert!(
-            last.is_some_and(|last| last.ends_with(&line)),
-            "{case} does not end on {line:?}: {}",
-            run.output
-        );
-        assert_eq!(
-            run.calls.contains("initdb -D"),
-            started,
-            "{case}: {}",
-            run.calls
-        );
-        let tested = run.calls.contains("--ignored --show-output");
-        assert_eq!(tested, started, "{case}: {}", run.calls);
-        left_nothing(case, &run, cached);
+        ends_on(case, &run(case, false), status, line, started, cached);
     }
+}
+
+/// Asserts that a run of `case` ended at `status` with its last line of the command ending on
+/// `line`, where PORT stands for the taken port, SHARE for the world's extension directory,
+/// ENTRY for the cache's entry and ARCHIVE for its name; that the stack started where `started`
+/// says; and P2 with `cached` entries in the cache.
+fn ends_on(case: &str, run: &Run, status: i32, line: &str, started: bool, cached: usize) {
+    assert_eq!(run.status.code(), Some(status), "{case}: {}", run.output);
+    let name = run.url.rsplit('/').next().expect("the archive's name");
+    let line = line.replace("PORT", &(run.base + 5).to_string());
+    let line = line.replace("SHARE", &run.share);
+    let line = line.replace("ENTRY", &run.archive);
+    let line = line.replace("ARCHIVE", name);
+    let last = run
+        .output
+        .lines()
+        .rfind(|line| line.starts_with("check.sh: "));
+    assert!(
+        last.is_some_and(|last| last.ends_with(&line)),
+        "{case} does not end on {line:?}: {}",
+        run.output
+    );
+    assert_eq!(
+        run.calls.contains("initdb -D"),
+        started,
+        "{case}: {}",
+        run.calls
+    );
+    let tested = run.calls.contains("--ignored --show-output");
+    assert_eq!(tested, started, "{case}: {}", run.calls);
+    left_nothing(case, run, cached);
 }
 
 #[test]
@@ -574,4 +722,226 @@ fn a_term_ends_the_command_by_it_and_leaves_nothing() {
         );
         left_nothing(case, &run, 1);
     }
+}
+
+// The cases of the repairs of issue 24's rows. Each expects the observable failure that its
+// repair ends, and each runs in a test of its own, so that one can be run alone.
+
+/// The server keeps each membership port in a column of PostgreSQL's smallint, so a base whose
+/// tenth port is 32768 passes on the stand-ins and fails at the server on the real stack.
+#[test]
+fn a_port_base_whose_last_port_is_above_32767_is_refused_at_the_port_check() {
+    ends_on(
+        "high-base",
+        &run("high-base", false),
+        1,
+        "its 10 ports outside 1024 to 32767, the limit of the server's membership ports: 32759",
+        false,
+        1,
+    );
+}
+
+/// grep would wait on a FIFO for a writer that never comes.
+#[test]
+fn a_versions_file_that_is_no_regular_file_is_refused_by_name() {
+    let line = "docs/VERSIONS.md is no regular file";
+    ends_on("fifo", &run("fifo", false), 1, line, false, 1);
+}
+
+/// curl's stand-in stands for a download larger than the limit: under the limit it ends at 63
+/// and writes nothing, and with no limit it writes bytes that the sum would refuse.
+#[test]
+fn a_download_above_the_limit_ends_the_fetch_ahead_of_the_sum() {
+    let run = run("large", false);
+    ends_on("large", &run, 63, "fetching ARCHIVE", false, 0);
+    assert!(!run.output.contains("pinned sha256"), "{}", run.output);
+}
+
+/// The copy of a damaged entry fails its sum, and ahead of that answer the stand-in of
+/// sha256sum lays the archive's own bytes at the entry, as a second run's publication does.
+#[test]
+fn a_failed_sum_keeps_an_entry_that_another_run_laid_ahead_of_the_compare() {
+    let line =
+        "is not at its pinned sha256; the cache's entry has changed since its copy, and stays";
+    ends_on("race", &run("race", false), 1, line, false, 1);
+}
+
+/// A link at the cache's entry is refused, whether it leads to a file of the pinned sum or to
+/// nothing, and stays where it stands.
+#[test]
+fn a_link_at_the_cache_s_entry_is_refused_with_the_entry_named() {
+    let line =
+        "the cache's entry ENTRY is a link or no regular file; check.sh takes a regular file";
+    for case in ["linked", "dangling"] {
+        ends_on(case, &run(case, false), 1, line, false, 1);
+    }
+}
+
+/// TMPDIR leads through a link and `..` into a directory whose name holds a space: its words
+/// name no such directory, and the kernel resolves the path there.
+#[test]
+fn a_tmpdir_is_checked_where_it_resolves() {
+    let mut world = world("tmpdir");
+    let spaced = world.tmp.join("a b");
+    let inner = spaced.join("inner");
+    let link = world.tmp.join("link");
+    fs::create_dir_all(&inner).expect("a directory whose name holds a space");
+    symlink(&inner, &link).expect("a link into it");
+    world.vars.push(("TMPDIR", link.join("..").into()));
+    world.kept = vec![spaced.clone(), inner, link];
+    let command = world.start("tmpdir", false);
+    let run = world.end(command);
+    let line = format!("A-Z a-z 0-9 / . _ + - alone: {}", spaced.display());
+    ends_on("tmpdir", &run, 1, &line, false, 1);
+}
+
+/// Step 8 reads the server's sockets by find, and the cleanup reads the postmaster's record and
+/// directory by head and readlink. The case's PATH holds the stand-ins and links to the host's
+/// programs that the command and the stand-ins call, save one.
+#[test]
+fn a_missing_program_of_the_probe_or_the_cleanup_is_named_at_the_prerequisites() {
+    const CALLED: [&str; 28] = [
+        "awk",
+        "basename",
+        "bash",
+        "cat",
+        "cp",
+        "curl",
+        "dirname",
+        "find",
+        "grep",
+        "gzip",
+        "head",
+        "mkdir",
+        "mktemp",
+        "mv",
+        "od",
+        "readlink",
+        "rm",
+        "rustc",
+        "sed",
+        "setsid",
+        "sh",
+        "sha256sum",
+        "sleep",
+        "tail",
+        "tar",
+        "tr",
+        "uname",
+        "wc",
+    ];
+    let path = std::env::var_os("PATH").expect("a PATH");
+    for missing in ["find", "head", "readlink"] {
+        let case = format!("no-{missing}");
+        let mut world = world(&case);
+        let host = world.dir.join("host");
+        fs::create_dir(&host).expect("the directory of the host's programs");
+        for name in CALLED.iter().filter(|name| **name != missing) {
+            let found = std::env::split_paths(&path)
+                .map(|dir| dir.join(name))
+                .find(|program| program.is_file());
+            if let Some(program) = found {
+                symlink(program, host.join(name)).expect("a link to a program of the host");
+            }
+        }
+        let bin = world.dir.join("bin");
+        world
+            .vars
+            .push(("PATH", std::env::join_paths([bin, host]).expect("a PATH")));
+        let command = world.start(&case, false);
+        let run = world.end(command);
+        let line = format!("the program {missing} is not on the PATH");
+        ends_on(&case, &run, 1, &line, false, 1);
+    }
+}
+
+/// initdb's stand-in writes a line of 1 MiB to its log and fails.
+#[test]
+fn a_failure_prints_at_most_16384_bytes_of_a_log() {
+    let run = run("log", false);
+    let start = run.output.get(..400).unwrap_or(&run.output);
+    assert_eq!(run.status.code(), Some(1), "{start}");
+    let printed = run
+        .output
+        .lines()
+        .filter(|line| !line.starts_with("check.sh: "));
+    let bytes: usize = printed.map(|line| line.len() + 1).sum();
+    assert!(
+        bytes <= 16384,
+        "the failure printed {bytes} bytes of the log"
+    );
+    assert!(run.output.ends_with("check.sh: initdb failed\n"), "{start}");
+    left_nothing("log", &run, 1);
+}
+
+/// Runs the command in a new world where `case` names what goes wrong, sends it a TERM once the
+/// calls of the stand-ins hold `mark` (with no mark, a stand-in sends it), and asserts that it
+/// ended by the TERM and left nothing, with `cached` entries in the cache.
+fn ends_by_term(
+    case: &str,
+    mark: Option<&str>,
+    vars: &[(&'static str, &str)],
+    cached: usize,
+) -> Run {
+    let mut world = world(case);
+    if case == "mktemp-partial" {
+        fs::rename(&world.archive, world.dir.join("fetched")).expect("an empty cache");
+    }
+    world
+        .vars
+        .extend(vars.iter().map(|(name, value)| (*name, value.into())));
+    let mut command = world.start(case, false);
+    let sent = mark.is_none_or(|mark| world.term_at(&mut command, mark));
+    let run = world.end(command);
+    assert!(sent, "{case}: no TERM was sent: {}", run.output);
+    assert_eq!(run.status.signal(), Some(15), "{case}: {}", run.output);
+    left_nothing(case, &run, cached);
+    run
+}
+
+/// The stand-in of cargo's ignored tests leaves a child that ignores TERM, and the test sends
+/// the command a TERM during the tests.
+#[test]
+fn a_child_of_a_job_that_ignores_term_is_stopped_behind_a_term() {
+    ends_by_term("orphan-term", Some("an orphan"), &[], 1);
+}
+
+/// The stand-in of cargo's ignored tests leaves a child that ignores TERM, and ends at 101.
+#[test]
+fn a_child_of_a_job_that_ignores_term_is_stopped_behind_the_job_s_end() {
+    let run = run("orphan-101", false);
+    ends_on("orphan-101", &run, 101, "the ignored tests failed", true, 1);
+}
+
+/// setsid's stand-in sends the TERM to the command, then a second or more later starts the
+/// real setsid, which would start the step's program.
+#[test]
+fn a_term_ahead_of_a_job_s_setsid_ends_the_job_ahead_of_its_program() {
+    let run = ends_by_term("setsid", None, &[], 1);
+    let started = run.calls.lines().any(|line| line.starts_with("cargo "));
+    assert!(!started, "the step's program started: {}", run.calls);
+}
+
+/// pg_ctl's stand-in starts a postmaster that lays an empty record and writes its id there
+/// 2 s later, and sends the command a TERM in between.
+#[test]
+fn a_postmaster_that_writes_its_record_late_is_stopped() {
+    ends_by_term("pidlate", None, &[], 1);
+}
+
+/// mktemp's stand-in creates the entry, sends the TERM to the command's group and then prints
+/// the name: for the scratch directory, and for the cache's staging file of a fetch.
+#[test]
+fn a_term_between_mktemp_s_entry_and_its_name_leaves_no_entry() {
+    let scratch = [("STAND_IN_MKTEMP", "factory-runtime-check.")];
+    ends_by_term("mktemp-scratch", None, &scratch, 1);
+    let partial = [("STAND_IN_MKTEMP", ".tar.gz.")];
+    ends_by_term("mktemp-partial", None, &partial, 0);
+}
+
+/// The stand-in of the plain `cargo test` lays a directory in its TMPDIR and waits, and the test
+/// sends the command a TERM.
+#[test]
+fn a_test_s_directory_goes_with_the_cleanup_behind_an_interrupt() {
+    ends_by_term("testdir", Some("a test's directory"), &[], 1);
 }
