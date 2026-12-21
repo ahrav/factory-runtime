@@ -431,14 +431,17 @@ impl Record {
         verification(&self.actions).and_then(|action| action.revision.as_deref())
     }
 
-    /// The files the record names, each path once, in the read-out's order: the file of each
-    /// entry of `instructions`, then the evidence of each entry of `actions` that states one.
+    /// The files the record names, each path once as text, in the read-out's order: the file of
+    /// each entry of `instructions`, then the evidence of each entry of `actions` that states one.
     pub fn files(&self) -> Vec<&Path> {
         let instructions = self.instructions.iter().map(|i| i.file.as_path());
         let evidence = self.actions.iter().filter_map(|a| a.evidence.as_deref());
         let mut files: Vec<&Path> = Vec::new();
         for path in instructions.chain(evidence) {
-            if !files.contains(&path) {
+            if !files
+                .iter()
+                .any(|named| named.as_os_str() == path.as_os_str())
+            {
                 files.push(path);
             }
         }

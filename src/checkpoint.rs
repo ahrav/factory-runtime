@@ -166,7 +166,17 @@ pub fn check(dir: &Path) -> Result<Record, String> {
     held(&record_path, &bytes[..], stated.bytes, &stated.sha256)?;
     let text = String::from_utf8(bytes).map_err(|e| fault(&record_path, e))?;
     let record = Record::read_in(&text).map_err(|e| fault(&record_path, e))?;
-    let named: Vec<&OsStr> = record.files().into_iter().map(Path::as_os_str).collect();
+    let files = record.files();
+    // One comparison of paths, as text: one file under two spellings would pass by one entry.
+    let spelled = files.iter().enumerate().find_map(|(n, a)| {
+        let other = files[..n].iter().find(|b| *b == a)?;
+        Some((other.display(), a.display()))
+    });
+    if let Some((a, b)) = spelled {
+        let problem = format!("it names one file under two spellings, {a} and {b}");
+        return Err(fault(&record_path, problem));
+    }
+    let named: Vec<&OsStr> = files.into_iter().map(Path::as_os_str).collect();
     let listed: Vec<&OsStr> = manifest.files.iter().map(|e| OsStr::new(&e.path)).collect();
     if let Some(path) = named.iter().find(|path| !listed.contains(path)) {
         let problem = "the record names it, and no entry of the manifest gives it";

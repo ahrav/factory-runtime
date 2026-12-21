@@ -804,6 +804,20 @@ fn a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named() {
     let shared = verified().replace(APPLIED_MD.0, VERIFIED_MD.0);
     let once = checkpoint(&shared, &[ADA_MD, VERIFIED_MD]);
     assert_eq!(next(once.path(), &[]).status.code(), Some(0));
+    // One file under two spellings, the application's evidence and the verification's, with an
+    // entry for the first spelling: refused with the record named, ahead of the entries. Rejects
+    // a list of the record's paths that takes two spellings for one path.
+    let spelled = "/updates/runs/form-1//verify/attempt-1/evidence.md";
+    let twice = checkpoint(
+        &verified().replace(APPLIED_MD.0, spelled),
+        &[ADA_MD, (spelled, VERIFIED_MD.1, VERIFIED_MD.2)],
+    );
+    let line = format!(
+        "{}/record.json: it names one file under two spellings, {spelled} and {}",
+        twice.path().display(),
+        VERIFIED_MD.0
+    );
+    refused(&next(twice.path(), &[]), &line);
     let write = |name: &'static str, text: &'static str| {
         move |dir: &Path| fs::write(dir.join(name), text).expect("write over a file")
     };
