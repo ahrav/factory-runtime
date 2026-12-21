@@ -257,6 +257,35 @@ The price: the file's text stands in each payload of the workflow's history.
 **What would change it:** a request whose text is too large to stand in each
 payload of the history.
 
+## 2026-12-21: The update's control is a transition function, and the workflow its driver
+
+**Decision:** the dashboard update's control is one record and two pure
+functions in `src/update/record.rs`: `transition` gives the record behind one
+event at the task's time, and `open` names what a record keeps open (its
+timers with their due moments, the laying, the awaited answer, the stage's
+activity, the reply). Neither reads a clock, a file or an engine. The
+workflow's state is the record, which `transition` alone changes; the
+workflow starts what `open` names, hands each answer and each end to the
+record with the task's time, and waits for nothing else. The events of one
+task apply in one written order, the order in which the first increment's
+workflow polled its branches. The answers of a task wait in a list that the
+same task empties, since the engine runs a signal's handler ahead of the
+task's other events; the list is empty at every wait, which an assertion
+holds where the workflow waits. `tests/transitions.rs` walks every order of
+events that `open` lets reach an update and holds the first increment's rules
+at each step.
+
+**Reason:** what an update keeps open has one owner, a function of its
+record, so the checkpoint (M3) is a reading of the record, and the model of
+the transitions (M5) and the walk read the same two functions the workflow
+runs. The price: 659 changed production lines under `src/` and 746 test
+lines (510 of the walk, 236 of the driver's own stack cases), against the
+milestone's bound of 650 and 500.
+
+**What would change it:** an engine whose histories, read as the kinds of
+their events and what names each command, a driver of the two functions
+cannot keep equal to those of the workflow it replaces.
+
 ## 2026-12-20: The record's read-out at version 0, and the verifier's two items
 
 **Decision:** the update's record reads out as one JSON object of `version`
@@ -304,35 +333,6 @@ walk of `tests/transitions.rs` keys its records by their read-out with no
 **What would change it:** a reader that needs a time with no task behind it,
 or a record whose read-out outgrows a query's payload.
 
-## 2026-12-21: The update's control is a transition function, and the workflow its driver
-
-**Decision:** the dashboard update's control is one record and two pure
-functions in `src/update/record.rs`: `transition` gives the record behind one
-event at the task's time, and `open` names what a record keeps open (its
-timers with their due moments, the laying, the awaited answer, the stage's
-activity, the reply). Neither reads a clock, a file or an engine. The
-workflow's state is the record, which `transition` alone changes; the
-workflow starts what `open` names, hands each answer and each end to the
-record with the task's time, and waits for nothing else. The events of one
-task apply in one written order, the order in which the first increment's
-workflow polled its branches. The answers of a task wait in a list that the
-same task empties, since the engine runs a signal's handler ahead of the
-task's other events; the list is empty at every wait, which an assertion
-holds where the workflow waits. `tests/transitions.rs` walks every order of
-events that `open` lets reach an update and holds the first increment's rules
-at each step.
-
-**Reason:** what an update keeps open has one owner, a function of its
-record, so the checkpoint (M3) is a reading of the record, and the model of
-the transitions (M5) and the walk read the same two functions the workflow
-runs. The price: 659 changed production lines under `src/` and 746 test
-lines (510 of the walk, 236 of the driver's own stack cases), against the
-milestone's bound of 650 and 500.
-
-**What would change it:** an engine whose histories, read as the kinds of
-their events and what names each command, a driver of the two functions
-cannot keep equal to those of the workflow it replaces.
-
 ## 2026-12-21: An end that names a file stands behind the syncs of that file and of its names
 
 **Decision:** the runtime holds to the least that `fsync(2)` promises: a
@@ -363,17 +363,3 @@ ms on an update of 117 ms.
 than `fsync(2)` states, an update whose syncs cost more than its budget once
 M6 sets one, or a test that cuts power and shows a state the model does not
 allow.
-
-## 2026-12-21: A release for each capability once it is ready for assessment
-
-**Decision:** this entry changes "The first increment and what waits behind
-it". A release is cut for each capability once it is ready for assessment,
-and the first, `v0.1.0`, of one dashboard update from the request to the
-reply on the local stack, comes ahead of the duty contract. The order of the
-rest stays as that entry has it.
-
-**Reason:** a pinned release and its evidence are asked for as soon as a
-capability is ready for assessment, and the first capability is.
-
-**What would change it:** a capability that cannot be assessed without the
-duty contract.
