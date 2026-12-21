@@ -287,20 +287,34 @@ impl Request {
         &self.result
     }
 
-    /// Whether `path` names the result's entry: the final names are equal, and its parent
-    /// directory, as a writer of `path` reaches it, is the result's directory by device and
-    /// inode. The result need not stand, and a link at `path` is not followed. With equal names
-    /// a failed lookup is the error, but for a result's directory that does not stand yet.
+    /// Whether `path` names the result's entry: its parent directory, as a writer of `path`
+    /// reaches it, is the result's by device and inode, and its final name is the result's by
+    /// `Request::one_name` under the directory's rule, or finds, no link followed, the standing
+    /// result of one link. Where the names are one without regard to case a failed lookup is the
+    /// error, but for a result's directory that does not stand yet.
     pub fn is_result(&self, path: &Path) -> io::Result<bool> {
         let id = |dir: &Path| fs::metadata(dir).map(|dir| (dir.dev(), dir.ino()));
+        let at = |path: &Path| fs::symlink_metadata(path).map(|f| (f.dev(), f.ino(), f.nlink()));
         let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
-        Ok(path.file_name() == self.result.file_name() && {
-            let out = id(parent.unwrap_or(Path::new(".")))?;
-            match id(self.beside()) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-                dir => dir? == out,
-            }
-        })
+        let dir = parent.unwrap_or(Path::new("."));
+        let same = path.file_name() == self.result.file_name();
+        let near = Self::one_name(path, &self.result, true);
+        let alone = matches!((at(path), at(&self.result)), (Ok(a), Ok(b)) if a == b && a.2 == 1);
+        let shared = id(dir).and_then(|out| match id(self.beside()) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            at => Ok(at? == out),
+        });
+        Ok(shared.or_else(|e| if near { Err(e) } else { Ok(false) })?
+            && (same || alone || near && Self::one_name(path, &self.result, folds(dir)?)))
+    }
+
+    /// Whether the final names of `a` and `b`, two entries of one directory, are one name: equal
+    /// as bytes, or, where the directory's rule `folds` case, equal by `str::to_lowercase`; a name
+    /// that is not UTF-8 compares as bytes. Not told: a pair that the file system's own folding
+    /// joins and lowercasing does not, such as two normal forms of one letter.
+    pub fn one_name(a: &Path, b: &Path, folds: bool) -> bool {
+        let lower = |path: &Path| path.file_name()?.to_str().map(str::to_lowercase);
+        a.file_name() == b.file_name() || folds && lower(a).is_some_and(|a| lower(b) == Some(a))
     }
 
     /// The result's directory, in which the runtime lays its two trees.
@@ -319,6 +333,16 @@ impl Request {
             .join(ASSIGNMENTS)
             .join(name)
             .join(format!("{}.md", self.id))
+    }
+}
+
+/// Whether directory `dir` folds case: its attribute `FS_CASEFOLD_FL` (`0x4000_0000` in the
+/// kernel's `linux/fs.h`, unnamed in `rustix`) by `FS_IOC_GETFLAGS`; where unsupported, no.
+fn folds(dir: &Path) -> io::Result<bool> {
+    match rustix::fs::ioctl_getflags(fs::File::open(dir)?) {
+        Ok(flags) => Ok(flags.bits() & 0x4000_0000 != 0),
+        Err(e) if e == rustix::io::Errno::NOTTY || e == rustix::io::Errno::OPNOTSUPP => Ok(false),
+        Err(e) => Err(e.into()),
     }
 }
 

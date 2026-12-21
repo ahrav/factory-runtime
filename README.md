@@ -237,10 +237,14 @@ open task travels, answer or refusal, in that task's message, and the update goe
 own commands and the transfers that task takes leave that room in the pinned stack's 4 MiB a
 message, with one query buffered for an update; `docs/DECISIONS.md` gives the measured sizes. If
 `--out` names this request's result entry, `record` exits with status 1 without writing a
-snapshot; choose a separate output file. The entry is told by its directory and its name's
-bytes, as the `record` process reads the result's path. Not refused: a name that the directory
-folds onto the result's, and the entry the worker writes where its process reads that path to
-another directory. A field that holds nothing is left out,
+snapshot; choose a separate output file. The entry is told by its directory, as the `record`
+process reads the result's path, and by its name: the same bytes; in a directory set to fold
+case, the result's name lowercased alike; or a name at which a result that stands is found, no
+link followed, as one file of one link, which tells a published result and no pending one. Not
+refused: a name that the file system's folding joins to a pending result's and lowercasing does
+not, such as another normal form of a letter, and the entry the worker writes where its process
+reads that path to another directory, as through a per-process link. A field that holds nothing
+is left out,
 every time is RFC 3339 in UTC to the millisecond, and every list keeps the order of its events:
 
 - `request`: the accepted request as the runtime carries it, its file's path and text.
