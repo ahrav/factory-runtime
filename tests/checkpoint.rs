@@ -315,6 +315,7 @@ fn next(dir: &Path, at: &[&str]) -> Output {
 }
 
 /// `next` printed `lines` at status 0, with nothing on the error stream.
+#[track_caller]
 fn printed(output: &Output, lines: &str) {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{stderr}");
@@ -323,6 +324,7 @@ fn printed(output: &Output, lines: &str) {
 }
 
 /// `next` refused at status 1 with the one line `line` and nothing on the output.
+#[track_caller]
 fn refused(output: &Output, line: &str) {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
@@ -436,6 +438,7 @@ fn the_digest_is_nists_for_abc_and_sha256sums_for_a_long_file() {
 
 /// The checkpoint of the closed duty with three copies, behind `damage`, refused with `line`,
 /// in which `{dir}` stands for the checkpoint's directory.
+#[track_caller]
 fn damaged(damage: impl FnOnce(&Path), line: &str) {
     let dir = checkpoint(&verified(), &[ADA_MD, APPLIED_MD, VERIFIED_MD]);
     damage(dir.path());
