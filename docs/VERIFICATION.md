@@ -23,6 +23,13 @@ copy to the tests in `FACTORY_RUNTIME_REPLAY_PROGRAM`, so no test holds a path t
 for another commit writes again. The stage prints the commit, and the build's time or that the
 build is kept.
 
+Plain `cargo test` holds the stage on stand-ins of `git` and `cargo`
+(`tests/one_command.rs`): in a world that is a repository the tests get a copy, in the scratch
+directory, of the program built from the tree of the first parent, the same program where the
+build is kept, and the variable's commit's program behind another commit's build, from that
+commit's tree alone; a commit with no worker's program fails the command and leaves no id and no
+program, and the next commit is built anew.
+
 The case, `replay::an_update_ends_under_the_other_build_with_its_history_replayed` in
 `tests/stack/replay.rs`, runs one schedule in four runs side by side, each in a namespace and a
 directory of its own: each build alone, and the two crossings, in which the first worker,
@@ -47,10 +54,10 @@ workflow's own queue, which holds that the second worker replayed the whole hist
 build's answer in it; each workflow task ahead of the stop completed by the first worker's
 process and each behind it by the second's, read from the process id by which the history names
 the worker that completed a task; a `completed` result in the owner's name; and the request's
-line once in the target. The four results are equal but for the request's id and the run's directory, and the
-four histories read equal as lists. With no earlier program the head runs alone. The case prints
-each run's programs, and a plain test of its module holds that the command hands the earlier
-build's program on in the variable the case reads.
+line once in the target. The four results are equal but for the request's id and the run's
+directory, and the four histories read equal as lists. With no earlier program the head runs
+alone. The case prints each run's programs, and a plain test of its module holds that the
+command hands the earlier build's program on in the variable the case reads.
 
 ### The list
 

@@ -3,8 +3,8 @@
 //! processes and the files that remain, and the processes it did not start.
 //!
 //! A case's world holds a copy of the tree's files; stand-ins of `cargo`, of `git`, which names
-//! no repository, of the PostgreSQL programs and, for a case each, of `curl` and `uname`, ahead on
-//! the `PATH`; and a cache whose
+//! no repository unless the world holds a file of commits, of `flock`, of the PostgreSQL programs
+//! and, for a case each, of `curl` and `uname`, ahead on the `PATH`; and a cache whose
 //! archive holds stand-ins of the server's two programs, with the archive's sum in the place of
 //! the platform's pinned sum in the copy.
 
@@ -33,6 +33,12 @@ const PORTS: u16 = 10;
 /// about a second on a quiet host. One that holds past this is killed and fails its test.
 const RUN_WAIT: Duration = Duration::from_secs(120);
 
+/// The commits of a world that is a repository: the first parent of its HEAD, a commit that the
+/// variable names as `other`, and one with no worker's program, named as `no-worker`.
+const FIRST_PARENT: &str = "1111111111111111111111111111111111111111";
+const OTHER: &str = "2222222222222222222222222222222222222222";
+const NO_WORKER: &str = "0000000000000000000000000000000000000000";
+
 /// One script stands in for each program that check.sh starts, under that program's name, and
 /// for `curl` where it fetches. It records each call, and `STAND_IN_CASE` names the one thing
 /// that goes wrong in a case.
@@ -60,8 +66,21 @@ case "$name $*" in
     ;;
 "cargo "*--list*) echo "a_stack_test: test" ;;
 "cargo clippy"*) [ "$STAND_IN_CASE" != check ] || exit 101 ;;
+"cargo build "*)
+    # The earlier build's program holds the names of the files of the tree it was built from. A
+    # commit of zeros has no worker's program.
+    while [ $# -gt 1 ]; do
+        case $1 in --manifest-path) tree=$(dirname "$2") ;; --target-dir) target=$2 ;; esac
+        shift
+    done
+    case $(cat "$tree/commit") in 0000*) exit 101 ;; esac
+    mkdir -p "$target/debug" && ls "$tree" >"$target/debug/factory-runtime"
+    ;;
 "cargo "*--ignored*)
     echo "on $TEMPORAL_ADDRESS $TEMPORAL_NAMESPACE" >>"$STAND_IN_WORLD/calls"
+    # The program that the command hands the tests: its path, and the words it holds.
+    [ -z "${FACTORY_RUNTIME_REPLAY_PROGRAM+set}" ] || echo "earlier $FACTORY_RUNTIME_REPLAY_PROGRAM:" \
+        $(cat "$FACTORY_RUNTIME_REPLAY_PROGRAM") >>"$STAND_IN_WORLD/calls"
     case $STAND_IN_CASE in
     test) exit 101 ;;
     interrupt) sleep 600 & wait ;;
@@ -95,10 +114,22 @@ case "$name $*" in
     # them; the call records each of them that reaches git.
     [ -z "${GIT_DIR+set}${GIT_WORK_TREE+set}" ] ||
         echo "git reads GIT_DIR=${GIT_DIR-} GIT_WORK_TREE=${GIT_WORK_TREE-}" >>"$STAND_IN_WORLD/calls"
-    # In the case unmarked, git names the tree as a repository's top level and HEAD^1 a commit.
-    case "$STAND_IN_CASE $*" in
-    "unmarked rev-parse --show-toplevel") pwd ;;
-    "unmarked rev-parse --verify"*) echo 0123456789abcdef0123456789abcdef01234567 ;;
+    # Where the world holds the file commits, git names the tree as a repository's top level and
+    # each revision of the file as the commit beside it, and archives a commit as a tree of two
+    # files, of which one is named for the commit.
+    [ -f "$STAND_IN_WORLD/commits" ] || exit 0
+    case "$1 $2" in
+    "rev-parse --show-toplevel") pwd ;;
+    "rev-parse --verify")
+        revision=${4%"^{commit}"} awk '
+            $1 == ENVIRON["revision"] { print $2; found = 1 } END { exit !found }
+        ' "$STAND_IN_WORLD/commits"
+        ;;
+    "archive "*)
+        laid=$STAND_IN_WORLD/laid
+        mkdir "$laid" && echo "$4" >"$laid/commit" && : >"$laid/of-$4" &&
+            tar -cf "${3#--output=}" -C "$laid" commit "of-$4" && rm -r "$laid"
+        ;;
     esac
     ;;
 esac
@@ -213,7 +244,7 @@ fn world(case: &str) -> World {
     fs::write(&stand_in, STAND_IN).expect("the stand-in");
     fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).expect("its mode");
     for name in [
-        "cargo", "curl", "git", "initdb", "pg_ctl", "postgres", "uname",
+        "cargo", "curl", "flock", "git", "initdb", "pg_ctl", "postgres", "uname",
     ] {
         symlink(&stand_in, dir.join("bin").join(name)).expect("a stand-in on the PATH");
     }
@@ -308,9 +339,17 @@ impl World {
             .env("FACTORY_RUNTIME_PORT_BASE", self.base.to_string())
             .env("GIT_DIR", self.dir.join("other/.git"))
             .env("GIT_WORK_TREE", self.dir.join("other"))
+            // The world names a program of the caller's, as a caller's environment can.
+            .env(
+                "FACTORY_RUNTIME_REPLAY_PROGRAM",
+                self.dir.join("callers-program"),
+            )
             .env(
                 "FACTORY_RUNTIME_REPLAY_BASE",
-                if case == "replay-base" { "HEAD" } else { "" },
+                match case {
+                    "replay-base" => "HEAD",
+                    _ => case.strip_prefix("base-").unwrap_or(""),
+                },
             )
             .env("STAND_IN_WORLD", &self.dir)
             .env("STAND_IN_CASE", case)
@@ -343,6 +382,17 @@ impl World {
             std::thread::sleep(Duration::from_millis(50));
         }
         false
+    }
+
+    /// Runs the command to its end in a world that goes on, where `case` names the variable's
+    /// commit, and returns its status, its output and its calls, which it clears.
+    fn next(&self, case: &str) -> (Option<i32>, String, String) {
+        let status = ends_within(&mut self.start(case, false), RUN_WAIT);
+        let output = fs::read_to_string(self.dir.join("output")).expect("the output");
+        let calls = fs::read_to_string(self.dir.join("calls")).expect("the calls");
+        fs::remove_file(self.dir.join("calls")).expect("clear the calls");
+        let status = status.unwrap_or_else(|| panic!("{case} did not end: {output}"));
+        (status.code(), output, calls)
     }
 
     /// Waits for the command and removes the world. A command that does not end within
@@ -402,6 +452,11 @@ fn run(case: &str, trace: bool) -> Run {
             let caller = world.dir.join("cache/replay/tree");
             fs::create_dir_all(&caller).expect("a replay directory of the caller's");
             fs::write(caller.join("keep"), "the caller's").expect("a file of the caller's");
+            fs::write(
+                world.dir.join("commits"),
+                format!("HEAD^1 {FIRST_PARENT}\n"),
+            )
+            .expect("the commits");
         }
         _ => {}
     }
@@ -509,6 +564,8 @@ fn a_passing_run_ends_at_0_with_the_ignored_tests_run_and_leaves_nothing() {
         run.output
     );
     assert!(!run.calls.contains("cargo build"), "{}", run.calls);
+    // The command hands the tests no program, the caller's neither.
+    assert!(!run.calls.contains("earlier "), "{}", run.calls);
     // check.sh clears the caller's GIT_DIR and GIT_WORK_TREE ahead of its git calls.
     assert!(run.calls.contains("git rev-parse"), "{}", run.calls);
     assert!(!run.calls.contains("git reads"), "{}", run.calls);
@@ -525,6 +582,76 @@ fn a_run_on_an_empty_cache_fetches_the_archive_from_its_release_and_caches_it() 
         run.calls
     );
     left_nothing("fetch", &run, 1);
+}
+
+/// D1 and V4, in a world that is a repository: the command hands the tests a copy, in its
+/// scratch directory, of the program built from the tree of the commit it names, laid whole.
+/// Rejects a stage that hands on no program, a caller's or the cache's own path; that keeps
+/// another commit's program or lays a tree over the one before; that builds `HEAD` or reads no
+/// variable; that goes on without a program that was not built or behind a variable that names
+/// no commit; and that passes over a clone with no first parent without its line.
+#[test]
+fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
+    let world = world("built");
+    let replay = world.dir.join("cache/replay");
+    // The words of the program that the tests were handed.
+    let handed = |calls: &str| {
+        let line = calls.lines().find_map(|l| l.strip_prefix("earlier "))?;
+        let (path, words) = line.split_once(": ").unwrap_or((line, ""));
+        assert!(
+            Path::new(path).starts_with(&world.tmp),
+            "the program handed on stands outside the scratch directory: {path}"
+        );
+        Some(words.to_owned())
+    };
+    // The stage's last line: the last of the command's own between the line of the scratch
+    // directory and the line of the schema.
+    let line = |output: &str| {
+        let own = output.lines().filter_map(|l| l.strip_prefix("check.sh: "));
+        let stage = own.skip_while(|l| !l.starts_with("the stack in ")).skip(1);
+        stage
+            .take_while(|l| *l != "the schema")
+            .last()
+            .map(str::to_owned)
+    };
+
+    fs::write(world.dir.join("commits"), "").expect("a repository with no commit");
+    let (status, output, calls) = world.next("built");
+    assert_eq!(status, Some(0), "{output}");
+    let over = "the two-build runs did not run: HEAD has no first parent in this clone";
+    assert_eq!(line(&output).as_deref(), Some(over), "{output}");
+    assert_eq!(handed(&calls), None, "{calls}");
+
+    let commits = format!("HEAD^1 {FIRST_PARENT}\nother {OTHER}\nno-worker {NO_WORKER}\n");
+    fs::write(world.dir.join("commits"), commits).expect("the commits");
+    // The variable's commit by the case's name, the status, the start of the step's line, the
+    // commit whose program the tests get, and the commit whose id and program the cache holds.
+    #[rustfmt::skip]
+    let steps = [
+        ("built", 0, format!("the earlier build of {FIRST_PARENT} took "), Some(FIRST_PARENT), Some(FIRST_PARENT)),
+        ("built", 0, format!("the earlier build of {FIRST_PARENT} is kept"), Some(FIRST_PARENT), Some(FIRST_PARENT)),
+        ("base-other", 0, format!("the earlier build of {OTHER} took "), Some(OTHER), Some(OTHER)),
+        ("base-no-worker", 1, format!("the earlier build of {NO_WORKER} failed: its program factory-runtime was not built"), None, None),
+        ("built", 0, format!("the earlier build of {FIRST_PARENT} took "), Some(FIRST_PARENT), Some(FIRST_PARENT)),
+        ("base-missing", 1, "FACTORY_RUNTIME_REPLAY_BASE names no commit: missing".to_owned(), None, Some(FIRST_PARENT)),
+    ];
+    for (case, code, start, program, kept) in steps {
+        let (status, output, calls) = world.next(case);
+        assert_eq!(status, Some(code), "{case}: {output}");
+        let line = line(&output).unwrap_or_default();
+        assert!(line.starts_with(&start), "{case}: {output}");
+        // The program holds the names of the files of the tree it was built from.
+        let words = program.map(|commit| format!("commit of-{commit}"));
+        assert_eq!(handed(&calls), words, "{case}: {calls}");
+        let id = fs::read_to_string(replay.join("id")).ok();
+        assert_eq!(id, kept.map(|commit| format!("{commit}\n")), "{case}");
+        let built = replay.join("target/debug/factory-runtime").exists();
+        assert_eq!(built, kept.is_some(), "{case}: the cache's program");
+    }
+    let last = world.start("pass", false);
+    let run = world.end(last);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    left_nothing("built", &run, 3);
 }
 
 #[test]

@@ -133,10 +133,10 @@ the commit hook on a scratch repository, so it needs `git`. Enable the commit ho
 
     git config core.hooksPath hooks
 
-Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of `git`, of the
-PostgreSQL programs and of the server. For these it needs the programs of the prerequisites' line
-that begins with `bash` (`bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`, `sed`, `grep` and
-`setsid`), and neither PostgreSQL nor Temporal.
+Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of `git`, of
+`flock`, of the PostgreSQL programs and of the server. For these it needs the programs of the
+prerequisites' line that begins with `bash` (`bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`,
+`sed`, `grep` and `setsid`), and neither PostgreSQL nor Temporal.
 
 The prerequisites of `./check.sh`:
 
