@@ -4,7 +4,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -217,12 +217,13 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
 /// Writes `text` to a file it creates beside `out`, under the first free name
 /// `<name>.<pid>-<n>.tmp`, and renames that file over `out`. An entry that stands at a staging
 /// name stays as it is, and a failed write or rename removes only the file this call created.
-/// Where a file stands at `out`, or a link to one, the new file carries its permission bits from
-/// its creation on, and a link is itself replaced; where nothing stands there, the caller's umask
-/// decides. An entry that is no regular file, such as a directory or a socket, is refused.
+/// Where a file stands at `out`, or a link to one, the new file is created owner-only and given
+/// that file's access bits ahead of the write, by [`carry`], and a link is itself replaced; where
+/// nothing stands there, the caller's umask decides. An entry that is no regular file, such as a
+/// directory or a socket, is refused.
 fn replace(out: &Path, name: &OsStr, text: &str) -> Result<(), String> {
     let kept = match fs::metadata(out) {
-        Ok(meta) if meta.is_file() => Some(meta.permissions()),
+        Ok(meta) if meta.is_file() => Some(meta),
         Ok(_) => return Err(format!("{}: no regular file", out.display())),
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("{}: {e}", out.display())),
         Err(_) => None,
@@ -234,8 +235,8 @@ fn replace(out: &Path, name: &OsStr, text: &str) -> Result<(), String> {
             let staged = out.with_file_name(staged);
             let mut options = File::options();
             options.write(true).create_new(true);
-            if let Some(kept) = &kept {
-                options.mode(kept.mode());
+            if kept.is_some() {
+                options.mode(0o600);
             }
             match options.open(&staged) {
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => None,
@@ -249,7 +250,7 @@ fn replace(out: &Path, name: &OsStr, text: &str) -> Result<(), String> {
         .expect("some staging name is free")
         .map_err(|(staged, e)| format!("{}: {e}", staged.display()))?;
     let written = kept
-        .map_or(Ok(()), |kept| file.set_permissions(kept))
+        .map_or(Ok(()), |kept| carry(&file, &kept))
         .and_then(|()| file.write_all(text.as_bytes()))
         .map_err(|e| format!("{}: {e}", staged.display()))
         .and_then(|()| fs::rename(&staged, out).map_err(|e| format!("{}: {e}", out.display())));
@@ -257,6 +258,27 @@ fn replace(out: &Path, name: &OsStr, text: &str) -> Result<(), String> {
         let _ = fs::remove_file(&staged);
     }
     written
+}
+
+/// Gives the staged `file` the access bits of `kept`, the file it replaces, and its group where
+/// the caller may give it; where the group stays another, that group has no more access than
+/// others have. Set-ID and sticky bits are left off, and an ACL is not carried.
+fn carry(file: &File, kept: &fs::Metadata) -> std::io::Result<()> {
+    if file.metadata()?.gid() != kept.gid() {
+        let _ = std::os::unix::fs::fchown(file, None, Some(kept.gid()));
+    }
+    let carried = file.metadata()?.gid() == kept.gid();
+    file.set_permissions(fs::Permissions::from_mode(access(kept.mode(), carried)))
+}
+
+/// The access bits of `mode`, its group's held to its others' where its group is not `carried`.
+fn access(mode: u32, carried: bool) -> u32 {
+    let bits = mode & 0o777;
+    if carried {
+        bits
+    } else {
+        bits & (!0o070 | bits << 3)
+    }
 }
 
 async fn connect() -> Result<Client, String> {
@@ -360,5 +382,24 @@ mod tests {
         assert!(refused.is_err());
         assert!(std::os::unix::fs::FileTypeExt::is_socket(&stays));
         assert_eq!(count, 3, "no staging file stays");
+    }
+
+    /// A replaced file of mode 1640 comes back 0640 in its group, and a group that cannot be
+    /// carried gets no more than others, by hand: 640 to 600, 674 to 644. Rejects a mode copied
+    /// whole, its sticky bit with it, or group bits kept for another group (round 2's C3).
+    #[test]
+    fn replace_carries_access_bits_alone_and_a_group_no_wider() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-bits-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let out = dir.join("record.json");
+        fs::write(&out, "an earlier record\n").unwrap();
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o1640)).unwrap();
+        let group = fs::metadata(&out).unwrap().gid();
+        replace(&out, OsStr::new("record.json"), "{}\n").unwrap();
+        let meta = fs::metadata(&out).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((meta.mode() & 0o7777, meta.gid()), (0o640, group));
+        assert_eq!([access(0o640, false), access(0o674, false)], [0o600, 0o644]);
+        assert_eq!(access(0o2664, true), 0o664);
     }
 }
