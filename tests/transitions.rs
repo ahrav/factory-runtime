@@ -1534,10 +1534,10 @@ fn a_summary_states_the_duty_as_its_record_holds_it() {
 
 /// The summary encodes for the engine as one JSON object of the table's fields alone, with no
 /// file, no version and no engine name; a field that holds nothing is left out, and the object
-/// decodes to the summary it came from. An unassigned duty has no holder, cause or successor,
-/// reads version 1, is `queued` and may not move. Rejects a summary that carries the request's
-/// file or a version, a field written as null, and an unassigned duty read as idle, blocked or
-/// free to move.
+/// decodes to the summary it came from, each moment to its last nanosecond. An unassigned duty
+/// has no holder, cause or successor, reads version 1, is `queued` and may not move. Rejects a
+/// summary that carries the request's file or a version, a field written as null, a moment cut
+/// to the read-out's millisecond, and an unassigned duty read as idle, blocked or free to move.
 #[test]
 fn a_summary_encodes_as_one_object_of_its_table() {
     let waiting = unassigned().summary(1);
@@ -1548,6 +1548,12 @@ fn a_summary_encodes_as_one_object_of_its_table() {
         closed,
         told(2, Some((OWNER, 1, "accepted")), "closed", None, false)
     );
+    // An acceptance a nanosecond off the millisecond, and the request's deadline 120 seconds
+    // behind it.
+    let odd = UNIX_EPOCH + Duration::new(1_000_000, 250_000_001);
+    let fine = Record::accept(request(), odd).summary(1);
+    let closes_by = UNIX_EPOCH + Duration::new(1_000_120, 250_000_001);
+    assert_eq!((fine.accepted_at, fine.closes_by), (odd, closes_by));
     let table = [
         "request",
         "number",
@@ -1575,6 +1581,7 @@ fn a_summary_encodes_as_one_object_of_its_table() {
             json!("queued"),
         ),
         (accepted().summary(7), left_out(&[]), json!("queued")),
+        (fine, left_out(&[]), json!("queued")),
         (closed, left_out(&["work_state"]), Value::Null),
     ] {
         let encoded = serde_json::to_value(&summary).expect("a summary encodes");

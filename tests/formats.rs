@@ -1925,3 +1925,23 @@ fn each_limits_fixture_of_the_contract_reads_as_its_place_says() {
         );
     }
 }
+
+/// The limits' reader reads the path and the text alone, so a link that stands, in the file's
+/// own path or where `instructions` names one, stays as it is written. Rejects a reader that
+/// resolves `instructions` in the file system.
+#[test]
+fn a_limits_files_instructions_keep_each_link_as_written() {
+    let dir = TempDir::new();
+    fs::create_dir(dir.path().join("elsewhere")).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(dir.path(), &link).expect("link the directory");
+    std::os::unix::fs::symlink(dir.path().join("elsewhere"), dir.path().join("leads"))
+        .expect("link the instructions");
+    let path = link.join("limits.json");
+    let text = r#"{"version": 0, "instructions": "leads", "limits": []}"#;
+    let read = Limits::parse(path.to_str().expect("UTF-8 text"), text).expect("it reads");
+    assert_eq!(
+        read.instructions().as_os_str(),
+        link.join("leads").as_os_str()
+    );
+}
