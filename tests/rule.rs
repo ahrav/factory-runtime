@@ -13,7 +13,9 @@
 //! lowered bound marks kept or dropped wrongly, a factory's lead joining past the bound read as a
 //! lowering, a tie taken in the order of the listing, a retirement while another key's duty names
 //! the lead, retirements with the first asked first, answered work that keeps an empty asked lead
-//! for as long as it lasts, and a `moving` duty read as work that stays.
+//! for as long as it lasts, a `moving` duty or a duty whose move is unsettled read as work that
+//! stays, equal acceptances placed in the order of their leads, a retirement while the moved duty
+//! reads `moving`, and the room of a leaving lead counted in the fit.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -432,8 +434,12 @@ fn a_leaving_lead_stays_leaving_over_its_own_moves_end_and_tell() {
         ..sent.clone()
     };
     assert_eq!(world.rule(), ended);
-    // d2's tell names ada at version 3 and the record settled the move: nothing names nia, which
-    // retires.
+    // d2's tell reads `moving` at ada at version 3, its install not returned: the move stands
+    // until it does and names nia as its source, so nia stays.
+    world.duties[1] = in_move("d2", 2, "ada", 3);
+    assert_eq!(world.rule(), ended);
+    // d2's tell names ada, held at version 3, and the record settled the move: nothing names nia,
+    // which retires.
     world.duties[1] = duty("d2", 2, "ada", 3);
     (world.moves, world.now) = (vec![], 102);
     let retired = Ruling {
@@ -654,6 +660,19 @@ fn a_lead_a_lowered_bound_makes_leave_waits_with_its_duty_where_no_lead_has_room
         marked: vec![2],
     };
     assert_eq!(world.rule(), expected);
+    // Lowered to 1, nia is marked too. It holds nothing here, and another key's duty names it, so
+    // it stays; leaving, it is no target and its room is no serving lead's: d3 still waits, and
+    // spare stays false.
+    world.limit = Some(limit(1, 1, 2));
+    world.duties.remove(1);
+    world.others = vec!["nia".to_owned()];
+    let both = Ruling {
+        leaving: vec![1, 2],
+        bound: Some(1),
+        marked: vec![1, 2],
+        ..expected
+    };
+    assert_eq!(world.rule(), both);
 }
 
 #[test]
@@ -1010,6 +1029,18 @@ fn a_lead_a_lowered_bound_marks_retires_at_the_first_ruling_whatever_the_span() 
         marked: vec![1],
     };
     assert_eq!(world.rule(), expected);
+    // Lowered from 3 to 1 over two asked leads, neither answered: both are marked and pass the
+    // gate, and both retire in this ruling, the last asked first.
+    let leads = vec![named("ada", 1), asked(1, None), asked(2, None)];
+    let mut world = World::new(Some(limit(1, 1, 2)), leads, vec![duty("d1", 1, "ada", 1)]);
+    world.kept = kept(3);
+    let both = Ruling {
+        retirements: vec![2, 1],
+        leaving: vec![1, 2],
+        marked: vec![1, 2],
+        ..expected
+    };
+    assert_eq!(world.rule(), both);
 }
 
 #[test]
@@ -1160,6 +1191,21 @@ fn the_key_s_waiting_duties_are_placed_oldest_accepted_first_whatever_their_ids(
         marked: vec![],
     };
     assert_eq!(world.rule(), expected);
+    // Accepted at one moment, lin's newest, d1, goes ahead of ada's, d2, by its id, though lin
+    // joins behind ada: d1 takes nia's place and d2 finds none.
+    let leads = vec![named("ada", 1), named("lin", 2), asked(1, Some("nia"))];
+    let duties = vec![
+        duty("d3", 1, "ada", 1),
+        duty("d2", 3, "ada", 1),
+        duty("d4", 2, "lin", 2),
+        duty("d1", 3, "lin", 2),
+    ];
+    let world = World::new(Some(limit(3, 1, 2)), leads, duties);
+    let by_id = Ruling {
+        transfers: vec![moving("d1", "lin", "nia", 2)],
+        ..expected
+    };
+    assert_eq!(world.rule(), by_id);
 }
 
 #[test]
@@ -1184,4 +1230,40 @@ fn a_moving_duty_with_no_move_of_the_allocation_is_no_work_that_stays_ahead() {
         marked: vec![],
     };
     assert_eq!(world.rule(), expected);
+}
+
+#[test]
+fn answered_work_whose_move_is_unsettled_is_no_work_that_stays_ahead() {
+    let leads = vec![named("ada", 1), asked(1, Some("nia"))];
+    // d1 landed at nia, and its own deadline handed it back to ada at version 3; its move stands
+    // until the record settles it. d2 has answered.
+    let duties = vec![
+        answered(duty("d1", 1, "ada", 3)),
+        answered(duty("d2", 2, "ada", 1)),
+    ];
+    let mut world = World::new(Some(limit(2, 1, 0)), leads, duties);
+    world.moves = vec![moving("d1", "ada", "nia", 1)];
+    // ada counts 2 against 1, and a move of d1 is unsettled: not all that ada counts stays there,
+    // so spare does not hold and nia neither leaves nor retires.
+    let unsettled = Ruling {
+        transfers: vec![],
+        ask: 0,
+        retirements: vec![],
+        spare: false,
+        leaving: vec![],
+        waiting: Some(0),
+        bound: Some(2),
+        marked: vec![],
+    };
+    assert_eq!(world.rule(), unsettled);
+    // Settled, all that ada counts stays there: spare holds and lasts at a span of 0, and nia,
+    // which holds nothing, retires.
+    world.moves = vec![];
+    let settled = Ruling {
+        retirements: vec![1],
+        spare: true,
+        leaving: vec![1],
+        ..unsettled
+    };
+    assert_eq!(world.rule(), settled);
 }

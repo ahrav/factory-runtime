@@ -20,7 +20,8 @@
 //! goes 7 events deep, the least that reaches every floor.
 //!
 //! At every evaluation the checker, with its own count of each lead's duties, its own room, its
-//! own moment of spare and its own bound and marks, gives the ask, spare, the leaving leads,
+//! own moment of spare, kept by its own reading of D5 apart from the record's, and its own bound
+//! and marks, gives the ask, spare, the leaving leads,
 //! `waiting`, the placement and the retirements, and they equal the ruling's; and P1 to P12 of
 //! the parent hold: P11 against every input listed in reverse, P12 as no transfer of a duty with
 //! an unsettled move, P9 over each stretch with no outside event (a lead's joining ends none), and
@@ -39,8 +40,9 @@
 //!
 //! Rejects an ask while a holder has room, an ask past the budget, a move of a duty that may not
 //! move or is moving, a target taken past its limit or leaving, a lead that leaves on the rule's
-//! own move, a retirement at the first spare task, one ahead of the gate, and a ruling that takes
-//! an order from its inputs' listing.
+//! own move, a retirement at the first spare task, one ahead of the gate, a ruling that takes an
+//! order from its inputs' listing, and a record that keeps a moment of spare past a task without
+//! spare or starts one there.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -980,23 +982,29 @@ impl World {
                 }
             }
         }
+        // The record keeps D5's moment from the ruling: none behind a task without spare, this
+        // task's behind an ask or a retirement where spare holds, and else the one that stood.
         let starts = ruling.ask > 0 || retires;
         let now = self.now;
-        let keep = |memory: &mut Memory, spare: bool, bound: Option<u64>, marked: BTreeSet<u32>| {
-            memory.since = match (spare, starts) {
-                (false, _) => None,
-                (true, true) => Some(now),
-                (true, false) => memory.since.or(Some(now)),
-            };
-            (memory.bound, memory.marked) = (bound, marked);
-        };
         let marked = ruling
             .marked
             .iter()
             .map(|&n| u32::try_from(n).expect("a number"))
             .collect();
-        keep(&mut self.record[k], ruling.spare, ruling.bound, marked);
-        keep(&mut self.checker[k], e.spare, e.bound, e.marks.clone());
+        let record = &mut self.record[k];
+        record.since = match (ruling.spare, starts) {
+            (false, _) => None,
+            (true, true) => Some(now),
+            (true, false) => record.since.or(Some(now)),
+        };
+        (record.bound, record.marked) = (ruling.bound, marked);
+        // The checker keeps its own from its own reading, in D5's words: the moment of the first
+        // task of the unbroken run of spare, which its own ask or retirement starts again.
+        let checker = &mut self.checker[k];
+        let again = e.ask > 0 || !e.retire.is_empty();
+        let stood = checker.since.filter(|_| !again);
+        checker.since = e.spare.then(|| stood.unwrap_or(now));
+        (checker.bound, checker.marked) = (e.bound, e.marks.clone());
         self.asked_since[k] |= ruling.ask > 0;
         self.retired_since[k] |= retires;
     }
