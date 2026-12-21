@@ -27,8 +27,12 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use futures::FutureExt;
+use temporalio_client::errors::{WorkflowInteractionError, WorkflowStartError};
+use temporalio_client::{
+    Client, WorkflowHandle, WorkflowIdReusePolicy, WorkflowSignalOptions, WorkflowStartOptions,
+};
 use temporalio_common::error::IncomingError;
-use temporalio_common::RetryPolicy;
+use temporalio_common::{HasWorkflowDefinition, RetryPolicy};
 use temporalio_macros::{workflow, workflow_methods};
 use temporalio_sdk::workflows::select;
 use temporalio_sdk::{
@@ -41,6 +45,38 @@ use activities::{Assignment, Reply};
 
 /// The task queue on which the worker polls and the command starts the workflow.
 pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
+
+/// The handle of an update that [`start`] started.
+pub type Started = WorkflowHandle<Client, <DashboardUpdate as HasWorkflowDefinition>::Run>;
+
+/// Starts the update of `request` on [`TASK_QUEUE`], under the request's id, refusing an id that
+/// ran before. It is the one start of an update: the binary's `request` and the workload of
+/// `./bench.sh` both call it, so the workload measures the start the runtime makes.
+pub async fn start(client: &Client, request: Request) -> Result<Started, WorkflowStartError> {
+    let options = WorkflowStartOptions::new(TASK_QUEUE, request.id())
+        .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
+        .build();
+    client
+        .start_workflow(DashboardUpdate::run, request, options)
+        .await
+}
+
+/// Sends one answer in the name `name` to the update of the request `id`. It is the one answer:
+/// the binary's `answer` and the workload's scripted owner both call it.
+pub async fn answer(
+    client: &Client,
+    id: &str,
+    name: String,
+) -> Result<(), WorkflowInteractionError> {
+    client
+        .get_workflow_handle::<DashboardUpdate>(id)
+        .signal(
+            DashboardUpdate::answer,
+            name,
+            WorkflowSignalOptions::default(),
+        )
+        .await
+}
 
 /// A working value: how long one attempt of an activity may run. `Activities::apply` and
 /// `Activities::verify` stop their command at it, counted from the command's start.

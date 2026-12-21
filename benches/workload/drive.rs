@@ -16,13 +16,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use factory_runtime::connection::Target;
 use factory_runtime::update::{Outcome, Request};
-use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
+use factory_runtime::workflow::{self, Activities, DashboardUpdate};
 use serde_json::{json, Map, Value};
 use temporalio_client::grpc::WorkflowService;
-use temporalio_client::{
-    tonic, Client, RegisterNamespaceOptions, WorkflowFetchHistoryOptions, WorkflowIdReusePolicy,
-    WorkflowSignalOptions, WorkflowStartOptions,
-};
+use temporalio_client::{tonic, Client, RegisterNamespaceOptions, WorkflowFetchHistoryOptions};
 use temporalio_common::protos::temporal::api::enums::v1::EventType;
 use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
 use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
@@ -193,13 +190,10 @@ impl Owner {
                     let appeared = appeared(&due.instruction);
                     if appeared.is_ok_and(|at| now >= at + due.after) {
                         due.answered = true;
-                        let handle = client.get_workflow_handle::<DashboardUpdate>(&due.id);
-                        let (id, name) = (due.id.clone(), due.name.clone());
+                        let (client, id, name) = (client.clone(), due.id.clone(), due.name.clone());
                         let (failing, result) = (failing.clone(), due.result.clone());
                         tokio::spawn(async move {
-                            let options = WorkflowSignalOptions::default();
-                            let sent =
-                                handle.signal(DashboardUpdate::answer, name.clone(), options);
+                            let sent = workflow::answer(&client, &id, name.clone());
                             // An update that closed with its result ahead of the answer owes none.
                             if let (Err(e), false) = (sent.await, result.exists()) {
                                 let mut failed = failing.lock().expect("the owner's failure");
@@ -558,15 +552,11 @@ pub fn laid_request(text: &str, id: &str, later: u64) -> Result<String, String> 
     Ok(format!("{value:#}\n"))
 }
 
-/// Starts the update's workflow as `request` starts it: on the task queue, under the request's
-/// id, refusing an id that ran before.
+/// Starts the update's workflow by the library's `start`, the call `request` makes: on the task
+/// queue, under the request's id, refusing an id that ran before.
 async fn start_one(client: Client, request: Request) -> Result<(), Fault> {
-    let options = WorkflowStartOptions::new(TASK_QUEUE, request.id())
-        .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
-        .build();
     let id = request.id().to_owned();
-    let started = client.start_workflow(DashboardUpdate::run, request, options);
-    let started = started.await.map(|_| ());
+    let started = workflow::start(&client, request).await.map(|_| ());
     started.map_err(|e| Fault(format!("update {id}: it did not start: {e}")))
 }
 

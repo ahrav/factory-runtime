@@ -5,11 +5,8 @@ use std::process::ExitCode;
 
 use factory_runtime::connection::Target;
 use factory_runtime::update::{FormatError, Outcome, Request, UpdateResult};
-use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
-use temporalio_client::{
-    Client, WorkflowGetResultOptions, WorkflowIdReusePolicy, WorkflowSignalOptions,
-    WorkflowStartOptions,
-};
+use factory_runtime::workflow::{self, Activities, DashboardUpdate, TASK_QUEUE};
+use temporalio_client::{Client, WorkflowGetResultOptions};
 use temporalio_common::worker::WorkerDeploymentOptions;
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 use tokio::signal::unix::{signal, Signal, SignalKind};
@@ -134,11 +131,7 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         ));
     }
     let client = connect().await?;
-    let options = WorkflowStartOptions::new(TASK_QUEUE, request.id())
-        .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
-        .build();
-    let handle = client
-        .start_workflow(DashboardUpdate::run, request.clone(), options)
+    let handle = workflow::start(&client, request.clone())
         .await
         .map_err(|e| format!("request {} did not start: {e}", request.id()))?;
     handle
@@ -178,13 +171,7 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
 /// it completes nothing: the result's `answered_by` names whose answer counted.
 async fn answer(id: &str, name: &str) -> Result<ExitCode, String> {
     let client = connect().await?;
-    client
-        .get_workflow_handle::<DashboardUpdate>(id)
-        .signal(
-            DashboardUpdate::answer,
-            name.to_owned(),
-            WorkflowSignalOptions::default(),
-        )
+    workflow::answer(&client, id, name.to_owned())
         .await
         .map_err(|e| format!("no answer was delivered to request {id}: {e}"))?;
     Ok(ExitCode::SUCCESS)
