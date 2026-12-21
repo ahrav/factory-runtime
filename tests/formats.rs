@@ -1402,8 +1402,8 @@ const SUCCESSOR: &str = "  \"successor\": \"tomas\",\n";
 
 /// Group 1, the request's address (the parent's D8): a request names `scope` and
 /// `responsibility`, with its pair or with none; a missing `scope` or `responsibility`, half a
-/// pair and another version are each refused by the field's name, also on a request with no
-/// pair. Rejects an address that is optional, and half a pair completed from a default.
+/// pair, and another version also on a request with no pair, are each refused by the field's
+/// name. Rejects an address that is optional, and half a pair completed from a default.
 #[test]
 fn a_request_names_its_address_with_its_pair_or_with_none() {
     let dir = TempDir::new();

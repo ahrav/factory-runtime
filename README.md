@@ -153,7 +153,9 @@ runtime reads it and grants no use by it.
 
 The request's id stands, equal, in the request, the record, each instruction and the result
 through every transfer, and the runtime writes no namespace, task queue's name or run id into a
-file an update lays or reads out.
+file an update lays or reads out; text that a request itself carries is the requester's. The
+instruction with its `answer` command and the process runner with its two commands stay the two
+adapter boundaries.
 
 ## The record
 

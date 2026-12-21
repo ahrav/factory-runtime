@@ -297,10 +297,11 @@ The worker takes an optional `--holders <file>`, read by the request's rules
 as the README states its form. It reads the file once, at its start, ahead of
 its connection: a change of the file takes effect at the worker's next start,
 and a file it cannot read ends the worker above status 0 ahead of its first
-task. The file is the caller's; the runtime reads it and
-grants no use by it, keeps no copy of it in a store, and has no second source
-of who holds a duty: the resolution's result stands in the workflow's history
-and its holder in the record.
+task. Every worker of a namespace takes the same file, since the resolution
+runs on whichever worker takes it. The file is the caller's; the runtime
+reads it and grants no use by it, keeps no copy of it in a store, and has no
+second source of who holds a duty: the resolution's result stands in the
+workflow's history and its holder in the record.
 
 The request's id is the workflow's id, and the one name of the engine's that
 a file an update lays or reads out holds. No new trait: the instruction with
