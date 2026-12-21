@@ -887,6 +887,55 @@ mod tests {
         assert!(passed.unwrap().ends_with("apply/attempt-2/evidence.md"));
     }
 
+    /// A run counts as a judged no by what its mark says the runner took, and the count reads that
+    /// evidence again by the stage's rule: evidence that the verifier made unreadable ahead of
+    /// the runner's read, a text file laid at the evidence's path behind an exit with no evidence,
+    /// and evidence left as a link, each three times, judge nothing, and the next verifier runs
+    /// and passes. Rejects a count by the exit code alone with the evidence read through its link,
+    /// which holds the verifier back, ends it over no judgement, or ends at a sync that is tried
+    /// to the request's deadline (the later round).
+    #[test]
+    fn a_run_is_a_judged_no_by_what_its_mark_says_the_runner_took() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-took-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let scripts = [
+            r#"echo '# E' >"$2"; chmod 000 "$2"; exit 1"#,
+            "exit 1",
+            r#"echo '# E' >"$2.text"; ln -s "$2.text" "$2"; exit 1"#,
+        ];
+        // Where mode 000 binds nothing, as for root, the first is passed over.
+        let probe = dir.join("probe");
+        fs::write(&probe, "").unwrap();
+        fs::set_permissions(&probe, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+        let binds = fs::File::open(&probe).is_err();
+        let mut ends = Vec::new();
+        for (n, script) in scripts
+            .into_iter()
+            .enumerate()
+            .filter(|(n, _)| *n > 0 || binds)
+        {
+            let dir = dir.join(n.to_string());
+            fs::create_dir(&dir).unwrap();
+            let request = request_in(&dir, "result.json");
+            for k in 1..=3 {
+                let command = ["sh", "-c", script, "stage"].map(String::from);
+                verification(&command, &request).expect_err("no judgement");
+                let evidence = request
+                    .runs()
+                    .join(format!("verify/attempt-{k}/evidence.md"));
+                if n == 1 {
+                    fs::write(evidence, "# Laid\n").unwrap();
+                }
+            }
+            ends.push(verification(&noted(&dir, 0), &request).is_ok());
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            ends.iter().all(|&end| end),
+            "a later verifier runs and passes: {ends:?}"
+        );
+    }
+
     /// If the runner cannot read a judged run's `status` or `evidence.md`, the judged-run count
     /// remains unknown. The runner returns a retryable error with an empty handoff and leaves
     /// the verifier's start count unchanged.

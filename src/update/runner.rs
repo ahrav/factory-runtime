@@ -383,17 +383,20 @@ pub(crate) struct Attempt {
 }
 
 impl Attempt {
-    /// `judged` returns the evidence path when `status` holds a positive `i32` exit code as its
-    /// first word and the evidence holds text. An empty mark, as a stopped run's, judged nothing.
+    /// `judged` returns the evidence path where the run judged no: its mark, a regular file,
+    /// reads an exit code above 0 and `evidence`, and the evidence, read again, is taken by the
+    /// stage's rule. An empty mark, or one that reads otherwise, is a run whose end is not known.
     pub(crate) fn judged(&self) -> io::Result<Option<PathBuf>> {
-        let code = match fs::read_to_string(self.dir.join(STATUS)) {
-            Ok(code) => Some(code),
-            Err(error) if error.kind() == ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
+        let mark = self.dir.join(STATUS);
+        let filled = match fs::symlink_metadata(&mark) {
+            Ok(entry) if entry.is_file() => fs::read(&mark)?,
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+            _ => return Ok(None),
         };
-        let code = code.and_then(|code| code.split_whitespace().next()?.parse::<i32>().ok());
+        let code = filled.strip_suffix(b" evidence\n");
+        let code = code.and_then(|code| std::str::from_utf8(code).ok()?.parse::<i32>().ok());
         let evidence = self.dir.join(EVIDENCE);
-        Ok((code > Some(0) && text(&evidence)?).then_some(evidence))
+        Ok((code > Some(0) && taken(&evidence)?).then_some(evidence))
     }
 
     /// The authority version that the attempt's instruction states in its list item
