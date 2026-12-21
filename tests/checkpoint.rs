@@ -586,6 +586,31 @@ fn an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due
     printed(&next(dir.path(), &at("2026-01-01T00:00:20.000Z")), lay);
 }
 
+/// `next` starts no runtime (round 1's C39): with the runtime's worker threads set to 0, which
+/// stops a runtime at its start, the usage error of `next` ends at status 2 with the usage, and the
+/// awaited answer prints. Rejects a `next` dispatched on the runtime.
+#[test]
+fn next_starts_no_runtime() {
+    let dir = checkpoint(&awaiting(), &[ADA_MD]);
+    let run = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_factory-runtime"));
+        command.args(["next", "--from"]).arg(dir.path()).args(args);
+        command.env("TOKIO_WORKER_THREADS", "0");
+        command
+            .env_remove("TEMPORAL_ADDRESS")
+            .env_remove("TEMPORAL_NAMESPACE");
+        command.output().expect("run the binary")
+    };
+    let usage = run(&["--at"]);
+    assert_eq!(usage.status.code(), Some(2));
+    assert_eq!(String::from_utf8_lossy(&usage.stdout), "");
+    assert!(String::from_utf8_lossy(&usage.stderr).starts_with("usage:"));
+    let answer = "next: answer ada version 1\nrevision: none read\n\
+        open: timer request 2026-01-01T00:02:00.000Z\n\
+        open: timer duty 2026-01-01T00:00:20.000Z\nopen: answer ada\n";
+    printed(&run(&["--at", "2026-01-01T00:00:19.999Z"]), answer);
+}
+
 /// Group 3: a closed duty whose reply wrote the result prints `none` with the result's path and
 /// the revision its verification read, a passed one and a failed one alike; one that the
 /// request's deadline closed ahead of any verification prints that no revision was read; and one

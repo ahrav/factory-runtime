@@ -54,8 +54,7 @@ at its start, and resolves from it the address of a request that names no owner 
 `next` reads the checkpoint directory --from names with no server and prints the next safe
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.";
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let Some(args) = std::env::args_os()
         .skip(1)
         .map(|arg| arg.into_string().ok())
@@ -65,8 +64,32 @@ async fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // `next` reads a directory alone, so it is dispatched ahead of the runtime's start: no
+    // setting of the runtime bears on it, and its usage error keeps status 2.
+    let ran = match args.as_slice() {
+        ["next", "--from", dir] => next(Path::new(dir), None).map_err(Some),
+        ["next", "--from", dir, "--at", at] => next(Path::new(dir), Some(at)).map_err(Some),
+        ["next", ..] => Err(None),
+        _ => serve(&args),
+    };
+    match ran {
+        Ok(code) => code,
+        Err(Some(message)) => {
+            eprintln!("factory-runtime: {message}");
+            ExitCode::FAILURE
+        }
+        Err(None) => {
+            eprintln!("{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Runs every command but `next` on the runtime: its error is a message, or none with the usage.
+#[tokio::main]
+async fn serve(args: &[&str]) -> Result<ExitCode, Option<String>> {
     let version = |n: &str| n.parse::<u64>().ok();
-    let ran = match (args.as_slice(), args.last().and_then(|n| version(n))) {
+    let ran = match (args, args.last().and_then(|n| version(n))) {
         (["worker", "--apply", apply, "--verify", verify], _) => worker(apply, verify, None).await,
         (["worker", "--apply", apply, "--verify", verify, "--holders", holders], _) => {
             worker(apply, verify, Some(Path::new(holders))).await
@@ -80,20 +103,9 @@ async fn main() -> ExitCode {
             transfer(id, name, n).await
         }
         (["record", "--request", id, "--out", out], _) => record(id, Path::new(out)).await,
-        (["next", "--from", dir], _) => next(Path::new(dir), None),
-        (["next", "--from", dir, "--at", at], _) => next(Path::new(dir), Some(at)),
-        _ => {
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
-        }
+        _ => return Err(None),
     };
-    match ran {
-        Ok(code) => code,
-        Err(message) => {
-            eprintln!("factory-runtime: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    ran.map_err(Some)
 }
 
 /// Registers the workflow and its activities on the task queue and runs until SIGTERM or SIGINT
