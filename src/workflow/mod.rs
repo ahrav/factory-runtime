@@ -592,9 +592,10 @@ fn reported<T: DeserializeOwned + 'static>(error: &ActivityExecutionError) -> Op
 /// as long behind each later one, up to 30 seconds; and where the record names a `bound`, the
 /// schedule-to-close timeout is the time from the task's time `at` to it, which ends the tries
 /// and cuts an attempt's timeout to what is left, so that the engine schedules no attempt behind
-/// that timeout. The server starts the activity timeout when the worker completes the workflow task
-/// that schedules the activity. The activity timeout can therefore expire after `bound`; the
-/// record's timer ends the stage at `bound`.
+/// that timeout. The server counts that timeout from its own record of the activity's
+/// scheduling, the worker's completion of the workflow task that schedules it, which a late task
+/// puts behind the record's `bound` by up to that task's timeout; the record's timer ends the
+/// stage at its own moment.
 fn options(
     attempt: Duration,
     growth: f64,
