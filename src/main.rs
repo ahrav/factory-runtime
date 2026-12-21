@@ -180,21 +180,7 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
             let refused = format!("request {id}: the namespace holds an update of this id");
             return Err(later(refused, held));
         }
-        Err(e) => {
-            // Where the server's answer did not come, the update may have started all the same.
-            let unanswered = [Code::Unavailable, Code::DeadlineExceeded, Code::Cancelled];
-            return Err(match e {
-                WorkflowStartError::Rpc(status) if unanswered.contains(&status.code()) => format!(
-                    "request {id}: no answer from the server to its start, so it may have \
-                     started: a later request of this file says how it stands"
-                ),
-                WorkflowStartError::Rpc(status) => format!(
-                    "request {id} did not start: the server refused it: {}",
-                    status.code().description()
-                ),
-                _ => format!("request {id} did not start: it could not be encoded for the server"),
-            });
-        }
+        Err(e) => return Err(unstarted(id, e)),
     };
     let end = handle.get_result(WorkflowGetResultOptions::default());
     let end = tokio::time::timeout_at(limit, end).await.ok();
@@ -203,6 +189,30 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
 
 /// A working value: how long `request` waits for the update's end behind the request's deadline.
 const REPLY_MARGIN: Duration = Duration::from_secs(12);
+
+/// RPC codes outside `refused` leave the start outcome unknown: a transport or server fault can
+/// occur after the server accepts the start request.
+fn unstarted(id: &str, error: WorkflowStartError) -> String {
+    let refused = [
+        Code::InvalidArgument,
+        Code::NotFound,
+        Code::PermissionDenied,
+        Code::Unauthenticated,
+        Code::FailedPrecondition,
+        Code::Unimplemented,
+    ];
+    match error {
+        WorkflowStartError::Rpc(status) if refused.contains(&status.code()) => format!(
+            "request {id} did not start: the server refused it: {}",
+            status.code().description()
+        ),
+        WorkflowStartError::Rpc(_) => format!(
+            "request {id}: no answer from the server to its start, so it may have started: a \
+             later request of this file says how it stands"
+        ),
+        _ => format!("request {id} did not start: it could not be encoded for the server"),
+    }
+}
 
 /// The status of `request` where the update's outcome is not known yet.
 const NO_OUTCOME: u8 = 3;
@@ -488,6 +498,34 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use temporalio_client::tonic;
+
+    /// A transport or server fault can occur after the server accepts the start request.
+    #[test]
+    fn a_start_whose_code_judges_no_request_may_have_started() {
+        let said = |status| unstarted("update-7", WorkflowStartError::Rpc(status));
+        let unknown = [
+            tonic::Status::unknown("the response ended with no status"),
+            tonic::Status::internal("the stream was reset"),
+            tonic::Status::aborted("aborted"),
+            tonic::Status::unavailable("the connection was reset"),
+        ];
+        for status in unknown {
+            let line = said(status);
+            assert!(line.contains("so it may have started"), "{line}");
+        }
+        let refusals = [
+            tonic::Status::invalid_argument("bad"),
+            tonic::Status::not_found("no namespace"),
+            tonic::Status::permission_denied("denied"),
+        ];
+        for status in refusals {
+            let line = said(status);
+            assert!(
+                line.contains("did not start: the server refused it"),
+                "{line}"
+            );
+        }
+    }
 
     /// `request` tells an end of the update from a failure to observe it. Behind an end it reads
     /// the result's path: no result there ends at 1, another request's result at 1 with that
