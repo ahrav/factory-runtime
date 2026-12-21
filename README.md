@@ -157,7 +157,7 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
   verification with the directory of its evidence, and the reply with the result's file.
 - `instructions`: each instruction that stands: to whom, its version, its file and when it was
   laid. A laying that ends behind an answer that counted in an earlier task, or behind the
-  handoff or a transfer, is left to run and stands in no entry.
+  handoff or a transfer of an earlier task, is left to run and stands in no entry; one that ends in that task is listed.
 - `answers`: each answer the update read: the name and the version it named where it named
   them, when, and `counted`, or `refused` with the reason.
 - `actions`: each application and verification the workflow starts, one activity with the

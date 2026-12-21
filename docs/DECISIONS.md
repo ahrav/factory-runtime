@@ -358,7 +358,7 @@ end in the same task lists its instruction and changes no control; so
 with one outcome. `record::task` writes that order and `Record::reckon` the
 deadlines, and the first task follows it as every other does; the driver
 starts in the first task what the record as the acceptance left it names at
-that task's time, so the owner's instruction is laid also where an answer of
+that task's time: the owner's instruction, or the successor's where a handoff is due, laid also where an answer of
 that task counts. The driver tells one task from the next by the task's time:
 were two tasks ever to carry one time, the record would lack the entry of a
 laying in its list of instructions, and nothing of the control. A timer wakes the workflow and
@@ -386,7 +386,7 @@ reference to external storage aside, as for the answer.
 An answer is judged by the parent's D3, whose rules its reasons name in this
 order: the duty is closed, the answer names nobody, it is another's name than
 the holder's, it names another version than the present one, or it names none
-where the present version is not the first its name holds. It counts
+where the present version is not the first its name holds, or, while a later stage is open, an answer counted already. It counts
 while the assignment is open, in the holder's name, under the present
 version, or with no version while that version is the first its name holds.
 A transfer over an open application or verification names the holder and
