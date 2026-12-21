@@ -103,6 +103,10 @@ is durable once an attempt that synced its level has ended with success. It stay
 creating attempt failed or was killed ahead of that walk or at a sync in it, and while a stage
 that created it has not reached its walk: a later attempt finds the directory standing and cannot
 tell, so the files below it, the result among them, can be unreachable behind a loss of power. A
+directory on the result's path that another update of the runtime makes while this one runs, by a
+laying, a stage or a result's writing, is open until that update's walk has ended with success,
+and an update that finds it standing cannot tell; so two requests that share a directory the
+runtime would have to make are covered only where the caller made it ahead of both. A
 caller that needs the promise makes the result's directory ahead of the request, and where it made
 a level of it, syncs that level's parent or lets one update end there first; the name of a
 directory that stood ahead of the update is the caller's.
@@ -214,8 +218,11 @@ The prerequisites of `./check.sh`:
   `postgresql17-server` and `postgresql17-contrib`).
 - `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `sync` (GNU coreutils 8.24 or later, the first
   release whose `sync FILE` syncs the named file and reports its failure; the example's verifier
-  runs it), `awk`, `sed`, `grep` and `setsid` (util-linux), and network access to crates.io and to
-  the server's release archive on github.com.
+  runs it; an older `sync` ignores its operand: a run of a distribution's build of 8.22 on Linux
+  arm64 printed `ignoring all arguments`, called `sync(2)`, a sync of every file system, and no
+  `fsync(2)`, and ended at status 0 for an operand that does not exist as well), `awk`, `sed`,
+  `grep` and `setsid` (util-linux), and network access to crates.io and to the server's release
+  archive on github.com.
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
 runtime and no system service. It reads `TMPDIR` for its scratch directory, a path of the

@@ -17,7 +17,10 @@
 # A marker immediately before a trailing carriage return matches the "(request <id>)" suffix.
 #
 # From GNU coreutils 8.24, `sync FILE` syncs the named file and exits with a nonzero status if
-# that sync fails.
+# that sync fails. An older `sync` ignores its operand: a run of a distribution's build of 8.22 on
+# Linux arm64 printed "ignoring all arguments", called sync(2), a sync of every file system, and
+# no fsync(2), and ended at status 0 for an operand that does not exist as well, so it reports no
+# failure of the dashboard's sync.
 set -eu
 
 instruction=$1
