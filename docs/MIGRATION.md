@@ -76,8 +76,11 @@ holds each entry to the others, and refuses a text by the field where one does n
   deadline closed over an open application or an open verification reads in
   (`a_records_actions_are_held_to_the_counted_answer_and_to_each_other`).
 - `open`: an open assignment keeps the duty's timer exactly until a task has read the duty's
-  deadline, which leaves the duty with the successor or a later holder
-  (`a_text_that_no_record_reads_out_as_is_refused`).
+  deadline, which leaves the duty with the successor or a later holder: the timer stands beside
+  no version by the deadline and no entry behind the deadline, and it is gone only beside a
+  version by the deadline or where the successor held the duty at the deadline
+  (`a_text_that_no_record_reads_out_as_is_refused`,
+  `a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`).
 
 The walk holds the comparison at every record the transitions reach, a duty that a transfer
 gave to another name among them (in `tests/transitions.rs`,

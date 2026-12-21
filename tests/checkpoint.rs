@@ -1704,6 +1704,55 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
     let long = renamed(&"k".repeat(200));
     let read = Record::read_in(&long).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(read.read_out(), long);
+    // The duty's timer is held to the moments (the panel round's C3). Built by the transition
+    // function: two transfers, to the successor at 5 s and on to `kai` at 8 s, and `kai`'s
+    // laying at 9 s, which keep the duty's timer open; the same with a task at 20 s between the
+    // two transfers instead, which read the deadline while the successor held the duty and left
+    // no timer. Both read in; the first with its timer taken out, and the transferred duty with
+    // its transfer and laying moved behind the duty's deadline beside its timer, are refused at
+    // `open`. Rejects a timer rule of names and causes alone.
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let event = |to: &str, expect| Event::Transfer {
+        to: to.to_owned(),
+        expect,
+    };
+    let kai_laid = Event::Laid {
+        name: "kai".to_owned(),
+        version: 3,
+        ok: true,
+    };
+    let run = |history: &[(Event, &str)]| {
+        let record = (history.iter()).fold(start.clone(), |r, (e, t)| {
+            record::transition(r, e, moment(t))
+        });
+        let text = record.read_out();
+        let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(read.read_out(), text);
+        text
+    };
+    let unread = run(&[
+        (event("lin", 1), "2026-01-01T00:00:05.000Z"),
+        (event("kai", 2), "2026-01-01T00:00:08.000Z"),
+        (kai_laid.clone(), "2026-01-01T00:00:09.000Z"),
+    ]);
+    let read = run(&[
+        (event("lin", 1), "2026-01-01T00:00:05.000Z"),
+        (
+            Event::Due(record::Deadline::Duty),
+            "2026-01-01T00:00:20.000Z",
+        ),
+        (event("kai", 2), "2026-01-01T00:00:25.000Z"),
+        (kai_laid, "2026-01-01T00:00:26.000Z"),
+    ]);
+    assert!(!read.contains("\"deadline\": \"duty\""), "{read}");
+    let late = edited(&transferred(), "T00:00:06.000Z", "T00:00:26.000Z");
+    for text in [
+        edited(&unread, &format!(",\n{DUTY_TIMER}"), ""),
+        edited(&late, "T00:00:05.000Z", "T00:00:25.000Z"),
+    ] {
+        let refusal = Record::read_in(&text).expect_err(&text);
+        assert_eq!(refusal.field(), Some("open"), "{refusal}\n{text}");
+    }
 }
 
 /// Group 1: a record's actions are held to the counted answer and to each other (the second

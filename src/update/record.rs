@@ -655,16 +655,24 @@ impl Record {
         // In a held assignment the duty's timer stays open until a task reads the duty's
         // deadline, which leaves the duty with the successor or with a later holder; an
         // unassigned duty leaves that deadline unread; behind the assignment nothing reads it
-        // again, and the handoff's version tells.
+        // again, and the handoff's version tells. A task that states an entry behind the deadline
+        // has read it, and a duty that no version by the deadline handed over was the
+        // successor's at the deadline where that deadline was read.
         let handed = record
             .versions
             .iter()
             .any(|entry| entry.cause == "deadline");
         let timed = open.iter().any(|item| item["deadline"] == "duty");
         let succeeds = |entry: &Version| Some(&entry.holder) == record.successor.as_ref();
-        let passed = record.versions.iter().any(succeeds);
+        let passed = stood(&record.versions, duty).any(succeeds);
+        let late = (record.versions.iter().map(|v| v.at))
+            .chain(instructions.iter().map(|i| i.at))
+            .chain(answers.iter().map(|a| a.at))
+            .any(|Moment(at)| duty < at);
         let duty_read = match (&opened, &record.holder) {
-            (Some(Opened::Assignment { .. }), Some(_)) if timed && handed || !timed && !passed => {
+            (Some(Opened::Assignment { .. }), Some(_))
+                if timed && (handed || late) || !timed && !handed && !passed =>
+            {
                 let problem = "expected the duty's timer exactly until a task reads the duty's \
                     deadline, which leaves the duty with the successor or a later holder";
                 return Err(refuse("open", problem));
