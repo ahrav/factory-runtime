@@ -22,6 +22,8 @@ mod driver;
 mod load;
 #[path = "stack/record.rs"]
 mod record;
+#[path = "stack/transfer.rs"]
+mod transfer;
 
 use std::fs;
 use std::path::{Path, PathBuf};

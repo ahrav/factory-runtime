@@ -8,6 +8,14 @@ use factory_runtime::update::record::{self, Event, Record};
 /// How long the read-out's query is given to reach the server ahead of the worker's start.
 const QUERY_WAIT: Duration = Duration::from_secs(2);
 
+/// The owner's answer as the cases' `answer` sends it: in the name `ada`, naming no version.
+fn owners_answer() -> Event {
+    Event::Answer {
+        name: Some("ada".to_owned()),
+        authority: None,
+    }
+}
+
 /// With no worker running and the owner's answer sent, one `record` asks for the read-out into
 /// `record.json`, where `standing` stands or nothing, and a worker starts on the open task. The
 /// update completes in the owner's name; the reader ends at status 1 with the size refusal
@@ -63,8 +71,12 @@ async fn a_read_out_on_the_task_of_the_owners_answer_leaves_the_update_to_comple
     let until = started + deadline;
     driver::stop_idle_worker(&mut case, id, until).await;
     assert!(case.answer(id, "ada", until).await.success());
-    let (name, answer) = ("ada".to_owned(), Event::Answer("ada".to_owned()));
-    let events = vec![Event::Laid { name, ok: true }, answer];
+    let laid = Event::Laid {
+        name: "ada".to_owned(),
+        version: 1,
+        ok: true,
+    };
+    let events = vec![laid, owners_answer()];
     refused_read(case, request, events, Some("an earlier record\n"), until).await;
 }
 
@@ -83,6 +95,5 @@ async fn a_read_out_on_the_first_task_beside_a_waiting_answer_leaves_the_update_
     let until = started + deadline;
     case.accepted(id, until).await;
     assert!(case.answer(id, "ada", until).await.success());
-    let events = vec![Event::Answer("ada".to_owned())];
-    refused_read(case, request, events, None, until).await;
+    refused_read(case, request, vec![owners_answer()], None, until).await;
 }
