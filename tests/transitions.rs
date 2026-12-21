@@ -657,8 +657,8 @@ impl Rules {
 
     /// The duty ends with a failure (D6): at the application where one started, else at the
     /// assignment. With no read behind the latest application that stated the change, over an
-    /// open entry or an application of unknown end, it closes (E2): the next version with no
-    /// holder and its install.
+    /// open entry or a latest application of unknown end, it closes (E2): the next version with
+    /// no holder and its install.
     fn fail(&mut self) {
         let Some(stage) = self.running() else {
             return;
@@ -667,13 +667,14 @@ impl Rules {
             Stage::Assignment if self.applied().is_some() => Stage::Application,
             stage => stage,
         };
-        let unknown = |e: &Entry| e.kind == "apply" && e.outcome == "unknown";
+        let unknown = self
+            .applied()
+            .is_some_and(|at| self.actions[at].outcome == "unknown");
         let open = |e: &Entry| e.outcome == "open";
         if stage == Stage::Assignment {
             self.fix(Err((stage, None)));
         } else if self.unfenced()
-            || self.statement().is_none()
-                && (self.actions.iter().any(unknown) || self.actions.iter().any(open))
+            || self.statement().is_none() && (unknown || self.actions.iter().any(open))
         {
             self.raise(None, "close");
             self.phase = Some(Phase::Closing(stage));
@@ -2157,4 +2158,76 @@ fn the_effect_of_each_end_that_no_stack_case_forces() {
     let unread = record::transition(fenced, &verified(4, Read::Failed(None)), at(4));
     let unread_end = Some(Err((Stage::Application, Some(Stated::Unread))));
     assert_eq!(unread.result().cloned(), unread_end);
+}
+
+/// The record behind application 1 of the owner's under version 1, whose end a transfer to the
+/// successor in its task leaves `unknown`, the install of version 2 returned, a read that found
+/// the change absent and the successor's answer: application 4 under version 2 stands open.
+fn answered_behind_a_fenced_unknown() -> Record {
+    let applied = Event::Applied {
+        number: 1,
+        ended: Acted::Completed(application()),
+    };
+    let applying = record::transition(accepted(), &answer(OWNER), at(0));
+    let moved = record::task(applying, vec![applied, transfer(SUCCESSOR, 1)], at(1));
+    let held = record::transition(moved, &installed(2, Acted::Completed(application())), at(2));
+    let absent = record::transition(held, &verified(3, reads()[2].clone()), at(3));
+    let answered = record::transition(absent, &answer_as(SUCCESSOR, Some(2)), at(4));
+    let apply = Open::Apply {
+        number: 4,
+        version: 2,
+    };
+    assert_eq!(record::open(&answered)[1..], [apply]);
+    answered
+}
+
+/// The versions of `out` as their causes, in order.
+fn causes(out: &Value) -> Vec<Value> {
+    let versions = out["versions"].as_array().expect("the versions");
+    versions.iter().map(|v| v["cause"].clone()).collect()
+}
+
+/// Group 1: behind an application of unknown end that the next version's install fenced and a
+/// read found absent, a refusal of the latest application at the target fails the duty at
+/// `application` with the effect `unread` and no close: no read behind the latest application
+/// stated the change, and no action is open or of unknown end with no read over it (E2, D4,
+/// D6). Rejects a close that reads any earlier application of unknown end (a finding of a
+/// second reviewer, W2).
+#[test]
+fn a_refusal_behind_a_fenced_unknown_application_fails_with_no_close() {
+    let refused = Event::Applied {
+        number: 4,
+        ended: Acted::Refused(application()),
+    };
+    let failed = record::transition(answered_behind_a_fenced_unknown(), &refused, at(5));
+    let unread = Some(Err((Stage::Application, Some(Stated::Unread))));
+    assert_eq!(failed.result().cloned(), unread);
+    let out = read_out(&failed);
+    assert_eq!(causes(&out).len(), 2, "{out}");
+    assert!(!causes(&out).contains(&json!("close")), "{out}");
+    let actions = out["actions"].as_array().expect("the actions");
+    assert_eq!(
+        actions.last().map(|a| &a["outcome"]),
+        Some(&json!("refused"))
+    );
+}
+
+/// Group 1: behind the same fenced application of unknown end, a failed latest application and
+/// reads behind it that each end with no statement until the reads are spent fail the duty at
+/// `application` with the effect `unread` and no close (E2, D6). Rejects a close that reads any
+/// earlier application of unknown end (a finding of a second reviewer, W2).
+#[test]
+fn spent_reads_behind_a_fenced_unknown_application_fail_with_no_close() {
+    let failed = Event::Applied {
+        number: 4,
+        ended: Acted::Failed(None),
+    };
+    let mut record = record::transition(answered_behind_a_fenced_unknown(), &failed, at(5));
+    for (number, seconds) in [(5, 6), (6, 7), (7, 8)] {
+        record = record::transition(record, &verified(number, Read::Failed(None)), at(seconds));
+    }
+    let unread = Some(Err((Stage::Application, Some(Stated::Unread))));
+    assert_eq!(record.result().cloned(), unread);
+    let out = read_out(&record);
+    assert!(!causes(&out).contains(&json!("close")), "{out}");
 }

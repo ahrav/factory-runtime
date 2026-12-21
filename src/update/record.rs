@@ -869,10 +869,11 @@ impl Record {
     /// Ends the duty at `at` with a failure of the open stage, the application where one
     /// started under an open assignment. A failed assignment is the result at once. Else, where
     /// an application ended `unknown` with no fence above it, or where no read behind the latest
-    /// application stated the change and an action is open or any application ended `unknown`,
-    /// the duty closes: the next version with no holder takes its install, and the close's read
-    /// fixes the result (E2). Else the result states what that
-    /// read stated, or unread.
+    /// application stated the change and an action is open or the latest application ended
+    /// `unknown`, the duty closes: the next version with no holder takes its install, and the
+    /// close's read fixes the result (E2). Else the result states what that read stated, or
+    /// unread: an earlier application of unknown end that an install fenced has a read behind it
+    /// that found the change absent, since a later application opens only behind one.
     fn fail(&mut self, at: SystemTime) {
         self.unname(at);
         let stage = match &self.opened {
@@ -880,8 +881,8 @@ impl Record {
             Some(opened) if self.running() => opened.stage(),
             _ => return,
         };
-        let unknown = |a: &Action| a.kind == "apply" && a.outcome == "unknown";
-        let any_unknown = self.open_entry().is_some() || self.actions.iter().any(unknown);
+        let unknown = self.latest_apply().is_some_and(|a| a.outcome == "unknown");
+        let any_unknown = self.open_entry().is_some() || unknown;
         if stage == Stage::Assignment {
             self.fix(Err((stage, None)), at);
         } else if self.unfenced() || self.statement().is_none() && any_unknown {
