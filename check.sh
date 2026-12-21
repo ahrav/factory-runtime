@@ -407,6 +407,8 @@ if [ -n "$earlier" ]; then
     own "$replay" -d directory
     own "$replay/mark" -f
     own "$replay/id" -f
+    own "$replay/target" -d directory
+    own "$replay/target/debug" -d directory
     [ "$(cat -- "$replay/mark" 2>/dev/null)" = "$mark" ] ||
         fail "$replay stands without the mark of the earlier build's directory; it is left as it" \
             "stands"

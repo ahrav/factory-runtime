@@ -549,7 +549,7 @@ fn run(case: &str, trace: bool) -> Run {
         _ => {}
     }
     // The stage's entries where they are links or no plain files, with its mark where it stands.
-    if let "linked" | "lock-fifo" | "mark-fifo" | "id-link" = case {
+    if let "linked" | "lock-fifo" | "mark-fifo" | "id-link" | "target-link" = case {
         let (theirs, replay) = (world.dir.join("theirs"), world.dir.join("cache/replay"));
         fs::create_dir(&theirs).expect("a directory of the caller's");
         let fifo = |at: PathBuf| drop(output(Command::new("mkfifo").arg(at)));
@@ -563,8 +563,8 @@ fn run(case: &str, trace: bool) -> Run {
             "lock-fifo" => fifo(world.dir.join("cache/replay.lock")),
             _ => fs::rename(&theirs, &replay).expect("the stage's directory"),
         }
-        if case == "id-link" {
-            symlink(&theirs, replay.join("id")).expect("a link at id");
+        if let Some(at) = case.strip_suffix("-link") {
+            symlink(&theirs, replay.join(at)).expect("a link in replay");
         }
         let commits = format!("HEAD^1 {FIRST_PARENT}\n");
         fs::write(world.dir.join("commits"), commits).expect("the commits");
@@ -970,6 +970,7 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("lock-fifo", 1, "/cache/replay.lock is a symbolic link or no plain file; it is left as it stands", false, 2),
         ("mark-fifo", 1, "/cache/replay/mark is a symbolic link or no plain file; it is left as it stands", false, 3),
         ("id-link", 1, "/cache/replay/id is a symbolic link or no plain file; it is left as it stands", false, 3),
+        ("target-link", 1, "/cache/replay/target is a symbolic link or no plain directory; it is left as it stands", false, 3),
     ];
     for (case, status, line, started, cached) in cases {
         let run = run(case, false);
