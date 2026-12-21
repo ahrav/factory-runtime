@@ -50,8 +50,10 @@ directory that holds a regular file, inside the tree. The sum is of `Cargo.lock`
 
 `cargo test --test release` holds, wherever `cargo test` runs and with no stack, the manifest's
 members, each path to the rule above, `contract_version` to the shipped request's `version`, and
-the sum to `Cargo.lock` as the program `sha256sum` reads it; it prints that sum, which is the one
-to write. A reviewer reads each path's value against this list.
+the sum to `Cargo.lock` as the program `sha256sum` reads it. It prints that sum, which is the one
+to write: a failing run shows it in its output, and a passing run shows it under
+`cargo test --test release -- --show-output`. A reviewer reads each path's value against this
+list.
 
 **The lock rule.** A pull request that changes `Cargo.lock` changes `build.sha256` in the same
 change. The test fails on a sum left behind.
@@ -67,8 +69,9 @@ One pull request cuts a release, on `main`:
 1. The version: `version` in `Cargo.toml` takes the release's number.
 2. The lock file's line: `cargo update --workspace` moves the package's one line of `Cargo.lock`.
    Until it runs, a command with `--locked` ends above status 0.
-3. The manifest's sum: `cargo test --test release` prints the sum to write in `build.sha256`;
-   behind the edit it passes.
+3. The manifest's sum: `cargo test --test release` fails on the sum left behind and shows in its
+   output the sum to write in `build.sha256`; behind the edit it passes, and
+   `cargo test --test release -- --show-output` shows the sum on a passing run.
 4. The notes, `release/notes/v<version>.md`, as the section below has them, and the README's
    section "Releases", which names the release's version, its tag and its notes.
 5. The author's run at the pull request's head: the commit, the platform, the three plain checks
