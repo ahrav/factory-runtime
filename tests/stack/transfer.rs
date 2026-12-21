@@ -11,8 +11,8 @@ use serde_json::Value;
 use std::time::UNIX_EPOCH;
 
 /// The bound of each wait behind a killed worker: the 10 seconds that a workflow task waited on a
-/// killed worker's own queue while the worker kept runs between tasks, with a margin. The worker
-/// keeps none now (issue #122), so the task goes to the next worker that polls.
+/// killed worker's sticky queue while the worker kept runs between tasks, with a margin. No
+/// worker of the cases keeps runs now (issue #122), so no task waits on such a queue.
 const STICKY: Duration = Duration::from_secs(15);
 
 impl Case {
@@ -350,8 +350,8 @@ fn time_of(event: &HistoryEvent) -> SystemTime {
 
 /// Group 5's fixture: a first worker takes the acceptance, which arms the timers, and lays the
 /// owner's instruction, and is killed; the messages of `way` are sent, its timers fire, and a
-/// second worker starts, whose first task holds a transfer to `kai` that expects the first
-/// version. It returns the record at rest behind the task, or none where the
+/// second worker starts, whose first task holds a transfer to `kai` that expects version 1
+/// (2 for `Way::Behind`). It returns the record at rest behind the task, or none where the
 /// history does not show the timer's firing and the messages in that one task, which it
 /// reports: such a run does not count. A transfer that ends with no outcome, or one that expects
 /// the handoff's version and is refused, is no arrangement that was not shown: the case fails
@@ -833,7 +833,11 @@ impl Part {
                     )),
                 };
                 let build = WorkerDeploymentOptions::from_build_id("stack-part".to_owned());
-                let options = options.deployment_options(build).build();
+                // As the shipped worker, it keeps no run between tasks (issue #122).
+                let options = options
+                    .deployment_options(build)
+                    .max_cached_workflows(0_usize);
+                let options = options.build();
                 let until = async move {
                     while !stopped.load(Ordering::Relaxed) {
                         tokio::time::sleep(POLL).await;

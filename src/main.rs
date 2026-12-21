@@ -27,8 +27,9 @@ use tokio::signal::unix::{signal, Signal, SignalKind};
 
 /// A working value: how long `record` waits for a worker to answer its query.
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
-/// A working value: how long `transfer` waits for its outcome. No task waits on a killed
-/// worker's own queue, since the worker keeps no run between tasks.
+/// A working value: how long `transfer` waits for its outcome. A workflow task that a killed
+/// worker had started waits out its timeout before another worker takes it; a worker of this
+/// build keeps no run between tasks, so no task waits on a sticky queue of its own.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
 
 const USAGE: &str = "usage:

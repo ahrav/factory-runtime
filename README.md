@@ -38,7 +38,8 @@ it starts the scripts in its own working directory. On SIGTERM or SIGINT it take
 waits for the scripts it runs, reports them and ends at status 0. It keeps no run of a workflow
 between tasks: each workflow task replays the update's history whole, at the tasks' own times, so
 an answer, a timer's end or an activity's end is judged in the task that reads it also where a
-read of the record reached a worker ahead of that task; the price is time on a long history.
+read of the record reached a worker ahead of that task. The price is time on a long history, and
+the worker holds one update's run at a time, so its updates' tasks and reads take turns.
 `request` starts the update and
 waits for its reply. It refuses, ahead of any start, a request file whose text is larger than
 196,608 bytes (192 KiB) of UTF-8, since each carried form escapes the text again and the engine
