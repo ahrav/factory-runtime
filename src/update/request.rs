@@ -88,7 +88,8 @@ impl Request {
     /// `change` is one line of text; `owner` and `successor` are ids, since each names a
     /// directory, and they differ; `duty_deadline_seconds` is below `deadline_seconds`, which is
     /// at most 100 years; the `result` path ends with a file name outside the writer's staging
-    /// names, not with `/` or `/.`; the id and the result's file name hold at most 200 bytes.
+    /// names, not with `/` or `/.`; the id, the owner, the successor and the result's file name
+    /// hold at most 200 bytes, the bound a transfer's name holds to.
     ///
     /// It reads the path and the text alone: no file, no clock and no working directory, so it
     /// gives one answer in every process and on every replay. The paths' relation to the
@@ -168,6 +169,8 @@ impl Request {
         }
         let named = [
             ("id", self.id.len()),
+            ("owner", self.owner.len()),
+            ("successor", self.successor.len()),
             ("result", self.result.file_name().map_or(0, |n| n.len())),
         ];
         for (field, length) in named {
