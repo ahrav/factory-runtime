@@ -1,7 +1,8 @@
 //! The release's manifest, `release/contract-release.json`, held to the tree that holds it: each
-//! part it names stands, its contract version is the shipped request's `version`, and the lock
-//! file reads at its sum. The rules are what a release must hold, as `docs/RELEASING.md` states
-//! them; the test reads the tree's own files alone and follows no path out of the tree.
+//! part it names stands, its contract version is the `version` of each request that its fixtures
+//! take, and the lock file reads at its sum. The rules are what a release must hold, as
+//! `docs/RELEASING.md` states them; the test reads the tree's own files alone and follows no
+//! path out of the tree.
 
 use serde_json::{Map, Value};
 use std::fs;
@@ -18,6 +19,8 @@ const PARTS: [&str; 4] = [
 ];
 /// The file whose sum pins the build.
 const LOCK: &str = "Cargo.lock";
+/// The requests that the readers take, under the directory that `fixtures` names.
+const ACCEPTED: &str = "request/accepted";
 
 /// The tree under test. The runtime `CARGO_MANIFEST_DIR` can select a test tree different from
 /// the build tree. When the runtime variable is unset, `tree` uses the build-time value.
@@ -75,6 +78,24 @@ fn member_faults(object: &Map<String, Value>, names: &[&str], at: &str) -> Vec<S
     unknown.chain(missing).collect()
 }
 
+/// The `version` of each regular file of `dir`, as JSON writes it, and `none` for a file that
+/// reads as no JSON object with a `version`. A link in `dir` is not followed.
+fn versions(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| {
+            fs::read_to_string(entry.path())
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .and_then(|request| request.get("version").map(Value::to_string))
+                .unwrap_or_else(|| "none".to_owned())
+        })
+        .collect()
+}
+
 /// The sum of the lock file in lower-case hex, as the program `sha256sum` prints it; the file is
 /// named relative to the tree, so no character of the tree's own path reaches the output.
 fn lock_sum(tree: &Path) -> String {
@@ -121,24 +142,21 @@ fn the_manifest_names_parts_that_stand_and_the_lock_file_at_its_sum() {
         }
     }
 
-    // The shipped request is read only where its path passed, so no read leaves the tree.
-    let shipped = manifest
+    // The requests that the fixtures take are read only where their directory passed the rule
+    // of a part, so no read leaves the tree.
+    let accepted = manifest
         .get("fixtures")
         .and_then(Value::as_str)
         .filter(|_| fixtures_stands)
-        .and_then(|path| fs::read_to_string(tree.join(path)).ok())
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|request| request.get("version").cloned());
-    match (manifest.get("contract_version"), shipped) {
-        (Some(Value::String(version)), Some(Value::Number(shipped)))
-            if *version == shipped.to_string() => {}
-        (_, None) => faults.push(
-            "contract_version: no version read from a request at the path that fixtures names"
-                .to_owned(),
-        ),
-        (version, Some(shipped)) => faults.push(format!(
-            "contract_version: {version:?} is not the shipped request's version {shipped}, as a \
-             string"
+        .map(|fixtures| format!("{fixtures}/{ACCEPTED}"))
+        .filter(|path| path_fault(&tree, "fixtures", &Value::String(path.clone())).is_none());
+    let found = accepted.map_or_else(Vec::new, |path| versions(&tree.join(path)));
+    match manifest.get("contract_version") {
+        Some(Value::String(version))
+            if !found.is_empty() && found.iter().all(|found| found == version) => {}
+        version => faults.push(format!(
+            "contract_version: {version:?} is not, as a string, the version of each request \
+             under {ACCEPTED} of the directory that fixtures names, which read {found:?}"
         )),
     }
 

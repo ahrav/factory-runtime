@@ -31,11 +31,11 @@ Neither number promises anything of the library's Rust items.
 
 `release/contract-release.json` is one JSON object with exactly six members:
 
-- `contract_version`: the contract's version as a string, `"0"`; it equals the `version` of the
-  request that `fixtures` names.
+- `contract_version`: the contract's version as a string, `"0"`; it equals the `version` of each
+  request under `request/accepted` of the directory that `fixtures` names.
 - `contract`: the contract's document, `docs/contract/v0.md`.
-- `fixtures`: the shipped request, `examples/dashboard-update/request.json`, which the format tests
-  hold to the reader.
+- `fixtures`: `docs/contract/v0`, the request and result files that the format tests hold to the
+  readers and the writer, each read as its place says.
 - `reference_client`: `examples/dashboard-update`, the applier and the verifier that the three
   commands drive in the README's script and in the whole-run stack case.
 - `conformance_tests`: `tests/formats.rs`, which holds the request and the result files.
@@ -49,7 +49,7 @@ directory that holds a regular file, inside the tree. The sum is of `Cargo.lock`
 `rust-toolchain.toml` beside it are the pinned build.
 
 `cargo test --locked --test release` holds, wherever `cargo test` runs and with no stack, the
-manifest's members, each path to the rule above, `contract_version` to the shipped request's
+manifest's members, each path to the rule above, `contract_version` to the accepted requests'
 `version`, and the sum to `Cargo.lock` as the program `sha256sum` reads it. It prints that sum,
 which is the one to write: a failing run shows it in its output, and a passing run shows it under
 `cargo test --locked --test release -- --show-output`. A reviewer reads each path's value against

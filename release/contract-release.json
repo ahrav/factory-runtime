@@ -1,7 +1,7 @@
 {
   "contract_version": "0",
   "contract": "docs/contract/v0.md",
-  "fixtures": "examples/dashboard-update/request.json",
+  "fixtures": "docs/contract/v0",
   "reference_client": "examples/dashboard-update",
   "conformance_tests": "tests/formats.rs",
   "build": {
