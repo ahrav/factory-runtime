@@ -13,6 +13,12 @@ writable by that user and by parties it trusts with its own rights, and by nobod
 sees to that, as it sees to it that no untrusted local user reaches the local stack's server,
 which authenticates no client.
 
+A new file or directory that the runtime creates for a request takes the request file's access
+bits, a directory with owner `rwx` and with search where read stands, narrowed by the creating
+process's umask; equal bits do not copy the request file's group, its access lists or the rights
+to traverse its path, and a shared `runs` or `assignments` directory that was created narrower
+can still restrict a later request.
+
 A command that the worker starts, an applier or a verifier, runs as the worker's user with the
 worker's environment but for the two connection settings, `TEMPORAL_ADDRESS` and
 `TEMPORAL_NAMESPACE`. Neither stage inherits them, and this is not client authentication or

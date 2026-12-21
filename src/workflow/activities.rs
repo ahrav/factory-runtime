@@ -2,8 +2,9 @@
 //! replayed workflow code.
 
 use std::convert::identity;
-use std::fs;
+use std::fs::{self, DirBuilder};
 use std::io::{BufRead, BufReader, Read};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -105,16 +106,18 @@ impl Activities {
 /// `Ok` means that the instruction was visible and that each of those syncs returned 0 in this
 /// call.
 fn lay_instruction(request: &Request, name: &str) -> Result<(), FormatError> {
+    let (files, dirs) = request.modes();
     let stood = deepest_standing(request.beside());
     let path = request.instruction(name);
     let owner = path.parent().unwrap_or(Path::new("/"));
-    fs::create_dir_all(owner).map_err(|e| FormatError::io(owner, e))?;
+    let made = DirBuilder::new().mode(dirs).recursive(true).create(owner);
+    made.map_err(|e| FormatError::io(owner, e))?;
     let assignments = owner.parent().unwrap_or(owner);
     sync(Durable::Directories {
         from: assignments,
         upto: &stood,
     })?;
-    lay(&path, &assignment_instruction(request, name))
+    lay(&path, &assignment_instruction(request, name), files)
 }
 
 /// Writes `result` for `request`. Where the result's directory did not stand at the start, it
@@ -122,16 +125,18 @@ fn lay_instruction(request: &Request, name: &str) -> Result<(), FormatError> {
 /// publication syncs the result's content and its directory. `Ok` means that the result was
 /// visible and that each of those syncs returned 0 in this call.
 fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatError> {
+    let (files, dirs) = request.modes();
     let beside = request.beside();
     let stood = deepest_standing(beside);
-    fs::create_dir_all(beside).map_err(|e| FormatError::io(beside, e))?;
+    let made = DirBuilder::new().mode(dirs).recursive(true).create(beside);
+    made.map_err(|e| FormatError::io(beside, e))?;
     if let Some(above) = beside.parent().filter(|_| stood != beside) {
         sync(Durable::Directories {
             from: above,
             upto: &stood,
         })?;
     }
-    result.write(request.result())
+    result.write_as(request.result(), files)
 }
 
 /// `run_stage` runs `command` for the stage at `runs/<id>/<stage>` beside the result of
@@ -178,7 +183,8 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
             upto: &stood,
         })
     };
-    match run(command, instruction, &dir, ACTIVITY_TIMEOUT) {
+    let modes = request.modes();
+    match run(command, instruction, &dir, ACTIVITY_TIMEOUT, modes) {
         Ok(evidence) => {
             sync_evidence(&evidence)?;
             Ok(read(evidence))
@@ -302,8 +308,8 @@ fn stage_directory(request: &Request, stage: &str) -> Result<PathBuf, ActivityEr
 /// `path` whose bytes match `text.as_bytes()` counts as laid, another entry stays and is refused,
 /// a failed read of a file that stands there is reported by the read's error, and the file and
 /// its directory are synced before `Ok(())`. The directory of `path` must stand.
-fn lay(path: &Path, text: &str) -> Result<(), FormatError> {
-    publish_once(path, text, &|bytes| bytes == text.as_bytes())
+fn lay(path: &Path, text: &str, mode: u32) -> Result<(), FormatError> {
+    publish_once(path, text, mode, &|bytes| bytes == text.as_bytes())
 }
 
 #[cfg(test)]
@@ -312,6 +318,11 @@ mod order;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`super::lay`] at the mode of a file for no request.
+    fn lay(path: &Path, text: &str) -> Result<(), FormatError> {
+        super::lay(path, text, 0o600)
+    }
 
     #[test]
     fn an_assignments_directory_that_is_a_link_fails_the_instruction() {
@@ -434,6 +445,65 @@ mod tests {
         let run = format!("; the run: {end}{second}");
         assert!(messages[1].ends_with(&run), "{}", messages[1]);
         assert_eq!(printed, ["a-line\n", "a-line\n"]);
+    }
+
+    /// Each entry that a laying, a stage and a reply create for a request takes the request
+    /// file's access bits, each row by hand: a file at 640 gives files of 640 and directories of
+    /// 750, one at 266, which its owner does not read, gives 666 and 777, one at 400 gives 400
+    /// under 700, and one that is gone at the creation gives 600 and 700; each less the bits the
+    /// umask masks, which a directory made at 777 shows, and the modes handed to the create calls
+    /// hold no masked bit either. The evidence is the command's. Rejects a writer left at the
+    /// umask's mode, 644 and 755 at umask 022, a directory with no owner write for a request at
+    /// 400, and a mode that leaves the umask to the kernel (issue #83).
+    #[test]
+    fn each_entry_made_for_a_request_takes_the_request_files_access_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-modes-{}", std::process::id()));
+        let command = ["sh", "-c", "echo evidence >\"$1\""].map(String::from);
+        // A request file's mode, 0 for a file that is gone, then its files' and directories'.
+        let rows = [
+            (0o640, 0o640, 0o750),
+            (0o266, 0o666, 0o777),
+            (0o400, 0o400, 0o700),
+            (0, 0o600, 0o700),
+        ];
+        for (bits, files, dirs) in rows {
+            fs::create_dir(&dir).unwrap();
+            let kept = fs::metadata(&dir).unwrap().permissions().mode();
+            let request = request_in(&dir, "x/y/result.json");
+            let file = dir.join("request.json");
+            fs::set_permissions(&file, fs::Permissions::from_mode(bits)).unwrap();
+            if bits == 0 {
+                fs::remove_file(&file).unwrap();
+            }
+            let handed = request.modes();
+            // The reply comes first here, so that each of the three creates its own directories.
+            let result = UpdateResult::of("update-7", Some("ada".into()), Ok("/e.md".into()));
+            write_result(&request, &result).unwrap();
+            lay_instruction(&request, "ada").unwrap();
+            run_stage(&command, &request, APPLY, "# Stage\n", identity).unwrap();
+            let (mut made, mut left) = ([Vec::new(), Vec::new()], vec![dir.join("x")]);
+            while let Some(path) = left.pop() {
+                let entry = fs::metadata(&path).unwrap();
+                if entry.is_dir() {
+                    left.extend(fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+                }
+                if !path.ends_with("evidence.md") {
+                    made[usize::from(entry.is_dir())].push(entry.permissions().mode() & 0o7777);
+                }
+            }
+            fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(
+                handed,
+                (files & kept, dirs & kept),
+                "{bits:o}: the modes handed"
+            );
+            assert_eq!(made[0], [files & kept; 4], "{bits:o}: the files");
+            assert_eq!(made[1], [dirs & kept; 8], "{bits:o}: the directories");
+            let (file, made, umask) = (made[0][0], made[1][0], !kept & 0o777);
+            println!("a request at {bits:o}, umask {umask:03o}: {file:o} and {made:o}");
+        }
     }
 
     /// The instruction's path read as `<dir>/sub/../assignments` names nothing while `sub` does

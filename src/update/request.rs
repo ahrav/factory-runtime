@@ -3,6 +3,7 @@
 use super::format::{check_id, holds_string, refuse, Fields, FormatError};
 use super::result::holds_result;
 use serde::{Deserialize, Serialize};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::{fs, io};
 
@@ -286,6 +287,28 @@ impl Request {
             .join(name)
             .join(format!("{}.md", self.id))
     }
+
+    /// The modes of a new file and of a new directory of this request: [`modes`] of its file.
+    pub fn modes(&self) -> (u32, u32) {
+        modes(Path::new(&self.file.path))
+    }
+}
+
+/// The modes, a file's and then a directory's, at which the runtime creates an entry for the
+/// request whose file stands at `request`, by that file's metadata at this call. A file takes
+/// the request file's access bits and owner read; a directory takes owner `rwx` and the request
+/// file's group and other bits, with search where read stands; where the metadata is not to be
+/// had they are 600 and 700. Neither holds a bit that the process's umask masks, as
+/// `/proc/self/status` gives it (no group or other bit where that gives none): under a parent's
+/// default ACL the kernel applies no umask to a create call's mode.
+pub fn modes(request: &Path) -> (u32, u32) {
+    let bits = fs::metadata(request).map_or(0o600, |entry| entry.mode() & 0o777 | 0o400);
+    let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let umask = status.lines().find_map(|line| line.strip_prefix("Umask:"));
+    let umask = umask.and_then(|mask| u32::from_str_radix(mask.trim(), 8).ok());
+    let kept = !umask.unwrap_or(0o077);
+    let dirs = 0o700 | bits & 0o077 | (bits & 0o044) >> 2;
+    (bits & kept, dirs & kept)
 }
 
 /// `resolved` canonicalizes the longest prefix for which `canonicalize` succeeds, then appends

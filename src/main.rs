@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use factory_runtime::connection::Target;
-use factory_runtime::update::{FormatError, Outcome, Request, UpdateResult};
+use factory_runtime::update::{modes, FormatError, Outcome, Request, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
 use temporalio_client::{
     Client, WorkflowGetResultOptions, WorkflowIdReusePolicy, WorkflowQueryOptions,
@@ -225,7 +225,8 @@ const TRIES: usize = 3;
 /// stays as it is, and a failed write or rename removes only the file this call created.
 /// Where a file stands at `out`, or a link to one, the new file is created owner-only and given
 /// that file's access bits ahead of the write, by [`carry`], and a link is itself replaced; where
-/// nothing stands there, the caller's umask decides. An entry that is no regular file, such as a
+/// nothing stands there, it is created at the file mode that [`modes`] gives for the request file
+/// that the record `text` names. An entry that is no regular file, such as a
 /// directory or a socket, is refused.
 fn replace(out: &Path, name: &OsStr, text: &str) -> Result<(), String> {
     for _ in 0..TRIES {
@@ -247,6 +248,9 @@ fn publish(out: &Path, name: &OsStr, text: &str) -> Result<bool, String> {
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("{}: {e}", out.display())),
         Err(_) => None,
     };
+    // Where nothing stands at `out`: the request file's path as the record carries it.
+    let record = serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
+    let request = Path::new(record["request"]["path"].as_str().unwrap_or_default());
     let (staged, mut file) = (0..)
         .find_map(|n: u64| {
             let mut staged = name.to_owned();
@@ -254,9 +258,7 @@ fn publish(out: &Path, name: &OsStr, text: &str) -> Result<bool, String> {
             let staged = out.with_file_name(staged);
             let mut options = File::options();
             options.write(true).create_new(true);
-            if kept.is_some() {
-                options.mode(0o600);
-            }
+            options.mode(kept.as_ref().map_or_else(|| modes(request).0, |_| 0o600));
             match options.open(&staged) {
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => None,
                 created => Some(
@@ -355,8 +357,10 @@ mod tests {
     /// none, and its publication, the output keeps that first record's mode and holds one whole
     /// record: for a first record of mode 400, owner-only and narrower than any usual umask gives,
     /// and for one of mode 666, wider than any umask but 000 gives; with no such record, the mode
-    /// is a new file's at the umask. Rejects a rename over the record that came to stand, at this
-    /// call's umask (round 2's panel finding C6).
+    /// is that of the request file the record names, set to 640 here by hand, less the umask's
+    /// bits. Rejects a rename over the record that came to stand, at this call's umask (round 2's
+    /// panel finding C6), and a new file at the umask's mode or at 600 whatever the request's
+    /// (issue #83).
     #[test]
     fn replace_keeps_the_mode_of_a_record_that_came_to_stand_after_the_lookup() {
         let dir = std::env::temp_dir().join(format!("factory-runtime-race-{}", std::process::id()));
@@ -365,18 +369,24 @@ mod tests {
         fs::write(&out, "").unwrap();
         let umask = fs::metadata(&out).unwrap().mode() & 0o7777;
         fs::remove_file(&out).unwrap();
+        let request = dir.with_extension("request");
+        fs::write(&request, "").unwrap();
+        fs::set_permissions(&request, fs::Permissions::from_mode(0o640)).unwrap();
+        let text = format!("{{\"request\": {{\"path\": {request:?}}}}}\n");
         let found = [Some(0o400), Some(0o666), None].map(|mode| {
             RIVAL.set(mode);
-            replace(&out, OsStr::new("record.json"), "{}\n").unwrap();
+            replace(&out, OsStr::new("record.json"), &text).unwrap();
             let (meta, written) = (fs::metadata(&out).unwrap(), fs::read_to_string(&out));
             let count = fs::read_dir(&dir).unwrap().count();
             fs::remove_file(&out).unwrap();
             (meta.mode() & 0o7777, written.unwrap(), count)
         });
         fs::remove_dir_all(&dir).unwrap();
-        for ((mode, written, count), first) in found.into_iter().zip([0o400, 0o666, umask]) {
+        fs::remove_file(&request).unwrap();
+        for ((mode, written, count), first) in found.into_iter().zip([0o400, 0o666, umask & 0o640])
+        {
             assert_eq!(mode, first);
-            assert!(["{}\n", "another record\n"].contains(&written.as_str()));
+            assert!([text.as_str(), "another record\n"].contains(&written.as_str()));
             assert_eq!(count, 1, "no staging file stays");
         }
     }

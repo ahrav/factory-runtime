@@ -26,7 +26,7 @@ const LIMIT: Duration = Duration::from_secs(60);
 
 /// The runner's `run` under [`LIMIT`].
 fn run<S: AsRef<OsStr>>(command: &[S], instruction: &str, dir: &Path) -> Result<PathBuf, RunError> {
-    update::run(command, instruction, dir, LIMIT)
+    update::run(command, instruction, dir, LIMIT, (0o600, 0o700))
 }
 
 /// Whether the process `pid` runs. One that has ended and waits for its parent to read its
@@ -159,6 +159,7 @@ fn a_verification_behind_a_passed_one_reads_the_target_again() {
 /// The expected bits are the request file's own, set by hand here. Rejects files and directories
 /// made at the caller's umask, which the usual umask 022 makes 644 and 755, as `main` at 090f5b6
 /// makes them; under a umask of 077 that implementation passes as well.
+/// The runner and the writer take the request's modes here, as the activities hand them.
 #[test]
 fn an_owner_only_request_leaves_its_text_in_no_file_another_user_reads() {
     let (dir, _) = shipped_request();
@@ -166,14 +167,16 @@ fn an_owner_only_request_leaves_its_text_in_no_file_another_user_reads() {
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("keep the request");
     let request = Request::read(&file).expect("the request reads");
     let stage = request.runs().join("apply");
-    let evidence = run(
+    let evidence = update::run(
         &script(&example("apply.sh")),
         &applier_instruction(&request),
         &stage,
+        LIMIT,
+        request.modes(),
     )
     .expect("the applier passes");
     UpdateResult::of(request.id(), Some("ada".into()), Ok(evidence.clone()))
-        .write(request.result())
+        .write_as(request.result(), request.modes().0)
         .expect("the result is written");
     let attempt = evidence.parent().expect("the attempt's directory");
     let others = 0o077;
@@ -1279,6 +1282,7 @@ fn a_command_that_outlives_its_limit_is_stopped_with_its_descendants() {
         "# Hang\n",
         &dir.path().join("stage"),
         limit,
+        (0o600, 0o700),
     );
     let took = began.elapsed();
 
@@ -1314,7 +1318,8 @@ fn a_command_that_outlives_its_limit_is_stopped_with_its_descendants() {
 fn a_stopped_run_names_its_limit() {
     let dir = TempDir::new();
     let limit = Duration::from_millis(100);
-    let stopped = update::run(&words("sleep 3"), "# Hang\n", dir.path(), limit)
+    let modes = (0o600, 0o700);
+    let stopped = update::run(&words("sleep 3"), "# Hang\n", dir.path(), limit, modes)
         .expect_err("the run is stopped");
     assert_eq!(
         stopped.to_string(),

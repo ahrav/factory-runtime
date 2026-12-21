@@ -6,6 +6,7 @@ use super::record::Ended;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -213,6 +214,12 @@ impl UpdateResult {
     /// file whole, with no bound on its size. The directory is the caller's, and the writer does
     /// not defend it against such a party.
     pub fn write(&self, path: &Path) -> Result<(), FormatError> {
+        self.write_as(path, 0o600)
+    }
+
+    /// [`UpdateResult::write`], which hands 600, with the file created at `mode`, which the umask
+    /// narrows: for a request's result, the file mode that [`modes`](super::modes) gives.
+    pub fn write_as(&self, path: &Path, mode: u32) -> Result<(), FormatError> {
         if !holds_result(path) {
             return Err(no_result_name(path));
         }
@@ -220,7 +227,7 @@ impl UpdateResult {
         let text = self.render()?;
         // The writer publishes only text that `Self::parse` accepts.
         Self::parse(text.as_bytes())?;
-        publish_once(path, &text, &|bytes| self.stands_in(bytes))
+        publish_once(path, &text, mode, &|bytes| self.stands_in(bytes))
     }
 
     /// Whether `bytes` read as a result equal to this one.
@@ -298,15 +305,17 @@ impl Serialize for UpdateResult {
 /// the file and its directory are synced before `Ok`. `same` tells whether the bytes of a
 /// regular file that stands at `path` count as this text: such a file counts as published, and
 /// every other entry gets [`FormatError::Stands`]. `path` is absolute and its directory exists.
+/// The staging file is created at `mode`, which the umask narrows, and the link keeps it.
 pub(crate) fn publish_once(
     path: &Path,
     text: &str,
+    mode: u32,
     same: &dyn Fn(&[u8]) -> bool,
 ) -> Result<(), FormatError> {
     if let Some(standing) = standing(path, same)? {
         return settle(&standing, path);
     }
-    let staged = stage(path, text)?;
+    let staged = stage(path, text, mode)?;
     publish(&staged, path, same)
 }
 
@@ -362,11 +371,12 @@ fn standing(path: &Path, same: &dyn Fn(&[u8]) -> bool) -> Result<Option<File>, F
 
 /// Writes `text` to a new file beside `path` and returns its path only after the sync
 /// of its content succeeds, so the caller links a complete file.
-fn stage(path: &Path, text: &str) -> Result<PathBuf, FormatError> {
+fn stage(path: &Path, text: &str, mode: u32) -> Result<PathBuf, FormatError> {
     let (staged, mut file) = loop {
         let n = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
         let staged = path.with_file_name(format!("{STAGING}{}-{n}", std::process::id()));
-        match File::create_new(&staged) {
+        let mut new = File::options();
+        match new.write(true).create_new(true).mode(mode).open(&staged) {
             Ok(file) => break (staged, file),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(FormatError::io(&staged, error)),
@@ -459,7 +469,7 @@ mod tests {
         let dir = unit_dir(name);
         let path = dir.join("result.json");
         recorder::start(None, None);
-        let staged = stage(&path, &result.render().unwrap()).unwrap();
+        let staged = stage(&path, &result.render().unwrap(), 0o600).unwrap();
         fs::write(&path, standing).unwrap();
         let outcome = publish(&staged, &path, &|bytes| result.stands_in(bytes));
         let names = [(&staged, "<staging>"), (&path, "result.json"), (&dir, ".")];
@@ -521,14 +531,14 @@ mod tests {
         let first_dir = dir.join("out");
         fs::create_dir(&first_dir).unwrap();
         let path = first_dir.join("result.json");
-        let first = stage(&path, &completed().render().unwrap()).unwrap();
+        let first = stage(&path, &completed().render().unwrap(), 0o600).unwrap();
         fs::rename(&first_dir, dir.join("out-moved")).unwrap();
         fs::create_dir(&first_dir).unwrap();
         let other = UpdateResult {
             outcome: Outcome::Failed(Stage::Verification),
             ..completed()
         };
-        let second = stage(&path, &other.render().unwrap()).unwrap();
+        let second = stage(&path, &other.render().unwrap(), 0o600).unwrap();
         let outcome = publish(&first, &path, &|bytes| completed().stands_in(bytes));
         let linked = path.exists();
         let second_stands = second.exists();
