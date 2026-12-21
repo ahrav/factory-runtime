@@ -1804,6 +1804,45 @@ fn a_records_actions_are_held_to_the_counted_answer_and_to_each_other() {
         let refusal = Record::read_in(&text).expect_err(&text);
         assert_eq!(refusal.field(), Some("actions"), "{refusal}\n{text}");
     }
+    // Each action's outcome against what it wrote, and an open stage against its last action
+    // (the panel round's C7): a completed verification with no evidence, beside the result it
+    // would fix; a completed application with no evidence; an open application that names
+    // evidence; and, in a held duty, a failed application and an ended verification as the open
+    // stage's last action.
+    let unread = |text: &str| {
+        let text = edited(text, ",\n      \"evidence\": \"/updates/runs/form-1/verify/attempt-1/evidence.md\",\n      \"revision\": \"4f2c\"", "");
+        let failed = FAILED_APPLICATION.replace("\"application\"", "\"verification\"");
+        edited(&text, "  \"target_revision\": \"4f2c\",\n", "").replace(COMPLETED, &failed)
+    };
+    let failed = APPLY_OPEN.replace(
+        "\"outcome\": \"open\"",
+        "\"ended_at\": \"2026-01-01T00:00:03.000Z\",\n      \"outcome\": \"failed\"",
+    );
+    let verifying = [
+        "  \"target_revision\": \"4f2c\"".to_owned(),
+        list("open", &[REQUEST_TIMER, "    {\n      \"kind\": \"verify\",\n      \"evidence\": \"/updates/runs/form-1/verify\"\n    }"]),
+        laid.clone(),
+        ADA_COUNTED.into(),
+        actions(&[APPLIED, VERIFIED]),
+    ];
+    let with_evidence = APPLY_OPEN.replace(
+        "\"outcome\": \"open\"",
+        "\"outcome\": \"open\",\n      \"evidence\": \"/updates/notes.md\"",
+    );
+    for text in [
+        unread(&verified),
+        edited(
+            &verified,
+            ",\n      \"evidence\": \"/updates/runs/form-1/apply/attempt-1/evidence.md\"",
+            "",
+        ),
+        held(&[ADA_COUNTED.into(), actions(&[&with_evidence])]),
+        held(&[ADA_COUNTED.into(), actions(&[&failed])]),
+        text("held", "ada", &verifying),
+    ] {
+        let refusal = Record::read_in(&text).expect_err(&text);
+        assert_eq!(refusal.field(), Some("actions"), "{refusal}\n{text}");
+    }
     let verify_open = "    {\n      \"number\": 2,\n      \"kind\": \"verify\",\n      \
         \"holder\": \"ada\",\n      \"version\": 1,\n      \
         \"started_at\": \"2026-01-01T00:00:03.000Z\",\n      \"outcome\": \"open\"\n    }";

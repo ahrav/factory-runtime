@@ -740,13 +740,22 @@ impl Record {
             };
             let read =
                 action.revision.is_none() || action.kind == "verify" && action.evidence.is_some();
-            placed && read && stood(&record.versions, start).any(under)
+            // An open action has written nothing yet, and a completed one names its evidence.
+            let ended = match action.outcome {
+                "open" => action.evidence.is_none() && action.revision.is_none(),
+                "completed" => action.evidence.is_some(),
+                _ => true,
+            };
+            placed && read && ended && stood(&record.versions, start).any(under)
         };
+        // A stage that stands open runs its last action.
+        let running = state == "closed" || actions.last().is_none_or(|a| a.outcome == "open");
         let verified = actions
             .first()
             .is_none_or(|a| (a.outcome == "completed") == (actions.len() == 2));
         if counted.is_some() == actions.is_empty()
             || !verified
+            || !running
             || !actions.iter().enumerate().all(follows)
         {
             let problem = "expected an application in the counted answer's name at its moment, \

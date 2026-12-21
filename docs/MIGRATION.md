@@ -70,9 +70,12 @@ holds each entry to the others, and refuses a text by the field where one does n
   has one; each action stands under a version that stood at its start, in that version's
   holder's name, the application under the version the answer counted under and a verification
   under that one or a later one, and a counted answer stands under no version below a version by
-  the deadline (`an_answer_and_its_actions_hold_one_line_of_versions_where_two_stand_at_a_moment`); a revision stands on a verification beside its evidence alone; and each action
-  states an end moment exactly where its outcome is an end, at or behind its start and none behind
-  the request's deadline. A moment of that deadline's own millisecond reads in, since the form
+  the deadline
+  (`an_answer_and_its_actions_hold_one_line_of_versions_where_two_stand_at_a_moment`); an open
+  action names no evidence and no revision, a completed one names its evidence, and a held
+  duty's last action is open; a revision stands on a verification beside its evidence alone;
+  and each action states an end moment exactly where its outcome is an end, at or behind its
+  start and none behind the request's deadline. A moment of that deadline's own millisecond reads in, since the form
   cannot tell it from one just ahead of a deadline inside that millisecond
   (`a_history_inside_the_deadlines_millisecond_reads_back_in`). A duty that the request's
   deadline closed over an open application or an open verification reads in
