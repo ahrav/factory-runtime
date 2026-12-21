@@ -2,6 +2,7 @@
 //! replayed workflow code.
 
 use std::fs;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -10,6 +11,7 @@ use temporalio_macros::activities;
 use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::ApplicationFailure;
 
+use super::ACTIVITY_TIMEOUT;
 use crate::update::record::{Acted, Reading};
 use crate::update::{
     applier_instruction, assignment_instruction, install_instruction, publish_once, replace, run,
@@ -129,16 +131,16 @@ impl Activities {
     }
 }
 
-/// `run_applier` runs the applier's `command` on `instruction` and returns its evidence where it
-/// passed.
-/// A failure's details are the run's [`Acted`]: a refusal at the target, status 3 with evidence,
-/// which the engine does not retry, or another failure with the evidence it wrote.
+/// `run_applier` runs the applier's `command` on `instruction` for `ACTIVITY_TIMEOUT` at most, as
+/// [`run_stage`] does, and returns its evidence where it passed. A failure's details are the
+/// run's [`Acted`]: a refusal at the target, status 3 with evidence, which the engine does not
+/// retry, or another failure with the evidence it wrote.
 fn run_applier(
     command: &[String],
     instruction: &str,
     dir: &Path,
 ) -> Result<PathBuf, ActivityError> {
-    match run(command, instruction, dir) {
+    match run(command, instruction, dir, ACTIVITY_TIMEOUT) {
         Ok(evidence) => Ok(evidence),
         Err(RunError::Failed(failure)) => {
             let evidence = failure.evidence_written.then(|| failure.evidence.clone());
@@ -162,14 +164,16 @@ fn run_applier(
 }
 
 /// `run_stage` returns what `read` makes of the evidence, and includes it in the application
-/// failure's details only when `failure.evidence_written` is true.
+/// failure's details only when `failure.evidence_written` is true. The command runs for
+/// `ACTIVITY_TIMEOUT` at most: the runner stops it there, so the activity returns and frees its
+/// slot of the worker.
 fn run_stage<T: Serialize + Send + Sync + 'static>(
     command: &[String],
     instruction: &str,
     dir: &Path,
     read: impl Fn(PathBuf) -> T,
 ) -> Result<T, ActivityError> {
-    match run(command, instruction, dir) {
+    match run(command, instruction, dir, ACTIVITY_TIMEOUT) {
         Ok(evidence) => Ok(read(evidence)),
         Err(RunError::Failed(failure)) => {
             let details = failure
@@ -186,20 +190,58 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
     }
 }
 
+/// The most bytes of one line of the evidence that [`reading`] holds at a time: a line longer
+/// than this states no item.
+const ITEM_BYTES: u64 = 256;
+
 /// What the verifier's evidence at `evidence` states: the value of its first list item
 /// `- revision: <value>`, and of its first `- found: <value>` where that is `present` or
-/// `absent`. Evidence that cannot be read states neither.
+/// `absent`. The first line that begins with an item's name gives that item, and states none
+/// where it is longer than `ITEM_BYTES` bytes or no UTF-8 text. It holds one such line at a
+/// time, so the evidence's size is no bound on the worker's memory, and the value travels in one
+/// payload. Evidence that cannot be read to its end states neither.
 fn reading(evidence: PathBuf) -> Reading {
-    let text = fs::read_to_string(&evidence).unwrap_or_default();
-    let item = |name: &str| {
-        let prefix = format!("- {name}: ");
-        text.lines()
-            .find_map(|line| line.strip_prefix(&prefix).map(str::to_owned))
+    let unread = |evidence| Reading {
+        revision: None,
+        found: None,
+        evidence,
     };
-    let found = item("found").filter(|found| found == "present" || found == "absent");
+    let Ok(file) = fs::File::open(&evidence) else {
+        return unread(evidence);
+    };
+    // Each item as the first line that begins with its name gives it: `Some(None)` where that
+    // line is too long, not UTF-8 text, or, for `found`, of another value.
+    let (mut revision, mut found): (Option<Option<String>>, Option<Option<String>>) = (None, None);
+    let mut lines = BufReader::new(file);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = (&mut lines)
+            .take(ITEM_BYTES + 1)
+            .read_until(b'\n', &mut line);
+        match read {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(_) => return unread(evidence),
+        }
+        let whole = line.len() as u64 <= ITEM_BYTES;
+        if !whole && !line.ends_with(b"\n") && lines.skip_until(b'\n').is_err() {
+            return unread(evidence);
+        }
+        let bytes = match line.strip_suffix(b"\n") {
+            Some(ended) => ended.strip_suffix(b"\r").unwrap_or(ended),
+            None => &line,
+        };
+        let text = std::str::from_utf8(bytes).ok().filter(|_| whole);
+        for (prefix, item) in [("- revision: ", &mut revision), ("- found: ", &mut found)] {
+            if item.is_none() && bytes.starts_with(prefix.as_bytes()) {
+                *item = Some(text.and_then(|t| t.strip_prefix(prefix)).map(str::to_owned));
+            }
+        }
+    }
     Reading {
-        revision: item("revision"),
-        found,
+        revision: revision.flatten(),
+        found: found.flatten().filter(|f| f == "present" || f == "absent"),
         evidence,
     }
 }
@@ -286,6 +328,45 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The verifier's items stand behind a line of a mebibyte, and a revision longer than
+    /// `ITEM_BYTES` is not kept. Rejects a reading that copies a revision of any length into the
+    /// activity's value, which can pass the engine's payload limit (panel findings C8, C9).
+    #[test]
+    fn reading_keeps_items_of_a_bounded_length_behind_a_long_line() {
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-reading-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let long = "x".repeat(1 << 20);
+        let path = dir.join("evidence.md");
+        fs::write(
+            &path,
+            format!("# Verification\n\n> {long}\n\n- revision: r1\n- found: present\n"),
+        )
+        .unwrap();
+        let read = reading(path.clone());
+        let over = dir.join("over.md");
+        fs::write(
+            &over,
+            format!("- revision: {}\n- found: absent\n", "r".repeat(300)),
+        )
+        .unwrap();
+        let overlong = reading(over);
+        let first = dir.join("first.md");
+        let items = "- revision: r1\n- found: unknown\n- revision: r2\n- found: present\n";
+        fs::write(&first, format!("- revision: {}\n{items}", "r".repeat(300))).unwrap();
+        let first = reading(first);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(read.revision.as_deref(), Some("r1"));
+        assert_eq!(read.found.as_deref(), Some("present"));
+        assert_eq!(overlong.revision, None);
+        assert_eq!(overlong.found.as_deref(), Some("absent"));
+        assert_eq!(
+            (first.revision, first.found),
+            (None, None),
+            "a later item replaced the first"
+        );
+    }
+
     /// When `<id>.md.tmp` is a symlink, `lay` preserves the target's contents.
     #[test]
     fn lay_leaves_a_link_at_a_fixed_temporary_name_alone() {
@@ -322,14 +403,22 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// An activity reads the text it is handed: beside a valid request file on disk, a handed
-    /// text whose owner is no id is refused by `owner`. Rejects an `admit` that reads the file
-    /// at the handed path again.
+    /// An activity reads the text it is handed, then holds its paths by `check_paths`: beside a
+    /// valid request file on disk, a handed text whose owner is no id is refused by `owner`, and
+    /// one whose result takes the name of the runtime's directory `runs`, which the reader
+    /// accepts, by `result`. Rejects an `admit` that reads the file at the handed path again, and
+    /// one that leaves `check_paths` out.
     #[test]
     fn an_activity_reads_the_text_it_is_handed() {
-        let dir =
-            std::env::temp_dir().join(format!("factory-runtime-admit-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = (0..)
+            .map(|n| base.join(format!("factory-runtime-admit-{}-{n}", std::process::id())))
+            .find(|dir| match fs::create_dir(dir) {
+                Ok(()) => true,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+                Err(error) => panic!("create {}: {error}", dir.display()),
+            })
+            .unwrap();
         let path = dir.join("request.json");
         let text = r#"{"version": 0, "id": "update-7", "target": "board", "change": "Add a row",
             "owner": "mira", "successor": "tomas", "duty_deadline_seconds": 5,
@@ -340,11 +429,17 @@ mod tests {
             serde_json::from_value(carried).unwrap()
         };
         let read = admit(handed(text)).map(|request| request.owner().to_owned());
-        let refused = admit(handed(&text.replace(r#""mira""#, r#""../mira""#)));
+        let owner = admit(handed(&text.replace(r#""mira""#, r#""../mira""#)));
+        let runs = text.replace(r#""result.json""#, r#""runs""#);
+        let named = Request::parse(handed(&runs)).map(|_| ());
+        let result = admit(handed(&runs));
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(read.unwrap(), "mira");
-        let refused = refused.expect_err("an owner that is no id");
-        assert_eq!(refused.field(), Some("owner"), "{refused}");
+        for (refused, field) in [(owner, "owner"), (result, "result")] {
+            let refused = refused.expect_err(field);
+            assert_eq!(refused.field(), Some(field), "{refused}");
+        }
+        assert!(named.is_ok(), "the reader accepts a result named runs");
     }
 
     /// A standing instruction of a higher version stays and counts as laid, and one of a lower

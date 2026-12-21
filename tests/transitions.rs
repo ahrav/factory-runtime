@@ -40,22 +40,19 @@ const STRANGER: &str = "noor";
 const DUTY_SECONDS: u64 = 20;
 const DEADLINE_SECONDS: u64 = 120;
 
-/// The moment `seconds` behind the walk's acceptance.
+/// The moment `seconds` behind the walk's acceptance, which stands off a whole second, as an
+/// engine records a start.
 fn at(seconds: u64) -> SystemTime {
-    UNIX_EPOCH + Duration::from_secs(1_000_000 + seconds)
+    UNIX_EPOCH + Duration::new(1_000_000 + seconds, 250_000_000)
 }
 
-/// The moments an event can reach the update at: the two due moments and the last second ahead
-/// of each. Every rule turns on which side of a due moment a task stands, and the acceptance's
-/// own moment stands on the side of the last second ahead of the duty's.
+/// The moments an event can reach the update at: the two due moments and the last nanosecond
+/// ahead of each. Every rule turns on which side of a due moment a task stands, and the
+/// acceptance's own moment stands on the side of the last nanosecond ahead of the duty's.
 fn moments() -> [SystemTime; 4] {
-    [
-        DUTY_SECONDS - 1,
-        DUTY_SECONDS,
-        DEADLINE_SECONDS - 1,
-        DEADLINE_SECONDS,
-    ]
-    .map(at)
+    let (duty, deadline) = (at(DUTY_SECONDS), at(DEADLINE_SECONDS));
+    let last = Duration::from_nanos(1);
+    [duty - last, duty, deadline - last, deadline]
 }
 
 /// The evidence a passed verification returns, and the one a failed last attempt reports.
@@ -255,7 +252,7 @@ fn deliveries_of(
     let messages = answers()
         .into_iter()
         .chain(transfers().into_iter().filter(transfer));
-    let spans = from(now).filter(|t| *t != at(DEADLINE_SECONDS - 1));
+    let spans = from(now).filter(|t| *t != at(DEADLINE_SECONDS) - Duration::from_nanos(1));
     for event in messages {
         delivered.extend(spans.clone().map(|t| (event.clone(), t)));
     }
@@ -408,6 +405,19 @@ impl Rules {
     /// Reads one event that reached the update in a task at `t`, behind the deadlines `t`
     /// reaches.
     fn read(&mut self, event: &Event, t: SystemTime) {
+        // A laying that stands is listed ahead of the deadlines of its task.
+        if let Event::Laid {
+            name,
+            version,
+            ok: true,
+        } = event
+        {
+            let assigning = self.stage() == Some(Stage::Assignment);
+            if assigning && name == self.holds() && *version == self.version() && !self.laid {
+                self.laid = true;
+                self.stood.push((name.clone(), *version));
+            }
+        }
         self.reckon(t);
         let Some(stage) = self.stage() else {
             if let (None, Event::Replied { ok }) = (self.replied, event) {
@@ -758,8 +768,8 @@ struct Report {
 fn trace(nodes: &[Node], mut node: usize, last: String) -> String {
     let mut steps = vec![last];
     while let Some((from, event, t)) = &nodes[node].3 {
-        let seconds = t.duration_since(at(0)).unwrap_or_default().as_secs();
-        steps.push(format!("{event:?} at {seconds} s"));
+        let behind = t.duration_since(at(0)).unwrap_or_default();
+        steps.push(format!("{event:?} at {behind:?}"));
         node = *from;
     }
     steps.reverse();
@@ -821,8 +831,8 @@ fn walk() -> Result<Report, String> {
                 &rules,
                 (due, out_due),
             ) {
-                let seconds = t.duration_since(at(0)).unwrap_or_default().as_secs();
-                let last = format!("{event:?} at {seconds} s: {rule}");
+                let behind = t.duration_since(at(0)).unwrap_or_default();
+                let last = format!("{event:?} at {behind:?}: {rule}");
                 return Err(trace(&nodes, next, last));
             }
             if seen.insert(key(&out_after, t, &rules)) {
@@ -919,9 +929,12 @@ fn a_task_at_the_duty_deadline_hands_the_duty_on_ahead_of_its_answers_and_ends()
 
 /// Group 2: a stage's end, or the holder's answer, in a task at or behind the request's
 /// deadline fails the stage that was open, whether or not the timer's end stands in that task;
-/// an answer comes ahead of the end of its instruction's laying, and the answers of one task
-/// keep their order. Rejects an end counted in a task behind the deadline, and a deadline read
-/// from the timer's event alone.
+/// an answer comes ahead of the end of its instruction's laying that failed and behind one that
+/// stands, which the record then lists also in a task at the request's deadline, and each answer
+/// of one task is read. Rejects an end counted in a task behind the deadline, a deadline read
+/// from the timer's event alone, a task that reads the first or the last of its answers alone,
+/// and a laying that stands dropped from `instructions` behind the answer of its task (panel
+/// finding C15 of the record's read-out).
 #[test]
 fn a_stages_end_in_a_task_at_the_request_deadline_fails_that_stage() {
     let due = Event::Due(Deadline::Request);
@@ -950,11 +963,19 @@ fn a_stages_end_in_a_task_at_the_request_deadline_fails_that_stage() {
     );
     assert_eq!(answered.answered_by(), Some(OWNER));
     assert_eq!(answered.result(), None);
-    let answers = vec![answer(STRANGER), answer(SUCCESSOR), answer(OWNER)];
+    let answers = vec![answer(STRANGER), answer(OWNER), answer(SUCCESSOR)];
     assert_eq!(
         record::task(accepted(), answers, at(0)).answered_by(),
         Some(OWNER)
     );
+    let stood = record::task(accepted(), vec![answer(OWNER), laid(OWNER, 1, true)], at(0));
+    assert_eq!(stood.answered_by(), Some(OWNER));
+    let out = read_out(&stood);
+    assert_eq!(out["instructions"][0]["to"], OWNER);
+    assert_eq!(out["actions"][0]["holder"], OWNER);
+    let late = task(accepted(), laid(OWNER, 1, true));
+    assert_eq!(late.result().cloned(), failed(Stage::Assignment));
+    assert_eq!(read_out(&late)["instructions"][0]["to"], OWNER);
 }
 
 /// Group 2: the answers of a task come ahead of its transfers, and its transfers ahead of its
@@ -983,8 +1004,9 @@ fn a_task_reads_its_answers_then_its_transfers_then_its_ends() {
     assert_eq!(out["actions"][0]["kind"], "apply");
     assert_eq!(out["actions"][0]["outcome"], "unknown");
 
-    let moved = task(vec![laid(OWNER, 1, true), transfer(STRANGER, 1)]);
+    let moved = task(vec![laid(OWNER, 1, false), transfer(STRANGER, 1)]);
     assert!(record::open(&moved).contains(&Open::Install { version: 2 }));
+    assert_eq!(moved.result(), None);
     let out = read_out(&moved);
     assert!(out.get("instructions").is_none(), "{out}");
 
@@ -994,6 +1016,48 @@ fn a_task_reads_its_answers_then_its_transfers_then_its_ends() {
         two.refusal(SUCCESSOR, 1).as_deref(),
         Some("expected version 1, the duty stands at version 2")
     );
+}
+
+/// Group 2: a transfer in one task with the end of the open application reads ahead of that end
+/// (the parent's D4 and D5, as issue #29 has them): the application's entry ends `unknown`, its
+/// end counts for nothing, and the duty moves to the successor under version 2 with its install
+/// open; the successor's answer counts only behind the install's return, and the application it
+/// opens then is the target's to admit or find done. Rejects a late completion that is counted,
+/// and a second application under the former version.
+#[test]
+fn a_transfer_in_one_task_with_the_applications_end_leaves_that_end_unknown() {
+    let applying = record::transition(accepted(), &answer(OWNER), at(0));
+    let applied = Event::Applied {
+        version: 1,
+        ended: Acted::Completed(application()),
+    };
+    let events = vec![applied, transfer(SUCCESSOR, 1)];
+    let moved = record::task(applying, events, at(DUTY_SECONDS));
+    assert_eq!((moved.holder(), moved.version()), (SUCCESSOR, 2));
+    assert_eq!(moved.stage(), Some(Stage::Assignment));
+    assert_eq!(record::open(&moved)[1..], [Open::Install { version: 2 }]);
+    let out = read_out(&moved);
+    let field = |out: &Value, key: &str| -> Vec<Value> {
+        let actions = out["actions"].as_array().expect("the actions");
+        actions.iter().map(|action| action[key].clone()).collect()
+    };
+    assert_eq!(field(&out, "kind"), ["apply", "install"]);
+    assert_eq!(field(&out, "outcome"), ["unknown", "open"]);
+    assert_eq!(field(&out, "holder"), [OWNER, SUCCESSOR]);
+    let early = record::transition(
+        moved.clone(),
+        &answer_as(SUCCESSOR, Some(2)),
+        at(DUTY_SECONDS),
+    );
+    assert_eq!(early.answered_by(), None);
+    let installed = Event::Installed {
+        version: 2,
+        ended: Acted::Completed(application()),
+    };
+    let held = record::transition(early, &installed, at(DUTY_SECONDS));
+    let counted = record::transition(held, &answer_as(SUCCESSOR, Some(2)), at(DUTY_SECONDS));
+    assert_eq!(counted.answered_by(), Some(SUCCESSOR));
+    assert!(record::open(&counted).contains(&Open::Apply { version: 2 }));
 }
 
 /// Group 2: a transfer to a name that is no id of a request's form, such as one that leaves its

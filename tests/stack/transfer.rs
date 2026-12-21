@@ -793,3 +793,92 @@ async fn a_failed_laying_in_one_task_with_the_duty_timer_hands_the_duty_on() {
     assert_eq!(result.answered_by.as_deref(), Some("lin"));
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
 }
+
+/// A made applier: two seconds behind its start, the made delay that lets a transfer reach the
+/// update ahead of the application's end, it applies as the shipped applier does.
+const SLOW_APPLIER: &str = "#!/bin/sh
+sleep 2
+exec sh \"$(dirname \"$0\")/apply.sh\" \"$@\"
+";
+
+/// A transfer in one task with the end of the open application: the owner's answer opened the
+/// application, no worker takes workflow tasks while it runs, and a transfer to `kai` that
+/// expects version 1 reaches the update ahead of its end. The next workflow worker takes both in
+/// one task: the transfer ends at 0 with version 2 and reads ahead of the end (the parent's D4
+/// and D5, as issue #29 has them), so the application's entry stays `unknown` and its end counts
+/// for nothing; `kai`'s instruction stands behind the install, `kai`'s answer under version 2
+/// opens the second application, which finds the change at the target, and the update completes
+/// in `kai`'s name with the change once. Rejects a late completion that is counted, and a second
+/// application that changes the target again.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_transfer_in_one_task_with_the_applications_end_applies_once() {
+    let id = "transfer-over-application";
+    let case = Case::without_worker(Some(&request(id, 20, 40)), Some(SLOW_APPLIER)).await;
+    let (_, deadline) = case.deadlines();
+    let script = |name: &str| format!("sh {}", case.path(name).display());
+    let (apply, verify) = (script(case.applier), script("verify.sh"));
+    let workflows = Part::start(&case.namespace, None);
+    let _activities = Part::start(&case.namespace, Some((&apply, &verify)));
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.instruction(id, "ada", until).await;
+    case.answer_as(id, "ada", 1, until).await;
+    case.reached(id, EventType::ActivityTaskScheduled, 2, until)
+        .await;
+    drop(workflows);
+    let mut transfer = case.transfer(id, "kai", 1);
+    case.reached(id, EventType::ActivityTaskCompleted, 2, until)
+        .await;
+    let _workflows = Part::start(&case.namespace, None);
+    let status = transfer.wait(until).await;
+    assert!(
+        status.success(),
+        "transfer ended with {status}: {}",
+        case.said("kai")
+    );
+    assert!(case.said("kai").contains("version 2, held by kai"));
+    let instruction = case.instruction(id, "kai", until).await;
+    assert!(instruction.contains("- authority: 2\n"), "{instruction}");
+    case.answer_as(id, "kai", 2, until).await;
+    let status = request.wait(until).await;
+
+    assert!(status.success(), "request ended with {status}");
+    let events = case.history(id).await;
+    let nth = |kind, n: usize| {
+        let mut of = (0..events.len()).filter(|&i| events[i].event_type() == kind);
+        of.nth(n).expect("the event stands in the history")
+    };
+    let (apply_end, accepted) = (
+        nth(EventType::ActivityTaskCompleted, 1),
+        nth(EventType::WorkflowExecutionUpdateAccepted, 0),
+    );
+    // The task that took the application's end is the one whose completion the transfer's
+    // acceptance follows.
+    let took = (apply_end..events.len()).find(|&i| completed(&events[i]));
+    let behind = (0..accepted).rev().find(|&i| completed(&events[i]));
+    assert_eq!(
+        took, behind,
+        "the transfer and the application's end took two tasks"
+    );
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    let result = case.result(id);
+    assert_eq!(result.answered_by.as_deref(), Some("kai"));
+    let out = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let taken = owned(&[(1, "ada", "accepted"), (2, "kai", "transfer")]);
+    assert_eq!(versions(&out), taken);
+    let field = |key: &str| -> Vec<Value> {
+        let actions = out["actions"].as_array().expect("the actions");
+        actions.iter().map(|action| action[key].clone()).collect()
+    };
+    assert_eq!(
+        field("kind"),
+        ["apply", "install", "apply", "verify"],
+        "{out}"
+    );
+    assert_eq!(
+        field("outcome"),
+        ["unknown", "completed", "completed", "completed"]
+    );
+}
