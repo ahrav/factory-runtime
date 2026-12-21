@@ -141,8 +141,9 @@ fn request_tells_how_the_update_of_its_id_ended_where_its_result_stands() {
 }
 
 /// The runs of the id beside the result, with no result, read as an update that ran or runs
-/// from this directory: the refusal names where an open update's result will stand and tells
-/// the caller to take no new `id`, since that update may be open.
+/// from this directory: the refusal names where an open update's result will stand, as the path
+/// its own request named and this file's only where the file started it and has not changed,
+/// and tells the caller to take no new `id`, since that update may be open.
 #[test]
 fn request_refuses_an_id_whose_runs_stand_beside_the_result() {
     let (dir, file) = request(r#""ada""#, r#""ada""#);
@@ -154,7 +155,9 @@ fn request_refuses_an_id_whose_runs_stand_beside_the_result() {
     let told = format!(
         "factory-runtime: {}: the runs of this id stand beside the result: an update of this id \
          ran or runs from this directory, open or ended, and an id serves one update; where it \
-         is open, its result will stand at {}\n",
+         is open, its result will stand at the result's path that its own request named, which \
+         is {} where that update was started from this file and the file has not changed \
+         since\n",
         runs.display(),
         dir.path().join("result.json").display()
     );

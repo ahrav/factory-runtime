@@ -205,9 +205,9 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         return Err(format!(
             "{}: the runs of this id stand beside the result: an update of this id ran or runs \
              from this directory, open or ended, and an id serves one update; where it is open, \
-             its result will stand at {}",
+             {}",
             runs.display(),
-            path.display()
+            stands(path)
         ));
     }
     let (target, client) = connect().await?;
@@ -331,12 +331,11 @@ async fn seen(client: &Client, target: &Target, request: &Request) -> String {
         "request {id} did not start: the namespace {} holds",
         target.namespace
     );
-    let result = request.result().display();
+    let stands = stands(request.result());
     match open {
-        Some(true) => format!(
-            "{refused} an open update of this id, and an id serves one update; where that update \
-             was started from this file, its result will stand at {result}"
-        ),
+        Some(true) => {
+            format!("{refused} an open update of this id, and an id serves one update; {stands}")
+        }
         Some(false) => format!(
             "{refused} an update of this id that has ended, and an id serves one update; where \
              it wrote a result, that result stands at the `result` of the file it was started \
@@ -344,10 +343,19 @@ async fn seen(client: &Client, target: &Target, request: &Request) -> String {
         ),
         None => format!(
             "{refused} an update of this id, open or ended, and an id serves one update; where \
-             that update was started from this file and is open, its result will stand at \
-             {result}"
+             it is open, {stands}"
         ),
     }
+}
+
+/// Where the result of an open update will stand. The command knows the id, and of the path
+/// that the update's own request named only what this file reads now: `result`.
+fn stands(result: &Path) -> String {
+    format!(
+        "its result will stand at the result's path that its own request named, which is {} \
+         where that update was started from this file and the file has not changed since",
+        result.display()
+    )
 }
 
 /// Where the files of an update that failed at `stage` stand, since the result names the stage

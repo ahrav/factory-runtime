@@ -493,14 +493,16 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     assert_eq!(case.log("worker"), serves);
     assert_eq!(case.out("worker"), "");
     // A second request of the id from another directory, while the update is open, starts
-    // nothing and names where an open update of that file would leave its result, and no run
-    // of the engine. Rejects a command that prints the library's text, which names a run id.
+    // nothing and names where the open update's result will stand: at the path its own request
+    // named, which is this copy's only where the copy started it; and no run of the engine.
+    // Rejects a command that prints the library's text, which names a run id.
     let (elsewhere, again, said) = request_elsewhere(&case, until).await;
     assert_eq!(again.code(), Some(1), "{said}");
     let open = format!(
         "factory-runtime: request {id} did not start: the namespace {} holds an open update of \
-         this id, and an id serves one update; where that update was started from this file, \
-         its result will stand at {}\n",
+         this id, and an id serves one update; its result will stand at the result's path that \
+         its own request named, which is {} where that update was started from this file and \
+         the file has not changed since\n",
         case.namespace,
         elsewhere.path().join("result.json").display()
     );
