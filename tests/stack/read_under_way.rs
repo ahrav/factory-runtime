@@ -1,0 +1,131 @@
+//! A read of the record under way while an answer or the duty's timer reaches the update, and a
+//! worker that takes the read ahead of the task that reads them (issue #122). The first case
+//! stands against the sentence of `docs/contract/v0.md`, part 2, on the task that reads an
+//! answer and the README's that reading a record changes nothing in the record; the second, with
+//! no answer at all, against the README's first outcome: the update finishes also where nobody
+//! responds.
+
+use super::transfer::{answers, owned, versions};
+use super::*;
+use serde_json::Value;
+
+/// The owner's answer in a task behind the duty's deadline, with a read of the record under way.
+/// The worker is killed behind the owner's instruction; `record` is started and waits for a
+/// worker; the owner answers, 2 seconds later and ahead of the duty's deadline; the duty's timer
+/// fires; and a second worker starts. By the contract's part 2 "an answer in the owner's name
+/// that the server took ahead of the duty's deadline counts for nothing where the task that
+/// reads it comes at or behind that deadline", and the README's record changes by no read
+/// ("reading a record changes nothing in the record"): the duty stands at version 2 with the
+/// successor by the cause `deadline`, the owner's answer is `refused`, and the record reads so
+/// behind the task. Rejects a worker that reads the answer and the timer's end for the waiting
+/// read ahead of their task, at the time of the task before: it counts the owner's answer,
+/// starts the application under the owner, and leaves a history that no worker replays.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_read_under_way_leaves_the_owners_answer_behind_the_duty_deadline_refused() {
+    let id = "read-under-way";
+    let mut case = Case::new(Some(&request(id, 8, 60)), None).await;
+    let (duty, deadline) = case.deadlines();
+    let (_request, started, _) = case.request();
+    let far = started + deadline;
+    case.instruction(id, "ada", far).await;
+    case.reached(id, EventType::WorkflowTaskCompleted, 2, far)
+        .await;
+    drop(case.worker.take().expect("the case's worker"));
+
+    let mut read = case.start("read", &["record", "--request", id, "--out", "read.json"]);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(case.answer(id, "ada", far).await.success());
+    assert!(
+        started.elapsed() < duty,
+        "the owner's answer went out behind the duty's deadline"
+    );
+    case.reached(id, EventType::TimerFired, 1, far).await;
+    case.start_worker();
+    let read = read.wait(far).await;
+    let under_way = fs::read_to_string(case.path("read.json")).unwrap_or_default();
+    case.reached(id, EventType::WorkflowTaskCompleted, 3, far)
+        .await;
+
+    let (status, bytes) = case.record(id, "record.json", far).await;
+    let said = fs::read_to_string(case.path("record.log")).unwrap_or_default();
+    assert!(
+        status.success(),
+        "record ended with {status} behind the task that read the answer, and said:\n{said}the \
+         read under way ended with {read} and showed:\n{under_way}"
+    );
+    let out: Value = serde_json::from_slice(&bytes.expect("the record's file stands"))
+        .expect("the record is one JSON object");
+    let handoff = owned(&[(1, "ada", "accepted"), (2, "lin", "deadline")]);
+    assert_eq!(
+        versions(&out),
+        handoff,
+        "the read under way ended with {read} and showed:\n{under_way}"
+    );
+    assert_eq!(answers(&out), [("ada".to_owned(), "refused".to_owned())]);
+}
+
+/// The duty's timer fires with a read of the record under way, and nobody answers. The worker
+/// is killed behind the owner's instruction; `record` is started and waits for a worker; the
+/// duty's timer fires; a second worker starts, answers the read and takes the task that waited
+/// for a worker; it is killed in turn, and a third starts. By the README's first outcome the
+/// update finishes also where nobody responds: it fails at its assignment at the request's
+/// deadline, with the successor's instruction laid behind the duty's deadline, and `record`
+/// behind its end reads it at status 0. Rejects a driver that starts the duty's timer again in
+/// the read's pass, at the time of the task before: the task that follows sends that timer, a
+/// replay of the history starts none there, every task of the third worker fails, and the update
+/// never ends.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_read_under_way_at_the_duty_timer_leaves_the_update_to_end_at_its_deadline() {
+    let id = "read-at-timer";
+    let mut case = Case::new(Some(&request(id, 4, 24)), None).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let far = started + deadline + Duration::from_secs(15);
+    case.instruction(id, "ada", far).await;
+    case.reached(id, EventType::WorkflowTaskCompleted, 2, far)
+        .await;
+    drop(case.worker.take().expect("the case's worker"));
+
+    let mut read = case.start("read", &["record", "--request", id, "--out", "read.json"]);
+    case.reached(id, EventType::TimerFired, 1, far).await;
+    case.start_worker();
+    let read = read.wait(far).await;
+    case.reached(id, EventType::WorkflowTaskCompleted, 3, far)
+        .await;
+    drop(case.worker.take().expect("the second worker"));
+    case.start_worker();
+
+    while case.status(id).await == WorkflowExecutionStatus::Running {
+        if Instant::now() >= far {
+            let events = case.history(id).await;
+            let count = |kind| events.iter().filter(|e| e.event_type() == kind).count();
+            panic!(
+                "the update still runs 15 seconds behind its deadline of {deadline:?}: {} \
+                 workflow tasks failed, {} timers were started, the instructions laid are {:?}, \
+                 and the read under way ended with {read}",
+                count(EventType::WorkflowTaskFailed),
+                count(EventType::TimerStarted),
+                case.assignments()
+            );
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    let status = request.wait(far + Duration::from_secs(5)).await;
+    assert!(!status.success(), "request ended with {status}");
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
+    assert_eq!(result.answered_by, None);
+    let laid = ["ada", "lin"].map(|name| format!("{name}/{id}.md"));
+    assert_eq!(case.assignments(), laid);
+    let (ended, bytes) = case
+        .record(id, "record.json", far + Duration::from_secs(5))
+        .await;
+    let said = fs::read_to_string(case.path("record.log")).unwrap_or_default();
+    assert!(
+        ended.success(),
+        "record ended with {ended} behind the end, and said:\n{said}"
+    );
+    assert!(bytes.is_some(), "no record stands behind the end");
+}

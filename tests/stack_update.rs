@@ -24,6 +24,8 @@ mod driver;
 mod load;
 #[path = "stack/power.rs"]
 mod power;
+#[path = "stack/read_under_way.rs"]
+mod read_under_way;
 #[path = "stack/record.rs"]
 mod record;
 #[path = "stack/refusal.rs"]
