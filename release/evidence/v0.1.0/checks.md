@@ -23,8 +23,9 @@ One run of the clean checkout's line of `docs/RELEASING.md`:
 ## Commands
 
 The line of "Behind the landing", step 1, as the document has it at the commit, ran once: the
-clone first, then the rest in one shell, each command gated on the one ahead of it; `./check.sh`
-ran behind `timeout 40m` and ended inside that bound.
+clone first, in which the tag's `rev-parse` and the checkout then ran and whose own status was
+not written down, then the rest in one shell, each command gated on the one ahead of it;
+`./check.sh` ran behind `timeout 40m` and ended inside that bound.
 
 | Command | Status | Counts |
 |---|---|---|
@@ -34,15 +35,18 @@ ran behind `timeout 40m` and ended inside that bound.
 | `objcopy`, as the line has it | 0 | |
 | `sha256sum`, as the line has it | 0 | |
 
-The counts are sums over cargo's lines `test result:` in the output of `./check.sh`: the plain
-tests' ahead of its line that begins `check.sh: the ignored tests on`, the stack's cases' behind
-it. The 52 tests that the plain run ignored are the stack's cases, so every test of the two runs
-passed in one of them. By name, the kind rests on the whole-run stack case
-`the_whole_run_completes_behind_the_owners_one_answer`, which passed among the 52.
+The counts are sums over cargo's lines `test result:` in the output of `./check.sh`, its
+standard output and its standard error kept together in one log, since its lines `check.sh:` go
+to the standard error: the plain tests' ahead of its line that begins
+`check.sh: the ignored tests on`, the stack's cases' behind it. The 52 tests that the plain run
+ignored are the stack's cases, so every test of the two runs passed in one of them. By name, the
+kind rests on the whole-run stack case `the_whole_run_completes_behind_the_owners_one_answer`,
+which passed among the 52.
 
 The clean checkout's record, restated. It stands as a comment on issue 45 of this repository,
-begins "The record of the clean checkout of the first release", and states the run of a party
-that wrote none of the release, made ahead of the tag:
+https://github.com/ahrav/factory-runtime/issues/45#issuecomment-7925290109, begins "The record
+of the clean checkout of the first release", and states the run of a party that wrote none of
+the release, made ahead of the tag:
 
 - the commit: the commit under `Run`;
 - the platform: Linux, aarch64, with no count of cores; the first lines of `rustc --version` and
@@ -53,9 +57,15 @@ that wrote none of the release, made ahead of the tag:
   case among them;
 - the binary's sha256: the 64 hex digits under `Run`;
 - the two paths of its build: it names the clone's directory `<dir>` and the target directory
-  `<target>` and states the path of neither, so this restatement leaves no path out.
+  `<target>` and states the path of neither, so this restatement leaves no path out;
+- what this run did not repeat: the manifest's test, `cargo test --locked --test release` in a
+  new, empty target directory, at status 0 with 2 passed and 0 failed; `sha256sum Cargo.lock`,
+  the manifest's `build.sha256` and the list of the release's eight files at status 0 each, the
+  two sums equal; and the README's example once, its script at status 0 and its result
+  `completed`, with the status of the separate `./check.sh stack` not recorded.
 
-This run and that record are equal in each status, in each count and in the sum.
+This run and that record are equal in each status and each count of the commands both ran, and
+in the sum.
 
 ## Run it again
 
@@ -72,21 +82,22 @@ as `docs/RELEASING.md` has it at the commit, whole, with the commit's id in the 
         objcopy --strip-debug --remove-section=.note.gnu.build-id "$CARGO_TARGET_DIR/debug/factory-runtime" "$CARGO_TARGET_DIR/factory-runtime.stripped" &&
         sha256sum <"$CARGO_TARGET_DIR/factory-runtime.stripped"
 
-A reader keeps the line's output and compares each command's status, 0; the last line of
-`./check.sh`; the counts, summed as under `Commands`; and, on this record's platform with its
-two compilers, the 64 hex digits that the last command prints with the sum under `Run`. On
-another platform, or with another `rustc` or `cc`, the sum may differ, and the statuses and the
-counts are what a reader compares.
+A reader keeps the line's standard output and standard error together, in one log, and compares
+each command's status, 0; the last line of `./check.sh`; the counts, summed as under `Commands`;
+and, on this record's platform with its two compilers, the 64 hex digits that the last command
+prints with the sum under `Run`. On another platform, or with another `rustc` or `cc`, the sum
+may differ, and the statuses and the counts are what a reader compares.
 
 ## What this record does not show
 
 - A run on another platform or with other compilers. This run and the clean checkout's are of
   Linux on aarch64 with the same two compilers, so their equal sum shows nothing of amd64 or of
   another compiler.
-- What a reader cannot run again: the platform of this run and that its clone was anonymous rest
-  on this record alone, and the clean checkout's run on the comment that states it.
-- The rest of the clean checkout's record: its run of the manifest's test and its walk of the
-  README's example stand on the issue and are not restated here.
+- That a reader's sum is equal. The record states no assembler, linker or C library and no
+  setting of Cargo outside the line, and a sum that differs shows by itself no other tree.
+- What a reader cannot run again: the platform of this run, that its clone was anonymous and the
+  clean checkout's run rest on this record alone; a reader can hold the restatement to the
+  comment, and no more.
 - How often a test passes: each command ran once.
 - A live target: the stack's cases ran against the local stack that `./check.sh` starts.
 - A use of the runtime as permitted: an adopting factory's own check decides each use.

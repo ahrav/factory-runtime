@@ -20,8 +20,10 @@ The run that `checks.md` beside this file states, read here for its cases of rec
 
 ## Commands
 
-The clean checkout's line, as `Run it again` has it, ran once:
+The clean checkout's line ran once, as `checks.md` states it under `Commands`: the clone first,
+with no credential, then the rest in one shell, with `./check.sh` behind `timeout 40m`:
 
+- the detached checkout and the three `export`s: status 0 each.
 - `cargo build --locked`: status 0.
 - `./check.sh`: status 0, with the last line `check.sh: passed`; plain tests: 247 passed, 0
   failed, 52 ignored; stack cases: 52 passed, 0 failed.
@@ -33,23 +35,24 @@ run's output reads as `ok`. Each case's end is what its source at the commit ass
 - **The owner does not answer:**
   `the_successor_completes_inside_the_deadline_where_the_lead_stopped`. Nobody answers in the
   owner's name by the duty's deadline; the successor's answer ahead of that deadline starts no
-  stage, its instruction is laid behind the deadline, and a late answer in the owner's name
-  starts no stage. Its end: the successor's answer starts the application, the request ends at
-  status 0 inside its own deadline, and the result reads `completed`, answered by the successor,
-  with the change in the target once.
+  application, the successor's instruction is seen only with that deadline passed, and a late
+  answer in the owner's name starts no application. Its end: the successor's next answer starts
+  the application, the request ends at status 0 inside its own deadline, and the result reads
+  `completed`, answered by the successor, with the change in the dashboard once.
 - **A worker starts late:**
   `a_late_worker_finds_the_duty_handed_off_and_the_deadline_from_the_start`. The owner answers
   ahead of the duty's deadline while no worker runs; the worker starts behind the duty's
   deadline and ahead of the request's, and nobody answers again. Its end: the owner's answer
-  counts for nothing, the successor's instruction is the one laid, and the update fails at
-  `assignment` with the target unchanged; the request ends above status 0, its result written
-  no earlier than the request's deadline, counted from the request's start, and earlier than the
-  duty's deadline added to it.
+  starts no application, the successor's instruction is the one laid, and the update fails at
+  `assignment` with the dashboard unchanged and no answer named; the request ends above status
+  0, its result written no earlier than the request's deadline, counted from the start of the
+  `request` command, and earlier than the duty's deadline added to it.
 - **A worker is stopped:**
-  `a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update_completes`. SIGTERM
-  reaches the worker while its applier runs. Its end: the worker ends at status 0 behind the
-  application, with the target changed; a second worker carries the update to `completed` under
-  the owner's answer, the applier having started once, and the request ends at status 0.
+  `a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update_completes`. The case
+  sends SIGTERM to the worker once it sees the applier's start, with the dashboard unchanged.
+  Its end: the worker ends at status 0 with the dashboard changed; with a second worker started,
+  the request ends at status 0 and the result reads `completed` under the owner's answer, the
+  applier having started once.
 
 ## Run it again
 
@@ -66,22 +69,28 @@ as `docs/RELEASING.md` has it at the commit, whole, with the commit's id in the 
         objcopy --strip-debug --remove-section=.note.gnu.build-id "$CARGO_TARGET_DIR/debug/factory-runtime" "$CARGO_TARGET_DIR/factory-runtime.stripped" &&
         sha256sum <"$CARGO_TARGET_DIR/factory-runtime.stripped"
 
-A reader keeps the line's output and compares each command's status, 0; the last line of
-`./check.sh`; the counts, summed over cargo's lines `test result:` ahead of the line of
-`./check.sh` that begins `check.sh: the ignored tests on` for the plain tests and behind it for
-the stack's cases; the three cases' lines behind that line, each ending in `ok`; each case's
-source at the commit with its end above; and, on this record's platform with its two compilers,
-the 64 hex digits that the last command prints with the sum under `Run`.
+A reader keeps the line's standard output and standard error together, in one log, and compares
+each command's status, 0; the last line of `./check.sh`; the counts, summed over cargo's lines
+`test result:` ahead of the line of `./check.sh` that begins `check.sh: the ignored tests on`
+for the plain tests and behind it for the stack's cases; the three cases' lines behind that
+line, each ending in `ok`; each case's source at the commit with its end above; and, on this
+record's platform with its two compilers, the 64 hex digits that the last command prints with
+the sum under `Run`.
 
 ## What this record does not show
 
-- A kill with a lost acknowledgement: none of the three cases is one. In the third a signal
-  stops the worker, which ends behind its open application.
-- The run's further cases of a killed, a lost and a late worker, on which this record does not
-  rest: `transfer::a_restart_behind_the_duty_deadline_keeps_the_record_and_hands_the_duty_on`,
+- A kill with a lost acknowledgement: none of the three cases is one. In the third the worker
+  is sent SIGTERM and ends at status 0 with the application's change made. The case asserts the
+  order of what it saw, and not that the signal reached the worker with the application open,
+  nor which of the two workers carried the update to its end.
+- The run's further cases, on which this record does not rest. Among those of a killed, a lost
+  and a late worker,
+  `transfer::a_restart_behind_the_duty_deadline_keeps_the_record_and_hands_the_duty_on`,
   `address::a_resolution_whose_worker_was_lost_is_taken_again_inside_the_duty_deadline`,
   `address::three_resolutions_lost_in_turn_leave_the_update_to_the_next_worker` and
-  `a_worker_behind_the_deadline_fails_the_assignment_with_nothing_laid` passed among the 52.
+  `a_worker_behind_the_deadline_fails_the_assignment_with_nothing_laid` passed among the 52;
+  this list is not whole.
+- That a reader's sum is equal: `checks.md` says what the sum does not show.
 - A rollback, or a recovery on a live target: each case ran against the local stack that
   `./check.sh` starts, on a copy of the shipped example with its dashboard as the target, the
   third with an applier the case made.
