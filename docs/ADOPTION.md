@@ -30,13 +30,11 @@ In order, each with the kinds of evidence it rests on:
 
 A kind's record is a file under `release/evidence/v<version>/`, named by its row in that
 directory's table; the table above then gives its path, the commit of its runs and whether that
-commit is the release's. For local checks and recovery a stranger runs the clean checkout's build
-and check of `docs/RELEASING.md` at the commit the record names: a clone with no credential, a
-detached checkout of that commit, a new and empty `CARGO_TARGET_DIR`, `cargo build --locked` and
-`./check.sh`, on the README's prerequisites; the statuses and the counts are the record's. What
-rests on the record alone: the
-platform of its run, that its clone was anonymous, and, for local checks, the clean checkout's
-build that it restates from the release's issue. The table, `records.tsv`, is tab-separated under
+commit is the release's. For local checks and recovery a stranger runs again the clean
+checkout's line of `docs/RELEASING.md` ("Behind the landing", step 1, whole) at the commit the
+record names, on the README's prerequisites, and compares its own statuses, counts and binary's
+sum with the record's. What rests on the record alone: the platform of the record's own run and
+that run's statuses. The table, `records.tsv`, is tab-separated under
 a first line of its column names, a row a record: `kind`, one of the five kinds whose records this
 repository writes (local checks, recovery, rollback, budgets and rollback rehearsal); `version`,
 the release's; `commit`, the 40 hex digits of the commit the commands ran at; `platform`, the
