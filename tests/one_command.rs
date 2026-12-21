@@ -102,6 +102,7 @@ case "$name $*" in
             echo "an ignored test's directory" >>"$STAND_IN_WORLD/calls"
         sleep 600 & wait
         ;;
+    group) exec "$STAND_IN_TEST" --exact stand_in_group ;;
     orphan-term | orphan-101)
         # A child that ignores TERM outlives this process, which the TERM or its own end at 101
         # ends. The child marks its start once it ignores TERM.
@@ -237,6 +238,22 @@ fn stand_in_server() {
         let _ = stream.read(&mut [0; 1024]);
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
     }
+}
+
+/// The stand-in of a test binary whose runner starts a command in a process group of its own, as
+/// the runner starts each applier and verifier: in the case group it starts `sleep`, marks that in
+/// the calls and waits. Under `cargo test` it returns at once.
+#[test]
+fn stand_in_group() {
+    if std::env::var_os("STAND_IN_CASE").is_none_or(|case| case != "group") {
+        return;
+    }
+    let mut sleep = Command::new("sleep");
+    let mut sleep = sleep.arg("600").process_group(0).spawn().expect("a sleep");
+    let world = PathBuf::from(std::env::var_os("STAND_IN_WORLD").expect("the world"));
+    let calls = OpenOptions::new().append(true).open(world.join("calls"));
+    writeln!(calls.expect("the calls"), "a group of its own").expect("the mark");
+    let _ = sleep.wait();
 }
 
 struct World {
@@ -1142,6 +1159,13 @@ fn a_child_of_a_job_that_ignores_term_is_stopped_behind_a_term() {
 fn a_child_of_a_job_that_ignores_term_is_stopped_behind_the_job_s_end() {
     let run = run("orphan-101", false);
     ends_on("orphan-101", &run, 101, "the ignored tests failed", true, 1);
+}
+
+/// The stand-in of cargo's ignored tests starts a command in a process group of its own, inside
+/// the job's session, and the test sends the command a TERM once that command sleeps.
+#[test]
+fn a_command_in_a_group_of_its_own_inside_a_job_is_stopped_behind_a_term() {
+    ends_by_term("group", Some("a group of its own"), 1);
 }
 
 /// The stand-in of cargo's ignored tests ends at 101 and leaves a member of its group that

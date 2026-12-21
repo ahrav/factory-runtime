@@ -122,9 +122,23 @@ owns() {
 # whether a signal 0 reaches a process of that group while its id is the job's, since a job's
 # leader can return while its group runs on. A member that has ended stands until its parent
 # reaps it, so on a host whose first process reaps no adopted child the stop waits its
-# STOP_WAIT_SECONDS for it.
+# STOP_WAIT_SECONDS for it. With $2 session it asks members_of, while the id is the job's.
 stands() {
+    [ "$2" != session ] || { owns "$1" "$3" && members_of "$1"; return $?; }
     running "$1" "$3" || { [ "$2" = "-$1" ] && owns "$1" "$3" && kill -0 -- "$2" 2>/dev/null; }
+}
+
+# members_of sets members to the processes of the session $1, from the records start_of reads,
+# past each that has ended: no signal reaches it, and it works in no directory. It tells if any.
+members_of() {
+    local stat fields
+    members=()
+    for stat in /proc/[0-9]*/stat; do
+        { read -r stat <"$stat"; } 2>/dev/null || continue
+        read -ra fields <<<"${stat##*) }"
+        [ "${fields[0]}" = Z ] || [ "${fields[3]}" != "$1" ] || members+=("${stat%% *}")
+    done
+    [ "${#members[@]}" -gt 0 ]
 }
 
 # stop signals $2, the job $1's process id or process group, while it stands: TERM, then KILL
@@ -136,22 +150,25 @@ stands() {
 # through the ids up to pid_max and lead a group whose leader has ended. It waits by probes, not
 # by wait: the shell's job table can list a job that the shell has reaped, and a wait on it would
 # not end; run has waited for its job, and the cleanup's shell exits behind it. It returns above 0
-# where the job stands behind the KILL's wait.
+# where the job stands behind the KILL's wait. Behind a group it stops what is left of the job's
+# session the same way: the commands that the job started in groups of their own.
 stop() {
     local deadline name grace
     for name in TERM KILL ''; do
-        stands "$1" "$2" "$3" || return 0
+        stands "$1" "$2" "$3" || break
         [ -n "$name" ] || return 1
-        kill -"$name" -- "$2" 2>/dev/null ||
+        [ "$2" != session ] || kill -"$name" -- "${members[@]}" 2>/dev/null || true
+        [ "$2" = session ] || kill -"$name" -- "$2" 2>/dev/null ||
             ! running "$1" "$3" || kill -"$name" -- "$1" 2>/dev/null || true
         grace=$STOP_WAIT_SECONDS
         [ "$name" = TERM ] || grace=5
         deadline=$(($(now) + grace))
         while [ "$(now)" -lt "$deadline" ]; do
-            stands "$1" "$2" "$3" || return 0
+            stands "$1" "$2" "$3" || break 2
             sleep 0.5
         done
     done
+    [ "$2" != "-$1" ] || stop "$1" session "$3"
 }
 
 # A postmaster runs in its data directory, so postmaster_running rejects a stale process id whose
