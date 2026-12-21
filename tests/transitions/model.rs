@@ -15,7 +15,7 @@
 
 use std::time::{Duration, SystemTime};
 
-use factory_runtime::update::record::Event;
+use factory_runtime::update::record::{Acted, Event};
 use factory_runtime::update::rfc3339;
 use serde_json::Value;
 
@@ -278,8 +278,10 @@ impl<'a> Duty<'a> {
 /// runner's report alone") and the table ("an apply entry goes from `open` to `completed`,
 /// `failed`, `refused` or `unknown`"), with D4 ("A refusal is recorded `refused` and never
 /// retried"): each entry keeps its number, kind and version, and an end once written with what
-/// it brought; an end other than `unknown` comes by the event of that entry's end, and an
-/// install's return stands on its version; behind a refused application no action starts under
+/// it brought; an end other than `unknown` comes by the event of that entry's end, and an entry
+/// becomes `unknown` by its own end, by a version the step takes or by the fix ("left open at a
+/// transfer or a close"); an install's return stands on its version; behind a refused
+/// application no action starts under
 /// its version.
 fn ends_once(b: &Duty, (event, _): (&Event, SystemTime), a: &Duty) -> Result<(), &'static str> {
     let (was, now) = (b.actions(), a.actions());
@@ -303,11 +305,13 @@ fn ends_once(b: &Duty, (event, _): (&Event, SystemTime), a: &Duty) -> Result<(),
         return Err("an entry ends other than completed, failed, refused or unknown");
     }
     let reported = |e: &Value| !matches!(e["outcome"].as_str(), Some("open" | "unknown"));
+    let fixed = a.state == State::Closed && b.state != State::Closed;
+    let left = !a.added(b, "versions").is_empty() || fixed;
     for (at, e) in now.iter().enumerate() {
         let opened = was.get(at).is_none_or(|w| w["outcome"] == "open");
         let own = ending(event).is_some_and(|(kind, n)| e["kind"] == kind && e["number"] == n);
-        if opened && reported(e) && !own {
-            return Err("an entry ends by another event than its own end");
+        if opened && e["outcome"] != "open" && !own && (reported(e) || !left) {
+            return Err("an entry ends by another event than its own end, a move or the fix");
         }
         let version = e["version"].as_u64().unwrap_or_default();
         let returned = e["kind"] != "install" || e["outcome"] != "completed";
@@ -332,9 +336,9 @@ fn ends_once(b: &Duty, (event, _): (&Event, SystemTime), a: &Duty) -> Result<(),
 /// table (Held is entered by "the install of v returning while v is the record's version",
 /// Closing when "the duty ends with no passed read over an action open or of unknown end",
 /// Closed when "the result is fixed"): each version a step adds rises by one in the step's task,
-/// by a transfer that expected the standing version, by the duty's handoff, once, or by a close
-/// that is owed, at the request's deadline or at the end of something the record opened, a
-/// laying or an entry; `moving` becomes `held` by its
+/// by a transfer that expected the standing version, by the duty's handoff, once, while the
+/// read-out names the duty's timer, or by a close that is owed, once, at the request's deadline
+/// or at an end that can leave the duty unsettled; `moving` becomes `held` by its
 /// install's return alone, and a returned install's mark stays; `closing` is left for
 /// `closed` alone, and `closed` never.
 fn guards(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'static str> {
@@ -357,21 +361,28 @@ fn guards(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'
         if version["version"] != standing + 1 || version["at"] != rfc3339(t) {
             return Err("a version does not rise by one, in the step's task");
         }
-        let handed = now[..was.len() + at]
-            .iter()
-            .any(|v| v["cause"] == "deadline");
+        let before = &now[..was.len() + at];
+        let taken = |cause: &str| before.iter().any(|v| v["cause"] == cause);
+        let timed = |o: &Value| o["kind"] == "timer" && o["deadline"] == "duty";
         let moved = match (version["cause"].as_str(), event) {
             (Some("transfer"), Event::Transfer { to: named, expect }) => {
                 *expect == standing && to == Some(named.as_str())
             }
             (Some("deadline"), _) => {
-                let due = b.due(t, b.deadlines.0) && !handed;
+                let first = list(b.out, "open").iter().any(timed) && !taken("deadline");
+                let due = b.due(t, b.deadlines.0) && first;
                 due && !b.counted_under(standing) && holder != successor && to == successor
             }
             (Some("close"), _) => {
-                let message = matches!(event, Event::Answer { .. } | Event::Transfer { .. });
-                let ends = b.due(t, b.deadlines.1) || !message && !matches!(event, Event::Due(_));
-                to.is_none() && at + 1 == added.len() && ends && a.unsettled(standing + 1, false)
+                let passed = |ended: &Acted| matches!(ended, Acted::Completed(_));
+                let ends = match event {
+                    Event::Laid { ok, .. } => !ok,
+                    Event::Installed { ended, .. } | Event::Applied { ended, .. } => !passed(ended),
+                    Event::Verified { .. } => true,
+                    _ => false,
+                };
+                let owed = (b.due(t, b.deadlines.1) || ends) && !taken("close");
+                to.is_none() && at + 1 == added.len() && owed && a.unsettled(standing + 1, false)
             }
             _ => false,
         };
@@ -434,9 +445,10 @@ fn close_order(b: &Duty, (event, _): (&Event, SystemTime), a: &Duty) -> Result<(
     }
     let own = |at: usize| {
         let end = ending(event);
+        let by = |e: &Value| end.is_some_and(|(kind, n)| e["kind"] == kind && e["number"] == n);
         under
             .get(at)
-            .is_some_and(|e| end.is_some_and(|(_, n)| e["number"] == n))
+            .is_some_and(|e| by(e) && e["outcome"] != "open")
     };
     let ended = own(0) && under[0]["outcome"] != "completed" || own(1);
     if b.state == State::Closing && a.state == State::Closed && !ended {
@@ -491,7 +503,8 @@ fn record_half(b: &Duty, _: (&Event, SystemTime), a: &Duty) -> Result<(), &'stat
 /// record's version, but the install of a version the same step superseded. An instruction the
 /// step adds is the end of a laying that started while its version was held (docs/DECISIONS.md):
 /// the step is that laying's end, which `open` named ahead of the step, or which a step of its
-/// task stopped naming by taking the next version, counting an answer or fixing the result.
+/// task stopped naming by taking the next version, counting its holder's answer or fixing the
+/// result.
 fn may_start(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'static str> {
     let kinds: &[&str] = match a.state {
         State::Held => &["lay", "apply", "verify"],
@@ -529,7 +542,12 @@ fn may_start(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
         }
     }
     let now = rfc3339(t);
-    let counted = |answer: &Value| answer["verdict"] == "counted" && answer["at"] == now;
+    let counted = |answer: &Value, to: &Value| {
+        answer["verdict"] == "counted" && answer["at"] == now && answer["name"] == *to
+    };
+    // A result fixed by an earlier step of the task leaves an entry at the task's moment.
+    let at_now = |field: &str, key: &str| list(b.out, field).iter().any(|e| e[key] == now);
+    let stamped = at_now("answers", "at") || at_now("actions", "ended_at");
     for instruction in a.added(b, "instructions") {
         let version = instruction["version"].as_u64().unwrap_or_default();
         let to = &instruction["to"];
@@ -538,8 +556,10 @@ fn may_start(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
         let named = |open: &Value| open["kind"] == "lay" && open["name"] == *to;
         let in_its_task = b.version == version && list(b.out, "open").iter().any(named)
             || a.entry(version + 1)["at"] == now
-            || list(a.out, "answers").iter().any(counted)
-            || a.state == State::Closed;
+            || list(a.out, "answers")
+                .iter()
+                .any(|answer| counted(answer, to))
+            || a.state == State::Closed && (b.state != State::Closed || stamped);
         let laid = own
             && a.entry(version)["holder"] == *to
             && a.installed(version)
@@ -601,7 +621,10 @@ mod steps {
             })
             .collect();
         let open: Vec<Value> = (open.iter())
-            .map(|(kind, name)| json!({ "kind": kind, "name": name }))
+            .map(|(kind, name)| match *kind {
+                "timer" => json!({ "kind": "timer", "deadline": "duty" }),
+                _ => json!({ "kind": kind, "name": name }),
+            })
             .collect();
         let text = r#"{"duty_deadline_seconds": 20, "deadline_seconds": 120}"#;
         json!({ "request": { "text": text }, "accepted_at": when(0), "state": state,
@@ -622,7 +645,8 @@ mod steps {
     }
 
     fn held() -> Value {
-        out("held", &[(ADA, "accepted", 0, None)], &[], &[("lay", ADA)])
+        let open = [("timer", None), ("lay", ADA)];
+        out("held", &[(ADA, "accepted", 0, None)], &[], &open)
     }
 
     fn applying() -> Value {
@@ -812,9 +836,50 @@ mod steps {
             number: 1,
             ended: passed(),
         };
+        let mut unreturned = moving(KAI, "transfer", 5);
+        unreturned["state"] = json!("held");
+        unreturned["versions"][1]["installed_at"] = when(6);
+        let mut reads = moving(KAI, "transfer", 5);
+        reads["actions"] = json!([{ "number": 1, "kind": "install", "version": 2, "outcome": "open" },
+            { "number": 2, "kind": "verify", "version": 2, "outcome": "open" }]);
+        let reading = closing("completed", Some(121), Some(("open", None)));
+        let found = closing("completed", Some(121), Some(("completed", Some("present"))));
+        let mut misread = found.clone();
+        misread["result"] = json!({ "outcome": "failed", "effect": "unread" });
+        let mut rewritten = found.clone();
+        rewritten["actions"][2]["found"] = json!("absent");
+        let mut again = returned();
+        again["instructions"] = json!([{ "to": "ada", "version": 1, "at": when(9) }]);
+        let mut late_laid = replied.clone();
+        late_laid["instructions"] = json!([{ "to": "ada", "version": 1, "at": when(130) }]);
+        let verified = || Event::Verified {
+            number: 3,
+            ended: Read::Unknown(String::new()),
+        };
         let refused = [
             (held(), (transfer(), 5), opens_apply, "statement 1"),
             (held(), (laid_by("kai"), 3), stranger, "statement 1"),
+            (returned(), (laid_by("ada"), 9), again, "statement 1"),
+            (
+                replied.clone(),
+                (laid_by("ada"), 130),
+                late_laid,
+                "statement 1",
+            ),
+            (
+                moving(KAI, "transfer", 5),
+                (due(), 6),
+                unreturned,
+                "statement 2",
+            ),
+            (reading, (verified(), 122), misread, "statement 4"),
+            (
+                found.clone(),
+                (Event::Replied { ok: true }, 123),
+                rewritten,
+                "statement 3",
+            ),
+            (held(), (transfer(), 5), reads, "statement 5"),
             (
                 answered,
                 (Event::Due(Deadline::Duty), 20),
