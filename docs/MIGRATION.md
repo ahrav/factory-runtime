@@ -194,6 +194,9 @@ Ahead of its first look at the path it refuses a `<dir>` spelled with a trailing
 which ends in no name it can create, at status 1 with one line
 (`an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was`, by `checkpoint::staging`,
 for a trailing `/` over a link to nothing and a trailing `/.`; no case runs the command on it).
+It resolves a relative `<dir>` against the working directory once, at its start, and derives every
+later path from that, so its error lines name the resolved path (in `src/checkpoint.rs`,
+`a_destination_is_resolved_against_the_working_directory`).
 The path is the caller's to choose outside the duty's own trees: an export to the duty's result
 path, or below its `assignments` or `runs` trees, stands in the duty's way, and the export does
 not refuse it (no case shows it). It

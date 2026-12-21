@@ -288,6 +288,13 @@ pub fn staging(to: &Path) -> Result<PathBuf, String> {
     Ok(to.with_file_name(staged))
 }
 
+/// `to` resolved against the working directory once, at an export's start, so every later path
+/// is derived from one place; an absolute `to` stays, and the spelling is kept (second round, C15).
+pub fn resolved(to: &Path) -> Result<PathBuf, String> {
+    let here = std::env::current_dir().map_err(|e| format!("the working directory: {e}"))?;
+    Ok(here.join(to))
+}
+
 /// Writes the checkpoint of the record that `read` gives at `to` (the parent's D5), in this
 /// order. It refuses a `to` that stands, whatever it is, and leaves it as it is. It takes the
 /// record by `read`, reads it in, and refuses it outside a safe pause by
@@ -517,6 +524,16 @@ mod tests {
     #[test]
     fn a_copy_gives_another_group_no_more_than_others() {
         assert_eq!([access(0o640, false), access(0o640, true)], [0o600, 0o640]);
+    }
+
+    /// A relative destination is the working directory's, spelled as given, and an absolute one
+    /// stays (second round, C15).
+    #[test]
+    fn a_destination_is_resolved_against_the_working_directory() {
+        let here = std::env::current_dir().unwrap().display().to_string();
+        let given = resolved(Path::new("a/set/.")).unwrap().into_os_string();
+        assert_eq!(given, OsString::from(here + "/a/set/."));
+        assert_eq!(resolved(Path::new("/set")), Ok(PathBuf::from("/set")));
     }
 
     /// The halt of a failed sync behind the rename asks no removal of the staging name the rename

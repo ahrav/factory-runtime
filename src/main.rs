@@ -237,9 +237,10 @@ async fn record_text(client: &Client, id: &str) -> Result<String, String> {
 /// record twice by [`record_text`] on one connection, made at the first read, so that a `to`
 /// that stands is refused ahead of any call of the server. It ends at status 0 with one line that
 /// names `to`, and above it with one line, where nothing new stands at `to` unless the line says
-/// that the set stands there.
+/// that the set stands there. Every path of the export is derived from `to` resolved once, first.
 async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
-    let staging = checkpoint::staging(to)?;
+    let resolved = checkpoint::resolved(to)?;
+    let staging = checkpoint::staging(&resolved)?;
     let mut client = None;
     let read = async || {
         if client.is_none() {
@@ -247,7 +248,7 @@ async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
         }
         record_text(client.as_ref().expect("a connection"), id).await
     };
-    checkpoint::export(to, &staging, read, |_| false).await?;
+    checkpoint::export(&resolved, &staging, read, |_| false).await?;
     println!("request {id}: checkpoint {}", to.display());
     Ok(ExitCode::SUCCESS)
 }
