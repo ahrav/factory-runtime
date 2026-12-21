@@ -136,13 +136,18 @@ and names the holder in one step, so of two transfers that expect the same versi
 taken. It ends at status 0 once the record took the version and its holder, and the same command
 again returns that outcome; at status 1 with the reason in one line where the update refused it:
 another version stands, the duty is closed, the duty is unassigned, `--to` holds the duty already or is no name of a
-request's form; and at status 3 where no outcome came: its call timeout of 15 seconds, a working
-value, passed, or the call ended with another error. The update is then taken when a worker
-returns, unless the server lost it, and the same command again or `record` settles it. Status 0
+request's form; and at status 3 where no outcome came: no connection to the server was made, its
+call timeout of 15 seconds, a working value, passed, or the call ended with another error. A sent
+update is then taken when a worker returns, unless the server lost it, and the same command
+again or `record` settles it. Status 0
 says nothing of the target. The duty's
 deadline hands the duty to the successor by the same step, once, at the first workflow task at or
 behind that deadline, where no answer has counted and the successor does not hold it already;
-both deadlines stay as the acceptance set them through every transfer. `transfer` checks the
+both deadlines stay as the acceptance set them through every transfer. A transfer that expects
+the version the handoff would take, in a task ahead of the duty's deadline, is refused, and that
+refusal stays its outcome: once the handoff made that version stand, the same command returns it
+again, so the way round is a transfer to another name under the standing version, then one from
+that name. `transfer` checks the
 expected version and the name alone and grants no use of the runtime: who may call it is the
 adopting factory's to decide.
 
