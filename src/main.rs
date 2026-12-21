@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use factory_runtime::connection::Target;
 use factory_runtime::update::{FormatError, Outcome, Request, Stage, UpdateResult};
-use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
+use factory_runtime::workflow::{Activities, DashboardUpdate, ACTIVITY_TIMEOUT, TASK_QUEUE};
 use temporalio_client::errors::{WorkflowInteractionError, WorkflowStartError};
 use temporalio_client::grpc::WorkflowService;
 use temporalio_client::{
@@ -132,11 +132,14 @@ async fn worker(apply: &str, verify: &str) -> Result<ExitCode, String> {
             _ = terminate.recv() => {}
             _ = interrupt.recv() => {}
         }
-        // The wait for a running command can last its 60 seconds.
+        // The wait for a running command can last its attempt's limit.
         say(
             io::stderr(),
-            "factory-runtime: the worker stops: it takes no new task and waits for the commands \
-             it runs, each of which it stops at its 60 seconds",
+            &format!(
+                "factory-runtime: the worker stops: it takes no new task and waits for the \
+                 commands it runs, each of which it stops at its {} seconds",
+                ACTIVITY_TIMEOUT.as_secs()
+            ),
         );
     };
     let runtime = Runtime::from_current_tokio(Default::default())
@@ -625,6 +628,15 @@ mod tests {
     use std::cell::Cell;
 
     thread_local!(static RIVAL: Cell<Option<u32>> = const { Cell::new(None) });
+
+    /// The usage names the limit of a run that the worker holds it to. Rejects a usage left at
+    /// its old figure where the limit changes.
+    #[test]
+    fn the_usage_names_the_limit_of_a_run() {
+        let secs = ACTIVITY_TIMEOUT.as_secs();
+        assert!(USAGE.contains(&format!("each run for up to {secs} seconds")));
+        assert!(USAGE.contains(&format!("a run that reaches its {secs} seconds")));
+    }
 
     /// A describe reply with the server's own number `status` for its update, or with no
     /// execution info.

@@ -51,8 +51,9 @@ use activities::{Assignment, Reply};
 pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
 
 /// A working value: how long one attempt of an activity may run. `Activities::apply` and
-/// `Activities::verify` stop their command at it, counted from the command's start.
-const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
+/// `Activities::verify` stop their command at it, counted from the command's start; the
+/// command line names it to its caller.
+pub const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
 /// `assign`, `verify`, and `reply` share this attempt limit.
 const ACTIVITY_ATTEMPTS: u32 = 3;
 const APPLY_ATTEMPTS: u32 = 1;
