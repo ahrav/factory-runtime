@@ -17,6 +17,8 @@ mod support;
 
 #[path = "stack/driver.rs"]
 mod driver;
+#[path = "stack/record.rs"]
+mod record;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -213,6 +215,14 @@ impl Case {
         self.start(&format!("answer-{name}"), &args)
             .wait(until)
             .await
+    }
+
+    /// Runs `record` once for the request `id` into `out` in the case's directory, and returns
+    /// how it ended with the bytes of the file that stands at `out` behind it.
+    async fn record(&self, id: &str, out: &str, until: Instant) -> (ExitStatus, Option<Vec<u8>>) {
+        let args = ["record", "--request", id, "--out", out];
+        let status = self.start("record", &args).wait(until).await;
+        (status, fs::read(self.path(out)).ok())
     }
 
     /// The wait ends when history shows a workflow task completion after the `signals`-th signal,

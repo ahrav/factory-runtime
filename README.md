@@ -47,9 +47,14 @@ cases of a stopped lead, of a reported success over an unchanged target, of no a
 a failed application, of a request that waits for its worker, of a worker that starts behind the
 request's deadline, of a linked `assignments` directory, of a worker stopped over an open
 application, of a request file that the reader refuses, which fails the update ahead of every
-activity, of a result named as the runtime's directory `runs`, which the activities refuse, and
-of an answer that waits with the start; each case runs in a namespace of its own, and the cases
-run side by side.
+activity, of a result named as the runtime's directory `runs`, which the activities refuse, of
+an answer that waits with the start, and of the record read out at three moments; each case runs
+in a namespace of its own, and the cases run side by side.
+
+The example's verifier reads the dashboard once and ends its evidence with the list item
+`- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with
+`- found: present` where it passes or `- found: absent` where no line of the dashboard ends with
+`(request <id>)`; it states no finding for any other reading.
 
 The applier runs once for a request: where it fails, or runs to its 60 seconds, the update
 fails at `application`. Laying an instruction and verifying each have up to 3 attempts of 60
@@ -69,13 +74,90 @@ permissions and at the paths the request names, so its Temporal server admits tr
 alone. The local stack that `./check.sh` starts authenticates no client. The worker and the
 example's scripts act in the directories a request names with the worker's own permissions, so
 those directories are writable by the worker's user and by parties it trusts alone; a
-shared-writable directory is no place for a request, as [docs/TRUST.md](docs/TRUST.md) states. An
-update's files are written to survive a killed process; what a loss of power leaves of the
-evidence a result names and of an instruction's name is outside this increment.
+shared-writable directory is no place for a request, as [docs/TRUST.md](docs/TRUST.md) states.
+
+An update's files are written to survive a killed process. Behind a loss of power the runtime
+holds to the least that `fsync(2)` promises: a file's content is durable once the file was synced,
+and a name once the directory that holds it was synced behind the name's creation, and a sync that
+returned 0 is taken as kept. Four things are kept apart here: that a file is visible; that an
+activity's end acknowledged it to the worker; that the engine's history holds that end; and that
+the file is reachable behind a loss of power under that model. Each end an activity reports stands
+behind the syncs of what it asserts, ahead of the activity's return: a stage's evidence, then each
+directory from its attempt's up to the result's; each directory from `assignments` up to the
+result's, then the laid instruction and its directory; the result and its directory. A stage whose
+command leaves its evidence as a symbolic link fails its attempt ahead of every sync, since the
+walk reaches the link's name alone. The example's verifier syncs the dashboard's content ahead of
+its one read of it. So where every directory on the result's path stood, durable, ahead of the
+update, each file an end names is reachable behind a loss of power under the model.
+
+What is not held: no test cuts power, so the tests show the order of the calls, and the model is
+taken on trust for the host's file system and disk. A write that a loss of power cuts inside one
+call can leave part of its bytes; no end names such a file, since each end comes behind the sync
+that follows the write. A sync that fails fails its attempt with an error that names the path,
+and that failure names no file as its end; it can leave its file visible, with its durability
+unconfirmed, and a later sync of the same file or directory that returns 0, by an equal retry or
+a stage's next attempt, is taken as kept by the model, though Linux does not promise it. The
+stage's own rule decides a further attempt: in a new attempt's directory for a stage, and by the
+equal retry for an instruction or the result. A reply whose attempts all fail ends the update with
+no reply that was acknowledged, and `request` ends above status 0; a result file may stand that no
+end reported. Where the runtime creates a directory at or above the result's, that directory's name
+is durable once an attempt that synced its level has ended with success. It stays open where the
+creating attempt failed or was killed ahead of that walk or at a sync in it, and while a stage
+that created it has not reached its walk: a later attempt finds the directory standing and cannot
+tell, so the files below it, the result among them, can be unreachable behind a loss of power. A
+directory on the result's path that another update of the runtime makes while this one runs, by a
+laying, a stage or a result's writing, is open until that update's walk has ended with success,
+and an update that finds it standing cannot tell; so two requests that share a directory the
+runtime would have to make are covered only where the caller made it, and synced its parent,
+ahead of both. A caller that needs the promise makes the result's directory ahead of the request
+and syncs the parent of each level it made, up to a directory whose name is durable already; no
+update of the runtime syncs the name of a directory that stood ahead of it, so an update that ends
+there does not stand in for that sync, and the name of a directory that stood ahead of the update
+is the caller's.
 
 The live step stays outstanding. A live update needs a dashboard of a running factory as its
 target, an applier and a verifier for that dashboard, and the adopting factory's grant of one live
 target for a pinned release. Until then every result reads `live_adoption` as `pending`.
+
+## The record
+
+    factory-runtime record --request dashboard-update-1 --out record.json
+
+`record` writes the update's record whole at the file `--out` names, as one JSON object of
+`version` 0, while the update runs and after it ends. The record is the workflow's own state in
+Temporal, which a query of the workflow returns as it stands: the command keeps no copy, and
+reading a record changes nothing in the update and grants no use of the runtime. It writes a new
+file beside `--out` and renames it into place, so it replaces a file that stands there and keeps
+that file's access bits and, where the caller may give it, its group; a group it cannot give has
+no more access than others, and neither set-ID bits nor an ACL are carried. It ends at status 0
+once the file stands. A link at `--out` is replaced by a file with its target's bits, and an entry
+that is no regular file is refused. Where the server knows no update of that id it ends above
+status 0 at once; where no worker answers the query within its call timeout of 15 seconds it ends
+above status 0 then; in both cases it writes nothing. A field that holds nothing is left out,
+every time is RFC 3339 in UTC to the millisecond, and every list keeps the order of its events:
+
+- `request`: the accepted request as the runtime carries it, its file's path and text.
+- `accepted_at`: the workflow's start time as the engine recorded it; both deadlines count from
+  it.
+- `state`: `held` while a stage is open, `closed` once the result is fixed.
+- `holder`: who holds the duty: the owner, and the successor from the task of the duty's timer,
+  or from the task of the successor's answer that counted where that task came first.
+- `authority_version`: the duty's authority version, which reads 1 in this increment.
+- `versions`: each version with its holder, its cause (`accepted`) and when the record took it.
+- `successor`: whom the duty's deadline hands the duty to.
+- `target_revision`: the target's revision as the latest verification read it.
+- `open`: what the update waits for: its timers with their due moments, the laying of an
+  instruction with its file, the answer with the holder's name, the application or the
+  verification with the directory of its evidence, and the reply with the result's file.
+- `instructions`: each instruction that stands: to whom, its version, its file and when it was
+  laid. A laying that ends behind an answer that counted in an earlier task, or behind the
+  handoff, is left to run and stands in no entry.
+- `answers`: each answer the update read: the name, when, and `counted`, or `refused` with the
+  reason.
+- `actions`: each application and verification the workflow starts, one activity with the
+  engine's retries inside it: its number, `apply` or `verify`, its holder and version, its start
+  and end, `open`, `completed` or `failed`, its evidence and, on a verification, the revision.
+- `result`: the result as the reply wrote it.
 
 ## What the runtime owns
 
@@ -145,8 +227,13 @@ The prerequisites of `./check.sh`:
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql17-server` and `postgresql17-contrib`).
 - `git`, for the test that the tree holds no Python and the test of the commit hook.
-- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`, `sed`, `grep` and `setsid` (util-linux), and
-  network access to crates.io and to the server's release archive on github.com.
+- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `sync` (GNU coreutils 8.24 or later, the first
+  release whose `sync FILE` syncs the named file and reports its failure; the example's verifier
+  runs it; an older `sync` ignores its operand: a run of a distribution's build of 8.22 on Linux
+  arm64 printed `ignoring all arguments`, called `sync(2)`, a sync of every file system, and no
+  `fsync(2)`, and ended at status 0 for an operand that does not exist as well), `awk`, `sed`,
+  `grep` and `setsid` (util-linux), and network access to crates.io and to the server's release
+  archive on github.com.
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
 runtime and no system service. It reads `TMPDIR` for its scratch directory, a path of the

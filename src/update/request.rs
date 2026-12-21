@@ -10,6 +10,11 @@ use std::{fs, io};
 pub(crate) const ASSIGNMENTS: &str = "assignments";
 /// The directory of the stages' attempts that the runtime lays beside the result.
 pub(crate) const RUNS: &str = "runs";
+/// The name of the application's directory under `runs/<id>/`. The runner numbers each run's
+/// directory under it, `attempt-<n>`, so a retry and a run that is still alive never share one.
+pub(crate) const APPLY: &str = "apply";
+/// The name of the verification's directory under `runs/<id>/`, numbered as the application's.
+pub(crate) const VERIFY: &str = "verify";
 /// The reader refuses `deadline_seconds` values above 100 years of 365 days each.
 const MAX_DEADLINE_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
 const MAX_NAME_BYTES: usize = 200;
@@ -197,7 +202,7 @@ impl Request {
                 ));
             }
         }
-        let beside = resolved(self.result.parent().unwrap_or(Path::new("/")));
+        let beside = resolved(self.beside());
         let result = beside.join(self.result.file_name().unwrap_or_default());
         let target = resolved(&self.target);
         for name in [ASSIGNMENTS, RUNS] {
@@ -264,10 +269,22 @@ impl Request {
         &self.result
     }
 
+    /// The result's directory, in which the runtime lays its two trees.
+    pub(crate) fn beside(&self) -> &Path {
+        self.result.parent().unwrap_or(Path::new("/"))
+    }
+
     /// `runs/<id>` beside the result file groups attempts by stage.
     pub fn runs(&self) -> PathBuf {
-        let beside = self.result.parent().unwrap_or(Path::new("/"));
-        beside.join(RUNS).join(&self.id)
+        self.beside().join(RUNS).join(&self.id)
+    }
+
+    /// `assignments/<name>/<id>.md` beside the result file: the instruction laid for `name`.
+    pub fn instruction(&self, name: &str) -> PathBuf {
+        self.beside()
+            .join(ASSIGNMENTS)
+            .join(name)
+            .join(format!("{}.md", self.id))
     }
 }
 

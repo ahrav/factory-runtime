@@ -1,7 +1,9 @@
 //! The activities of the dashboard update: each touches files or runs a process, outside the
 //! replayed workflow code.
 
+use std::convert::identity;
 use std::fs;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -11,16 +13,12 @@ use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::ApplicationFailure;
 
 use super::ACTIVITY_TIMEOUT;
+use crate::update::record::Reading;
 use crate::update::{
-    applier_instruction, assignment_instruction, publish_once, run, verifier_instruction,
-    FormatError, Outcome, Request, RequestFile, RunError, Stage, UpdateResult, ASSIGNMENTS,
+    applier_instruction, assignment_instruction, deepest_standing, publish_once, run, sync,
+    verifier_instruction, Durable, FormatError, Request, RequestFile, RunError, Stage,
+    UpdateResult, APPLY, VERIFY,
 };
-
-/// The name of the application's directory under `runs/<id>/`. The runner numbers each run's
-/// directory under it, `attempt-<n>`, so a retry and a run that is still alive never share one.
-const APPLY: &str = "apply";
-/// The name of the verification's directory under `runs/<id>/`, numbered as the application's.
-const VERIFY: &str = "verify";
 
 /// The activities, with the two commands the worker runs them on.
 pub struct Activities {
@@ -62,9 +60,9 @@ impl Activities {
                 ApplicationFailure::non_retryable(refused),
             ));
         }
-        let path =
-            owner_directory(directory(request), &input.name)?.join(format!("{}.md", request.id()));
-        Ok(lay(&path, &assignment_instruction(request, &input.name))?)
+        let path = request.instruction(&input.name);
+        owner_directory(&path)?;
+        Ok(lay_instruction(request, &input.name)?)
     }
 
     #[activity]
@@ -74,59 +72,127 @@ impl Activities {
         file: RequestFile,
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(file)?;
-        let dir = stage_directory(&request, APPLY)?;
-        run_stage(&self.apply, &applier_instruction(&request), &dir)
+        let instruction = applier_instruction(&request);
+        run_stage(&self.apply, &request, APPLY, &instruction, identity)
     }
 
+    /// Returns what the verifier's evidence states, which a failure carries as well where the
+    /// evidence is a regular file whose syncs passed.
     #[activity]
     pub fn verify(
         self: Arc<Self>,
         _ctx: ActivityContext,
         file: RequestFile,
-    ) -> Result<PathBuf, ActivityError> {
+    ) -> Result<Reading, ActivityError> {
         let request = admit(file)?;
-        let dir = stage_directory(&request, VERIFY)?;
-        run_stage(&self.verify, &verifier_instruction(&request), &dir)
+        let instruction = verifier_instruction(&request);
+        run_stage(&self.verify, &request, VERIFY, &instruction, reading)
     }
 
     /// Retries with the same `Reply` write the same result to the same path.
     #[activity]
     pub fn reply(_ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
         let request = &admit(reply.file)?;
-        let (outcome, evidence) = match reply.ended {
-            Ok(evidence) => (Outcome::Completed, Some(evidence)),
-            Err((stage, evidence)) => (Outcome::Failed(stage), evidence),
-        };
-        // Assignment failure requires `answered_by` to be `None`.
-        let answered_by = match outcome {
-            Outcome::Failed(Stage::Assignment) => None,
-            _ => reply.answered_by,
-        };
-        let result = UpdateResult {
-            id: request.id().to_owned(),
-            outcome,
-            answered_by,
-            evidence,
-        };
-        if let Some(parent) = request.result().parent() {
-            fs::create_dir_all(parent).map_err(|e| FormatError::io(parent, e))?;
-        }
-        Ok(result.write(request.result())?)
+        let result = UpdateResult::of(request.id(), reply.answered_by, reply.ended);
+        Ok(write_result(request, &result)?)
     }
 }
 
-/// `run_stage` includes the evidence path in application failure details only when
-/// `failure.evidence_written` is true. The command runs for `ACTIVITY_TIMEOUT` at most: the
-/// runner stops it there, so the activity returns and frees its slot of the worker.
-fn run_stage(command: &[String], instruction: &str, dir: &Path) -> Result<PathBuf, ActivityError> {
-    match run(command, instruction, dir, ACTIVITY_TIMEOUT) {
-        Ok(evidence) => Ok(evidence),
+/// Lays the instruction of `name` for `request`. Ahead of the publication it syncs each
+/// directory from `assignments` up to the result's directory, whether or not this call created
+/// it; where the result's directory did not stand at the start, it syncs on up to the deepest
+/// directory that did. The publication then syncs the instruction's content and its directory.
+/// `Ok` means that the instruction was visible and that each of those syncs returned 0 in this
+/// call.
+fn lay_instruction(request: &Request, name: &str) -> Result<(), FormatError> {
+    let stood = deepest_standing(request.beside());
+    let path = request.instruction(name);
+    let owner = path.parent().unwrap_or(Path::new("/"));
+    fs::create_dir_all(owner).map_err(|e| FormatError::io(owner, e))?;
+    let assignments = owner.parent().unwrap_or(owner);
+    sync(Durable::Directories {
+        from: assignments,
+        upto: &stood,
+    })?;
+    lay(&path, &assignment_instruction(request, name))
+}
+
+/// Writes `result` for `request`. Where the result's directory did not stand at the start, it
+/// syncs each level above it up to the deepest directory that did, then publishes; the
+/// publication syncs the result's content and its directory. `Ok` means that the result was
+/// visible and that each of those syncs returned 0 in this call.
+fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatError> {
+    let beside = request.beside();
+    let stood = deepest_standing(beside);
+    fs::create_dir_all(beside).map_err(|e| FormatError::io(beside, e))?;
+    if let Some(above) = beside.parent().filter(|_| stood != beside) {
+        sync(Durable::Directories {
+            from: above,
+            upto: &stood,
+        })?;
+    }
+    result.write(request.result())
+}
+
+/// `run_stage` runs `command` for the stage at `runs/<id>/<stage>` beside the result of
+/// `request`, and returns what `read` makes of the evidence; it includes that in the application
+/// failure's details only when `failure.evidence_written` is true. Wherever the command wrote
+/// evidence, it first syncs the evidence's content and then each directory from the attempt's up
+/// to the result's directory, and on up to the deepest directory that stood when the call began:
+/// a stage's end that names evidence stands behind those syncs. A sync that fails ends the call
+/// with a retryable failure whose message names the path and that carries no evidence. A run
+/// that wrote no evidence, ran to its limit or failed to run syncs nothing. The command runs in
+/// the worker's working directory, and the stage's directory holds the attempt's files. The
+/// limit, `ACTIVITY_TIMEOUT`, bounds the command alone: the runner stops it there. The syncs
+/// behind the command have no bound of their own.
+///
+/// When the evidence path is a symbolic link, `sync_evidence` returns a `FormatError::io` that
+/// names the evidence path.
+fn run_stage<T: Serialize + Send + Sync + 'static>(
+    command: &[String],
+    request: &Request,
+    stage: &str,
+    instruction: &str,
+    read: impl Fn(PathBuf) -> T,
+) -> Result<T, ActivityError> {
+    let dir = stage_directory(request, stage)?;
+    let stood = deepest_standing(request.beside());
+    let sync_evidence = |evidence: &Path| {
+        let entry = fs::symlink_metadata(evidence).map_err(|e| FormatError::io(evidence, e))?;
+        if !entry.is_file() {
+            let problem = "expected a regular file: the syncs reach no name behind a link";
+            let linked = std::io::Error::new(std::io::ErrorKind::InvalidInput, problem);
+            return Err(FormatError::io(evidence, linked));
+        }
+        sync(Durable::File {
+            path: evidence,
+            handle: None,
+        })?;
+        sync(Durable::Directories {
+            from: evidence.parent().unwrap_or(evidence),
+            upto: &stood,
+        })
+    };
+    match run(command, instruction, &dir, ACTIVITY_TIMEOUT) {
+        Ok(evidence) => {
+            sync_evidence(&evidence)?;
+            Ok(read(evidence))
+        }
         Err(RunError::Failed(failure)) => {
-            let evidence = failure.evidence_written.then(|| failure.evidence.clone());
+            if failure.evidence_written {
+                if let Err(error) = sync_evidence(&failure.evidence) {
+                    // The message keeps the run's own failure behind the sync's.
+                    let message = format!("{error}; the run: {}", RunError::Failed(failure));
+                    return Err(ActivityError::application(ApplicationFailure::new(message)));
+                }
+            }
+            let details = failure
+                .evidence_written
+                .then(|| read(failure.evidence.clone()));
             let message = RunError::Failed(failure).to_string();
             Err(ActivityError::application(
                 ApplicationFailure::builder(message)
-                    .maybe_details(evidence)
+                    .maybe_details(details)
                     .build(),
             ))
         }
@@ -134,8 +200,60 @@ fn run_stage(command: &[String], instruction: &str, dir: &Path) -> Result<PathBu
     }
 }
 
-fn directory(request: &Request) -> &Path {
-    request.result().parent().unwrap_or(Path::new("/"))
+/// The most bytes of one line of the evidence that [`reading`] holds at a time: a line longer
+/// than this states no item.
+const ITEM_BYTES: u64 = 256;
+
+/// What the verifier's evidence at `evidence` states: the value of its first list item
+/// `- revision: <value>`, and of its first `- found: <value>` where that is `present` or
+/// `absent`. The first line that begins with an item's name gives that item, and states none
+/// where it is longer than `ITEM_BYTES` bytes or no UTF-8 text. It holds one such line at a
+/// time, so the evidence's size is no bound on the worker's memory, and the value travels in one
+/// payload. Evidence that cannot be read to its end states neither.
+fn reading(evidence: PathBuf) -> Reading {
+    let unread = |evidence| Reading {
+        revision: None,
+        found: None,
+        evidence,
+    };
+    let Ok(file) = fs::File::open(&evidence) else {
+        return unread(evidence);
+    };
+    // Each item as the first line that begins with its name gives it: `Some(None)` where that
+    // line is too long, not UTF-8 text, or, for `found`, of another value.
+    let (mut revision, mut found): (Option<Option<String>>, Option<Option<String>>) = (None, None);
+    let mut lines = BufReader::new(file);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = (&mut lines)
+            .take(ITEM_BYTES + 1)
+            .read_until(b'\n', &mut line);
+        match read {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(_) => return unread(evidence),
+        }
+        let whole = line.len() as u64 <= ITEM_BYTES;
+        if !whole && !line.ends_with(b"\n") && lines.skip_until(b'\n').is_err() {
+            return unread(evidence);
+        }
+        let bytes = match line.strip_suffix(b"\n") {
+            Some(ended) => ended.strip_suffix(b"\r").unwrap_or(ended),
+            None => &line,
+        };
+        let text = std::str::from_utf8(bytes).ok().filter(|_| whole);
+        for (prefix, item) in [("- revision: ", &mut revision), ("- found: ", &mut found)] {
+            if item.is_none() && bytes.starts_with(prefix.as_bytes()) {
+                *item = Some(text.and_then(|t| t.strip_prefix(prefix)).map(str::to_owned));
+            }
+        }
+    }
+    Reading {
+        revision: revision.flatten(),
+        found: found.flatten().filter(|f| f == "present" || f == "absent"),
+        evidence,
+    }
 }
 
 /// Each activity reads the file it is handed by the one reader, [`Request::parse`], then holds
@@ -146,15 +264,14 @@ fn admit(file: RequestFile) -> Result<Request, FormatError> {
     Ok(request)
 }
 
-/// The activity reports a non-retryable failure if `beside/assignments` or
-/// `beside/assignments/<name>` is a link.
-fn owner_directory(beside: &Path, name: &str) -> Result<PathBuf, ActivityError> {
-    let assignments = beside.join(ASSIGNMENTS);
-    let owner = assignments.join(name);
-    for dir in [&assignments, &owner] {
+/// The activity reports a non-retryable failure if the directory of the instruction file
+/// `instruction`, `assignments/<name>`, or the `assignments` directory above it is a link.
+fn owner_directory(instruction: &Path) -> Result<(), ActivityError> {
+    let owner = instruction.parent().unwrap_or(Path::new("/"));
+    for dir in [owner.parent().unwrap_or(owner), owner] {
         refuse_link(dir)?;
     }
-    Ok(owner)
+    Ok(())
 }
 
 /// The activity reports a non-retryable failure if `dir`, read without following a link, is a
@@ -179,13 +296,13 @@ fn stage_directory(request: &Request, stage: &str) -> Result<PathBuf, ActivityEr
 /// `lay` publishes the instruction once, by the result writer's publication: an existing file at
 /// `path` whose bytes match `text.as_bytes()` counts as laid, another entry stays and is refused,
 /// a failed read of a file that stands there is reported by the read's error, and the file and
-/// its directory are synced before `Ok(())`.
+/// its directory are synced before `Ok(())`. The directory of `path` must stand.
 fn lay(path: &Path, text: &str) -> Result<(), FormatError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| FormatError::io(parent, e))?;
-    }
     publish_once(path, text, &|bytes| bytes == text.as_bytes())
 }
+
+#[cfg(test)]
+mod order;
 
 #[cfg(test)]
 mod tests {
@@ -197,14 +314,53 @@ mod tests {
             std::env::temp_dir().join(format!("factory-runtime-owner-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         fs::create_dir(dir.join("elsewhere")).unwrap();
-        assert_eq!(
-            owner_directory(&dir, "ada").unwrap(),
-            dir.join("assignments").join("ada")
-        );
+        let instruction = dir.join("assignments").join("ada").join("update-7.md");
+        owner_directory(&instruction).unwrap();
         std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("assignments")).unwrap();
-        let refused = owner_directory(&dir, "ada").expect_err("a link at assignments");
+        let refused = owner_directory(&instruction).expect_err("a link at assignments");
         assert!(format!("{refused:?}").contains("is a link"), "{refused:?}");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The verifier's items stand behind a line of a mebibyte; a revision whose line is
+    /// `ITEM_BYTES` long with its end is kept, and one a byte longer is not. Rejects a reading
+    /// that copies a revision of any length into the activity's value, which can pass the
+    /// engine's payload limit (panel findings C8, C9), and a bound one byte off.
+    #[test]
+    fn reading_keeps_items_of_a_bounded_length_behind_a_long_line() {
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-reading-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let long = "x".repeat(1 << 20);
+        let path = dir.join("evidence.md");
+        fs::write(
+            &path,
+            format!("# Verification\n\n> {long}\n\n- revision: r1\n- found: present\n"),
+        )
+        .unwrap();
+        let read = reading(path.clone());
+        // The item's name is 12 bytes and the line's end one: 243 more make a line of 256.
+        let [exact, over] = [243, 244].map(|length| {
+            let path = dir.join(format!("revision-{length}.md"));
+            let items = format!("- revision: {}\n- found: absent\n", "r".repeat(length));
+            fs::write(&path, items).unwrap();
+            reading(path)
+        });
+        let first = dir.join("first.md");
+        let items = "- revision: r1\n- found: unknown\n- revision: r2\n- found: present\n";
+        fs::write(&first, format!("- revision: {}\n{items}", "r".repeat(300))).unwrap();
+        let first = reading(first);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(read.revision.as_deref(), Some("r1"));
+        assert_eq!(read.found.as_deref(), Some("present"));
+        assert_eq!(exact.revision, Some("r".repeat(243)));
+        assert_eq!(over.revision, None);
+        assert_eq!(over.found.as_deref(), Some("absent"));
+        assert_eq!(
+            (first.revision, first.found),
+            (None, None),
+            "a later item replaced the first"
+        );
     }
 
     /// A request read from a file in `dir` whose `result` is spelled `result`.
@@ -248,8 +404,11 @@ mod tests {
         let request = request_in(&dir, "sub/../result.json");
         let laid = admit(request.file().clone())
             .map_err(ActivityError::from)
-            .and_then(|_| owner_directory(directory(&request), "ada"))
-            .and_then(|owner| Ok(lay(&owner.join("update-7.md"), "# Assignment\n")?));
+            .and_then(|_| {
+                let path = request.instruction("ada");
+                owner_directory(&path)?;
+                Ok(lay_instruction(&request, "ada")?)
+            });
         let through = dir.join("elsewhere").join("ada").exists();
         let made = dir.join("sub").exists();
         fs::remove_dir_all(&dir).unwrap();
