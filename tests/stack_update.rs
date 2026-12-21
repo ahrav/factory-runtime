@@ -11,7 +11,9 @@
 //! from the request's start by the request's own deadlines; the cases set no time bound of their
 //! own but those that the cases of the stop (`stack/signals.rs`) name, and the made delays are
 //! case 5's, ahead of its worker's start, the second that the applier of case 9 and of the hangup
-//! case takes, in which the signal reaches its worker, and those that the cases of the stop name.
+//! case takes, in which the signal reaches its worker, those that the cases of the stop name, and
+//! the two seconds that each load case gives its read-out's query to reach the server ahead of
+//! its worker's start.
 
 mod common;
 mod support;
@@ -20,6 +22,8 @@ mod support;
 mod address;
 #[path = "stack/driver.rs"]
 mod driver;
+#[path = "stack/load.rs"]
+mod load;
 #[path = "stack/record.rs"]
 mod record;
 #[path = "stack/signals.rs"]
