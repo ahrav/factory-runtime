@@ -18,8 +18,9 @@
 //!
 //! Group 3, the read-out: a record of two keys and three holders, with duties under each of the
 //! four words, reads as a text written by hand; its counts are a tally, written by hand, of the
-//! told summaries, most of them made from real records of a duty. Rejects a count that differs
-//! from the tally, a text that depends on the order of arrival, and a field that holds nothing.
+//! told summaries, most of them made from real records of a duty; `actual` holds each key with
+//! an open duty and no other. Rejects a count that differs from the tally, a text that depends
+//! on the order of arrival, and a field that holds nothing.
 //!
 //! Group 4, what stands, is the duty's own tests, which this file leaves as they are.
 
@@ -217,8 +218,9 @@ fn a_change_that_expects_another_version_or_is_refused_changes_nothing() {
 }
 
 /// Group 1: the earlier limits sent again under the standing version take a higher version, and
-/// `versions` keeps each number with its task's moment. Rejects a rollback that lowers the
-/// version.
+/// so do the standing limits themselves sent again; `versions` keeps each number with its task's
+/// moment. Rejects a rollback that lowers the version, and a change that takes no version where
+/// its limits equal the standing ones.
 #[test]
 fn the_earlier_limits_sent_again_take_a_higher_version() {
     let back = read(&[
@@ -229,7 +231,14 @@ fn the_earlier_limits_sent_again_take_a_higher_version() {
     assert_eq!(back.allocation_version(), 3);
     assert_eq!(back.versions(), &[(1, at(1)), (2, at(2)), (3, at(3))]);
     let limits = (INSTRUCTIONS.to_owned(), standing(3, 2, 600));
-    assert_eq!(limits_of(&back), Some(limits));
+    assert_eq!(limits_of(&back), Some(limits.clone()));
+
+    let again = record::task(back, vec![change(&first(), 3)], at(4));
+    assert_eq!(
+        again.versions(),
+        &[(1, at(1)), (2, at(2)), (3, at(3)), (4, at(4))]
+    );
+    assert_eq!(limits_of(&again), Some(limits));
 }
 
 /// Group 1: a change, taken or refused, leaves every summary as it stood, also a taken one whose
@@ -298,14 +307,15 @@ fn each_order_of_three_tells_leaves_the_greatest_version_then_number() {
 }
 
 /// Group 2: a closed summary drops its duty, also one numbered below the open summary it reads
-/// behind, and leaves every other duty as it stood. Rejects a closed duty counted, and a close
-/// judged by the tells' order.
+/// behind and one of a lower `authority_version`, and leaves every other duty as it stood.
+/// Rejects a closed duty counted, and a close judged by the tells' order, by `number` or by
+/// `authority_version`.
 #[test]
 fn a_closed_summary_drops_its_duty() {
-    let open = told("board-1", 1, 2, Some("ada"), Some(WorkState::Idle));
+    let open = told("board-1", 2, 2, Some("ada"), Some(WorkState::Idle));
     let other = told("board-2", 1, 1, Some("ada"), Some(WorkState::Queued));
-    for number in [3, 1] {
-        let closed = told("board-1", 1, number, Some("ada"), None);
+    for (version, number) in [(2, 3), (2, 1), (1, 3)] {
+        let closed = told("board-1", version, number, Some("ada"), None);
         let record = read(&[tell(&open), tell(&other), tell(&closed)]);
         assert_eq!(duties(&record), vec![other.clone()]);
         let at_once = record::task(Record::default(), vec![tell(&open), tell(&closed)], at(1));
@@ -313,27 +323,34 @@ fn a_closed_summary_drops_its_duty() {
     }
 }
 
-/// Group 2: a task at or behind a duty's `closes_by` drops it with no tell read, and a tell read
-/// in such a task does not stand; one a millisecond ahead of it keeps it. Rejects an overdue duty
-/// counted.
+/// Group 2: a task at or behind a duty's `closes_by` drops it with no tell read and leaves a duty
+/// that closes later as it stood; a tell read in such a task does not stand, and a change read at
+/// such a moment drops the duty beside the version it takes; a task a millisecond ahead of it
+/// keeps it. Rejects an overdue duty counted, one overdue duty that drops another, and a
+/// transition that drops the told duty alone.
 #[test]
 fn a_task_at_a_duty_closes_by_drops_it_with_no_tell() {
     let open = told("board-1", 1, 1, Some("ada"), Some(WorkState::Idle));
-    let held = read(&[tell(&open)]);
+    let later = Summary {
+        closes_by: at(CLOSES + 2),
+        ..told("board-2", 1, 1, Some("lin"), Some(WorkState::Queued))
+    };
+    let held = read(&[tell(&open), tell(&later)]);
     let ahead = at(CLOSES) - Duration::from_millis(1);
     assert_eq!(
         duties(&record::task(held.clone(), vec![], ahead)),
-        vec![open.clone()]
+        [open.clone(), later.clone()]
     );
     for overdue in [at(CLOSES), at(CLOSES + 1)] {
-        assert_eq!(
-            record::task(held.clone(), vec![], overdue),
-            Record::default()
-        );
+        let dropped = record::task(held.clone(), vec![], overdue);
+        assert_eq!(duties(&dropped), vec![later.clone()]);
         let late = record::task(Record::default(), vec![tell(&open)], overdue);
         assert_eq!(late, Record::default());
         let one = record::transition(Record::default(), &tell(&open), overdue);
         assert_eq!(one, Record::default());
+        let changed = record::transition(held.clone(), &change(&first(), 0), overdue);
+        assert_eq!(changed.versions(), &[(1, overdue)]);
+        assert_eq!(duties(&changed), vec![later.clone()]);
     }
 }
 
@@ -410,7 +427,8 @@ type Reads = (&'static str, &'static str, Option<&'static str>, WorkState);
 
 /// The told summaries of group 3, with the key, the holder and the word each reads, as written
 /// by hand: six from real records of the duty, of `reports`, `board`, two of them naming no
-/// holder, and three scripted, of `billing`, `ledger`.
+/// holder, and four scripted, of `billing`, `ledger`. For each two of the four words some
+/// holder's counts under them differ, so a word counted under another shows in the text.
 fn group_3() -> Vec<(Summary, Reads)> {
     let laid = duty::Event::Laid {
         name: "ada".to_owned(),
@@ -473,6 +491,10 @@ fn group_3() -> Vec<(Summary, Reads)> {
             ledger(told("ledger-3", 1, 1, Some("lin"), Some(queued))),
             ("billing", "ledger", Some("lin"), queued),
         ),
+        (
+            ledger(told("ledger-4", 1, 1, Some("noor"), Some(active))),
+            ("billing", "ledger", Some("noor"), active),
+        ),
     ]
 }
 
@@ -525,7 +547,7 @@ const GROUP_3: &str = r#"{
         },
         {
           "holder": "noor",
-          "active": 1,
+          "active": 2,
           "queued": 0,
           "idle": 1,
           "blocked": 0
@@ -566,8 +588,9 @@ const GROUP_3: &str = r#"{
 /// two that name no holder, reads as [`GROUP_3`] byte for byte, beside a closed duty and an
 /// overdue one that it does not count; the tells read in another order, or each in a task of its
 /// own, give the same text, and two read-outs of one record are equal. Rejects a count that is
-/// not the tally, a word marked present rather than counted, an entry for each duty that names
-/// no holder, the limits of an earlier version, and a text that depends on arrival.
+/// not the tally, a word marked present rather than counted, `active` and `idle` counted one
+/// under the other, an entry for each duty that names no holder, the limits of an earlier
+/// version, and a text that depends on arrival.
 #[test]
 fn the_read_out_holds_the_requested_limits_beside_the_tally() {
     let told_3 = group_3();
@@ -614,6 +637,41 @@ fn the_read_out_holds_the_requested_limits_beside_the_tally() {
         record::task(record, vec![event], at(6))
     });
     assert_eq!(apart.read_out(), GROUP_3);
+}
+
+/// Group 3: `actual` holds each key with an open duty and no other. A key that the limits name
+/// with no open duty is left out, a duty of a key that the limits do not name is counted, and
+/// the keys of one scope stand by responsibility, whatever their duties' ids. Rejects `actual`
+/// listed from the limits' keys, a duty left uncounted where its key has no limits, and the keys
+/// of one scope in another order than by responsibility.
+#[test]
+fn actual_holds_each_key_with_an_open_duty_by_scope_then_responsibility() {
+    let limits = file(&[
+        ("reports", "board", 3, 2, 600),
+        ("billing", "ledger", 2, 1, 0),
+    ]);
+    let board = told("board-1", 1, 1, Some("ada"), Some(WorkState::Active));
+    let audit = Summary {
+        responsibility: "audit".to_owned(),
+        ..told("check-1", 1, 1, Some("lin"), Some(WorkState::Idle))
+    };
+    let events = vec![tell(&board), tell(&audit), change(&limits, 0)];
+    let record = record::task(Record::default(), events, at(5));
+    let read: serde_json::Value =
+        serde_json::from_str(&record.read_out()).expect("the read-out is JSON");
+    let actual = serde_json::json!([
+        {
+            "scope": "reports",
+            "responsibility": "audit",
+            "holders": [{"holder": "lin", "active": 0, "queued": 0, "idle": 1, "blocked": 0}],
+        },
+        {
+            "scope": "reports",
+            "responsibility": "board",
+            "holders": [{"holder": "ada", "active": 1, "queued": 0, "idle": 0, "blocked": 0}],
+        },
+    ]);
+    assert_eq!(read["actual"], actual);
 }
 
 /// Group 3: an empty record's text holds `version` and `allocation_version` 0 alone, and a
