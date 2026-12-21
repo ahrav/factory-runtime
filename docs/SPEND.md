@@ -38,7 +38,8 @@ commitment is none of the agent's. An attempt with no clear answer is
 no reservation until the agent reads it in the record, and a reservation that
 bought nothing stays held until the record shows its release, which the
 agent's report asks for. The whole cost of a resource holds its running cost
-over a term that the agent fixes before it provisions the resource; before
+over a term that the agent fixes when it reserves, or, where it spends from a
+balance already reserved, before it provisions the resource; before
 the term ends the agent stops the resource or reserves the next term. The
 agent provisions a resource only with its end fixed at or before the term's
 end, and moves that end later only when it reserves the next term, and then
@@ -46,8 +47,9 @@ to at or before that term's end. A fixed end ends the resource's billable
 use by then even where the run has stopped; a cleanup that the run itself
 plans is none. A cost is posted by one private
 operation on the record that adds it to the total and takes the same amount
-from the reservation it was spent from, once for each cost, so that after an
-unclear reply the posting is read in the record before it is sent again;
+from the reservation it was spent from, once for each cost, under a name
+that the agent's report carries; after an unclear reply the agent reads the
+posting in the record by that name before it sends it again;
 until then the cost stays held.
 The uncommitted balance is the limit less the record's total and less every
 reservation the record holds. This file asks for no approval of each
