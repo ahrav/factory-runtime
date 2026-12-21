@@ -119,19 +119,32 @@ fn names(case: &Case, dir: &str) -> Vec<String> {
     names
 }
 
+/// An applier for a case whose answer counts ahead of the laying's end, where the laying and the
+/// application start together and the reply could end ahead of the laying's look at the result's
+/// path, behind which the laying lays nothing (round 1's C6): it waits up to 20 seconds for an
+/// instruction to stand under `assignments/ada`, then runs `then`. The reply comes behind the
+/// applier's end, so behind the laying's look, which comes ahead of its instruction.
+pub(super) fn laid_first(then: &str) -> String {
+    format!(
+        "#!/bin/sh\nn=0\nuntil ls assignments/ada/*.md >/dev/null 2>&1 || [ $n -ge 200 ]; do\n    \
+         sleep 0.1\n    n=$((n + 1))\ndone\n{then}"
+    )
+}
+
 /// Group 2, critical: two requests of two ids on one result path start with no worker, so both
 /// pass the looks of `request`, and both are answered ahead of the worker's start, so each
 /// update's first task starts its laying and its application together. The link of the hold
 /// decides: exactly one request ends at status 0, the other at 1 with the winner named, and the
 /// result's directory holds one instruction, one id under `runs/`, one result and no hold, with
-/// the change once and one start of the applier. Rejects an application that takes no hold,
+/// the change once and one start of the applier; the applier waits for an instruction to stand
+/// ([`laid_first`]). Rejects an application that takes no hold,
 /// under which the loser, answered ahead of its laying's end, applies its change as well.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn of_two_requests_answered_ahead_of_the_worker_exactly_one_changes_the_target() {
     let (north, south) = ("north-update", "south-update");
-    let mut case =
-        Case::without_worker(Some(&request(north, 20, 60)), Some(COUNTING_APPLIER)).await;
+    let applier = laid_first(COUNTING_APPLIER.trim_start_matches("#!/bin/sh\n"));
+    let mut case = Case::without_worker(Some(&request(north, 20, 60)), Some(&applier)).await;
     case.dir.write("applications.log", "");
     let file = beside(&case, south);
     let (_, deadline) = case.deadlines();

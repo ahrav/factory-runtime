@@ -1289,23 +1289,28 @@ mod tests {
         assert!(!standing, "the reply left its hold");
     }
 
-    /// The order of the result's link and the release: with the result's directory closed to new
-    /// names, a reply's attempt that ends refused leaves its hold standing, and the attempt behind
-    /// the opening writes the result and removes the hold; behind a reply that ends at once at
-    /// another entry at the result's path, no hold of its own stands. Rejects a release ahead of
-    /// the result's link, which frees the path of an update whose result is still to come.
+    /// The order of the result's link and the release: a reply's attempt whose write fails, at
+    /// the sync of the result's content ahead of its link, which the recorder fails for every
+    /// user, leaves its hold and no result, and the attempt behind it writes the result and
+    /// removes the hold; behind a reply that ends at once at another entry at the result's path,
+    /// no hold of its own stands. Rejects a release ahead of the result's link.
     #[test]
     fn a_reply_frees_its_hold_behind_its_result_and_keeps_it_while_the_write_is_tried_again() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = hold_dir("reply-order");
         let request = request_in(&dir, "result.json");
         hold::take(&request).unwrap();
-        let mode = |bits| fs::set_permissions(&dir, fs::Permissions::from_mode(bits)).unwrap();
-        mode(0o555);
-        let closed = fs::File::create_new(dir.join("probe")).is_err();
+        recorder::start(None, None);
+        replied(&request, &completed()).unwrap();
+        let beside = Some(request.beside());
+        let staged = recorder::take()
+            .iter()
+            .position(|c| c.held && c.path.parent() == beside);
+        fs::remove_file(request.result()).unwrap();
+        hold::take(&request).unwrap();
+        recorder::start(Some(staged.expect("no sync of the result's content")), None);
         let refused = replied(&request, &completed());
-        let held = Hold::read(&request.hold());
-        mode(0o755);
+        recorder::take();
+        let (held, unlinked) = (Hold::read(&request.hold()), !request.result().exists());
         let opened = replied(&request, &completed()).map_err(|e| format!("{e:?}"));
         let (written, standing) = (request.result().is_file(), request.hold().exists());
         fs::write(request.result(), "another entry\n").unwrap();
@@ -1320,14 +1325,11 @@ mod tests {
             !left,
             "a hold of its own stands behind an end at another entry"
         );
-        if !closed {
-            eprintln!("the directory takes a name under mode 555 here: case passed over");
-            return;
-        }
         assert!(
-            handed(refused.expect_err("a closed directory")).0,
+            handed(refused.expect_err("a failed sync of the result")).0,
             "not tried again"
         );
+        assert!(unlinked, "a result stands behind its failed sync");
         assert_eq!(
             held,
             Hold::Of("update-7".into()),
