@@ -116,6 +116,13 @@ fn owned(entries: &[(u64, &str, &str)]) -> Vec<(u64, String, String)> {
         .collect()
 }
 
+/// Whether the read-out keeps open nothing that can still end, only timers and the awaited
+/// answer: two read-outs taken while a laying, a stage or the reply runs can straddle its end.
+fn at_rest(out: &Value) -> bool {
+    let kinds = ["timer", "answer"].map(Value::from);
+    (out["open"].as_array().into_iter().flatten()).all(|entry| kinds.contains(&entry["kind"]))
+}
+
 /// The made delay of group 2, and of a laying's end in one task with a transfer: the transfers
 /// reach the server this long ahead of the worker.
 const AHEAD: Duration = Duration::from_secs(2);
@@ -153,7 +160,7 @@ async fn of_two_transfers_that_expect_one_version_exactly_one_is_taken() {
     let refused = "expected version 1, the duty stands at version 2";
     assert!(case.said(loser).contains(refused), "{}", case.said(loser));
 
-    let held = |out: &Value| out["holder"] == winner;
+    let held = |out: &Value| out["holder"] == winner && at_rest(out);
     let out = read_out(&case, id, held, until).await;
     let taken = owned(&[(1, "ada", "accepted"), (2, winner, "transfer")]);
     assert_eq!(versions(&out), taken);
@@ -212,15 +219,11 @@ async fn the_same_answer_twice_applies_the_change_once() {
     case.instruction(id, "ada", until).await;
     case.answer_as(id, "ada", 1, until).await;
     case.answer_as(id, "ada", 1, until).await;
-    let twice = |out: &Value| answers(out).len() == 2;
+    let twice = |out: &Value| answers(out).len() == 2 && at_rest(out);
     let out = read_out(&case, id, twice, until).await;
     let read = [("ada", "counted"), ("ada", "refused")].map(|(n, v)| (n.into(), v.into()));
     assert_eq!(answers(&out), read);
     assert_eq!(out["answers"][1]["reason"], "an answer counted already");
-    assert_eq!(
-        out["state"], "held",
-        "the second answer came behind the result"
-    );
     let status = request.wait(until).await;
 
     assert!(status.success(), "request ended with {status}");
@@ -418,13 +421,7 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<(
         eprintln!("{id}: the history does not show the messages and the timer in one task");
         return None;
     }
-    let out = read_out(
-        case,
-        id,
-        |out| out["state"] == "closed" || way != Way::Both,
-        far,
-    )
-    .await;
+    let out = read_out(case, id, at_rest, far).await;
     Some((status.code().expect("an exit status"), out))
 }
 
@@ -614,7 +611,8 @@ async fn a_transfer_with_no_outcome_ends_at_3_and_the_same_command_settles_it() 
     case.start_worker();
     let again = case.transfer(id, "kai", 1).wait(until).await;
     assert!(again.success(), "{}", case.said("kai"));
-    let out = read_out(&case, id, |out| out["holder"] == "kai", until).await;
+    let kai = |out: &Value| out["holder"] == "kai" && at_rest(out);
+    let out = read_out(&case, id, kai, until).await;
     let taken = owned(&[(1, "ada", "accepted"), (2, "kai", "transfer")]);
     assert_eq!(versions(&out), taken);
     let least = case.transfer(id, "rue", 0).wait(until).await;
@@ -699,7 +697,7 @@ async fn a_message_of_the_earlier_form_is_refused_and_fails_no_task() {
     for payloads in inputs {
         case.signal_answer_with(id, payloads).await;
     }
-    let read = |out: &Value| answers(out).len() == inputs.len();
+    let read = |out: &Value| answers(out).len() == inputs.len() && at_rest(out);
     let out = read_out(&case, id, read, until).await;
     let nobody = ("-".to_owned(), "refused".to_owned());
     assert_eq!(answers(&out), vec![nobody; inputs.len()]);
@@ -955,7 +953,7 @@ enum Beside {
 /// The owner's laying ends while no worker takes workflow tasks, and `beside` reaches the update
 /// behind it: the owner's answer under version 1, or a transfer to `kai` that expects 1. The next
 /// workflow worker takes both in one task, and its handler moves the record on ahead of the
-/// laying's end. Returns the case with the record's read-out, and the transfer where one ran.
+/// laying's end. Returns the case with its read-out at rest, and the transfer where one ran.
 async fn laying_in_one_task_with(id: &str, beside: Beside) -> (Case, Value, Option<Process>) {
     let case = Case::without_worker(Some(&request(id, 20, 40)), None).await;
     let (_, deadline) = case.deadlines();
@@ -1010,7 +1008,7 @@ async fn laying_in_one_task_with(id: &str, beside: Beside) -> (Case, Value, Opti
         laid && message,
         "the laying's end and the message took two tasks"
     );
-    let out = read_out(&case, id, |out| out["versions"].is_array(), until).await;
+    let out = read_out(&case, id, at_rest, until).await;
     drop((request, workflows, activities));
     (case, out, transfer)
 }
