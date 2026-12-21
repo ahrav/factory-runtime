@@ -326,6 +326,18 @@ async fn three_resolutions_lost_in_turn_leave_the_update_to_the_next_worker() {
     lost_resolutions("address-lost-thrice", (40, 60), 3).await;
 }
 
+/// Four attempts of the resolution lost in turn (issue 120), the fourth taken near 18 seconds
+/// behind the acceptance, and the worker with the file polls from then: a fifth attempt reaches
+/// it ahead of the request's deadline of 34 seconds. Rejects a spacing of the resolution's tries
+/// that doubles, under which the fourth attempt is taken 22 seconds behind the acceptance and the
+/// engine ends the resolution 27 seconds behind it, where the next interval of 8 seconds would
+/// pass the request's deadline, so no attempt reaches the worker.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn four_resolutions_lost_in_turn_leave_the_update_to_the_next_worker_inside_the_deadline() {
+    lost_resolutions("address-lost-four", (33, 34), 4).await;
+}
+
 /// Takes `lost` attempts of `resolve` in turn and leaves each, as a lost worker, then starts the
 /// worker with the file; the file's holder's instruction is laid and the holder's answer counts.
 async fn lost_resolutions(id: &str, (duty, deadline): (u64, u64), lost: usize) {
