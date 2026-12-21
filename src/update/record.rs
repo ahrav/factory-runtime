@@ -693,8 +693,9 @@ impl Record {
         // returned, none behind the request's deadline, naming that version, or none where it is
         // the first its name holds. A later one counts only behind a version that gave the stage
         // back to the assignment, so the versions they count under rise; and the duty's deadline
-        // hands the duty over ahead of each one at or behind that deadline, and ahead of one
-        // that no transfer between them gave back to the assignment.
+        // hands the duty over ahead of each one behind that deadline's millisecond, which can
+        // hold an answer ahead of the deadline, and ahead of one that no transfer between them
+        // gave back to the assignment.
         let first_held = |name: &str| record.versions.iter().find(|v| v.holder == name);
         // The version an answer counts under: the one it names, or the first its name held.
         let effective = |answer: &Answer| {
@@ -713,7 +714,7 @@ impl Record {
         let late = |answer: &Answer| {
             handed_at.is_some_and(|v| {
                 let ahead = effective(answer).is_some_and(|counted| counted < v.version);
-                ahead && (duty <= answer.at.0 || effective(answer) == Some(v.version - 1))
+                ahead && (duty < answer.at.0 || effective(answer) == Some(v.version - 1))
             })
         };
         let rising = counted

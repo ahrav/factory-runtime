@@ -72,10 +72,11 @@ holds each entry to the others, and refuses a text by the field where one does n
   where it is the first its name holds, and none behind the request's deadline; a later counted
   answer stands under a later version than the one before, since only a further version gives
   the stage back to the assignment; and the duty's deadline's handoff stands ahead of each one
-  at or behind that deadline, and ahead of one that no transfer between them gave back to the
-  assignment
+  behind that deadline's millisecond, which can hold an answer ahead of the deadline, and ahead
+  of one that no transfer between them gave back to the assignment
   (`a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`,
-  `an_install_and_its_return_are_held_to_the_versions_and_to_what_they_admit`).
+  `an_install_and_its_return_are_held_to_the_versions_and_to_what_they_admit`,
+  `an_answer_and_its_reset_inside_the_duty_deadlines_millisecond_read_in`).
 - `actions`: each entry's `number` is its place; each later version has one install, at its
   step and in its holder's name; an application stands where an answer counted, at that
   answer's moment and in its name, and a counted answer has one, so a duty closed over an

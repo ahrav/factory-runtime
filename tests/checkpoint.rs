@@ -2411,3 +2411,49 @@ fn each_kind_of_issue_29s_entries_reads_in_as_its_history_writes_it() {
     assert_eq!(read.result(), Some(&Err((Stage::Application, None))));
     assert_eq!(read.answered_by(), Some("ada"));
 }
+
+/// The read of the last merge, finding 1: an answer counted ahead of the duty's deadline inside
+/// the millisecond that the deadline falls in reads in. Accepted at 0.0009 s, so the duty is due
+/// at 20.0009 s: the owner's answer counts under version 1 at 20.0002 s and a transfer to `kai`
+/// in that task gives the stage back to the assignment; a task at 20.0009 s hands `kai`'s
+/// assignment to the successor under version 3. On disk the acceptance reads 0 s and the
+/// answer, the transfer and the handoff each 20 s. Rejects a read-in that calls an answer of the
+/// deadline's displayed millisecond late.
+#[test]
+fn an_answer_and_its_reset_inside_the_duty_deadlines_millisecond_read_in() {
+    let request = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let base = moment("2026-01-01T00:00:00.000Z");
+    let micros = |n: u64| base + std::time::Duration::from_micros(n);
+    let start = Record::accept(request.request().clone(), micros(900));
+    let laid = Event::Laid {
+        name: "ada".to_owned(),
+        version: 1,
+        ok: true,
+    };
+    let answered = vec![
+        Event::answer_of(br#"{"name": "ada"}"#),
+        Event::Transfer {
+            to: "kai".to_owned(),
+            expect: 1,
+        },
+    ];
+    let record = record::task(start, vec![laid], micros(1_000_000));
+    let record = record::task(record, answered, micros(20_000_200));
+    let due = vec![Event::Due(record::Deadline::Duty)];
+    let handed = record::task(record, due, micros(20_000_900));
+    let text = handed.read_out();
+    let at = |at: &str| format!("\"at\": \"2026-01-01T00:00:{at}Z\"");
+    let third = "\"version\": 3,\n      \"holder\": \"lin\",\n      \"cause\": \"deadline\"";
+    for stated in [
+        "\"accepted_at\": \"2026-01-01T00:00:00.000Z\"".to_owned(),
+        format!("{},\n      \"verdict\": \"counted\"", at("20.000")),
+        format!("\"cause\": \"transfer\",\n      {}", at("20.000")),
+        format!("{third},\n      {}", at("20.000")),
+    ] {
+        assert!(text.contains(&stated), "{stated}\n{text}");
+    }
+    let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    assert_eq!(read.read_out(), text);
+    assert_eq!((read.holder(), read.version()), (Some("lin"), 3));
+    assert_eq!(read.stage(), Some(Stage::Assignment));
+}
