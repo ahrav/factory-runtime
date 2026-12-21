@@ -88,6 +88,7 @@ fn times(update: &Update, queue_ms: u64, latency_ms: u64) -> Times {
     Times {
         accepted,
         tasks: vec![accepted + ms(queue_ms), accepted + ms(latency_ms - 1)],
+        completed_tasks: vec![accepted + ms(queue_ms), accepted + ms(latency_ms - 1)],
         replied: Some(written(update)),
     }
 }
@@ -193,6 +194,7 @@ fn faulted(outcome: Option<Outcome>, held: usize) -> Fault {
         update.times = Some(Times {
             accepted: now,
             tasks: vec![now],
+            completed_tasks: vec![now],
             replied: Some(now),
         });
     }
@@ -303,6 +305,7 @@ fn a_recovery_reads_its_times_from_the_kill_and_needs_its_open_updates_completed
     done.times = Some(Times {
         accepted: kill - s(2),
         tasks: vec![kill - s(1), kill + s(2)],
+        completed_tasks: vec![kill - s(1), kill + s(2)],
         replied: Some(written(&done)),
     });
     let mut later = update(&dir, "u-2", Some(Outcome::Completed), 1);
@@ -310,6 +313,7 @@ fn a_recovery_reads_its_times_from_the_kill_and_needs_its_open_updates_completed
     later.times = Some(Times {
         accepted: kill - s(1),
         tasks: vec![kill + s(3)],
+        completed_tasks: vec![kill + s(3)],
         replied: Some(written(&later)),
     });
     let mut failed = update(&dir, "u-3", Some(Outcome::Failed(Stage::Application)), 0);
@@ -321,6 +325,7 @@ fn a_recovery_reads_its_times_from_the_kill_and_needs_its_open_updates_completed
     closed.times = Some(Times {
         accepted: kill - s(3),
         tasks: vec![kill - s(2), kill + s(1)],
+        completed_tasks: vec![kill - s(2), kill + s(1)],
         replied: Some(kill - s(1)),
     });
     let window = Window {
@@ -481,6 +486,7 @@ fn a_start_accepted_past_the_bound_behind_its_moment_makes_the_run_invalid() {
                 one.times = Some(Times {
                     accepted,
                     tasks: vec![accepted],
+                    completed_tasks: vec![accepted],
                     replied: Some(accepted),
                 });
                 one
@@ -1494,6 +1500,95 @@ fn an_updates_times_are_read_from_its_history_as_the_stack_records_it() {
     let cut = drive::times(&events[..30]).expect("the times of a history cut");
     assert_eq!(cut.replied, None);
     assert_eq!(drive::times(&events[1..]), None);
+}
+
+/// A recovery's first task is the first task behind the kill that a worker completed, as its
+/// update's history names it by its start's id. An update open at the kill has a task started
+/// 1 s behind it that timed out, as one the server handed to the killed worker's poll ahead of
+/// its drop does, and one started 2 s behind it that a worker completed: they give 2 s. The
+/// same history with the completed task taken out holds no task behind the kill that a worker
+/// completed, and is refused. Rejects a first task read over every task started, which reads
+/// 1 s and gives the second history a figure.
+#[test]
+fn a_recoverys_first_task_is_the_first_behind_the_kill_that_a_worker_completed() {
+    use temporalio_common::protos::temporal::api::common::v1::ActivityType;
+    use temporalio_common::protos::temporal::api::enums::v1::EventType::{self, *};
+    use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
+    use temporalio_common::protos::temporal::api::history::v1::*;
+    let dir = TempDir::new();
+    let open = update(&dir, "u-1", Some(Outcome::Completed), 1);
+    let s = Duration::from_secs;
+    // The history's first moment, a second ahead of the kill; its result appears 4 s behind.
+    let base = written(&open) - s(4);
+    let kill = base + s(1);
+    let reply =
+        Attributes::ActivityTaskScheduledEventAttributes(ActivityTaskScheduledEventAttributes {
+            activity_type: Some(ActivityType {
+                name: "Activities::reply".into(),
+            }),
+            ..Default::default()
+        });
+    let replied =
+        Attributes::ActivityTaskCompletedEventAttributes(ActivityTaskCompletedEventAttributes {
+            scheduled_event_id: 6,
+            ..Default::default()
+        });
+    let task_done =
+        Attributes::WorkflowTaskCompletedEventAttributes(WorkflowTaskCompletedEventAttributes {
+            started_event_id: 4,
+            ..Default::default()
+        });
+    // Each event's type, its moment in ms behind the first, and its attributes; its id is its
+    // place, from 1.
+    let recorded: [(EventType, u64, Option<Attributes>); 7] = [
+        (WorkflowExecutionStarted, 0, None),
+        (WorkflowTaskStarted, 2_000, None),
+        (WorkflowTaskTimedOut, 2_500, None),
+        (WorkflowTaskStarted, 3_000, None),
+        (WorkflowTaskCompleted, 3_100, Some(task_done)),
+        (ActivityTaskScheduled, 3_100, Some(reply)),
+        (ActivityTaskCompleted, 4_000, Some(replied)),
+    ];
+    let events: Vec<HistoryEvent> = (1..)
+        .zip(recorded)
+        .map(|(event_id, (kind, ms, attributes))| HistoryEvent {
+            event_id,
+            event_time: Some((base + Duration::from_millis(ms)).into()),
+            event_type: kind as i32,
+            attributes,
+            ..Default::default()
+        })
+        .collect();
+    let run = |events: &[HistoryEvent]| {
+        let mut open = open.clone();
+        open.times = drive::times(events);
+        let window = Window {
+            start: kill - s(10),
+            end: kill,
+        };
+        line(&Run {
+            parameters: json!({}),
+            kind: Kind::Recovery {
+                window,
+                kill,
+                open: vec![0],
+            },
+            updates: vec![open],
+            figures: Map::new(),
+        })
+    };
+    let read = run(&events).expect("a recovery with a task completed behind the kill");
+    let read: Value = serde_json::from_str(&read).expect("the line is JSON");
+    assert_eq!(read["figures"]["recovery_first_task_s"], 2.0);
+    let timed_out: Vec<HistoryEvent> = (events.iter())
+        .filter(|event| ![4, 5].contains(&event.event_id))
+        .cloned()
+        .collect();
+    let fault = run(&timed_out).expect_err("no task behind the kill completed");
+    assert_eq!(
+        fault.0,
+        "no workflow task started behind the kill was completed"
+    );
 }
 
 /// An update's request is the example's with its id, its deadlines moved, and its target and

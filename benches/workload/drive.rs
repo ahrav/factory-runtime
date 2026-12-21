@@ -926,16 +926,28 @@ pub fn ended_by_kill(status: ExitStatus) -> bool {
     status.signal() == Some(rustix::process::Signal::KILL.as_raw())
 }
 
-/// An update's times from its history: its acceptance, its workflow tasks and its reply.
+/// An update's times from its history: its acceptance, its workflow tasks, those of them a
+/// worker completed, and its reply.
 pub fn times(events: &[HistoryEvent]) -> Option<Times> {
     let of = |kind| {
         events
             .iter()
             .filter(move |event| event.event_type() == kind)
     };
+    let done: Vec<i64> = (events.iter())
+        .filter_map(|event| match &event.attributes {
+            Some(Attributes::WorkflowTaskCompletedEventAttributes(d)) => Some(d.started_event_id),
+            _ => None,
+        })
+        .collect();
+    let completed_tasks = of(EventType::WorkflowTaskStarted)
+        .filter(|event| done.contains(&event.event_id))
+        .filter_map(at)
+        .collect();
     Some(Times {
         accepted: of(EventType::WorkflowExecutionStarted).find_map(at)?,
         tasks: of(EventType::WorkflowTaskStarted).filter_map(at).collect(),
+        completed_tasks,
         replied: completed(events, ActivityDefinition::name(&Activities::reply)),
     })
 }

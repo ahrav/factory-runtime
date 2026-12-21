@@ -85,9 +85,13 @@ or sets another.
   its instruction's with no answer sent, so every update open at the kill is open in its
   assignment and no activity is open on the worker; then the worker is killed by its process
   id, the next one starts at once, and the owner answers again. The run reads the times from
-  the kill to the first workflow task started behind it and to the last result of the updates
-  open at the kill, each of which must end `completed` with its line once. The report states
-  how many stood open, and a run with none open is invalid. So is a run whose worker had ended
+  the kill to the first workflow task started behind it that a worker completed, as the
+  update's history names it by its start, and to the last result of the updates open at the
+  kill, each of which must end `completed` with its line once. A task the server handed to the
+  killed worker's poll in the moment ahead of the poll's drop is stamped behind the kill and
+  times out, so it does not count, and a run with no task behind the kill that a worker
+  completed is invalid. The report states how many stood open, and a run with none open is
+  invalid. So is a run whose worker had ended
   ahead of its kill, or ended by another cause than the kill, and one in which the history of
   any update, one with its reply or its result as well, shows an activity open at the kill: a
   retried activity counts open until the start-to-close timeout behind its last attempt's
@@ -194,7 +198,8 @@ reference workload on a host of 16 cores, as working values.
 - Peak memory: 64 MiB for the worker, 1,024 MiB for the server, 512 MiB for the database.
 - CPU time over the idle window of 60 seconds: 0.1 s for the worker, 2 s for the server, 0.5 s
   for the database.
-- Recovery: 15 seconds to the first workflow task behind the kill, 20 seconds to the last result.
+- Recovery: 15 seconds to the first workflow task behind the kill that a worker completed, 20
+  seconds to the last result.
 
 ## The ladder
 

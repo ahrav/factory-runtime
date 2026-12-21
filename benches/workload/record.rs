@@ -30,6 +30,10 @@ pub struct Times {
     pub accepted: SystemTime,
     /// Every workflow task started, in order.
     pub tasks: Vec<SystemTime>,
+    /// The starts of the workflow tasks that a worker completed, those a `WorkflowTaskCompleted`
+    /// event names, in order: a task the server handed to a poll that no worker answers, as the
+    /// killed worker's last, times out and is left out.
+    pub completed_tasks: Vec<SystemTime>,
     /// The completion of the reply, the activity that writes the result file.
     pub replied: Option<SystemTime>,
 }
@@ -99,7 +103,7 @@ struct Read<'a> {
     first_task: SystemTime,
     replied: SystemTime,
     appeared: SystemTime,
-    tasks: &'a [SystemTime],
+    completed_tasks: &'a [SystemTime],
 }
 
 /// How each update ended, by the files: every update started has its one result, naming its
@@ -190,7 +194,7 @@ pub fn line(run: &Run) -> Result<String, Fault> {
                 first_task: t.tasks.first().copied()?,
                 replied: t.replied?,
                 appeared: SystemTime::UNIX_EPOCH,
-                tasks: &t.tasks,
+                completed_tasks: &t.completed_tasks,
             })
         });
         let no_reply = || Fault(format!("update {id}: no reply in its history"));
@@ -279,14 +283,18 @@ pub fn line(run: &Run) -> Result<String, Fault> {
                     return Err(Fault(fault));
                 }
             }
-            // The first task behind the kill is one of an update open at it, which only the
-            // next worker can take: its signal goes once that worker runs.
+            // The first task behind the kill that a worker completed is one of an update open
+            // at it, which only the next worker can take: its signal goes once that worker runs.
+            // A task stamped behind the kill can be the killed worker's, handed to its poll in
+            // the moment ahead of the poll's drop, and timed out; it counts for no recovery.
             let first = open
                 .iter()
-                .flat_map(|&at| read[at].tasks.iter().copied())
+                .flat_map(|&at| read[at].completed_tasks.iter().copied())
                 .filter(|task| task > kill)
                 .min()
-                .ok_or_else(|| Fault("no workflow task started behind the kill".into()))?;
+                .ok_or_else(|| {
+                    Fault("no workflow task started behind the kill was completed".into())
+                })?;
             let last = open.iter().max_by_key(|&&at| read[at].appeared);
             let last = last.map_or(0, |&at| at);
             figures.insert("verified_per_second".into(), verified(window)?);
