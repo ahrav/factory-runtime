@@ -377,9 +377,11 @@ const OTHER_RESULT: &str = r#"{"version": 0, "id": "another-update", "outcome": 
 
 /// Group 5, an end no retry cures, at the reply: behind the request's start, which found no
 /// result, the case lays another request's result at the path. The reply ends at once and
-/// leaves it as it stands, and `request` ends at status 1 and names that request's id. Rejects
+/// leaves it as it stands, and `request` ends at status 1 and names that request's id; the update
+/// fails marked as one that no retry runs again, with the reply's failure as its cause. Rejects
 /// the other id's result tried again, behind which the reply rides out the request's deadline
-/// and the case's wait for `request` ends at that deadline.
+/// and the case's wait for `request` ends at that deadline, and an update failed as the reply's
+/// failure, which a caller's retry policy runs again whole (the later round).
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn another_requests_result_at_the_path_ends_the_reply_at_once() {
@@ -407,6 +409,27 @@ async fn another_requests_result_at_the_path_ends_the_reply_at_once() {
         OTHER_RESULT
     );
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Failed);
+    let failure = history(&case, id)
+        .await
+        .into_iter()
+        .find_map(|event| match event.attributes {
+            Some(Attributes::WorkflowExecutionFailedEventAttributes(failed)) => failed.failure,
+            _ => None,
+        });
+    let failure = failure.expect("the history holds the failure");
+    let flag = match &failure.failure_info {
+        Some(FailureInfo::ApplicationFailureInfo(info)) => Some(info.non_retryable),
+        _ => None,
+    };
+    assert_eq!(flag, Some(true), "{failure:?}");
+    let cause = failure
+        .cause
+        .as_ref()
+        .and_then(|cause| cause.failure_info.as_ref());
+    assert!(
+        matches!(cause, Some(FailureInfo::ActivityFailureInfo(_))),
+        "{failure:?}"
+    );
 }
 
 /// Group 5, an end no retry cures, at a laying: behind the request's start, with no worker yet,

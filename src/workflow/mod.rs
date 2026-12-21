@@ -395,7 +395,8 @@ async fn next_task(
 /// Starts `action` at the task's time `at` on the request's `file`, within `bound`, the due moment
 /// that the record which names `action` gives it, and returns its end as the
 /// record's event. An activity that ended for good ends as failed; the reply's failure stays an
-/// error, which ends the workflow. An activity whose tries the engine ended at its bound hands
+/// error, which ends the workflow, marked as one that no retry runs again where the reply's was,
+/// with the reply's failure as its cause. An activity whose tries the engine ended at its bound hands
 /// the record no end, and neither does one whose bound has come at `at`, which starts nothing, as
 /// a timeout of 0 would read as none: the timer of that bound, which the record names beside it,
 /// ends the stage or the holder's turn.
@@ -474,8 +475,20 @@ fn begin<'a>(
             };
             let replied = ctx.execute_activity(Activities::reply, reply, options_at(ATTEMPT));
             Box::pin(async move {
-                replied.await?;
-                Ok(Event::Replied { ok: true })
+                match replied.await {
+                    // An end that no retry runs again fails the update so, its cause kept.
+                    Err(ActivityExecutionError::Failed(failed))
+                        if failed.retry_state() == RetryState::NonRetryableFailure =>
+                    {
+                        let message = failed.failure().message.clone();
+                        let cause = Box::new(IncomingError::Activity(failed));
+                        let failure = ApplicationFailure::builder(message).non_retryable(true);
+                        Err(failure.cause(cause).build().into())
+                    }
+                    replied => replied
+                        .map(|_| Event::Replied { ok: true })
+                        .map_err(Into::into),
+                }
             })
         }
         Open::Answer => Box::pin(std::future::pending()),
