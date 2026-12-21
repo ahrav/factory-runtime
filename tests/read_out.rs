@@ -18,7 +18,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use factory_runtime::update::record::{self, Event, Reading, Record};
+use factory_runtime::update::record::{self, Acted, Event, Reading, Record};
 use factory_runtime::update::{rfc3339, Request, RequestFile};
 use factory_runtime::workflow::capped;
 
@@ -242,10 +242,19 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
     };
     let course = [
         (
-            Event::Applied(Ok("/updates/runs/form-1/apply/attempt-1/evidence.md".into())),
+            Event::Applied {
+                version: 1,
+                ended: Acted::Completed("/updates/runs/form-1/apply/attempt-1/evidence.md".into()),
+            },
             3000,
         ),
-        (Event::Verified(Ok(read)), 4250),
+        (
+            Event::Verified {
+                version: 1,
+                ended: Ok(read),
+            },
+            4250,
+        ),
         (Event::Replied { ok: true }, 5000),
     ];
     // While the reply is open the read-out is CLOSED with no result, and with the open reply
@@ -258,6 +267,12 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
     assert_eq!(replying.read_out(), format!("{head}\n}}\n"));
     let closed = step(replying, &course[2]);
     assert_eq!(closed.read_out(), CLOSED);
+    // The request a read-out carries reads to the result beside the carried path, with no file
+    // and no working directory read; a read-out that carries no such request is refused.
+    let carried = record::request_of(CLOSED).expect("the read-out carries its request");
+    assert_eq!(carried.result().to_str(), Some("/updates/result.json"));
+    let other = CLOSED.replace("\\\"version\\\": 0", "\\\"version\\\": 1");
+    assert!(record::request_of("{}").is_err() && record::request_of(&other).is_err());
 }
 
 /// Group 4: the request of [`TEXT`] with a change of one `x` and 98,191 quote characters, each

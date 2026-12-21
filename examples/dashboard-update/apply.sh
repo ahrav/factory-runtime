@@ -1,17 +1,36 @@
 #!/bin/sh
-# The example's applier. It reads its instruction, the first word, and appends the line
-# "- <change> (request <id>)" to dashboard.md in the target directory unless a line that ends
-# with "(request <id>)" stands there already, so applying twice changes the target once. It
-# writes its evidence, Markdown, to the second word, and ends at status 0. An instruction that
-# names no request, target or change, a target with no dashboard.md, or a dashboard.md that
-# holds a NUL byte ends it at status 2 with no evidence. It calls no model and reaches no
-# network. A marker immediately before a trailing carriage return matches the
-# "(request <id>)" suffix.
+# The example's applier. It reads its instruction, the first word, and writes its evidence,
+# Markdown, to the second word. The instruction's list items "- request: <id>",
+# "- target: <directory>" and "- authority: <n>" name the request, the target and the authority
+# version, and "- change: <change>" the change; an instruction with no change is an install.
 #
-# An append removes no line that another writer added. Two applications of one request that
-# run at once can each append their line, since the check and the append are two steps (the
-# next milestone puts them under one lock). A kill between the check and the append leaves the
-# dashboard as it was.
+# Beside dashboard.md the target keeps, for each request id, the highest version the applier
+# admitted, in the file <id>.authority (none reads as 0). The applier takes an exclusive flock
+# of dashboard.lock beside them, which the kernel releases once no process of its holder holds
+# the file open, so a killed holder leaves no lock behind. Under that lock it compares the
+# instruction's version with the stored one: a lower one ends it at status 3, with evidence of
+# both versions, and leaves the target and the stored version as they were. Else, for a version
+# above 0, it writes the version anew in a file of its own, renames it onto <id>.authority, and
+# syncs that file and its
+# name in the target directory, a failed write, rename or sync failing the applier; an install
+# then ends at status 0, and an application writes dashboard.md anew with the line
+# "- <change> (request <id>)" unless a line that ends with "(request <id>)"
+# stands there already, so applying twice changes the target once, and ends at status 0. The
+# names dashboard.lock, <id>.authority and those that begin .authority-stage. or
+# .dashboard-stage. in the target
+# directory are the applier's own: no request, result or record's file may take one.
+#
+# An instruction that names no request, target or version, a request id outside ASCII letters,
+# digits, - and _, a version that is no whole number of at most 18 digits, a target with no
+# dashboard.md, or an application over a dashboard.md that holds a NUL byte ends it at status 2
+# with no evidence, and a stored version that is no whole number, a failed read of it or listing
+# of the target, or a listing that names it where its path names none, ends it at status 1 with
+# nothing written. It calls no model and reaches no network. A marker immediately before a
+# trailing carriage return matches the "(request <id>)" suffix.
+#
+# A kill between the store and the rename leaves the dashboard as it was, under the stored
+# version: a reader sees the dashboard whole as it was or whole with the line, and the file's
+# identity changes at each application.
 set -eu
 
 instruction=$1
@@ -25,13 +44,24 @@ field() {
 id=$(field request)
 target=$(field target)
 change=$(field change)
-if [ -z "$id" ] || [ -z "$target" ] || [ -z "$change" ]; then
-    echo "apply.sh: the instruction names no request, target or change" >&2
+authority=$(field authority)
+if [ -z "$id" ] || [ -z "$target" ] || [ -z "$authority" ]; then
+    echo "apply.sh: the instruction names no request, target or version" >&2
     exit 2
 fi
+case $id in *[!A-Za-z0-9_-]*)
+    echo "apply.sh: the request id $id holds a character outside A-Z a-z 0-9 - _" >&2
+    exit 2
+    ;;
+esac
+case $authority in *[!0-9]* | ???????????????????*)
+    echo "apply.sh: the version $authority is no whole number of at most 18 digits" >&2
+    exit 2
+    ;;
+esac
 dashboard=$target/dashboard.md
 # The dashboard is a regular file of the target: one that is a symbolic link is refused, so
-# the append reaches no file that a link names.
+# the rename replaces no link and writes no file that a link names.
 if [ -L "$dashboard" ]; then
     echo "apply.sh: the dashboard at $dashboard is a symbolic link" >&2
     exit 2
@@ -39,6 +69,59 @@ fi
 if [ ! -f "$dashboard" ]; then
     echo "apply.sh: no dashboard at $dashboard" >&2
     exit 2
+fi
+
+# The lock stands from here to the applier's end, held by file descriptor 9.
+exec 9>>"$target/dashboard.lock"
+flock 9
+
+# The stored version is read by its own path where that names an entry, a link that leads nowhere
+# among them. Where it names none, the target's listing, one escaped name a line whatever
+# QUOTING_STYLE holds, must not name it either before the version reads 0 (the second review
+# round, C1). On a target that folds case, two ids that differ by case alone share one stored
+# version, and the applier lowers no stored version.
+store_file=$target/$id.authority
+if [ -e "$store_file" ] || [ -L "$store_file" ]; then
+    stored=$(cat -- "$store_file") || exit 1
+else
+    names=$(LC_ALL=C ls -A -b -- "$target") || exit 1
+    case "
+$names
+" in *"
+$id.authority
+"*)
+        echo "apply.sh: the listing of $target names $id.authority, which its path does not" >&2
+        exit 1
+        ;;
+    esac
+    stored=0
+fi
+case $stored in '' | *[!0-9]* | ???????????????????*)
+    echo "apply.sh: the stored version at $store_file is no whole number: $stored" >&2
+    exit 1
+    ;;
+esac
+if [ "$authority" -lt "$stored" ]; then
+    printf '# Refused\n\nThe target holds a higher version for request %s; it is left as it was.\n\n- stated: %s\n- stored: %s\n' \
+        "$id" "$authority" "$stored" >"$evidence"
+    exit 3
+fi
+if [ "$authority" -gt 0 ]; then
+    # Each admitted run writes the version anew, in a file that mktemp makes for it alone, and
+    # renames that file onto the stored file's own name: the run's syncs cover a write it made,
+    # and no file this run did not make is written or moved. dd writes and syncs the new file
+    # through one descriptor, and ends above 0 where the sync fails.
+    staged=$(mktemp "$target/.authority-stage.XXXXXXXX")
+    trap 'rm -f -- "$staged"' EXIT
+    printf '%s\n' "$authority" | dd of="$staged" conv=fsync status=none
+    mv -fT -- "$staged" "$store_file"
+    trap - EXIT
+    sync "$store_file" "$target"
+fi
+
+if [ -z "$change" ]; then
+    printf '# Install\n\nThe target holds version %s for request %s.\n' "$authority" "$id" >"$evidence"
+    exit 0
 fi
 
 # The shell drops a NUL byte from a command's output, so a dashboard that holds one is refused
@@ -64,18 +147,24 @@ if [ "$held" -gt 0 ]; then
     exit 0
 fi
 
-# A file whose last line has no newline gets one in the same write as the line, so the line
-# stands on its own and no kill of the applier with its children leaves the newline alone. The
-# line reaches dd as data on its input and not as a program's argument, which Linux holds to 32
-# pages; dd gathers its whole input, the newline, the line and its newline, into one block of
-# 256 KiB, larger than the largest line the request's bound admits, and appends it in one write.
+# Under the lock the dashboard is replaced by one rename (the second review round, C3): its
+# bytes and this run's line go through one descriptor into a file that mktemp makes for this run
+# alone, which takes the dashboard's mode, and dd syncs that descriptor; the file is renamed onto
+# the dashboard's name, and the name is synced. A last line with no newline gets one ahead of the
+# line, whatever it holds.
 last=$(tail -c 1 "$dashboard")
 line="- $change $marker"
-if [ -n "$last" ]; then
-    printf '\n%s\n' "$line" | dd of="$dashboard" bs=256K iflag=fullblock oflag=append \
-        conv=notrunc status=none
-else
-    printf '%s\n' "$line" >>"$dashboard"
-fi
+staged=$(mktemp "$target/.dashboard-stage.XXXXXXXX")
+trap 'rm -f -- "$staged"' EXIT
+chmod --reference="$dashboard" -- "$staged"
+{
+    cat -- "$dashboard"
+    if [ -n "$last" ]; then printf '\n'; fi
+    printf '%s\n' "$line"
+    dd if=/dev/null conv=fsync status=none
+} >"$staged"
+mv -fT -- "$staged" "$dashboard"
+trap - EXIT
+sync "$target"
 printf '# Application\n\nAppended this line to the dashboard at `%s`:\n\n> %s\n' \
     "$dashboard" "$line" >"$evidence"
