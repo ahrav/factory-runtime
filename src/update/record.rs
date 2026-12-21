@@ -518,8 +518,7 @@ impl Record {
     /// task that reads that deadline on, whoever holds the duty then, and behind a transfer over
     /// an open application.
     pub fn may_move(&self) -> bool {
-        let held = self.opened.is_some() && self.holder.is_some();
-        held && self.answered_by.is_none() && !self.duty_read
+        self.state() == "held" && self.answered_by.is_none() && !self.duty_read
     }
 
     /// The summary the duty tells the allocation, as its `number`th tell: the request's id and
