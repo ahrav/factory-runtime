@@ -1220,6 +1220,28 @@ mod tests {
         assert_eq!(states, (0..8).map(subset).collect());
     }
 
+    /// Two creates and a staged file made and renamed onto a durable target, with no sync of the
+    /// directory: behind the rename, the tree that keeps both creates and the old target and has
+    /// no staged name stands, while no tree lays both names on the new file; where the staged
+    /// name was durable, no tree loses it alone. Rejects a sampler that turns one choice from
+    /// each end alone, which omits that tree, and one that drops a durable source's name.
+    #[test]
+    fn a_rename_of_an_open_name_leaves_the_tree_without_both() {
+        let (old, made) = ([("d", Some("old"))], [("x", Some("")), ("y", Some(""))]);
+        let after = tree_of(&[("d", Some("new")), made[0], made[1]]);
+        let hand = Hand::new(ROOT).make("x").make("y").make(".s");
+        let hand = hand.write(".s", "new").rename(".s", "d", "0");
+        let states = trees(&hand, &tree_of(&old), &after, None);
+        assert!(states.contains(&tree_of(&[old[0], made[0], made[1]])));
+        let old = Some(b"old".to_vec());
+        assert!(!states.iter().any(|s| s.contains_key(".s") && s["d"] != old));
+        let durable = tree_of(&[("d", Some("old")), (".s", Some("new"))]);
+        let hand = Hand::new(ROOT).make("x").make("y").rename(".s", "d", "0");
+        let states = trees(&hand, &durable, &after, None);
+        let lost = |s: &Tree| !s.contains_key(".s") && s["d"] == old;
+        assert!(!states.iter().any(lost));
+    }
+
     /// A write that another process's lines split is joined and placed where it returned; a
     /// failed call, a call outside the directory, an open that only reads and a copy out of the
     /// directory make no op. Rejects a parser that drops the split write, which leaves `f`
