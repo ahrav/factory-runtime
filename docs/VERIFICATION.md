@@ -254,8 +254,12 @@ or no deadlines in its request, fails the check by the map.
    holds from a move or a close on, and not from the acceptance.
 
 E1 holds with the install between: behind an application of unknown end that a transfer left,
-the next action on the target is the new version's install (statement 5), and the read follows
-its return, which the walk's own rule `read_before_retry` holds at every delivery.
+the next action on the target is the new version's install, and the read stands behind its
+return. Statement 5 admits no action but that install while the version waits, and the walk's
+own rules hold, at every delivery, the one action open on the target to the entry the rules
+open (`hold`). The walk's rule `read_before_retry` holds the other half of E1: behind an
+application of failed or unknown end, a further application comes only behind a read that
+found the change absent.
 
 ### The check
 
