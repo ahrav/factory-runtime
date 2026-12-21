@@ -462,4 +462,5 @@ async fn an_answer_inside_the_duty_counts_across_a_stop_of_the_worker() {
         (Outcome::Completed, Some("ada")),
         "the owner's answer, sent inside the duty, did not count; request ended with {status}"
     );
+    assert!(status.success(), "request ended with {status}");
 }
