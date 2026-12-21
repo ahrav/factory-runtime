@@ -33,7 +33,8 @@ namespace to a second shell; with `FACTORY_RUNTIME_PORT_BASE` unset it reads
 
     export TEMPORAL_ADDRESS=127.0.0.1:17231 TEMPORAL_NAMESPACE=default
 
-In the second shell, saved as a script and run by `sh` from the repository's root, the commands
+and with another base the script's own line of the server takes the printed line's address. In
+the second shell, saved as a script and run by `sh` from the repository's root, the commands
 stop at the first one that fails and stop the worker and `request` on exit:
 
     set -e
@@ -68,9 +69,9 @@ deadlines count from the moment the server accepts the request. One process appl
 another reads the target and verifies it, and `request` ends at status 0 once `result.json` reads
 `completed` with the verifier's evidence, and above status 0 with the failed stage otherwise. The
 result names the failed stage, and the stages leave their files: a failed application or
-verification leaves each run's instruction, output and evidence under `runs/<id>/` beside the
-result, and a failed assignment leaves the laid instructions under `assignments/` and no
-`runs/<id>/`.
+verification leaves each run's instruction and output, and the evidence where the run wrote one,
+under `runs/<id>/` beside the result, and a failed assignment leaves the laid instructions under
+`assignments/` and no `runs/<id>/`.
 
 `./check.sh` runs these commands as its whole-run case, beside cases of a stopped lead, of a
 reported success over an unchanged target, of no answer at all, of a failed application, of a
@@ -78,7 +79,7 @@ request that waits for its worker, of a worker that starts behind the request's 
 linked `assignments` directory, of a worker stopped over an open application, of a request file
 that the reader refuses, which fails the update ahead of every activity, of a result named as the
 runtime's directory `runs`, which the activities refuse, and of an answer that waits with the
-start; each case runs in a namespace of its own, and the cases run side by side. One more case
+start; each case runs in namespaces of its own, and the cases run side by side. One more case
 runs the script above as its text stands, but for the line that names the server and the
 namespace: its first run completes the example, a second run of the same id ends at status 1
 where `request` ends first, and a run whose worker the case ends behind the assignment ends above
@@ -94,9 +95,8 @@ stage's script runs on until it ends or reaches its 60 seconds, so the target ca
 behind the reply. A rerun of the example in the same namespace takes a new id in `request.json`,
 in the instruction's path that the script waits for and in the `answer` command. A rerun meets
 three refusals: the server refuses an id that the namespace has seen, for as long as the
-namespace keeps the closed update (a day, in the namespace that `./check.sh stack` registers),
-and `request` refuses a result that stands at the request's `result` path and an id whose
-`runs/<id>` stands beside the result.
+namespace keeps the closed update, and `request` refuses a result that stands at the request's
+`result` path and an id whose `runs/<id>` stands beside the result.
 
 The worker runs every update that a client of its namespace starts, with the worker's own
 permissions and at the paths the request names, so its Temporal server admits trusted clients
@@ -154,12 +154,12 @@ It runs the three plain checks, holds the tree's pins to [docs/VERSIONS.md](docs
 starts the pinned Temporal server on a PostgreSQL cluster of its own, runs every test marked
 `#[ignore]` on them, and stops and removes what it started. Every listener binds the loopback
 address. What the runtime trusts on its host stands in [docs/TRUST.md](docs/TRUST.md). It ends at
-status 0 where every step passed, and above status 0 with the failed step named. Behind the pins it
-checks the prerequisites below, so a missing one is named ahead of the three checks and of every
-build. With the word `stack` it runs no check and no test: `./check.sh stack` holds the pins,
-checks the prerequisites and the ports, starts the same stack, registers the namespace `default`
-and serves the example above until a HUP, an INT or a TERM, behind which it stops and removes the
-stack. The three plain checks run alone with no stack:
+status 0 where every step passed, and above status 0 with the failed step named. With the pins
+and ahead of the three checks and of every build, it checks the toolchain's version, the programs
+of the last three of the prerequisites below, the PostgreSQL major and `btree_gin`, so a missing
+one is named first. With the word `stack` it runs none of the three plain checks and no test, and
+serves the stack of the example above until a HUP, an INT or a TERM. The three plain checks run
+alone with no stack:
 
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -172,8 +172,8 @@ the commit hook on a scratch repository, so it needs `git`. Enable the commit ho
     git config core.hooksPath hooks
 
 Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of the PostgreSQL
-programs and of the server. For these it needs the programs of the last line of the prerequisites
-below, and neither PostgreSQL nor Temporal.
+programs and of the server. For these it needs the programs of the last two lines of the
+prerequisites below, and neither PostgreSQL nor Temporal.
 
 The prerequisites of `./check.sh`:
 

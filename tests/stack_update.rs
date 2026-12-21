@@ -929,28 +929,25 @@ async fn an_answer_that_waits_with_the_start_counts() {
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
 }
 
-/// The lines of the README's example script as the README holds them: the block that begins
-/// with `set -e`, each line without its four blanks.
-fn readme_script() -> Vec<String> {
+/// A working value: how long the README's script may run where no request bounds it, in its
+/// second and third runs, which end within a second or two on a quiet host.
+const SCRIPT_END: Duration = Duration::from_secs(30);
+
+/// The README's example script as the README holds it, the block that begins with `set -e`,
+/// with its one line that names the server and the namespace naming the stack's address and
+/// `namespace`; a README with no such line, or with two, fails the case.
+fn readme_script_in(namespace: &str) -> String {
+    let address = factory_runtime::connection::Target::from_env()
+        .expect("the stack's address")
+        .address;
     let readme = Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md");
     let text = fs::read_to_string(readme).expect("read the README");
-    let script: Vec<String> = text
+    let mut script: Vec<String> = text
         .lines()
         .skip_while(|line| *line != "    set -e")
         .map_while(|line| line.strip_prefix("    "))
         .map(str::to_owned)
         .collect();
-    assert!(!script.is_empty(), "the README holds no script");
-    script
-}
-
-/// The README's script with its one line that names the server and the namespace naming the
-/// stack's address and `namespace`; a README with no such line, or with two, fails the case.
-fn readme_script_in(namespace: &str) -> String {
-    let address = factory_runtime::connection::Target::from_env()
-        .expect("the stack's address")
-        .address;
-    let mut script = readme_script();
     let named: Vec<&mut String> = script
         .iter_mut()
         .filter(|line| line.starts_with("export TEMPORAL_ADDRESS="))
@@ -962,7 +959,8 @@ fn readme_script_in(namespace: &str) -> String {
     script.join("\n") + "\n"
 }
 
-/// The example's worker that works in `demo`, found by its directory and its first word.
+/// The example's worker that works in `demo`, found by its directory and its subcommand. The
+/// kernel names a process's directory by its path without symbolic links, as `demo` is named.
 fn worker_in(demo: &Path) -> Option<Pid> {
     fs::read_dir("/proc").ok()?.flatten().find_map(|entry| {
         let pid = entry.file_name().to_str()?.parse().ok()?;
@@ -1026,7 +1024,7 @@ async fn run_readme_script(
             let laid = made_in(&tmp)
                 .filter(|demo| demo.join("assignments/ada/dashboard-update-1.md").exists());
             if let Some(worker) = laid.and_then(|demo| worker_in(&demo)) {
-                kill_process(worker, Signal::KILL).expect("end the worker");
+                let _ = kill_process(worker, Signal::KILL);
                 worker_ended = true;
             }
         }
@@ -1056,7 +1054,7 @@ async fn run_readme_script(
 /// the case ends behind the assignment ends above status 0. Rejects a script whose waits ask
 /// for the worker and for `request` by one `kill -0`, which succeeds while one of them lives, and
 /// one that waits behind the answer for `request` alone: each fails a run at its 30 seconds. The
-/// first run is bounded by the shipped request's deadline, 120 seconds.
+/// first run is bounded by the shipped request's deadline.
 ///
 /// The repository's top is a stand-in: the shipped example, the built binary at `target/debug`,
 /// and a `cargo` on the `PATH` that builds nothing, since the binary under test is built.
@@ -1065,7 +1063,7 @@ async fn run_readme_script(
 async fn the_readmes_script_completes_and_ends_where_either_of_its_processes_ends() {
     use std::os::unix::fs::PermissionsExt;
     let dir = TempDir::new();
-    let root = dir.path();
+    let root = &dir.path().canonicalize().expect("the stand-in's path");
     for sub in ["examples/dashboard-update", "target/debug", "bin"] {
         fs::create_dir_all(root.join(sub)).expect("a directory of the stand-in");
     }
@@ -1083,20 +1081,21 @@ async fn the_readmes_script_completes_and_ends_where_either_of_its_processes_end
         support::client(&namespace).await;
         scripts.push(dir.write(&format!("{case}.sh"), &readme_script_in(&namespace)));
     }
-    let run = |script, tmp: &str, seconds, end_the_worker| {
-        let limit = Duration::from_secs(seconds);
+    let run = |script, tmp: &str, limit, end_the_worker| {
         run_readme_script(root, script, root.join(tmp), limit, end_the_worker)
     };
 
-    let (first, demo) = run(&scripts[0], "tmp-1", 120, false).await;
+    let request = Request::read(&example("request.json")).expect("the shipped request");
+    let deadline = Duration::from_secs(request.deadline_seconds());
+    let (first, demo) = run(&scripts[0], "tmp-1", deadline, false).await;
     assert_eq!(first.code(), Some(0), "the first run");
     let result = UpdateResult::read(&demo.join("result.json")).expect("the first run's result");
     assert_eq!(result.outcome, Outcome::Completed);
 
-    let (second, _) = run(&scripts[0], "tmp-2", 30, false).await;
+    let (second, _) = run(&scripts[0], "tmp-2", SCRIPT_END, false).await;
     assert_eq!(second.code(), Some(1), "the second run of the id");
 
-    let (third, _) = run(&scripts[1], "tmp-3", 30, true).await;
+    let (third, _) = run(&scripts[1], "tmp-3", SCRIPT_END, true).await;
     let above_0 = third.code().is_some_and(|code| code > 0);
     assert!(above_0, "the run whose worker ended: {third}");
 }

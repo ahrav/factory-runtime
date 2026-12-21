@@ -109,7 +109,7 @@ fn stand_in_server() {
     for stream in listen(http).incoming() {
         let mut stream = stream.expect("a connection");
         let _ = stream.read(&mut [0; 1024]);
-        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}");
     }
 }
 
@@ -129,6 +129,8 @@ struct World {
 struct Run {
     status: ExitStatus,
     output: String,
+    /// The standard output alone; `output` is the error stream.
+    stdout: String,
     calls: String,
     passwords: String,
     /// Each process and scratch entry of the command's that remains, and each bystander it ended.
@@ -276,12 +278,20 @@ fn remaining(world: &World) -> Vec<String> {
 }
 
 impl World {
-    /// Starts the command where `case` names what goes wrong, with its output in a file, so that
-    /// a process it leaves holds no pipe of the test's. The words of `given` are the command's
-    /// arguments: none for the gate, `stack` for the stack alone.
+    /// Starts the command where `case` names what goes wrong, with its standard output and its
+    /// error stream in files of their own, so that a process it leaves holds no pipe of the
+    /// test's. The words of `given` are the command's arguments: none for the gate, `stack` for
+    /// the stack alone.
     fn start(&self, case: &str, trace: bool, given: &[&str]) -> Child {
+        let stdout = File::create(self.dir.join("stdout")).expect("the standard output's file");
         let output = File::create(self.dir.join("output")).expect("the output's file");
         let path = std::env::var("PATH").expect("a PATH");
+        // In the case git, the caller's PATH less the program git.
+        let path = if case == "git" {
+            self.without("git", &path)
+        } else {
+            path
+        };
         let mut command = Command::new("bash");
         if trace {
             command.arg("-x");
@@ -302,22 +312,32 @@ impl World {
                 std::env::current_exe().expect("this binary"),
             )
             .stdin(Stdio::null())
-            .stdout(output.try_clone().expect("the output's file"))
+            .stdout(stdout)
             .stderr(output)
             .spawn()
             .expect("bash runs")
     }
 
-    /// Sends the command a TERM once the tests run on the stack, and tells whether it did. A
-    /// command that ends ahead of the tests gets none, and one that runs 60 s without them is
-    /// killed, so that the world's end follows in each case.
-    fn term_at_the_tests(&self, command: &mut Child) -> bool {
-        self.term_once(command, "calls", "\non ")
+    /// A directory of links to the programs of the directories of `path`, the first of each name
+    /// as a search of `path` finds it, save `name`, and returns it as a PATH.
+    fn without(&self, name: &str, path: &str) -> String {
+        let links = self.dir.join("path");
+        fs::create_dir(&links).expect("the directory of the links");
+        for dir in path.split(':').filter(|dir| !dir.is_empty()) {
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let link = links.join(entry.file_name());
+                if entry.file_name() != name && fs::symlink_metadata(&link).is_err() {
+                    symlink(entry.path(), link).expect("a link to a program");
+                }
+            }
+        }
+        links.display().to_string()
     }
 
     /// Sends the command a TERM once the world's file `file` holds `text`, and tells whether it
-    /// did, within the bounds of [`World::term_at_the_tests`].
-    fn term_once(&self, command: &mut Child, file: &str, text: &str) -> bool {
+    /// did. A command that ends ahead of the text gets none, and one that runs 60 s without it is
+    /// killed, so that the world's end follows in each case.
+    fn term_when(&self, command: &mut Child, file: &str, text: &str) -> bool {
         let deadline = Instant::now() + Duration::from_secs(60);
         while command.try_wait().expect("the command's state").is_none() {
             let held = fs::read_to_string(self.dir.join(file)).unwrap_or_default();
@@ -350,6 +370,7 @@ impl World {
         }
         let read = |name| fs::read_to_string(self.dir.join(name)).unwrap_or_default();
         let (output, calls, passwords) = (read("output"), read("calls"), read("passwords"));
+        let stdout = read("stdout");
         let cached = fs::read_dir(self.dir.join("cache"))
             .expect("the cache")
             .count();
@@ -362,6 +383,7 @@ impl World {
         Run {
             status,
             output,
+            stdout,
             calls,
             passwords,
             left,
@@ -503,6 +525,7 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("server", 1, "the server ended during the tests", true, 1),
         ("major", 1, "initdb is of PostgreSQL 16, where the pin is 17", false, 1),
         ("extension", 1, "btree_gin is not installed under SHARE", false, 1),
+        ("git", 1, "the program git is not on the PATH; the README lists the prerequisites", false, 1),
         ("port", 1, "the port PORT is taken; name the first of 10 free ports in FACTORY_RUNTIME_PORT_BASE", false, 1),
         ("fetched", 1, "is not at its pinned sha256", false, 0),
         ("archive", 1, "is not at its pinned sha256; it is removed", false, 0),
@@ -532,7 +555,7 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         assert_eq!(tested, started, "{case}: {}", run.calls);
         // A missing or wrong prerequisite is named ahead of the three checks and every build.
         // Rejects a command that runs the checks ahead of the prerequisites.
-        if matches!(case, "major" | "extension") {
+        if matches!(case, "major" | "extension" | "git") {
             assert!(!run.calls.contains("cargo "), "{case}: {}", run.calls);
         }
         left_nothing(case, &run, cached);
@@ -554,7 +577,7 @@ fn the_password_is_made_for_each_run_and_stands_in_no_line_of_the_output() {
         );
         assert!(run.output.contains("password=<password>"), "{}", run.output);
         assert!(
-            !run.output.contains(password),
+            !run.output.contains(password) && !run.stdout.contains(password),
             "the output holds the password"
         );
         assert!(
@@ -576,7 +599,7 @@ fn a_term_ends_the_command_by_it_and_leaves_nothing() {
     for case in ["interrupt", "platform"] {
         let world = world(case);
         let mut command = world.start(case, false, &[]);
-        let sent = case == "platform" || world.term_at_the_tests(&mut command);
+        let sent = case == "platform" || world.term_when(&mut command, "calls", "\non ");
         let run = world.end(command);
         assert!(sent, "{case}: the tests did not start: {}", run.output);
         assert_eq!(run.status.signal(), Some(15), "{case}: {}", run.output);
@@ -590,25 +613,36 @@ fn a_term_ends_the_command_by_it_and_leaves_nothing() {
     }
 }
 
-/// With the first word `stack` the command starts the stack, registers the namespace `default`
-/// by one call on the frontend's HTTP port, prints the line for another shell and serves: it
-/// calls no cargo, and a TERM ends it by the signal with nothing left. Rejects a command that
-/// ends behind the line, one that runs the checks or the tests, one that registers no namespace,
-/// and one that leaves the stack behind the signal.
+/// With the first word `stack` the command checks the prerequisites, starts the stack, registers
+/// the namespace `default` by one call on the frontend's HTTP port, prints the README's line for
+/// another shell as its one line on the standard output, and serves: it calls no cargo, and a
+/// TERM ends it by the signal with nothing left. Rejects a command that ends behind the line, one
+/// that prints anything else on the standard output, one that runs the checks or the tests, one
+/// that skips the prerequisites or registers no namespace, and one that leaves the stack behind
+/// the signal.
 #[test]
 fn the_word_stack_serves_the_stack_alone_until_a_term_and_leaves_nothing() {
     let world = world("stack");
+    // The README's line for the second shell, at the world's port base for the README's default.
+    let readme = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md"))
+        .expect("read the README");
+    let printed = readme
+        .lines()
+        .find_map(|line| line.strip_prefix("    export TEMPORAL_ADDRESS="))
+        .expect("the README shows the line");
+    let port = (world.base + 1).to_string();
     let line = format!(
-        "\nexport TEMPORAL_ADDRESS=127.0.0.1:{} TEMPORAL_NAMESPACE=default\n",
-        world.base + 1
+        "export TEMPORAL_ADDRESS={}\n",
+        printed.replace("17231", &port)
     );
     let registered = format!("http://127.0.0.1:{}/api/v1/namespaces\n", world.base + 3);
     let mut command = world.start("stack", false, &["stack"]);
-    let served = world.term_once(&mut command, "output", &line);
+    let served = world.term_when(&mut command, "stdout", &line);
     let run = world.end(command);
     assert!(served, "the command did not serve: {}", run.output);
     assert_eq!(run.status.signal(), Some(15), "{}", run.output);
-    assert_eq!(run.output.matches(&line).count(), 1, "{}", run.output);
+    assert_eq!(run.stdout, line, "{}", run.output);
+    assert!(run.calls.contains("initdb --show"), "{}", run.calls);
     assert!(run.calls.contains("initdb -D"), "{}", run.calls);
     assert!(run.calls.contains(&registered), "{}", run.calls);
     let body = r#"{"namespace":"default","workflowExecutionRetentionPeriod":"86400s"}"#;

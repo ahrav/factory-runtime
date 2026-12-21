@@ -389,14 +389,16 @@ frontend_serves() {
     curl --disable --silent --fail --noproxy '*' --max-time 2 --output /dev/null \
         "http://127.0.0.1:$STACK_FRONTEND_HTTP_PORT/api/v1/system-info"
 }
+# server_ended waits for the server and ends the command above 0 with its log's last lines.
+server_ended() {
+    local server_status=0
+    wait "$server_pid" || server_status=$?
+    server_pid=
+    fail_log $((server_status ? server_status : 1)) "$scratch/server.log" "the server ended"
+}
 deadline=$(($(now) + FRONTEND_WAIT_SECONDS))
 until server_listens "$STACK_FRONTEND_PORT" && frontend_serves; do
-    if ! running "$server_pid"; then
-        server_status=0
-        wait "$server_pid" || server_status=$?
-        server_pid=
-        fail_log $((server_status ? server_status : 1)) "$scratch/server.log" "the server ended"
-    fi
+    running "$server_pid" || server_ended
     [ "$(now)" -lt "$deadline" ] ||
         fail_log 1 "$scratch/server.log" "the frontend did not serve in ${FRONTEND_WAIT_SECONDS}s"
     sleep 0.5
@@ -404,8 +406,9 @@ done
 
 # 9. With the word `stack`: the namespace of the README's example, registered by one call on the
 # frontend's HTTP port, since no command of the runtime registers one; then the line for another
-# shell, the one line on the standard output, and the wait for the server. A HUP, INT or TERM ends
-# the wait, and the cleanup stops and removes the stack.
+# shell, the one line on the standard output, and the wait for the server. The branch ends the
+# command: a HUP, INT or TERM ends the wait, and the cleanup stops and removes the stack; a server
+# that ends by itself ends the command above 0.
 if [ -n "$serve" ]; then
     step "the namespace $SERVE_NAMESPACE"
     body="{\"namespace\":\"$SERVE_NAMESPACE\",\"workflowExecutionRetentionPeriod\":\"$SERVE_RETENTION\"}"
@@ -415,10 +418,7 @@ if [ -n "$serve" ]; then
         fail_log $? "$scratch/server.log" "the namespace $SERVE_NAMESPACE was not registered"
     step "the stack serves until an interrupt, which stops and removes it; in another shell:"
     echo "export TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$SERVE_NAMESPACE"
-    server_status=0
-    wait "$server_pid" || server_status=$?
-    server_pid=
-    fail_log $((server_status ? server_status : 1)) "$scratch/server.log" "the server ended"
+    server_ended
 fi
 
 # 10. Every test marked #[ignore], on the stack.
