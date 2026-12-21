@@ -2218,6 +2218,36 @@ async fn five_updates_at_once_complete_with_their_lines_once() {
     assert!(!dir.exists(), "the run's directory stands");
 }
 
+/// A request that names no `owner` and `successor` ends the run with the fault that names its
+/// update, the warm one laid first, and starts no update. Rejects a driver that starts it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_request_that_names_no_pair_ends_the_run_and_starts_no_update() {
+    use factory_runtime::workflow::DashboardUpdate;
+    use temporalio_client::{errors::WorkflowInteractionError as Error, WorkflowDescribeOptions};
+    let mut target = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
+    target.namespace = format!("{}-no-pair-{}", target.namespace, std::process::id());
+    let (dir, shipped) = (TempDir::new(), common::example(""));
+    let example = dir.path().join("example");
+    drive::copy_example(&shipped, &example).expect("the copy");
+    let text = fs::read_to_string(example.join("request.json")).expect("read");
+    let mut request: Value = serde_json::from_str(&text).expect("the request is JSON");
+    let fields = request.as_object_mut().expect("an object");
+    assert!(fields.remove("owner").is_some() && fields.remove("successor").is_some());
+    dir.write("example/request.json", &request.to_string());
+    let zero = Duration::ZERO;
+    #[rustfmt::skip]
+    let arrivals = drive::Arrivals { count: 1, interval: zero, window: zero, answer: zero };
+    let ran = drive::load(&target.namespace, &example, &arrivals, None, json!({})).await;
+    let fault = ran.expect_err("a run of a request with no pair").0;
+    assert_eq!(fault, "update warm: its request names no pair");
+    let client = target.connect().await.expect("a client");
+    let handle = client.get_workflow_handle::<DashboardUpdate>("warm");
+    let described = handle.describe(WorkflowDescribeOptions::default()).await;
+    let not_found = matches!(described.err(), Some(Error::NotFound(_)));
+    assert!(not_found, "an update started");
+}
+
 /// Where a file system stands mounted below the run's work directory, its drop leaves the file
 /// under the mount and names a fault of the run. It runs in a user namespace with a mount
 /// namespace of its own, passed over where the host refuses one. Rejects a removal across it.
