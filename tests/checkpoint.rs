@@ -2702,3 +2702,83 @@ fn each_counted_answer_has_an_application_of_its_own() {
     let refusal = Record::read_in(&borrowed).expect_err(&borrowed);
     assert_eq!(refusal.field(), Some("actions"), "{refusal}\n{borrowed}");
 }
+
+/// The read of the last merge, finding 5: each passed application has a verification of its
+/// own, under its version, in its name and at its end. Built by the transition function: the
+/// owner's answer at 2 s and its application passed at 3 s, a transfer to `kai` at 5 s, which
+/// ends the owner's verification `unknown`, `kai`'s install's return at 5.25 s, his instruction
+/// at 6 s, his answer at 7 s and his application passed at 8 s, whose verification stays open.
+/// The text with the owner's verification taken out and a second open verification of `kai`'s
+/// behind his first, numbered in their places, is refused at `actions`. Rejects a read-in that
+/// holds the verifications to the passed applications by their count alone.
+#[test]
+fn each_passed_application_has_a_verification_of_its_own() {
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let applied = |version| Event::Applied {
+        version,
+        ended: Acted::Completed(APPLIED_MD.0.into()),
+    };
+    let history = [
+        (
+            Event::answer_of(br#"{"name": "ada"}"#),
+            "2026-01-01T00:00:02.000Z",
+        ),
+        (applied(1), "2026-01-01T00:00:03.000Z"),
+        (
+            Event::Transfer {
+                to: "kai".to_owned(),
+                expect: 1,
+            },
+            "2026-01-01T00:00:05.000Z",
+        ),
+        (
+            Event::Installed {
+                version: 2,
+                ended: Acted::Completed(INSTALLED_MD.0.into()),
+            },
+            "2026-01-01T00:00:05.250Z",
+        ),
+        (
+            Event::Laid {
+                name: "kai".to_owned(),
+                version: 2,
+                ok: true,
+            },
+            "2026-01-01T00:00:06.000Z",
+        ),
+        (
+            Event::answer_of(br#"{"name": "kai"}"#),
+            "2026-01-01T00:00:07.000Z",
+        ),
+        (applied(2), "2026-01-01T00:00:08.000Z"),
+    ];
+    let built = history.iter().fold(start, |r, (event, at)| {
+        record::transition(r, event, moment(at))
+    });
+    let genuine = built.read_out();
+    let owners = "    {\n      \"number\": 2,\n      \"kind\": \"verify\",\n      \
+        \"holder\": \"ada\",\n      \"version\": 1,\n      \
+        \"started_at\": \"2026-01-01T00:00:03.000Z\",\n      \
+        \"ended_at\": \"2026-01-01T00:00:05.000Z\",\n      \"outcome\": \"unknown\"\n    },\n";
+    let kais = |n: u64| {
+        format!(
+            "    {{\n      \"number\": {n},\n      \"kind\": \"verify\",\n      \
+            \"holder\": \"kai\",\n      \"version\": 2,\n      \
+            \"started_at\": \"2026-01-01T00:00:08.000Z\",\n      \"outcome\": \"open\"\n    }}"
+        )
+    };
+    assert!(genuine.contains(&format!("{}\n  ]", kais(5))), "{genuine}");
+    let read = Record::read_in(&genuine).unwrap_or_else(|e| panic!("{e}\n{genuine}"));
+    assert_eq!(read.read_out(), genuine);
+    let number = |n: u64| format!("\"number\": {n}");
+    let borrowed = edited(&genuine, owners, "")
+        .replacen(&number(3), &number(2), 1)
+        .replacen(&number(4), &number(3), 1)
+        .replacen(&kais(5), &format!("{},\n{}", kais(4), kais(5)), 1);
+    assert!(
+        borrowed.contains(&format!("{},\n{}\n  ]", kais(4), kais(5))),
+        "{borrowed}"
+    );
+    let refusal = Record::read_in(&borrowed).expect_err(&borrowed);
+    assert_eq!(refusal.field(), Some("actions"), "{refusal}\n{borrowed}");
+}

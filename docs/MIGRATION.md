@@ -85,8 +85,10 @@ holds each entry to the others, and refuses a text by the field where one does n
   answer's moment and in its name, and each counted answer has one of its own, under the version
   it counted under, so a duty closed over an application names it
   (`each_counted_answer_has_an_application_of_its_own`); a
-  verification stands behind a passed application alone, at its end, and a passed application
-  has one; the entries stand in the order they opened; each action stands under a version that
+  verification stands behind a passed application alone, at its end, and each passed
+  application has one of its own, under its version and in its name
+  (`each_passed_application_has_a_verification_of_its_own`); the entries stand in the order they
+  opened; each action stands under a version that
   stood at its start, in that version's
   holder's name, the application under the version the answer counted under and its
   verification under the same, and a counted answer stands under no version below a version by
