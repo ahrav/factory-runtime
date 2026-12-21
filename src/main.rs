@@ -636,8 +636,9 @@ mod tests {
     }
 
     /// Where another call's record comes to stand at `out` between this call's lookup, which saw
-    /// none, and its publication, the output keeps that first record's mode and holds one whole
-    /// record: for a first record of mode 400, owner-only and narrower than any usual umask gives,
+    /// none, and its publication, the output keeps that first record's mode and holds this call's
+    /// record whole, since the second lookup finds the other record and this call replaces it:
+    /// for a first record of mode 400, owner-only and narrower than any usual umask gives,
     /// and for one of mode 666, wider than any umask but 000 gives; with no such record, the mode
     /// is a new file's at the umask. Rejects a rename over the record that came to stand, at this
     /// call's umask (round 2's panel finding C6).
@@ -660,7 +661,7 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         for ((mode, written, count), first) in found.into_iter().zip([0o400, 0o666, umask]) {
             assert_eq!(mode, first);
-            assert!(["{}\n", "another record\n"].contains(&written.as_str()));
+            assert_eq!(written, "{}\n");
             assert_eq!(count, 1, "no staging file stays");
         }
     }
