@@ -1,0 +1,9 @@
+{
+  "version": 0,
+  "id": "dashboard-update-1",
+  "outcome": "failed",
+  "failed_stage": "verification",
+  "answered_by": "ada",
+  "effect": "unread",
+  "live_adoption": "pending"
+}

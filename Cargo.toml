@@ -1,9 +1,10 @@
 [package]
 name = "factory-runtime"
-version = "0.0.0"
+version = "0.1.0"
 edition = "2021"
 description = "A portable runtime for a software factory: durable execution, routing, deadlines, handoffs and recovery"
 repository = "https://github.com/ahrav/factory-runtime"
+license = "MIT"
 publish = false
 
 [dependencies]
@@ -36,3 +37,4 @@ opt-level = 3
 # the attempts.
 [profile.dev.package.factory-runtime]
 opt-level = 2
+[workspace]

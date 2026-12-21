@@ -103,10 +103,10 @@ async fn a_read_out_on_the_first_task_beside_a_waiting_answer_leaves_the_update_
 /// the start. The request is plain, its carried form some 8,000 bytes under the cap: that task's
 /// completion holds an answer near the cap, two commands of the request's size and the
 /// transfer's messages. The read is given with the transfer's version 2, the transfer ends at 0,
-/// and the update completes in `kai`'s name: the owner's answer made the application due and
-/// started nothing, so the transfer takes the duty back to the assignment of its new holder
-/// (issue 29's rule), who answers under version 2. Rejects a read refused, or an update ended, by
-/// the transfer in its task, and a read answered ahead of that transfer.
+/// and the update completes behind `kai`'s answer under version 2: the owner's application, open
+/// at the transfer, ends `unknown`, and the new holder is assigned anew (the parent's D4). Rejects
+/// a read refused, or an update ended, by the transfer in its task, and a read answered ahead of
+/// that transfer.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_read_out_on_the_first_task_beside_a_waiting_transfer_is_given() {
@@ -130,9 +130,8 @@ async fn a_read_out_on_the_first_task_beside_a_waiting_transfer_is_given() {
     let out = serde_json::from_str(&read).expect("the record is one JSON object");
     let taken = owned(&[(1, "ada", "accepted"), (2, "kai", "transfer")]);
     assert_eq!(versions(&out), taken);
-    case.wait_for("assignments/kai/read-beside-transfer.md", until)
-        .await;
-    assert!(case.answer(id, "kai", until).await.success());
+    case.instruction(id, "kai", until).await;
+    case.answer_as(id, "kai", 2, until).await;
     let status = request.wait(until).await;
     assert!(status.success(), "request ended with {status}");
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
