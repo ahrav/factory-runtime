@@ -259,8 +259,8 @@ characters `A-Z a-z 0-9 / . _ + -`. Three variables move what it uses:
   two). A build behind a changed commit rebuilds the package alone (13 seconds), and the
   dependencies where they changed (56 seconds); a build of the same commit is kept.
 - `FACTORY_RUNTIME_REPLAY_BASE`: the commit of the earlier build, default HEAD's merge base with
-  `origin/main` where it is not HEAD, else `HEAD^1`; empty reads as unset. A value that names no
-  commit fails the command.
+  `refs/remotes/origin/main` where it is not HEAD, else `HEAD^1`; empty reads as unset. A value
+  that names no commit fails the command.
 
 The platforms: Linux on arm64 or amd64.
 

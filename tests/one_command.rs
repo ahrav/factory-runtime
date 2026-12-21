@@ -134,14 +134,16 @@ case "$name $*" in
     # Where the world holds the file commits, git names the tree as a repository's top level and
     # each revision of the file as the commit beside it, and archives a commit as a tree of two
     # files, of which one is named for the commit, with a time of the year 2000, as a commit's
-    # time lies ahead of a build's. Its line merge-base names HEAD's merge base with origin/main,
-    # and a line equal names a commit whose source diff finds equal to HEAD's. A line whose third
+    # time lies ahead of a build's. Its line merge-base names HEAD's merge base with the ref
+    # refs/remotes/origin/main, asked for by that word, and a line equal names a commit whose
+    # source diff finds equal to HEAD's. A line whose third
     # word is tree names a tree, also behind ^{commit}, as git reads it behind a colon as the
     # path's; git peels an id of a commit's line, and of no tree's, to a commit.
     [ -f "$STAND_IN_WORLD/commits" ] || exit 0
     case "$1 $2" in
     "rev-parse --show-toplevel") pwd ;;
-    "merge-base HEAD") awk '$1 == "merge-base" { print $2; f = 1 } END { exit !f }' "$STAND_IN_WORLD/commits" ;;
+    "merge-base HEAD") [ "$3" = refs/remotes/origin/main ] &&
+        awk '$1 == "merge-base" { print $2; f = 1 } END { exit !f }' "$STAND_IN_WORLD/commits" ;;
     "diff --quiet") grep -qx "equal $3" "$STAND_IN_WORLD/commits" ;;
     "rev-parse --verify")
         revision=${4%"^{commit}"} awk '
@@ -716,8 +718,8 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         let laid = ["tree", "tree.tar"].map(|name| replay.join(name).exists());
         assert_eq!(laid, [false; 2], "{case}: replay holds a tree or tree.tar");
     }
-    // Where origin/main resolves, the default is HEAD's merge base with it, unless that is HEAD;
-    // the stage names a pair of equal source.
+    // Where refs/remotes/origin/main resolves, the default is HEAD's merge base with it, unless
+    // that is HEAD; the stage names a pair of equal source.
     let commits = format!("HEAD^1 {FIRST_PARENT}\nmerge-base {OTHER}\nequal {OTHER}\n");
     for (head, built) in [(FIRST_PARENT, OTHER), (OTHER, FIRST_PARENT)] {
         fs::write(world.dir.join("commits"), format!("{commits}HEAD {head}\n")).expect("commits");

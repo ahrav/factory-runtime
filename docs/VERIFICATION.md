@@ -8,8 +8,8 @@ what it shows, under which assumptions and bounds, and what it does not establis
 ### The stage and the case
 
 Ahead of the ignored tests, `./check.sh` builds a second build of the runtime beside the head:
-the commit that `FACTORY_RUNTIME_REPLAY_BASE` names, else HEAD's merge base with `origin/main`
-where that is not HEAD, else `HEAD^1`, the commit the head stands
+the commit that `FACTORY_RUNTIME_REPLAY_BASE` names, else HEAD's merge base with
+`refs/remotes/origin/main` where that is not HEAD, else `HEAD^1`, the commit the head stands
 on. It builds that commit in one directory of its cache, `replay` under `FACTORY_RUNTIME_CACHE`,
 under a lock that covers the lay, the build and the copy. The directory holds a target directory
 that the stage sets itself, and the id of the commit whose build ended whole
