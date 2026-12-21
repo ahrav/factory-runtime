@@ -72,8 +72,8 @@ fn probe(tracer: &[&str]) -> Probe {
 }
 
 /// A tracer that refuses the recorder's filter alone is no host without a tracer. Rejects a
-/// probe of one run with the filter, which would pass the recorded case over on every host
-/// whose tracer refuses a name of the filter.
+/// probe of one run with the filter, which would tell a fault of the filter as a host's on every
+/// host whose tracer refuses a name of the filter.
 #[test]
 fn a_tracer_that_refuses_the_filter_alone_is_told_from_a_host_with_none() {
     let stand_in = |script| ["sh", "-c", script, "strace"];
@@ -219,19 +219,13 @@ fn read_tree(dir: &Path) -> Tree {
 /// the owner's instruction are among the publications, and each count of a rule's reach stands
 /// above 0. Rejects a stage's end told ahead of the sync of its evidence, a verifier that reads
 /// the target ahead of its sync, a publication with a name above it left open, and a record that
-/// does not replay to the directory behind the reply. A host with no tracer passes the case
-/// over; a tracer that refuses the recorder's filter alone fails it.
+/// does not replay to the directory behind the reply. A host with no working tracer fails the
+/// case, as a tracer that refuses the recorder's filter alone does, each by its own line.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn no_crash_state_of_a_recorded_update_breaks_a_rule() {
     match probe(&["strace"]) {
-        Probe::NoTrace => {
-            eprintln!(
-                "strace is absent, older than 6.6 or cannot trace a child here: the recorded \
-                 update is passed over"
-            );
-            return;
-        }
+        Probe::NoTrace => panic!("strace is absent, older than 6.6 or cannot trace a child here"),
         Probe::NoFilter => panic!("strace traces a child here and refuses the recorder's filter"),
         Probe::Ready => {}
     }
