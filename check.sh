@@ -364,6 +364,17 @@ done
 # 2. The three checks. The plain run of cargo test here and the run of step 9 take a TMPDIR of
 # their own, which the cleanup removes, so a test that an interrupt ends leaves no entry in the
 # caller's.
+# Ahead of them and of every build, the tracer, a prerequisite of the stack case of a loss of
+# power. The probe traces true with the recorder's options short of its filter: -f follows a
+# child, --kill-on-exit asks for strace 6.6 or later, and -qq, --seccomp-bpf, -y and -xx stand as
+# the case gives them.
+step "the tracer"
+command -v strace >/dev/null || fail "the program strace is absent from the PATH"
+tracer=$(strace -V 2>/dev/null | sed -n '1s/^strace -- version \([0-9][0-9.]*\).*$/\1/p') || true
+printf '%s\n' 6.6 "$tracer" | sort -C -V ||
+    fail "strace is of version ${tracer:-unknown}, older than 6.6"
+strace -f -qq --kill-on-exit --seccomp-bpf -y -xx -o /dev/null true >/dev/null 2>&1 ||
+    fail "strace refused the trace of a child with the recorder's options"
 step "the three checks"
 case $TMPDIR in
 *[!A-Za-z0-9/._+-]*)

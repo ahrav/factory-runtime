@@ -455,6 +455,34 @@ fn apply_puts_the_line_on_a_line_of_its_own() {
     verify(&dir, &request).expect("the verifier passes");
 }
 
+/// A line above the system's bound on one argument of a program, 32 pages, reaches a dashboard
+/// whose last byte is no newline. An applier that handed the line to a program as an argument
+/// would end at status 126 with the dashboard as it was and no evidence.
+#[test]
+fn a_line_above_the_bound_of_one_argument_reaches_a_dashboard_with_no_last_newline() {
+    let (dir, _) = shipped_request();
+    dir.write("dashboard/dashboard.md", "# Dashboard");
+    let shipped = fs::read_to_string(dir.path().join("request.json")).expect("read the request");
+    let named = r#""change": "Show the count of builds that passed this week""#;
+    assert!(shipped.contains(named), "{shipped}");
+    let change = "x".repeat(163_840);
+    let long = shipped.replace(named, &format!(r#""change": "{change}""#));
+    let request = Request::read(&dir.write("request.json", &long)).expect("the request reads");
+    let evidence = apply(&dir, &request, "apply").expect("the applier passes");
+    let line = format!("- {change} (request dashboard-update-1)");
+    let held = dashboard(&dir);
+    assert!(
+        held == format!("# Dashboard\n{line}\n"),
+        "{} bytes",
+        held.len()
+    );
+    let evidence = fs::read_to_string(evidence).expect("read the applier's evidence");
+    assert!(
+        evidence.contains(&format!("> {line}\n")),
+        "the evidence lacks the line"
+    );
+}
+
 /// An id is told apart to its last character and by its case.
 #[test]
 fn apply_and_verify_tell_a_lookalike_id_apart() {
