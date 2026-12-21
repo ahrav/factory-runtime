@@ -11,7 +11,7 @@
 //! `successor` than the request's, an awaited answer whose entries give another stage, a holder
 //! outside the request's two names, a version the acceptance does not make, an action whose end
 //! and end moment disagree, and an action that reads `unknown`. Rejects a read-in that takes a
-//! derived field on trust, and a comparison that is not byte for byte. Thirteen kinds of text that
+//! derived field on trust, and a comparison that is not byte for byte. Sixteen kinds of text that
 //! no history writes are read in today, and the case lists them. The walk of
 //! `tests/transitions.rs` holds the round trip at every record it reaches.
 //!
@@ -26,6 +26,8 @@
 //! line with each control character escaped, whether a manifest's value, a path of the manifest
 //! or of the record, or the directory's own name holds it. The digest's
 //! function gives NIST's value for `abc` and `sha256sum`'s for a file longer than its piece.
+//! A named pipe at `record.json` and a link at a copy are refused at once by name, and a
+//! `record.json` longer than the manifest states by both counts, ahead of its read.
 //! Rejects a check of names or lengths alone, one in another order than D2's, and a refusal that
 //! prints a path or a file's text as it is.
 //!
