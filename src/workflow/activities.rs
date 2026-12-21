@@ -115,7 +115,11 @@ impl Activities {
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(input.file)?;
         let instruction = install_instruction(&request, input.version);
-        let until = ctx.info().deadline;
+        let gone = || ctx.is_cancelled();
+        let bound = ctx
+            .info()
+            .deadline
+            .map(|until| Bound { until, gone: &gone });
         heartbeating(&ctx, || {
             run_applier(
                 &self.apply,
@@ -123,7 +127,7 @@ impl Activities {
                 INSTALL,
                 &instruction,
                 ACTIVITY_TIMEOUT,
-                until,
+                bound,
             )
         })
     }
@@ -136,7 +140,11 @@ impl Activities {
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(input.file)?;
         let instruction = applier_instruction(&request, input.version);
-        let until = ctx.info().deadline;
+        let gone = || ctx.is_cancelled();
+        let bound = ctx
+            .info()
+            .deadline
+            .map(|until| Bound { until, gone: &gone });
         heartbeating(&ctx, || {
             run_applier(
                 &self.apply,
@@ -144,7 +152,7 @@ impl Activities {
                 APPLY,
                 &instruction,
                 ACTIVITY_TIMEOUT,
-                until,
+                bound,
             )
         })
     }
@@ -159,15 +167,19 @@ impl Activities {
     ) -> Result<Reading, ActivityError> {
         let request = admit(file)?;
         let instruction = verifier_instruction(&request);
-        let (limit, until) = (ACTIVITY_TIMEOUT, ctx.info().deadline);
+        let gone = || ctx.is_cancelled();
+        let bound = ctx
+            .info()
+            .deadline
+            .map(|until| Bound { until, gone: &gone });
         heartbeating(&ctx, || {
             run_stage(
                 &self.verify,
                 &request,
                 VERIFY,
                 &instruction,
-                limit,
-                until,
+                ACTIVITY_TIMEOUT,
+                bound,
                 reading,
             )
         })
@@ -300,8 +312,8 @@ fn sync_evidence(evidence: &Path, stood: &Path) -> Result<(), FormatError> {
 /// that wrote no evidence, ran to its limit or failed to run syncs nothing. The command runs in
 /// the worker's working directory, and the stage's directory holds the attempt's files. The
 /// limit `limit`, which the activities give as `ACTIVITY_TIMEOUT`, bounds the command alone: the
-/// runner stops it there. The syncs behind the command have no bound of their own. `until` is
-/// the attempt's bound, which the activities take from the engine.
+/// runner stops it there. The syncs behind the command have no bound of their own. `bound` is
+/// the attempt's, which the activities take from the engine's context of the attempt.
 ///
 /// The engine keeps a failure's message in the update's history, which every client of the
 /// namespace can read. So the message of a run that failed holds the run's end, as
@@ -313,10 +325,10 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
     stage: &str,
     instruction: &str,
     limit: Duration,
-    until: Option<SystemTime>,
+    bound: Option<Bound<'_>>,
     read: impl Fn(PathBuf) -> T,
 ) -> Result<T, ActivityError> {
-    match staged(command, request, stage, instruction, limit, until)? {
+    match staged(command, request, stage, instruction, limit, bound)? {
         Ok(evidence) => Ok(read(evidence)),
         Err(RunError::Failed(failure)) => {
             let details = failure
@@ -352,9 +364,9 @@ fn run_applier(
     stage: &str,
     instruction: &str,
     limit: Duration,
-    until: Option<SystemTime>,
+    bound: Option<Bound<'_>>,
 ) -> Result<PathBuf, ActivityError> {
-    let (message, ended) = match staged(command, request, stage, instruction, limit, until)? {
+    let (message, ended) = match staged(command, request, stage, instruction, limit, bound)? {
         Ok(evidence) => return Ok(evidence),
         Err(RunError::Failed(failure)) => {
             let evidence = failure.evidence_written.then(|| failure.evidence.clone());
@@ -382,7 +394,7 @@ fn run_applier(
 /// Runs `command` for the stage and syncs the evidence it wrote, as [`run_stage`] states: the
 /// evidence of a run that passed, or the failed run, whose evidence, where it wrote some, synced,
 /// or the run the runner stopped at its limit, `limit`; its run comes by [`ridden`] within
-/// `until`.
+/// `bound`.
 /// A refusal of the applier whose syncs fail stays a refusal, not run again, with no evidence.
 fn staged(
     command: &[String],
@@ -390,11 +402,11 @@ fn staged(
     stage: &str,
     instruction: &str,
     limit: Duration,
-    until: Option<SystemTime>,
+    bound: Option<Bound<'_>>,
 ) -> Result<Result<PathBuf, RunError>, ActivityError> {
     let dir = stage_directory(request, stage)?;
     let stood = deepest_standing(request.beside());
-    match ridden(until, || run(command, instruction, &dir, limit)) {
+    match ridden(bound, || run(command, instruction, &dir, limit)) {
         Ok(evidence) => {
             sync_evidence(&evidence, &stood)?;
             Ok(Ok(evidence))
@@ -424,15 +436,25 @@ fn staged(
 /// files, where no command started.
 const MAKING_AGAIN: Duration = Duration::from_secs(1);
 
-/// The run of an action on the target that `run` makes, within `until`, its attempt's bound.
+/// What holds an action's attempt for its riding-out: `until`, the attempt's bound, and `gone`,
+/// whether the engine let the attempt go, as the answer to its heartbeat tells where its bound
+/// passed or the update ended.
+#[derive(Clone, Copy)]
+struct Bound<'a> {
+    until: SystemTime,
+    gone: &'a dyn Fn() -> bool,
+}
+
+/// The run of an action on the target that `run` makes, within `bound`, its attempt's.
 /// Where no command started for a system error that time can cure, on the attempt's directory or
 /// its files, or for want of a resource, the run is made again `MAKING_AGAIN` later, while that
-/// moment stands ahead of `until`: no command started, so nothing is repeated, and the attempt's
-/// heartbeat goes on meanwhile. Any other end, and the last such refusal, are the stage's: an
-/// error that no further try changes, as a name too long for the file system or a command that
-/// cannot start, ends the attempt at once with the runner's report.
+/// moment stands ahead of the bound's `until` and the engine holds the attempt: no command
+/// started, so nothing is repeated, the attempt's heartbeat goes on meanwhile, and no command
+/// starts behind an attempt that the engine let go. Any other end, and the last such refusal, are
+/// the stage's: an error that no further try changes, as a name too long for the file system or
+/// a command that cannot start, ends the attempt at once with the runner's report.
 fn ridden(
-    until: Option<SystemTime>,
+    bound: Option<Bound<'_>>,
     mut run: impl FnMut() -> Result<PathBuf, RunError>,
 ) -> Result<PathBuf, RunError> {
     loop {
@@ -443,10 +465,14 @@ fn ridden(
             _ => false,
         };
         let next = SystemTime::now() + MAKING_AGAIN;
-        if !unstarted || until.is_none_or(|until| next >= until) {
+        let held = |bound: Bound| next < bound.until && !(bound.gone)();
+        if !unstarted || !bound.is_some_and(held) {
             return ended;
         }
         std::thread::sleep(MAKING_AGAIN);
+        if bound.is_some_and(|bound| (bound.gone)()) {
+            return ended;
+        }
     }
 }
 
@@ -740,7 +766,7 @@ mod tests {
             fs::create_dir_all(&beside).unwrap();
             let request = request_in(&dir, beside.join("result.json").to_str().unwrap());
             let (command, limit) = (noted(&dir, 0), ACTIVITY_TIMEOUT);
-            let until = Some(SystemTime::now() + Duration::from_secs(10));
+            let until = held(10_000);
             let ran = match stage {
                 APPLY => {
                     let instruction = applier_instruction(&request, 1);
@@ -791,7 +817,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1500));
             fs::set_permissions(&opened, fs::Permissions::from_mode(0o755)).unwrap();
         });
-        let until = Some(SystemTime::now() + Duration::from_secs(10));
+        let until = held(10_000);
         let command = noted(&dir, 0);
         let applied = run_applier(&command, &request, APPLY, "", ACTIVITY_TIMEOUT, until);
         opening.join().unwrap();
@@ -825,8 +851,7 @@ mod tests {
         let command = noted(&dir, 0);
         let wanting = || RunError::Unavailable(std::io::Error::from_raw_os_error(11));
         let mut refusals = 2;
-        let until = Some(SystemTime::now() + Duration::from_secs(10));
-        let ran = ridden(until, || {
+        let ran = ridden(held(10_000), || {
             if refusals > 0 {
                 refusals -= 1;
                 return Err(wanting());
@@ -835,8 +860,7 @@ mod tests {
         });
         let started = starts(&dir);
         let mut tries = 0;
-        let until = Some(SystemTime::now() + Duration::from_millis(1500));
-        let spent = ridden(until, || {
+        let spent = ridden(held(1500), || {
             tries += 1;
             Err(wanting())
         });
@@ -844,6 +868,42 @@ mod tests {
         assert_eq!((ran.is_ok(), refusals, started), (true, 0, 1));
         assert!(matches!(spent, Err(RunError::Unavailable(_))), "{spent:?}");
         assert_eq!(tries, 2, "the tries ahead of the bound");
+    }
+
+    /// The bound of an attempt `millis` milliseconds on, which the engine holds throughout.
+    fn held(millis: u64) -> Option<Bound<'static>> {
+        fn held_on() -> bool {
+            false
+        }
+        let until = SystemTime::now() + Duration::from_millis(millis);
+        Some(Bound {
+            until,
+            gone: &held_on,
+        })
+    }
+
+    /// A making refused once the engine let the attempt go, as the answer to its heartbeat tells
+    /// where the update ended, is made no more: the attempt ends with that refusal at once though
+    /// its bound stands 10 seconds on, so no command starts behind an attempt that the record no
+    /// longer names. Rejects a riding that reads the bound alone, which makes the files again until
+    /// the bound and can start the command behind the update's end.
+    #[test]
+    fn a_making_is_made_no_more_once_the_engine_lets_its_attempt_go() {
+        let gone = std::cell::Cell::new(false);
+        let let_go = || gone.get();
+        let until = SystemTime::now() + Duration::from_secs(10);
+        let bound = Some(Bound {
+            until,
+            gone: &let_go,
+        });
+        let mut tries = 0;
+        let ended = ridden(bound, || {
+            tries += 1;
+            gone.set(true);
+            Err(RunError::Unavailable(std::io::Error::from_raw_os_error(11)))
+        });
+        assert!(matches!(ended, Err(RunError::Unavailable(_))), "{ended:?}");
+        assert_eq!(tries, 1, "the makings behind the attempt's end");
     }
 
     #[test]

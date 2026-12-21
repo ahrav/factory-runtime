@@ -31,10 +31,11 @@
 //! number. The close's install and read each run inside the close's bound from their schedule, so
 //! one that never starts ends there too. Inside its attempt, a making of the attempt's directory
 //! or files that a system error refuses, where time can cure it, or a start refused for want of a
-//! resource, is made again a second apart while the attempt's bound stands: no command started,
-//! so nothing is repeated, and where the bound comes first the attempt fails as one whose command
-//! did not start. A name too long for the file system, a link where the runtime expects its
-//! directory and a command that cannot start end the attempt at once.
+//! resource, is made again a second apart while the attempt's bound stands and the engine holds
+//! the attempt, as the answer to its heartbeat tells: no command started, so nothing is repeated,
+//! and where the bound comes first the attempt fails as one whose command did not start. A name
+//! too long for the file system, a link where the runtime expects its directory and a command
+//! that cannot start end the attempt at once.
 //!
 //! Laying an instruction, resolving an address and replying are the workflow's own writes, which
 //! the engine tries with no count of attempts within the deadline that bounds each
