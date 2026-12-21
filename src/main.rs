@@ -297,13 +297,20 @@ fn report(
             );
             Ok(ExitCode::from(NO_OUTCOME))
         }
-        Some(_) => {
+        Some(ended) => {
             let standing = stands(request);
             let line = format!("request {id}: {}", standing.ended(request));
             let code = match standing {
                 Standing::Own(result) if result.outcome == Outcome::Completed => ExitCode::SUCCESS,
                 Standing::Own(_) => ExitCode::FAILURE,
-                _ => return Err(line),
+                _ => {
+                    // The innermost cause of a failure is the runtime's own word on it.
+                    if let Err(WorkflowGetResultError::Failed(failed)) = ended {
+                        let cause = std::iter::successors(Some(&*failed), |f| f.cause()).last();
+                        return Err(format!("{line}; {}", cause.unwrap_or(&failed)));
+                    }
+                    return Err(line);
+                }
             };
             println!("{line}");
             Ok(code)
@@ -691,7 +698,18 @@ mod tests {
         fs::write(dir.join("request.json"), text).unwrap();
         let request = Request::read(&dir.join("request.json")).unwrap();
         let wait = Duration::from_secs(42);
-        let ended = || Some(Err(WorkflowGetResultError::TimedOut));
+        use temporalio_common::data_converters::{
+            FailureConverter, SerializationContextData as Context,
+        };
+        use temporalio_common::protos::temporal::api::failure::v1::Failure;
+        let mut failed = Failure::application_failure("Workflow failed".into(), false);
+        let cause = Failure::application_failure("/r: File name too long".into(), false);
+        failed.cause = Some(Box::new(cause));
+        let decode = temporalio_common::data_converters::DefaultFailureConverter::default();
+        let ended = move || {
+            let decoded = decode.to_error(failed.clone(), &Default::default(), &Context::None);
+            Some(Err(WorkflowGetResultError::Failed(decoded.unwrap().into())))
+        };
         let silent = || {
             let reset = tonic::Status::unavailable("the connection was reset");
             Some(Err(WorkflowGetResultError::Rpc(reset)))
@@ -751,6 +769,7 @@ mod tests {
             nothing.contains("ended with no result: nothing stands at"),
             "{nothing}"
         );
+        assert!(nothing.ends_with("; /r: File name too long"), "{nothing}");
         assert!(
             other.contains("is the result of request update-8"),
             "{other}"
