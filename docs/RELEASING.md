@@ -103,19 +103,18 @@ tag and no release.
    and ignored, and stack cases run, the whole-run stack case
    `the_whole_run_completes_behind_the_owners_one_answer` among them. A run that fails is repaired
    on `main` and repeated at the repaired commit, and no tag stands until one passed.
-2. **The tag.** The annotated tag at the commit that the passed record names, pushed only where it
-   was made and names that commit:
+2. **The tag.** The annotated tag at the commit that the passed record names, made only where the
+   id names that commit, and pushed only where it was made:
 
-       git tag -a v<version> <commit> -m "factory-runtime v<version>" &&
-           test "$(git rev-parse --verify 'refs/tags/v<version>^{commit}')" = <commit> &&
-           git push --no-follow-tags origin 'refs/tags/v<version>:refs/tags/v<version>'
+       test "$(git rev-parse --verify '<commit>^{commit}')" = <commit> &&
+           git tag -a v<version> <commit> -m "factory-runtime v<version>" &&
+           git push origin refs/tags/v<version>
 
-   where `<commit>` is the full commit id that the passed record names, copied from it. The push
-   runs only where the tag was made and names that id; where `git tag -a` refuses, as it does where
-   a tag of that name stands already, or the tag names another id, nothing is pushed. The push is
-   the chain's last step, with no `+` and no `--force`: it names its destination, so no push
-   setting of the maintainer's supplies one with a force mark, and `--no-follow-tags` keeps
-   `push.followTags` from adding other tags.
+   where `<commit>` is the full commit id that the passed record names, copied from it. The
+   comparison comes first, so a run whose id is short or names no commit leaves no local tag;
+   where `git tag -a` refuses, as it does where a tag of that name stands already, nothing is
+   pushed. A local tag that was never pushed is removed with `git tag -d v<version>` ahead of a
+   retry, and "never moved" binds the pushed tag.
 3. **The clone of the tag.** One anonymous clone of the tag shows the commit the tag names, which
    is the record's, and the manifest is checked there by `cargo test --locked --test release`; a
    maintainer may hold the same rules by a check of its own as well. Where the clone shows another
