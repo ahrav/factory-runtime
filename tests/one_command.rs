@@ -66,15 +66,25 @@ case "$name $*" in
     ;;
 "cargo "*--list*) echo "a_stack_test: test" ;;
 "cargo clippy"*) [ "$STAND_IN_CASE" != check ] || exit 101 ;;
-"cargo build "*)
-    # The earlier build's program holds the names of the files of the tree it was built from. A
-    # commit of zeros has no worker's program.
+"cargo clean "* | "cargo build "*)
+    # The earlier build, as cargo keeps it: the package's artifact holds the names of the files of
+    # the tree it was built from, and is built anew where it is missing or a file of the tree is
+    # newer than it; clean removes it, and the program is a copy of it. A commit of zeros has no
+    # worker's program.
+    command=$1
     while [ $# -gt 1 ]; do
-        case $1 in --manifest-path) tree=$(dirname "$2") ;; --target-dir) target=$2 ;; esac
+        case $1 in
+        --manifest-path) tree=$(dirname "$2") ;;
+        --target-dir) target=$2/debug ;;
+        esac
         shift
     done
+    [ "$command" = build ] || { rm -f "$target/deps/factory-runtime"; exit; }
     case $(cat "$tree/commit") in 0000*) exit 101 ;; esac
-    mkdir -p "$target/debug" && ls "$tree" >"$target/debug/factory-runtime"
+    [ -e "$target/deps/factory-runtime" ] &&
+        [ -z "$(find "$tree" -type f -newer "$target/deps/factory-runtime" | head -n 1)" ] ||
+        { mkdir -p "$target/deps" && ls "$tree" >"$target/deps/factory-runtime"; }
+    cp "$target/deps/factory-runtime" "$target/factory-runtime"
     ;;
 "cargo "*--ignored*)
     echo "on $TEMPORAL_ADDRESS $TEMPORAL_NAMESPACE" >>"$STAND_IN_WORLD/calls"
@@ -116,7 +126,8 @@ case "$name $*" in
         echo "git reads GIT_DIR=${GIT_DIR-} GIT_WORK_TREE=${GIT_WORK_TREE-}" >>"$STAND_IN_WORLD/calls"
     # Where the world holds the file commits, git names the tree as a repository's top level and
     # each revision of the file as the commit beside it, and archives a commit as a tree of two
-    # files, of which one is named for the commit.
+    # files, of which one is named for the commit, with a time of the year 2000, as a commit's
+    # time lies ahead of a build's.
     [ -f "$STAND_IN_WORLD/commits" ] || exit 0
     case "$1 $2" in
     "rev-parse --show-toplevel") pwd ;;
@@ -128,6 +139,7 @@ case "$name $*" in
     "archive "*)
         laid=$STAND_IN_WORLD/laid
         mkdir "$laid" && echo "$4" >"$laid/commit" && : >"$laid/of-$4" &&
+            touch -t 200001010000 "$laid/commit" "$laid/of-$4" &&
             tar -cf "${3#--output=}" -C "$laid" commit "of-$4" && rm -r "$laid"
         ;;
     esac
@@ -587,7 +599,8 @@ fn a_run_on_an_empty_cache_fetches_the_archive_from_its_release_and_caches_it() 
 /// D1 and V4, in a world that is a repository: the command hands the tests a copy, in its
 /// scratch directory, of the program built from the tree of the commit it names, laid whole.
 /// Rejects a stage that hands on no program, a caller's or the cache's own path; that keeps
-/// another commit's program or lays a tree over the one before; that builds `HEAD` or reads no
+/// another commit's program, lays a tree over the one before, or neither cleans the package's
+/// artifacts nor lays the tree with the time of its laying; that builds `HEAD` or reads no
 /// variable; that goes on without a program that was not built or behind a variable that names
 /// no commit; and that passes over a clone with no first parent without its line.
 #[test]
