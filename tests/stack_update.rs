@@ -44,6 +44,7 @@ use temporalio_client::{
     WorkflowStartOptions,
 };
 use temporalio_common::protos::temporal::api::enums::v1::EventType;
+use temporalio_common::protos::temporal::api::failure::v1::failure::FailureInfo;
 use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
 use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
 use temporalio_common::ActivityDefinition;
@@ -905,10 +906,13 @@ async fn a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update
 /// starts the workflow with a carried form whose text names a result with the result writer's
 /// staging prefix, while the `request.json` on disk is valid; an answer in the owner's name ends
 /// at status 0 and waits with it, and the worker starts last. The update fails inside the
-/// request's deadline with the reader's message, which names the field `result`, with no activity
+/// request's deadline with the reader's message, which names the field `result`, as a failure
+/// marked non-retryable, with no activity
 /// scheduled, no file of the runtime laid and the dashboard unchanged. Rejects a workflow that
-/// hands the file on unread, one that reads the file on disk, and one that fails with another
-/// message than the reader's.
+/// hands the file on unread, one that reads the file on disk, one that fails with another
+/// message than the reader's, and one whose failure a caller's retry policy would run again.
+/// A request started under another workflow id than its own fails the same way, by the field
+/// `id` (a finding at high of the address unit's review, issue 49).
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_refused_request_file_fails_the_update_ahead_of_every_activity() {
@@ -943,16 +947,23 @@ async fn refused_ahead_of_every_activity(valid: &str, id: &str, text: &str, fiel
         .into_events()
         .await
         .expect("read the workflow's history");
-    let failure = events
+    let (failure, non_retryable) = events
         .iter()
         .find_map(|event| match &event.attributes {
             Some(Attributes::WorkflowExecutionFailedEventAttributes(failed)) => {
-                Some(failed.failure.as_ref()?.message.clone())
+                let failure = failed.failure.as_ref()?;
+                let flag = match &failure.failure_info {
+                    Some(FailureInfo::ApplicationFailureInfo(info)) => Some(info.non_retryable),
+                    _ => None,
+                };
+                Some((failure.message.clone(), flag))
             }
             _ => None,
         })
         .expect("the history holds the failure");
     assert!(failure.contains(&format!("field `{field}`")), "{failure}");
+    // The refusal is the same at every run, so a caller's retry policy runs it no further.
+    assert_eq!(non_retryable, Some(true), "{failure}");
     if let Err(refusal) = Request::parse(file) {
         assert_eq!(failure, refusal.to_string());
     }

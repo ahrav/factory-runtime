@@ -166,12 +166,13 @@ impl DashboardUpdate {
 
     /// Drives the record until it keeps nothing open: the reply is sent also where the request's
     /// deadline passed. Where the reader refused the request's file, the workflow fails with the
-    /// reader's message before any activity starts.
+    /// reader's message before any activity starts, marked non-retryable: the refusal is the same
+    /// at every run.
     #[run]
     pub async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<()> {
         let ctx = &*ctx;
         if let Some(refused) = ctx.state(|s| s.record.as_ref().err().cloned()) {
-            return Err(ApplicationFailure::new(refused).into());
+            return Err(ApplicationFailure::non_retryable(refused).into());
         }
         let mut started = Vec::new();
         let mut waiting = Vec::new();
