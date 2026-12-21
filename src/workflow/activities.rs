@@ -157,8 +157,8 @@ impl Activities {
 /// `Ok` means that the instruction was visible and that each of those syncs returned 0 in this
 /// call. The instruction states `version`, the authority version that `name` holds. The
 /// directories it creates take the request's directory mode as one lookup ahead of their create
-/// call reads it, and the instruction its file mode as a lookup behind the syncs, ahead of the
-/// publication, reads it.
+/// call reads it, and the instruction its file mode as a lookup behind the syncs and the wait
+/// for the laying's turn, ahead of the publication, reads it.
 fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), FormatError> {
     let stood = deepest_standing(request.beside());
     let path = request.instruction(name);
@@ -171,9 +171,8 @@ fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), Fo
         from: assignments,
         upto: &stood,
     })?;
-    let (files, _) = request.modes();
     let own = |version| assignment_instruction(request, name, version);
-    lay(&path, &own, version, files)
+    lay(&path, &own, version, &|| request.modes().0)
 }
 
 /// Writes `result` for `request`. Where the result's directory did not stand at the start, it
@@ -421,16 +420,18 @@ fn stage_directory(request: &Request, stage: &str) -> Result<PathBuf, ActivityEr
 /// file and its directory are synced before `Ok(())`. The layings of one name take turns under a
 /// lock of its directory, so a late laying of a lower version that read a lower one cannot
 /// rename its file over a later version's. The directory of `path` must stand. The file this
-/// call creates, at `path` or in the place of a lower version's, is created at `mode`.
+/// call creates, at `path` or in the place of a lower version's, is created at the mode that
+/// `mode` gives once the laying holds its turn.
 fn lay(
     path: &Path,
     own: &dyn Fn(u64) -> String,
     version: u64,
-    mode: u32,
+    mode: &dyn Fn() -> u32,
 ) -> Result<(), FormatError> {
     let parent = path.parent().unwrap_or(Path::new("/"));
     let turn = fs::File::open(parent).and_then(|dir| dir.lock().map(|()| dir));
     let _turn = turn.map_err(|e| FormatError::io(parent, e))?;
+    let mode = mode();
     let text = own(version);
     // The earlier instruction of this request for this holder: its exact bytes at the version it
     // states, a lower one. Another request's file of the same id, or any other file, is not.
@@ -459,7 +460,7 @@ mod tests {
 
     /// [`super::lay`] at the mode of a file for no request.
     fn lay(path: &Path, own: &dyn Fn(u64) -> String, version: u64) -> Result<(), FormatError> {
-        super::lay(path, own, version, 0o600)
+        super::lay(path, own, version, &|| 0o600)
     }
 
     #[test]
@@ -717,6 +718,41 @@ mod tests {
         });
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(modes, [0o400 & kept; 2]);
+    }
+
+    /// A request file that its owner narrows while a laying waits for its turn narrows the
+    /// instruction that the laying then creates: by hand, a request at 600 at the laying's start
+    /// and at 400 from its wait on, under the lock of the instruction's directory that this test
+    /// holds, leaves an instruction of 400, at any umask that masks no owner bit. Rejects a file
+    /// mode looked up ahead of the wait for the turn, 600 there, where the laying reaches its
+    /// wait within the 200 ms that the test gives it.
+    #[test]
+    fn a_request_narrowed_while_a_laying_waits_its_turn_narrows_the_instruction() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-waited-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let kept = fs::metadata(&dir).unwrap().permissions().mode();
+        let request = request_in(&dir, "x/result.json");
+        let file = dir.join("request.json");
+        let at = |bits| fs::set_permissions(&file, fs::Permissions::from_mode(bits)).unwrap();
+        at(0o600);
+        let path = request.instruction("ada");
+        let holder = path.parent().unwrap();
+        fs::create_dir_all(holder).unwrap();
+        let turn = fs::File::open(holder).unwrap();
+        turn.lock().unwrap();
+        let laid = std::thread::scope(|scope| {
+            let laying = scope.spawn(|| lay_instruction(&request, "ada", 1));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            at(0o400);
+            turn.unlock().unwrap();
+            laying.join().unwrap()
+        });
+        let mode = fs::metadata(&path).map(|made| made.permissions().mode() & 0o777);
+        fs::remove_dir_all(&dir).unwrap();
+        laid.unwrap();
+        assert_eq!(mode.unwrap(), 0o400 & kept);
     }
 
     /// The instruction's path read as `<dir>/sub/../assignments` names nothing while `sub` does
