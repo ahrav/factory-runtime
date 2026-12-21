@@ -140,10 +140,11 @@ impl Case {
         }
     }
 
-    /// Holds that the list of the history of `id` holds `named` in this order, with other
-    /// entries between them; another order fails as "order not held".
-    async fn listed(&self, id: &str, named: &[Entry]) {
-        let rows = list::rows(&driver::history(self, id).await);
+    /// Holds that the list of the history of `id`, read inside `until`, holds `named` in this
+    /// order, with other entries between them; another order fails as "order not held".
+    async fn listed(&self, id: &str, named: &[Entry], until: Instant) {
+        let history = within("the history", until, driver::history(self, id)).await;
+        let rows = list::rows(&history);
         let read = list::list(&rows).unwrap_or_else(|broken| panic!("{broken}"));
         let mut rest = read.iter();
         let held = named.iter().all(|entry| rest.any(|listed| listed == entry));
@@ -152,6 +153,27 @@ impl Case {
             "order not held: the list holds no {named:?} in this order: {read:?}"
         );
     }
+}
+
+/// Awaits `call`, an answer of the engine that the schedule asks for, inside the request's
+/// deadline: one that has not come at `until` fails the case as a gate not met, by `name`.
+async fn within<T>(name: &str, until: Instant, call: impl std::future::Future<Output = T>) -> T {
+    let until = tokio::time::Instant::from_std(until);
+    match tokio::time::timeout_at(until, call).await {
+        Ok(answer) => answer,
+        Err(_) => panic!("a gate not met: {name} did not come inside the request's deadline"),
+    }
+}
+
+/// The bound of [`within`]: an answer that never comes fails as a gate not met at the deadline,
+/// and the wait ends there. Rejects a schedule that awaits the engine with no bound.
+#[tokio::test]
+#[should_panic(expected = "a gate not met: the history did not come inside the request's deadline")]
+async fn an_answer_of_the_engine_that_does_not_come_fails_at_the_deadline() {
+    let until = Instant::now() + POLL;
+    let never = within("the history", until, std::future::pending::<()>());
+    // A wait with no bound ends here, behind the deadline, with no failure of its own.
+    let _ = tokio::time::timeout(POLL * 20, never).await;
 }
 
 /// Waits until the operating system states that the process `pid` has ended: no process stands
@@ -587,9 +609,9 @@ async fn a_former_holders_write_between_a_transfer_and_the_installs_store_counts
         activity(Activities::install),
         activity(Activities::verify),
     ];
-    case.listed(id, &named).await;
-    behind_the_install(&driver::history(&case, id).await, "transfer-1-kai", 2)
-        .unwrap_or_else(|broken| panic!("{broken}"));
+    case.listed(id, &named, until).await;
+    let history = within("the history", until, driver::history(&case, id)).await;
+    behind_the_install(&history, "transfer-1-kai", 2).unwrap_or_else(|broken| panic!("{broken}"));
 }
 
 /// Schedule 2, the worker killed between an effect's end and its acknowledgement, with no
@@ -620,7 +642,7 @@ async fn the_worker_killed_between_an_effects_end_and_its_acknowledgement_reads_
     let status = stopped.wait(until).await;
     assert!(!status.success(), "the worker ended with {status}");
     case.note(KILLED[3]);
-    reset(&case, id).await;
+    within("the sticky queue's reset", until, reset(&case, id)).await;
     case.note(KILLED[4]);
     case.start_worker();
     case.note(KILLED[5]);
@@ -632,5 +654,5 @@ async fn the_worker_killed_between_an_effects_end_and_its_acknowledgement_reads_
         Entry::Event(EventType::ActivityTaskTimedOut),
         activity(Activities::verify),
     ];
-    case.listed(id, &named).await;
+    case.listed(id, &named, until).await;
 }
