@@ -304,7 +304,8 @@ impl<'a> Duty<'a> {
 /// runner's report alone") and the table ("an apply entry goes from `open` to `completed`,
 /// `failed`, `refused` or `unknown`"), with D4 ("A refusal is recorded `refused` and never
 /// retried"): each entry keeps its number, kind and version, and an end once written with what
-/// it brought; an end other than `unknown` comes by the event of that entry's end, and an entry
+/// it brought; an end other than `unknown` comes by the event of that entry's end, with the
+/// evidence and, on a read, the finding and the revision (D1, D7) that end reports, and an entry
 /// becomes `unknown` by its own end, by a version the step takes or by the fix ("left open at a
 /// transfer or a close"); an install's return stands on its version; behind a refused
 /// application no action starts under
@@ -364,6 +365,20 @@ fn ends_once(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
             };
             if e["evidence"] != brought {
                 return Err("an entry's evidence is not what its own end brought");
+            }
+            // D1 and D7: "on a verify entry the revision", which "comes from the verifier":
+            // the one its end's evidence states, and none where it states none, the end is
+            // `unknown`, or the entry is no read.
+            let revision = match event {
+                _ if e["outcome"] == "unknown" => None,
+                Event::Verified {
+                    ended: Read::Passed(r) | Read::Failed(Some(r)),
+                    ..
+                } => r.revision.as_deref(),
+                _ => None,
+            };
+            if e["revision"] != Value::from(revision) {
+                return Err("an entry's revision is not the one its own end reports");
             }
         }
         if opened && own && e["kind"] == "verify" && e["outcome"] != "unknown" {
@@ -801,13 +816,15 @@ mod steps {
         };
         let read = Reading {
             evidence: PathBuf::from("read.md"),
-            revision: None,
+            revision: Some("revision-1".to_owned()),
             found: Some("present".to_owned()),
         };
         let read = Event::Verified {
             number: 3,
             ended: Read::Passed(read),
         };
+        let found = closing("completed", Some(121), Some(("completed", Some("present"))));
+        let found = put(found, "/actions/2/revision", json!("revision-1"));
         let mut model = Model::default();
         // Each step with the counts it raises, its state behind it first.
         let steps = [
@@ -845,7 +862,7 @@ mod steps {
             (
                 closing("completed", Some(121), Some(("open", None))),
                 (read, 122),
-                closing("completed", Some(121), Some(("completed", Some("present")))),
+                found,
                 &["closed", "a fixed result"],
             ),
         ];
@@ -1972,6 +1989,74 @@ mod steps {
         ]
     }
 
+    /// Steps against statement 3 on a read's revision: the entry holds the one its own end
+    /// reports, none where that end reports none, is of no report or is no read's, and keeps it.
+    fn revisions_against_statement_3() -> Vec<Refused> {
+        let revised = |revision: Option<&str>| Event::Verified {
+            number: 3,
+            ended: Read::Passed(Reading {
+                evidence: PathBuf::from("read.md"),
+                revision: revision.map(str::to_owned),
+                found: Some("present".to_owned()),
+            }),
+        };
+        let holds = |revision: &str| put(found(), "/actions/2/revision", json!(revision));
+        let reports = "an entry's revision is not the one its own end reports";
+        let lost_read = Event::Verified {
+            number: 3,
+            ended: Read::Unknown(String::new()),
+        };
+        let lost = closing("completed", Some(121), Some(("unknown", None)));
+        let returns = Event::Installed {
+            number: 1,
+            ended: passed(),
+        };
+        vec![
+            refused(
+                "a read's revision rewritten at its end",
+                reading(),
+                (revised(Some("revision-1")), 122),
+                holds("revision-2"),
+                (S3, reports),
+            ),
+            refused(
+                "a revision recorded where the read's end reports none",
+                reading(),
+                (revised(None), 122),
+                holds("revision-1"),
+                (S3, reports),
+            ),
+            refused(
+                "no revision recorded where the read's end reports one",
+                reading(),
+                (revised(Some("revision-1")), 122),
+                found(),
+                (S3, reports),
+            ),
+            refused(
+                "a revision recorded on a read of no report",
+                reading(),
+                (lost_read, 122),
+                put(lost, "/actions/2/revision", json!("revision-1")),
+                (S3, reports),
+            ),
+            refused(
+                "a revision recorded on an install",
+                moving(KAI, "transfer", 5),
+                (returns, 6),
+                put(returned(), "/actions/0/revision", json!("revision-1")),
+                (S3, reports),
+            ),
+            refused(
+                "an ended read's revision changed in a later step",
+                holds("revision-1"),
+                (Event::Replied { ok: true }, 123),
+                holds("revision-2"),
+                (S3, NOT_KEPT),
+            ),
+        ]
+    }
+
     /// Steps against statement 4, the close's order.
     fn against_statement_4() -> Vec<Refused> {
         let mut misread = found();
@@ -2260,6 +2345,7 @@ mod steps {
             against_statement_2(),
             against_statement_3(),
             ends_against_statement_3(),
+            revisions_against_statement_3(),
             against_statement_4(),
             fixes_against_statement_4(),
             against_statement_5(),
