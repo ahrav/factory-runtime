@@ -314,13 +314,14 @@ fn hook(repository: &Path) -> (Option<i32>, Vec<String>) {
 }
 
 /// Runs `the_tree_holds_no_python` alone in a second process of this test binary, with `root`
-/// named as Cargo names the tree to a running test. Returns whether the test passed, and what
-/// the process printed.
-fn checked(root: &Path) -> (bool, String) {
+/// named as Cargo names the tree to a running test, and with `vars` set behind the helper that
+/// clears git's variables. Returns whether the test passed, and what the process printed.
+fn checked(root: &Path, vars: &[(&str, &Path)]) -> (bool, String) {
     let binary = std::env::current_exe().expect("the test binary's path");
     let output = own(&mut Command::new(binary))
         .args(["--exact", "the_tree_holds_no_python"])
         .env("CARGO_MANIFEST_DIR", root)
+        .envs(vars.iter().copied())
         .output()
         .expect("the test binary runs");
     let mut printed = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -356,7 +357,7 @@ fn a_made_tree_with_python_gives_one_line_for_each_breach() {
 #[test]
 fn the_tree_read_is_the_one_cargo_names_at_run_time() {
     let root = made("named", &[("run.sh", "#!/bin/sh\npython3 tools/count\n")]);
-    let (passed, printed) = checked(&root);
+    let (passed, printed) = checked(&root, &[]);
     fs::remove_dir_all(&root).expect("the directory removed");
     assert!(!passed, "the check read another tree:\n{printed}");
     assert!(
@@ -376,7 +377,7 @@ fn a_checkout_that_git_cannot_list_fails_the_check_and_is_not_walked() {
             ("kept.sh", "#!/bin/sh\necho done\n"),
         ],
     );
-    let (passed, printed) = checked(&root);
+    let (passed, printed) = checked(&root, &[]);
     fs::remove_dir_all(&root).expect("the directory removed");
     assert!(!passed, "the check passed on a walk:\n{printed}");
     assert!(
@@ -385,10 +386,29 @@ fn a_checkout_that_git_cannot_list_fails_the_check_and_is_not_walked() {
     );
 }
 
+/// A git around the run, as around a hook or `git rebase -x`, names its repository by `GIT_DIR`.
+/// Here the case sets it itself, behind the helper that clears it, to a second repository whose
+/// index holds a Python file; the check reads the checkout it is named all the same.
+#[test]
+fn a_checkout_is_read_by_its_own_git_when_git_dir_names_another() {
+    let root = made("own-dir", &[("kept.sh", "#!/bin/sh\necho done\n")]);
+    git(&root, &["init", "--quiet"]);
+    let other = made("other-dir", &[("tool.py", "print(1)\n")]);
+    git(&other, &["init", "--quiet"]);
+    git(&other, &["add", "--all"]);
+    let (passed, printed) = checked(&root, &[("GIT_DIR", &other.join(".git"))]);
+    fs::remove_dir_all(&root).expect("the directory removed");
+    fs::remove_dir_all(&other).expect("the directory removed");
+    assert!(
+        passed,
+        "the check read the repository GIT_DIR names:\n{printed}"
+    );
+}
+
 #[test]
 fn a_tree_that_does_not_stand_fails_the_check_with_the_tree_named() {
     let root = named("absent");
-    let (passed, printed) = checked(&root);
+    let (passed, printed) = checked(&root, &[]);
     assert!(!passed, "the check passed with no tree to read:\n{printed}");
     assert!(
         printed.contains(&format!("{} is no directory", root.display())),
@@ -398,14 +418,16 @@ fn a_tree_that_does_not_stand_fails_the_check_with_the_tree_named() {
 
 /// The hook reads the staged names from git. In its plain listing git puts a name with a
 /// letter outside ASCII, or with a double quote, between quotes, which hides the name's end;
-/// two of the names here are of that kind. Names in capitals, a name outside UTF-8 and a staged
-/// rename are refused too, and an empty stage passes.
+/// two of the names here are of that kind. Names in capitals, a name outside UTF-8, a name with a
+/// newline, one kept and one refused, and a staged rename are refused or kept by their whole
+/// name, and an empty stage passes.
 #[test]
 fn the_hook_refuses_each_staged_python_name_and_passes_the_others() {
     let kept = [
         ("kept.sh", "#!/bin/sh\necho done\n"),
         ("notes/py", "prose\n"),
         ("requirements.md", "prose\n"),
+        ("notes/kept.py\nlines.md", "prose\n"),
     ];
     let refused = [
         ("na\u{ef}ve.py", "print(1)\n"),
@@ -416,6 +438,7 @@ fn the_hook_refuses_each_staged_python_name_and_passes_the_others() {
         ("tool.PY", "print(1)\n"),
         ("Requirements.txt", "\n"),
         ("PYPROJECT.TOML", "\n"),
+        ("two\nlines.py", "print(1)\n"),
     ];
     let repository = made("hook", &kept);
     git(&repository, &["init", "--quiet"]);
@@ -438,7 +461,8 @@ fn the_hook_refuses_each_staged_python_name_and_passes_the_others() {
     assert!(lines[0].starts_with("pre-commit: "), "{lines:?}");
     let mut listed: Vec<&str> = lines[1..].iter().map(String::as_str).collect();
     listed.sort_unstable();
-    let mut expected: Vec<&str> = refused.iter().map(|(name, _)| *name).collect();
+    // The hook prints a name with a newline on two lines.
+    let mut expected: Vec<&str> = refused.iter().flat_map(|(name, _)| name.lines()).collect();
     expected.extend(["notes/py.pyz", "bad\u{fffd}.py"]);
     expected.sort_unstable();
     assert_eq!(listed, expected);
