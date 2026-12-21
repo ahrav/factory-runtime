@@ -13,7 +13,7 @@ use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::update::{FormatError, Holders, Outcome, Request, Stage, UpdateResult};
 use factory_runtime::workflow::{
-    Activities, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT, HEARTBEAT_INTERVAL,
+    self, Activities, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT, HEARTBEAT_INTERVAL,
     TASK_QUEUE,
 };
 use temporalio_client::errors::{
@@ -23,11 +23,8 @@ use temporalio_client::grpc::WorkflowService;
 use temporalio_client::tonic::Code;
 use temporalio_client::{
     tonic, Client, WorkflowDescribeOptions, WorkflowExecuteUpdateOptions, WorkflowExecutionStatus,
-    WorkflowGetResultOptions, WorkflowIdReusePolicy, WorkflowQueryOptions, WorkflowSignalOptions,
-    WorkflowStartOptions,
+    WorkflowGetResultOptions, WorkflowQueryOptions,
 };
-use temporalio_common::data_converters::RawValue;
-use temporalio_common::protos::temporal::api::common::v1::Payload;
 use temporalio_common::protos::temporal::api::workflowservice::v1::{
     DescribeNamespaceRequest, DescribeWorkflowExecutionResponse,
 };
@@ -286,13 +283,7 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         ));
     }
     let (target, client) = connect().await?;
-    let options = WorkflowStartOptions::new(TASK_QUEUE, request.id())
-        .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
-        .build();
-    let handle = match client
-        .start_workflow(DashboardUpdate::run, request.file().clone(), options)
-        .await
-    {
+    let handle = match workflow::start(&client, request.clone()).await {
         Ok(handle) => handle,
         Err(WorkflowStartError::AlreadyStarted { .. }) => {
             return Err(seen(&client, &target, &request).await)
@@ -500,23 +491,8 @@ fn reasons(request: &Request, stage: Stage) -> String {
 /// it, the result's `answered_by` names whose answer counted, and the line this prints on its
 /// standard output says so.
 async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode, String> {
-    let mut input = serde_json::json!({ "name": name });
-    if let Some(n) = authority {
-        input["authority"] = n.into();
-    }
-    let payload = Payload {
-        metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
-        data: input.to_string().into_bytes(),
-        ..Default::default()
-    };
     let (target, client) = connect().await?;
-    client
-        .get_workflow_handle::<DashboardUpdate>(id)
-        .signal(
-            DashboardUpdate::answer,
-            RawValue::new(vec![payload]),
-            WorkflowSignalOptions::default(),
-        )
+    workflow::answer(&client, id, name.to_owned(), authority)
         .await
         .map_err(|e| match e {
             WorkflowInteractionError::NotFound(_) => format!(
