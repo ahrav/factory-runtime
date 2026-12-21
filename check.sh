@@ -2,7 +2,8 @@
 # The one command: runs the README's three checks, holds the tree's pins to docs/VERSIONS.md,
 # starts the pinned Temporal server on a PostgreSQL cluster of its own as processes of the caller,
 # runs every test marked #[ignore] on them, and stops and removes what it started, also behind a
-# failed step or an interrupt. Its status is that of its first failed step.
+# failed step or an interrupt. Given arguments whose first word is not `stack`, it runs them as one
+# command on the stack in place of those tests. Its status is that of its first failed step.
 #
 # With the first word `stack` it runs none of the three checks and no test: it holds the pins,
 # checks the prerequisites and the ports, starts the same stack, registers the namespace `default`,
@@ -220,6 +221,25 @@ postmaster_running() {
         [ "$(readlink "/proc/$pid/cwd" 2>/dev/null)" = "$cluster" ]
 }
 
+# unmounted holds where the list of mounts on its input, in the form of the kernel's list of this
+# process's mounts, names no mount point at the directory $1 or below it. The list writes a blank,
+# a tab, a line's end and a backslash as a backslash and three octal digits. The directory is
+# compared as the kernel spells it: one leading slash.
+unmounted() {
+    local root
+    root=$(cd -P -- "$1" && pwd) || return 1
+    while [ "${root#//}" != "$root" ]; do root=${root#/}; done
+    root=$root LC_ALL=C awk 'BEGIN {
+        r = ENVIRON["root"]
+        for (i = 1; i <= length(r); i++) {
+            c = substr(r, i, 1)
+            e = index(" \t\n\\", c)
+            w = w (e ? "\\" substr("040011012134", 3 * e - 2, 3) : c)
+        }
+    }
+    $5 == w || index($5, w "/") == 1 { found = 1 } END { exit found }'
+}
+
 cleanup() {
     [ -z "$job" ] || stop "$job" "-$job" "$job_start" || standing="the job $job"
     [ -z "$server_pid" ] || stop "$server_pid" "$server_pid" "$server_pid_start" ||
@@ -247,7 +267,12 @@ cleanup() {
     fi
     rm -f -- "$partial" || removed=$partial
     rm -rf -- "$tests" || removed="${removed:+$removed and }$tests"
-    rm -rf -- "$scratch" || removed="${removed:+$removed and }$scratch"
+    if [ -n "$scratch" ] && ! unmounted "$scratch" </proc/self/mountinfo; then
+        echo "check.sh: $scratch was not removed, since a file system is mounted at it or below it" >&2
+        [ "$status" -ne 0 ] || status=1
+    else
+        rm -rf --one-file-system -- "$scratch" || removed="${removed:+$removed and }$scratch"
+    fi
     if [ -n "$removed" ]; then
         echo "check.sh: $removed was not removed" >&2
         [ "$status" -ne 0 ] || status=1
@@ -510,7 +535,7 @@ else
     mv -T -- "$partial" "$archive"
     partial=
 fi
-run tar -xzf "$copy" -C "$scratch" temporal-server temporal-sql-tool
+run tar --no-same-owner -xzf "$copy" -C "$scratch" temporal-server temporal-sql-tool
 rm -f -- "$copy"
 
 # 6. A cluster in the scratch directory, with a user and a password made for the run.
@@ -612,11 +637,24 @@ if [ -n "$serve" ]; then
     server_ended
 fi
 
-# 10. Every test marked #[ignore], on the stack.
-step "the ignored tests on 127.0.0.1:$STACK_FRONTEND_PORT, namespace $NAMESPACE"
-TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE TMPDIR=$tests \
-    run cargo test --workspace --all-features --locked -- --ignored --show-output ||
-    fail_log $? "$scratch/server.log" "the ignored tests failed"
+# 10. Every test marked #[ignore], on the stack. Given arguments, the script runs them as one
+# command in their place, with the server's process id and the cluster's directory, and with the
+# scratch directory as the command's TMPDIR, so the teardown removes its files also behind an
+# interrupt.
+if [ $# -eq 0 ]; then
+    set -- cargo test --workspace --all-features --locked -- --ignored --show-output
+    what="the ignored tests" during="the tests"
+    export TMPDIR=$tests
+else
+    # setsid would read a first word that starts with - as an option of its own.
+    case $1 in -*) fail "the command $1 starts with -, which no command's name does" ;; esac
+    what="the command $1${2:+ $2}" during="the command $1${2:+ $2}"
+    export TMPDIR=$scratch
+fi
+step "$what on 127.0.0.1:$STACK_FRONTEND_PORT, namespace $NAMESPACE"
+TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE \
+    FACTORY_RUNTIME_SERVER_PID=$server_pid FACTORY_RUNTIME_CLUSTER=$cluster \
+    run "$@" || fail_log $? "$scratch/server.log" "$what failed"
 running "$server_pid" "$server_pid_start" ||
-    fail_log 1 "$scratch/server.log" "the server ended during the tests"
+    fail_log 1 "$scratch/server.log" "the server ended during $during"
 step "passed"

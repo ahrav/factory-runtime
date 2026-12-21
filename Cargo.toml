@@ -31,4 +31,10 @@ debug = "line-tables-only"
 # at full optimization takes its run from 135 to 99 seconds, measured on an aarch64 machine.
 [profile.dev.package.serde_json]
 opt-level = 3
+
+# The end-to-end workload of ./bench.sh, which cargo test does not run.
+[[bench]]
+name = "workload"
+path = "benches/workload/main.rs"
+harness = false
 [workspace]
