@@ -42,8 +42,7 @@ pub enum Outcome {
 /// parent's D6): the change `applied` or `absent`, by the read whose evidence the result names, or
 /// `unread`, with no evidence, where no read stated either. A result that reads `unread` says
 /// nothing of the target.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
     Applied,
     Absent,

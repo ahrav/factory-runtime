@@ -1,7 +1,6 @@
 //! The activities of the dashboard update: each touches files or runs a process, outside the
 //! replayed workflow code. An install, an application and a read heartbeat while their process
-//! runs, and sync the evidence they return ahead of their end, so the record enters an end that
-//! the disk holds.
+//! runs, and sync the data of the evidence file they name ahead of their end.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
@@ -157,23 +156,36 @@ fn durable(evidence: &Path) -> Result<(), ActivityError> {
         .map_err(|e| FormatError::io(evidence, e).into())
 }
 
-/// `run_applier` runs the applier's `command` on `instruction` for `ACTIVITY_TIMEOUT` at most, as
-/// [`run_stage`] does, and returns its evidence where it passed. A failure's details are the
-/// run's [`Acted`]: a refusal at the target, status 3 with evidence, another failure with the
-/// evidence it wrote, or a run the runner stopped at its limit, of unknown end. Evidence it names
-/// is synced first.
+/// `run_synced` runs `command` on `instruction` in `dir` for `ACTIVITY_TIMEOUT` at most: the
+/// runner stops it there, so the activity returns and frees its slot of the worker. It syncs
+/// the evidence the run names, on a pass or on a failure that wrote it, ahead of the end.
+fn run_synced(
+    command: &[String],
+    instruction: &str,
+    dir: &Path,
+) -> Result<Result<PathBuf, RunError>, ActivityError> {
+    let ran = run(command, instruction, dir, ACTIVITY_TIMEOUT);
+    match &ran {
+        Ok(evidence) => durable(evidence)?,
+        Err(RunError::Failed(failure)) if failure.evidence_written => durable(&failure.evidence)?,
+        _ => {}
+    }
+    Ok(ran)
+}
+
+/// `run_applier` runs the applier's `command` on `instruction` by [`run_synced`], and returns
+/// its evidence where it passed. A failure's details are the run's [`Acted`]: a refusal at the
+/// target, status 3 with evidence, another failure with the evidence it wrote, or a run the
+/// runner stopped at its limit, of unknown end.
 fn run_applier(
     command: &[String],
     instruction: &str,
     dir: &Path,
 ) -> Result<PathBuf, ActivityError> {
-    match run(command, instruction, dir, ACTIVITY_TIMEOUT) {
-        Ok(evidence) => durable(&evidence).map(|()| evidence),
+    match run_synced(command, instruction, dir)? {
+        Ok(evidence) => Ok(evidence),
         Err(RunError::Failed(failure)) => {
             let evidence = failure.evidence_written.then(|| failure.evidence.clone());
-            if let Some(evidence) = &evidence {
-                durable(evidence)?;
-            }
             let ended = match evidence {
                 Some(evidence) if failure.status.code() == Some(REFUSED) => {
                     Acted::Refused(evidence)
@@ -194,22 +206,18 @@ fn run_applier(
     }
 }
 
-/// `run_stage` returns what `read` makes of the evidence, and includes it in the application
-/// failure's details only when `failure.evidence_written` is true. The command runs for
-/// `ACTIVITY_TIMEOUT` at most: the runner stops it there, so the activity returns and frees its
-/// slot of the worker. Evidence it names is synced first.
+/// `run_stage` runs `command` on `instruction` by [`run_synced`], and returns what `read` makes
+/// of the evidence, which the application failure's details include only when
+/// `failure.evidence_written` is true.
 fn run_stage<T: Serialize + Send + Sync + 'static>(
     command: &[String],
     instruction: &str,
     dir: &Path,
     read: impl Fn(PathBuf) -> T,
 ) -> Result<T, ActivityError> {
-    match run(command, instruction, dir, ACTIVITY_TIMEOUT) {
-        Ok(evidence) => durable(&evidence).map(|()| read(evidence)),
+    match run_synced(command, instruction, dir)? {
+        Ok(evidence) => Ok(read(evidence)),
         Err(RunError::Failed(failure)) => {
-            if failure.evidence_written {
-                durable(&failure.evidence)?;
-            }
             let details = failure
                 .evidence_written
                 .then(|| read(failure.evidence.clone()));

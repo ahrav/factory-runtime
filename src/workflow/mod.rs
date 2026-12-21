@@ -8,8 +8,9 @@
 //! the task's jobs, in which a task's signals stand ahead of its updates: the server sequences an
 //! update behind the history events of the task that takes it, and a replay rebuilds the updates
 //! from the events behind those. The driver hands the ends of timers and activities to the
-//! record last, starts what the record keeps open and waits for nothing else. Every wait, retry
-//! and timeout is Temporal's: each wait is a timer or an activity that the record names, and only
+//! record last, starts what the record keeps open and waits for nothing else. Every wait and
+//! timeout is Temporal's, and each further attempt of an action on the target is an entry the
+//! record opens: each wait is a timer or an activity that the record names, and only
 //! the methods of [`Activities`] touch files and processes. A query, `record`, reads the record
 //! out whole and changes nothing.
 //!
@@ -32,9 +33,10 @@
 //! a reply that runs twice writes one result. An action that the record no longer names is left
 //! to run, and its end counts for nothing.
 //!
-//! The worker kills the process group of an applier or a verifier that runs to its attempt's
-//! timeout, so a command that hangs holds its activity slot no longer than that, and the attempt
-//! ends `unknown`: a stopped applier can have changed the target in part.
+//! The worker kills the process group of an applier or a verifier that runs for 60 seconds, so a
+//! command that hangs holds its activity slot no longer than that, also behind a close's step
+//! that ended at its bound; an application stopped there ends `unknown`, since it can have
+//! changed the target in part.
 
 mod activities;
 
@@ -342,7 +344,8 @@ async fn next_task(
 }
 
 /// Starts `action` at the task's time `at` on the request's `file`, and returns its end as the
-/// record's event. An activity whose attempts are spent ends as failed; the reply's failure
+/// record's event. An action on the target that ends with no report of its run ends `unknown`,
+/// a laying whose attempts are spent ends as failed, and the reply's failure
 /// stays an error, which ends the workflow.
 fn begin<'a>(
     ctx: &'a WorkflowContext<DashboardUpdate>,

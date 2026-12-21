@@ -606,7 +606,10 @@ async fn a_failed_application_fails_the_update_with_the_change_read_absent() {
     assert_eq!(case.dashboard(), DASHBOARD);
     let started_runs =
         fs::read_to_string(case.path("applications.log")).expect("read the applier's runs");
-    assert!(started_runs.starts_with("started\n"), "{started_runs}");
+    let closed = record::read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let entries = closed["actions"].as_array().expect("the actions");
+    let applications = entries.iter().filter(|a| a["kind"] == "apply").count();
+    assert_eq!(started_runs, "started\n".repeat(applications), "{closed}");
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Failed(Stage::Application));
     assert_eq!(result.answered_by.as_deref(), Some("ada"));

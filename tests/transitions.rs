@@ -394,22 +394,40 @@ enum Phase {
 struct Entry {
     kind: &'static str,
     version: u64,
+    holder: Option<String>,
     outcome: &'static str,
     found: Option<&'static str>,
     evidence: Option<PathBuf>,
     revision: Option<String>,
 }
 
-impl Entry {
-    fn open(kind: &'static str, version: u64) -> Entry {
-        Entry {
+impl Rules {
+    /// Opens an entry of `kind` under the present version and its holder, none under the
+    /// close's.
+    fn opening(&mut self, kind: &'static str) {
+        self.actions.push(Entry {
             kind,
-            version,
+            version: self.version(),
+            holder: self.holds().map(str::to_owned),
             outcome: "open",
             found: None,
             evidence: None,
             revision: None,
-        }
+        });
+    }
+
+    /// Whether an application ended `unknown` under a version that no returned install of a
+    /// later version fences.
+    fn unfenced(&self) -> bool {
+        let fenced = |version: u64| {
+            let later = |e: &Entry| e.kind == "install" && e.outcome == "completed";
+            self.actions.iter().any(|e| later(e) && e.version > version)
+        };
+        let unknown = |e: &&Entry| e.kind == "apply" && e.outcome == "unknown";
+        self.actions
+            .iter()
+            .filter(unknown)
+            .any(|e| !fenced(e.version))
     }
 }
 
@@ -585,7 +603,7 @@ impl Rules {
         if self.phase == Some(Phase::Application) {
             self.phase = Some(Phase::Assignment);
         }
-        self.actions.push(Entry::open("install", self.version()));
+        self.opening("install");
     }
 
     /// What a failed result states of the target: what the read behind the latest application
@@ -621,8 +639,9 @@ impl Rules {
         let open = |e: &Entry| e.outcome == "open";
         if stage == Stage::Assignment {
             self.fix(Err((stage, None)));
-        } else if self.statement().is_none()
-            && (self.actions.iter().any(unknown) || self.actions.iter().any(open))
+        } else if self.unfenced()
+            || self.statement().is_none()
+                && (self.actions.iter().any(unknown) || self.actions.iter().any(open))
         {
             self.raise(None, "close");
             self.phase = Some(Phase::Closing(stage));
@@ -652,12 +671,13 @@ impl Rules {
         let kind = match stage {
             _ if !self.held() => "install",
             _ if self.owed() => "verify",
+            Stage::Application if self.unfenced() => return self.fail(),
             Stage::Application => "apply",
             Stage::Verification => "verify",
             Stage::Assignment => return,
         };
         if self.attempts(kind) < ATTEMPTS {
-            self.actions.push(Entry::open(kind, self.version()));
+            self.opening(kind);
         } else if kind != "install" {
             self.fail();
         }
@@ -819,9 +839,7 @@ impl Rules {
                 if let Some(entry) = self.open("install", *number) {
                     (entry.outcome, entry.evidence) = act(ended);
                     match ended {
-                        Acted::Completed(_) if closing => {
-                            self.actions.push(Entry::open("verify", self.version()))
-                        }
+                        Acted::Completed(_) if closing => self.opening("verify"),
                         _ if closing => self.closed(Stated::Unread),
                         Acted::Refused(_) => self.fail(),
                         _ => {}
@@ -865,11 +883,19 @@ impl Rules {
         entry.found = found;
         entry.evidence = read.map(|read| read.evidence.clone());
         entry.revision = read.and_then(|read| read.revision.clone());
+        let entry_evidence = entry.evidence.clone();
         if let Some(applied) = self.applied().filter(|_| found.is_some()) {
             self.actions[applied].found = found;
         }
         match ended {
-            _ if closing => self.closed(self.effect()),
+            _ if closing => {
+                let stated = match (found, &entry_evidence) {
+                    (Some("present"), Some(evidence)) => Stated::Applied(evidence.clone()),
+                    (Some("absent"), Some(evidence)) => Stated::Absent(evidence.clone()),
+                    _ => Stated::Unread,
+                };
+                self.closed(stated)
+            }
             Read::Passed(read)
                 if self.phase == Some(Phase::Verification) || found == Some("present") =>
             {
@@ -1054,8 +1080,14 @@ fn read_out_holds(out: &Value, open: &[Open], rules: &Rules) -> Result<(), &'sta
             let (outcome, stage, effect, evidence) = match ended.clone() {
                 Ok(evidence) => ("completed", None, None, Some(evidence)),
                 Err((stage, stated)) => {
-                    let (effect, evidence) = stated.map(Stated::split).unzip();
-                    ("failed", Some(stage), effect, evidence.flatten())
+                    // D6's pairings, written here by hand.
+                    let (effect, evidence) = match stated {
+                        None => (None, None),
+                        Some(Stated::Applied(evidence)) => (Some("applied"), Some(evidence)),
+                        Some(Stated::Absent(evidence)) => (Some("absent"), Some(evidence)),
+                        Some(Stated::Unread) => (Some("unread"), None),
+                    };
+                    ("failed", Some(stage), effect, evidence)
                 }
             };
             let mut result = json!({
@@ -1068,7 +1100,7 @@ fn read_out_holds(out: &Value, open: &[Open], rules: &Rules) -> Result<(), &'sta
             let fields = [
                 ("failed_stage", stage.map(|stage| json!(stage.name()))),
                 ("answered_by", answered.map(Value::from)),
-                ("effect", effect.map(|effect| json!(effect.name()))),
+                ("effect", effect.map(Value::from)),
                 ("evidence", evidence.map(|path| json!(path))),
             ];
             for (field, value) in fields {
@@ -1172,16 +1204,17 @@ fn hold(
         .as_array()
         .map_or(&[][..], Vec::as_slice);
     let keys = [
-        "kind", "version", "outcome", "found", "evidence", "revision",
+        "kind", "version", "holder", "outcome", "found", "evidence", "revision",
     ];
-    let actions: Vec<[Value; 6]> = (entries.iter())
+    let actions: Vec<[Value; 7]> = (entries.iter())
         .map(|entry| keys.map(|key| entry[key].clone()))
         .collect();
-    let opened: Vec<[Value; 6]> = (rules.actions.iter())
+    let opened: Vec<[Value; 7]> = (rules.actions.iter())
         .map(|e| {
             [
                 e.kind.into(),
                 e.version.into(),
+                json!(e.holder),
                 e.outcome.into(),
                 e.found.into(),
                 json!(e.evidence),
@@ -1190,7 +1223,9 @@ fn hold(
         })
         .collect();
     if actions != opened {
-        return Err("D5: the actions, their outcomes, findings, evidence or revisions differ");
+        return Err(
+            "D5: the actions, their holders, outcomes, findings, evidence or revisions differ",
+        );
     }
     let installed = |version: u64| {
         let completed =
@@ -1948,9 +1983,12 @@ fn verified(number: usize, ended: Read) -> Event {
 /// where a write landed ahead of the close's install, the close's read finds it and the result
 /// reads `applied`, failed behind the deadline. A refusal of the application under the present
 /// version fails the stage at once, with no read. Behind a failed application the next action is
-/// a read, and one that finds the change absent alone opens a further application. Rejects a
-/// retry with no read, a reply at the deadline with no install, an inconclusive read taken as
-/// absent, and a refusal that is retried.
+/// a read, and one that finds the change absent alone opens a further application; a read whose
+/// status and finding disagree is inconclusive. Behind an application of unknown end that no
+/// install fences, a read of absent closes the duty, and the close's read alone states the
+/// effect. Rejects a retry with no read, a reply at the deadline with no install, an
+/// inconclusive read taken as absent, a refusal that is retried, an application behind one
+/// that can still write, and a result taken from a read ahead of the fence.
 #[test]
 fn the_effect_of_each_end_that_no_stack_case_forces() {
     let deadline = (Event::Due(Deadline::Request), DEADLINE_SECONDS);
@@ -2001,8 +2039,14 @@ fn the_effect_of_each_end_that_no_stack_case_forces() {
         closing: false,
     };
     assert_eq!(record::open(&failed)[1..], [read(2)]);
-    for inconclusive in [reads()[1].clone(), Read::Failed(None), reads()[4].clone()] {
-        let again = record::transition(failed.clone(), &verified(2, inconclusive), at(2));
+    let mispaired = [
+        Read::Failed(Some(reading("failed", None))),
+        Read::Failed(Some(reading("failed", Some("present")))),
+        Read::Passed(reading("passed", Some("absent"))),
+    ];
+    let inconclusive = [reads()[1].clone(), Read::Failed(None), reads()[4].clone()];
+    for read_again in inconclusive.into_iter().chain(mispaired) {
+        let again = record::transition(failed.clone(), &verified(2, read_again), at(2));
         assert_eq!(record::open(&again)[1..], [read(3)]);
     }
     let absent = record::transition(failed, &verified(2, reads()[2].clone()), at(2));
@@ -2012,4 +2056,25 @@ fn the_effect_of_each_end_that_no_stack_case_forces() {
     };
     assert_eq!(record::open(&absent)[1..], [further]);
     assert_eq!(read_out(&absent)["actions"][0]["found"], "absent");
+
+    // Behind an application of unknown end under the present version, a read of absent opens
+    // no further application: the duty closes, and the close's read alone states the effect.
+    let lost = course(&[(
+        Event::Applied {
+            number: 1,
+            ended: Acted::Unknown(LOST.to_owned()),
+        },
+        1,
+    )]);
+    let stale = record::transition(lost, &verified(2, reads()[2].clone()), at(2));
+    let fence = Open::Install {
+        number: 3,
+        version: 2,
+        closing: true,
+    };
+    assert_eq!(record::open(&stale), [fence]);
+    let fenced = record::transition(stale, &installed(3, Acted::Completed(application())), at(3));
+    let unread = record::transition(fenced, &verified(4, Read::Failed(None)), at(4));
+    let unread_end = Some(Err((Stage::Application, Some(Stated::Unread))));
+    assert_eq!(unread.result().cloned(), unread_end);
 }

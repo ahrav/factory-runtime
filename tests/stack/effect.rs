@@ -112,7 +112,8 @@ async fn completed_once(case: &Case, id: &str, request: &mut Process, until: Ins
 /// applier's report comes late. The application's entry ends `unknown` by its missed
 /// heartbeat, as the record states it, the next action on the target is a read, which finds the
 /// change present, and the update completes with the line once and one result. Rejects a retry
-/// with no read, which leaves the line twice, and a late completion that is counted.
+/// with no read, which leaves the line twice, and a heartbeat timeout that is not set, under
+/// which the report comes back counted.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_delayed_reply_is_read_before_a_retry_and_completes_once() {
@@ -172,8 +173,8 @@ async fn a_crash_behind_the_effect_is_read_before_a_retry_and_completes_once() {
 /// close's read. The late applier is refused at its write, and the dashboard and the result
 /// stand unchanged behind its end. The expectation holds where the close's install returned
 /// ahead of the applier's write, which the case reads from the record and from the applier's
-/// evidence; where the close ran late, the case reports it and counts for nothing, and a reply
-/// with no close fails it. Rejects a reply at the timer with no install, behind which the late
+/// evidence; where the close's install returned behind that write, the case reports it and
+/// counts for nothing, and a reply with no close or no install returned fails it. Rejects a reply at the timer with no install, behind which the late
 /// write lands, and a read with no install.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
@@ -207,8 +208,12 @@ async fn the_deadline_over_a_late_applier_closes_and_states_the_effect_absent() 
         "a name holds the close: {closed}"
     );
     let installed = close["installed_at"].as_str().unwrap_or_default();
-    if installed.is_empty() || installed > written.as_str() {
-        eprintln!("the close's install did not return ahead of the late write: not counted");
+    assert!(
+        !installed.is_empty(),
+        "the close's install did not return: {closed}"
+    );
+    if installed > written.as_str() {
+        eprintln!("the close's install returned behind the late write: not counted");
         return;
     }
     let result: Value = serde_json::from_str(&replied).expect("the result is JSON");
@@ -235,4 +240,39 @@ async fn the_deadline_over_a_late_applier_closes_and_states_the_effect_absent() 
         .unwrap_or_default();
     let taken = close["at"].as_str().unwrap_or_default();
     eprintln!("the close of {id}: taken at {taken}, installed at {installed}, read at {read_at}");
+}
+
+/// The made delay of an application that outlives the heartbeat timeout of 3 seconds.
+const OUTLIVES: Duration = Duration::from_secs(5);
+
+/// An application whose process runs past the heartbeat timeout, on a worker that keeps
+/// running: the activity heartbeats while the process runs, so the attempt completes, its entry
+/// reads `completed`, and the verification completes the update with the change once. Rejects a
+/// heartbeat that stops ahead of the process's end, which ends the attempt `unknown`.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_application_past_the_heartbeat_timeout_completes_while_it_heartbeats() {
+    let id = "long-application";
+    let slow = format!(
+        "#!/bin/sh\n[ -z \"$(sed -n 's/^- change: //p' \"$1\")\" ] || sleep {}\nexec sh apply.sh \"$@\"\n",
+        OUTLIVES.as_secs()
+    );
+    let case = Case::new(Some(&request(id, 20, 30)), Some(&slow)).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = request.wait(until).await;
+
+    assert!(status.success(), "request ended with {status}");
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let ran = [
+        entry("apply", "completed", "present"),
+        entry("verify", "completed", "present"),
+    ];
+    assert_eq!(entries(&closed), ran, "{closed}");
 }

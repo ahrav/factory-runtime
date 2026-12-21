@@ -30,11 +30,13 @@
 //! nothing. Behind an application that ended `failed` or `unknown`, the next action on the
 //! target, once no install is due, is a read: one that states the change present completes the
 //! update, one that states it absent alone lets a further application start, and an
-//! inconclusive one is read again. A duty that ends with no read that stated the change behind
-//! its latest application, over an action that is open or an application of unknown end, is
-//! closing: the next version with no holder, its install, then a read, each in one attempt,
-//! fix the result. A result that failed at the application or the verification states the
-//! effect the read gave, or `unread` (D6).
+//! inconclusive one is read again. An application of unknown end that no later version's
+//! install fences can still write, so no further application starts behind it. A duty that
+//! ends behind such an application, or with no read that stated the change behind its latest
+//! application over an action that is open or an application of unknown end, is closing: the
+//! next version with no holder, its install, then a read, each in one attempt, and the close's
+//! read fixes the result. A result that failed at the application or the verification states
+//! the effect the read gave, or `unread` (D6).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -256,9 +258,10 @@ enum Opened {
     },
     Application,
     Verification,
-    /// The duty ended at this stage with no read that stated the change behind its latest
-    /// application, over an action open or an application of unknown end: the close installs
-    /// the next version, which no name holds, then reads, and the read fixes the result.
+    /// The duty ended at this stage behind an application of unknown end that no install fences,
+    /// or with no read that stated the change behind its latest application over an action open
+    /// or an application of unknown end: the close installs the next version, which no name
+    /// holds, then reads, and the read fixes the result.
     Closing(Stage),
 }
 
@@ -634,16 +637,20 @@ impl Record {
     fn raise(&mut self, to: String, cause: &'static str, at: SystemTime) {
         self.unname(at);
         match self.opened {
-            Some(Opened::Application) => {
-                self.ends.push((Stage::Application, at));
-                self.opened = Some(Opened::Assignment { laid: false });
-            }
+            Some(Opened::Application) => self.pass(Opened::Assignment { laid: false }, at),
             Some(Opened::Assignment { .. }) => {
                 self.opened = Some(Opened::Assignment { laid: false })
             }
             _ => {}
         }
         self.take(Some(to), cause, at);
+    }
+
+    /// Ends the open stage at `at` and opens `next`.
+    fn pass(&mut self, next: Opened, at: SystemTime) {
+        if let Some(opened) = self.opened.replace(next) {
+            self.ends.push((opened.stage(), at));
+        }
     }
 
     /// Takes the next version at `at` for `holder`, nobody for the close's, by `cause`, and opens
@@ -740,8 +747,7 @@ impl Record {
         if reason.is_none() {
             self.unname(at);
             self.answered_by = name.map(str::to_owned);
-            self.ends.push((Stage::Assignment, at));
-            self.opened = Some(Opened::Application);
+            self.pass(Opened::Application, at);
             self.advance(at);
         }
         self.answers.push(Answer {
@@ -836,6 +842,7 @@ impl Record {
             _ if !self.running() || self.open_entry().is_some() => return,
             _ if self.moving() => "install",
             _ if self.read_due() => "verify",
+            Some(Opened::Application) if self.unfenced() => return self.fail(at),
             Some(Opened::Application) => "apply",
             Some(Opened::Verification) => "verify",
             _ => return,
@@ -847,11 +854,24 @@ impl Record {
         }
     }
 
+    /// Whether an application ended `unknown` under a version that no returned install of a
+    /// later version fences: its process can still write at the target, so no further
+    /// application starts behind it, and no read behind it is final until the close fences it.
+    fn unfenced(&self) -> bool {
+        let fenced = |a: &Action| {
+            let later = |v: &Version| v.version > a.version && v.installed_at.is_some();
+            self.versions.iter().any(later)
+        };
+        let unknown = |a: &&Action| a.kind == "apply" && a.outcome == "unknown";
+        self.actions.iter().filter(unknown).any(|a| !fenced(a))
+    }
+
     /// Ends the duty at `at` with a failure of the open stage, the application where one
     /// started under an open assignment. A failed assignment is the result at once. Else, where
-    /// no read behind the latest application stated the change and an action is open or an
-    /// application ended `unknown`, the duty closes: the next version with no holder takes its
-    /// install, and the close's read fixes the result (E2). Else the result states what that
+    /// an application ended `unknown` with no fence above it, or where no read behind the latest
+    /// application stated the change and an action is open or any application ended `unknown`,
+    /// the duty closes: the next version with no holder takes its install, and the close's read
+    /// fixes the result (E2). Else the result states what that
     /// read stated, or unread.
     fn fail(&mut self, at: SystemTime) {
         self.unname(at);
@@ -861,13 +881,11 @@ impl Record {
             _ => return,
         };
         let unknown = |a: &Action| a.kind == "apply" && a.outcome == "unknown";
-        let uncertain = self.open_entry().is_some() || self.actions.iter().any(unknown);
+        let any_unknown = self.open_entry().is_some() || self.actions.iter().any(unknown);
         if stage == Stage::Assignment {
             self.fix(Err((stage, None)), at);
-        } else if self.statement().is_none() && uncertain {
-            if let Some(opened) = self.opened.replace(Opened::Closing(stage)) {
-                self.ends.push((opened.stage(), at));
-            }
+        } else if self.unfenced() || self.statement().is_none() && any_unknown {
+            self.pass(Opened::Closing(stage), at);
             self.leave_open(ENDED, at);
             self.take(None, "close", at);
         } else {
@@ -904,10 +922,12 @@ impl Record {
             return;
         };
         (entry.outcome, entry.evidence, entry.reason) = ended.entry();
+        let version = entry.version;
         let closing = matches!(self.opened, Some(Opened::Closing(_)));
         match ended {
             Acted::Completed(_) => {
-                if let Some(installed) = self.versions.last_mut() {
+                let installed = self.versions.iter_mut().find(|v| v.version == version);
+                if let Some(installed) = installed {
                     installed.installed_at = Some(Moment(at));
                 }
                 if closing {
@@ -931,10 +951,7 @@ impl Record {
         };
         (entry.outcome, entry.evidence, entry.reason) = ended.entry();
         match ended {
-            Acted::Completed(_) => {
-                self.ends.push((Stage::Application, at));
-                self.opened = Some(Opened::Verification);
-            }
+            Acted::Completed(_) => self.pass(Opened::Verification, at),
             Acted::Refused(_) => self.fail(at),
             _ => {}
         }
@@ -950,28 +967,28 @@ impl Record {
         let Some(entry) = self.ending(number, "verify", at) else {
             return;
         };
-        let read = match ended {
-            Read::Passed(read) => Some(read),
-            Read::Failed(read) => read.as_ref(),
-            Read::Unknown(_) => None,
+        let (outcome, read, reason) = match ended {
+            Read::Passed(read) => ("completed", Some(read), None),
+            Read::Failed(read) => ("failed", read.as_ref(), None),
+            Read::Unknown(reason) => ("unknown", None, Some(reason.clone())),
         };
-        entry.outcome = match ended {
-            Read::Passed(_) => "completed",
-            Read::Failed(_) => "failed",
-            Read::Unknown(_) => "unknown",
-        };
-        if let Read::Unknown(reason) = ended {
-            entry.reason = Some(reason.clone());
-        }
+        (entry.outcome, entry.reason, entry.found) = (outcome, reason, found);
         entry.evidence = read.map(|read| read.evidence.clone());
         entry.revision = read.and_then(|read| read.revision.clone());
-        entry.found = found;
         let applied = self.actions.iter_mut().rev().find(|a| a.kind == "apply");
         if let Some(applied) = applied.filter(|_| found.is_some()) {
             applied.found = found;
         }
         match (&self.opened, ended) {
-            (Some(Opened::Closing(_)), _) => self.closed(self.stated(), at),
+            (Some(Opened::Closing(_)), _) => {
+                // The close's read alone is final: one ahead of the fence can be stale.
+                let stated = match (found, read) {
+                    (Some("present"), Some(read)) => Stated::Applied(read.evidence.clone()),
+                    (Some("absent"), Some(read)) => Stated::Absent(read.evidence.clone()),
+                    _ => Stated::Unread,
+                };
+                self.closed(stated, at)
+            }
             (Some(opened), Read::Passed(read))
                 if *opened == Opened::Verification || found == Some("present") =>
             {

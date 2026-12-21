@@ -71,7 +71,8 @@ each second and a heartbeat timeout of 3 seconds, and the engine retries none of
 update counts up to 3 attempts of an install, of an application and of a read under each
 authority version, a read's behind the latest application; these are working values. Laying an
 instruction and replying each have up to 3 attempts of 60 seconds. An attempt that ends with
-no report of its run, past its bound, stopped at it, behind a missed heartbeat, never started,
+no report of its run, past its bound, an application stopped at it, behind a missed heartbeat,
+never started,
 or left open at a transfer or the update's end, ends `unknown`, and its later report counts for
 nothing. The worker kills the process group of an applier or a verifier that reaches its 60
 seconds, so a hung script holds the worker no longer; an applier stopped there can leave the
@@ -79,11 +80,14 @@ target changed in part, and a process that left the script's group runs on. Behi
 application that failed or ended `unknown`, the next action on the target is the verifier's
 read: a read that finds the change present completes the update with no second application, one
 that finds it absent alone lets a further application start, and one that finds neither is
-read again. Where the update ends, at the request's deadline or otherwise, with no such read
-behind the latest application, over an action that is open or an application of unknown end,
+read again. An application of unknown end that no later version's install fences can still
+write, so no further application starts behind it: the update closes. Where the update ends, at
+the request's deadline or otherwise, behind such an application, or with no such read behind
+the latest application over an action that is open or an application of unknown end,
 the update closes: it takes the next authority version, which no name holds, installs it at the
 target, which then refuses every action under an earlier version, reads the target and replies,
-the install and the read each in one attempt inside 5 seconds, a working value. A result that
+the install and the read each in one attempt inside 5 seconds, a working value; the close's read
+alone states the effect. A result that
 failed at `application` or `verification` states `effect`: `applied` or `absent` with the
 evidence of the read that found it so, or `unread` with no evidence where the close's install or
 read did not end inside its bound or no read found either; a result that reads `unread` says
