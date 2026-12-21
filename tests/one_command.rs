@@ -277,8 +277,9 @@ fn remaining(world: &World) -> Vec<String> {
 
 impl World {
     /// Starts the command where `case` names what goes wrong, with its output in a file, so that
-    /// a process it leaves holds no pipe of the test's.
-    fn start(&self, case: &str, trace: bool) -> Child {
+    /// a process it leaves holds no pipe of the test's. The words of `given` are the command's
+    /// arguments: none for the gate, `stack` for the stack alone.
+    fn start(&self, case: &str, trace: bool, given: &[&str]) -> Child {
         let output = File::create(self.dir.join("output")).expect("the output's file");
         let path = std::env::var("PATH").expect("a PATH");
         let mut command = Command::new("bash");
@@ -287,6 +288,7 @@ impl World {
         }
         command
             .arg(self.dir.join("tree/check.sh"))
+            .args(given)
             .env_remove("RUSTC")
             .env("PATH", format!("{}:{path}", self.dir.join("bin").display()))
             .env("TMPDIR", &self.tmp)
@@ -310,10 +312,16 @@ impl World {
     /// command that ends ahead of the tests gets none, and one that runs 60 s without them is
     /// killed, so that the world's end follows in each case.
     fn term_at_the_tests(&self, command: &mut Child) -> bool {
+        self.term_once(command, "calls", "\non ")
+    }
+
+    /// Sends the command a TERM once the world's file `file` holds `text`, and tells whether it
+    /// did, within the bounds of [`World::term_at_the_tests`].
+    fn term_once(&self, command: &mut Child, file: &str, text: &str) -> bool {
         let deadline = Instant::now() + Duration::from_secs(60);
         while command.try_wait().expect("the command's state").is_none() {
-            let calls = fs::read_to_string(self.dir.join("calls")).unwrap_or_default();
-            if calls.contains("\non ") {
+            let held = fs::read_to_string(self.dir.join(file)).unwrap_or_default();
+            if held.contains(text) {
                 output(Command::new("kill").args(["-TERM", &command.id().to_string()]));
                 return true;
             }
@@ -392,7 +400,7 @@ fn run(case: &str, trace: bool) -> Run {
             .write_all(b"x")
             .expect("one more byte");
     }
-    let command = world.start(case, trace);
+    let command = world.start(case, trace, &[]);
     world.end(command)
 }
 
@@ -495,14 +503,15 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("server", 1, "the server ended during the tests", true, 1),
         ("major", 1, "initdb is of PostgreSQL 16, where the pin is 17", false, 1),
         ("extension", 1, "btree_gin is not installed under SHARE", false, 1),
-        ("port", 1, "the port PORT is taken", false, 1),
+        ("port", 1, "the port PORT is taken; name the first of 10 free ports in FACTORY_RUNTIME_PORT_BASE", false, 1),
         ("fetched", 1, "is not at its pinned sha256", false, 0),
         ("archive", 1, "is not at its pinned sha256; it is removed", false, 0),
     ];
     for (case, status, line, started, cached) in cases {
         let run = run(case, false);
         assert_eq!(run.status.code(), Some(status), "{case}: {}", run.output);
-        let line = line.replace("PORT", &(run.base + 5).to_string());
+        // The first PORT alone: the port's line names a variable with the word in it as well.
+        let line = line.replacen("PORT", &(run.base + 5).to_string(), 1);
         let line = line.replace("SHARE", &run.share);
         let last = run
             .output
@@ -521,6 +530,11 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         );
         let tested = run.calls.contains("--ignored --show-output");
         assert_eq!(tested, started, "{case}: {}", run.calls);
+        // A missing or wrong prerequisite is named ahead of the three checks and every build.
+        // Rejects a command that runs the checks ahead of the prerequisites.
+        if matches!(case, "major" | "extension") {
+            assert!(!run.calls.contains("cargo "), "{case}: {}", run.calls);
+        }
         left_nothing(case, &run, cached);
     }
 }
@@ -561,7 +575,7 @@ fn a_term_ends_the_command_by_it_and_leaves_nothing() {
     // sends it while the command reads the platform, ahead of the stack (platform).
     for case in ["interrupt", "platform"] {
         let world = world(case);
-        let mut command = world.start(case, false);
+        let mut command = world.start(case, false, &[]);
         let sent = case == "platform" || world.term_at_the_tests(&mut command);
         let run = world.end(command);
         assert!(sent, "{case}: the tests did not start: {}", run.output);
@@ -574,4 +588,31 @@ fn a_term_ends_the_command_by_it_and_leaves_nothing() {
         );
         left_nothing(case, &run, 1);
     }
+}
+
+/// With the first word `stack` the command starts the stack, registers the namespace `default`
+/// by one call on the frontend's HTTP port, prints the line for another shell and serves: it
+/// calls no cargo, and a TERM ends it by the signal with nothing left. Rejects a command that
+/// ends behind the line, one that runs the checks or the tests, one that registers no namespace,
+/// and one that leaves the stack behind the signal.
+#[test]
+fn the_word_stack_serves_the_stack_alone_until_a_term_and_leaves_nothing() {
+    let world = world("stack");
+    let line = format!(
+        "\nexport TEMPORAL_ADDRESS=127.0.0.1:{} TEMPORAL_NAMESPACE=default\n",
+        world.base + 1
+    );
+    let registered = format!("http://127.0.0.1:{}/api/v1/namespaces\n", world.base + 3);
+    let mut command = world.start("stack", false, &["stack"]);
+    let served = world.term_once(&mut command, "output", &line);
+    let run = world.end(command);
+    assert!(served, "the command did not serve: {}", run.output);
+    assert_eq!(run.status.signal(), Some(15), "{}", run.output);
+    assert_eq!(run.output.matches(&line).count(), 1, "{}", run.output);
+    assert!(run.calls.contains("initdb -D"), "{}", run.calls);
+    assert!(run.calls.contains(&registered), "{}", run.calls);
+    let body = r#"{"namespace":"default","workflowExecutionRetentionPeriod":"86400s"}"#;
+    assert!(run.calls.contains(body), "{}", run.calls);
+    assert!(!run.calls.contains("cargo "), "{}", run.calls);
+    left_nothing("stack", &run, 1);
 }

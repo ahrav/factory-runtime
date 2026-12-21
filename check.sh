@@ -3,9 +3,16 @@
 # starts the pinned Temporal server on a PostgreSQL cluster of its own as processes of the caller,
 # runs every test marked #[ignore] on them, and stops and removes what it started, also behind a
 # failed step or an interrupt. Its status is that of its first failed step.
+#
+# With the first word `stack` it runs none of the three checks and no test: it holds the pins,
+# checks the prerequisites and the ports, starts the same stack, registers the namespace `default`,
+# prints the line for another shell, and serves until a HUP, an INT or a TERM, behind which it
+# stops and removes what it started. It reads no other argument.
 set -euo pipefail
 # Job control would make setsid fork and exit 0, so run would wait on that launcher, not the step.
 set +o monitor
+serve=
+[ "${1:-}" != stack ] || serve=1
 unset "${!STACK_@}" "${!PG@}" "${!SQL_@}" "${!TEMPORAL_@}"
 
 # The pins. docs/VERSIONS.md names each one; the toolchain's pin is in rust-toolchain.toml and the
@@ -23,6 +30,10 @@ PORT_BASE=${FACTORY_RUNTIME_PORT_BASE:-17230}
 CACHE=${FACTORY_RUNTIME_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/factory-runtime}
 TMPDIR=${TMPDIR:-/tmp}
 NAMESPACE=factory-runtime-check
+# The namespace that the word `stack` registers, the README's example's, and how long it keeps a
+# closed update: a working value.
+SERVE_NAMESPACE=default
+SERVE_RETENTION=86400s
 
 # The script resolves the caller's relative paths against the caller's directory before the cd.
 case $CACHE in /*) ;; *) CACHE=$PWD/$CACHE ;; esac
@@ -181,11 +192,16 @@ fail_log() {
     exit "$1"
 }
 
+# missing refuses the program $1, which is not on the PATH, and names the next step.
+missing() {
+    fail "the program $1 is not on the PATH; the README lists the prerequisites"
+}
+
 # 1. Each pin of the tree stands in docs/VERSIONS.md, between backquotes. This step comes first,
 # since the three checks run on the toolchain and the lock file that two of the pins name.
 step "the pins against docs/VERSIONS.md"
 for program in sed awk grep setsid; do
-    command -v "$program" >/dev/null || fail "the program $program is not on the PATH"
+    command -v "$program" >/dev/null || missing "$program"
 done
 rust_channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
 [[ -n $rust_channel && $rust_channel != *$'\n'* ]] ||
@@ -213,19 +229,11 @@ done
 "$RUSTC" --version | grep -qF "rustc $rust_channel " ||
     fail "the toolchain in use is $("$RUSTC" --version), where the pin is $rust_channel"
 
-# 2. The three checks.
-step "the three checks"
-run cargo fmt --all --check
-run cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-run cargo test --workspace --all-features --locked
-ignored=$(cargo test --workspace --all-features --locked -- --ignored --list 2>/dev/null) ||
-    fail "cargo test failed to list the tests marked #[ignore]"
-[[ $ignored == *': test'* ]] || fail "no test is marked #[ignore]"
-
-# 3. The prerequisites.
+# 2. The prerequisites, those of the README's list that step 1 did not check. They come ahead of
+# the three checks, so a host that lacks one learns it ahead of every build.
 step "the prerequisites"
-for program in initdb pg_ctl postgres curl tar gzip sha256sum; do
-    command -v "$program" >/dev/null || fail "the program $program is not on the PATH"
+for program in initdb pg_ctl postgres git curl tar gzip sha256sum; do
+    command -v "$program" >/dev/null || missing "$program"
 done
 for program in initdb pg_ctl postgres; do
     major=$("$program" --version | sed -n 's/^.* (PostgreSQL) \([0-9]*\).*$/\1/p')
@@ -237,6 +245,17 @@ settings=$(initdb --show -D /nonexistent 2>&1 >/dev/null) || fail "initdb --show
 share=$(sed -n 's/^share_path=//p' <<<"$settings")
 [ -f "$share/extension/btree_gin.control" ] ||
     fail "the PostgreSQL extension btree_gin is not installed under $share/extension"
+
+# 3. The three checks, which the word `stack` skips.
+if [ -z "$serve" ]; then
+    step "the three checks"
+    run cargo fmt --all --check
+    run cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+    run cargo test --workspace --all-features --locked
+    ignored=$(cargo test --workspace --all-features --locked -- --ignored --list 2>/dev/null) ||
+        fail "cargo test failed to list the tests marked #[ignore]"
+    [[ $ignored == *': test'* ]] || fail "no test is marked #[ignore]"
+fi
 
 # 4. The ports: the base plus a fixed offset for each listener, each free before any start. The
 # names are those that stack/temporal.yaml reads.
@@ -256,7 +275,8 @@ listening() {
 for offset in "${!ports[@]}"; do
     port=$((PORT_BASE + offset))
     printf -v "${ports[offset]}" %d "$port"
-    ! listening "$port" || fail "the port $port is taken"
+    ! listening "$port" || fail "the port $port is taken; name the first of ${#ports[@]} free" \
+        "ports in FACTORY_RUNTIME_PORT_BASE"
 done
 
 # 5. The server's archive for this platform, held to its sha256 on every run. One command
@@ -382,7 +402,26 @@ until server_listens "$STACK_FRONTEND_PORT" && frontend_serves; do
     sleep 0.5
 done
 
-# 9. Every test marked #[ignore], on the stack.
+# 9. With the word `stack`: the namespace of the README's example, registered by one call on the
+# frontend's HTTP port, since no command of the runtime registers one; then the line for another
+# shell, the one line on the standard output, and the wait for the server. A HUP, INT or TERM ends
+# the wait, and the cleanup stops and removes the stack.
+if [ -n "$serve" ]; then
+    step "the namespace $SERVE_NAMESPACE"
+    body="{\"namespace\":\"$SERVE_NAMESPACE\",\"workflowExecutionRetentionPeriod\":\"$SERVE_RETENTION\"}"
+    run curl --disable --silent --show-error --fail --noproxy '*' --max-time 30 --output /dev/null \
+        --header 'Content-Type: application/json' --data "$body" \
+        "http://127.0.0.1:$STACK_FRONTEND_HTTP_PORT/api/v1/namespaces" ||
+        fail_log $? "$scratch/server.log" "the namespace $SERVE_NAMESPACE was not registered"
+    step "the stack serves until an interrupt, which stops and removes it; in another shell:"
+    echo "export TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$SERVE_NAMESPACE"
+    server_status=0
+    wait "$server_pid" || server_status=$?
+    server_pid=
+    fail_log $((server_status ? server_status : 1)) "$scratch/server.log" "the server ended"
+fi
+
+# 10. Every test marked #[ignore], on the stack.
 step "the ignored tests on 127.0.0.1:$STACK_FRONTEND_PORT, namespace $NAMESPACE"
 TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE \
     run cargo test --workspace --all-features --locked -- --ignored --show-output ||
