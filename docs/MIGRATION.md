@@ -201,8 +201,10 @@ takes the record by the query that `record` uses, within the same call timeout o
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`, with
 the duty's worker stopped), and `record.json` is that read-out byte for byte
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`). In a
-staging directory beside `<dir>`, `.<name>.export-<pid>-<nanoseconds>-<n>`
-(`an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was`, for its directory and
+staging directory beside `<dir>`, `.<name>.export-<pid>-<nanoseconds>-<n>`, with `<name>` cut to
+its first bytes where the whole would pass the 255 bytes of a file name
+(`an_export_to_a_name_of_255_bytes_holds`;
+`an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was`, for its directory and
 the start of its name; no case shows the rest of the name), which it creates and
 which it refuses where that name stands
 (`an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was`), it writes `record.json`,

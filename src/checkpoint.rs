@@ -12,6 +12,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -264,7 +265,8 @@ impl From<String> for Halt {
 static EXPORTS: AtomicU64 = AtomicU64::new(0);
 
 /// A staging name beside `to`, new for each call: `.<name>.export-<pid>-<nanoseconds>-<n>`, the
-/// process's id, the moment of the call and the count of calls of the process before it.
+/// process's id, the moment of the call and the count of calls of the process before it, with
+/// `<name>` cut to its first bytes where the whole would pass 255 bytes.
 pub fn staging(to: &Path) -> Result<PathBuf, String> {
     // `to` must end in its literal file name: `file_name` reads `foo` from `foo/` and `foo/.`.
     let spelled = |name: &&OsStr| {
@@ -278,12 +280,11 @@ pub fn staging(to: &Path) -> Result<PathBuf, String> {
     let moment = SystemTime::now().duration_since(UNIX_EPOCH);
     let nanoseconds = moment.map_or(0, |since| since.as_nanos());
     let count = EXPORTS.fetch_add(1, Ordering::Relaxed);
+    let suffix = format!(".export-{}-{nanoseconds}-{count}", std::process::id());
+    let cut = name.len().min(255 - 1 - suffix.len());
     let mut staged = OsString::from(".");
-    staged.push(name);
-    staged.push(format!(
-        ".export-{}-{nanoseconds}-{count}",
-        std::process::id()
-    ));
+    staged.push(OsStr::from_bytes(&name.as_bytes()[..cut]));
+    staged.push(suffix);
     Ok(to.with_file_name(staged))
 }
 

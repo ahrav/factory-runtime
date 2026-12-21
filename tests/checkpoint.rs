@@ -1282,6 +1282,20 @@ async fn a_copy_takes_its_file_s_access_bits() {
     let copy = fs::metadata(to.join("files/1-form-1.md")).expect("the copy");
     assert_eq!(copy.permissions().mode() & 0o777, 0o740);
 }
+
+/// A destination whose name is 255 bytes exports, its staging name cut to fit beside it (second
+/// round, C12). Rejects a staging name that grows with the destination's.
+#[tokio::test]
+async fn an_export_to_a_name_of_255_bytes_holds() {
+    let work = TempDir::new();
+    let text = lay(&work, &awaiting(), &[ADA_MD]);
+    let to = work.path().join("n".repeat(255));
+    let staging = checkpoint::staging(&to).expect("a name");
+    let read = scripted(vec![text.clone(), text]);
+    let exported = checkpoint::export(&to, &staging, read, |_| false).await;
+    assert_eq!(exported, Ok(()));
+    assert!(checkpoint::check(&to).is_ok());
+}
 /// `text` with its first `from` made `to`; the text holds `from`, so the edit is no empty one.
 fn edited(text: &str, from: &str, to: &str) -> String {
     assert!(text.contains(from), "the text holds {from:?}");
