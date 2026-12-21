@@ -184,9 +184,9 @@ fn activity<A: ActivityDefinition>(activity: A) -> Entry {
 }
 
 /// Holds, in `events`, a history, that the successor's work waits for the new version's
-/// install: behind the accepted update `update`, the first install scheduled returns ahead of
-/// every laying or read scheduled behind that acceptance, and a read is among them. Another
-/// order fails as "order not held".
+/// install: behind the accepted update `update`, an install scheduled there returns, by its
+/// first attempt or by a later one, ahead of every laying or read scheduled behind that
+/// acceptance, and a read is among them. Another order fails as "order not held".
 fn behind_the_install(events: &[HistoryEvent], update: &str) -> Result<(), String> {
     let named = |event: &HistoryEvent, activity: &str| match &event.attributes {
         Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled)) => {
@@ -214,11 +214,16 @@ fn behind_the_install(events: &[HistoryEvent], update: &str) -> Result<(), Strin
     let behind: Vec<&HistoryEvent> = (events.iter())
         .filter(|e| e.event_id > accepted.event_id)
         .collect();
-    let scheduled = (behind.iter().find(|e| named(e, &install)))
-        .ok_or("order not held: no install behind the transfer")?;
+    let installs: Vec<i64> = (behind.iter())
+        .filter(|e| named(e, &install))
+        .map(|e| e.event_id)
+        .collect();
+    if installs.is_empty() {
+        return Err("order not held: no install behind the transfer".to_owned());
+    }
     let returned = events.iter().find(|e| match &e.attributes {
         Some(Attributes::ActivityTaskCompletedEventAttributes(completed)) => {
-            completed.scheduled_event_id == scheduled.event_id
+            installs.contains(&completed.scheduled_event_id)
         }
         _ => false,
     });
@@ -299,14 +304,39 @@ mod written {
 /// The rule of [`behind_the_install`] on histories written by hand, each with the end it
 /// expects, word for word. Rejects a driver that dispatches the read, or the successor's
 /// laying, between the install's schedule and its return; a check that asks one item of the
-/// successor's work behind the return in place of every item; and a check that takes another
-/// activity's completion for the install's.
+/// successor's work behind the return in place of every item; a check that takes another
+/// activity's completion for the install's; and a check that refuses an install whose first
+/// attempt did not return and whose later one did (D4), or admits a read ahead of that return.
 #[test]
 fn a_read_dispatched_ahead_of_the_installs_return_is_no_order_held() {
     use written::{accepted, completed, scheduled};
     let transfer = "transfer-1-kai";
     let early = "order not held: a laying or a read ahead of the install's return";
-    let histories: [(&str, Vec<HistoryEvent>, Result<(), &str>); 8] = [
+    let histories: [(&str, Vec<HistoryEvent>, Result<(), &str>); 10] = [
+        (
+            "an install that returned by its second attempt, the work behind that return",
+            vec![
+                accepted(5, transfer),
+                scheduled(6, "install"),
+                scheduled(8, "install"),
+                completed(9, 8),
+                scheduled(10, "assign"),
+                scheduled(11, "verify"),
+            ],
+            Ok(()),
+        ),
+        (
+            "a read between an install's first attempt and the return of its second",
+            vec![
+                accepted(5, transfer),
+                scheduled(6, "install"),
+                scheduled(7, "verify"),
+                scheduled(8, "install"),
+                completed(9, 8),
+                scheduled(10, "assign"),
+            ],
+            Err(early),
+        ),
         (
             "the order held",
             vec![
