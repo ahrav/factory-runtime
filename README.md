@@ -144,12 +144,14 @@ The prerequisites of `./check.sh`:
 - The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql17-server` and `postgresql17-contrib`).
-- `git`, for the test that the tree holds no Python and the test of the commit hook.
+- `git`, for the test that the tree holds no Python, the test of the commit hook and the
+  two-build runs. The plain tests run git, so on a host with no `git` the command fails at its
+  three checks.
 - `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`, `sed`, `grep` and `setsid` (util-linux), and
   network access to crates.io and to the server's release archive on github.com.
-- For the two-build runs, `git` and `flock` (util-linux), and the earlier commit in the clone: a
-  clone of depth 1, a tree with no repository or a host with no `git` passes over them with one
-  line.
+- For the two-build runs, `flock` (util-linux) and the earlier commit in the clone: a clone of
+  depth 1 or a tree with no repository passes over them with one line. The stage checks for
+  `git` once more ahead of the build, a second guard behind the three checks.
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
 runtime and no system service. It reads `TMPDIR` for its scratch directory, a path of the

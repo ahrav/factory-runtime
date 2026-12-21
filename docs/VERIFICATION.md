@@ -118,9 +118,13 @@ passes over the earlier build with one line, and the case runs the head alone:
 
     check.sh: the two-build runs did not run: <the reason>
 
-The reasons: `git is not on the PATH`, `the tree is the top level of no repository`, and `HEAD
-has no first parent in this clone`. The command fails where the variable names no commit, or is
-set where `git` is missing or the tree is the top level of no repository; where the tree holds
-`.git` and git reads no repository there; where `flock` is missing for a build; and where the
-variable or `HEAD^1` names a commit whose program `factory-runtime` cannot be built, or is built
-outside `debug/` of the target directory, as under a caller's build target.
+The reasons: `the tree is the top level of no repository` and `HEAD has no first parent in this
+clone`. A host with no `git` fails the command at its three checks, ahead of the stage, since
+`cargo test` runs git for the test that the tree holds no Python and for the test of the commit
+hook; the stage's own check for `git` is a second guard, whose line reads `git is not on the
+PATH`, as a pass-over where the variable is unset and as a failure where it is set. The command
+fails where the variable names no commit, or is set where the tree is the top level of no
+repository; where the tree holds `.git` and git reads no repository there; where `flock` is
+missing for a build; and where the variable or `HEAD^1` names a commit whose program
+`factory-runtime` cannot be built, or is built outside `debug/` of the target directory, as under
+a caller's build target.
