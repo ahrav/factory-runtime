@@ -127,4 +127,5 @@ fails where the variable names no commit, or is set where the tree is the top le
 repository; where the tree holds `.git` and git reads no repository there; where `flock` is
 missing for a build; and where the variable or `HEAD^1` names a commit whose program
 `factory-runtime` cannot be built, or is built outside `debug/` of the target directory, as under
-a caller's build target.
+a caller's build target. Where a file system is mounted at or below the stage's tree, the stage
+leaves that file system as it stands and fails.

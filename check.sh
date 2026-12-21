@@ -351,7 +351,8 @@ if [ -n "$earlier" ]; then
         # laid files the extraction time, because archived commit times can predate the target's
         # artifacts.
         rm -f -- "$replay/id"
-        rm -rf -- "$replay/tree"
+        rm -rf --one-file-system -- "$replay/tree" ||
+            fail "$replay/tree was not removed, since a file system is mounted at it or below it"
         rm -f -- "$program"
         CARGO_BUILD_BUILD_DIR=$replay/target run cargo clean --locked --manifest-path \
             "$repo/Cargo.toml" --target-dir "$replay/target" --package factory-runtime
