@@ -3,7 +3,7 @@
 //! rule.
 //!
 //! Group 1, the walk: a world of two keys, four duties in all spread over the keys in every way
-//! (the second key taking two at most), and in each key one lead the factory named and up to two
+//! and each key has one factory-named lead and up to two
 //! asked ones; each key starts from `leads_at_most` 2, `held_at_most` 1, and `spare_seconds` 2
 //! in the first key and 0 in the second. Each duty keeps its own record apart from the summary
 //! the allocation last read of it, so a tell lags. From every world it reaches, the walk delivers
@@ -727,23 +727,18 @@ enum Event {
     Time,
 }
 
-/// How far the walk goes: the changes and removals on one path, and the duties the second key
-/// accepts.
+/// `depth` caps events per path. Limit changes and entry removals share the `changes` budget.
 #[derive(Clone, Copy, Debug)]
 struct Bounds {
     depth: usize,
     changes: u8,
-    second: u8,
 }
 
 impl World {
     fn events(&self, bounds: Bounds) -> Vec<Event> {
         let mut events = Vec::new();
         if self.accepted.iter().sum::<u8>() < DUTIES {
-            events.push(Event::Accept(0));
-            if self.accepted[1] < bounds.second {
-                events.push(Event::Accept(1));
-            }
+            events.extend([Event::Accept(0), Event::Accept(1)]);
         }
         for d in self.duties.iter().filter(|d| !d.own.closed) {
             if !d.own.stopped {
@@ -1064,13 +1059,11 @@ impl World {
     }
 }
 
-/// The walk's bounds: 7 events deep, the least that reaches the retirement by spare behind a
-/// transfer off the leaving lead over a span; one change on a path; and two duties in the second
-/// key, the least that makes it ask.
+/// A seven-event path reaches the retirement by spare after a transfer empties the leaving lead
+/// and its `spare_seconds` interval elapses.
 const BOUNDS: Bounds = Bounds {
     depth: 7,
     changes: 1,
-    second: 2,
 };
 
 /// Every world the walk reached, with what it counted and how long it took.
