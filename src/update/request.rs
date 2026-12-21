@@ -1,8 +1,10 @@
 //! The request file: one dashboard update, as the requester wrote it.
 
 use super::format::{check_id, holds_string, refuse, Fields, FormatError};
+use super::holders::Holding;
 use super::result::holds_result;
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::{fs, io};
 
@@ -20,6 +22,16 @@ pub(crate) const VERIFY: &str = "verify";
 /// The reader refuses `deadline_seconds` values above 100 years of 365 days each.
 const MAX_DEADLINE_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
 pub(crate) const MAX_NAME_BYTES: usize = 200;
+/// The reader refuses a request whose text holds more than 192 KiB, counted in UTF-8 bytes: the
+/// engine refuses a payload above its limit, and each carried form escapes the text again.
+/// Measured on a quote-dense request, the record's read-out as a query's encoded answer already
+/// exceeded 1 MiB, the cap on that answer, at 256 KiB at acceptance; at 192 KiB it
+/// was 786,757 bytes, leaving 261,819 bytes of that 1 MiB for other record data.
+const MAX_TEXT_BYTES: usize = 192 * 1024;
+/// The reader refuses a carried path of more than 4,096 bytes: a path the system opened is at
+/// most 4,095, and with no bound a client that starts the workflow itself could carry a path that
+/// makes a payload larger than its limit whatever the text holds.
+const MAX_PATH_BYTES: usize = 4096;
 
 /// The rule of the request's `result` field, which a refusal states.
 const RESULT_RULE: &str =
@@ -45,10 +57,11 @@ pub struct RequestFile {
 pub struct Request {
     file: RequestFile,
     id: String,
+    scope: String,
+    responsibility: String,
     target: PathBuf,
     change: String,
-    owner: String,
-    successor: String,
+    pair: Option<Holding>,
     duty_deadline_seconds: u64,
     deadline_seconds: u64,
     result: PathBuf,
@@ -60,9 +73,10 @@ impl Request {
     /// made absolute, is not UTF-8 text, a failed read and bytes that are not UTF-8 text are
     /// refused with [`FormatError::Io`], which names the path.
     ///
-    /// It opens `path` as the caller names it and reads it whole, with no bound on its size and
-    /// no check of its type: a FIFO there blocks the read until a writer opens it, and a
-    /// symbolic link is followed. The file is the caller's to name.
+    /// It opens `path` as the caller names it, with no check of its type, and reads no further
+    /// than one byte above the text's bound: a longer file is refused as its text is, with its
+    /// whole size where a regular file states one. A FIFO there blocks the read until a writer
+    /// opens it, and a symbolic link is followed. The file is the caller's to name.
     pub fn read(path: &Path) -> Result<Self, FormatError> {
         let path = std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
         let Some(name) = path.to_str() else {
@@ -70,7 +84,18 @@ impl Request {
             let source = io::Error::new(io::ErrorKind::InvalidData, problem);
             return Err(FormatError::io(&path, source));
         };
-        let text = fs::read_to_string(&path).map_err(|source| FormatError::io(&path, source))?;
+        let fail = |source| FormatError::io(&path, source);
+        let mut file = fs::File::open(&path).map_err(fail)?;
+        let (mut bytes, limit) = (Vec::new(), MAX_TEXT_BYTES as u64 + 1);
+        let mut head = file.by_ref().take(limit);
+        head.read_to_end(&mut bytes).map_err(fail)?;
+        if bytes.len() > MAX_TEXT_BYTES {
+            let size = file.metadata().map_err(fail)?;
+            let whole = (size.is_file() && size.len() >= limit).then(|| size.len().to_string());
+            return Err(too_long(whole.unwrap_or("more".to_owned())));
+        }
+        let invalid = |e| fail(io::Error::new(io::ErrorKind::InvalidData, e));
+        let text = String::from_utf8(bytes).map_err(invalid)?;
         Request::parse(RequestFile {
             path: name.to_owned(),
             text,
@@ -81,12 +106,16 @@ impl Request {
     /// NUL, as a value of `path`; a text that is not one JSON object, as such, with no field
     /// named; and, each by the field's name, another version, a repeated field, a missing field,
     /// a value of another type, an empty string, a string with a NUL in it and an unknown field.
+    /// Ahead of the text's reading it refuses a text of more than 196,608 bytes, by `text`, and a
+    /// path of more than 4,096 bytes, by `path`.
     ///
     /// The text's relative paths are read against the directory of the file's path and come out
-    /// absolute. The values are then held to the rules in this order: `id` is an id; the
-    /// target, so read, is one line of text, since it stands in the instructions as one line;
-    /// `change` is one line of text; `owner` and `successor` are ids, since each names a
-    /// directory, and they differ; `duty_deadline_seconds` is below `deadline_seconds`, which is
+    /// absolute. `owner` and `successor` are a pair that the request may leave out whole: one
+    /// without the other is refused by the missing one's name. The values are then held to the
+    /// rules in this order: `id`, `scope` and `responsibility` are ids; the target, so read, is
+    /// one line of text, since it stands in the instructions as one line; `change` is one line
+    /// of text; `owner` and `successor`, where given, are ids, since each names a directory, and
+    /// they differ; `duty_deadline_seconds` is below `deadline_seconds`, which is
     /// at most 100 years; the `result` path ends with a file name outside the writer's staging
     /// names, not with `/` or `/.`; the id, the owner, the successor and the result's file name
     /// hold at most 200 bytes.
@@ -103,14 +132,33 @@ impl Request {
                 "expected the request file's absolute path, free of NUL",
             ));
         }
+        if file.path.len() > MAX_PATH_BYTES {
+            let problem = format!(
+                "expected at most {MAX_PATH_BYTES} bytes, found {}",
+                file.path.len()
+            );
+            return Err(refuse("path", problem));
+        }
+        if file.text.len() > MAX_TEXT_BYTES {
+            return Err(too_long(file.text.len()));
+        }
         let mut fields = Fields::parse(file.text.as_bytes())?;
         let mut base = path.to_path_buf();
         base.pop();
         let id = fields.string("id")?;
+        let scope = fields.string("scope")?;
+        let responsibility = fields.string("responsibility")?;
         let target = base.join(fields.string("target")?);
         let change = fields.string("change")?;
-        let owner = fields.string("owner")?;
-        let successor = fields.string("successor")?;
+        let pair = match (
+            fields.optional_string("owner")?,
+            fields.optional_string("successor")?,
+        ) {
+            (Some(owner), Some(successor)) => Some(Holding { owner, successor }),
+            (None, None) => None,
+            (Some(_), None) => return Err(refuse("successor", "missing beside the owner")),
+            (None, Some(_)) => return Err(refuse("owner", "missing beside the successor")),
+        };
         let duty_deadline_seconds = fields.seconds("duty_deadline_seconds")?;
         let deadline_seconds = fields.seconds("deadline_seconds")?;
         let result = base.join(fields.string("result")?);
@@ -118,10 +166,11 @@ impl Request {
         let request = Request {
             file,
             id,
+            scope,
+            responsibility,
             target,
             change,
-            owner,
-            successor,
+            pair,
             duty_deadline_seconds,
             deadline_seconds,
             result,
@@ -134,6 +183,8 @@ impl Request {
     /// [`Request::parse`] states them.
     fn hold_to_rules(&self) -> Result<(), FormatError> {
         check_id("id", &self.id)?;
+        check_id("scope", &self.scope)?;
+        check_id("responsibility", &self.responsibility)?;
         if self.target.to_string_lossy().contains(['\n', '\r']) {
             let problem = "expected a path that, read against the request's directory, is one line";
             return Err(refuse("target", problem));
@@ -141,13 +192,8 @@ impl Request {
         if self.change.contains(['\n', '\r']) {
             return Err(refuse("change", "expected one line of text"));
         }
-        check_id("owner", &self.owner)?;
-        check_id("successor", &self.successor)?;
-        if self.successor == self.owner {
-            return Err(refuse(
-                "successor",
-                "expected a name other than the owner's",
-            ));
+        if let Some(pair) = &self.pair {
+            pair.check()?;
         }
         if self.duty_deadline_seconds >= self.deadline_seconds {
             return Err(refuse(
@@ -169,8 +215,6 @@ impl Request {
         }
         let named = [
             ("id", self.id.len()),
-            ("owner", self.owner.len()),
-            ("successor", self.successor.len()),
             ("result", self.result.file_name().map_or(0, |n| n.len())),
         ];
         for (field, length) in named {
@@ -269,14 +313,20 @@ impl Request {
         &self.change
     }
 
-    /// The name of the duty's owner, an id.
-    pub fn owner(&self) -> &str {
-        &self.owner
+    /// The scope of the request's address, an id.
+    pub fn scope(&self) -> &str {
+        &self.scope
     }
 
-    /// The name of the owner's successor, an id other than the owner's.
-    pub fn successor(&self) -> &str {
-        &self.successor
+    /// The responsibility of the request's address, an id.
+    pub fn responsibility(&self) -> &str {
+        &self.responsibility
+    }
+
+    /// The duty's owner and successor where the request names them; else the address resolves
+    /// them.
+    pub fn pair(&self) -> Option<&Holding> {
+        self.pair.as_ref()
     }
 
     /// The duty's deadline, in whole seconds from the moment the request is accepted.
@@ -329,6 +379,12 @@ impl Request {
             .filter_map(|name| Some(name.ok()?.path().join(&file)))
             .find(|path| path.symlink_metadata().is_ok())
     }
+}
+
+/// The refusal of a text above [`MAX_TEXT_BYTES`], by the field `text`, with the size `found`.
+fn too_long(found: impl std::fmt::Display) -> FormatError {
+    let problem = format!("expected at most {MAX_TEXT_BYTES} bytes, found {found}");
+    refuse("text", problem)
 }
 
 /// `resolved` canonicalizes the longest prefix for which `canonicalize` succeeds, then appends

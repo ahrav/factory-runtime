@@ -45,7 +45,8 @@ impl Fixture {
     fn request(&self, result: &str) -> Request {
         let path = self.0.join("request.json");
         let text = format!(
-            r#"{{"version": 0, "id": "update-7", "target": "board", "change": "Add a row",
+            r#"{{"version": 0, "id": "update-7", "scope": "reports", "responsibility": "board",
+            "target": "board", "change": "Add a row",
             "owner": "ada", "successor": "lin", "duty_deadline_seconds": 5,
             "deadline_seconds": 30, "result": "{result}"}}"#
         );
@@ -388,7 +389,7 @@ struct Sequence {
 }
 
 fn assign(request: &Request) -> Result<(), FormatError> {
-    lay_instruction(request, "ada")
+    lay_instruction(request, "ada", 1)
 }
 
 fn instruction_path(request: &Request) -> PathBuf {

@@ -9,21 +9,30 @@
 //! itself, so a case is alone on the one task queue and the cases run
 //! side by side. Each wait of a case ends at the latest moment its expectation allows, counted
 //! from the request's start by the request's own deadlines; the cases set no time bound of their
-//! own, and the made delays are case 5's, ahead of its worker's start, the second that case
-//! 9's applier takes, in which the signal reaches its worker, and the seconds for which the cases
-//! of refused writes close a directory.
+//! own, and the made delays are case 5's, ahead of its worker's start, the second that case 9's
+//! applier takes, in which the signal reaches its worker, the two seconds that each load
+//! case gives its read-out's query to reach the server ahead of its worker's start, and the
+//! seconds for which the cases of refused writes close a directory.
 
 mod common;
 mod support;
 
+#[path = "stack/address.rs"]
+mod address;
 #[path = "stack/driver.rs"]
 mod driver;
 #[path = "stack/held_path.rs"]
 mod held_path;
+#[path = "stack/load.rs"]
+mod load;
+#[path = "stack/power.rs"]
+mod power;
 #[path = "stack/record.rs"]
 mod record;
 #[path = "stack/refused_writes.rs"]
 mod refused_writes;
+#[path = "stack/transfer.rs"]
+mod transfer;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -34,11 +43,13 @@ use common::{example, TempDir};
 use factory_runtime::update::{Outcome, Request, RequestFile, Stage, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
 use rustix::process::{kill_process, Pid, Signal};
+use temporalio_client::errors::WorkflowInteractionError;
 use temporalio_client::{
     Client, WorkflowDescribeOptions, WorkflowExecutionStatus, WorkflowFetchHistoryOptions,
     WorkflowStartOptions,
 };
 use temporalio_common::protos::temporal::api::enums::v1::EventType;
+use temporalio_common::protos::temporal::api::failure::v1::failure::FailureInfo;
 use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
 use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
 use temporalio_common::ActivityDefinition;
@@ -415,7 +426,8 @@ fn schedules(event: &HistoryEvent, activity: &str) -> bool {
 /// A request of a case's own, in the shipped request's form with its own id and deadlines.
 fn request(id: &str, duty_deadline_seconds: u64, deadline_seconds: u64) -> String {
     format!(
-        "{{\"version\": 0, \"id\": \"{id}\", \"target\": \"dashboard\", \"change\": \"{CHANGE}\", \
+        "{{\"version\": 0, \"id\": \"{id}\", \"scope\": \"reports\", \"responsibility\": \"board\", \
+         \"target\": \"dashboard\", \"change\": \"{CHANGE}\", \
          \"owner\": \"ada\", \"successor\": \"lin\", \
          \"duty_deadline_seconds\": {duty_deadline_seconds}, \
          \"deadline_seconds\": {deadline_seconds}, \"result\": \"result.json\"}}\n"
@@ -628,6 +640,58 @@ async fn a_failed_application_fails_the_update_with_one_application_started() {
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
     assert_eq!(result.evidence, None);
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+}
+
+const TALKING_APPLIER: &str = "#!/bin/sh
+echo a-marker-of-the-appliers-output >&2
+exit 3
+";
+
+/// What a failing applier prints stays in its attempt's directory (issue #81): the marker stands
+/// in the attempt's `output.log`, the applier's failure in the update's history is the exit
+/// status with that log's path, written out by hand here, and no event of the history holds the
+/// marker. The history is read as its events' debug text, which shows each string of an event
+/// whole and a payload's bytes in base64. Rejects an activity whose message carries the last
+/// lines of its command's output.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
+    let id = "talking-applier";
+    let case = Case::new(Some(&request(id, 20, 120)), Some(TALKING_APPLIER)).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.wait_for("assignments/ada/talking-applier.md", until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    assert!(!request.wait(until).await.success());
+
+    let log = case.path("runs/talking-applier/apply/attempt-1/output.log");
+    let printed = fs::read_to_string(&log).expect("read the attempt's log");
+    assert_eq!(printed, "a-marker-of-the-appliers-output\n");
+    let events = case
+        .client
+        .get_workflow_handle::<DashboardUpdate>(id)
+        .fetch_history(WorkflowFetchHistoryOptions::default())
+        .into_events()
+        .await
+        .expect("read the workflow's history");
+    let failed = |event: &HistoryEvent| match &event.attributes {
+        Some(Attributes::ActivityTaskFailedEventAttributes(failed)) => {
+            Some(failed.failure.as_ref()?.message.clone())
+        }
+        _ => None,
+    };
+    let failures: Vec<String> = events.iter().filter_map(failed).collect();
+    let end = "the process ended with exit status: 3 and wrote no evidence";
+    let expected = format!("{end}; its output stands in {}", log.display());
+    assert_eq!(failures, [expected]);
+    let history = format!("{events:?}");
+    assert!(
+        !history.contains("a-marker"),
+        "the history holds the marker"
+    );
 }
 
 /// Case 4, neither the owner nor the successor answers: the update fails at its assignment,
@@ -847,21 +911,33 @@ async fn a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update
 /// starts the workflow with a carried form whose text names a result with the result writer's
 /// staging prefix, while the `request.json` on disk is valid; an answer in the owner's name ends
 /// at status 0 and waits with it, and the worker starts last. The update fails inside the
-/// request's deadline with the reader's message, which names the field `result`, with no activity
+/// request's deadline with the reader's message, which names the field `result`, as a failure
+/// marked non-retryable, with no activity
 /// scheduled, no file of the runtime laid and the dashboard unchanged. Rejects a workflow that
-/// hands the file on unread, one that reads the file on disk, and one that fails with another
-/// message than the reader's.
+/// hands the file on unread, one that reads the file on disk, one that fails with another
+/// message than the reader's, and one whose failure a caller's retry policy would run again.
+/// A request started under another workflow id than its own fails the same way, by the field
+/// `id` (a finding at high of the address unit's review, issue 49).
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_refused_request_file_fails_the_update_ahead_of_every_activity() {
-    let id = "refused-file";
-    let staging = ".result-staging-1-0";
-    let valid = request(id, 5, 30);
-    let mut case = Case::without_worker(Some(&valid), None).await;
+    let valid = request("refused-file", 5, 30);
+    let text = valid.replace("\"result.json\"", "\".result-staging-1-0\"");
+    refused_ahead_of_every_activity(&valid, "refused-file", &text, "result").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_request_started_under_another_id_fails_the_update_ahead_of_every_activity() {
+    let valid = request("own-id", 5, 30);
+    refused_ahead_of_every_activity(&valid, "other-id", &valid, "id").await;
+}
+
+async fn refused_ahead_of_every_activity(valid: &str, id: &str, text: &str, field: &str) {
+    let mut case = Case::without_worker(Some(valid), None).await;
     let (_, deadline) = case.deadlines();
-    let text = valid.replace("\"result.json\"", &format!("\"{staging}\""));
     let until = Instant::now() + deadline;
-    let file = case.start_carried(id, &text).await;
+    let file = case.start_carried(id, text).await;
     assert!(case.answer(id, "ada", until).await.success());
     case.start_worker();
 
@@ -876,18 +952,26 @@ async fn a_refused_request_file_fails_the_update_ahead_of_every_activity() {
         .into_events()
         .await
         .expect("read the workflow's history");
-    let failure = events
+    let (failure, non_retryable) = events
         .iter()
         .find_map(|event| match &event.attributes {
             Some(Attributes::WorkflowExecutionFailedEventAttributes(failed)) => {
-                Some(failed.failure.as_ref()?.message.clone())
+                let failure = failed.failure.as_ref()?;
+                let flag = match &failure.failure_info {
+                    Some(FailureInfo::ApplicationFailureInfo(info)) => Some(info.non_retryable),
+                    _ => None,
+                };
+                Some((failure.message.clone(), flag))
             }
             _ => None,
         })
         .expect("the history holds the failure");
-    assert!(failure.contains("field `result`"), "{failure}");
-    let refusal = Request::parse(file).expect_err("the reader refuses the text");
-    assert_eq!(failure, refusal.to_string());
+    assert!(failure.contains(&format!("field `{field}`")), "{failure}");
+    // The refusal is the same at every run, so a caller's retry policy runs it no further.
+    assert_eq!(non_retryable, Some(true), "{failure}");
+    if let Err(refusal) = Request::parse(file) {
+        assert_eq!(failure, refusal.to_string());
+    }
     // The request's deadline counts from the server's acceptance, the history's first event.
     let at = |event: &HistoryEvent| {
         let time = event.event_time.as_ref().expect("an event's time");
@@ -906,10 +990,109 @@ async fn a_refused_request_file_fails_the_update_ahead_of_every_activity() {
         .filter(|event| event.event_type() == EventType::ActivityTaskScheduled)
         .count();
     assert_eq!(scheduled, 0, "activities were scheduled for a refused file");
-    for name in ["assignments", "runs", "result.json", staging] {
+    for name in ["assignments", "runs", "result.json", ".result-staging-1-0"] {
         assert!(!case.path(name).exists(), "{name} stands");
     }
     assert_eq!(case.dashboard(), DASHBOARD);
+}
+
+/// The reader's bound on a request's text, in UTF-8 bytes.
+const TEXT_BOUND: usize = 196_608;
+
+/// A request whose text is one byte above the reader's bound, under an id of its own and beside
+/// a worker of its namespace: `request` ends at status 1 with the reader's refusal alone, which
+/// names the field `text`, the text's size and the bound; the server holds no execution of the
+/// id, in its own words for that, which are not its words for a namespace it does not hold;
+/// and no instruction, no run and no result stands, with the target as it stood. Rejects a
+/// command that starts such a request: near the largest that the engine starts, the reply's
+/// input was above the server's limit of one payload, the task that starts the reply failed at
+/// every attempt, and `request` waited behind both deadlines over a changed target.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_request_one_byte_above_the_texts_bound_is_refused_ahead_of_any_start() {
+    let id = "text-above-bound";
+    let short = request(id, 5, 30);
+    let case = Case::new(Some(&short), None).await;
+    let (_, deadline) = case.deadlines();
+    let fill = TEXT_BOUND + 1 - short.replace(CHANGE, "").len();
+    let text = short.replace(CHANGE, &"x".repeat(fill));
+    assert_eq!(text.len(), TEXT_BOUND + 1);
+    // `Case::new` and `deadlines` read the case's file by the reader, so the longer text is laid
+    // behind both.
+    let file = case.dir.write("request.json", &text);
+    let (mut request, started, _) = case.request();
+    let status = request.wait(started + deadline).await;
+
+    assert_eq!(status.code(), Some(1), "request ended with {status}");
+    let log = fs::read_to_string(case.path("request.log")).expect("read the request's log");
+    let refusal = format!(
+        "factory-runtime: {}: field `text`: expected at most {TEXT_BOUND} bytes, found {}\n",
+        file.display(),
+        TEXT_BOUND + 1
+    );
+    assert_eq!(log, refusal);
+    let described = case
+        .client
+        .get_workflow_handle::<DashboardUpdate>(id)
+        .describe(WorkflowDescribeOptions::default())
+        .await;
+    let absent = format!("workflow not found for ID: {id}");
+    assert!(
+        matches!(&described, Err(WorkflowInteractionError::NotFound(told)) if told.message() == absent),
+        "the server holds an execution of {id}, or answered in other words: {:?}",
+        described.map(|execution| execution.status())
+    );
+    for name in ["assignments", "runs", "result.json"] {
+        assert!(!case.path(name).exists(), "{name} stands");
+    }
+    assert_eq!(case.dashboard(), DASHBOARD);
+}
+
+/// A quote-dense request of exactly the text's bound, each quote spelled `\"` in the file, is
+/// held, answered and closed on the stack: the record reads out while it is held and behind its
+/// result, each read-out holding the request's text as filed, `request` gets its reply at status
+/// 0, and the target holds the change once. Rejects a bound at which the reply's input or the
+/// record's read-out is larger than one payload, and a read-out that carries another text.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_quote_dense_request_at_the_texts_bound_gets_its_reply() {
+    let id = "text-at-bound";
+    let short = request(id, 20, 120);
+    let room = TEXT_BOUND - short.replace(CHANGE, "").len();
+    let change = format!("{}{}", "x".repeat(room % 2), r#"\""#.repeat(room / 2));
+    let text = short.replace(CHANGE, &change);
+    assert_eq!(text.len(), TEXT_BOUND);
+    let case = Case::new(Some(&text), None).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    let carries = |out: Option<Vec<u8>>, when: &str| {
+        let out = out.unwrap_or_else(|| panic!("no read-out stands {when}"));
+        let out: serde_json::Value = serde_json::from_slice(&out).expect("one JSON object");
+        let carried = out["request"]["text"].as_str();
+        assert!(
+            carried == Some(text.as_str()),
+            "the read-out {when} holds another text"
+        );
+    };
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    let (held, out) = case.record(id, "held.json", until).await;
+    assert!(held.success(), "record ended with {held} while held");
+    carries(out, "while held");
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = request.wait(until).await;
+    assert!(status.success(), "request ended with {status}");
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some("ada"));
+    let (closed, out) = case.record(id, "closed.json", until).await;
+    assert!(closed.success(), "record ended with {closed} once closed");
+    carries(out, "once closed");
+    let marker = format!(" (request {id})");
+    let board = case.dashboard();
+    let lines = board.lines().filter(|line| line.ends_with(&marker)).count();
+    assert_eq!(lines, 1, "the target holds the change other than once");
 }
 
 /// A request that the reader accepts and `check_paths` refuses fails in its activities with

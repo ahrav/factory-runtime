@@ -1,4 +1,5 @@
-//! These tests exercise CLI validation before the command connects to Temporal.
+//! These tests exercise CLI validation before the command connects to Temporal, and a transfer
+//! that makes no connection.
 
 mod common;
 
@@ -261,10 +262,79 @@ fn a_missing_request_file_is_named_once() {
     assert_eq!(stderr.matches(file).count(), 1, "{stderr}");
 }
 
+/// A request file far above the text's bound, a sparse file of 1 TiB, and a source with no end,
+/// `/dev/zero`: the command ends at status 1 with the text's refusal ahead of any connection,
+/// which states the file's whole size, and `more` where the source states none. Rejects a read of
+/// the whole file ahead of the bound, which takes the file's size in memory or does not end.
+#[test]
+fn request_refuses_a_file_far_above_the_texts_bound_with_no_read_of_it_whole() {
+    let dir = TempDir::new();
+    let sparse = dir.path().join("request.json");
+    let laid = fs::File::create(&sparse).and_then(|file| file.set_len(1 << 40));
+    laid.expect("lay a sparse file");
+    let sparse = sparse.to_str().expect("a UTF-8 path");
+    for (file, found) in [(sparse, "1099511627776"), ("/dev/zero", "more")] {
+        let output = run(&["request", file]);
+        assert_eq!(output.status.code(), Some(1), "{file}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let refusal =
+            format!("{file}: field `text`: expected at most 196608 bytes, found {found}\n");
+        assert_eq!(stderr, format!("factory-runtime: {refusal}"));
+    }
+}
+
 #[test]
 fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
     let output = run(&["deliver"]);
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.starts_with("usage:"), "{stderr}");
+}
+
+/// The worker reads its holders file at its start, ahead of its connection: a file of another
+/// version, and a file that is not there, each end it at status 1 with the refusal named, ahead
+/// of the missing server variables. Rejects a worker that reads the file at a resolution, or
+/// takes no account of it.
+#[test]
+fn worker_refuses_a_holders_file_it_cannot_read_at_its_start() {
+    let dir = TempDir::new();
+    let later = dir.write("holders.json", r#"{"version": 1, "holders": []}"#);
+    let missing = dir.path().join("missing.json");
+    for (file, named) in [(&later, "field `version`"), (&missing, "missing.json")] {
+        let file = file.to_str().expect("a UTF-8 path");
+        let args = [
+            "worker",
+            "--apply",
+            "sh a",
+            "--verify",
+            "sh v",
+            "--holders",
+            file,
+        ];
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(1), "{file}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(named) && stderr.contains(file), "{stderr}");
+        assert!(!stderr.contains("TEMPORAL_"), "{stderr}");
+    }
+}
+
+/// `transfer` at a local port where nothing listens ends at 3 and says that the transfer has no
+/// outcome. Rejects a failed connection reported at 1, which reads as the update's refusal (the
+/// inline review's second finding).
+#[test]
+fn a_transfer_with_no_connection_ends_at_3_with_no_outcome() {
+    let address = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free port");
+    let output = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+        .args(["transfer", "--request", "dashboard-update-1", "--to", "kai"])
+        .args(["--expect", "1"])
+        .env("TEMPORAL_ADDRESS", address.to_string())
+        .env("TEMPORAL_NAMESPACE", "default")
+        .output()
+        .expect("run the binary");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(3), "{stderr}");
+    assert!(stderr.contains("the transfer has no outcome"), "{stderr}");
 }

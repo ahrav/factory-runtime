@@ -1,8 +1,9 @@
 //! The connection to a Temporal server that the caller names.
 //!
 //! A [`Target`] holds an address and a namespace. [`Target::from_env`] reads them from
-//! `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` and fails by name where one is unset: it reads no
-//! configuration file and has no default address, so a caller reaches no server it did not name.
+//! `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` and fails by name where one is unset, empty or not
+//! Unicode: it reads no configuration file and has no default address, so a caller reaches no
+//! server it did not name.
 
 use std::{fmt, time::Duration};
 
@@ -10,8 +11,10 @@ use temporalio_client::{
     errors::ClientConnectError, Client, ClientOptions, ConnectionOptions, Url,
 };
 
-const ADDRESS_VAR: &str = "TEMPORAL_ADDRESS";
-const NAMESPACE_VAR: &str = "TEMPORAL_NAMESPACE";
+pub(crate) const ADDRESS_VAR: &str = "TEMPORAL_ADDRESS";
+pub(crate) const NAMESPACE_VAR: &str = "TEMPORAL_NAMESPACE";
+/// A working value: how long each try of a TCP connection to the server may take, behind the
+/// resolution of its host's name; a host with addresses of two families can take a try of each.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A server's address and a namespace on it.
@@ -31,7 +34,9 @@ pub enum Error {
     /// `TEMPORAL_ADDRESS` is not `host:port`. The refused value can hold a user name and a
     /// password, so the error neither carries nor prints it.
     Address,
-    /// The server at the address did not accept the connection.
+    /// No connection was made to the server at the address within the 10 seconds of
+    /// `CONNECT_TIMEOUT` a try, its host's name did not resolve, or the server refused the client's
+    /// first call or did not begin its answer within the SDK's default deadline of 30 seconds.
     Connect(String, ClientConnectError),
 }
 
@@ -102,7 +107,15 @@ impl Target {
             .build())
     }
 
-    /// Connects a client to the address, bound to the namespace.
+    /// Connects a client to the address, bound to the namespace. The connection is plain, with no
+    /// TLS, and to the one address given, with no balancing over the addresses its host resolves
+    /// to. The 10 seconds of `CONNECT_TIMEOUT` bound each try of the TCP connection alone, behind
+    /// the name's resolution; the SDK's default deadline of 30 seconds bounds the client's first
+    /// call until the server's answer begins, so a server that takes the connection and does not
+    /// answer ends the future with [`Error::Connect`], and one that begins its answer and stalls
+    /// its body holds the future. The caller polls the future under a Tokio runtime with its I/O
+    /// and time drivers enabled (`Builder::enable_all`, as `#[tokio::main]` does), as the SDK's
+    /// client requires: without them the transport panics.
     pub async fn connect(&self) -> Result<Client, Error> {
         let options = ClientOptions::new(self.namespace.clone()).build();
         Client::connect(self.connection_options()?, options)
@@ -134,12 +147,16 @@ mod tests {
 
     #[test]
     fn refuses_by_name_a_variable_that_is_unset_or_empty() {
-        let cases: [(Vars, &[&str]); 4] = [
+        let cases: [(Vars, &[&str]); 5] = [
             (&[], &["TEMPORAL_ADDRESS", "TEMPORAL_NAMESPACE"]),
             (&[("TEMPORAL_NAMESPACE", "ns")], &["TEMPORAL_ADDRESS"]),
             (
                 &[("TEMPORAL_ADDRESS", "127.0.0.1:7233")],
                 &["TEMPORAL_NAMESPACE"],
+            ),
+            (
+                &[("TEMPORAL_ADDRESS", ""), ("TEMPORAL_NAMESPACE", "ns")],
+                &["TEMPORAL_ADDRESS"],
             ),
             (
                 &[
@@ -234,7 +251,8 @@ mod tests {
         assert_eq!(options.target.as_str(), "http://h.example:7233/");
         assert!(options.tls_options.is_none());
         assert!(options.dns_load_balancing.is_none());
-        assert_eq!(options.connect_timeout, Some(CONNECT_TIMEOUT));
+        // The 10 seconds are those of connect's documentation.
+        assert_eq!(options.connect_timeout, Some(Duration::from_secs(10)));
     }
 
     #[tokio::test]

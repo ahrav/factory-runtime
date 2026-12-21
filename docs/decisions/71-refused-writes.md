@@ -1,19 +1,20 @@
 ## 2026-12-21: An update rides out refused writes: one place of the bounds, ends at once, and an end of `request`
 
 **Decision:** one function builds every activity's options from the deadline that bounds it,
-the record's due moment: the owner's laying runs to the duty's deadline, the successor's laying,
-the application and the verification to the request's, and the reply, whose equal retry counts
+the record's due moment: a laying runs to the duty's deadline while that deadline would hand the
+duty to the successor, any other laying, the resolution of an address, the application and the
+verification to the request's, and the reply, whose equal retry counts
 as written, has no bound. No activity has a count of attempts: the engine tries again 1 second
 behind the first try, doubling, up to 30 seconds, and its schedule-to-close timeout ends the
 tries; where it ends them at the bound, the driver hands the record no end, and the deadline's
-timer ends the stage or the owner's turn. An attempt asks for 60 seconds, and one of the
+timer ends the stage or the holder's turn. An attempt asks for 60 seconds, and one of the
 application and of the verification for 70, since the engine counts from the dispatch and the
 runner, which still stops a command at 60, from the start. Three kinds of end: tried again (a
 system error on the runtime's own files ahead of a command's start or inside a publication, a
 file that stands with its sync unconfirmed, a start refused for want of a resource, a verifier
 that wrote no evidence); ended at once, the same at every attempt (a reader's refusal, an entry
-that stands at a publication's name, a link where the runtime expects its directory, a name
-neither the owner's nor the successor's, a command that cannot start, an applier that started
+that stands at a publication's name, a link where the runtime expects its directory, a holders
+file that names no holder of the address, a command that cannot start, an applier that started
 and did not pass); and counted (a verifier that judged no, up to 3 runs). The applier starts at
 most once across the attempts of an update: an attempt that finds an attempt's output log under
 the application's directory starts nothing. `request` waits no longer than the request's

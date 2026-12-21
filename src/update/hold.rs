@@ -121,7 +121,8 @@ mod tests {
         let file = dir.join(id).join("request.json");
         fs::create_dir(dir.join(id)).unwrap();
         let text = format!(
-            r#"{{"version": 0, "id": "{id}", "target": "board", "change": "Add a row",
+            r#"{{"version": 0, "id": "{id}", "scope": "reports", "responsibility": "board",
+            "target": "board", "change": "Add a row",
             "owner": "ada", "successor": "lin", "duty_deadline_seconds": 5,
             "deadline_seconds": 30, "result": "../result.json"}}"#
         );
