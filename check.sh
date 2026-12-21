@@ -356,11 +356,14 @@ elif ! top=$(git rev-parse --show-toplevel 2>/dev/null) || [ ! "$top" -ef "$repo
         "repository (git: $(git rev-parse --show-toplevel 2>&1 | head -n 1))"
     step "the two-build runs did not run: the tree is the top level of no repository"
 else
-    # git merge-base ends at 1 alone where the two commits have no common commit; on any other
-    # failure the command ends with git's own line.
-    ! git rev-parse --verify -q 'refs/remotes/origin/main^{commit}' >/dev/null ||
-        earlier=$(git merge-base HEAD refs/remotes/origin/main 2>"$scratch/merge-base") ||
-        [ $? -eq 1 ] || fail "git merge-base failed: $(head -n 1 "$scratch/merge-base")"
+    # The base is the ref refs/remotes/origin/main itself. git merge-base ends at 1 with no line
+    # alone where the two commits have no common commit; on any other failure the command ends
+    # with git's own line.
+    ! git rev-parse --verify -q 'HEAD^{commit}' >/dev/null ||
+        ! base=$(git show-ref --verify --hash refs/remotes/origin/main 2>/dev/null) ||
+        earlier=$(git merge-base HEAD "$base" 2>"$scratch/merge-base") ||
+        { [ $? -eq 1 ] && [ ! -s "$scratch/merge-base" ]; } ||
+        fail "git merge-base failed: $(head -n 1 "$scratch/merge-base")"
     [ -n "$earlier" ] && [ "$earlier" != "$(git rev-parse --verify -q 'HEAD^{commit}')" ] ||
         earlier=$(git rev-parse --verify -q 'HEAD^1^{commit}') ||
         step "the two-build runs did not run: HEAD has no first parent in this clone"

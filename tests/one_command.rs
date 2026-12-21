@@ -153,7 +153,7 @@ case "$name $*" in
     # each revision of the file as the commit beside it, and archives a commit as a tree of two
     # files, of which one is named for the commit, with a time of the year 2000, as a commit's
     # time lies ahead of a build's. Its line merge-base names HEAD's merge base with the ref
-    # refs/remotes/origin/main, asked for by that word, and a line equal names a commit whose
+    # refs/remotes/origin/main, which show-ref finds by that word, and a line equal names a commit whose
     # source diff finds equal to HEAD's; merge-fails fails the merge base. A line whose third
     # word is tree names a tree, also behind ^{commit}, as git reads it behind a colon as the
     # path's; git peels an id of a commit's line, and of no tree's, to a commit. A line link names
@@ -162,9 +162,10 @@ case "$name $*" in
     case "$1 $2" in
     "ls-tree -r") awk -v c="$3" '$1 == "link" && $2 == c { print "120000 blob 0\t" $3 }' "$STAND_IN_WORLD/commits" ;;
     "rev-parse --show-toplevel") pwd ;;
-    "merge-base HEAD") [ "$3" = refs/remotes/origin/main ] && awk 'BEGIN { s = 1 }
+    "show-ref --verify") awk -v r="$4" '$1 == r { print $2; f = 1 } END { exit !f }' "$STAND_IN_WORLD/commits" ;;
+    "merge-base HEAD") awk 'BEGIN { s = 1 }
         $1 == "merge-base" { print $2; s = 0 }
-        $1 == "merge-fails" { print "fatal: a bad object" >"/dev/stderr"; s = 128 }
+        $1 == "merge-fails" { print "fatal: a bad object" >"/dev/stderr"; s = 1 }
         END { exit s }' "$STAND_IN_WORLD/commits" ;;
     "diff --quiet") grep -qx "equal $3" "$STAND_IN_WORLD/commits" ;;
     "rev-parse --verify")
