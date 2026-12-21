@@ -158,7 +158,9 @@ hold's file where it still stands.
 
 What frees a path is its own update: a reply, behind its result's publication and behind an end
 at once at another entry at the result's path, and a laying or an application that ends at an
-entry at that path behind a take that linked the hold, each removes the hold where the line is its
+entry at that path behind a take that linked the hold, in that attempt or in an earlier attempt
+of its activity that ended tried again with the hold kept, as behind a failed sync, which its
+heartbeat tells the next, each removes the hold where the line is its
 own. An update that
 was ended from outside, or that failed ahead of its reply, leaves the hold it took; that file is
 the operator's to remove once no update writes at the path, and `request` names it. One result

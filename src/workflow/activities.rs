@@ -87,9 +87,10 @@ impl Activities {
     /// Lays the instruction of the holder the record names: the owner, the successor, or another
     /// name a transfer took.
     #[activity]
-    pub fn assign(_ctx: ActivityContext, input: Assignment) -> Result<(), ActivityError> {
+    pub fn assign(ctx: ActivityContext, input: Assignment) -> Result<(), ActivityError> {
         let request = &admit(input.file).map_err(classified)?;
-        assigned(request, &input.name, input.version)
+        let tries = Tries::of(&ctx);
+        tries.carry(&ctx, assigned(request, &input.name, input.version, &tries))
     }
 
     /// Starts the applier at most once across the attempts of one update: an attempt that finds
@@ -99,11 +100,12 @@ impl Activities {
     #[activity]
     pub fn apply(
         self: Arc<Self>,
-        _ctx: ActivityContext,
+        ctx: ActivityContext,
         file: RequestFile,
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(file).map_err(classified)?;
-        take_path(&request)?;
+        let tries = Tries::of(&ctx);
+        tries.carry(&ctx, take_path(&request, &tries))?;
         application(&self.apply, &request)
     }
 
@@ -133,10 +135,41 @@ impl Activities {
 /// The laying's steps for `name` at `version`: a link at the instructions' directories ends it
 /// at once; then it takes the hold and looks at the result's path by [`take_path`], and lays the
 /// instruction.
-fn assigned(request: &Request, name: &str, version: u64) -> Result<(), ActivityError> {
+fn assigned(request: &Request, name: &str, version: u64, t: &Tries) -> Result<(), ActivityError> {
     holder_directory(&request.instruction(name))?;
-    take_path(request)?;
+    take_path(request, t)?;
     lay_instruction(request, name, version).map_err(classified)
+}
+
+/// What an attempt of a laying or an application knows across the attempts of its activity:
+/// whether an earlier one's own take linked the hold, from its last heartbeat, which the engine
+/// hands the attempt behind a failed one, and whether this one's take linked it, which it records.
+#[derive(Default)]
+struct Tries {
+    linked: bool,
+    kept: std::cell::Cell<bool>,
+}
+
+impl Tries {
+    fn of(ctx: &ActivityContext) -> Tries {
+        let linked = ctx.heartbeat_details().deserialize::<bool>().ok().flatten();
+        Tries {
+            linked: linked.unwrap_or(false),
+            ..Tries::default()
+        }
+    }
+
+    /// Records a hold that this attempt's take linked ahead of its failed `end`.
+    fn carry<T>(
+        &self,
+        ctx: &ActivityContext,
+        end: Result<T, ActivityError>,
+    ) -> Result<T, ActivityError> {
+        if end.is_err() && self.kept.get() {
+            let _ = futures::executor::block_on(ctx.record_heartbeat(true));
+        }
+        end
+    }
 }
 
 /// The reply's steps: it takes the hold by [`hold::take`], as the laying does, since an update
@@ -171,13 +204,15 @@ fn replied(request: &Request, result: &UpdateResult) -> Result<(), ActivityError
 /// linked or equal: another's hold ends the activity at once with the holder named, and an entry
 /// at the path ends it at once as well, since a holder that replied and released has left its
 /// result there. Behind that entry it first syncs the result's directory, so that the entry's
-/// name is durable, then releases only the hold it created.
-fn take_path(request: &Request) -> Result<(), ActivityError> {
+/// name is durable, then releases only a hold that its own take linked, in this attempt or in an
+/// earlier attempt of its activity ([`Tries`]).
+fn take_path(request: &Request, tries: &Tries) -> Result<(), ActivityError> {
     holds_directory(request)?;
     let linked = hold::take(request).map_err(|error| match error {
         FormatError::Stands { .. } => held_by(request),
         error => classified(error),
-    })?;
+    })? || tries.linked;
+    tries.kept.set(linked);
     let path = request.result();
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1345,10 +1380,12 @@ mod tests {
 
     /// A laying that finds an entry at the result's path syncs the result's directory ahead of
     /// its release of the hold: where that sync fails, the laying is tried again and the hold
-    /// stands. Rejects a release ahead of the sync, under which a loss of power can keep the
-    /// hold's removal and lose the result's name.
+    /// stands, and the next attempt, handed the note as the engine hands it the heartbeat, frees
+    /// it (the check's new finding). Rejects a release ahead of the sync, under which a loss of
+    /// power can keep the hold's removal and lose the result's name, and a next attempt that
+    /// keeps an equal hold that its earlier attempt linked.
     #[test]
-    fn a_laying_behind_a_result_keeps_its_hold_where_the_sync_of_the_result_fails() {
+    fn a_laying_behind_a_result_keeps_its_hold_where_the_sync_fails_and_its_next_try_frees_it() {
         use crate::update::recorder;
         let dir = hold_dir("laying-sync");
         let request = request_in(&dir, "result.json");
@@ -1360,9 +1397,16 @@ mod tests {
             .position(|call| call.path == request.beside() && call.stands);
         let index = behind.expect("a sync of the result's directory behind the link");
         recorder::start(Some(index), Some(&request.hold()));
-        let again = handed(assigned(&request, "ada", 1).expect_err("a failed sync")).0;
+        let t = Tries::default();
+        let again = handed(super::assigned(&request, "ada", 1, &t).expect_err("a fault")).0;
         recorder::take();
         let held = Hold::read(&request.hold());
+        let next = Tries {
+            linked: t.kept.get(),
+            ..t
+        };
+        super::assigned(&request, "ada", 1, &next).expect_err("a result stands");
+        let freed = Hold::read(&request.hold());
         fs::remove_dir_all(&dir).unwrap();
         assert!(
             again,
@@ -1373,6 +1417,16 @@ mod tests {
             Hold::Of("update-7".into()),
             "the hold went ahead of the sync"
         );
+        assert_eq!(freed, Hold::Free, "the next attempt kept the hold");
+    }
+
+    /// The laying and the take of an attempt with no earlier attempt behind it.
+    fn assigned(request: &Request, name: &str, version: u64) -> Result<(), ActivityError> {
+        super::assigned(request, name, version, &Tries::default())
+    }
+
+    fn take_path(request: &Request) -> Result<(), ActivityError> {
+        super::take_path(request, &Tries::default())
     }
 
     /// A request of `id` from a file of its own in `dir`, with the text of `dir/request.json`,
