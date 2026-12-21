@@ -936,6 +936,27 @@ mod tests {
         );
     }
 
+    /// The scan takes as an attempt only a directory that the runner names: behind a regular file
+    /// at `verify/attempt-1` the verifier starts, and behind a log at `apply/attempt-01/output.log`
+    /// the applier starts, each as attempt 2, past every numbered entry. Rejects a scan that
+    /// takes any entry of a numbered name, behind which the verification is held back and the
+    /// application ends at once over no start (the later round).
+    #[test]
+    fn only_an_attempts_own_directory_reads_as_one() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-scan-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, "result.json");
+        fs::create_dir_all(request.runs().join("apply/attempt-01")).unwrap();
+        fs::write(request.runs().join("apply/attempt-01/output.log"), "").unwrap();
+        fs::create_dir_all(request.runs().join(VERIFY)).unwrap();
+        fs::write(request.runs().join("verify/attempt-1"), "").unwrap();
+        let verified = verification(&noted(&dir, 0), &request).map(|read| read.evidence);
+        let applied = application(&noted(&dir, 0), &request, 1);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(verified.unwrap().ends_with("verify/attempt-2/evidence.md"));
+        assert!(applied.unwrap().ends_with("apply/attempt-2/evidence.md"));
+    }
+
     /// If the runner cannot read a judged run's `status` or `evidence.md`, the judged-run count
     /// remains unknown. The runner returns a retryable error with an empty handoff and leaves
     /// the verifier's start count unchanged.

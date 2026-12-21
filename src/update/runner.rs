@@ -410,8 +410,8 @@ impl Attempt {
     }
 }
 
-/// The attempts of the runs in `dir`, in the order of their numbers; none where `dir` does not
-/// stand.
+/// The attempts of the runs in `dir`, in the order of their numbers: each directory named as
+/// `create_attempt` names one; none where `dir` does not stand.
 pub(crate) fn attempts(dir: &Path) -> io::Result<Vec<Attempt>> {
     let entries = match fs::read_dir(dir) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -419,8 +419,10 @@ pub(crate) fn attempts(dir: &Path) -> io::Result<Vec<Attempt>> {
     };
     let mut numbered = Vec::new();
     for entry in entries {
-        let name = entry?.file_name();
-        if let Some(n) = number(&name) {
+        let entry = entry?;
+        let name = entry.file_name();
+        let made = number(&name).filter(|n| name.to_str() == Some(&format!("{ATTEMPT}{n}")));
+        if let (Some(n), true) = (made, entry.file_type()?.is_dir()) {
             numbered.push((n, dir.join(name)));
         }
     }
