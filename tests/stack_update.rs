@@ -14,7 +14,7 @@
 //! are case 5's, ahead of its worker's start, the second that case 9's applier takes, in which
 //! the signal reaches its worker, the two seconds that each load case gives its read-out's query
 //! to reach the server ahead of its worker's start, and the seconds for which the cases of
-//! refused writes close a directory.
+//! refused writes close a directory or let the worker open no file.
 //! The outage's case of
 //! `stack/outage.rs` is the one that runs alone, in a step of its own behind the others, since it
 //! stops for 18 seconds the cluster they share and a case beside it would fail by that outage.

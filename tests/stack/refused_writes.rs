@@ -2,7 +2,8 @@
 //! takes a mode bit from a directory that the update writes in, ahead of the request or from the
 //! answer on, for some seconds or for good, with no interposed call, no privilege and no made
 //! delay but the refusal's own; and writes that the writer's own rule refuses, where the case
-//! lays an entry at a publication's name behind the request's start. Each case reads what
+//! lays an entry at a publication's name behind the request's start; and one case lowers the
+//! worker's own soft limit of open files to 0 for 4 seconds. Each case reads what
 //! `request` says beside what the update left. The first increment's cases refuse no write: they
 //! pass an application that ends for good at one refusal ahead of its applier's start, a reply
 //! whose three attempts are spent inside three seconds, an engine's end of the tries at their
@@ -15,6 +16,7 @@ use super::effect::entries;
 use super::record::read_out;
 use super::*;
 
+use rustix::process::{getrlimit, prlimit, Resource, Rlimit};
 use std::os::unix::fs::PermissionsExt;
 
 /// A directory whose mode a case changed. Dropping it gives the directory back whole, so that
@@ -333,6 +335,72 @@ async fn a_new_holders_directory_closed_for_6_seconds_behind_a_transfer_holds_th
     assert_eq!(
         starts, "started\nstarted\n",
         "the applier did not start once for the install and once for the application"
+    );
+}
+
+impl Case {
+    /// Sets the soft limit of open files (`RLIMIT_NOFILE`) of the case's worker process alone:
+    /// `Some(0)` lets it open no file and start no command, while the descriptors it holds, its
+    /// connection among them, stay; `None` gives back the limit this process holds.
+    fn worker_may_open(&self, soft: Option<u64>) {
+        let own = getrlimit(Resource::Nofile);
+        let worker = Pid::from_child(&self.worker.as_ref().expect("a worker").child);
+        let limit = Rlimit {
+            current: soft.or(own.current),
+            maximum: own.maximum,
+        };
+        prlimit(Some(worker), Resource::Nofile, limit).expect("set the worker's limit");
+    }
+}
+
+/// Group 3 at an install behind a transfer (an outside reader's case): the worker can open no
+/// file from just ahead of the transfer, which the record takes, to 4 seconds behind it, the
+/// case's one made delay. The duty's deadline stands 30 seconds behind the acceptance, so 20
+/// seconds behind the request's start the duty is `kai`'s, the install of version 2 has returned
+/// and `kai`'s instruction stands: the install rides out its refused making inside its one
+/// attempt, and behind its return the holder's instruction is laid (the parent specification's
+/// D4). Rejects an install that ends its attempt at the first refused making, whose attempts
+/// the record spends inside the engine's first seconds, which leaves the duty `moving` with no
+/// instruction for its holder until the duty's deadline hands it on.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_that_can_open_no_file_for_4_seconds_behind_a_transfer_holds_the_install_back() {
+    let id = "no-descriptor-install";
+    let case = counting(id, 30, 40).await;
+    let (_request, started, _) = case.request();
+    let until = started + Duration::from_secs(20);
+    case.instruction(id, "ada", until).await;
+    case.worker_may_open(Some(0));
+    let transferred = case.transfer(id, "kai", 1).wait(until).await;
+    assert!(
+        transferred.success(),
+        "transfer ended with {transferred}: {}",
+        case.said("kai")
+    );
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    case.worker_may_open(None);
+
+    let laid = case.path(&format!("assignments/kai/{id}.md"));
+    while !laid.is_file() && Instant::now() < until {
+        tokio::time::sleep(POLL).await;
+    }
+    let out = read_out(&case, id, |_| true, until + Duration::from_secs(5)).await;
+    let installs: Vec<String> = (out["actions"].as_array().into_iter().flatten())
+        .map(|a| {
+            let text = |name: &str| a[name].as_str().unwrap_or("").to_owned();
+            format!("{} {} {}", text("kind"), a["version"], text("outcome"))
+        })
+        .collect();
+    assert_eq!(
+        (
+            out["state"].as_str(),
+            out["holder"].as_str(),
+            laid.is_file()
+        ),
+        (Some("held"), Some("kai"), true),
+        "20 seconds behind the request's start and some 15 behind the fault's end, the record \
+         reads its actions as {installs:?} and waits for {}",
+        out["open"]
     );
 }
 
