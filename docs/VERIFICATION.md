@@ -174,9 +174,7 @@ removal, removes nothing and fails with the line that names the directory.
 Where `replay` stands without the stage's mark,
 the file `mark` that the stage writes in the directory it makes, the stage names it, removes
 nothing and fails.
-Where `replay` is a symbolic link, or `replay.lock`, `mark` or `id` is a link or no plain file,
-the stage names that entry, removes nothing and fails, ahead of any open that could wait.
-An earlier commit whose tree tracks a symbolic link, which can lead the build out of the commit,
-fails the command with the link named.
-Where `refs/remotes/origin/main` resolves and git fails to compute its merge base with HEAD for
-another reason than no common commit, the command ends with git's own line.
+Where `replay` is a symbolic link, or `replay.lock`, `mark` or `id` a link or no plain file, the
+stage names it, removes nothing and fails ahead of any open that could wait; so does a commit
+whose tree tracks a symbolic link, by the link's name, and a merge base that git fails to compute
+for another reason than no common commit, by git's own line.

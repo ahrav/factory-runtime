@@ -152,9 +152,8 @@ case "$name $*" in
     # each revision of the file as the commit beside it, and archives a commit as a tree of two
     # files, of which one is named for the commit, with a time of the year 2000, as a commit's
     # time lies ahead of a build's. Its line merge-base names HEAD's merge base with the ref
-    # refs/remotes/origin/main, asked for by that word, a line merge-fails makes git fail to find it
-    # with a line of its own, and a line equal names a commit whose
-    # source diff finds equal to HEAD's. A line whose third
+    # refs/remotes/origin/main, asked for by that word, and a line equal names a commit whose
+    # source diff finds equal to HEAD's; merge-fails fails the merge base. A line whose third
     # word is tree names a tree, also behind ^{commit}, as git reads it behind a colon as the
     # path's; git peels an id of a commit's line, and of no tree's, to a commit. A line link names
     # a commit and the symbolic link its tree tracks.
@@ -516,13 +515,11 @@ impl World {
 fn record(world: &World, commit: &str) -> String {
     let pin = fs::read_to_string(world.dir.join("tree/rust-toolchain.toml")).expect("the pin");
     let channel = pin
-        .lines()
-        .find_map(|l| l.strip_prefix("channel = \"")?.strip_suffix('"'));
-    let channel = channel.expect("a channel");
-    format!(
-        "{commit} {} rustc {channel} (stand-in)\n",
-        std::env::consts::ARCH
-    )
+        .split("channel = \"")
+        .nth(1)
+        .and_then(|s| s.split('"').next());
+    let (channel, arch) = (channel.expect("a channel"), std::env::consts::ARCH);
+    format!("{commit} {arch} rustc {channel} (stand-in)\n")
 }
 
 /// Runs the command to its end in a new world where `case` names what goes wrong.
@@ -554,22 +551,19 @@ fn run(case: &str, trace: bool) -> Run {
     if let "linked" | "lock-fifo" | "mark-fifo" | "id-link" = case {
         let (theirs, replay) = (world.dir.join("theirs"), world.dir.join("cache/replay"));
         fs::create_dir(&theirs).expect("a directory of the caller's");
+        let fifo = |at: PathBuf| drop(output(Command::new("mkfifo").arg(at)));
         let mark = "factory-runtime check.sh: the earlier build's directory\n";
-        fs::write(theirs.join("mark"), mark).expect("the stage's mark");
-        if case == "linked" {
-            symlink(&theirs, &replay).expect("a link at replay");
-        } else if case != "lock-fifo" {
-            fs::rename(&theirs, &replay).expect("the stage's directory");
-        }
-        let fifo = |at: PathBuf| output(Command::new("mkfifo").arg(at));
         match case {
-            "lock-fifo" => drop(fifo(world.dir.join("cache/replay.lock"))),
-            "mark-fifo" => {
-                fs::remove_file(replay.join("mark")).expect("no mark");
-                drop(fifo(replay.join("mark")));
-            }
-            "id-link" => symlink(&theirs, replay.join("id")).expect("a link at id"),
-            _ => {}
+            "mark-fifo" => fifo(theirs.join("mark")),
+            _ => fs::write(theirs.join("mark"), mark).expect("the stage's mark"),
+        }
+        match case {
+            "linked" => symlink(&theirs, &replay).expect("a link at replay"),
+            "lock-fifo" => fifo(world.dir.join("cache/replay.lock")),
+            _ => fs::rename(&theirs, &replay).expect("the stage's directory"),
+        }
+        if case == "id-link" {
+            symlink(&theirs, replay.join("id")).expect("a link at id");
         }
         let commits = format!("HEAD^1 {FIRST_PARENT}\n");
         fs::write(world.dir.join("commits"), commits).expect("the commits");
@@ -784,8 +778,7 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     }
     // The tests get a copy of the stage's own copy: another program at cargo's output path behind
     // a kept build reaches no test, and a record with no copy is rebuilt.
-    let cargos = replay.join("target/debug/factory-runtime");
-    fs::write(&cargos, "another program").expect("cargo's output");
+    fs::write(replay.join("target/debug/factory-runtime"), "another").expect("cargo's output");
     let ours = format!("commit of-{FIRST_PARENT}");
     let (_, output, calls) = world.next("built");
     assert_eq!(handed(&calls).as_deref(), Some(ours.as_str()), "{output}");
@@ -940,10 +933,8 @@ fn a_rebuild_removes_nothing_where_a_mount_stands_at_the_caches_target() {
     let before = (read("id"), read("factory-runtime"));
     let (status, output, _) = world.next("base-other");
     let after = (read("id"), read("factory-runtime"));
-    let kept = (
-        record(&world, FIRST_PARENT),
-        format!("commit\nof-{FIRST_PARENT}\n"),
-    );
+    let program = format!("commit\nof-{FIRST_PARENT}\n");
+    let kept = (record(&world, FIRST_PARENT), program);
     let last = world.start("pass", false);
     let run = world.end(last);
     let line = format!(

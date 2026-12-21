@@ -120,26 +120,25 @@ fn taken(events: &[HistoryEvent]) -> bool {
 /// worker names itself to the engine as its process id, `@` and its host. A completed task with no
 /// attributes fails the reading.
 fn completed_by(events: &[HistoryEvent]) -> Vec<&str> {
-    let completed = |event: &&HistoryEvent| event.event_type() == EventType::WorkflowTaskCompleted;
-    let tasks = events
-        .iter()
-        .filter(completed)
-        .map(|event| match &event.attributes {
-            Some(Attributes::WorkflowTaskCompletedEventAttributes(completed)) => {
-                completed.identity.split('@').next().unwrap_or_default()
-            }
-            _ => panic!(
-                "the completed workflow task of event {} has no attributes",
+    let tasks = events.iter().filter_map(|event| match &event.attributes {
+        Some(Attributes::WorkflowTaskCompletedEventAttributes(completed)) => {
+            completed.identity.split('@').next()
+        }
+        None if event.event_type() == EventType::WorkflowTaskCompleted => {
+            panic!(
+                "the completed task of event {} has no attributes",
                 event.event_id
-            ),
-        });
+            )
+        }
+        _ => None,
+    });
     tasks.collect()
 }
 
 /// Rejects a reading that passes over a completed workflow task with no attributes, under which
 /// such a task reads as no task, and the tasks behind it as their neighbours'.
 #[test]
-#[should_panic(expected = "the completed workflow task of event 4 has no attributes")]
+#[should_panic(expected = "the completed task of event 4 has no attributes")]
 fn a_completed_task_with_no_attributes_fails_the_reading() {
     let event = HistoryEvent {
         event_id: 4,
