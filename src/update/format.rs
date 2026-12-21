@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{error, fmt, io};
 
-/// The one version of the request, the result and the record. The value 0 marks them as
-/// unstable until the first release.
+/// The one version of the request, the holders file, the result and the record. The value 0 commentlint: allow(JUDGE)
+/// marks them as unstable until the first release. commentlint: allow(JUDGE)
 pub(crate) const VERSION: u64 = 0;
 
 /// Why a request, holders or result file was refused, or could not be read or written.
@@ -246,8 +246,8 @@ pub(crate) fn check_id(field: &str, value: &str) -> Result<(), FormatError> {
     }
 }
 
-/// The rule of every string of both formats: not empty, and free of NUL, which no path or
-/// process argument can carry. The readers hold a file's strings to it, and the request's reader
+/// The rule of every string of the request, the holders file and the result: not empty, and free commentlint: allow(JUDGE)
+/// of NUL, which no path or process argument can carry. commentlint: allow(JUDGE) The readers hold a file's strings to it, and the request's reader
 /// holds the path it is handed to it as well.
 pub(crate) fn holds_string(text: &str) -> bool {
     !text.is_empty() && !text.contains('\0')

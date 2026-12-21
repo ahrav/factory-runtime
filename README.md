@@ -92,7 +92,7 @@ to `--to` where it stands at the version `--expect` names: the record raises the
 and names the holder in one step, so of two transfers that expect the same version exactly one is
 taken. It ends at status 0 once the record took the version and its holder, and the same command
 again returns that outcome; at status 1 with the reason in one line where the update refused it:
-another version stands, the duty is closed, `--to` holds the duty already or is no name of a
+another version stands, the duty is closed, the duty is unassigned, `--to` holds the duty already or is no name of a
 request's form; and at status 3 where no outcome came: its call timeout of 15 seconds, a working
 value, passed, or the call ended with another error. The update is then taken when a worker
 returns, unless the server lost it, and the same command again or `record` settles it. Status 0
@@ -131,7 +131,9 @@ no answer or transfer counts meanwhile, and nothing else starts. The resolution 
 and the successor of version 1, and the instruction is laid for that holder; a resolution that
 returns at or behind the duty's deadline hands the duty to the successor in the same step. Where
 the file names no holder of the address, or the worker was given no file, the update fails at
-once at `assignment`, well inside its deadlines.
+once at `assignment`, well inside its deadlines. The resolution has up to 3 attempts of 5
+seconds each, a working value, so the engine takes again an attempt that a lost worker held some
+5 seconds behind its start.
 
 The holders file is one JSON object of `version` 0, read by the request's rules: the version
 first, and a missing, unknown or repeated field, or a value outside the rules, refused by the
@@ -177,10 +179,10 @@ events:
   it.
 - `state`: `unassigned` while a request with no pair waits for its address's resolution, `held`
   while a stage is open, `closed` once the result is fixed.
-- `holder`: who holds the duty: the owner, and the holder of each later version; left out while
-  the duty is unassigned, as `versions` and `successor` are.
-- `authority_version`: the duty's authority version, 1 at the acceptance and while the duty is
-  unassigned.
+- `holder`: who holds the duty: the owner, and the holder of each later version; left out until
+  a holder is named, as `versions` and `successor` are, also in a duty closed with none.
+- `authority_version`: the duty's authority version, 1 at the acceptance and until a holder is
+  named, also in a duty closed with none.
 - `versions`: each version with its holder, its cause (`accepted`, `transfer` or `deadline`) and
   when the record took it.
 - `successor`: whom the duty's deadline hands the duty to.

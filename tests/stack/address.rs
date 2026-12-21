@@ -148,6 +148,12 @@ async fn a_request_with_no_pair_completes_under_the_holder_its_file_names() {
         }
     }
     assert!(scanned > 10, "the scan read {scanned} files");
+    for out in [&waiting, &refused, &held] {
+        let text = out.to_string();
+        for name in engine {
+            assert!(!text.contains(name), "a read-out holds {name}: {text}");
+        }
+    }
 }
 
 /// Group 4, a pair that the file contradicts: the request names its pair, and the worker's
@@ -224,4 +230,78 @@ async fn an_address_the_file_lacks_fails_the_assignment_at_once() {
     assert_eq!(answers(&closed), [("noor".into(), "refused".into())]);
     assert_eq!(closed["answers"][0]["reason"], "the duty is unassigned");
     assert!(closed.get("versions").is_none(), "{closed}");
+}
+
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_given_no_holders_file_fails_a_request_with_no_pair() {
+    let id = "address-no-file";
+    let mut case = Case::without_worker(Some(&request(id, 20, 30).replace(PAIR, "")), None).await;
+    case.dir.write("holders.json", HOLDERS);
+    case.start_worker();
+    let (duty, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let accepted = case.accepted(id, started + deadline).await;
+    let status = request.wait(started + deadline).await;
+
+    assert!(!status.success(), "request ended with {status}");
+    assert_eq!(case.result(id).outcome, Outcome::Failed(Stage::Assignment));
+    assert!(
+        case.written() < accepted + duty,
+        "the failure waited for the duty's deadline"
+    );
+    assert!(
+        !case.path("assignments").exists(),
+        "an instruction was laid"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_resolution_whose_worker_was_lost_is_taken_again_inside_the_duty_deadline() {
+    use temporalio_client::{grpc::WorkflowService, tonic};
+    use temporalio_common::protos::temporal::api::enums::v1::TaskQueueKind;
+    use temporalio_common::protos::temporal::api::taskqueue::v1::TaskQueue;
+    use temporalio_common::protos::temporal::api::workflowservice::v1::PollActivityTaskQueueRequest;
+
+    let id = "address-lost";
+    let mut case = Case::without_worker(Some(&request(id, 20, 30).replace(PAIR, "")), None).await;
+    case.dir.write("holders.json", HOLDERS);
+    let (duty, deadline) = case.deadlines();
+    let _workflows = Part::start(&case.namespace, None);
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    case.accepted(id, until).await;
+
+    // The case stands for a lost worker by leaving the first `resolve` attempt pending.
+    let poll = PollActivityTaskQueueRequest {
+        namespace: case.namespace.clone(),
+        task_queue: Some(TaskQueue {
+            name: TASK_QUEUE.to_owned(),
+            kind: TaskQueueKind::Normal as i32,
+            ..Default::default()
+        }),
+        identity: "a worker lost while it resolves".to_owned(),
+        ..Default::default()
+    };
+    let lost = case
+        .client
+        .clone()
+        .poll_activity_task_queue(tonic::Request::new(poll))
+        .await
+        .expect("the server hands out the attempt")
+        .into_inner();
+    let resolve = ActivityDefinition::name(&Activities::resolve);
+    let kind = lost.activity_type.map(|kind| kind.name);
+    assert_eq!(kind.as_deref(), Some(resolve), "the attempt taken");
+    case.worker = Some(case.start("worker", &WORKER));
+
+    let first = case.instruction(id, "noor", started + duty).await;
+    assert!(first.contains("- authority: 1\n"), "{first}");
+    case.answer_as(id, "noor", 1, until).await;
+    let status = request.wait(until).await;
+
+    assert!(status.success(), "request ended with {status}");
+    assert_eq!(case.result(id).answered_by.as_deref(), Some("noor"));
+    assert_eq!(case.assignments(), [format!("noor/{id}.md")]);
 }

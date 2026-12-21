@@ -61,6 +61,7 @@ pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
 
 /// A working value: how long one attempt of an activity may run.
 const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 /// `resolve`, `assign`, `verify`, and `reply` share this attempt limit.
 const ACTIVITY_ATTEMPTS: u32 = 3;
 const APPLY_ATTEMPTS: u32 = 1;
@@ -322,27 +323,32 @@ fn begin<'a>(
                 name: name.clone(),
                 version,
             };
-            let laid = ctx.execute_activity(Activities::assign, input, options(ACTIVITY_ATTEMPTS));
+            let laid = ctx.execute_activity(
+                Activities::assign,
+                input,
+                options(ACTIVITY_TIMEOUT, ACTIVITY_ATTEMPTS),
+            );
             Box::pin(async move {
                 let ok = laid.await.is_ok();
                 Ok(Event::Laid { name, version, ok })
             })
         }
         Open::Resolve => {
-            let resolved =
-                ctx.execute_activity(Activities::resolve, file, options(ACTIVITY_ATTEMPTS));
+            let options = options(RESOLVE_TIMEOUT, ACTIVITY_ATTEMPTS);
+            let resolved = ctx.execute_activity(Activities::resolve, file, options);
             Box::pin(async move { Ok(Event::Resolved(resolved.await.ok())) })
         }
         Open::Apply => {
-            let applied = ctx.execute_activity(Activities::apply, file, options(APPLY_ATTEMPTS));
+            let options = options(ACTIVITY_TIMEOUT, APPLY_ATTEMPTS);
+            let applied = ctx.execute_activity(Activities::apply, file, options);
             Box::pin(async move {
                 let ended = applied.await.map_err(|e| reported(&e));
                 Ok(Event::Applied(ended))
             })
         }
         Open::Verify => {
-            let verified =
-                ctx.execute_activity(Activities::verify, file, options(ACTIVITY_ATTEMPTS));
+            let options = options(ACTIVITY_TIMEOUT, ACTIVITY_ATTEMPTS);
+            let verified = ctx.execute_activity(Activities::verify, file, options);
             Box::pin(async move {
                 let ended = verified.await.map_err(|e| reported(&e));
                 Ok(Event::Verified(ended))
@@ -354,8 +360,8 @@ fn begin<'a>(
                 answered_by,
                 ended,
             };
-            let replied =
-                ctx.execute_activity(Activities::reply, reply, options(ACTIVITY_ATTEMPTS));
+            let options = options(ACTIVITY_TIMEOUT, ACTIVITY_ATTEMPTS);
+            let replied = ctx.execute_activity(Activities::reply, reply, options);
             Box::pin(async move {
                 replied.await?;
                 Ok(Event::Replied { ok: true })
@@ -374,8 +380,8 @@ fn reported<T: DeserializeOwned + 'static>(error: &ActivityExecutionError) -> Op
     }
 }
 
-fn options(attempts: u32) -> ActivityOptions {
-    ActivityOptions::with_start_to_close_timeout(ACTIVITY_TIMEOUT)
+fn options(timeout: Duration, attempts: u32) -> ActivityOptions {
+    ActivityOptions::with_start_to_close_timeout(timeout)
         .retry_policy(RetryPolicy::builder().maximum_attempts(attempts).build())
         .build()
 }
