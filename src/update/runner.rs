@@ -328,12 +328,26 @@ fn number(name: &OsStr) -> Option<u64> {
     name.to_str()?.strip_prefix(ATTEMPT)?.parse().ok()
 }
 
-/// What one attempt directory holds of a run: its output log, which stands where a start was
-/// tried, and, where the run judged no, its evidence: the mark `status` reads an exit above 0,
-/// and the evidence holds text. A run the runner stopped has no mark.
+/// The output log marks an attempted start; [`Attempt::judged`] reads the run's judgement on
+/// demand.
 pub(crate) struct Attempt {
     pub log: Option<PathBuf>,
-    pub judged: Option<PathBuf>,
+    dir: PathBuf,
+}
+
+impl Attempt {
+    /// `judged` returns the evidence path when `status` holds a positive `i32` exit code and the
+    /// evidence holds text. A run the runner stopped has no `status`.
+    pub(crate) fn judged(&self) -> io::Result<Option<PathBuf>> {
+        let code = match fs::read_to_string(self.dir.join(STATUS)) {
+            Ok(code) => Some(code),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        let no = code.and_then(|code| code.trim().parse::<i32>().ok()) > Some(0);
+        let evidence = self.dir.join(EVIDENCE);
+        Ok((no && text(&evidence)?).then_some(evidence))
+    }
 }
 
 /// The attempts of the runs in `dir`, in the order of their numbers; none where `dir` does not
@@ -353,25 +367,14 @@ pub(crate) fn attempts(dir: &Path) -> io::Result<Vec<Attempt>> {
     numbered.sort();
     let mut found = Vec::with_capacity(numbered.len());
     for (_, attempt) in numbered {
-        let (log, evidence) = (attempt.join(OUTPUT), attempt.join(EVIDENCE));
+        let log = attempt.join(OUTPUT);
         // A log that cannot be looked at is no proof that nothing started.
         let log = match log.symlink_metadata() {
             Ok(_) => Some(log),
             Err(error) if error.kind() == ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
-        let code = match fs::read_to_string(attempt.join(STATUS)) {
-            Ok(code) => Some(code),
-            Err(error) if error.kind() == ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        };
-        let no = code.and_then(|code| code.trim().parse::<i32>().ok()) > Some(0);
-        let judged = if no && text(&evidence)? {
-            Some(evidence)
-        } else {
-            None
-        };
-        found.push(Attempt { log, judged });
+        found.push(Attempt { log, dir: attempt });
     }
     Ok(found)
 }

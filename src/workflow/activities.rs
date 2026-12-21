@@ -157,9 +157,10 @@ fn application(command: &[String], request: &Request) -> Result<PathBuf, Activit
 fn verification(command: &[String], request: &Request) -> Result<Reading, ActivityError> {
     let dir = stage_directory(request, VERIFY)?;
     let judged: Vec<PathBuf> = left(&dir)?
-        .into_iter()
-        .filter_map(|attempt| attempt.judged)
-        .collect();
+        .iter()
+        .filter_map(|attempt| attempt.judged().transpose())
+        .collect::<std::io::Result<_>>()
+        .map_err(|e| classified(FormatError::io(&dir, e)))?;
     if let Some(last) = judged.last().filter(|_| judged.len() >= JUDGED) {
         let stood = deepest_standing(request.beside());
         sync_evidence(last, &stood).map_err(classified)?;
@@ -671,8 +672,18 @@ mod tests {
             let held = verification(&noted(&dir, 0), &request).expect_err("an unread run");
             ends.push((handed(held), starts(&dir)));
         }
+        // When the failed applier's `evidence.md` is unreadable, `application` returns a
+        // non-retryable error with an empty handoff and leaves the applier's start count at 1.
+        let applied = dir.join("apply");
+        fs::create_dir(&applied).unwrap();
+        let request = request_in(&applied, "result.json");
+        application(&noted(&applied, 1), &request).expect_err("a failed applier");
+        closed(&request.runs().join("apply/attempt-1/evidence.md"));
+        let ended = application(&noted(&applied, 0), &request).expect_err("a log stands");
+        ends.push((handed(ended), starts(&applied)));
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(ends, [((true, false), 1), ((true, false), 1)]);
+        let expected = [((true, false), 1), ((true, false), 1), ((false, false), 1)];
+        assert_eq!(ends, expected);
     }
 
     /// A publication's two kinds of error and the reader's refusal: an entry that stands and a
