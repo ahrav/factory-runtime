@@ -329,11 +329,16 @@ step of the record, which takes the next version and names its holder.
 `transfer`, whose id is `transfer-<n>-<name>`, so the same command again
 returns the first outcome. Its validator refuses at the door what the record
 refuses as the earlier messages of its task left it (another version stands,
-the duty is closed, `<name>` holds it or is no id of a request's form), which
-leaves no event; its handler, a plain function with no wait, reads its own
+the duty is closed, `<name>` holds it or is no id of a request's form of at
+most 200 bytes), which leaves no event, except a transfer that expects the
+version a due handoff would take, which it lets through for want of the
+task's time; its handler, a plain function with no wait, reads its own
 task's deadlines, compares again and raises the version in the same step, or
 refuses by value: `Record::transfer` owns that verdict for the handler and
-for the walk. The command ends at 0, at 1 with the reason or where the server
+for the walk. The limit of that door: a transfer that expects the next version
+where no handoff comes in its task is refused by value, and that refusal stays
+its id's outcome; the caller reads the record and sends a transfer that
+differs in the version it expects or in the name. The command ends at 0, at 1 with the reason or where the server
 holds no open update of that id, and at 3 where no outcome came: its call
 timeout of 15 seconds passed, a working value, since a task can wait 10
 seconds on the sticky queue of a killed worker, the SDK's default and no
@@ -342,15 +347,21 @@ deadline's handoff is the same step with the cause `deadline`, made once by
 the first task at or behind the duty's deadline that finds the assignment
 open and another holder than the successor.
 
-A task reads in this order: the end of a laying that stands, which lists its
-instruction and changes no control; the request's deadline and a handoff that
-is due, both by the task's time whether or not a timer's end stands in the
-task; then its answers, its transfers, and last the other ends of what the
-record keeps open. `record::task` writes that order and `Record::reckon` the
+A task reads in this order: the request's deadline and a handoff that is due,
+both by the task's time whether or not a timer's end stands in the task; then
+its answers, its transfers, and last the ends of what the record keeps open.
+A laying that stands is listed in the record's instructions whichever comes
+first in its task, its end or a message that moved the record on: the record
+keeps the laying it stopped naming with the task's moment, and that laying's
+end in the same task lists its instruction and changes no control; so
+`record::task` reads such an end first and the driver behind the handlers,
+with one outcome. `record::task` writes that order and `Record::reckon` the
 deadlines, and the first task follows it as every other does; the driver
 starts in the first task what the record as the acceptance left it names at
 that task's time, so the owner's instruction is laid also where an answer of
-that task counts. A timer wakes the workflow and
+that task counts. The driver tells one task from the next by the task's time:
+were two tasks ever to carry one time, the record would lack the entry of a
+laying in its list of instructions, and nothing of the control. A timer wakes the workflow and
 decides nothing, and takes a cancellation token of its own, so a cancel
 request ends no deadline. The engine runs a task's signal and update
 handlers ahead of the workflow's own code, in the order of the task's jobs,
@@ -362,12 +373,20 @@ the ends to the record behind them.
 
 The answer's signal takes the raw payloads: one JSON payload of an object
 with a string `name` and, where given, a whole-number `authority` is an
-answer, and any other input, of any encoding, is an answer in nobody's name,
-kept `refused` with its reason; no input fails a task. The `transfer` update
+answer, its other fields passed over whatever their values, and any other
+input, of any encoding, is an answer in nobody's name, kept `refused` with
+its reason. The one input that still fails a task is a payload the SDK takes
+as a reference to external storage, which it refuses while it decodes the
+task, ahead of every handler; `docs/TRUST.md` holds who may reach the
+server. The `transfer` update
 decodes an object of `to` and `expect`; an input it cannot decode is rejected
-by the SDK ahead of the validator, leaves no event and fails no task.
+by the SDK ahead of the validator, leaves no event and fails no task, a
+reference to external storage aside, as for the answer.
 
-An answer is judged by version, then by name (the parent's D3): it counts
+An answer is judged by the parent's D3, whose rules its reasons name in this
+order: the duty is closed, the answer names nobody, it is another's name than
+the holder's, it names another version than the present one, or it names none
+where the present version is not the first its name holds. It counts
 while the assignment is open, in the holder's name, under the present
 version, or with no version while that version is the first its name holds.
 A transfer over an open application or verification names the holder and
@@ -395,9 +414,9 @@ through, and the handoff as that step leaves the record a reader can trust:
 who holds the duty and under which version. A deadline read by the task's
 time keeps an end in a late task from passing its stage, and the ends last
 give one outcome for one set of events whatever tasks they fall into. The
-price: 788 changed production lines under `src/` against the ticket's bound
+price: 882 changed production lines under `src/` against the ticket's bound
 of 450, and the walk of `tests/transitions.rs`, which now delivers transfers
-and answers by version, runs some 23 seconds longer.
+and answers by version, runs some 60 seconds longer.
 
 **What would change it:** an engine that hands a task's updates over ahead of
 its signals, which would read a transfer ahead of an answer of its task; or a

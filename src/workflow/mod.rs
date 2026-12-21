@@ -168,26 +168,26 @@ impl DashboardUpdate {
 
     /// Takes an answer in any form of payload and judges it at once: one JSON payload of an
     /// object with a string `name` and, where given, a whole number `authority` answers in that
-    /// name, and any other input is an answer in nobody's name, which the record refuses.
+    /// name, and any other input is an answer in nobody's name, which the record refuses. A
+    /// payload the SDK takes as a reference to external storage fails ahead of this handler.
     #[signal]
     pub fn answer(&mut self, ctx: &mut SyncWorkflowContext<Self>, input: RawValue) {
         let json = |payload: &Payload| {
             let encoding = payload.metadata.get("encoding").map(Vec::as_slice);
-            let data = (encoding == Some(b"json/plain".as_slice())).then_some(&payload.data);
-            data.and_then(|data| serde_json::from_slice(data).ok())
+            (encoding == Some(b"json/plain".as_slice())).then(|| payload.data.clone())
         };
-        let value = match input.payloads.as_slice() {
-            [payload] => json(payload).unwrap_or_default(),
-            _ => serde_json::Value::Null,
+        let data = match input.payloads.as_slice() {
+            [payload] => json(payload),
+            _ => None,
         };
         if let (Ok(record), Some(at)) = (&self.record, ctx.workflow_time()) {
-            let event = Event::answer_of(&value);
+            let event = Event::answer_of(&data.unwrap_or_default());
             self.record = Ok(record::transition(record.clone(), &event, at));
         }
     }
 
     /// Refuses at the door a transfer that the record refuses as the earlier messages of its
-    /// task left it.
+    /// task left it, except one that expects the version a due handoff would take.
     #[update_validator(transfer)]
     pub fn admit(
         &self,
@@ -195,9 +195,12 @@ impl DashboardUpdate {
         input: &Transfer,
     ) -> Result<(), Box<dyn Error + Send + Sync>> {
         let record = self.record.as_ref().map_err(|refused| refused.clone())?;
+        // A handoff that may be due at this task's time, which the validator cannot read, can
+        // still make the expected version stand; the handler judges such a transfer.
+        let behind_handoff = record.handoff_due() && input.expect == record.version() + 1;
         match record.refusal(&input.to, input.expect) {
-            Some(refused) => Err(refused.into()),
-            None => Ok(()),
+            Some(refused) if !behind_handoff => Err(refused.into()),
+            _ => Ok(()),
         }
     }
 
@@ -282,13 +285,21 @@ fn start<'a>(
 }
 
 /// Waits for the next task's ends: every end that is ready, or none where a handler changed what
-/// the record names from `named`. The wait on the record takes a token of its own, so a cancel
-/// request reaches the record as the cancelled activities' ends alone.
+/// the record names from `named`, or where the task's time reached a timer's due moment that
+/// `named` holds, so a task that holds only an end the record no longer names still reads its
+/// deadlines. The wait on the record takes a token of its own, so a cancel request reaches the
+/// record as the cancelled activities' ends alone.
 async fn next_task(
     ctx: &WorkflowContext<DashboardUpdate>,
     waiting: &mut Vec<(Open, Pending<'_>)>,
     named: Vec<Open>,
 ) -> Vec<WorkflowResult<Event>> {
+    let due = (named.iter())
+        .filter_map(|action| match action {
+            Open::Timer { due, .. } => Some(*due),
+            _ => None,
+        })
+        .min();
     let detached = WorkflowCancellationToken::new();
     let options = WaitConditionOptions::builder()
         .cancellation_token(detached)
@@ -307,7 +318,10 @@ async fn next_task(
             }
             Poll::Pending => true,
         });
-        if ends.is_empty() && renamed.as_mut().poll(cx).is_pending() {
+        let reached = due
+            .zip(ctx.workflow_time())
+            .is_some_and(|(due, at)| at >= due);
+        if ends.is_empty() && !reached && renamed.as_mut().poll(cx).is_pending() {
             Poll::Pending
         } else {
             Poll::Ready(ends)

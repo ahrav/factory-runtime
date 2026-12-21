@@ -27,13 +27,15 @@
 //! fails it, unless a transfer or the handoff takes a further version or an open verification
 //! closes it first.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize, Serializer};
+use serde_json::value::RawValue;
 
 use super::format::{check_id, rfc3339, VERSION};
-use super::request::{APPLY, INSTALL, VERIFY};
+use super::request::{APPLY, INSTALL, MAX_NAME_BYTES, VERIFY};
 use super::{Request, RequestFile, Stage, UpdateResult};
 
 /// How an update ended: the verifier's evidence, or the failed stage with the evidence that the
@@ -118,12 +120,20 @@ pub enum Event {
 }
 
 impl Event {
-    /// The answer that the JSON value `input` carries: an object with a string `name` and,
-    /// where it holds one, a whole-number `authority` answers in that name; any other value,
-    /// an unknown field aside, is an answer in nobody's name.
-    pub fn answer_of(input: &serde_json::Value) -> Event {
-        let authority = input.get("authority").map(serde_json::Value::as_u64);
-        let name = input.get("name").and_then(|name| name.as_str());
+    /// The answer that the JSON text `input` carries: an object with a string `name` and, where
+    /// it holds one, a whole-number `authority` answers in that name. The two known fields alone
+    /// are read, so another field of any JSON value is passed over; any other input is an answer
+    /// in nobody's name.
+    pub fn answer_of(input: &[u8]) -> Event {
+        type Fields = BTreeMap<String, Box<RawValue>>;
+        let fields = serde_json::from_slice::<Fields>(input).unwrap_or_default();
+        let field = |key: &str| {
+            let raw = fields.get(key)?;
+            Some(serde_json::from_str::<serde_json::Value>(raw.get()).ok())
+        };
+        let authority = field("authority").map(|value| value.as_ref().and_then(|v| v.as_u64()));
+        let name = field("name").flatten();
+        let name = name.as_ref().and_then(|name| name.as_str());
         let name = name.filter(|_| authority != Some(None)).map(str::to_owned);
         let authority = authority.flatten().filter(|_| name.is_some());
         Event::Answer { name, authority }
@@ -282,6 +292,13 @@ pub struct Record {
     duty_read: bool,
     /// The name whose answer counted, once one did.
     answered_by: Option<String>,
+    /// The laying the record last stopped naming ahead of its end, with the moment of the task
+    /// that stopped naming it: its end in that same task, which the workflow reads behind the
+    /// task's messages, still lists its instruction, as a laying that stands is read first.
+    unnamed: Option<(String, u64, SystemTime)>,
+    /// The moment of the task whose step named the present holder's laying: the acceptance, or
+    /// the return of the present version's install.
+    named_since: SystemTime,
     /// The stage that is open; none once the result is fixed.
     opened: Option<Opened>,
     /// Each stage that ended, with the moment it ended, in the order of the stages.
@@ -320,6 +337,8 @@ impl Record {
             request,
             accepted_at,
             answered_by: None,
+            unnamed: None,
+            named_since: accepted_at,
             ends: Vec::new(),
             instructions: Vec::new(),
             answers: Vec::new(),
@@ -484,6 +503,7 @@ impl Record {
     /// gives way to an assignment of `to`, and an open assignment waits for the instruction of
     /// `to`. An open verification goes on under its own version, since it changes nothing.
     fn raise(&mut self, to: String, cause: &'static str, at: SystemTime) {
+        self.unname(at);
         for action in &mut self.actions {
             if action.outcome == "open" && matches!(action.kind, "install" | "apply") {
                 action.ended_at = Some(Moment(at));
@@ -540,6 +560,12 @@ impl Record {
             ))
         } else if to == self.holder {
             Some(format!("{to} holds the duty at version {version}"))
+        } else if to.len() > MAX_NAME_BYTES {
+            // The name becomes a directory of its instruction's path.
+            Some(format!(
+                "a name of {} bytes: expected at most {MAX_NAME_BYTES}",
+                to.len()
+            ))
         } else {
             check_id("to", to).err().map(|refused| refused.to_string())
         }
@@ -594,8 +620,39 @@ impl Record {
         });
     }
 
+    /// Keeps the laying the record names, where it names one and a task ahead of `at` named it,
+    /// as the one it stops naming at `at`, unless a step of the same task stopped naming another
+    /// first: that one was named at the task's start, so the workflow started it.
+    fn unname(&mut self, at: SystemTime) {
+        let earlier = matches!(self.unnamed, Some((.., t)) if t == at);
+        let started = self.named_since < at && !self.moving();
+        if self.opened == Some(Opened::Assignment { laid: false }) && !earlier && started {
+            self.unnamed = Some((self.holder.clone(), self.version(), at));
+        }
+    }
+
+    /// Lists the instruction of `name` under `version`, whose laying ended at `at`.
+    fn list(&mut self, name: &str, version: u64, at: SystemTime) {
+        self.instructions.push(Instruction {
+            file: self.request.instruction(name),
+            to: name.to_owned(),
+            version,
+            at: Moment(at),
+        });
+    }
+
+    /// Whether a task at or behind the duty's deadline would hand the duty to the successor
+    /// ahead of its messages: the assignment is open, no task read that deadline, and another
+    /// than the successor holds the duty.
+    pub fn handoff_due(&self) -> bool {
+        matches!(self.opened, Some(Opened::Assignment { .. }))
+            && !self.duty_read
+            && self.holder != self.successor
+    }
+
     /// Ends the open stage at `at` and opens `next`, with its action of `kind` under the holder.
     fn pass(&mut self, next: Opened, kind: &'static str, at: SystemTime) {
+        self.unname(at);
         self.open_action(kind, at);
         if let Some(opened) = self.opened.replace(next) {
             self.ends.push((opened.stage(), at));
@@ -640,6 +697,7 @@ impl Record {
     /// Ends the open stage at `at` and fixes the result: the verifier's evidence, or the stage's
     /// failure with the evidence the verifier reported where it reported one.
     fn close(&mut self, ended: Result<PathBuf, Option<PathBuf>>, at: SystemTime) {
+        self.unname(at);
         if let Some(opened) = self.opened.take() {
             let stage = opened.stage();
             self.ends.push((stage, at));
@@ -709,16 +767,21 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
             if *name == record.holder && *version == record.version() && !record.moving() =>
         {
             if *ok {
-                record.instructions.push(Instruction {
-                    file: record.request.instruction(name),
-                    to: name.clone(),
-                    version: *version,
-                    at: Moment(at),
-                });
+                record.list(name, *version, at);
                 record.opened = Some(Opened::Assignment { laid: true });
             } else {
                 record.close(Err(None), at);
             }
+        }
+        (
+            _,
+            Event::Laid {
+                name,
+                version,
+                ok: true,
+            },
+        ) if record.unnamed == Some((name.clone(), *version, at)) => {
+            record.list(name, *version, at);
         }
         (Some(_), Event::Installed { version, ended }) if record.installing() == Some(*version) => {
             let (outcome, evidence) = ended.entry();
@@ -728,6 +791,7 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
                     if let Some(installed) = record.versions.last_mut() {
                         installed.installed_at = Some(Moment(at));
                     }
+                    record.named_since = at;
                 }
                 Acted::Refused(_) => record.close(Err(None), at),
                 Acted::Failed(_) => {}
@@ -760,6 +824,13 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
             record.replied = Some(*ok);
         }
         _ => {}
+    }
+    // A laying ends once: its end, whichever, leaves no laying the record stopped naming.
+    if let Event::Laid { name, version, .. } = event {
+        let ended = |(n, v, t): &(String, u64, SystemTime)| n == name && v == version && *t == at;
+        if record.unnamed.as_ref().is_some_and(ended) {
+            record.unnamed = None;
+        }
     }
     record.reckon(at);
     record
