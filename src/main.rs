@@ -332,8 +332,9 @@ async fn seen(client: &Client, target: &Target, request: &Request) -> String {
              was started from this file, its result will stand at {result}"
         ),
         Some(false) => format!(
-            "{refused} an update of this id that has ended, and an id serves one update; its \
-             result stands at the `result` of the file it was started from"
+            "{refused} an update of this id that has ended, and an id serves one update; where \
+             it wrote a result, that result stands at the `result` of the file it was started \
+             from"
         ),
         None => format!(
             "{refused} an update of this id, open or ended, and an id serves one update; where \

@@ -61,7 +61,10 @@ fn plain(e: &ClientConnectError) -> String {
     let mut cause: &dyn std::error::Error = e;
     if let ClientConnectError::SystemInfoCallError(status) = e {
         if std::error::Error::source(status).is_none() {
-            return status.message().to_owned();
+            return match status.message() {
+                "" => status.code().description().to_owned(),
+                message => message.to_owned(),
+            };
         }
         cause = status;
     }

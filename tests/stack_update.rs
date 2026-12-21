@@ -568,8 +568,8 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     drop(elsewhere);
     let closed = format!(
         "factory-runtime: request {id} did not start: the namespace {} holds an update of this \
-         id that has ended, and an id serves one update; its result stands at the `result` of \
-         the file it was started from\n",
+         id that has ended, and an id serves one update; where it wrote a result, that result \
+         stands at the `result` of the file it was started from\n",
         case.namespace
     );
     assert_eq!(said, closed);
@@ -1011,6 +1011,13 @@ async fn a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update
         assert!(Instant::now() < until, "{}", case.log("worker"));
         tokio::time::sleep(POLL).await;
     }
+    // The applier's second still runs, so a line written behind the wait finds the target
+    // changed.
+    assert_eq!(
+        case.dashboard(),
+        DASHBOARD,
+        "the worker said it behind its wait"
+    );
     assert!(
         worker
             .child
