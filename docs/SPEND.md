@@ -33,17 +33,22 @@ balance that it reads in the record as already reserved for its run alone,
 and stays within it. Where neither is possible, the agent incurs no cost.
 The agent names a reservation, by a name that no other commitment carries,
 ahead of its first attempt, and a repeat of the attempt under that name takes
-nothing more. An attempt with no clear answer is
+nothing more; a reservation that the record shows under that name for another
+commitment is none of the agent's. An attempt with no clear answer is
 no reservation until the agent reads it in the record, and a reservation that
 bought nothing stays held until the record shows its release, which the
 agent's report asks for. The whole cost of a resource holds its running cost
-over a term that the agent fixes when it reserves; before the term ends the
-agent stops the resource or reserves the next term. The agent provisions a
-resource only with its end fixed at or before the term's end, and moves that
-end only when it reserves the next term, and then to at or before that term's
-end. A cost is posted by one private
+over a term that the agent fixes before it provisions the resource; before
+the term ends the agent stops the resource or reserves the next term. The
+agent provisions a resource only with its end fixed at or before the term's
+end, and moves that end later only when it reserves the next term, and then
+to at or before that term's end. A fixed end ends the resource's billable
+use by then even where the run has stopped; a cleanup that the run itself
+plans is none. A cost is posted by one private
 operation on the record that adds it to the total and takes the same amount
-from the reservation it was spent from; until then the cost stays held.
+from the reservation it was spent from, once for each cost, so that after an
+unclear reply the posting is read in the record before it is sent again;
+until then the cost stays held.
 The uncommitted balance is the limit less the record's total and less every
 reservation the record holds. This file asks for no approval of each
 purchase.
@@ -51,13 +56,13 @@ purchase.
 A run counts against the total it reads, and against a balance reserved for
 it, every commitment it has made that the record does not yet show. A
 commitment whose outcome it does not know counts as made until the record
-resolves it. That
+resolves it, and the run reads its reserved balance and the postings of its
+commitments from one state of the record. That
 count keeps one run from using the same balance twice. It is no reservation:
 it holds nothing against another run and does not replace the step above.
 The count fails closed: a run that cannot establish every commitment against
 its reservation incurs no cost from it. A run that restarted, that lost its
-context or that shares the balance with helpers with whom it keeps no common
-count is such a run.
+context or that shares the balance with a helper is such a run.
 
 An agent that provisions a resource or commits to a cost tells the project's
 maintainers, when it provisions or commits to the cost, by the way it was

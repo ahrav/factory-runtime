@@ -23,8 +23,8 @@ shows another risk.
   command and its result.
 - These results alone do not make "CI is green": `docs/DECISIONS.md` says what
   does, in the entry "What "CI is green" means while no hosted check runs the
-  project's checks" and in every later entry that changes it or changes one
-  of those.
+  project's checks" and in every later entry that changes it, itself or
+  through another entry that does.
 - Tests are sized by risk, with expectations taken from the requirement, an
   independent model or observable effects.
 - For a critical check the pull request's body shows that a plausible broken
