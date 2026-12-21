@@ -115,12 +115,13 @@ tag and no release.
 2. **The tag.** The annotated tag at the commit that the passed record names, made only where the
    id names that commit, and pushed only where it was made:
 
-       test "$(git rev-parse --verify '<commit>^{commit}')" = <commit> &&
+       test "$(git rev-parse --verify '<commit>^{commit}')" = <record> &&
            git tag -a v<version> <commit> -m "factory-runtime v<version>" &&
            git push origin refs/tags/v<version>
 
-   where `<commit>` is the full commit id that the passed record names, copied from it. The
-   comparison comes first, so a run whose id is short or names no commit leaves no local tag;
+   where `<commit>` is the commit the maintainer types and `<record>` the full commit id that the
+   passed record names, copied from it. The comparison comes first, so a run whose `<commit>`
+   names no commit or another than the record's leaves no local tag;
    where `git tag -a` refuses, as it does where a tag of that name stands already, nothing is
    pushed. A local tag that was never pushed is removed with `git tag -d v<version>` ahead of a
    retry, and "never moved" binds the pushed tag.
@@ -131,7 +132,11 @@ tag and no release.
    recorded on the release's issue, and the repair is a new release. The clone and its checks:
 
        git clone --branch v<version> https://github.com/ahrav/factory-runtime <dir> && cd <dir> &&
+           test "$(git rev-parse --verify 'refs/tags/v<version>^{tag}^{commit}')" = <record> &&
            CARGO_TARGET_DIR="$(mktemp -d)" cargo test --locked --test release
+
+   A failed `test` shows a tag that names another commit than the record's, and the manifest's
+   test runs only behind a passed one, so its failure is a failed run of that test.
 
 4. **The release on the review host**, from the tag that stands, with the notes' text and the
    record's commands, statuses and counts:
