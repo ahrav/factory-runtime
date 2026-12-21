@@ -16,12 +16,13 @@ and for the messages of the transfers that task takes.
 A refusal still adds some 124 bytes, which end an update whose own commands
 and transfers leave less room; a larger request ends on its own commands with
 no read.
-Measured on that stack at its defaults, one run a size, on a first task with
-the owner's answer waiting, an id of 13 bytes and names of 3: with one
-refused read the update completed up to a carried form of 2,096,675 bytes and
-was terminated from 2,096,678; with no read, up to 2,096,737 and from
-2,096,740. A longer id, holder's name or worker identity takes from that
-room, so these sizes are no bound on a request; that bound is another change.
+Measured on that stack at its defaults, by two bisections of 15 sizes, one run
+a size, on a first task with the owner's answer waiting, an id of 13 bytes and
+names of 3: with one refused read the update completed up to a carried form of
+2,096,668 bytes and was terminated from 2,096,669; with no read, up to
+2,096,730 and from 2,096,731. A longer id, holder's name or worker identity
+takes from that room, so these sizes are no bound on a request; that bound is
+another change.
 
 **What would change it:** another message limit, a second buffered query, a
 third command of the request's size in one task, or a read-out in parts.
