@@ -127,9 +127,15 @@ with the failed step named. The three plain checks run alone with no stack:
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
     cargo test --workspace --all-features --locked
 
+The project holds no Python: `cargo test` fails on a Python file and on a line that calls the
+interpreter (`tests/no_python.rs`). In a checkout it reads the files that git lists, and it runs
+the commit hook on a scratch repository, so it needs `git`. Enable the commit hook once in a clone:
+
+    git config core.hooksPath hooks
+
 Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of `git`, of the
-PostgreSQL programs and of the server. For these it needs the programs of the last line of the prerequisites
-below, and neither PostgreSQL nor Temporal.
+PostgreSQL programs and of the server. For these it needs the programs of the last line of the
+prerequisites below, and neither PostgreSQL nor Temporal.
 
 The prerequisites of `./check.sh`:
 
@@ -138,6 +144,7 @@ The prerequisites of `./check.sh`:
 - The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql17-server` and `postgresql17-contrib`).
+- `git`, for the test that the tree holds no Python and the test of the commit hook.
 - `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`, `sed`, `grep` and `setsid` (util-linux), and
   network access to crates.io and to the server's release archive on github.com.
 - For the two-build runs, `git` and `flock` (util-linux), and the earlier commit in the clone: a
