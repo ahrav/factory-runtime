@@ -858,36 +858,159 @@ mod steps {
         step.unwrap_or_else(|broken| panic!("{broken}"));
     }
 
-    /// A step against each statement, each as the broken function of its statement leaves it,
-    /// is refused by that statement; a state outside the four is refused by the map.
-    #[test]
-    fn a_step_against_each_statement_is_refused_by_its_name() {
-        let mut opens_apply = moving(KAI, "transfer", 5);
-        opens_apply["open"] = json!([{ "kind": "install" }, { "kind": "apply" }]);
-        let mut answered = applying();
-        answered["answers"] = json!([{ "name": "ada", "verdict": "counted" }]);
-        let handed = out(
+    /// A step the model refuses: its label, the read-out ahead of it with the moment its result
+    /// was fixed where the walk would hand one, the event with the moment of its task, the
+    /// read-out behind it, and the statement and the reason that refuse it.
+    type Refused = (
+        &'static str,
+        (Value, Option<SystemTime>),
+        (Event, SystemTime),
+        Value,
+        (&'static str, &'static str),
+    );
+
+    /// The refused step `label`, of `event` in a task `seconds` behind the acceptance, with no
+    /// moment of a fix.
+    fn refused(
+        label: &'static str,
+        before: Value,
+        (event, seconds): (Event, u64),
+        after: Value,
+        by: (&'static str, &'static str),
+    ) -> Refused {
+        (label, (before, None), (event, at(seconds)), after, by)
+    }
+
+    const S1: &str = "statement 1";
+    const S2: &str = "statement 2";
+    const S3: &str = "statement 3";
+    const S4: &str = "statement 4";
+    const S5: &str = "statement 5";
+    const NO_LAYING: &str =
+        "an instruction the step adds is no laying's end under a version its name held";
+    const NOT_REPORTED: &str = "an entry ends other than its own end reports";
+    const NOT_KEPT: &str = "an entry's end changed, or an entry left the record";
+    const NOT_MOVED: &str =
+        "a version rises by no transfer of the standing version, due handoff or owed close";
+
+    fn laid_by(name: &str) -> Event {
+        Event::Laid {
+            name: name.to_owned(),
+            version: 1,
+            ok: true,
+        }
+    }
+
+    fn due() -> Event {
+        Event::Due(Deadline::Duty)
+    }
+
+    /// A read's end that passed and found the change present, of the entry `number`.
+    fn passed_read(number: usize) -> Event {
+        Event::Verified {
+            number,
+            ended: Read::Passed(Reading {
+                evidence: PathBuf::from("read.md"),
+                revision: None,
+                found: Some("present".to_owned()),
+            }),
+        }
+    }
+
+    /// The close of `closing` with its install returned and its read open, and with that read
+    /// passed and the change found.
+    fn reading() -> Value {
+        closing("completed", Some(121), Some(("open", None)))
+    }
+
+    fn found() -> Value {
+        closing("completed", Some(121), Some(("completed", Some("present"))))
+    }
+
+    /// The duty of `applying` handed on at its deadline, its application left `unknown`.
+    fn handed() -> Value {
+        out(
             "moving",
             &[(ADA, "accepted", 0, None), (LIN, "deadline", 20, None)],
             &[("apply", 1, "unknown", None), ("install", 2, "open", None)],
             &[("install", None)],
-        );
-        let mut late = handed.clone();
-        late["actions"][0]["outcome"] = json!("completed");
-        let replied = out(
+        )
+    }
+
+    /// The result of `applying` fixed with no close, its application left `unknown`.
+    fn replied() -> Value {
+        out(
             "closed",
             &[(ADA, "accepted", 0, None)],
             &[("apply", 1, "unknown", None)],
             &[("reply", None)],
-        );
-        let mut laid = moving(KAI, "transfer", 5);
-        laid["instructions"] = json!([{ "to": "kai", "version": 2, "at": when(5) }]);
+        )
+    }
+
+    /// Read-outs that fit no state of the model, each refused by the map.
+    fn against_the_map() -> Vec<Refused> {
         let mut unassigned = held();
         unassigned["state"] = json!("unassigned");
-        let mut dropped = returned();
-        dropped["state"] = json!("moving");
-        dropped["versions"][1]["installed_at"] = Value::Null;
-        dropped["open"] = json!([]);
+        vec![refused(
+            "a state outside the four",
+            held(),
+            (transfer(), 5),
+            unassigned,
+            ("the model's map", "is none of four"),
+        )]
+    }
+
+    /// Steps against statement 1, what may start.
+    fn against_statement_1() -> Vec<Refused> {
+        let mut opens_apply = moving(KAI, "transfer", 5);
+        opens_apply["open"] = json!([{ "kind": "install" }, { "kind": "apply" }]);
+        let mut stranger = held();
+        stranger["instructions"] = json!([{ "to": "kai", "version": 1, "at": when(3) }]);
+        stranger["open"] = json!([]);
+        let mut again = returned();
+        again["instructions"] = json!([{ "to": "ada", "version": 1, "at": when(9) }]);
+        let mut late_laid = replied();
+        late_laid["instructions"] = json!([{ "to": "ada", "version": 1, "at": when(130) }]);
+        let names = "open names an activity its state does not let start, or under another version";
+        vec![
+            refused(
+                "open names an application while a duty moves",
+                held(),
+                (transfer(), 5),
+                opens_apply,
+                (S1, names),
+            ),
+            refused(
+                "the owner's laying listed to another name",
+                held(),
+                (laid_by("kai"), 3),
+                stranger,
+                (S1, NO_LAYING),
+            ),
+            refused(
+                "a former holder's laying listed in a later task than the transfer's",
+                returned(),
+                (laid_by("ada"), 9),
+                again,
+                (S1, NO_LAYING),
+            ),
+            refused(
+                "a laying listed to a closed duty with no moment of its fix",
+                replied(),
+                (laid_by("ada"), 130),
+                late_laid,
+                (S1, NO_LAYING),
+            ),
+        ]
+    }
+
+    /// Steps against statement 2, the guards.
+    fn against_statement_2() -> Vec<Refused> {
+        let mut unreturned = moving(KAI, "transfer", 5);
+        unreturned["state"] = json!("held");
+        unreturned["versions"][1]["installed_at"] = when(6);
+        let mut answered = applying();
+        answered["answers"] = json!([{ "name": "ada", "verdict": "counted" }]);
         let thrice = [
             (ADA, "accepted", 0, None),
             (LIN, "deadline", 20, Some(21)),
@@ -910,60 +1033,61 @@ mod steps {
             &[("apply", 1, "unknown", None), ("install", 2, "open", None)],
             &[("install", None)],
         );
-        let mut fixed_at_once = early.clone();
-        fixed_at_once["state"] = json!("closed");
-        fixed_at_once["versions"][1]["at"] = when(120);
-        fixed_at_once["actions"][1]["outcome"] = json!("unknown");
-        fixed_at_once["open"] = json!([{ "kind": "reply" }]);
-        let mut stranger = held();
-        stranger["instructions"] = json!([{ "to": "kai", "version": 1, "at": when(3) }]);
-        stranger["open"] = json!([]);
-        let laid_by = |name: &str| Event::Laid {
-            name: name.to_owned(),
-            version: 1,
-            ok: true,
-        };
-        let due = || Event::Due(Deadline::Duty);
-        let applied = Event::Applied {
-            number: 1,
-            ended: passed(),
-        };
-        let mut unreturned = moving(KAI, "transfer", 5);
-        unreturned["state"] = json!("held");
-        unreturned["versions"][1]["installed_at"] = when(6);
-        let mut reads = moving(KAI, "transfer", 5);
-        reads["actions"] = json!([{ "number": 1, "kind": "install", "version": 2, "outcome": "open" },
-            { "number": 2, "kind": "verify", "version": 2, "outcome": "open" }]);
-        let reading = closing("completed", Some(121), Some(("open", None)));
-        let found = closing("completed", Some(121), Some(("completed", Some("present"))));
-        let mut misread = found.clone();
-        misread["result"] = json!({ "outcome": "failed", "effect": "unread" });
-        let mut rewritten = found.clone();
-        rewritten["actions"][2]["found"] = json!("absent");
-        let mut again = returned();
-        again["instructions"] = json!([{ "to": "ada", "version": 1, "at": when(9) }]);
-        let mut late_laid = replied.clone();
-        late_laid["instructions"] = json!([{ "to": "ada", "version": 1, "at": when(130) }]);
-        let verified = || Event::Verified {
-            number: 3,
-            ended: Read::Unknown(String::new()),
-        };
-        let passed_read = Event::Verified {
-            number: 3,
-            ended: Read::Passed(Reading {
-                evidence: PathBuf::from("read.md"),
-                revision: None,
-                found: Some("present".to_owned()),
-            }),
-        };
+        let leaves =
+            "a duty moves, is held, or leaves closing or closed other than as D2 and the table say";
+        vec![
+            refused(
+                "a moving duty held by another event than its install's return",
+                moving(KAI, "transfer", 5),
+                (due(), 6),
+                unreturned,
+                (S2, leaves),
+            ),
+            refused(
+                "a handoff over a counted answer",
+                answered,
+                (due(), 20),
+                handed(),
+                (S2, NOT_MOVED),
+            ),
+            refused(
+                "a second handoff",
+                held_thrice,
+                (due(), 30),
+                handed_twice,
+                (S2, NOT_MOVED),
+            ),
+            refused(
+                "a close at a transfer, ahead of the request's deadline",
+                applying(),
+                (transfer(), 5),
+                early,
+                (S2, NOT_MOVED),
+            ),
+        ]
+    }
+
+    /// Steps against statement 3, an entry's end written once.
+    fn against_statement_3() -> Vec<Refused> {
         let timed_out = Event::Installed {
             number: 1,
             ended: Acted::Unknown("it missed its heartbeat".to_owned()),
         };
-        let mut misfound = found.clone();
+        let lost_read = Event::Verified {
+            number: 3,
+            ended: Read::Unknown(String::new()),
+        };
+        let mut misfound = found();
         misfound["actions"][2]["found"] = json!("absent");
-        let mut elsewhere = found.clone();
+        let mut elsewhere = found();
         elsewhere["actions"][2]["evidence"] = json!("elsewhere.md");
+        let install_returned = Event::Installed {
+            number: 2,
+            ended: passed(),
+        };
+        let mut install_lost = closing("unknown", None, None);
+        install_lost["state"] = json!("closed");
+        install_lost["open"] = json!([{ "kind": "reply" }]);
         let verifying = out(
             "held",
             &[(ADA, "accepted", 0, None)],
@@ -974,113 +1098,194 @@ mod steps {
         dropped_end["state"] = json!("closed");
         dropped_end["actions"][1]["outcome"] = json!("unknown");
         dropped_end["open"] = json!([{ "kind": "reply" }]);
-        let own_read = match passed_read.clone() {
-            Event::Verified { ended, .. } => Event::Verified { number: 2, ended },
-            other => other,
-        };
-        let install_returned = Event::Installed {
-            number: 2,
+        let mut rewritten = found();
+        rewritten["actions"][2]["found"] = json!("absent");
+        let mut dropped = returned();
+        dropped["state"] = json!("moving");
+        dropped["versions"][1]["installed_at"] = Value::Null;
+        dropped["open"] = json!([]);
+        let mut late = handed();
+        late["actions"][0]["outcome"] = json!("completed");
+        let applied = Event::Applied {
+            number: 1,
             ended: passed(),
         };
-        let mut install_lost = closing("unknown", None, None);
-        install_lost["state"] = json!("closed");
-        install_lost["open"] = json!([{ "kind": "reply" }]);
-        let refused = [
-            (held(), (transfer(), 5), opens_apply, "statement 1"),
-            (held(), (laid_by("kai"), 3), stranger, "statement 1"),
-            (returned(), (laid_by("ada"), 9), again, "statement 1"),
-            (
-                replied.clone(),
-                (laid_by("ada"), 130),
-                late_laid,
-                "statement 1",
-            ),
-            (
-                moving(KAI, "transfer", 5),
-                (due(), 6),
-                unreturned,
-                "statement 2",
-            ),
-            (
-                reading.clone(),
-                (passed_read.clone(), 122),
-                misread,
-                "statement 4",
-            ),
-            (
+        vec![
+            refused(
+                "a timed-out install recorded completed",
                 moving(KAI, "transfer", 5),
                 (timed_out, 6),
                 returned(),
-                "statement 3",
+                (S3, NOT_REPORTED),
             ),
-            (
-                reading.clone(),
-                (verified(), 122),
-                found.clone(),
-                "statement 3",
+            refused(
+                "a read of no report recorded completed and present",
+                reading(),
+                (lost_read, 122),
+                found(),
+                (S3, NOT_REPORTED),
             ),
-            (
-                reading.clone(),
-                (passed_read.clone(), 122),
+            refused(
+                "a read's finding rewritten at its end",
+                reading(),
+                (passed_read(3), 122),
                 misfound,
-                "statement 3",
+                (S3, "a read's finding is not the one its own end reports"),
             ),
-            (
-                reading.clone(),
-                (passed_read.clone(), 122),
+            refused(
+                "a read's evidence rewritten at its end",
+                reading(),
+                (passed_read(3), 122),
                 elsewhere,
-                "statement 3",
+                (S3, "an entry's evidence is not what its own end brought"),
             ),
-            (
+            refused(
+                "a close's install reported returned and recorded unknown",
                 closing("open", None, None),
                 (install_returned, 121),
                 install_lost,
-                "statement 3",
+                (S3, NOT_REPORTED),
             ),
-            (verifying, (own_read, 50), dropped_end, "statement 3"),
-            (
-                found.clone(),
+            refused(
+                "a read reported passed and recorded unknown at a fix ahead of the deadline",
+                verifying,
+                (passed_read(2), 50),
+                dropped_end,
+                (S3, NOT_REPORTED),
+            ),
+            refused(
+                "an ended read's finding changed in a later step",
+                found(),
                 (Event::Replied { ok: true }, 123),
                 rewritten,
-                "statement 3",
+                (S3, NOT_KEPT),
             ),
-            (held(), (transfer(), 5), reads, "statement 5"),
-            (
-                answered,
-                (Event::Due(Deadline::Duty), 20),
-                handed.clone(),
-                "statement 2",
+            refused(
+                "a duty moved by dropping a returned install's mark",
+                returned(),
+                (due(), 7),
+                dropped,
+                (S3, "an install returned, and its version states no return"),
             ),
-            (returned(), (due(), 7), dropped, "statement 3"),
-            (held_thrice, (due(), 30), handed_twice, "statement 2"),
-            (applying(), (transfer(), 5), early, "statement 2"),
-            (handed, (applied, 21), late, "statement 3"),
-            (
+            refused(
+                "a late completion over an unknown end",
+                handed(),
+                (applied, 21),
+                late,
+                (S3, NOT_KEPT),
+            ),
+            refused(
+                "an install ended by the duty's timer",
                 moving(KAI, "transfer", 5),
                 (due(), 6),
                 returned(),
-                "statement 3",
+                (
+                    S3,
+                    "an entry ends by another event than its own end, a move or the fix",
+                ),
             ),
-            (
+        ]
+    }
+
+    /// Steps against statement 4, the close's order.
+    fn against_statement_4() -> Vec<Refused> {
+        let mut misread = found();
+        misread["result"] = json!({ "outcome": "failed", "effect": "unread" });
+        let fixed_at_once = out(
+            "closed",
+            &[(ADA, "accepted", 0, None), (None, "close", 120, None)],
+            &[
+                ("apply", 1, "unknown", None),
+                ("install", 2, "unknown", None),
+            ],
+            &[("reply", None)],
+        );
+        vec![
+            refused(
+                "a close's result that states another effect than its read found",
+                reading(),
+                (passed_read(3), 122),
+                misread,
+                (
+                    S4,
+                    "the close's result states another effect than its install and read give",
+                ),
+            ),
+            refused(
+                "a result fixed with no close over an application of unknown end",
                 applying(),
                 (Event::Due(Deadline::Request), 120),
-                replied,
-                "statement 4",
+                replied(),
+                (
+                    S4,
+                    "a result is fixed over an application that may still write, with no close",
+                ),
             ),
-            (
+            refused(
+                "a close that fixes its result with no install returned or ended",
                 applying(),
                 (Event::Due(Deadline::Request), 120),
                 fixed_at_once,
-                "statement 4",
+                (
+                    S4,
+                    "a close fixes its result in the step that takes its version",
+                ),
             ),
-            (held(), (transfer(), 5), laid, "statement 5"),
-            (held(), (transfer(), 5), unassigned, "the model's map"),
-        ];
-        for (before, step, after, name) in refused {
-            let broken = judge(&mut Model::default(), &before, step, &after).expect_err(name);
+        ]
+    }
+
+    /// Steps against statement 5, the record's half of T2.
+    fn against_statement_5() -> Vec<Refused> {
+        let mut reads = moving(KAI, "transfer", 5);
+        reads["actions"] = json!([{ "number": 1, "kind": "install", "version": 2, "outcome": "open" },
+            { "number": 2, "kind": "verify", "version": 2, "outcome": "open" }]);
+        let mut laid = moving(KAI, "transfer", 5);
+        laid["instructions"] = json!([{ "to": "kai", "version": 2, "at": when(5) }]);
+        vec![
+            refused(
+                "a transfer that starts a read beside the install",
+                held(),
+                (transfer(), 5),
+                reads,
+                (
+                    S5,
+                    "an action other than the install starts while the version waits for it",
+                ),
+            ),
+            refused(
+                "a transfer that lays the successor's instruction in its own step",
+                held(),
+                (transfer(), 5),
+                laid,
+                (
+                    S5,
+                    "an instruction is laid under a version that waits for its install",
+                ),
+            ),
+        ]
+    }
+
+    /// A step against each statement, each as the broken function of its statement leaves it,
+    /// is refused by that statement and for the reason its row names; a read-out that fits no
+    /// state is refused by the map. A row that passes, or that another check refuses, fails
+    /// with its label.
+    #[test]
+    fn a_step_against_each_statement_is_refused_by_its_name() {
+        let rows = [
+            against_the_map(),
+            against_statement_1(),
+            against_statement_2(),
+            against_statement_3(),
+            against_statement_4(),
+            against_statement_5(),
+        ]
+        .concat();
+        for (label, (before, fixed), (event, t), after, (name, why)) in rows {
+            let judged = Model::default().step((&before, fixed), (&event, t), &after);
+            let broken = judged.expect_err(label);
             assert!(
-                broken.contains(name),
-                "refused by another name than {name}: {broken}"
+                broken.contains(name) && broken.ends_with(why),
+                "{label}: refused as \"{broken}\", not by {name}: {why}"
             );
         }
     }
