@@ -1150,6 +1150,46 @@ async fn a_worker_stopped_by_sigint_says_that_it_stops_and_ends_at_status_0() {
     assert_eq!(case.out("worker"), "");
 }
 
+/// A worker whose standard error is a full pipe with no reader, signalled with SIGTERM and with
+/// no update open, ends at status 0 inside 30 seconds, a working value. The pipe is filled
+/// behind the line at the worker's start, which a worker that cannot write has taken no task
+/// behind. Rejects a stop that begins behind its line, which blocks on the pipe and runs on.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_whose_error_stream_is_a_full_pipe_stops_at_sigterm() {
+    use std::io::{Read, Write};
+    let case = Case::without_worker(Some(&request("full-pipe-worker", 20, 120)), None).await;
+    let until = Instant::now() + Duration::from_secs(30);
+    let (mut reader, mut writer) = std::io::pipe().expect("a pipe");
+    let stderr = std::os::fd::OwnedFd::from(writer.try_clone().expect("a copy of its end"));
+    let out = fs::File::create(case.path("worker.out.log")).expect("a log");
+    let apply = format!("sh {}", case.applier);
+    let args = ["worker", "--apply", &apply, "--verify", "sh verify.sh"];
+    let mut worker = Process::spawn(
+        "worker",
+        case.dir.path(),
+        &case.namespace,
+        &args,
+        [out, stderr.into()],
+    );
+    let mut line = vec![0; serves(&case).len()];
+    let read =
+        tokio::task::spawn_blocking(move || reader.read_exact(&mut line).map(|()| (reader, line)));
+    let (reader, line) = tokio::time::timeout(until - Instant::now(), read)
+        .await
+        .expect("the line at the worker's start in time")
+        .expect("the read ended")
+        .expect("the line at the worker's start");
+    assert_eq!(String::from_utf8_lossy(&line), serves(&case));
+    let size = rustix::pipe::fcntl_getpipe_size(&reader).expect("the pipe's size");
+    writer.write_all(&vec![0; size]).expect("fill the pipe");
+    worker.terminate();
+    let ended = worker.wait(until).await;
+
+    assert_eq!(ended.code(), Some(0), "the worker ended with {ended}");
+    drop(reader);
+}
+
 /// A whole run whose every line goes to the full device, where none can be written, ends at the
 /// statuses its work gives: the worker's two lines, the line of `request` behind its start, its
 /// outcome line and the line behind its failed application, and the line of `answer`. The

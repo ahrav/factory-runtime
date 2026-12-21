@@ -170,11 +170,18 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let (target, client) = connect().await?;
     let mut terminate = stop_signal(SignalKind::terminate())?;
     let mut interrupt = stop_signal(SignalKind::interrupt())?;
+    let (stopping, stopped) = std::sync::mpsc::channel();
     let stop = async move {
         tokio::select! {
             _ = terminate.recv() => {}
             _ = interrupt.recv() => {}
         }
+        let _ = stopping.send(());
+    };
+    // The stop's line is written apart, so that a stream that takes no byte holds back no stop.
+    let (said, written) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let Ok(()) = stopped.recv() else { return };
         // The wait for a running command can last its attempt's limit.
         say(
             io::stderr(),
@@ -184,7 +191,8 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
                 ACTIVITY_TIMEOUT.as_secs()
             ),
         );
-    };
+        let _ = said.send(());
+    });
     let runtime = Runtime::from_current_tokio(Default::default())
         .map_err(|e| format!("no worker runtime: {e}"))?;
     let options = WorkerOptions::new(TASK_QUEUE)
@@ -209,6 +217,8 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         .run_until(stop)
         .await
         .map_err(|e| format!("the worker stopped: {e}"))?;
+    // The end waits a second at most for the stop's line, and leaves a line it cannot write.
+    let _ = written.recv_timeout(Duration::from_secs(1));
     Ok(ExitCode::SUCCESS)
 }
 
