@@ -1108,6 +1108,26 @@ mod tests {
         );
     }
 
+    /// A call that the directory as replayed so far cannot take ends the replay: the kernel
+    /// would have failed it there, so the record lacks a call ahead of it. Each record below
+    /// replays to the directory beside it where the model takes the call as it comes. Rejects a
+    /// model that makes or links over a name that stands, or removes, cuts, writes or syncs what
+    /// does not stand.
+    #[test]
+    fn the_replay_refuses_a_call_that_the_directory_cannot_take() {
+        let d = [("d", None)];
+        let both = [("f", Some("")), ("g", Some(""))];
+        let hand = || Hand::new(ROOT);
+        assert!(refusal(&hand().mkdir("d").text, &d, &d).contains("a directory made over d"));
+        assert!(refusal(&hand().link("f", "g").text, &both, &both).contains("a link over g"));
+        assert!(refusal(&hand().remove("f").text, &[], &[]).contains("a removal of nothing at f"));
+        let cut = "1 openat(AT_FDCWD</u>, \"f\", O_WRONLY|O_TRUNC) = 3</u/f>\n";
+        assert!(refusal(cut, &[], &[]).contains("an open of no file at f"));
+        let written = [("f", Some("x"))];
+        assert!(refusal(&hand().write("f", "x").text, &[], &written).contains("nothing at f"));
+        assert!(refusal(&hand().sync("f").text, &[], &[]).contains("nothing at f"));
+    }
+
     /// Unknown calls on the directory (a rename, a cut by a relative path, a copy into it), a
     /// copy whose destination cannot be placed, two
     /// calls that overlap on one entry or on a directory and a name in it, and a record that

@@ -44,6 +44,9 @@ A record it cannot account for ends the replay, with the record's line. It refus
 - a change or a write that began ahead of a sync's return and ended behind it, whatever the
   sync names: placed where it returned, it would stand behind a sync that it may stand ahead
   of;
+- a call that the directory as replayed so far cannot take, which the kernel would have
+  failed there: a directory or a link over a name that stands, and a removal, a cut, a write or
+  a sync of what does not stand;
 - a record that, replayed whole, is not the directory as it stood behind the reply, byte for
   byte.
 
