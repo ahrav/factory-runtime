@@ -640,14 +640,19 @@ fn a_pending_reply_and_a_spent_one_are_each_read_in_as_what_they_are() {
 /// awaited answer taken out of `open`, an unknown field, and a time with an offset in place of
 /// `Z`; and an awaited answer with no instruction to the holder, or beside an answer that counted.
 /// Rejects a read-in that takes `state`, `authority_version`, `open` or the stage on trust.
+/// A duty handed to a name that is neither the request's owner nor its successor is refused at
+/// `holder`.
 #[test]
 fn a_text_that_no_record_reads_out_as_is_refused() {
+    let stranger = handed().replace("\"lin\"", "\"zed\"");
+    let stranger = stranger.replace("\"successor\": \"zed\"", "\"successor\": \"lin\"");
     let unlaid_awaited =
         awaiting().replace(&format!(",\n{}", list("instructions", &[ADA_LAID])), "");
     let counted_awaited = awaiting().replace("\n}\n", &format!(",\n{ADA_COUNTED}\n}}\n"));
     let cases = [
         (unlaid_awaited, "open"),
         (counted_awaited, "open"),
+        (stranger, "holder"),
         (applying().replace("\"held\"", "\"closed\""), "open"),
         (
             awaiting().replace("\"authority_version\": 1", "\"authority_version\": 2"),

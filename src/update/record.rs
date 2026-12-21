@@ -385,7 +385,8 @@ impl Record {
     /// byte for byte, else `text` is refused with the line and the member where the two first
     /// differ. Beside that comparison it refuses a text that is not one JSON object of `version`
     /// 0, a member or an entry's field of another name, a word or a moment of another form, a
-    /// request its reader refuses, and an empty `versions`, of which the read-out states the last.
+    /// request its reader refuses, a `holder` that is neither the request's owner nor its
+    /// successor, and an empty `versions`, of which the read-out states the last.
     /// The result of a reply not yet written is rebuilt and never read out, so the comparison
     /// does not hold it.
     ///
@@ -402,6 +403,10 @@ impl Record {
         let Moment(accepted_at) = fields.require("accepted_at")?;
         let state = fields.string("state")?;
         let holder = fields.string("holder")?;
+        if holder != request.owner() && holder != request.successor() {
+            let problem = format!("expected the request's owner or successor, found {holder:?}");
+            return Err(refuse("holder", problem));
+        }
         let versions: Vec<Version> = fields.require("versions")?;
         if versions.is_empty() {
             return Err(refuse("versions", "expected the acceptance's version"));
