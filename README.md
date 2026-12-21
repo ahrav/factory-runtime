@@ -36,7 +36,12 @@ repository's root, the commands stop at the first one that fails and stop the wo
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
 it starts the scripts in its own working directory. On SIGTERM or SIGINT it takes no new task,
 waits for the scripts it runs, reports them and ends at status 0. `request` starts the update and
-waits for its reply. The owner `ada` finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
+waits for its reply. It refuses, ahead of any start, a request file whose text is larger than
+196,608 bytes (192 KiB) of UTF-8, since each carried form escapes the text again and the engine
+refuses a payload above its limit: measured on a quote-dense request, at 256 KiB the record's
+encoded read-out at acceptance already exceeded 1 MiB, the cap on it, and at 192 KiB it
+was 786,757 bytes, leaving 261,819 bytes of that 1 MiB for other record data. The owner `ada`
+finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
 with the third command once it stands; the wait ends the script where the worker or `request`
 ends first. Where the assignment is still open when the duty's deadline takes effect in a
 worker's task, the deadline hands the duty to the successor `lin` under the next authority
@@ -330,8 +335,10 @@ It runs the three plain checks, holds the tree's pins to [docs/VERSIONS.md](docs
 starts the pinned Temporal server on a PostgreSQL cluster of its own, runs every test marked
 `#[ignore]` on them, and stops and removes what it started. Every listener binds the loopback
 address. What the runtime trusts on its host stands in [docs/TRUST.md](docs/TRUST.md). It ends at
-status 0 where every step passed, and above status 0 with the failed step named. The three plain
-checks run alone with no stack:
+status 0 where every step passed, and above status 0 with the failed step named. Where a process
+of a step's job stands behind the stop's KILL, it names the job, keeps its scratch and tests'
+directories and ends above 0; a process that has ended, which no signal reaches, counts as
+stopped. The three plain checks run alone with no stack:
 
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -344,8 +351,14 @@ the commit hook on a scratch repository, so it needs `git`. Enable the commit ho
     git config core.hooksPath hooks
 
 Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of the PostgreSQL
-programs and of the server. For these it needs the programs of the last line of the prerequisites
-below, and neither PostgreSQL nor Temporal.
+programs, of `strace` and of the server. For these it needs the programs of the last line of the
+prerequisites below and `mkfifo`, and neither PostgreSQL, Temporal nor `strace`.
+
+One stack case checks what a loss of power leaves of an update: it records the file system calls
+of one dashboard update under `strace`, builds the states that the least `fsync(2)` promises
+allow behind each op on the update's directory, and judges each by the runtime's own readers.
+[docs/VERIFICATION.md](docs/VERIFICATION.md) states its model, its rules, its bounds and what it
+does not establish.
 
 The prerequisites of `./check.sh`:
 
@@ -354,20 +367,27 @@ The prerequisites of `./check.sh`:
 - The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql17-server` and `postgresql17-contrib`).
+- `strace` 6.6 or later (LGPL-2.1-or-later) on the `PATH`, with a kernel that lets a process
+  trace its children, for the stack case of a loss of power: where it is absent, older or cannot
+  trace a child, `./check.sh` fails at its step "the tracer", naming it; where it traces a
+  child and refuses the case's filter of calls alone, the case fails.
 - `git`, for the test that the tree holds no Python and the test of the commit hook.
 - `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `jq`, `sync` (GNU coreutils 8.24 or later, the first
   release whose `sync FILE` syncs the named file and reports its failure; the example's verifier
   runs it; an older `sync` ignores its operand: a run of a distribution's build of 8.22 on Linux
   arm64 printed `ignoring all arguments`, called `sync(2)`, a sync of every file system, and no
   `fsync(2)`, and ended at status 0 for an operand that does not exist as well), `awk`, `sed`,
-  `grep` and `setsid` (util-linux), and network access to crates.io and to the server's release
-  archive on github.com.
+  `grep`, `find`, `head`, `readlink` and `setsid` (util-linux), `env` (GNU coreutils 8.28 or later,
+  the first release whose `env -C` runs a program in another directory; the plain tests use it),
+  and network access to crates.io and to the server's release archive on github.com.
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
-runtime and no system service. It reads `TMPDIR` for its scratch directory, a path of the
-characters `A-Z a-z 0-9 / . _ + -`. Two variables move what it uses:
+runtime and no system service. It reads `TMPDIR` for its scratch directory, a path that, with its
+links resolved, holds the characters `A-Z a-z 0-9 / . _ + -` alone. Two variables move what it
+uses:
 
-- `FACTORY_RUNTIME_PORT_BASE`: the first of its 10 ports on 127.0.0.1, default 17230.
+- `FACTORY_RUNTIME_PORT_BASE`: the first of its 10 ports on 127.0.0.1, default 17230, from 1024
+  to 32758, since the server keeps each membership port in a column of PostgreSQL's `smallint`.
 - `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, a directory of the caller's
   own outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
 
