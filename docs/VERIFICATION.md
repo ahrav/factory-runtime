@@ -220,9 +220,11 @@ or no deadlines in its request, fails the check by the map.
    and, on a read, its finding and revision. An end other than `unknown` comes by the event of
    that entry's end, as that event reports it, and a read's finding is the one its end states
    (D5); an entry becomes `unknown` by its own end, by a version the step takes or by the fix,
-   and where its own end reports otherwise only behind a version the step takes, or where the
-   step fixes the result of a duty that was not closing, in a task at or behind the request's
-   deadline: a close's own install or read that its end reports is recorded as reported; an
+   and where its own end reports otherwise only behind a move the step takes (a transfer or the
+   handoff, which a task reads ahead of its ends, D2), or in a task at or behind the request's
+   deadline in which a duty that was not closing takes its close or has its result fixed: a
+   close that an end causes ahead of that deadline stands behind that end as reported, and a
+   close's own install or read that its end reports is recorded as reported; an
    install's return stands on
    its version. Behind a refused application no action starts under its version.
 4. *The close's order* (E2). The step that takes the close's version leaves the duty closing. The

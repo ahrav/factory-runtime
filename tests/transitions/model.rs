@@ -340,8 +340,14 @@ fn ends_once(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
         if opened && e["outcome"] != "open" && !own && (reported(e) || !left) {
             return Err("an entry ends by another event than its own end, a move or the fix");
         }
-        let ended_by_deadline = fixed && b.state != State::Closing && b.due(t, b.deadlines.1);
-        let late = !a.added(b, "versions").is_empty() || ended_by_deadline;
+        // D2 reads a task's deadlines and its moves ahead of its ends: an own end is left
+        // `unknown` behind a move the step takes, or in a task at or behind the request's
+        // deadline that takes the close or fixes the result of a duty that was not closing.
+        // A close that the end itself causes ahead of that deadline comes behind its report.
+        let moved = (a.added(b, "versions").iter()).any(|v| v["cause"] != "close");
+        let closed = fixed || !a.added(b, "versions").is_empty();
+        let by_deadline = closed && b.state != State::Closing && b.due(t, b.deadlines.1);
+        let late = moved || by_deadline;
         let told = e["outcome"].as_str() == report(event) || late && e["outcome"] == "unknown";
         if opened && e["outcome"] != "open" && own && !told {
             return Err("an entry ends other than its own end reports");
@@ -831,6 +837,18 @@ mod steps {
         };
         let found = closing("completed", Some(121), Some(("completed", Some("present"))));
         let found = put(found, "/actions/2/revision", json!("revision-1"));
+        let applied = || Event::Applied {
+            number: 1,
+            ended: passed(),
+        };
+        let verifying = out(
+            "held",
+            &[(ADA, "accepted", 0, None)],
+            &[("apply", 1, "completed", None), ("verify", 1, "open", None)],
+            &[("timer", None), ("verify", None)],
+        );
+        let left = put(verifying.clone(), "/actions/1/outcome", json!("unknown"));
+        let left = put(left, "/state", json!("closed"));
         let mut model = Model::default();
         // Each step with the counts it raises, its state behind it first.
         let steps = [
@@ -871,6 +889,27 @@ mod steps {
                 found,
                 &["closed", "a fixed result"],
             ),
+            // An entry's own end that its task read behind a move or the request's deadline
+            // is left `unknown`, whatever it reports: behind the handoff, behind the close
+            // taken at the request's deadline, and behind a fix there.
+            (
+                applying(),
+                (applied(), 20),
+                handed(),
+                &["moving", "a move by the deadline's handoff"],
+            ),
+            (
+                applying(),
+                (applied(), 120),
+                closing("open", None, None),
+                &["closing", "a close"],
+            ),
+            (
+                verifying.clone(),
+                (passed_read(2), 120),
+                put(left, "/open", json!([{ "kind": "reply" }])),
+                &["closed", "a fixed result"],
+            ),
         ];
         for (before, step, after, raises) in steps {
             let mut expected = model.counts;
@@ -899,10 +938,10 @@ mod steps {
         let fixed = Some(at(120));
         let step = model.step((&failed, fixed), (&lay, at(120)), &listed);
         step.unwrap_or_else(|broken| panic!("{broken}"));
-        // The seven steps and this one: two of each state, and one of each kind of step.
-        let counted = "held: 2, moving: 2, closing: 2, closed: 2, \
-            a move by an explicit transfer: 1, a move by the deadline's handoff: 1, \
-            the install's return: 1, a close: 1, a fixed result: 1";
+        // The ten steps and this one: each state and each kind of step, counted by hand.
+        let counted = "held: 2, moving: 3, closing: 3, closed: 3, \
+            a move by an explicit transfer: 1, a move by the deadline's handoff: 2, \
+            the install's return: 1, a close: 2, a fixed result: 2";
         assert_eq!(model.counted(), Ok(counted.to_owned()));
     }
 
@@ -1938,7 +1977,38 @@ mod steps {
             &[("timer", None), ("verify", None)],
         );
         let by_another = "an entry ends by another event than its own end, a move or the fix";
+        let reading_twice = out(
+            "held",
+            &[(ADA, "accepted", 0, None)],
+            &[("apply", 1, "unknown", None), ("verify", 1, "open", None)],
+            &[("timer", None), ("verify", None)],
+        );
+        let closes = out(
+            "closing",
+            &[(ADA, "accepted", 0, None), (None, "close", 50, None)],
+            &[
+                ("apply", 1, "unknown", None),
+                ("verify", 1, "unknown", None),
+                ("install", 2, "open", None),
+            ],
+            &[("install", None)],
+        );
+        let no_finding = Event::Verified {
+            number: 2,
+            ended: Read::Failed(Some(Reading {
+                evidence: PathBuf::from("read.md"),
+                revision: None,
+                found: None,
+            })),
+        };
         vec![
+            refused(
+                "a read's failure ahead of the deadline recorded unknown as the close it causes",
+                reading_twice,
+                (no_finding, 50),
+                closes,
+                (S3, NOT_REPORTED),
+            ),
             refused(
                 "an entry left the record",
                 applying(),
