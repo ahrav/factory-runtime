@@ -278,7 +278,8 @@ that name. `transfer` checks the
 expected version and the name alone and grants no use of the runtime: who may call it is the
 adopting factory's to decide.
 
-Each instruction states its version in the list item `- authority: <n>` and an answer command
+Each instruction states its version in the list item `- authority: <n>`, its result's path in
+`- result: <path>`, and an answer command
 that repeats it in `--authority <n>`. An answer counts while no stage beyond the assignment has
 started, in the holder's name, under the present version; an answer with no `--authority`
 counts only while the present version is the first its name holds, so a holder that returns

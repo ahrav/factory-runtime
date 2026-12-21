@@ -1114,6 +1114,25 @@ mod tests {
         }
     }
 
+    /// The instruction names its result's path (the judges' repair of pull request 48's C15): of
+    /// two requests of one id, change and holder at two results of one directory, the second's
+    /// instruction stands, and the first's laying behind a transfer away and back is refused and
+    /// leaves it. Rejects an instruction that names no result, which the first's laying replaces.
+    #[test]
+    fn a_laying_behind_a_transfer_back_leaves_another_results_instruction() {
+        let dir = hold_dir("two-results");
+        let first = request_in(&dir, "first.json");
+        let second = request_in(&dir, "second.json");
+        lay_instruction(&second, "ada", 1).unwrap();
+        let laid = fs::read_to_string(second.instruction("ada")).unwrap();
+        lay_instruction(&first, "lin", 2).unwrap();
+        let back = lay_instruction(&first, "ada", 3);
+        let stands = fs::read_to_string(first.instruction("ada")).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(matches!(back, Err(FormatError::Stands { .. })), "{back:?}");
+        assert_eq!(stands, laid, "the second's instruction went");
+    }
+
     /// The layings of one name take turns: while another holds the lock of the instruction's
     /// directory a laying waits and lays nothing, and it lays once that lock is released. Rejects
     /// a laying with no turn, whose late lower version can rename its file over a higher one
