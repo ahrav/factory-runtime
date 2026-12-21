@@ -36,11 +36,11 @@ const USAGE: &str = "usage:
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names. Each
 command of the worker is split into words at blank space and started with no shell. The applier
 runs once for a request and the verifier up to 3 times, each run for up to 60 seconds; a run
-that outlives its 60 seconds keeps running, and the runtime stops no process. The worker reads
-the holders file once, at its start, and resolves from it the address of a request that names
-no owner and successor. `transfer` ends at 0 where the record took the next version and its
-holder, at 1 where the update refused it, and at 3 where no outcome came in 15 seconds.
-`record` writes the update's record as a worker returns it, and waits up to 15 seconds for one.";
+that outlives its 60 seconds keeps running, and the runtime stops no process. `transfer` ends at
+0 where the record took the next version and its holder, at 1 where the update refused it, and
+at 3 where no outcome came in 15 seconds. `record` writes the update's record as a worker
+returns it, and waits up to 15 seconds for one. The worker reads the holders file once, at its
+start, and resolves from it the address of a request that names no owner and successor.";
 
 #[tokio::main]
 async fn main() -> ExitCode {

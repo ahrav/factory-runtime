@@ -4,20 +4,21 @@
 //! the events of one workflow task in their one written order, and [`Record::read_out`] writes a
 //! record whole as one JSON object.
 //!
-//! The rules are the parent specification's D2, D3 and D8. A request that names no pair is
-//! unassigned: its address is resolved by one activity, no answer or transfer counts until the
-//! resolution returns, and a resolution that finds no holder fails the assignment at once; one
-//! that returns at or behind the duty's deadline hands the duty to the successor in the same
-//! task. A duty has an authority version, 1 at the acceptance or at the resolution's return, and
-//! a holder; a transfer that expects the present version raises it by one and names the holder,
-//! and the duty's deadline hands the duty to the successor by the same step, once. A task reads
-//! in this order: the request's deadline and a handoff that is due, both by the task's time,
-//! then the task's answers, its transfers, and last the ends of what the record keeps open; an
-//! end of an action the record no longer names counts for nothing. An answer counts where the
-//! assignment is open, it is in the holder's name, and it names the present version, or names
-//! none while that version is the first its name holds; any other answer changes nothing beyond
-//! its own entry. A stage fails where its activity fails or the request's deadline comes over
-//! it; one result is fixed once, and one reply writes it.
+//! The rules are the parent specification's D2 and D3. A duty has an authority version, 1 at the
+//! acceptance, and a holder; a transfer that expects the present version raises it by one and
+//! names the holder, and the duty's deadline hands the duty to the successor by the same step,
+//! once. A task reads in this order: the request's deadline and a handoff that is due, both by
+//! the task's time, then the task's answers, its transfers, and last the ends of what the
+//! record keeps open; an end of an action the record no longer names counts for nothing. An
+//! answer counts where the assignment is open, it is in the holder's name, and it names the
+//! present version, or names none while that version is the first its name holds; any other
+//! answer changes nothing beyond its own entry. A stage fails where its activity fails or the
+//! request's deadline comes over it; one result is fixed once, and one reply writes it.
+//!
+//! A request that names no pair is unassigned (D8): one activity resolves its address, no answer
+//! or transfer counts until it returns, and its return takes the first version at that moment.
+//! A resolution that finds no holder fails the assignment at once, and one that returns at or
+//! behind the duty's deadline hands the duty to the successor in the same task.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
