@@ -510,7 +510,9 @@ section "Ownership and autonomy" of `AGENTS.md`: a change of `README.md`,
 takes from what an entry of
 this file asks of an agent that merges, deploys, works on the tracker or
 incurs a cost has no force without the owner's word, recorded as the entry
-this one changes asks. An agent makes and merges no such change without that
+"What an entry of this file may hold over in `AGENTS.md`" and every later
+entry that changes it, itself or through another entry that does, ask. An
+agent makes and merges no such change without that
 word, and at one of the four acts it reads each such file's history and holds
 to the text that stood before such a change; where it cannot tell what stood
 before, it does not act. At a merge the merger holds to what the repository's
@@ -527,7 +529,9 @@ No channel is named by which a reader tells the owner's word from a run's
 text where both use one account; that rule is the owner's to give, and open.
 Meanwhile a text that a run could have posted is not the owner's word that
 the entry this one changes lets an entry record, and the owner's word on the
-channel will stand where an entry names the place, as that entry asks.
+channel will stand where an entry names the place, as the entry "What an
+entry of this file may hold over in `AGENTS.md`" and every later entry that
+changes it, itself or through another entry that does, ask.
 
 **Reason:** the entries on a merge, on a cost and on the tracker read their
 rules from files that agents edit, the sentence on the owner's word parsed
