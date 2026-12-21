@@ -11,10 +11,12 @@
 //! from the request's start by the request's own deadlines; the cases set no time bound of their
 //! own, save the 30 seconds of a command in a namespace that the server does not hold, of a
 //! worker stopped with no update and of the README script's runs behind its first, which no
-//! request bounds, and the 10 seconds in which the script's processes end behind it, and the
-//! made delays are case 5's, ahead of its worker's start, the second that case 9's applier
-//! takes, in which the signal reaches its worker, and the two seconds that each load case gives
-//! its read-out's query to reach the server ahead of its worker's start.
+//! request bounds, the 10 seconds in which the script's processes end behind it, and those that
+//! the cases of the stop (`stack/signals.rs`) name, and the made delays are case 5's, ahead of
+//! its worker's start, the second that the applier of case 9 and of the hangup case takes, in
+//! which the signal reaches its worker, those that the cases of the stop name, and the two
+//! seconds that each load case gives its read-out's query to reach the server ahead of its
+//! worker's start.
 //! The outage's case of
 //! `stack/outage.rs` is the one that runs alone, in a step of its own behind the others, since it
 //! stops for 18 seconds the cluster they share and a case beside it would fail by that outage.
@@ -38,6 +40,8 @@ mod power;
 mod record;
 #[path = "stack/refusal.rs"]
 mod refusal;
+#[path = "stack/signals.rs"]
+mod signals;
 #[path = "stack/transfer.rs"]
 mod transfer;
 
@@ -134,10 +138,15 @@ impl Process {
         }
     }
 
+    /// Sends the process `signal`.
+    fn signal(&self, signal: Signal) {
+        kill_process(Pid::from_child(&self.child), signal)
+            .unwrap_or_else(|e| panic!("signal {}: {e}", self.name));
+    }
+
     /// Sends the process SIGTERM, the signal a supervisor stops it by.
     fn terminate(&self) {
-        kill_process(Pid::from_child(&self.child), Signal::TERM)
-            .unwrap_or_else(|e| panic!("signal {}: {e}", self.name));
+        self.signal(Signal::TERM);
     }
 
     /// Waits for the process to end, and fails the case where it has not ended at `until`.
@@ -468,8 +477,8 @@ fn waits(case: &Case, id: &str) -> String {
 /// The worker's line at its start, on its standard error, in the case's namespace.
 fn serves(case: &Case) -> String {
     format!(
-        "factory-runtime: the worker serves the namespace {} of the server at {}; SIGTERM or \
-         SIGINT stops it\n",
+        "factory-runtime: the worker serves the namespace {} of the server at {}; SIGTERM, \
+         SIGINT or SIGHUP stops it\n",
         case.namespace,
         address()
     )
@@ -1192,21 +1201,17 @@ sleep 1
 exec sh apply.sh \"$1\" \"$2\"
 ";
 
-/// Case 9, a worker stopped over an open application: SIGTERM reaches the worker while its
-/// applier runs. The worker ends at status 0 behind the application, with the target changed, and
-/// a second worker carries the update to `completed` on the one application. Rejects a worker
-/// that ends at the signal, which loses the application's outcome: the update then fails at
-/// `application` behind a target that the applier, left running, has changed.
-#[tokio::test]
-#[ignore = "needs the stack that ./check.sh starts"]
-async fn a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update_completes() {
-    let id = "stopped-worker";
+/// A stop of the worker over an open application: `signal` reaches the worker of the request
+/// `id` while its applier runs. The worker ends at status 0 behind the application, with the
+/// target changed, and a second worker carries the update to `completed` on the one
+/// application.
+async fn a_stop_over_an_open_application(id: &str, signal: Signal) {
     let mut case = Case::new(Some(&request(id, 20, 120)), Some(SLOW_APPLIER)).await;
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;
 
-    case.wait_for("assignments/ada/stopped-worker.md", until)
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
     assert!(case.answer(id, "ada", until).await.success());
     case.wait_for("applications.log", until).await;
@@ -1216,7 +1221,7 @@ async fn a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update
         "the application ended ahead of the signal"
     );
     let mut worker = case.worker.take().expect("the case's worker");
-    worker.terminate();
+    worker.signal(signal);
     // The worker says at the signal that it waits for its commands, while the applier's second
     // runs: an operator who sent the signal over an open application otherwise reads nothing
     // for up to 60 seconds. Rejects a worker that says it behind its wait.
@@ -1381,6 +1386,17 @@ async fn a_run_whose_lines_cannot_be_written_ends_at_the_statuses_of_its_work() 
     assert_eq!(status.code(), Some(1), "request ended with {status}");
     assert_eq!(ended.code(), Some(0), "the worker ended with {ended}");
     assert_eq!(case.result(id).outcome, Outcome::Failed(Stage::Application));
+}
+
+/// Case 9, a worker stopped over an open application: SIGTERM reaches the worker while its
+/// applier runs. The worker ends at status 0 behind the application, with the target changed, and
+/// a second worker carries the update to `completed` on the one application. Rejects a worker
+/// that ends at the signal, which loses the application's outcome: the update then fails at
+/// `application` behind a target that the applier, left running, has changed.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update_completes() {
+    a_stop_over_an_open_application("stopped-worker", Signal::TERM).await;
 }
 
 /// A refused request file fails the update ahead of every activity: a client of the case's own

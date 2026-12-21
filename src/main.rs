@@ -57,13 +57,14 @@ worker: each command is split into words at blank space and started with no shel
 of it holds a blank: name a script by a path free of blanks. The update counts up to 3 runs of
 the applier and up to 3 of the verifier under an authority version, each run one attempt with a
 heartbeat each second and a heartbeat timeout of 3 seconds, each run for up to 60 seconds; the
-worker kills the process group of a run that reaches its 60 seconds. Behind an application that
-failed or whose end the update did not see, the verifier reads the target once any install that
-is due has run and ahead of any further application, which runs only behind a read that found the
-change absent, and not at all behind an application of unknown end that no install fenced. On
-SIGTERM or SIGINT the worker takes no new task, waits for the commands it runs and ends at status
-0. The worker reads the holders file once, at its start, and resolves from it the address of a
-request that names no owner and successor.
+worker kills the process group of a run that reaches its 60 seconds and of a run whose command
+ends, and waits for the command's own process alone, SIGCHLD ignored or not. Behind an
+application that failed or whose end the update did not see, the verifier reads the target once
+any install that is due has run and ahead of any further application, which runs only behind a
+read that found the change absent, and not at all behind an application of unknown end that no
+install fenced. On SIGTERM, SIGINT or SIGHUP the worker takes no new task, waits for the commands
+it runs and ends at status 0. The worker reads the holders file once, at its start, and resolves
+from it the address of a request that names no owner and successor.
 request: waits for the update's reply and prints its outcome with the result's path. Beside
 the result, the files of a failed application or verification stand under runs/<id>/, and any
 instruction that a failed assignment laid under assignments/.
@@ -155,9 +156,9 @@ fn usage_fault(args: &[&str]) -> String {
     }
 }
 
-/// Registers the workflow and its activities on the task queue and runs until SIGTERM or SIGINT
-/// reaches it. It then polls for no new task, waits for the activities it runs, each of which
-/// ends inside its attempt's timeout, reports them and ends at status 0, so a stopped worker
+/// Registers the workflow and its activities on the task queue and runs until SIGTERM, SIGINT or
+/// SIGHUP reaches it. It then polls for no new task, waits for the activities it runs, each of
+/// which ends inside its attempt's timeout, reports them and ends at status 0, so a stopped worker
 /// loses the outcome of no command it started. It reads the holders file at `holders` once,
 /// ahead of its connection, and ends above status 0 where the file cannot be read by its rules.
 /// It says on its standard error that it serves, ahead of its first poll, and that it stops, at
@@ -172,11 +173,16 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let (target, client) = connect().await?;
     let mut terminate = stop_signal(SignalKind::terminate())?;
     let mut interrupt = stop_signal(SignalKind::interrupt())?;
+    let mut hangup = stop_signal(SignalKind::hangup())?;
+    // A handler in place of an inherited ignore of SIGCHLD, under which the kernel would reap
+    // each command's leader ahead of the runner's wait; it stays for the process's life.
+    let _ = signal(SignalKind::child()).map_err(|e| format!("no handler of SIGCHLD: {e}"))?;
     let (stopping, stopped) = std::sync::mpsc::channel();
     let stop = async move {
         tokio::select! {
             _ = terminate.recv() => {}
             _ = interrupt.recv() => {}
+            _ = hangup.recv() => {}
         }
         let _ = stopping.send(());
     };
@@ -211,8 +217,8 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let worker = Worker::new(&runtime, client, options).map_err(|e| format!("no worker: {e}"))?;
     // The start's line, like the stop's, is written apart; the first poll waits up to a second.
     let line = format!(
-        "factory-runtime: the worker serves the namespace {} of the server at {}; SIGTERM or \
-         SIGINT stops it",
+        "factory-runtime: the worker serves the namespace {} of the server at {}; SIGTERM, \
+         SIGINT or SIGHUP stops it",
         target.namespace, target.address
     );
     let (served, serving) = std::sync::mpsc::channel::<()>();
@@ -227,7 +233,8 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     Ok(ExitCode::SUCCESS)
 }
 
-/// Takes the signal `kind` from its default, which ends the process at once.
+/// Takes the signal `kind` from the disposition the worker was started with: the default, which
+/// ends the process at once, or an ignore, as `nohup` leaves it for SIGHUP.
 fn stop_signal(kind: SignalKind) -> Result<Signal, String> {
     signal(kind).map_err(|e| format!("no handler of a stop signal: {e}"))
 }

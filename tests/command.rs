@@ -38,13 +38,14 @@ worker: each command is split into words at blank space and started with no shel
 of it holds a blank: name a script by a path free of blanks. The update counts up to 3 runs of
 the applier and up to 3 of the verifier under an authority version, each run one attempt with a
 heartbeat each second and a heartbeat timeout of 3 seconds, each run for up to 60 seconds; the
-worker kills the process group of a run that reaches its 60 seconds. Behind an application that
-failed or whose end the update did not see, the verifier reads the target once any install that
-is due has run and ahead of any further application, which runs only behind a read that found the
-change absent, and not at all behind an application of unknown end that no install fenced. On
-SIGTERM or SIGINT the worker takes no new task, waits for the commands it runs and ends at status
-0. The worker reads the holders file once, at its start, and resolves from it the address of a
-request that names no owner and successor.
+worker kills the process group of a run that reaches its 60 seconds and of a run whose command
+ends, and waits for the command's own process alone, SIGCHLD ignored or not. Behind an
+application that failed or whose end the update did not see, the verifier reads the target once
+any install that is due has run and ahead of any further application, which runs only behind a
+read that found the change absent, and not at all behind an application of unknown end that no
+install fenced. On SIGTERM, SIGINT or SIGHUP the worker takes no new task, waits for the commands
+it runs and ends at status 0. The worker reads the holders file once, at its start, and resolves
+from it the address of a request that names no owner and successor.
 request: waits for the update's reply and prints its outcome with the result's path. Beside
 the result, the files of a failed application or verification stand under runs/<id>/, and any
 instruction that a failed assignment laid under assignments/.

@@ -65,10 +65,44 @@ them:
 
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
 it starts the scripts in its own working directory. It splits each command into words at blank
-space, so a script is named by a path free of blanks. On SIGTERM or SIGINT it takes no new task,
-waits for the scripts it runs, reports them and ends at status 0. A worker that ends by another
-cause than SIGTERM or SIGINT starts nothing again by itself: until a worker of the namespace runs,
-the update stays open. `request` starts the update and
+space, so a script is named by a path free of blanks. On SIGTERM, SIGINT or SIGHUP it takes no new
+task, waits for the scripts it runs, reports them and ends at status 0, also where it was started
+with that signal ignored, as `nohup` starts it with SIGHUP, and it takes SIGCHLD from an inherited
+ignore, so that each script's process is left to its wait: a worker that is to outlive its
+terminal is started in a session of its own, as `setsid` starts it, where no hangup of the
+terminal reaches it. The stop goes to the worker's process alone, and whoever sends it waits
+longer than a script's 60 seconds before it kills, with time behind the script for the worker's
+syncs and its report, which have no bound of their own: a signal that reaches a script as well
+ends that script, whose failure the worker then reports, and a worker killed over an open
+application loses its outcome. Under systemd that is `KillMode=mixed` with `TimeoutStopSec` above
+60 seconds, since the default `KillMode=control-group` signals the scripts with the worker; a
+container runtime's default of 10 seconds ahead of its kill is too short. The tree ships no unit
+file. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts nothing again
+by itself: until a worker of the namespace runs, the update stays open.
+
+The stop relies on the server's dynamic configuration key
+`frontend.enableCancelWorkerPollsOnShutdown`, which the local stack sets. A worker reads it once,
+at its start, as a capability of its namespace, so the key stands ahead of the workers' start.
+Without the key the worker ends its polls at the signal, and an activity task that the engine
+handed to one of them in that moment can be lost: the worker ends at status 0 with the task
+neither run nor given back, and the engine holds the attempt as started for its timeout, 60
+seconds for a script; behind it a verification takes its next attempt where one is left, and an
+application, which has one attempt, fails the update with no applier run. With the key the
+server ends the worker's polls, and the worker runs and reports a task that reached it through
+one of them. A task handed out in the moment in which the server ends the polls can still be
+lost, since the SDK takes the first poll that the server ended as the end of them all. With the
+key the worker ends once the server has ended its polls, which the worker asks for in one call
+that the SDK does not repeat: where the server does not take that call, the polls stand until
+they expire by themselves, and a task handed to one of them meanwhile is run; and while the
+server does not answer at all, a stopped worker does not end by itself, where without the key
+one that runs no script ends in half a minute. The stopper's kill ends such a worker. The key
+does not reach a workflow task: one that the engine handed the worker in the moment of the signal
+is neither run nor given back, and the update stands until that task's timeout, 10 seconds by the
+server's default, which the runtime does not set, and a worker's next poll behind it, so an
+answer sent inside a duty can be read behind the duty's deadline, where it counts for nothing and
+the duty goes to the successor.
+
+`request` starts the update and
 waits for its reply; an update whose history the engine's limit ended has no reply (issue 127).
 It refuses, ahead of any start, a request file whose text is larger than
 196,608 bytes (192 KiB) of UTF-8, since each carried form escapes the text again and the engine
@@ -119,7 +153,9 @@ effect and ahead of its acknowledgement, the request's deadline over an applier 
 behind it, an application that runs past the heartbeat timeout, and a transfer taken while the
 verifier runs. Beside them stand the cases of the
 address: a request with no pair, resolved from a holders file and scanned for the engine's names,
-a pair that the file contradicts, and an address that the file lacks; each case runs in
+a pair that the file contradicts, and an address that the file lacks, and the cases of the stop:
+a hangup over an open application, an applier whose leader a signal ends while its child works,
+and an activity task in the worker's hands at the stop; each case runs in
 namespaces of its own, and the cases run side by side. One more case
 runs the script above as its text stands, but for the line that names the server and the
 namespace: its first run completes the example, a second run of the same id ends at status 1
@@ -163,7 +199,12 @@ command ends above status 0 or writes no evidence, its stage's failure in the en
 holds the command's end and that file's path, and no line of the output.
 The worker kills the process group of an applier or a verifier that reaches its 60
 seconds, so a hung script holds the worker no longer; an applier stopped there can leave the
-target changed in part, and a process that left the script's group runs on. Behind an
+target changed in part, and a process that left the script's group runs on. A script's work ends
+with its leader, the process the worker started: at the leader's end, by an exit at any status
+or by a signal, the worker kills the rest of the group as it does at the 60 seconds, so no
+process of the group takes a step of its own behind the report of the script's end. The worker
+waits for the leader alone: a system call that a killed process was inside can still finish
+behind that report. A process that must outlive its script leaves the group. Behind an
 application that failed or ended `unknown`, the next action on the target is the verifier's
 read: a read that finds the change present completes the update with no second application, one
 that finds it absent alone lets a further application start, and one that finds neither is
