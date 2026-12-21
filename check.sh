@@ -3,8 +3,9 @@
 # builds an earlier commit beside the head, by default its merge base with refs/remotes/origin/main
 # or else its first parent, starts the pinned Temporal server on a
 # PostgreSQL cluster of its own as processes of the caller, runs every test marked #[ignore] on
-# them, and stops and removes what it started, also behind a failed step or an interrupt. Its
-# status is that of its first failed step.
+# them, and stops and removes what it started, also behind a failed step or an interrupt. Given
+# arguments whose first word is not `stack`, it builds no earlier commit and runs them as one
+# command on the stack in place of those tests. Its status is that of its first failed step.
 #
 # With the first word `stack` it runs none of the three checks, no earlier build and no test: it
 # holds the pins, checks the prerequisites and the ports, starts the same stack, registers the
@@ -228,13 +229,13 @@ postmaster_running() {
 
 # unmounted holds where the list of mounts on its input, in the form of the kernel's list of this
 # process's mounts, names no mount point at the directory $1 or below it. The list writes a blank,
-# a tab, a line's end and a backslash as a backslash and three octal digits. The directory's name
-# is the kernel's, read from /proc/self/cwd, since pwd keeps two leading slashes where the list
-# writes one.
+# a tab, a line's end and a backslash as a backslash and three octal digits. The directory is
+# compared as the kernel spells it: one leading slash.
 unmounted() {
     local root
-    root=$(cd -P -- "$1" && readlink /proc/self/cwd) || return 1
-    root=$root awk 'BEGIN {
+    root=$(cd -P -- "$1" && pwd) || return 1
+    while [ "${root#//}" != "$root" ]; do root=${root#/}; done
+    root=$root LC_ALL=C awk 'BEGIN {
         r = ENVIRON["root"]
         for (i = 1; i <= length(r); i++) {
             c = substr(r, i, 1)
@@ -272,7 +273,12 @@ cleanup() {
     fi
     rm -f -- "$partial" || removed=$partial
     rm -rf -- "$tests" || removed="${removed:+$removed and }$tests"
-    rm -rf -- "$scratch" || removed="${removed:+$removed and }$scratch"
+    if [ -n "$scratch" ] && ! unmounted "$scratch" </proc/self/mountinfo; then
+        echo "check.sh: $scratch was not removed, since a file system is mounted at it or below it" >&2
+        [ "$status" -ne 0 ] || status=1
+    else
+        rm -rf --one-file-system -- "$scratch" || removed="${removed:+$removed and }$scratch"
+    fi
     if [ -n "$removed" ]; then
         echo "check.sh: $removed was not removed" >&2
         [ "$status" -ne 0 ] || status=1
@@ -535,7 +541,7 @@ else
     mv -T -- "$partial" "$archive"
     partial=
 fi
-run tar -xzf "$copy" -C "$scratch" temporal-server temporal-sql-tool
+run tar --no-same-owner -xzf "$copy" -C "$scratch" temporal-server temporal-sql-tool
 rm -f -- "$copy"
 
 # 6. The earlier build, for the two-build runs (docs/VERIFICATION.md, "Replay across two
@@ -545,11 +551,12 @@ rm -f -- "$copy"
 # of its program in the scratch directory for the ignored tests. Where the variable is unset and
 # no such commit stands
 # in a repository whose top level is the tree, one line says that the two-build runs did not run.
-# The word `stack` runs no test, so it passes over the stage and says nothing of it.
+# The word `stack` and a command given run no ignored test, so with an argument the command
+# passes over the stage and says nothing of it.
 # Replacement refs are off, so that each git call reads the commit the stage names.
 export GIT_NO_REPLACE_OBJECTS=1
 earlier=
-if [ -n "$serve" ]; then
+if [ $# -gt 0 ]; then
     :
 elif [ -n "${FACTORY_RUNTIME_REPLAY_BASE:-}" ]; then
     command -v git >/dev/null || fail "FACTORY_RUNTIME_REPLAY_BASE is set, and git is not on the PATH"
@@ -781,12 +788,24 @@ if [ -n "$serve" ]; then
 fi
 
 # 11. Every test marked #[ignore], on the stack, with the earlier build's program where one was
-# built.
-step "the ignored tests on 127.0.0.1:$STACK_FRONTEND_PORT, namespace $NAMESPACE"
-[ -z "$earlier" ] || export FACTORY_RUNTIME_REPLAY_PROGRAM=$scratch/earlier-factory-runtime
-TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE TMPDIR=$tests \
-    run cargo test --workspace --all-features --locked -- --ignored --show-output ||
-    fail_log $? "$scratch/server.log" "the ignored tests failed"
+# built. Given arguments, the script runs them as one command in their place, with the server's
+# process id and the cluster's directory, and with the scratch directory as the command's TMPDIR,
+# so the teardown removes its files also behind an interrupt.
+if [ $# -eq 0 ]; then
+    set -- cargo test --workspace --all-features --locked -- --ignored --show-output
+    what="the ignored tests" during="the tests"
+    export TMPDIR=$tests
+    [ -z "$earlier" ] || export FACTORY_RUNTIME_REPLAY_PROGRAM=$scratch/earlier-factory-runtime
+else
+    # setsid would read a first word that starts with - as an option of its own.
+    case $1 in -*) fail "the command $1 starts with -, which no command's name does" ;; esac
+    what="the command $1${2:+ $2}" during="the command $1${2:+ $2}"
+    export TMPDIR=$scratch
+fi
+step "$what on 127.0.0.1:$STACK_FRONTEND_PORT, namespace $NAMESPACE"
+TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE \
+    FACTORY_RUNTIME_SERVER_PID=$server_pid FACTORY_RUNTIME_CLUSTER=$cluster \
+    run "$@" || fail_log $? "$scratch/server.log" "$what failed"
 running "$server_pid" "$server_pid_start" ||
-    fail_log 1 "$scratch/server.log" "the server ended during the tests"
+    fail_log 1 "$scratch/server.log" "the server ended during $during"
 step "passed"

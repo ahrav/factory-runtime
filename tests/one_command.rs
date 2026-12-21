@@ -14,6 +14,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -66,6 +67,56 @@ echo "$name $*" >>"$STAND_IN_WORLD/calls"
 # Each program but flock records it where it holds the cache's lock open.
 [ "$name" = flock ] || ! ls -l "/proc/$$/fd" | grep -q 'replay\.lock$' ||
     echo "$name holds the lock" >>"$STAND_IN_WORLD/calls"
+# What a case makes go wrong on the stack, for the ignored tests and for a command in their place.
+on_the_stack() {
+    echo "on $TEMPORAL_ADDRESS $TEMPORAL_NAMESPACE" >>"$STAND_IN_WORLD/calls"
+    # The program that the command hands the tests: its path, and the words it holds.
+    [ ! -e "${FACTORY_RUNTIME_REPLAY_PROGRAM-}" ] || [ -x "$FACTORY_RUNTIME_REPLAY_PROGRAM" ] ||
+        echo "the earlier program is not executable" >>"$STAND_IN_WORLD/calls"
+    [ -z "${FACTORY_RUNTIME_REPLAY_PROGRAM+set}" ] || echo "earlier $FACTORY_RUNTIME_REPLAY_PROGRAM:" \
+        $(cat "$FACTORY_RUNTIME_REPLAY_PROGRAM") >>"$STAND_IN_WORLD/calls"
+    case $STAND_IN_CASE in
+    test) exit 101 ;;
+    interrupt) sleep 600 & wait ;;
+    testdir-ignored)
+        # An ignored test lays a directory in its TMPDIR and waits until the TERM ends it.
+        mkdir "$TMPDIR/a-test-s-directory" &&
+            echo "an ignored test's directory" >>"$STAND_IN_WORLD/calls"
+        sleep 600 & wait
+        ;;
+    group | named) exec "$STAND_IN_TEST" --exact "stand_in_$STAND_IN_CASE" ;;
+    orphan-term | orphan-101)
+        # A child that ignores TERM outlives this process, which the TERM or its own end at 101
+        # ends. The child marks its start once it ignores TERM.
+        (
+            trap '' TERM
+            echo "an orphan" >>"$STAND_IN_WORLD/calls"
+            exec sleep 600
+        ) >/dev/null 2>&1 &
+        until grep -q "^an orphan" "$STAND_IN_WORLD/calls"; do sleep 0.05; done
+        [ "$STAND_IN_CASE" != orphan-101 ] || exit 101
+        sleep 600 & wait
+        ;;
+    server)
+        pid=$(cat "$STAND_IN_WORLD/server.pid") && kill "$pid"
+        while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
+        ;;
+    stands)
+        # A member of this group outlives the stop's TERM and KILL, which the world's kill
+        # swallows for this group; this process leads it.
+        echo $$ >"$STAND_IN_WORLD/stands"
+        sleep 600 >/dev/null 2>&1 &
+        exit 101
+        ;;
+    ended)
+        # A member of this group that has ended and that its parent never reaps: the parent goes
+        # to a session of its own and runs sleep, which waits on no child.
+        sh -c 'sleep 1 & exec setsid sleep 600' >/dev/null 2>&1 &
+        echo "the parent $!" >>"$STAND_IN_WORLD/calls"
+        until read -r comm <"/proc/$!/comm" && [ "$comm" = sleep ]; do sleep 0.05; done
+        ;;
+    esac
+}
 case "$name $*" in
 "rustc --version")
     # The pin's channel, and in the case compiler another build of it.
@@ -116,6 +167,8 @@ case "$name $*" in
     fi
     ;;
 "pg_ctl "*" stop")
+    # In the case teardown the stop fails and its postmaster runs on.
+    [ "$STAND_IN_CASE" != teardown ] || exit 1
     pid=$(head -n 1 "$2/postmaster.pid") && kill "$pid" && rm "$2/postmaster.pid"
     # A postmaster that has ended and that no process has reaped works in no directory, where
     # kill -0 finds it for as long as it stands unreaped.
@@ -154,54 +207,17 @@ case "$name $*" in
         { mkdir -p "$target/deps" && ls "$tree" >"$target/deps/factory-runtime"; }
     cp "$target/deps/factory-runtime" "$target/factory-runtime" && chmod +x "$target/factory-runtime"
     ;;
-"cargo "*--ignored*)
-    echo "on $TEMPORAL_ADDRESS $TEMPORAL_NAMESPACE" >>"$STAND_IN_WORLD/calls"
-    # The program that the command hands the tests: its path, and the words it holds.
-    [ ! -e "${FACTORY_RUNTIME_REPLAY_PROGRAM-}" ] || [ -x "$FACTORY_RUNTIME_REPLAY_PROGRAM" ] ||
-        echo "the earlier program is not executable" >>"$STAND_IN_WORLD/calls"
-    [ -z "${FACTORY_RUNTIME_REPLAY_PROGRAM+set}" ] || echo "earlier $FACTORY_RUNTIME_REPLAY_PROGRAM:" \
-        $(cat "$FACTORY_RUNTIME_REPLAY_PROGRAM") >>"$STAND_IN_WORLD/calls"
-    case $STAND_IN_CASE in
-    test) exit 101 ;;
-    interrupt) sleep 600 & wait ;;
-    testdir-ignored)
-        # An ignored test lays a directory in its TMPDIR and waits until the TERM ends it.
-        mkdir "$TMPDIR/a-test-s-directory" &&
-            echo "an ignored test's directory" >>"$STAND_IN_WORLD/calls"
-        sleep 600 & wait
-        ;;
-    group | named) exec "$STAND_IN_TEST" --exact "stand_in_$STAND_IN_CASE" ;;
-    orphan-term | orphan-101)
-        # A child that ignores TERM outlives this process, which the TERM or its own end at 101
-        # ends. The child marks its start once it ignores TERM.
-        (
-            trap '' TERM
-            echo "an orphan" >>"$STAND_IN_WORLD/calls"
-            exec sleep 600
-        ) >/dev/null 2>&1 &
-        until grep -q "^an orphan" "$STAND_IN_WORLD/calls"; do sleep 0.05; done
-        [ "$STAND_IN_CASE" != orphan-101 ] || exit 101
-        sleep 600 & wait
-        ;;
-    server)
-        pid=$(cat "$STAND_IN_WORLD/server.pid") && kill "$pid"
-        while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
-        ;;
-    stands)
-        # A member of this group outlives the stop's TERM and KILL, which the world's kill
-        # swallows for this group; this process leads it.
-        echo $$ >"$STAND_IN_WORLD/stands"
-        sleep 600 >/dev/null 2>&1 &
-        exit 101
-        ;;
-    ended)
-        # A member of this group that has ended and that its parent never reaps: the parent goes
-        # to a session of its own and runs sleep, which waits on no child.
-        sh -c 'sleep 1 & exec setsid sleep 600' >/dev/null 2>&1 &
-        echo "the parent $!" >>"$STAND_IN_WORLD/calls"
-        until read -r comm <"/proc/$!/comm" && [ "$comm" = sleep ]; do sleep 0.05; done
-        ;;
-    esac
+"cargo "*--ignored*) on_the_stack ;;
+"cargo bench"*)
+    # A command in the place of the ignored tests records what the script handed it, and leaves
+    # a file of its own in its temporary directory.
+    echo "handed $FACTORY_RUNTIME_SERVER_PID $FACTORY_RUNTIME_CLUSTER $TMPDIR, where the server" \
+        "is $(cat "$STAND_IN_WORLD/server.pid")" >>"$STAND_IN_WORLD/calls"
+    : >"$TMPDIR/a-file-of-the-command"
+    # In the case mount it leaves a file system mounted below that directory, with a file in it.
+    [ "$STAND_IN_CASE" != mount ] ||
+        { mkdir "$TMPDIR/m" && mount -t tmpfs t "$TMPDIR/m" && : >"$TMPDIR/m/f"; }
+    on_the_stack
     ;;
 "cargo test"*)
     if [ "$STAND_IN_CASE" = testdir ]; then
@@ -692,7 +708,7 @@ impl World {
     /// starts no command. The command stays in the test's process group, so that a
     /// `./check.sh` that runs these tests and is interrupted stops this command with its own
     /// jobs. The words of `given` are the command's arguments: none for the gate, `stack` for
-    /// the stack alone.
+    /// the stack alone, else the command it runs in the place of the ignored tests.
     fn start(&self, case: &str, trace: bool, given: &[&str]) -> Child {
         let stdout = File::create(self.dir.join("stdout")).expect("the standard output's file");
         let output = File::create(self.dir.join("output")).expect("the output's file");
@@ -705,7 +721,8 @@ impl World {
             }
             None => path,
         };
-        let mut command = Command::new("sh");
+        let mut command = Command::new(if case == "mount" { "unshare" } else { "sh" });
+        command.args(IN_A_NAMESPACE.iter().filter(|_| case == "mount"));
         let exec = r#"echo $$ >"$STAND_IN_WORLD/command.pid" && exec bash "$@""#;
         command.args(["-c", exec, "sh"]);
         if trace {
@@ -1634,27 +1651,6 @@ fn a_term_ends_the_command_by_it_and_leaves_nothing() {
     }
 }
 
-/// The teardown's reading of the list of mounts, the function `unmounted` as it stands in the
-/// script, over the lists of `common::mount_lists` on its input, for directories it makes; on
-/// every host. Rejects the readings that the drop's case of `tests/workload.rs` names.
-#[test]
-fn the_teardown_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_it() {
-    let script = fs::read_to_string(common::tree().join("check.sh")).expect("the script");
-    let start = script.find("\nunmounted() {\n").expect("the function");
-    let end = start + script[start..].find("\n}\n").expect("its end") + 3;
-    let dir = common::TempDir::new();
-    let base = fs::canonicalize(dir.path()).expect("the case's directory");
-    for (at, list, named) in common::mount_lists(base.to_str().expect("a path in UTF-8")) {
-        fs::create_dir_all(&at).expect("the directory");
-        let list_file = File::open(dir.write("list", &list)).expect("the list");
-        let read = format!("{}unmounted \"$1\"", &script[start..end]);
-        let mut shell = Command::new("bash");
-        shell.args(["-c", &read, "bash", &at]).stdin(list_file);
-        let named_as = shell.status().expect("bash runs").code();
-        assert_eq!(named_as, Some(named as i32), "{at} in\n{list}");
-    }
-}
-
 /// Whether this process ignores the signal of number `signal`. The command it starts then
 /// ignores the signal as well, since a shell cannot trap a signal that it was started to
 /// ignore: `./check.sh` starts `cargo test` in the background, where an INT is ignored.
@@ -2259,4 +2255,215 @@ fn a_hup_or_an_int_between_mktemp_s_entry_and_its_name_leaves_no_entry() {
 fn a_test_s_directory_goes_with_the_cleanup_behind_an_interrupt() {
     ends_by_term("testdir", Some("a test's directory"), 1);
     ends_by_term("testdir-ignored", Some("an ignored test's directory"), 1);
+}
+
+/// The command that `./bench.sh` hands the script, which the stand-in of `cargo` runs.
+const GIVEN: [&str; 5] = ["cargo", "bench", "--locked", "--bench", "workload"];
+
+/// Runs the script with the command [`GIVEN`] to its end in a new world, where `case` names
+/// what goes wrong.
+fn run_given(case: &str) -> Run {
+    let world = world(&format!("given-{case}"));
+    let command = world.start(case, false, &GIVEN);
+    world.end(command)
+}
+
+/// A first word that starts with `-` is refused as no command's name, behind the stack's
+/// start and ahead of `setsid`, which would take it as an option of its own: the script ends at
+/// status 1 on the refusal and leaves nothing. Rejects a seam that hands `setsid` the word,
+/// whose `--version` ends the script at status 0 with no command run.
+#[test]
+fn a_command_given_whose_first_word_starts_with_a_dash_is_refused() {
+    let world = world("given-option");
+    let command = world.start("pass", false, &["--version"]);
+    let run = world.end(command);
+    assert_eq!(run.status.code(), Some(1), "{}", run.output);
+    let refusal = "check.sh: the command --version starts with -, which no command's name does";
+    assert_eq!(last_line(&run), refusal);
+    left_nothing("an option given", &run, 1);
+}
+
+/// The last line of the script's own in the output of `run`.
+fn last_line(run: &Run) -> &str {
+    let own = |line: &&str| line.starts_with("check.sh: ");
+    let last = run.output.lines().rfind(own);
+    last.unwrap_or_else(|| panic!("the script printed no line: {}", run.output))
+}
+
+/// Given a command, the script runs it on the stack in the place of the ignored tests, with
+/// the address and the namespace they get, the server's process id, the cluster's directory and
+/// the scratch directory as its temporary directory, and its status is the script's. Rejects a
+/// seam that runs the ignored tests as well, one that hands the command another process id or
+/// directory, one that leaves the command the caller's temporary directory, where the file
+/// it leaves would stay, and one that builds the earlier commit, which the ignored tests alone
+/// read.
+#[test]
+fn a_command_given_runs_on_the_stack_in_the_place_of_the_ignored_tests_and_leaves_nothing() {
+    // A repository with an earlier commit, of which a command given builds no program.
+    let world = world("given-pass");
+    let commits = format!("HEAD^1 {FIRST_PARENT}\n");
+    fs::write(world.dir.join("commits"), commits).expect("the commits");
+    let command = world.start("pass", false, &GIVEN);
+    let run = world.end(command);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    assert_eq!(last_line(&run), "check.sh: passed");
+    let earlier = ["cargo build", "earlier "].map(|call| run.calls.contains(call));
+    assert_eq!(earlier, [false; 2], "{}", run.calls);
+    assert!(!run.output.contains("two-build"), "{}", run.output);
+    let tests = "--ignored --show-output";
+    assert!(!run.calls.contains(tests), "{}", run.calls);
+    let address = format!("\non 127.0.0.1:{} factory-runtime-check\n", run.base + 1);
+    assert!(run.calls.contains(&address), "{}", run.calls);
+    let line = |start: &str| {
+        let line = run.calls.lines().find(|line| line.starts_with(start));
+        line.unwrap_or_else(|| panic!("no call {start}: {}", run.calls))
+    };
+    // The cluster is the directory that pg_ctl started, and the scratch directory its parent.
+    let cluster = line("pg_ctl -D ").split(' ').nth(2).expect("the cluster");
+    let scratch = cluster.strip_suffix("/cluster").expect("the scratch");
+    let handed: Vec<&str> = line("handed ").split(' ').collect();
+    let server = handed.last().expect("the server's process id");
+    let expected = format!("handed {server} {cluster} {scratch}, where the server is {server}");
+    assert_eq!(line("handed "), expected);
+    left_nothing("a command given", &run, 1);
+}
+
+/// Behind a command given the script ends with the first that failed of the command's status,
+/// the server's end and the teardown. Rejects a seam that passes behind a command that
+/// failed, one that passes where the server ended behind a command that passed, and a teardown
+/// whose failure behind both leaves the script at status 0.
+#[test]
+fn behind_a_command_given_the_script_ends_with_the_first_failure_of_command_server_and_teardown() {
+    // The case, its status and the end of the script's last line.
+    #[rustfmt::skip]
+    let cases = [
+        ("test", 101, "the command cargo bench failed"),
+        ("server", 1, "the server ended during the command cargo bench"),
+        ("teardown", 1, "did not stop; its directory stays"),
+    ];
+    for (case, status, line) in cases {
+        let run = run_given(case);
+        assert_eq!(run.status.code(), Some(status), "{case}: {}", run.output);
+        let last = last_line(&run);
+        assert!(
+            last.ends_with(line),
+            "{case} ends on {last:?}: {}",
+            run.output
+        );
+        if case == "teardown" {
+            // The command passed and the server ran on; the cluster that did not stop stays.
+            assert!(run.output.contains("check.sh: passed"), "{}", run.output);
+            let stays = |left: &String| left.starts_with("the scratch entry");
+            assert!(run.left.iter().any(stays), "{case} left {:?}", run.left);
+        } else {
+            left_nothing(case, &run, 1);
+        }
+    }
+}
+
+/// The script in a user namespace with a mount namespace of its own, where a shell behind it says
+/// on the error stream, the case's output, whether the file under the case's mount stands, and
+/// unmounts it ahead of the namespace's end.
+#[rustfmt::skip]
+const IN_A_NAMESPACE: [&str; 7] = ["--user", "--map-root-user", "--mount", "bash", "-c", r#"
+bash "$@"; status=$? mount=$(echo "$TMPDIR"/*/m)
+[ ! -f "$mount/f" ] || echo "the file under the mount stands" >&2
+umount "$mount"; exit $status"#, "bash"];
+
+/// Where the command given leaves a file system mounted below the scratch directory, the
+/// teardown removes nothing of the directory, names it, and ends the script at 1, and the file
+/// under the mount stands behind it; passed over where the host refuses the namespace. Rejects a
+/// teardown that removes the directory across the mount, deleting the file.
+#[test]
+fn a_scratch_directory_with_a_mount_below_it_is_left_and_named() {
+    let run = run_given("mount");
+    if run.output.starts_with("unshare: ") {
+        return eprintln!("passed over, the host refuses it: {}", run.output);
+    }
+    assert_eq!(run.status.code(), Some(1), "{}", run.output);
+    let named = "was not removed, since a file system is mounted at it or below it";
+    assert!(last_line(&run).ends_with(named), "{}", run.output);
+    let stands = run.output.contains("the file under the mount stands");
+    assert!(stands, "{}", run.output);
+}
+
+/// The teardown's reading of the list of mounts, the function `unmounted` as it stands in the
+/// script, over the lists of `common::mount_lists` on its input, for directories it makes, and over
+/// a mount below a directory spelled with two leading slashes; on every host. Rejects the readings
+/// that the drop's case of `tests/workload.rs` names, and one that compares the directory as bash
+/// spells it, with the two slashes the kernel's list never writes.
+#[test]
+fn the_teardown_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_it() {
+    let script = fs::read_to_string("check.sh").expect("the script");
+    let start = script.find("\nunmounted() {\n").expect("the function");
+    let end = start + script[start..].find("\n}\n").expect("its end") + 3;
+    let dir = common::TempDir::new();
+    let base = fs::canonicalize(dir.path()).expect("the case's directory");
+    let named_as = |at: &str, list: &str| {
+        let list_file = File::open(dir.write("list", list)).expect("the list");
+        let read = format!("{}unmounted \"$1\"", &script[start..end]);
+        let mut shell = Command::new("bash");
+        shell.args(["-c", &read, "bash", at]).stdin(list_file);
+        shell.status().expect("bash runs").code()
+    };
+    let lists = common::mount_lists(base.to_str().expect("a path in UTF-8"));
+    for (at, list, named) in &lists {
+        fs::create_dir_all(at).expect("the directory");
+        assert_eq!(named_as(at, list), Some(*named as i32), "{at} in\n{list}");
+    }
+    let (at, list) = (format!("/{}", lists[1].0), &lists[1].1);
+    assert_eq!(named_as(&at, list), Some(1), "{at} in\n{list}");
+}
+
+/// The same function under a locale of UTF-8, which the script hands it from its caller, over a
+/// list that names a mount at a directory whose name holds the byte E9, no character of UTF-8,
+/// beside the character `é` of two bytes: it reads the directory as mounted, since the kernel's
+/// list writes those bytes as they stand; passed over where the host holds no locale of UTF-8.
+/// Rejects a reading that builds the kernel's spelling of the name one character of the caller's
+/// locale at a time.
+#[test]
+fn the_teardown_reads_a_name_outside_the_callers_locale_as_mounted() {
+    let locales = Command::new("locale").arg("-a").output();
+    let locales = locales.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+    let utf8 = |name: &&str| {
+        let name = name.to_ascii_lowercase();
+        name.ends_with(".utf8") || name.ends_with(".utf-8")
+    };
+    let Some(locale) = locales
+        .as_deref()
+        .unwrap_or("")
+        .lines()
+        .find(utf8)
+        .map(str::to_owned)
+    else {
+        return eprintln!("passed over, the host holds no locale of UTF-8");
+    };
+    let script = fs::read_to_string("check.sh").expect("the script");
+    let start = script.find("\nunmounted() {\n").expect("the function");
+    let end = start + script[start..].find("\n}\n").expect("its end") + 3;
+    let dir = common::TempDir::new();
+    let base = fs::canonicalize(dir.path()).expect("the case's directory");
+    let at = base.join(std::ffi::OsStr::from_bytes(b"x\xe9\xc3\xa9y"));
+    fs::create_dir(&at).expect("the directory");
+    let mut list =
+        b"22 1 259:1 / / rw,relatime shared:1 - ext4 /dev/root rw\n36 22 0:40 / ".to_vec();
+    list.extend_from_slice(at.as_os_str().as_bytes());
+    list.extend_from_slice(b" rw - tmpfs t rw\n");
+    let list_path = dir.path().join("list");
+    fs::write(&list_path, &list).expect("the list");
+    let read = format!("{}unmounted \"$1\"", &script[start..end]);
+    let mut shell = Command::new("bash");
+    shell
+        .args(["-c", &read, "bash"])
+        .arg(&at)
+        .env("LC_ALL", &locale);
+    let status = shell
+        .stdin(File::open(&list_path).expect("the list"))
+        .status();
+    let shown = String::from_utf8_lossy(&list);
+    assert_eq!(
+        status.expect("bash runs").code(),
+        Some(1),
+        "{locale}: {shown}"
+    );
 }

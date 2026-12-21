@@ -140,7 +140,8 @@ cannot pass for one that holds. The case fails on the tree ahead of the ordered 
 Ahead of the ignored tests, `./check.sh` builds a second build of the runtime beside the head:
 the commit that `FACTORY_RUNTIME_REPLAY_BASE` names, else HEAD's merge base with
 `refs/remotes/origin/main` where that is not HEAD, else `HEAD^1`, the commit the head stands
-on; with the word `stack`, which runs no test, it builds none. It builds that commit in one
+on; with the word `stack` or a command given, which run no ignored test, it builds none. It
+builds that commit in one
 directory of its cache, `replay` under `FACTORY_RUNTIME_CACHE`,
 under a lock that covers the lay, the build and the copy. The directory holds a target directory
 that the stage sets itself, the stage's own copy of the program, `factory-runtime`, and `id`, the
