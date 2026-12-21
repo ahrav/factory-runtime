@@ -53,8 +53,9 @@ cases of the authority version: two competing transfers, one answer delivered tw
 killed and started again behind the duty's deadline, one workflow task that holds a transfer
 with an answer and timers in four ways, a transfer in one task with an application's end, a
 transfer behind the handoff, a transfer that no worker takes within its call timeout, a message
-that is no answer of the present form, a failed laying in the task of the duty's timer, and a
-former holder's late application, which the target refuses behind a transfer; the case of the
+that is no answer of the present form, a failed laying in the task of the duty's timer, a
+former holder's late application, which the target refuses behind a transfer, and an install
+that fails at each attempt, which fails the update at the request's deadline; the case of the
 stopped lead also runs the shipped applier under the former version behind the handoff, which
 the target refuses. Beside them stand the cases of the address: a request with no pair, resolved
 from a holders file and scanned for the engine's names, a pair that the file contradicts, and an

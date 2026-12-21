@@ -1445,11 +1445,11 @@ fn target_names(dir: &TempDir) -> Vec<OsString> {
 /// version ends at status 2 with no evidence; an application under the higher version makes the
 /// change; and an application under the version above it, which finds the request's line, stores
 /// its version and leaves the line once, and behind it one under the lower version is refused
-/// over that line. Rejects an applier that only looks for the request's
-/// line, an install that stores ahead of the compare, a check in the workflow alone, versions
-/// compared as text, which refuses the install of 10 over nothing stored or admits 9 behind 10, a
-/// refusal that leaves a file of its own in the target, and a compare or a store that stands
-/// behind the look, which only a missing line reaches.
+/// over that line. Rejects an applier that only looks for the request's line, an install that
+/// stores ahead of the compare, a check in the workflow alone, versions compared as text, which
+/// refuses the install of 10 over nothing stored or admits 9 behind 10, a refusal that leaves a
+/// file of its own in the target, and a compare or a store that stands behind the look, which
+/// only a missing line reaches.
 #[test]
 fn an_application_under_a_former_version_is_refused_at_the_target() {
     for (former, installed) in [(1, 2), (9, 10)] {
