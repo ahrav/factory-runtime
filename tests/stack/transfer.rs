@@ -349,12 +349,12 @@ fn time_of(event: &HistoryEvent) -> SystemTime {
 /// Group 5's fixture: a first worker takes the acceptance, which arms the timers, and lays the
 /// owner's instruction, and is killed; the messages of `way` are sent, the timer's moment passes,
 /// and a second worker starts, whose first task holds a transfer to `kai` that expects the first
-/// version. It returns the transfer's status with the record behind the task, or none where the
+/// version. It returns the record at rest behind the task, or none where the
 /// history does not show the timer's firing and the messages in that one task, which it
 /// reports: such a run does not count. A transfer that ends with no outcome, or one that expects
 /// the handoff's version and is refused, is no arrangement that was not shown: the case fails
-/// on it.
-async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<(i32, Value)> {
+/// on it, as on any status but its way's behind the duty's deadline, read ahead of the history.
+async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<Value> {
     let (duty, deadline) = case.deadlines();
     case.instruction(id, "ada", far).await;
     case.reached(id, EventType::WorkflowTaskCompleted, 2, far)
@@ -386,7 +386,8 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<(
     let (status, answered_at) = ended(&mut transfer, far).await;
     // No outcome in the call timeout is no arrangement: the task waits the sticky queue's 10
     // seconds at most, inside that timeout's 15.
-    assert_ne!(status.code(), Some(3), "{}", case.said("kai"));
+    let refused = i32::from(way != Way::Behind);
+    assert_eq!(status.code(), Some(refused), "{}", case.said("kai"));
 
     let events = case.history(id).await;
     let ends: Vec<usize> = (0..events.len())
@@ -412,17 +413,10 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<(
             taken(EventType::WorkflowExecutionUpdateAccepted)
         };
     if !shown {
-        // A task at or behind the duty's deadline takes this transfer however the history splits.
-        assert!(
-            way != Way::Behind || status.success(),
-            "the transfer ended with {status}: {}",
-            case.said("kai")
-        );
         eprintln!("{id}: the history does not show the messages and the timer in one task");
         return None;
     }
-    let out = read_out(case, id, at_rest, far).await;
-    Some((status.code().expect("an exit status"), out))
+    Some(read_out(case, id, at_rest, far).await)
 }
 
 /// Group 5 (a) to (c): the task reads the duty's deadline first, so the duty stands at version 2
@@ -437,10 +431,9 @@ async fn one_task_hands_the_duty_on(id: &str, way: Way) {
     let (_, deadline) = case.deadlines();
     let (_request, started, _) = case.request();
     let far = started + deadline;
-    let Some((status, out)) = one_task(&mut case, id, way, far).await else {
+    let Some(out) = one_task(&mut case, id, way, far).await else {
         return;
     };
-    assert_eq!(status, 1, "{}", case.said("kai"));
     let standing = "expected version 1, the duty stands at version 2";
     assert!(case.said("kai").contains(standing), "{}", case.said("kai"));
     let handoff = owned(&[(1, "ada", "accepted"), (2, "lin", "deadline")]);
@@ -497,10 +490,9 @@ async fn one_task_with_a_transfer_and_both_timers() {
     let mut case = Case::new(Some(&request(id, 4, 6)), None).await;
     let (mut request, started, _) = case.request();
     let far = started + 2 * STICKY;
-    let Some((status, out)) = one_task(&mut case, id, Way::Both, far).await else {
+    let Some(out) = one_task(&mut case, id, Way::Both, far).await else {
         return;
     };
-    assert_eq!(status, 1, "{}", case.said("kai"));
     assert!(
         case.said("kai").contains("the duty is closed"),
         "{}",
@@ -526,10 +518,9 @@ async fn one_task_with_a_transfer_that_expects_the_handoffs_version() {
     let (_, deadline) = case.deadlines();
     let (_request, started, _) = case.request();
     let far = started + deadline;
-    let Some((status, out)) = one_task(&mut case, id, Way::Behind, far).await else {
+    let Some(out) = one_task(&mut case, id, Way::Behind, far).await else {
         return;
     };
-    assert_eq!(status, 0, "{}", case.said("kai"));
     assert!(case.said("kai").contains("version 3, held by kai"));
     let moved = [
         (1, "ada", "accepted"),
