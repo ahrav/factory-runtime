@@ -338,15 +338,19 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// `first_version` treats the first word of `text` starting with an ASCII digit, after one
-/// optional leading `v`, as the version.
+/// optional leading `v`, as the version, reading a word from behind its last `/`.
 fn first_version(text: &str) -> Option<&str> {
     words(text)
+        .map(|word| word.rsplit('/').next().unwrap_or(word))
         .map(|word| word.strip_prefix('v').unwrap_or(word))
         .find(|word| word.starts_with(|c: char| c.is_ascii_digit()))
 }
 
+/// `first_commit` reads the first run of 40 lower-case hex digits between characters that are
+/// not ASCII alphanumeric, so an id in a link or in rev syntax counts.
 fn first_commit(text: &str) -> Option<&str> {
-    words(text).find(|word| is_hex(word, 40))
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .find(|piece| is_hex(piece, 40))
 }
 
 /// `private_paths` returns the absolute paths among the words of `text` with a slash-delimited
@@ -578,6 +582,16 @@ fn a_records_readers_find_its_private_paths_and_its_first_version_and_commit() {
     let (run, release) = ("a".repeat(40), "b".repeat(40));
     let text = format!("Commit {run}, a later commit; the release's commit is {release}.");
     assert_eq!(first_commit(&text), Some(run.as_str()));
+    let link = format!("Ran at https://github.com/ahrav/factory-runtime/commit/{run}; {release}.");
+    assert_eq!(first_commit(&link), Some(run.as_str()));
+    assert_eq!(
+        first_commit(&format!("'{run}^{{commit}}'")),
+        Some(run.as_str())
+    );
+    assert_eq!(
+        first_version("The tag refs/tags/v0.2.0, the release after v0.1.0."),
+        Some("0.2.0")
+    );
     assert_eq!(
         first_version("factory-runtime **v0.2.0**, after v0.1.0"),
         Some("0.2.0")
