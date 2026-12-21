@@ -257,24 +257,34 @@ The price: the file's text stands in each payload of the workflow's history.
 **What would change it:** a request whose text is too large to stand in each
 payload of the history.
 
-## 2026-12-20: The benchmark's command and the seam of `./check.sh`
+## 2026-12-21: The update's control is a transition function, and the workflow its driver
 
-**Decision:** the one benchmark of the project is `./bench.sh`, defined in
-`docs/PERFORMANCE.md`. It hands `cargo bench --locked --bench workload` with
-its arguments to `./check.sh`, which, given arguments, runs them as one
-command on the stack it started, in place of the ignored tests, with
-`TEMPORAL_ADDRESS`, `FACTORY_RUNTIME_SERVER_PID` (the server's process id) and
-`FACTORY_RUNTIME_CLUSTER` (the cluster's directory), and with the scratch
-directory as its `TMPDIR`, so the teardown removes the command's files also
-behind an interrupt. The script's status is
-the command's, then the check that the server still runs behind it, then the
-teardown's. With no argument `./check.sh` is the gate as before, and the gate
-never runs the workload.
+**Decision:** the dashboard update's control is one record and two pure
+functions in `src/update/record.rs`: `transition` gives the record behind one
+event at the task's time, and `open` names what a record keeps open (its
+timers with their due moments, the laying, the awaited answer, the stage's
+activity, the reply). Neither reads a clock, a file or an engine. The
+workflow's state is the record, which `transition` alone changes; the
+workflow starts what `open` names, hands each answer and each end to the
+record with the task's time, and waits for nothing else. The events of one
+task apply in one written order, the order in which the first increment's
+workflow polled its branches. The answers of a task wait in a list that the
+same task empties, since the engine runs a signal's handler ahead of the
+task's other events; the list is empty at every wait, which an assertion
+holds where the workflow waits. `tests/transitions.rs` walks every order of
+events that `open` lets reach an update and holds the first increment's rules
+at each step.
 
-**Reason:** one definition of the stack serves the gate and the measurement,
-and a figure measured on another stack would describe another system.
+**Reason:** what an update keeps open has one owner, a function of its
+record, so the checkpoint (M3) is a reading of the record, and the model of
+the transitions (M5) and the walk read the same two functions the workflow
+runs. The price: 659 changed production lines under `src/` and 746 test
+lines (510 of the walk, 236 of the driver's own stack cases), against the
+milestone's bound of 650 and 500.
 
-**What would change it:** a change whose subject is the stack's own steps.
+**What would change it:** an engine whose histories, read as the kinds of
+their events and what names each command, a driver of the two functions
+cannot keep equal to those of the workflow it replaces.
 
 ## 2026-12-20: The record's read-out at version 0, and the verifier's two items
 
@@ -322,72 +332,6 @@ walk of `tests/transitions.rs` keys its records by their read-out with no
 
 **What would change it:** a reader that needs a time with no task behind it,
 or a record whose read-out outgrows a query's payload.
-
-## 2026-12-21: The update's control is a transition function, and the workflow its driver
-
-**Decision:** the dashboard update's control is one record and two pure
-functions in `src/update/record.rs`: `transition` gives the record behind one
-event at the task's time, and `open` names what a record keeps open (its
-timers with their due moments, the laying, the awaited answer, the stage's
-activity, the reply). Neither reads a clock, a file or an engine. The
-workflow's state is the record, which `transition` alone changes; the
-workflow starts what `open` names, hands each answer and each end to the
-record with the task's time, and waits for nothing else. The events of one
-task apply in one written order, the order in which the first increment's
-workflow polled its branches. The answers of a task wait in a list that the
-same task empties, since the engine runs a signal's handler ahead of the
-task's other events; the list is empty at every wait, which an assertion
-holds where the workflow waits. `tests/transitions.rs` walks every order of
-events that `open` lets reach an update and holds the first increment's rules
-at each step.
-
-**Reason:** what an update keeps open has one owner, a function of its
-record, so the checkpoint (M3) is a reading of the record, and the model of
-the transitions (M5) and the walk read the same two functions the workflow
-runs. The price: 659 changed production lines under `src/` and 746 test
-lines (510 of the walk, 236 of the driver's own stack cases), against the
-milestone's bound of 650 and 500.
-
-**What would change it:** an engine whose histories, read as the kinds of
-their events and what names each command, a driver of the two functions
-cannot keep equal to those of the workflow it replaces.
-
-## 2026-12-21: A comparison keeps the trees of three base arms
-
-**Decision:** `./bench.sh --against` keeps under `bench/` of the cache
-directory the trees of 3 commits, each with its build: the one it compares
-against and the 2 compared against last before it. Each comparison marks its
-tree as used and removes the older ones without crossing a file system. A
-directory there whose name is no commit's stays, and a tree that does not go
-is named while the run goes on. This changes the first definitions of the
-benchmark, under which every tree and its build stayed.
-
-**Reason:** each tree holds a release build of the runtime with its
-dependencies, one more for every commit compared against, and nothing removed
-one. The builds stay apart, one in each tree: one target directory for every
-base arm would hold one worker binary for all of them, so a comparison that
-runs beside another would change the binary the other's arm runs. Three trees
-hold the base a pull request is compared against, the base behind it once the
-base branch has moved, and the base of a comparison that runs beside.
-
-**What would change it:** a host where three builds are too many, or work that
-compares against more than three commits by turns, which builds one again at
-each turn.
-
-## 2026-12-21: An update is started and answered by one library call each
-
-**Decision:** `workflow::start` and `workflow::answer` of the library hold the
-start of an update and the signal of an answer. The binary's `request` and
-`answer` and the workload of `./bench.sh` call them, and none states the
-start's options or the signal for itself.
-
-**Reason:** `docs/PERFORMANCE.md` says an update of the workload starts as
-`request` starts it, and the harness held a copy of that start and of the
-answer's signal. A change of `request` would have left the copy behind with
-no test failing, and both arms of a comparison would have run the old start.
-
-**What would change it:** a start that the command and the workload have to
-make differently, stated in `docs/PERFORMANCE.md`.
 
 ## 2026-12-21: An end that names a file stands behind the syncs of that file and of its names
 
