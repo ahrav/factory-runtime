@@ -675,6 +675,42 @@ fn a_line_another_writer_appends_during_an_application_stands() {
     verify(&dir, &request).expect("the verifier passes");
 }
 
+/// Appliers of many requests at once on one dashboard each add their line: none fails and every
+/// line stands. Rejects an applier that takes no lock, whose rename drops a line that another
+/// applier wrote between its read of the dashboard and its rename: with the example's applier
+/// and its `flock` taken out, the case failed in each of 10 runs.
+#[test]
+fn appliers_at_once_on_one_dashboard_each_add_their_line() {
+    let (dir, _) = shipped_request();
+    let text = fs::read_to_string(example("request.json")).expect("read the shipped request");
+    let appliers: Vec<_> = (0..32)
+        .map(|n| {
+            let id = format!("at-once-{n}");
+            let file = dir.path().join(format!("{id}.json"));
+            fs::write(&file, text.replace("dashboard-update-1", &id)).expect("write a request");
+            let request = Request::read(&file).expect("the request reads");
+            let stage = dir.path().join(format!("apply-{n}"));
+            std::thread::spawn(move || {
+                run(
+                    &script(&example("apply.sh")),
+                    &applier_instruction(&request, 1),
+                    &stage,
+                )
+            })
+        })
+        .collect();
+    for (n, applier) in appliers.into_iter().enumerate() {
+        applier
+            .join()
+            .expect("the applier returns")
+            .expect("the applier passes");
+        let line =
+            format!("- Show the count of builds that passed this week (request at-once-{n})\n");
+        assert_eq!(dashboard(&dir).matches(&line).count(), 1, "{n}");
+    }
+    assert!(dashboard(&dir).starts_with(DASHBOARD));
+}
+
 #[test]
 fn a_failed_read_of_the_last_byte_leaves_the_dashboard_as_it_was() {
     let (dir, request) = shipped_request();
