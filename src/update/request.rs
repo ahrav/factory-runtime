@@ -4,6 +4,8 @@ use super::format::{check_id, holds_string, refuse, Fields, FormatError};
 use super::holders::Holding;
 use super::result::holds_result;
 use serde::{Deserialize, Serialize};
+use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::{fs, io};
 
@@ -16,9 +18,21 @@ pub(crate) const RUNS: &str = "runs";
 pub(crate) const APPLY: &str = "apply";
 /// The name of the verification's directory under `runs/<id>/`, numbered as the application's.
 pub(crate) const VERIFY: &str = "verify";
+/// The name of the installs' directory under `runs/<id>/`, numbered as the application's.
+pub(crate) const INSTALL: &str = "install";
 /// The reader refuses `deadline_seconds` values above 100 years of 365 days each.
 const MAX_DEADLINE_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
 pub(crate) const MAX_NAME_BYTES: usize = 200;
+/// The reader refuses a request whose text holds more than 192 KiB, counted in UTF-8 bytes: the
+/// engine refuses a payload above its limit, and each carried form escapes the text again.
+/// Measured on a quote-dense request, the record's read-out as a query's encoded answer already
+/// exceeded 1 MiB, the cap on that answer, at 256 KiB at acceptance; at 192 KiB it
+/// was 786,757 bytes, leaving 261,819 bytes of that 1 MiB for other record data.
+const MAX_TEXT_BYTES: usize = 192 * 1024;
+/// The reader refuses a carried path of more than 4,096 bytes: a path the system opened is at
+/// most 4,095, and with no bound a client that starts the workflow itself could carry a path that
+/// makes a payload larger than its limit whatever the text holds.
+const MAX_PATH_BYTES: usize = 4096;
 
 /// The rule of the request's `result` field, which a refusal states.
 const RESULT_RULE: &str =
@@ -60,9 +74,10 @@ impl Request {
     /// made absolute, is not UTF-8 text, a failed read and bytes that are not UTF-8 text are
     /// refused with [`FormatError::Io`], which names the path.
     ///
-    /// It opens `path` as the caller names it and reads it whole, with no bound on its size and
-    /// no check of its type: a FIFO there blocks the read until a writer opens it, and a
-    /// symbolic link is followed. The file is the caller's to name.
+    /// It opens `path` as the caller names it, with no check of its type, and reads no further
+    /// than one byte above the text's bound: a longer file is refused as its text is, with its
+    /// whole size where a regular file states one. A FIFO there blocks the read until a writer
+    /// opens it, and a symbolic link is followed. The file is the caller's to name.
     pub fn read(path: &Path) -> Result<Self, FormatError> {
         let path = std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
         let Some(name) = path.to_str() else {
@@ -70,7 +85,18 @@ impl Request {
             let source = io::Error::new(io::ErrorKind::InvalidData, problem);
             return Err(FormatError::io(&path, source));
         };
-        let text = fs::read_to_string(&path).map_err(|source| FormatError::io(&path, source))?;
+        let fail = |source| FormatError::io(&path, source);
+        let mut file = fs::File::open(&path).map_err(fail)?;
+        let (mut bytes, limit) = (Vec::new(), MAX_TEXT_BYTES as u64 + 1);
+        let mut head = file.by_ref().take(limit);
+        head.read_to_end(&mut bytes).map_err(fail)?;
+        if bytes.len() > MAX_TEXT_BYTES {
+            let size = file.metadata().map_err(fail)?;
+            let whole = (size.is_file() && size.len() >= limit).then(|| size.len().to_string());
+            return Err(too_long(whole.unwrap_or("more".to_owned())));
+        }
+        let invalid = |e| fail(io::Error::new(io::ErrorKind::InvalidData, e));
+        let text = String::from_utf8(bytes).map_err(invalid)?;
         Request::parse(RequestFile {
             path: name.to_owned(),
             text,
@@ -81,6 +107,8 @@ impl Request {
     /// NUL, as a value of `path`; a text that is not one JSON object, as such, with no field
     /// named; and, each by the field's name, another version, a repeated field, a missing field,
     /// a value of another type, an empty string, a string with a NUL in it and an unknown field.
+    /// Ahead of the text's reading it refuses a text of more than 196,608 bytes, by `text`, and a
+    /// path of more than 4,096 bytes, by `path`.
     ///
     /// The text's relative paths are read against the directory of the file's path and come out
     /// absolute. `owner` and `successor` are a pair that the request may leave out whole: one
@@ -90,7 +118,8 @@ impl Request {
     /// of text; `owner` and `successor`, where given, are ids, since each names a directory, and
     /// they differ; `duty_deadline_seconds` is below `deadline_seconds`, which is
     /// at most 100 years; the `result` path ends with a file name outside the writer's staging
-    /// names, not with `/` or `/.`; the id and the result's file name hold at most 200 bytes.
+    /// names, not with `/` or `/.`; the id, the owner, the successor and the result's file name
+    /// hold at most 200 bytes, the bound a transfer's name holds to.
     ///
     /// It reads the path and the text alone: no file, no clock and no working directory, so it
     /// gives one answer in every process and on every replay. The paths' relation to the
@@ -103,6 +132,16 @@ impl Request {
                 "path",
                 "expected the request file's absolute path, free of NUL",
             ));
+        }
+        if file.path.len() > MAX_PATH_BYTES {
+            let problem = format!(
+                "expected at most {MAX_PATH_BYTES} bytes, found {}",
+                file.path.len()
+            );
+            return Err(refuse("path", problem));
+        }
+        if file.text.len() > MAX_TEXT_BYTES {
+            return Err(too_long(file.text.len()));
         }
         let mut fields = Fields::parse(file.text.as_bytes())?;
         let mut base = path.to_path_buf();
@@ -175,8 +214,11 @@ impl Request {
         if !holds_result(&self.result) {
             return Err(refuse("result", RESULT_RULE));
         }
+        let pair = self.pair.as_ref();
         let named = [
             ("id", self.id.len()),
+            ("owner", pair.map_or(0, |p| p.owner.len())),
+            ("successor", pair.map_or(0, |p| p.successor.len())),
             ("result", self.result.file_name().map_or(0, |n| n.len())),
         ];
         for (field, length) in named {
@@ -286,6 +328,37 @@ impl Request {
         &self.result
     }
 
+    /// Whether `path` names the result's entry: its parent directory, as a writer of `path`
+    /// reaches it, is the result's by device and inode, and its final name is the result's by
+    /// `Request::one_name` under the directory's rule, or finds, no link followed, the standing
+    /// result of one link. Where the names are one without regard to case a failed lookup, or a
+    /// parent that is no directory, is the error, but for a result's directory plainly absent.
+    pub fn is_result(&self, path: &Path) -> io::Result<bool> {
+        // The trailing separator that `join("")` adds asks the kernel for a directory.
+        let id = |dir: &Path| fs::metadata(dir.join("")).map(|dir| (dir.dev(), dir.ino()));
+        let at = |path: &Path| fs::symlink_metadata(path).map(|f| (f.dev(), f.ino(), f.nlink()));
+        let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+        let dir = parent.unwrap_or(Path::new("."));
+        let same = path.file_name() == self.result.file_name();
+        let near = Self::one_name(path, &self.result, true);
+        let alone = matches!((at(path), at(&self.result)), (Ok(a), Ok(b)) if a == b && a.2 == 1);
+        let shared = id(dir).and_then(|out| match id(self.beside()) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound && absent(self.beside()) => Ok(false),
+            at => Ok(at? == out),
+        });
+        Ok(shared.or_else(|e| if near { Err(e) } else { Ok(false) })?
+            && (same || alone || near && Self::one_name(path, &self.result, folds(dir)?)))
+    }
+
+    /// Whether the final names of `a` and `b`, two entries of one directory, are one name: equal
+    /// as bytes, or, where the directory's rule `folds` case, equal by `str::to_lowercase`; a name
+    /// that is not UTF-8 compares as bytes. Not told: a pair that the file system's own folding
+    /// joins and lowercasing does not, such as two normal forms of one letter.
+    pub fn one_name(a: &Path, b: &Path, folds: bool) -> bool {
+        let lower = |path: &Path| path.file_name()?.to_str().map(str::to_lowercase);
+        a.file_name() == b.file_name() || folds && lower(a).is_some_and(|a| lower(b) == Some(a))
+    }
+
     /// The result's directory, in which the runtime lays its two trees.
     pub(crate) fn beside(&self) -> &Path {
         self.result.parent().unwrap_or(Path::new("/"))
@@ -303,6 +376,38 @@ impl Request {
             .join(name)
             .join(format!("{}.md", self.id))
     }
+}
+
+/// Whether `dir`, which a lookup did not find, does not stand yet: its first component that does
+/// not resolve is no entry at all, no link followed, and no `..` stands behind it.
+fn absent(dir: &Path) -> bool {
+    let parts: Vec<Component> = dir.components().collect();
+    let mut at = PathBuf::new();
+    for (n, part) in parts.iter().enumerate() {
+        at.push(part);
+        if fs::metadata(&at).is_err() {
+            let none =
+                fs::symlink_metadata(&at).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+            return none && !parts[n..].contains(&Component::ParentDir);
+        }
+    }
+    false
+}
+
+/// Whether directory `dir` folds case: its attribute `FS_CASEFOLD_FL` (`0x4000_0000` in the
+/// kernel's `linux/fs.h`, unnamed in `rustix`) by `FS_IOC_GETFLAGS`; where unsupported, no.
+fn folds(dir: &Path) -> io::Result<bool> {
+    match rustix::fs::ioctl_getflags(fs::File::open(dir)?) {
+        Ok(flags) => Ok(flags.bits() & 0x4000_0000 != 0),
+        Err(e) if e == rustix::io::Errno::NOTTY || e == rustix::io::Errno::OPNOTSUPP => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The refusal of a text above [`MAX_TEXT_BYTES`], by the field `text`, with the size `found`.
+fn too_long(found: impl std::fmt::Display) -> FormatError {
+    let problem = format!("expected at most {MAX_TEXT_BYTES} bytes, found {found}");
+    refuse("text", problem)
 }
 
 /// `resolved` canonicalizes the longest prefix for which `canonicalize` succeeds, then appends

@@ -40,12 +40,13 @@ const USAGE: &str = "usage:
   factory-runtime record --request <id> --out <file>
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names. Each
 command of the worker is split into words at blank space and started with no shell. The applier
-runs once for a request and the verifier up to 3 times, each run for up to 60 seconds; the
-worker kills the process group of a run that reaches its 60 seconds. On SIGTERM or SIGINT the
-worker takes no new task, waits for its running activities and ends at status 0. `transfer`
-ends at 0 where the record took the next version and its holder, at 1 where the update refused
-it, and at 3 with no connection or no outcome in 15 seconds. `record` writes the update's record as a
-worker returns it, and waits up to 15 seconds for one. The worker reads the holders file once,
+runs once for each application and up to 3 times for each install of a version, and the
+verifier up to 3 times, each run for up to 60 seconds; the worker kills the process group of a
+run that reaches its 60 seconds. On SIGTERM or SIGINT the worker takes no new task, waits for its
+running activities and ends at status 0. `transfer` ends at 0 where the record took the next
+version and its holder, at 1 where the update refused it, and at 3 with no connection or no outcome in 15
+seconds. `record` writes the update's record as a worker returns it, and waits up to 15 seconds
+for one. The worker reads the holders file once,
 at its start, and resolves from it the address of a request that names no owner and successor.";
 
 #[tokio::main]
@@ -290,6 +291,8 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
 /// the update refused its request or its record's answer is above the workflow's `READ_OUT_CAP`,
 /// it ends above status 0 and writes nothing. The server's message of an invalid argument, the
 /// handler's refusal where the query failed, is printed as it stands.
+/// Where the record carries no request that reads, or `Request::is_result` tells `out` as that
+/// request's result, which the reply lays once, it ends at status 1 ahead of any staging.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let name = out.file_name().ok_or("the --out path names no file")?;
     let client = connect().await?;
@@ -306,7 +309,17 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
             }
             _ => format!("no record of request {id}: {e}"),
         })?;
-    replace(out, name, &text).map(|()| ExitCode::SUCCESS)
+    let request = factory_runtime::update::record::request_of(&text)
+        .map_err(|e| format!("the record of request {id} carries no request that reads: {e}"))?;
+    let named = request.is_result(out);
+    if named.map_err(|e| format!("{}: not compared with the result: {e}", out.display()))? {
+        return Err(format!(
+            "{}: --out names the result of request {id}; no record was written; \
+             choose a separate output file",
+            out.display()
+        ));
+    }
+    replace(out, name, request.result(), &text).map(|()| ExitCode::SUCCESS)
 }
 
 /// How many lookups [`replace`] makes of `out`, where an entry comes to stand behind each.
@@ -320,10 +333,10 @@ const TRIES: usize = 3;
 /// Where a file stands at `out`, or a link to one, the new file is created owner-only and given
 /// that file's access bits ahead of the write, by [`carry`], and a link is itself replaced; where
 /// nothing stands there, the caller's umask decides. An entry that is no regular file, such as a
-/// directory or a socket, is refused.
-fn replace(out: &Path, name: &OsStr, text: &str) -> Result<(), String> {
+/// directory or a socket, is refused. No staging name is the final name of `result`.
+fn replace(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<(), String> {
     for _ in 0..TRIES {
-        if publish(out, name, text)? {
+        if publish(out, name, result, text)? {
             return Ok(());
         }
     }
@@ -334,7 +347,7 @@ fn replace(out: &Path, name: &OsStr, text: &str) -> Result<(), String> {
 }
 
 /// One try of [`replace`]: `false` where an entry came to stand at `out` behind its lookup.
-fn publish(out: &Path, name: &OsStr, text: &str) -> Result<bool, String> {
+fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, String> {
     let kept = match fs::metadata(out) {
         Ok(meta) if meta.is_file() => Some(meta),
         Ok(_) => return Err(format!("{}: no regular file", out.display())),
@@ -345,6 +358,7 @@ fn publish(out: &Path, name: &OsStr, text: &str) -> Result<bool, String> {
         .find_map(|n: u64| {
             let mut staged = name.to_owned();
             staged.push(format!(".{}-{n}.tmp", std::process::id()));
+            (Some(staged.as_os_str()) != result.file_name()).then_some(())?;
             let staged = out.with_file_name(staged);
             let mut options = File::options();
             options.write(true).create_new(true);
@@ -436,9 +450,14 @@ mod tests {
     use std::cell::Cell;
 
     thread_local!(static RIVAL: Cell<Option<u32>> = const { Cell::new(None) });
+    thread_local!(static WATCHED: Cell<Option<std::path::PathBuf>> = const { Cell::new(None) });
 
     /// Lays another call's record at `out`, at the mode a test set for it, once.
+    /// Holds, once, that no entry stands at the path a test watches.
     pub(super) fn rival(out: &Path) {
+        if let Some(watched) = WATCHED.take() {
+            assert!(!watched.exists(), "{} stands", watched.display());
+        }
         if let Some(mode) = RIVAL.take() {
             fs::write(out, "another record\n").unwrap();
             fs::set_permissions(out, fs::Permissions::from_mode(mode)).unwrap();
@@ -461,7 +480,7 @@ mod tests {
         fs::remove_file(&out).unwrap();
         let found = [Some(0o400), Some(0o666), None].map(|mode| {
             RIVAL.set(mode);
-            replace(&out, OsStr::new("record.json"), "{}\n").unwrap();
+            replace(&out, OsStr::new("record.json"), Path::new(""), "{}\n").unwrap();
             let (meta, written) = (fs::metadata(&out).unwrap(), fs::read_to_string(&out));
             let count = fs::read_dir(&dir).unwrap().count();
             fs::remove_file(&out).unwrap();
@@ -473,6 +492,22 @@ mod tests {
             assert!(["{}\n", "another record\n"].contains(&written.as_str()));
             assert_eq!(count, 1, "no staging file stays");
         }
+    }
+
+    /// Where the result's final name is the first staging name, no file stands at it while the
+    /// record is linked at `out`, nor while it is renamed over the record that stands. Rejects a
+    /// staging name taken with no regard to the result's (the later review's finding on `publish`).
+    #[test]
+    fn replace_stages_no_file_at_the_result_s_name() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-skip-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let result = dir.join(format!("record.json.{}-0.tmp", std::process::id()));
+        let out = dir.join("record.json");
+        for _ in 0..2 {
+            WATCHED.set(Some(result.clone()));
+            replace(&out, OsStr::new("record.json"), &result, "{}\n").unwrap();
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Files that stand at the first two staging names, the process's own, stay as they were, and
@@ -493,7 +528,7 @@ mod tests {
         for name in &standing {
             fs::write(dir.join(name), "a file of another writer\n").unwrap();
         }
-        replace(&out, OsStr::new("record.json"), "{}\n").unwrap();
+        replace(&out, OsStr::new("record.json"), Path::new(""), "{}\n").unwrap();
         let kept: Vec<String> = standing
             .iter()
             .map(|name| fs::read_to_string(dir.join(name)).unwrap())
@@ -516,7 +551,7 @@ mod tests {
         let out = dir.join("record.json");
         fs::write(&out, "an earlier record\n").unwrap();
         fs::set_permissions(&out, fs::Permissions::from_mode(0o400)).unwrap();
-        replace(&out, OsStr::new("record.json"), "{}\n").unwrap();
+        replace(&out, OsStr::new("record.json"), Path::new(""), "{}\n").unwrap();
         let mode = fs::metadata(&out).unwrap().permissions().mode() & 0o7777;
         let written = fs::read_to_string(&out).unwrap();
         fs::remove_dir_all(&dir).unwrap();
@@ -535,12 +570,12 @@ mod tests {
         fs::write(&target, "an earlier record\n").unwrap();
         fs::set_permissions(&target, fs::Permissions::from_mode(0o400)).unwrap();
         std::os::unix::fs::symlink(&target, &out).unwrap();
-        replace(&out, OsStr::new("record.json"), "{}\n").unwrap();
+        replace(&out, OsStr::new("record.json"), Path::new(""), "{}\n").unwrap();
         let meta = fs::symlink_metadata(&out).unwrap();
         let kept = fs::read_to_string(&target).unwrap();
         let socket = dir.join("socket");
         let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        let refused = replace(&socket, OsStr::new("socket"), "{}\n");
+        let refused = replace(&socket, OsStr::new("socket"), Path::new(""), "{}\n");
         let stays = fs::symlink_metadata(&socket).unwrap().file_type();
         let count = fs::read_dir(&dir).unwrap().count();
         fs::remove_dir_all(&dir).unwrap();
@@ -563,7 +598,7 @@ mod tests {
         fs::write(&out, "an earlier record\n").unwrap();
         fs::set_permissions(&out, fs::Permissions::from_mode(0o1640)).unwrap();
         let group = fs::metadata(&out).unwrap().gid();
-        replace(&out, OsStr::new("record.json"), "{}\n").unwrap();
+        replace(&out, OsStr::new("record.json"), Path::new(""), "{}\n").unwrap();
         let meta = fs::metadata(&out).unwrap();
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!((meta.mode() & 0o7777, meta.gid()), (0o640, group));
