@@ -2225,6 +2225,82 @@ fn an_install_that_meets_an_application_behind_its_check_returns_behind_its_writ
     assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
 }
 
+/// A stand-in for an applier that reaches the lock ahead of a hold of its own: `flock` marks
+/// `$CAME` ahead of the real `flock`.
+const COME: &str = "#!/bin/sh
+: >\"$CAME\"
+exec \"$REAL_FLOCK\" \"$@\"
+";
+
+/// Group 3, a lock that outlasts a replacement: an application of request A is held at its
+/// rename of the dashboard until an application of request B under version 1 has reached the
+/// lock; A replaces the dashboard and ends, and B, behind its check and its store, is held at
+/// its own rename until the install of B's version 2 has reached the lock, and from there
+/// until that install has ended, or for the case's one made delay of 1 second where the lock
+/// keeps the install out. All three end at status 0, and the dashboard as the install's end
+/// finds it holds both lines: the install returned behind B's write. Rejects a lock of a file
+/// that an application replaces, such as the dashboard itself: B holds the lock of the file
+/// that was, the install takes the lock of the file that is and returns while B is held, and
+/// B's line is written behind it.
+#[test]
+fn an_install_that_meets_an_application_behind_a_replaced_dashboard_returns_behind_its_write() {
+    let (dir, a) = shipped_request();
+    let b = other_request(&dir, "dashboard-update-2");
+    let mark = |name: &str| dir.path().join(name);
+    let (held_a, came_b, held_b) = (mark("held-a"), mark("came-b"), mark("held-b"));
+    let (arrived, ended) = (mark("arrived"), mark("ended"));
+    let bound = bound(5);
+    let (real_mv, real_flock) = (on_path("mv"), on_path("flock"));
+    let reals = [
+        ("REAL_MV", real_mv.as_path()),
+        ("REAL_FLOCK", &real_flock),
+        ("BOUND", Path::new(&bound)),
+    ];
+    // A goes on once B has come: its hold's two marks are B's one.
+    let marks = [
+        ("HELD", held_a.as_path()),
+        ("ARRIVED", &came_b),
+        ("ENDED", &came_b),
+    ];
+    let vars = [&marks[..], &reals[..]].concat();
+    let first = standing_in(&dir, "a-bin", &[("mv", HOLD_RENAME)], &vars);
+    let marks = [
+        ("CAME", came_b.as_path()),
+        ("HELD", &held_b),
+        ("ARRIVED", &arrived),
+        ("ENDED", &ended),
+    ];
+    let vars = [&marks[..], &reals[..]].concat();
+    let stand_ins = [("flock", COME), ("mv", HOLD_RENAME)];
+    let former = standing_in(&dir, "b-bin", &stand_ins, &vars);
+    let vars = [&[("ARRIVED", arrived.as_path())], &reals[..]].concat();
+    let install = standing_in(&dir, "install-bin", &[("flock", ARRIVE)], &vars);
+
+    let (instruction, stage) = (applier_instruction(&a, 1), dir.path().join("a"));
+    let replacing = std::thread::spawn(move || run(&first, &instruction, &stage));
+    wait_for(&held_a);
+    let (instruction, stage) = (applier_instruction(&b, 1), dir.path().join("b"));
+    let applying = std::thread::spawn(move || run(&former, &instruction, &stage));
+    wait_for(&held_b);
+    let (instruction, stage) = (install_instruction(&b, 2), dir.path().join("install"));
+    let target = dir.path().join("dashboard/dashboard.md");
+    let installing = std::thread::spawn(move || {
+        let ran = run(&install, &instruction, &stage);
+        let found = fs::read_to_string(target).expect("read the target");
+        fs::write(ended, "").expect("mark the install's end");
+        (ran, found)
+    });
+    for applier in [replacing, applying] {
+        let ran = applier.join().expect("an applier returns");
+        ran.expect("each application passes");
+    }
+    let (ran, found) = installing.join().expect("the install returns");
+    ran.expect("the install passes");
+    let both = format!("{DASHBOARD}{LINE}\n{}\n", line_of(b.id()));
+    assert_eq!(found, both);
+    assert_eq!(stored(&dir, b.id()).as_deref(), Some("2\n"));
+}
+
 /// A command that runs past the run's limit is stopped with the descendants of its process
 /// group, and the run returns at the limit. Rejects a runner that waits for the command with no
 /// bound, and one that stops the command alone and leaves a descendant running.
