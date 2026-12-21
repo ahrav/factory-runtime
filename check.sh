@@ -347,12 +347,9 @@ if [ -n "$earlier" ]; then
     if [ "$(cat -- "$replay/id" 2>/dev/null)" = "$earlier" ] && [ -f "$program" ]; then
         step "the earlier build of $earlier is kept"
     else
-        # The id goes first and comes last, so it names a commit only beside a build of that
-        # commit's tree that ended whole. The package's own artifacts go too: a tree laid from a
-        # commit keeps the commit's times, which can be older than another commit's artifacts,
-        # and cargo would keep those. Both cargo calls name the build directory, so that a
-        # caller's build-dir template puts the two in one. Where the package gains a crate by a
-        # local path, name it in the clean below by a second --package.
+        # $replay/id identifies the archived commit after its build succeeds. tar -m gives the
+        # laid files the extraction time, because archived commit times can predate the target's
+        # artifacts.
         rm -f -- "$replay/id"
         rm -rf -- "$replay/tree"
         rm -f -- "$program"
@@ -360,7 +357,7 @@ if [ -n "$earlier" ]; then
             "$repo/Cargo.toml" --target-dir "$replay/target" --package factory-runtime
         mkdir -- "$replay/tree"
         run git archive --format=tar --output="$replay/tree.tar" "$earlier"
-        run tar -xf "$replay/tree.tar" -C "$replay/tree"
+        run tar -xmf "$replay/tree.tar" -C "$replay/tree"
         rm -f -- "$replay/tree.tar"
         CARGO_BUILD_BUILD_DIR=$replay/target run cargo build --locked --manifest-path \
             "$replay/tree/Cargo.toml" --target-dir "$replay/target" --bin factory-runtime &&
