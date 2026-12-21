@@ -475,8 +475,8 @@ fn stage_directory(request: &Request, stage: &str) -> Result<PathBuf, ActivityEr
 /// file and its directory are synced before `Ok(())`. The layings of one name take turns under a
 /// lock of its directory, so a late laying of a lower version that read a lower one cannot
 /// rename its file over a later version's. The directory of `path` must stand. The file this
-/// call creates, at `path` or in the place of a lower version's, is created at the mode that
-/// `mode` gives once the laying holds its turn.
+/// call creates is created at the mode that `mode` gives once the laying holds its turn, and one
+/// in the place of a lower version's at the bits that both it and that file hold.
 fn lay(
     path: &Path,
     own: &dyn Fn(u64) -> String,
@@ -975,6 +975,64 @@ mod tests {
             assert!(matches!(refused, FormatError::Stands { .. }), "{refused:?}");
             assert_eq!(standing, kept);
         }
+    }
+
+    /// The output of this test binary run again for the case `name` alone, in a child at
+    /// `umask`, with `dir` in the variable `FACTORY_RUNTIME_CHILD`: a case that sets a umask sets
+    /// it there, never in the process the other cases share.
+    fn in_child(name: &str, umask: &str, dir: &Path) -> std::process::Output {
+        std::process::Command::new("sh")
+            .args(["-c", &format!(r#"umask {umask} && exec "$@""#), "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("workflow::activities::tests::{name}")])
+            .env("FACTORY_RUNTIME_CHILD", dir)
+            .output()
+            .unwrap()
+    }
+
+    /// A laying that replaces a lower version's instruction gives the new one the bits that
+    /// both the standing instruction and the handed mode hold, at umask 022 in a child, each row
+    /// by hand (issue #124, decision 6): 600 under 644 is 600, which fails where the handed mode
+    /// alone counts; 644 under 600 is 600, which rejects a repair that carries the standing
+    /// file's mode over; and the crossed 640 under 604 is 600, which rejects the smaller of the
+    /// two numbers, 604. Each row holds the higher version's bytes at the path as well, so a
+    /// standing file left as it was is no replacement.
+    #[test]
+    fn a_replaced_instruction_takes_the_bits_the_standing_one_and_the_handed_mode_both_hold() {
+        use std::os::unix::fs::PermissionsExt;
+        let rows = [(0o600, 0o644, 0o600), (0o644, 0o600, 0o600), (0o640, 0o604, 0o600)];
+        if let Some(dir) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
+            let request = request_in(Path::new(&dir), "result.json");
+            let own = |version| assignment_instruction(&request, "ada", version);
+            let path = request.instruction("ada");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let found: Vec<String> = rows
+                .iter()
+                .map(|&(standing, handed, _)| {
+                    fs::write(&path, own(1)).unwrap();
+                    fs::set_permissions(&path, fs::Permissions::from_mode(standing)).unwrap();
+                    super::lay(&path, &own, 2, &|| handed).unwrap();
+                    let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+                    let laid = fs::read_to_string(&path).unwrap() == own(2);
+                    fs::remove_file(&path).unwrap();
+                    format!("{standing:o} under {handed:o}: {mode:o}, version 2: {laid}")
+                })
+                .collect();
+            fs::write(Path::new(&dir).join("found"), found.join("\n")).unwrap();
+            return;
+        }
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-replaced-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let name = "a_replaced_instruction_takes_the_bits_the_standing_one_and_the_handed_mode_both_hold";
+        let child = in_child(name, "022", &dir);
+        let found = fs::read_to_string(dir.join("found"));
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(child.status.success(), "{child:?}");
+        let expected = rows.map(|(standing, handed, mode)| {
+            format!("{standing:o} under {handed:o}: {mode:o}, version 2: true")
+        });
+        assert_eq!(found.unwrap(), expected.join("\n"));
     }
 
     /// The layings of one name take turns: while another holds the lock of the instruction's

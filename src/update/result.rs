@@ -6,7 +6,7 @@ use super::record::Ended;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -385,10 +385,18 @@ pub(crate) fn publish_once(
     publish(&staged, path, same)
 }
 
-/// Puts `text` at `path` in the place of the entry that stands there: staged and synced beside
-/// `path`, renamed into place, and the directory synced before `Ok`. The staging file's create
-/// call takes `mode` as [`publish_once`]'s does, and the rename keeps it.
+/// Puts `text` at `path` in the place of the regular file that stands there: staged and synced
+/// beside `path`, renamed into place, and the directory synced before `Ok`. The staging file's
+/// create call takes the bits that both `mode` and the standing file's access bits hold, and
+/// `mode` where nothing stands, and the rename keeps them. Another entry at `path` is refused,
+/// and a failed lookup other than `NotFound` is reported, each ahead of staging.
 pub(crate) fn replace(path: &Path, text: &str, mode: u32) -> Result<(), FormatError> {
+    let mode = match fs::symlink_metadata(path) {
+        Ok(standing) if standing.is_file() => standing.mode() & mode,
+        Ok(_) => return Err(FormatError::stands(path)),
+        Err(error) if error.kind() == ErrorKind::NotFound => mode,
+        Err(error) => return Err(FormatError::io(path, error)),
+    };
     let staged = stage(path, text, mode)?;
     if let Err(error) = fs::rename(&staged, path) {
         let _ = fs::remove_file(&staged);
