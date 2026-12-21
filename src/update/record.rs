@@ -378,7 +378,8 @@ impl Record {
 
     /// The record whose read-out is `text`, else a refusal (the parent's D3). It takes each entry
     /// in by the shape that writes it out, and rebuilds what the read-out leaves out from the
-    /// read-out's own fields: the open stage from `state`, `holder` and `open`, the name whose
+    /// read-out's own fields: the open stage from `state` and the entries (the answer that
+    /// counted, the last action, and the instruction that stands for the holder), the name whose
     /// answer counted from `answers`, and the result from the answer and the last verification.
     /// It checks no derived field by itself: the record it builds must read out equal to `text`
     /// byte for byte, else `text` is refused with the line and the member where the two first
@@ -406,7 +407,7 @@ impl Record {
             return Err(refuse("versions", "expected the acceptance's version"));
         }
         let open: Vec<Value> = listed(&mut fields, "open")?;
-        let instructions = listed(&mut fields, "instructions")?;
+        let instructions: Vec<Instruction> = listed(&mut fields, "instructions")?;
         let answers: Vec<Answer> = listed(&mut fields, "answers")?;
         let actions: Vec<Action> = listed(&mut fields, "actions")?;
         let written = fields.take::<Value>("result")?.is_some();
@@ -419,17 +420,18 @@ impl Record {
             .iter()
             .filter_map(|item| item["kind"].as_str())
             .collect();
-        // The stage's rebuild inverts `open` and `Record::opening`, and changes with them.
-        let opened = match state.as_str() {
-            "closed" => None,
-            _ if kinds.contains(&"apply") => Some(Opened::Application),
-            _ if kinds.contains(&"verify") => Some(Opened::Verification),
-            _ => Some(Opened::Assignment {
-                to: holder.clone(),
-                laid: !kinds.contains(&"lay"),
-            }),
-        };
         let counted = answers.iter().find(|a| a.verdict == "counted");
+        // The stage's rebuild reads the entries, and the comparison below holds `open` to it: an
+        // instruction stands for the holder once laid, and a counted answer opened an action.
+        let opened = match (state.as_str(), counted, actions.last()) {
+            ("closed", ..) => None,
+            (_, None, _) => Some(Opened::Assignment {
+                laid: instructions.iter().any(|laid| laid.to == holder),
+                to: holder.clone(),
+            }),
+            (_, Some(_), Some(action)) if action.kind == "verify" => Some(Opened::Verification),
+            (_, Some(_), _) => Some(Opened::Application),
+        };
         let mut ends: Vec<(Stage, SystemTime)> = counted
             .map(|answer| (Stage::Assignment, answer.at.0))
             .into_iter()

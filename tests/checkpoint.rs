@@ -638,10 +638,16 @@ fn a_pending_reply_and_a_spent_one_are_each_read_in_as_what_they_are() {
 /// Group 1: a text that no record reads out as is refused, with the field where it differs:
 /// `closed` over an open stage, an `authority_version` that no entry of `versions` gives, the
 /// awaited answer taken out of `open`, an unknown field, and a time with an offset in place of
-/// `Z`. Rejects a read-in that takes `state`, `authority_version` or `open` on trust.
+/// `Z`; and an awaited answer with no instruction to the holder, or beside an answer that counted.
+/// Rejects a read-in that takes `state`, `authority_version`, `open` or the stage on trust.
 #[test]
 fn a_text_that_no_record_reads_out_as_is_refused() {
+    let unlaid_awaited =
+        awaiting().replace(&format!(",\n{}", list("instructions", &[ADA_LAID])), "");
+    let counted_awaited = awaiting().replace("\n}\n", &format!(",\n{ADA_COUNTED}\n}}\n"));
     let cases = [
+        (unlaid_awaited, "open"),
+        (counted_awaited, "open"),
         (applying().replace("\"held\"", "\"closed\""), "open"),
         (
             awaiting().replace("\"authority_version\": 1", "\"authority_version\": 2"),
