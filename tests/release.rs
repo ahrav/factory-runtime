@@ -374,8 +374,13 @@ fn first_version(text: &str) -> Option<&str> {
 /// are not ASCII alphanumeric, so an id in a link or in rev syntax counts, and one in upper case
 /// is read and fails a row's lower-case id.
 fn first_commit(text: &str) -> Option<&str> {
+    commits(text).next()
+}
+
+/// `commits` reads each run of 40 hex digits in `text`, in order, as `first_commit` reads one.
+fn commits(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_ascii_alphanumeric())
-        .find(|piece| piece.len() == 40 && piece.bytes().all(|b| b.is_ascii_hexdigit()))
+        .filter(|piece| piece.len() == 40 && piece.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// `private_paths` returns the absolute paths among the words of `text` with a slash-delimited
@@ -580,29 +585,82 @@ fn evidence_faults(tree: &Path) -> Vec<String> {
 }
 
 /// Each path under `release/evidence` ending in `.md` that `docs/ADOPTION.md` names is a record
-/// that a row of its directory's table names, so the document names no record that has left.
+/// that a row of its directory's table names, so the document names no record that has left; and
+/// each full commit id on a line that names a record is the commit of that record's row.
 #[test]
 fn each_record_the_document_of_uses_names_is_one_a_table_names() {
     let tree = tree();
     let text = fs::read_to_string(tree.join(ADOPTION)).expect("docs/ADOPTION.md reads");
-    let named: Vec<String> = evidence(&tree)
+    let rows: Vec<(String, String)> = evidence(&tree)
         .into_iter()
         .filter(|(_, is_dir)| *is_dir)
         .flat_map(|(dir, _)| {
             let at = format!("{EVIDENCE}/{dir}");
             let rows = table(&tree, &at).unwrap_or_default();
             rows.into_iter()
-                .filter_map(|cells| cells.get(4).map(|record| format!("{at}/{record}")))
+                .filter_map(|cells| Some((format!("{at}/{}", cells.get(4)?), cells[2].clone())))
                 .collect::<Vec<_>>()
         })
         .collect();
-    let unnamed: Vec<&str> = record_paths(&text)
-        .into_iter()
-        .filter(|path| !named.iter().any(|record| record == path))
-        .collect();
+    let faults = document_faults(&text, &rows);
     assert!(
-        unnamed.is_empty(),
-        "{ADOPTION} names records that no row of a table under {EVIDENCE} names: {unnamed:?}"
+        faults.is_empty(),
+        "{ADOPTION} breaks the rules of the records it names:\n{}",
+        faults.join("\n")
+    );
+}
+
+/// The faults of `text`, a document that names records, against `rows`, each a record's path
+/// with its row's commit: a record that no row names, and on a line that names a record, a full
+/// commit id other than that record's row's.
+fn document_faults(text: &str, rows: &[(String, String)]) -> Vec<String> {
+    let mut faults = Vec::new();
+    for line in text.lines() {
+        for path in record_paths(line) {
+            let Some((_, commit)) = rows.iter().find(|(record, _)| record == path) else {
+                faults.push(format!(
+                    "{path}: no row of a table under {EVIDENCE} names it"
+                ));
+                continue;
+            };
+            for other in commits(line).filter(|id| *id != commit.as_str()) {
+                faults.push(format!(
+                    "{path}: the line names {other}, where its table's row names {commit}"
+                ));
+            }
+        }
+    }
+    faults
+}
+
+/// A line that names a record with its row's commit or with no commit passes; one that names it
+/// with another full commit id fails by the record and both ids.
+#[test]
+fn the_document_of_uses_names_each_record_with_the_commit_of_its_row() {
+    let checks = "release/evidence/v0.1.0/checks.md";
+    let rows = [(
+        checks.to_owned(),
+        "521b75be2114ac6b7b60acac5163492b9ddc075e".to_owned(),
+    )];
+    for text in [
+        "| local checks | `release/evidence/v0.1.0/checks.md`, from one run at \
+         521b75be2114ac6b7b60acac5163492b9ddc075e |",
+        "| A watch kept by hand | the timers | wider use | local checks, \
+         `release/evidence/v0.1.0/checks.md` |\n521b75be2114ac6b7b60acac5163492b9ddc075f",
+    ] {
+        assert_eq!(
+            document_faults(text, &rows),
+            Vec::<String>::new(),
+            "{text:?}"
+        );
+    }
+    let text = "| local checks | `release/evidence/v0.1.0/checks.md`, from one run at \
+                521b75be2114ac6b7b60acac5163492b9ddc075f |";
+    assert_eq!(
+        document_faults(text, &rows),
+        ["release/evidence/v0.1.0/checks.md: the line names \
+             521b75be2114ac6b7b60acac5163492b9ddc075f, where its table's row names \
+             521b75be2114ac6b7b60acac5163492b9ddc075e"]
     );
 }
 
