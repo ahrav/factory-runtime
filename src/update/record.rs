@@ -310,8 +310,8 @@ pub struct Summary {
     /// The state of the duty's work; none where the record is closed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_state: Option<WorkState>,
-    /// Whether the duty may move: it is held, no answer counted and no task read its own
-    /// deadline.
+    /// Whether the duty may move: it is held, no answer counted in its present assignment and no
+    /// task read its own deadline.
     pub may_move: bool,
 }
 
@@ -613,11 +613,13 @@ impl Record {
     }
 
     /// The record's state as its read-out names it: `closed` once the result is fixed, else
-    /// `unassigned` while no one holds the duty, else `moving` while the install of the version
-    /// that stands has not returned, else `held`.
+    /// `closing` while the close installs its version and reads, else `unassigned` while no one
+    /// holds the duty, else `moving` while the install of the version that stands has not
+    /// returned, else `held`.
     fn state(&self) -> &'static str {
         match (&self.opened, &self.holder) {
             (None, _) => "closed",
+            (Some(Opened::Closing(_)), _) => "closing",
             (Some(_), None) => "unassigned",
             (Some(_), Some(_)) if self.moving() => "moving",
             (Some(_), Some(_)) => "held",
@@ -632,8 +634,9 @@ impl Record {
     /// Each kind of open item has its arm, so a kind added later builds only with its own.
     pub fn work_state(&self) -> Option<WorkState> {
         let word = |item: &Open| match item {
-            // An install is an action on the target.
+            // An install is an action on the target, a close's among them.
             Open::Install { .. } => Some(WorkState::Active),
+            // A close's read is a read as well.
             Open::Apply { .. } | Open::Verify { .. } => Some(WorkState::Active),
             Open::Lay { .. } | Open::Resolve => Some(WorkState::Queued),
             Open::Answer => Some(WorkState::Idle),
@@ -646,13 +649,15 @@ impl Record {
         open(self).iter().filter_map(word).min()
     }
 
-    /// Whether the duty may move: it is held, no answer counted and no task read its own
-    /// deadline. It is false while the duty is moving, until the install of its version returns,
-    /// and from the task that reads that deadline on, whoever holds the duty then. A duty that a
-    /// transfer took over an open application is assigned anew, so it may move again once it is
-    /// held, where no task read its deadline.
+    /// Whether the duty may move: it is held, no answer counted in its present assignment and no
+    /// task read its own deadline. It is false while the duty is moving, until the install of its
+    /// version returns, while it closes, and from the task that reads that deadline on, whoever
+    /// holds the duty then. A duty that a transfer took over an open application is assigned
+    /// anew, so it may move again once it is held, where no task read its deadline; the answer
+    /// that counted ahead of the transfer stays named for the result.
     pub fn may_move(&self) -> bool {
-        self.state() == "held" && self.answered_by.is_none() && !self.duty_read
+        let assigning = matches!(self.opened, Some(Opened::Assignment { .. }));
+        self.state() == "held" && assigning && !self.duty_read
     }
 
     /// The summary the duty tells the allocation, as its `number`th tell: the request's id and
