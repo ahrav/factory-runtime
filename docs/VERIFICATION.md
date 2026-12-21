@@ -348,6 +348,14 @@ target, no compare or store and no process's end: the events it names stand in t
 their order, with others between them, and no count of rows is read. Either one that holds
 another order fails the case as "order not held"; a gate not met fails it inside its bound.
 
+Three plain tests in the same file hold what the cases lean on, with no stack: the rule on
+schedule 1's history, on histories written by hand, each with the end it expects word for word
+(`a_read_dispatched_ahead_of_the_installs_return_is_no_order_held`); the bound of an answer of
+the engine, by an answer that never comes
+(`an_answer_of_the_engine_that_does_not_come_fails_at_the_deadline`); and the bound of a made
+applier's wait, by a wait whose condition never holds
+(`a_made_appliers_wait_ends_at_the_moment_the_case_wrote`).
+
 ### Assumptions
 
 - The task's time is the engine's, and no host clock enters a record: clock faults are outside.
@@ -367,14 +375,27 @@ another order fails the case as "order not held"; a gate not met fails it inside
 
 - The walk's own moments (the two due moments and the last nanosecond ahead of each), its
   transfers (one taken a walk, to three names, expecting version 1 or 2) and its attempts (three
-  a stage under a version).
+  a stage under a version); one event a task, with the driver's step behind a message. The walk
+  behind a fixed result starts from one course, a task at the request's deadline.
 - A duty from its first holding; `unassigned` is outside.
 
 ### What is not established
 
 - The target's side beyond schedule 1's one order.
 - A crash of the server or the database, and two live workers on one duty.
-- What no step of the walk or of a schedule reached.
+- What no step of the walk or of a schedule reached. Two such places are known. Outside a
+  close, neither walk delivers a reported end of a read that leaves the duty uncertain (a
+  failure with no finding, or a pass with none behind an application that did not return). One
+  course written by hand takes the two functions there
+  (`a_reads_reported_failure_that_closes_the_duty_stands_as_reported` in
+  `tests/transitions.rs`): three such reads behind an application of unknown end, the third
+  closing the duty ahead of the request's deadline, each stored as reported and each step held
+  by the model; no other order of such ends is run. And
+  a refusal of the model shows a wrong step only where a record takes one: the walk of the
+  correct record passes each refusal by, so each stands on its hand-written step and, for the
+  five the ticket names, on a broken function.
+- A record whose read-out reads the same: the read-out's `open` names no version and no entry
+  (statement 1), and it keeps a deadline to the millisecond ("Assumptions").
 - By the counts: a version superseded while it moves, the order of two events of one task, and
   which schedule was held ("The check" above says what one read-out shows of each).
 

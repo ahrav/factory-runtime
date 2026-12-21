@@ -2454,6 +2454,38 @@ fn causes(out: &Value) -> Vec<Value> {
     versions.iter().map(|v| v["cause"].clone()).collect()
 }
 
+/// Group 1, a place no walk delivers: behind an application of unknown end, three reads that
+/// failed with evidence and no finding spend the reads ahead of the request's deadline, and the
+/// third closes the duty. The record stores each read as its end reports it (D5), the third in
+/// the step that takes the close, and the model holds each step. Rejects a record that stores
+/// the read that causes the close as `unknown`, and a model that refuses the report there.
+#[test]
+fn a_reads_reported_failure_that_closes_the_duty_stands_as_reported() {
+    let lost = Event::Applied {
+        number: 1,
+        ended: Acted::Unknown(LOST.to_owned()),
+    };
+    let mut record = course(&[(lost, 1)]);
+    let mut model = model::Model::default();
+    for (number, seconds) in [(2, 2), (3, 3), (4, 4)] {
+        let event = verified(number, Read::Failed(Some(reading("failed", None))));
+        let before = read_out(&record);
+        record = record::task(record, vec![event.clone()], at(seconds));
+        let step = model.step((&before, None), (&event, at(seconds)), &read_out(&record));
+        step.unwrap_or_else(|broken| panic!("the read {number}: {broken}"));
+    }
+    let out = read_out(&record);
+    assert_eq!(out["state"], "closing", "{out}");
+    assert_eq!(causes(&out), [json!("accepted"), json!("close")], "{out}");
+    let third = &out["actions"][3];
+    let brought = json!(evidence("failed"));
+    assert_eq!(
+        (&third["kind"], &third["outcome"], &third["evidence"]),
+        (&json!("verify"), &json!("failed"), &brought),
+        "{out}"
+    );
+}
+
 /// Group 1: behind an application of unknown end that the next version's install fenced and a
 /// read found absent, a refusal of the latest application at the target fails the duty at
 /// `application` with the effect `unread` and no close: no read behind the latest application
