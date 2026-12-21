@@ -202,10 +202,13 @@ fn failed<T: Serialize + Send + Sync + 'static>(
     ActivityError::application(failure)
 }
 
-/// A failure of the request's file or of a publication: a refusal by the format's rules, and an
-/// entry that stands at a publication's name, end at once; a system error is tried again.
+/// Format-rule refusals and occupied publication paths are terminal. The activity marks I/O
+/// errors other than `InvalidFilename` as retryable.
 fn classified(error: FormatError) -> ActivityError {
-    let again = matches!(error, FormatError::Io { .. });
+    let again = match &error {
+        FormatError::Io { source, .. } => source.kind() != std::io::ErrorKind::InvalidFilename,
+        _ => false,
+    };
     failed::<()>(error.to_string(), again, None)
 }
 
@@ -237,9 +240,10 @@ fn application(command: &[String], request: &Request) -> Result<PathBuf, Activit
 fn verification(command: &[String], request: &Request) -> Result<Reading, ActivityError> {
     let dir = stage_directory(request, VERIFY)?;
     let judged: Vec<PathBuf> = left(&dir)?
-        .into_iter()
-        .filter_map(|attempt| attempt.judged)
-        .collect();
+        .iter()
+        .filter_map(|attempt| attempt.judged().transpose())
+        .collect::<std::io::Result<_>>()
+        .map_err(|e| classified(FormatError::io(&dir, e)))?;
     if let Some(last) = judged.last().filter(|_| judged.len() >= JUDGED) {
         let stood = deepest_standing(request.beside());
         sync_evidence(last, &stood).map_err(classified)?;
@@ -728,6 +732,49 @@ mod tests {
         assert_eq!(ends, [true, true, true, true], "tried again, then passed");
     }
 
+    /// If the runner cannot read a judged run's `status` or `evidence.md`, the judged-run count
+    /// remains unknown. The runner returns a retryable error with an empty handoff and leaves
+    /// the verifier's start count unchanged.
+    #[test]
+    fn a_judged_run_that_cannot_be_read_holds_the_verifier_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let closed = |path: &Path| {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+            fs::File::open(path).is_err()
+        };
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-unread-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("probe"), "").unwrap();
+        if !closed(&dir.join("probe")) {
+            fs::remove_dir_all(&dir).unwrap();
+            eprintln!("mode 000 binds nothing here: case passed over");
+            return;
+        }
+        let mut ends = Vec::new();
+        for (n, unread) in ["status", "evidence.md"].into_iter().enumerate() {
+            let dir = dir.join(n.to_string());
+            fs::create_dir(&dir).unwrap();
+            let request = request_in(&dir, "result.json");
+            verification(&noted(&dir, 1), &request).expect_err("a no");
+            closed(&request.runs().join("verify/attempt-1").join(unread));
+            let held = verification(&noted(&dir, 0), &request).expect_err("an unread run");
+            ends.push((handed(held), starts(&dir)));
+        }
+        // When the failed applier's `evidence.md` is unreadable, `application` returns a
+        // non-retryable error with an empty handoff and leaves the applier's start count at 1.
+        let applied = dir.join("apply");
+        fs::create_dir(&applied).unwrap();
+        let request = request_in(&applied, "result.json");
+        application(&noted(&applied, 1), &request).expect_err("a failed applier");
+        closed(&request.runs().join("apply/attempt-1/evidence.md"));
+        let ended = application(&noted(&applied, 0), &request).expect_err("a log stands");
+        ends.push((handed(ended), starts(&applied)));
+        fs::remove_dir_all(&dir).unwrap();
+        let expected = [((true, false), 1), ((true, false), 1), ((false, false), 1)];
+        assert_eq!(ends, expected);
+    }
+
     /// A publication's two kinds of error and the reader's refusal: an entry that stands and a
     /// refused field end at once, a system error is tried again. Rejects an end that no retry
     /// cures tried again until its bound (issue 36's row C4).
@@ -746,6 +793,17 @@ mod tests {
         ];
         let tried: Vec<bool> = kinds.into_iter().map(|e| handed(classified(e)).0).collect();
         assert_eq!(tried, [false, false, true]);
+        // The test expects a 4096-byte path component to trigger a terminal `lay_instruction`
+        // error.
+        let dir = std::env::temp_dir().join(format!("factory-runtime-long-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, &format!("{}/result.json", "a".repeat(4096)));
+        let laid = lay_instruction(&request, "ada").expect_err("a name too long");
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            !handed(classified(laid)).0,
+            "a name too long is tried again"
+        );
     }
 
     /// A run that never started: a program that does not stand ends the application and the

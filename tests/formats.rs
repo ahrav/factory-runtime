@@ -726,10 +726,14 @@ fn a_result_through_a_directory_that_does_not_stand_is_refused() {
             &format!("\"{result}\""),
         ))
     };
+    let long = format!("{}/../result.json", "a".repeat(256));
+    let longest = format!("{}/../result.json", "a".repeat(4096));
     for result in [
         "sub/../result.json",
         "sub/../out/result.json",
         "out/sub/../../result.json",
+        &long,
+        &longest,
     ] {
         let refused = spelled(result).check_paths().expect_err(result);
         assert_refused(refused, "result", result);

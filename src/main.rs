@@ -170,21 +170,24 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
             Hold::Unread => return Err(no_hold(&request)),
         },
     };
-    let standing = standing
-        .or_else(|| {
-            let ran = runs.symlink_metadata().is_ok();
-            ran.then(|| {
-                let runs = runs.display();
-                format!("{runs}: the runs of this id stand beside the result")
-            })
-        })
-        .or_else(|| {
-            let laid = request.standing_instruction()?;
-            Some(format!(
-                "{}: an instruction of this id stands beside the result",
-                laid.display()
-            ))
-        });
+    let standing = match standing {
+        Some(refused) => Some(refused),
+        None => match runs.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Ok(_) => Some(format!(
+                "{}: the runs of this id stand beside the result",
+                runs.display()
+            )),
+            Err(e) => Some(format!("{}: {e}", runs.display())),
+        },
+    };
+    let standing = standing.or_else(|| {
+        let laid = request.standing_instruction()?;
+        Some(format!(
+            "{}: an instruction of this id stands beside the result",
+            laid.display()
+        ))
+    });
     if let Some(refused) = standing {
         let held = match connect().await {
             Ok(client) => held(&client, &request).await,
@@ -199,31 +202,16 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
     let wait = Duration::from_secs(request.deadline_seconds()) + REPLY_MARGIN;
     // The wait counts from the start of the update, as the request's deadline does.
     let limit = tokio::time::Instant::now() + wait;
-    let started = client
-        .start_workflow(DashboardUpdate::run, request.file().clone(), options)
-        .await;
-    let handle = match started {
-        Ok(handle) => handle,
-        Err(WorkflowStartError::AlreadyStarted { .. }) => {
+    let start = client.start_workflow(DashboardUpdate::run, request.file().clone(), options);
+    let handle = match tokio::time::timeout_at(limit, start).await {
+        Ok(Ok(handle)) => handle,
+        Ok(Err(WorkflowStartError::AlreadyStarted { .. })) => {
             let held = held(&client, &request).await;
             let refused = format!("request {id}: the namespace holds an update of this id");
             return Err(later(refused, held));
         }
-        Err(e) => {
-            // Where the server's answer did not come, the update may have started all the same.
-            let unanswered = [Code::Unavailable, Code::DeadlineExceeded, Code::Cancelled];
-            return Err(match e {
-                WorkflowStartError::Rpc(status) if unanswered.contains(&status.code()) => format!(
-                    "request {id}: no answer from the server to its start, so it may have \
-                     started: a later request of this file says how it stands"
-                ),
-                WorkflowStartError::Rpc(status) => format!(
-                    "request {id} did not start: the server refused it: {}",
-                    status.code().description()
-                ),
-                _ => format!("request {id} did not start: it could not be encoded for the server"),
-            });
-        }
+        Ok(Err(e)) => return Err(unstarted(id, Some(e))),
+        Err(_) => return Err(unstarted(id, None)),
     };
     let end = handle.get_result(WorkflowGetResultOptions::default());
     let end = tokio::time::timeout_at(limit, end).await.ok();
@@ -232,6 +220,33 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
 
 /// A working value: how long `request` waits for the update's end behind the request's deadline.
 const REPLY_MARGIN: Duration = Duration::from_secs(12);
+
+/// RPC codes outside `refused` leave the start outcome unknown: a transport or server fault can
+/// occur after the server accepts the start request. `None` is a start with no answer by the
+/// wait's limit.
+fn unstarted(id: &str, error: Option<WorkflowStartError>) -> String {
+    let refused = [
+        Code::InvalidArgument,
+        Code::NotFound,
+        Code::PermissionDenied,
+        Code::Unauthenticated,
+        Code::FailedPrecondition,
+        Code::Unimplemented,
+    ];
+    match error {
+        Some(WorkflowStartError::Rpc(status)) if refused.contains(&status.code()) => format!(
+            "request {id} did not start: the server refused it: {}",
+            status.code().description()
+        ),
+        Some(WorkflowStartError::PayloadConversion(_)) => {
+            format!("request {id} did not start: it could not be encoded for the server")
+        }
+        _ => format!(
+            "request {id}: no answer from the server to its start, so it may have started: a \
+             later request of this file says how it stands"
+        ),
+    }
+}
 
 /// The status of `request` where the update's outcome is not known yet.
 const NO_OUTCOME: u8 = 3;
@@ -293,15 +308,21 @@ enum Standing {
 }
 
 fn stands(request: &Request) -> Standing {
-    match UpdateResult::read(request.result()) {
-        Ok(result) if result.id == request.id() => Standing::Own(result),
-        Ok(result) => Standing::Other(result.id),
-        Err(FormatError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-            Standing::Nothing(match Hold::read(&request.hold()) {
+    let path = request.result();
+    match path.symlink_metadata() {
+        Ok(entry) if entry.is_file() => {}
+        Ok(_) => return Standing::Entry("is not a regular file".to_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Standing::Nothing(match Hold::read(&request.hold()) {
                 Hold::Of(holder) if holder != request.id() => Some(holder),
                 _ => None,
             })
         }
+        Err(e) => return Standing::Entry(format!("cannot be read: {e}")),
+    }
+    match UpdateResult::read(path) {
+        Ok(result) if result.id == request.id() => Standing::Own(result),
+        Ok(result) => Standing::Other(result.id),
         Err(FormatError::Io { source, .. }) => Standing::Entry(format!("cannot be read: {source}")),
         Err(_) => Standing::Entry("reads as no result".to_owned()),
     }
@@ -341,13 +362,17 @@ impl Standing {
 }
 
 /// How the server holds the update of the request's id: open, with where its result stands or
-/// will stand, or how it ended; `None` where the server holds none, gives no answer, or gives a
-/// status this build does not name.
+/// will stand, or how it ended; `None` where the server holds none, gives no answer within
+/// `REPLY_MARGIN`, or gives a status this build does not name.
 async fn held(client: &Client, request: &Request) -> Option<String> {
     let handle = client.get_workflow_handle::<DashboardUpdate>(request.id());
-    let described = handle.describe(WorkflowDescribeOptions::default()).await;
+    let described = handle.describe(WorkflowDescribeOptions::default());
+    let described = tokio::time::timeout(REPLY_MARGIN, described)
+        .await
+        .ok()?
+        .ok()?;
     let standing = stands(request);
-    Some(match open(described.ok()?.status())? {
+    Some(match open(described.status())? {
         true => format!(
             "the update of this id is open, and {}",
             standing.open(request)
@@ -584,6 +609,39 @@ mod tests {
     use std::cell::Cell;
     use temporalio_client::tonic;
 
+    /// A transport or server fault can occur after the server accepts the start request.
+    #[test]
+    fn a_start_whose_code_judges_no_request_may_have_started() {
+        let said = |status| unstarted("update-7", Some(WorkflowStartError::Rpc(status)));
+        let unknown = [
+            tonic::Status::unknown("the response ended with no status"),
+            tonic::Status::internal("the stream was reset"),
+            tonic::Status::aborted("aborted"),
+            tonic::Status::unavailable("the connection was reset"),
+        ];
+        for status in unknown {
+            let line = said(status);
+            assert!(line.contains("so it may have started"), "{line}");
+        }
+        let unanswered = unstarted("update-7", None);
+        assert!(
+            unanswered.contains("so it may have started"),
+            "{unanswered}"
+        );
+        let refusals = [
+            tonic::Status::invalid_argument("bad"),
+            tonic::Status::not_found("no namespace"),
+            tonic::Status::permission_denied("denied"),
+        ];
+        for status in refusals {
+            let line = said(status);
+            assert!(
+                line.contains("did not start: the server refused it"),
+                "{line}"
+            );
+        }
+    }
+
     /// `request` tells an end of the update from a failure to observe it. Behind an end it reads
     /// the result's path: no result there ends at 1, another request's result at 1 with that
     /// request's id, its own result at 0 or 1 by the outcome. Behind a transport error of the wait,
@@ -629,7 +687,34 @@ mod tests {
         let failed_workflow = report(&request, ended(), wait);
         result("update-7", "failed");
         let failed = report(&request, ended(), wait);
+        // `report` classifies `result.json` by its directory entry type even when the symlink
+        // points to the request's own completed result.
+        result("update-7", "completed");
+        fs::rename(dir.join("result.json"), dir.join("elsewhere.json")).unwrap();
+        std::os::unix::fs::symlink(dir.join("elsewhere.json"), dir.join("result.json")).unwrap();
+        let linked = report(&request, ended(), wait).expect_err("a link");
+        assert!(linked.contains("is not a regular file"), "{linked}");
+        // `report` rejects the FIFO at `result.json` even when no writer connects and leaves the
+        // FIFO in place.
+        fs::remove_file(dir.join("result.json")).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(dir.join("result.json"))
+            .status()
+            .unwrap();
+        assert!(made.success(), "mkfifo ended with {made}");
+        let (sent, got) = std::sync::mpsc::channel();
+        let reading = request.clone();
+        std::thread::spawn(move || sent.send(report(&reading, ended(), wait)));
+        let fifo = got.recv_timeout(Duration::from_secs(10));
+        let fifo = fifo.expect("report ends over a FIFO").expect_err("a FIFO");
+        let stays = fs::symlink_metadata(dir.join("result.json")).unwrap();
         fs::remove_dir_all(&dir).unwrap();
+        let entry = format!(
+            "the entry at {} is not a regular file",
+            dir.join("result.json").display()
+        );
+        assert!(fifo.contains(&entry), "{fifo}");
+        assert!(std::os::unix::fs::FileTypeExt::is_fifo(&stays.file_type()));
         assert!(
             nothing.contains("ended with no result: nothing stands at"),
             "{nothing}"

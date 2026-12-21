@@ -75,7 +75,12 @@ activity, and the engine tries each activity again with no count of attempts, 1 
 the first try and twice as long behind each later one, up to 30 seconds, until the deadline that
 bounds it: the owner's instruction until the duty's deadline; the successor's, the application
 and the verification until the request's; the reply, whose equal retry counts as written, with
-no bound. Tried again: a system error on the runtime's own files ahead of a command's start or
+no bound. The engine counts a deadline's timeout from the worker's completion of the task that
+schedules the activity: a few milliseconds behind the task's start, up to the workflow task's
+timeout of 10 seconds on a delayed worker, so an attempt can start that much behind the
+deadline. The deadline's timer ends the stage at its own moment; issue #29, the milestone's next
+pull request, adds the refusal at the target of an applier that starts behind a close once the
+close has installed its version. Tried again: a system error on the runtime's own files ahead of a command's start or
 inside a publication, a file that stands with its sync unconfirmed, a start refused for want of
 a resource, and a verifier that ended with no evidence, which did not judge: a verifier that
 hangs with no evidence is stopped at its 60 seconds and run again until the request's deadline. Ended at once, the
@@ -152,7 +157,9 @@ an earlier build started with an owner's or a successor's name of over 200 bytes
 on this build, whose reader refuses it; and a write ahead of an applier's start that hangs past
 its attempt's timeout of 70 seconds lets the engine start the next attempt, which finds no log
 and can start a second applier: each attempt starts at most one, and that case stays open. An
-applier that passed and whose completion did not reach the engine, as where a sync of its
+attempt blocked in a file call that never returns keeps its activity slot while the engine starts
+further attempts, and a worker whose 100 slots are held starts no activity until it is started
+again. An applier that passed and whose completion did not reach the engine, as where a sync of its
 evidence failed or its worker died behind its exit, fails the update at `application` over a
 target it changed, since the next attempt starts nothing over its log; reading the target ahead
 of a further application or a reply is issue #30's, and this limit stands until it lands. At a

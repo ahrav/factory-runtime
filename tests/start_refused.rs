@@ -14,24 +14,21 @@ use std::time::Duration;
 #[test]
 fn a_start_refused_for_want_of_a_resource_leaves_no_log() {
     let dir = std::env::temp_dir().join(format!("factory-runtime-nproc-{}", std::process::id()));
+    fs::create_dir(&dir).expect("make the case's directory, which stands nowhere yet");
     let stage = dir.join("stage");
+    let command = ["sh", "-c", "printf '# Ran\\n' >\"$2\"", "stage"];
     let held = getrlimit(Resource::Nproc);
     let lowered = Rlimit {
         current: Some(0),
         maximum: held.maximum,
     };
     setrlimit(Resource::Nproc, lowered).expect("lower the soft limit of processes");
-    let refused = update::run(&["true"], "# Nothing\n", &stage, Duration::from_secs(60));
+    let refused = update::run(&command, "# Nothing\n", &stage, Duration::from_secs(60));
     setrlimit(Resource::Nproc, held).expect("give the soft limit back");
     let attempt = stage.join("attempt-1");
     let (instruction, log) = (attempt.join("instruction.md"), attempt.join("output.log"));
     let laid = (instruction.is_file(), log.exists());
-    let later = update::run(
-        &["sh", "-c", "printf '# Ran\\n' >\"$2\"", "stage"],
-        "# Nothing\n",
-        &stage,
-        Duration::from_secs(60),
-    );
+    let later = update::run(&command, "# Nothing\n", &stage, Duration::from_secs(60));
     let ran = later.as_ref().ok().map(fs::read_to_string);
     fs::remove_dir_all(&dir).expect("remove the case's directory");
     if refused.is_ok() {
