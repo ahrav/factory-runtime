@@ -400,7 +400,7 @@ fn settle(standing: &File, path: &Path) -> Result<(), FormatError> {
     sync_directory(path)
 }
 
-/// Syncs the directory that holds `path`.
+/// Syncs the directory that holds `path`: a walk of one level.
 fn sync_directory(path: &Path) -> Result<(), FormatError> {
     let directory = path.parent().unwrap_or(Path::new("/"));
     sync(Durable::Directories {

@@ -14,7 +14,7 @@ mod runner;
 
 #[cfg(test)]
 pub(crate) use durable::recorder;
-pub(crate) use durable::{stood, sync, Durable};
+pub(crate) use durable::{deepest_standing, sync, Durable};
 pub use format::{rfc3339, FormatError};
 pub use instruction::{applier_instruction, assignment_instruction, verifier_instruction};
 pub use request::{Request, RequestFile};

@@ -234,7 +234,11 @@ fn the_verifier_reads_the_dashboard_behind_its_sync() {
     assert_eq!(read.status.code(), Some(1));
     assert_eq!(dashboard(&dir), DASHBOARD, "the stand-in took the line out");
     let text = fs::read_to_string(&read.evidence).expect("read the verifier's evidence");
-    assert!(text.ends_with("\n- found: absent\n"), "{text}");
+    // The SHA-256 of `DASHBOARD`, as `sha256sum` gave it for those bytes when this was written:
+    // the revision and the finding both come from the read behind the sync.
+    let revision = "8428633962ea5c6949e1ac166fed1d862aa8a35d0896ebc70cf999d7b2956509";
+    let items = format!("\n- revision: {revision}\n- found: absent\n");
+    assert!(text.ends_with(&items), "{text}");
 }
 
 #[test]

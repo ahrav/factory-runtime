@@ -47,10 +47,7 @@ copy=$(mktemp)
 # assignment.
 case $copy in /*) ;; *) copy=$PWD/$copy ;; esac
 trap 'rm -f "$copy"' EXIT
-if ! sync -- "$dashboard"; then
-    echo "verify.sh: the sync of the dashboard at $dashboard failed" >&2
-    exit 1
-fi
+sync -- "$dashboard"
 cat "$dashboard" >"$copy"
 revision=$(sha256sum <"$copy")
 revision=${revision%% *}

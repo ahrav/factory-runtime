@@ -1,5 +1,6 @@
 //! Groups 1 to 4 of the order of an update's syncs, on the recorder that stands in for the sync.
-//! Each list is worked by hand from the order the activities hold to: a stage syncs its
+//! Each list is worked by hand from the order that ticket 42 states ("The order" and "Above the
+//! result's directory"): a stage syncs its
 //! evidence, then each directory from its attempt's up to the result's, and on up to the
 //! deepest directory that stood where it created the result's; `assign` syncs each directory
 //! from `assignments` up to the result's ahead of the publication, and `reply` the levels above
@@ -95,19 +96,25 @@ fn writes_evidence(status: u8) -> Vec<String> {
     vec!["sh".into(), "-c".into(), script, "stage".into()]
 }
 
-/// The application's stage of `request`, run on `command` with the recorder failing call
-/// `fail`: the calls, and the message of the error with whether it carries details.
-fn stage(request: &Request, command: &[String], fail: Option<usize>) -> StageEnd {
+/// The stage `stage` of `request`, run on `command` with the recorder failing call `fail`: the
+/// calls, and the end.
+fn stage(request: &Request, stage: &str, command: &[String], fail: Option<usize>) -> StageEnd {
     recorder::start(fail, None);
-    let dir = request.runs().join(APPLY);
-    let ended = run_stage(command, "# Apply\n", &dir, request.beside(), identity);
+    let ended = run_stage(command, request, stage, "# Stage\n", identity);
     let calls = recorder::take();
     let ended = ended.map_err(|error| match error {
-        ActivityError::Application(failure) => (
-            failure.source_error().to_string(),
-            // Details the activity built read as no encoded payload, and absent ones as none.
-            !matches!(failure.details::<PathBuf>(), Ok(None)),
-        ),
+        ActivityError::Application(failure) => {
+            assert!(
+                !failure.is_non_retryable(),
+                "the stage's rule decides a further attempt"
+            );
+            Failed {
+                message: failure.source_error().to_string(),
+                // `details` reads the details the activity built as of no encoding, and reads
+                // absent details as none.
+                carries_evidence: !matches!(failure.details::<PathBuf>(), Ok(None)),
+            }
+        }
         other => panic!("expected an application failure, found {other:?}"),
     });
     StageEnd { calls, ended }
@@ -115,17 +122,39 @@ fn stage(request: &Request, command: &[String], fail: Option<usize>) -> StageEnd
 
 struct StageEnd {
     calls: Vec<Call>,
-    ended: Result<PathBuf, (String, bool)>,
+    ended: Result<PathBuf, Failed>,
 }
 
-/// The stage's list where the result's directory stands, and where the request names a result
-/// in `x/y`, which does not stand, beside the fixture, which does; with each, the list of the
-/// next attempt behind a failure at a directory, where the first attempt left every name standing
-/// but the next attempt's own.
-const STAGE_LISTS: [(&str, &[&str], &[&str]); 2] = [
-    (
-        "result.json",
-        &[
+/// A stage's failure: its message, and whether its details carry the evidence.
+#[derive(Debug)]
+struct Failed {
+    message: String,
+    carries_evidence: bool,
+}
+
+/// The lists of one stage's case, with `apply` standing for the stage's name.
+struct StageLists {
+    /// The request's result.
+    result: &'static str,
+    /// The first attempt's syncs.
+    first: &'static [&'static str],
+    /// The next attempt's syncs behind a failure at a directory, where the first attempt left
+    /// every name standing but the next attempt's own.
+    again: &'static [&'static str],
+}
+
+impl StageLists {
+    fn of(list: &[&str], stage: &str) -> Vec<String> {
+        list.iter().map(|path| path.replace(APPLY, stage)).collect()
+    }
+}
+
+/// A stage's lists where the result's directory stands, and where the request names a result
+/// in `x/y`, which does not stand, beside the fixture, which does.
+const STAGE_LISTS: [StageLists; 2] = [
+    StageLists {
+        result: "result.json",
+        first: &[
             "runs/update-7/apply/attempt-1/evidence.md",
             "runs/update-7/apply/attempt-1",
             "runs/update-7/apply",
@@ -133,7 +162,7 @@ const STAGE_LISTS: [(&str, &[&str], &[&str]); 2] = [
             "runs",
             ".",
         ],
-        &[
+        again: &[
             "runs/update-7/apply/attempt-2/evidence.md",
             "runs/update-7/apply/attempt-2",
             "runs/update-7/apply",
@@ -141,10 +170,10 @@ const STAGE_LISTS: [(&str, &[&str], &[&str]); 2] = [
             "runs",
             ".",
         ],
-    ),
-    (
-        "x/y/result.json",
-        &[
+    },
+    StageLists {
+        result: "x/y/result.json",
+        first: &[
             "x/y/runs/update-7/apply/attempt-1/evidence.md",
             "x/y/runs/update-7/apply/attempt-1",
             "x/y/runs/update-7/apply",
@@ -154,7 +183,7 @@ const STAGE_LISTS: [(&str, &[&str], &[&str]); 2] = [
             "x",
             ".",
         ],
-        &[
+        again: &[
             "x/y/runs/update-7/apply/attempt-2/evidence.md",
             "x/y/runs/update-7/apply/attempt-2",
             "x/y/runs/update-7/apply",
@@ -162,39 +191,45 @@ const STAGE_LISTS: [(&str, &[&str], &[&str]); 2] = [
             "x/y/runs",
             "x/y",
         ],
-    ),
+    },
 ];
 
-/// Group 1, critical: at the stage's return, on success and on a failure that carries the
-/// evidence, the evidence, the attempt's directory, the stage's, `runs/<id>`, `runs` and the
-/// result's directory stand synced, in that order; where the stage created the result's
-/// directory, each level above it up to the deepest that stood. A failure with no evidence syncs
-/// nothing. Rejects the syncs in the reply alone, and a walk that ends below the result's
-/// directory.
+/// Group 1, critical: at the return of each stage, `apply` and `verify`, on success and on a
+/// failure that carries the evidence, the evidence, the attempt's directory, the stage's,
+/// `runs/<id>`, `runs` and the result's directory stand synced, in that order; where the stage
+/// created the result's directory, each level above it up to the deepest that stood. A failure
+/// with no evidence syncs nothing. Rejects the syncs in the reply alone, and a walk that ends
+/// below the result's directory.
 #[test]
 fn a_stage_syncs_its_evidence_and_each_level_up_to_the_results_directory_ahead_of_its_end() {
-    for (result, list, _) in STAGE_LISTS {
-        for status in [0, 1] {
+    for lists in &STAGE_LISTS {
+        for (name, status) in [(APPLY, 0), (APPLY, 1), (VERIFY, 0), (VERIFY, 1)] {
             let fixture = Fixture::new("stage");
-            let request = fixture.request(result);
-            let end = stage(&request, &writes_evidence(status), None);
-            assert_eq!(fixture.paths(&end.calls), list, "{result}, status {status}");
+            let request = fixture.request(lists.result);
+            let end = stage(&request, name, &writes_evidence(status), None);
+            let case = format!("{}, {name}, status {status}", lists.result);
+            let first = StageLists::of(lists.first, name);
+            assert_eq!(fixture.paths(&end.calls), first, "{case}");
             match (status, end.ended) {
                 (0, Ok(evidence)) => assert!(evidence.ends_with("attempt-1/evidence.md")),
-                (1, Err((_, details))) => assert!(details, "the failure carries the evidence"),
-                (_, other) => panic!("{result}, status {status}: {other:?}"),
+                (1, Err(failed)) => assert!(failed.carries_evidence, "{case}"),
+                (_, other) => panic!("{case}: {other:?}"),
             }
         }
     }
     let fixture = Fixture::new("stage-none");
     let request = fixture.request("result.json");
     let script = "exit 1".to_owned();
-    let end = stage(&request, &["sh".into(), "-c".into(), script], None);
+    let end = stage(&request, APPLY, &["sh".into(), "-c".into(), script], None);
     assert!(
         end.calls.is_empty(),
         "a failure with no evidence syncs nothing"
     );
-    assert!(matches!(end.ended, Err((_, false))), "{:?}", end.ended);
+    assert!(
+        matches!(&end.ended, Err(failed) if !failed.carries_evidence),
+        "{:?}",
+        end.ended
+    );
 }
 
 /// Group 3, critical, for the stages: where call k fails, for each k of the list, on success and
@@ -209,23 +244,28 @@ fn a_stage_syncs_its_evidence_and_each_level_up_to_the_results_directory_ahead_o
 /// level above it, as the README states.
 #[test]
 fn a_failed_sync_fails_the_stage_and_its_next_attempt_syncs_every_level_again() {
-    for (result, list, second) in STAGE_LISTS {
-        for status in [0, 1] {
-            for k in 0..list.len() {
+    for lists in &STAGE_LISTS {
+        for (name, status) in [(APPLY, 0), (APPLY, 1), (VERIFY, 0), (VERIFY, 1)] {
+            let first = StageLists::of(lists.first, name);
+            for k in 0..first.len() {
                 let fixture = Fixture::new("stage-fail");
-                let request = fixture.request(result);
-                let end = stage(&request, &writes_evidence(status), Some(k));
-                let case = format!("{result}, status {status}, call {k}");
-                assert_eq!(fixture.paths(&end.calls), &list[..=k], "{case}");
+                let request = fixture.request(lists.result);
+                let end = stage(&request, name, &writes_evidence(status), Some(k));
+                let case = format!("{}, {name}, status {status}, call {k}", lists.result);
+                assert_eq!(fixture.paths(&end.calls), &first[..=k], "{case}");
                 let named = format!("{}: ", end.calls[k].path.display());
                 match end.ended {
-                    Err((message, false)) => assert!(message.starts_with(&named), "{case}"),
+                    Err(failed) if !failed.carries_evidence => {
+                        assert!(failed.message.starts_with(&named), "{case}")
+                    }
                     other => panic!("{case}: {other:?}"),
                 }
+                // Call 0 is the evidence's sync; group 4 starts behind a directory's.
                 if k == 0 {
                     continue;
                 }
-                let again = stage(&request, &writes_evidence(status), None);
+                let again = stage(&request, name, &writes_evidence(status), None);
+                let second = StageLists::of(lists.again, name);
                 assert_eq!(fixture.paths(&again.calls), second, "{case}, again");
             }
         }
@@ -242,18 +282,21 @@ fn completed() -> UpdateResult {
     }
 }
 
-/// One function and sequence of groups 2 to 4: the request's result, whether the function ran
-/// once ahead, so that its file stands with equal bytes, the call and the name it publishes,
-/// the list worked by hand with whether that name stood at each sync, and the list of a second
-/// call behind a failure ahead of the link and behind one at the link's sync, the last.
+/// One function and sequence of groups 2 to 4.
 struct Sequence {
     name: &'static str,
+    /// The request's result.
     result: &'static str,
-    ahead: bool,
+    /// Whether the function ran once ahead, so that its file stands with equal bytes.
+    equal_standing: bool,
     call: fn(&Request) -> Result<(), FormatError>,
+    /// The name the function publishes, which the recorder watches.
     published: fn(&Request) -> PathBuf,
+    /// The list worked by hand, with whether the published name stood at each sync.
     calls: &'static [(&'static str, bool)],
+    /// A second call's list behind a failure ahead of the link; empty where the file stood.
     again_unlinked: &'static [&'static str],
+    /// A second call's list behind a failure at the sync behind the link, the last.
     again_linked: &'static [&'static str],
 }
 
@@ -261,7 +304,7 @@ fn assign(request: &Request) -> Result<(), FormatError> {
     lay_instruction(request, "ada")
 }
 
-fn instruction(request: &Request) -> PathBuf {
+fn instruction_path(request: &Request) -> PathBuf {
     request.instruction("ada")
 }
 
@@ -269,7 +312,7 @@ fn reply(request: &Request) -> Result<(), FormatError> {
     write_result(request, &completed())
 }
 
-fn result(request: &Request) -> PathBuf {
+fn result_path(request: &Request) -> PathBuf {
     request.result().to_path_buf()
 }
 
@@ -285,13 +328,13 @@ const ASSIGN_EQUAL: [&str; 4] = [
     "assignments/ada/update-7.md",
     "assignments/ada",
 ];
-const ASSIGN_BELOW: [&str; 4] = [
+const ASSIGN_CREATED_AGAIN: [&str; 4] = [
     "x/y/assignments",
     "x/y",
     "x/y/assignments/ada/<staging>",
     "x/y/assignments/ada",
 ];
-const ASSIGN_BELOW_EQUAL: [&str; 4] = [
+const ASSIGN_CREATED_AGAIN_EQUAL: [&str; 4] = [
     "x/y/assignments",
     "x/y",
     "x/y/assignments/ada/update-7.md",
@@ -302,9 +345,9 @@ const SEQUENCES: [Sequence; 6] = [
     Sequence {
         name: "assign, fresh",
         result: "result.json",
-        ahead: false,
+        equal_standing: false,
         call: assign,
-        published: instruction,
+        published: instruction_path,
         calls: &[
             ("assignments", false),
             (".", false),
@@ -317,24 +360,24 @@ const SEQUENCES: [Sequence; 6] = [
     Sequence {
         name: "assign, the equal retry",
         result: "result.json",
-        ahead: true,
+        equal_standing: true,
         call: assign,
-        published: instruction,
+        published: instruction_path,
         calls: &[
             ("assignments", true),
             (".", true),
             ("assignments/ada/update-7.md", true),
             ("assignments/ada", true),
         ],
-        again_unlinked: &ASSIGN_EQUAL,
+        again_unlinked: &[],
         again_linked: &ASSIGN_EQUAL,
     },
     Sequence {
         name: "assign, the result's directory created",
         result: "x/y/result.json",
-        ahead: false,
+        equal_standing: false,
         call: assign,
-        published: instruction,
+        published: instruction_path,
         calls: &[
             ("x/y/assignments", false),
             ("x/y", false),
@@ -343,15 +386,15 @@ const SEQUENCES: [Sequence; 6] = [
             ("x/y/assignments/ada/<staging>", false),
             ("x/y/assignments/ada", true),
         ],
-        again_unlinked: &ASSIGN_BELOW,
-        again_linked: &ASSIGN_BELOW_EQUAL,
+        again_unlinked: &ASSIGN_CREATED_AGAIN,
+        again_linked: &ASSIGN_CREATED_AGAIN_EQUAL,
     },
     Sequence {
         name: "reply, fresh",
         result: "result.json",
-        ahead: false,
+        equal_standing: false,
         call: reply,
-        published: result,
+        published: result_path,
         calls: &[("<staging>", false), (".", true)],
         again_unlinked: &["<staging>", "."],
         again_linked: &["result.json", "."],
@@ -359,19 +402,19 @@ const SEQUENCES: [Sequence; 6] = [
     Sequence {
         name: "reply, the equal retry",
         result: "result.json",
-        ahead: true,
+        equal_standing: true,
         call: reply,
-        published: result,
+        published: result_path,
         calls: &[("result.json", true), (".", true)],
-        again_unlinked: &["result.json", "."],
+        again_unlinked: &[],
         again_linked: &["result.json", "."],
     },
     Sequence {
         name: "reply, the result's directory created",
         result: "x/y/result.json",
-        ahead: false,
+        equal_standing: false,
         call: reply,
-        published: result,
+        published: result_path,
         calls: &[
             ("x", false),
             (".", false),
@@ -383,12 +426,11 @@ const SEQUENCES: [Sequence; 6] = [
     },
 ];
 
-/// Runs `sequence` on a fixture of its own with the recorder failing call `fail`: the fixture,
-/// the request, the end and the calls.
+/// Runs `sequence` on a fixture of its own with the recorder failing call `fail`.
 fn sequence_run(sequence: &Sequence, fail: Option<usize>) -> SequenceEnd {
     let fixture = Fixture::new("sequence");
     let request = fixture.request(sequence.result);
-    if sequence.ahead {
+    if sequence.equal_standing {
         (sequence.call)(&request).unwrap();
     }
     let published = (sequence.published)(&request);
@@ -437,11 +479,11 @@ fn assign_and_reply_sync_each_name_ahead_of_the_publication_that_needs_it() {
     for sequence in &SEQUENCES {
         let end = sequence_run(sequence, None);
         assert!(end.ended.is_ok(), "{}: {:?}", sequence.name, end.ended);
-        let (paths, stood) = listed(sequence.calls);
+        let (paths, stood_at_each) = listed(sequence.calls);
         assert_eq!(end.fixture.paths(&end.calls), paths, "{}", sequence.name);
-        assert_eq!(stands(&end.calls), stood, "{}", sequence.name);
+        assert_eq!(stands(&end.calls), stood_at_each, "{}", sequence.name);
         let after = end.published.symlink_metadata().unwrap().ino();
-        if sequence.ahead {
+        if sequence.equal_standing {
             assert_eq!(end.before, Some(after), "{}: no new link", sequence.name);
         }
         assert_eq!(
@@ -477,22 +519,22 @@ fn a_failed_sync_fails_assign_and_reply_and_a_second_call_syncs_every_level_agai
                 Err(FormatError::Io { path, .. }) => assert_eq!(*path, end.calls[k].path, "{case}"),
                 other => panic!("{case}: {other:?}"),
             }
-            let stands = end
+            let after = end
                 .published
                 .symlink_metadata()
                 .ok()
                 .map(|entry| entry.ino());
-            if sequence.ahead {
-                assert_eq!(stands, end.before, "{case}: the file that stood stays");
+            if sequence.equal_standing {
+                assert_eq!(after, end.before, "{case}: the file that stood stays");
             } else {
-                assert_eq!(stands.is_some(), k == last, "{case}: the name stands");
+                assert_eq!(after.is_some(), k == last, "{case}: the name stands");
             }
             assert_eq!(staged(&end.published), 0, "{case}: no staging name stays");
             recorder::start(None, None);
             let again = (sequence.call)(&end.request);
             let calls = recorder::take();
             assert!(again.is_ok(), "{case}, again: {again:?}");
-            let second = if stands.is_some() {
+            let second = if after.is_some() {
                 sequence.again_linked
             } else {
                 sequence.again_unlinked

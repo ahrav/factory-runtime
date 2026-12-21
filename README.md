@@ -90,18 +90,20 @@ reachable behind a loss of power under the model.
 What is not held: no test cuts power, so the tests show the order of the calls, and the model is
 taken on trust for the host's file system and disk. A write that a loss of power cuts inside one
 call can leave part of its bytes; no end names such a file, since each end comes behind the sync
-that follows the write. A sync that fails fails its attempt with an error that names the path, and
-the attempt reports no end; it can leave its file visible, with its durability unconfirmed. The
+that follows the write. A sync that fails fails its attempt with an error that names the path,
+and that failure carries no path; it can leave its file visible, with its durability unconfirmed,
+and an equal retry that returns behind it is taken as kept by the model, though Linux does not
+promise it. The
 stage's own rule decides a further attempt: in a new attempt's directory for a stage, and by the
 equal retry for an instruction or the result. A reply whose attempts all fail ends the update with
 no reply that was acknowledged, and `request` ends above status 0; a result file may stand that no
 end reported. Where the runtime creates a directory at or above the result's, that directory's name
 is durable once an attempt that synced its level has ended with success. It stays open where the
-creating attempt failed or was killed ahead of that walk, and while a stage that created it has
-not reached its walk: a later attempt finds the directory standing and cannot tell, so the result
-can be unreachable behind a loss of power. A caller that needs the promise makes the result's
-directory ahead of the request; the name of a directory that stood ahead of the update is the
-caller's.
+creating attempt failed or was killed ahead of that walk or at a sync in it, and while a stage
+that created it has not reached its walk: a later attempt finds the directory standing and cannot
+tell, so the files below it, the result among them, can be unreachable behind a loss of power. A
+caller that needs the promise makes the result's directory ahead of the request; the name of a
+directory that stood ahead of the update is the caller's.
 
 The live step stays outstanding. A live update needs a dashboard of a running factory as its
 target, an applier and a verifier for that dashboard, and the adopting factory's grant of one live

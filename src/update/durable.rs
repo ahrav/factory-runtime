@@ -8,6 +8,7 @@
 
 use super::format::FormatError;
 use std::fs::File;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 /// What one call of [`sync`] makes durable.
@@ -19,45 +20,56 @@ pub(crate) enum Durable<'a> {
         handle: Option<&'a File>,
     },
     /// The names in each directory from `from` up to `upto`, both among them, in that order.
-    /// `from` lies at or below `upto`.
+    /// A `from` that does not lie at or below `upto`, as spelled, is refused with no sync.
     Directories { from: &'a Path, upto: &'a Path },
 }
 
 /// Syncs what `what` names, and stops at the first sync that fails with that sync's path.
 pub(crate) fn sync(what: Durable<'_>) -> Result<(), FormatError> {
     match what {
-        Durable::File { path, handle } => one(path, handle),
+        Durable::File { path, handle } => sync_one(path, handle),
         Durable::Directories { from, upto } => {
-            debug_assert!(from.starts_with(upto), "{from:?} outside {upto:?}");
+            if !from.starts_with(upto) {
+                let problem = format!("expected a directory at or below {}", upto.display());
+                let refused = io::Error::new(ErrorKind::InvalidInput, problem);
+                return Err(FormatError::io(from, refused));
+            }
             for dir in from.ancestors().take_while(|dir| dir.starts_with(upto)) {
-                one(dir, None)?;
+                sync_one(dir, None)?;
             }
             Ok(())
         }
     }
 }
 
-/// The deepest directory on the path to `dir`, `dir` among them, that stands now: an attempt
-/// notes it at its start, and syncs each level up to it, so that the name of each directory it
-/// creates on the way to `dir` is durable. The name of the directory noted is the caller's.
-pub(crate) fn stood(dir: &Path) -> PathBuf {
+/// The deepest directory on the path to `dir`, an absolute path, `dir` among them, that stands
+/// now: an attempt notes it at its start, and syncs each level up to it, so that the name of
+/// each directory it creates on the way to `dir` is durable. The name of the directory noted is
+/// the caller's.
+pub(crate) fn deepest_standing(dir: &Path) -> PathBuf {
     dir.ancestors()
         .find(|at| at.is_dir())
         .unwrap_or(Path::new("/"))
         .to_path_buf()
 }
 
-/// The runtime's one call of `sync_all`.
-fn one(path: &Path, handle: Option<&File>) -> Result<(), FormatError> {
-    #[cfg(test)]
-    if let Some(error) = recorder::note(path) {
-        return Err(FormatError::io(path, error));
-    }
+/// The runtime's one call of `sync_all`; in the crate's tests the recorder stands in for it.
+fn sync_one(path: &Path, handle: Option<&File>) -> Result<(), FormatError> {
+    let synced = |file: &File| {
+        #[cfg(test)]
+        if let Some(error) = recorder::note(path) {
+            return Err(error);
+        }
+        file.sync_all()
+    };
     match handle {
-        Some(file) => file.sync_all(),
-        None => File::open(path).and_then(|file| file.sync_all()),
+        Some(file) => synced(file),
+        None => File::open(path).and_then(|file| synced(&file)),
     }
-    .map_err(|error| FormatError::io(path, error))
+    .map_err(|error| {
+        let failed = io::Error::new(error.kind(), format!("the sync failed: {error}"));
+        FormatError::io(path, failed)
+    })
 }
 
 /// The stand-in for the sync in the crate's own tests: set by a test for its thread, it notes
@@ -70,7 +82,6 @@ pub(crate) mod recorder {
     use std::path::{Path, PathBuf};
 
     /// One call of the helper: the path it syncs, and whether the watched name stood at it.
-    #[derive(Clone, Debug, PartialEq, Eq)]
     pub(crate) struct Call {
         pub path: PathBuf,
         pub stands: bool,
