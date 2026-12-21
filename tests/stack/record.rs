@@ -133,8 +133,17 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
         (&"install".into(), &"completed".into())
     );
     assert_eq!(install["ended_at"], installed);
-    let file = case.path(&format!("runs/{id}/install/attempt-1/evidence.md"));
-    assert_eq!(install["evidence"], file.to_str().expect("a UTF-8 path"));
+    assert_eq!(
+        (&install["holder"], &install["version"]),
+        (&"lin".into(), &2.into())
+    );
+    let evidence = PathBuf::from(
+        install["evidence"]
+            .as_str()
+            .expect("the install's evidence"),
+    );
+    assert!(evidence.starts_with(case.path(&format!("runs/{id}/install"))));
+    assert!(evidence.is_file(), "{} does not stand", evidence.display());
     instruction(&case, &successor, ("ada", 1), id);
     instruction(&case, &successor, ("lin", 2), id);
     let awaited = serde_json::json!({ "kind": "answer", "name": "lin" });

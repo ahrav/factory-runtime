@@ -18,7 +18,8 @@
 # An instruction that names no request, target or version, a request id outside ASCII letters,
 # digits, - and _, a version that is no whole number of at most 18 digits, a target with no
 # dashboard.md, or an application over a dashboard.md that holds a NUL byte ends it at status 2
-# with no evidence. It calls no model and reaches no network. A marker immediately before a
+# with no evidence, and a stored version that is no whole number ends it at status 1. It calls
+# no model and reaches no network. A marker immediately before a
 # trailing carriage return matches the "(request <id>)" suffix.
 #
 # An append removes no line that another writer added. A kill between the store and the append
@@ -46,7 +47,7 @@ case $id in *[!A-Za-z0-9_-]*)
     exit 2
     ;;
 esac
-case $authority in '' | *[!0-9]* | ???????????????????*)
+case $authority in *[!0-9]* | ???????????????????*)
     echo "apply.sh: the version $authority is no whole number of at most 18 digits" >&2
     exit 2
     ;;
@@ -67,13 +68,13 @@ fi
 exec 9>>"$target/dashboard.lock"
 flock 9
 
-store=$target/$id.authority
+store_file=$target/$id.authority
 stored=0
-if [ -e "$store" ]; then
-    stored=$(cat "$store")
+if [ -e "$store_file" ]; then
+    stored=$(cat "$store_file")
 fi
 case $stored in '' | *[!0-9]* | ???????????????????*)
-    echo "apply.sh: the stored version at $store is no whole number: $stored" >&2
+    echo "apply.sh: the stored version at $store_file is no whole number: $stored" >&2
     exit 1
     ;;
 esac
@@ -83,11 +84,12 @@ if [ "$authority" -lt "$stored" ]; then
     exit 3
 fi
 if [ "$authority" -gt "$stored" ]; then
-    printf '%s\n' "$authority" >"$store.new"
-    sync "$store.new"
-    mv -f "$store.new" "$store"
+    # dd writes and syncs the new file through one descriptor, and ends above 0 where the sync
+    # fails.
+    printf '%s\n' "$authority" | dd of="$store_file.new" conv=fsync status=none
+    mv -f "$store_file.new" "$store_file"
 fi
-[ ! -e "$store" ] || sync "$store" "$target"
+[ ! -e "$store_file" ] || sync "$store_file" "$target"
 
 if [ -z "$change" ]; then
     printf '# Install\n\nThe target holds version %s for request %s.\n' "$authority" "$id" >"$evidence"

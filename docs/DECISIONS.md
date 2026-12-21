@@ -303,6 +303,18 @@ stage, and hands the duty on only where that task finds the assignment open,
 so an application that gives way to an assignment behind that deadline meets
 no handoff.
 
+Two departures stand until the next unit (U4), which reads the target behind
+an entry of unknown end and owns the close. A verification that a transfer
+finds open goes on under its own version while the duty is `moving`, a state
+the parent's table of the transfer leaves out, and its end closes the duty as
+before; D5 would end it `unknown` and ask a second answer and application for
+a change already read. And a result that fails at the assignment behind a
+transfer over an application names that stage and no `answered_by`, as the
+result's format asks today, where D6 would name the application and the
+holder whose answer counted last; the change can stand at the target behind
+such a result. An install or a verification left open at a close keeps its
+entry `open`, as an application does at the request's deadline.
+
 The example's applier keeps one file `<id>.authority` a request beside
 `dashboard.md` and takes `flock` of `dashboard.lock` beside them for its
 whole run: its look for the request's line and its append, which stood in two
@@ -315,7 +327,8 @@ beyond POSIX but stays behind a killed holder and holds every later applier
 out; and a rename of the stored file with no lock, which leaves the look and
 the append in two steps. `flock` of util-linux is the one program the example
 adds, and the kernel releases its lock once no process of the holder holds
-the file open.
+the file open. The new version is written and synced by `dd conv=fsync`
+through one descriptor.
 
 The walk of `tests/transitions.rs` now delivers each install's and each
 application's three ends by the runner's report, and reaches 11,897 records

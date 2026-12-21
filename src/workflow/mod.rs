@@ -24,8 +24,9 @@
 //! refuses it by value.
 //!
 //! The application has one attempt: an attempt that timed out can still be running, so a timeout
-//! or an applier failure fails the application. Laying an instruction, verifying and replying
-//! have three attempts each. An action that the record no longer names is left to run, and its
+//! or an applier failure fails the application. An install, laying an instruction, verifying and
+//! replying have three attempts each: an install that runs twice stores one version, and a
+//! refusal is not retried. An action that the record no longer names is left to run, and its
 //! end counts for nothing.
 
 mod activities;
@@ -61,7 +62,7 @@ pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
 
 /// A working value: how long one attempt of an activity may run.
 const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
-/// `assign`, `verify`, and `reply` share this attempt limit.
+/// `install`, `assign`, `verify`, and `reply` share this attempt limit.
 const ACTIVITY_ATTEMPTS: u32 = 3;
 const APPLY_ATTEMPTS: u32 = 1;
 
@@ -379,8 +380,8 @@ fn acted(ended: Result<PathBuf, ActivityExecutionError>) -> Acted {
     )
 }
 
-/// `reported` reads what the final attempt's application failure details carry: the evidence
-/// path, or what the verifier's evidence states.
+/// `reported` reads what the final attempt's application failure details carry: how an install
+/// or an application ended, or what the verifier's evidence states.
 fn reported<T: DeserializeOwned + 'static>(error: &ActivityExecutionError) -> Option<T> {
     match error.cause()? {
         IncomingError::Application(failure) => failure.details::<T>().ok().flatten(),

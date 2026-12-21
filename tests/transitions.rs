@@ -77,11 +77,6 @@ fn application() -> PathBuf {
     PathBuf::from("/updates/runs/walk-1/apply/attempt-1/evidence.md")
 }
 
-/// The evidence of an install or an application that the target refused.
-fn refusal() -> PathBuf {
-    PathBuf::from("/updates/runs/walk-1/install/attempt-1/evidence.md")
-}
-
 /// The record's read-out as JSON.
 fn read_out(record: &Record) -> Value {
     serde_json::from_str(&record.read_out()).expect("the read-out is one JSON object")
@@ -161,7 +156,7 @@ fn laid(name: &str, version: u64, ok: bool) -> Event {
 fn ends_of(action: &Open) -> Vec<Event> {
     let acted = [
         Acted::Completed(application()),
-        Acted::Refused(refusal()),
+        Acted::Refused(application()),
         Acted::Failed(None),
     ];
     match action {
@@ -276,12 +271,12 @@ fn deliveries_of(
     delivered
 }
 
-/// What D2 and D3 make of the events so far, read from the events alone.
+/// What D2 to D4 make of the events so far, read from the events alone.
 #[derive(Clone, Debug, PartialEq)]
 struct Rules {
     /// Each version's holder and cause, from version 1; the last one stands.
     versions: Vec<(String, &'static str)>,
-    /// A task at or behind the duty's deadline read it while the assignment was open.
+    /// A task at or behind the duty's deadline read it while a stage was open.
     duty_read: bool,
     /// The instruction of the present version stands.
     laid: bool,
@@ -562,7 +557,7 @@ fn hold(
         .map(|&(_, version, _)| version)
         .collect();
     if counted != applications.len() || !applications.is_sorted_by(|a, b| a < b) {
-        return Err("A3: two answers counted under one version");
+        return Err("A3: the answers counted are not one for each application, under its version");
     }
     let list = |field: &str, key: &str| -> Vec<Value> {
         let entries = out_after[field].as_array().cloned().unwrap_or_default();
@@ -880,11 +875,6 @@ fn lay(name: &str, version: u64) -> Open {
     }
 }
 
-/// The end of the install of `version` that `ended` says.
-fn installed(version: u64, ended: Acted) -> Event {
-    Event::Installed { version, ended }
-}
-
 /// Group 2: a task at or behind the duty's deadline hands the duty to the successor under
 /// version 2 ahead of its answers, with or without the timer's end among its events, and so at
 /// the first task too: the owner's answer counts for nothing, and the duty moves, with the
@@ -910,7 +900,11 @@ fn a_task_at_the_duty_deadline_hands_the_duty_on_ahead_of_its_answers_and_ends()
     }
     let moving = task(vec![Event::Due(Deadline::Duty), answer(SUCCESSOR)]);
     assert_eq!(moving.answered_by(), None);
-    let held = record::transition(moving, &installed(2, Acted::Completed(refusal())), at(21));
+    let installed = Event::Installed {
+        version: 2,
+        ended: Acted::Completed(application()),
+    };
+    let held = record::transition(moving, &installed, at(21));
     assert!(record::open(&held).contains(&lay(SUCCESSOR, 2)));
     let out = read_out(&held);
     assert_eq!(out["state"], "held");

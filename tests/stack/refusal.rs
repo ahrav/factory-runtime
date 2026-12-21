@@ -1,5 +1,6 @@
 //! The refusal at the target on the stack (the parent specification's D4): a former holder's late
-//! action behind a transfer, and expired authority behind the deadline's handoff. Each
+//! action behind a transfer, expired authority behind the deadline's handoff, and an install
+//! refused under the present version. Each
 //! expectation comes from D4 and from what a case reads at the target, in the version the target
 //! stores, in the evidence files and in the record.
 
@@ -23,24 +24,24 @@ impl Case {
 }
 
 /// The actions of a read-out as `(kind, version, outcome)`.
-fn actions(out: &Value) -> Vec<(String, u64, String)> {
-    let entries = out["actions"].as_array().cloned().unwrap_or_default();
-    let text = |entry: &Value, name: &str| entry[name].as_str().expect("a string").to_owned();
+fn actions(out: &Value) -> Vec<(&str, u64, &str)> {
+    fn text<'a>(entry: &'a Value, name: &str) -> &'a str {
+        entry[name].as_str().expect("a string")
+    }
+    let entries = out["actions"].as_array().map_or(&[][..], Vec::as_slice);
     (entries.iter())
         .map(|a| {
-            (
-                text(a, "kind"),
-                a["version"].as_u64().expect("a version"),
-                text(a, "outcome"),
-            )
+            let version = a["version"].as_u64().expect("a version");
+            (text(a, "kind"), version, text(a, "outcome"))
         })
         .collect()
 }
 
-fn owned(entries: &[(&str, u64, &str)]) -> Vec<(String, u64, String)> {
-    (entries.iter())
-        .map(|(kind, version, outcome)| (kind.to_string(), *version, outcome.to_string()))
-        .collect()
+/// When the file `path` was last written.
+fn written_at(path: &Path) -> SystemTime {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .expect("a file's time")
 }
 
 /// Group 4, a former holder's late action: the owner's answer under version 1 starts an
@@ -72,7 +73,7 @@ async fn a_former_holders_late_action_is_refused_at_the_target() {
         case.said("kai")
     );
     let moved = read_out(&case, id, |out| out["authority_version"] == 2, until).await;
-    assert_eq!(actions(&moved)[0], owned(&[("apply", 1, "unknown")])[0]);
+    assert_eq!(actions(&moved)[0], ("apply", 1, "unknown"));
 
     let instruction = case.instruction(id, "kai", until).await;
     assert!(instruction.contains("- authority: 2\n"), "{instruction}");
@@ -87,17 +88,17 @@ async fn a_former_holders_late_action_is_refused_at_the_target() {
     };
     let held = read_out(&case, id, |out| kai(out).is_some(), until).await;
     assert_eq!(held["state"], "held");
-    let returned = held["versions"][1]["installed_at"]
-        .as_str()
-        .expect("the install's return");
-    let instruction = kai(&held).expect("kai's instruction");
-    let instructed = instruction["at"].as_str().expect("the instruction's time");
-    assert!(
-        returned <= instructed,
-        "laid at {instructed}, installed at {returned}"
-    );
-    let taken = owned(&[("apply", 1, "unknown"), ("install", 2, "completed")]);
+    assert!(held["versions"][1]["installed_at"].is_string(), "{held}");
+    let taken = [("apply", 1, "unknown"), ("install", 2, "completed")];
     assert_eq!(actions(&held), taken);
+    let install = held["actions"][1]["evidence"]
+        .as_str()
+        .expect("the install's evidence");
+    let laid = case.path(&format!("assignments/kai/{id}.md"));
+    assert!(
+        written_at(&laid) >= written_at(Path::new(install)),
+        "laid ahead of the install"
+    );
 
     case.wait_for(&format!("{late}/evidence.md"), until).await;
     let evidence = fs::read_to_string(case.path(&format!("{late}/evidence.md"))).unwrap();
@@ -109,8 +110,6 @@ async fn a_former_holders_late_action_is_refused_at_the_target() {
         DASHBOARD,
         "the late action changed the target"
     );
-    let ended = read_out(&case, id, |_| true, until).await;
-    assert_eq!(actions(&ended), taken, "the late end counted");
 
     case.answer_as(id, "kai", 2, until).await;
     let status = request.wait(until).await;
@@ -121,7 +120,11 @@ async fn a_former_holders_late_action_is_refused_at_the_target() {
     assert_eq!(result.answered_by.as_deref(), Some("kai"));
     let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
     let completed = [("apply", 2, "completed"), ("verify", 2, "completed")];
-    assert_eq!(actions(&closed), [taken, owned(&completed)].concat());
+    assert_eq!(
+        actions(&closed),
+        [&taken[..], &completed].concat(),
+        "the late end counted"
+    );
     assert!(case
         .path(&format!("runs/{id}/apply/attempt-2/evidence.md"))
         .is_file());
@@ -146,4 +149,37 @@ pub(super) fn expired_authority_is_refused(case: &Case, id: &str) {
         other => panic!("the former version's application was not refused: {other:?}"),
     }
     assert_eq!(case.dashboard(), DASHBOARD);
+}
+
+/// A refusal under the present version fails its stage at once (the parent's D4): the target
+/// holds version 9 for the request ahead of its start, as no course of this runtime leaves it,
+/// and `transfer` moves the duty to version 2. Its install is refused at the target, its entry
+/// reads `refused`, and the update fails at its assignment well ahead of the duty's deadline,
+/// with the dashboard as it was. Rejects a refusal taken for another failure, which leaves the
+/// duty moving until the request's deadline.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_install_refused_under_the_present_version_fails_its_stage() {
+    let id = "refused-install";
+    let case = Case::new(Some(&request(id, 20, 30)), None).await;
+    case.dir.write(&format!("dashboard/{id}.authority"), "9\n");
+    let (duty, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    let accepted = case.accepted(id, until).await;
+
+    case.instruction(id, "ada", until).await;
+    let status = case.transfer(id, "kai", 1).wait(until).await;
+    assert!(status.success(), "transfer ended with {status}");
+    let status = request.wait(until).await;
+    assert!(!status.success(), "request ended with {status}");
+    assert_eq!(case.result(id).outcome, Outcome::Failed(Stage::Assignment));
+    assert!(
+        case.written() < accepted + duty,
+        "the refusal waited for a deadline"
+    );
+    let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    assert_eq!(actions(&closed), [("install", 2, "refused")]);
+    assert_eq!(case.dashboard(), DASHBOARD);
+    assert_eq!(case.stored(id).as_deref(), Some("9\n"));
 }

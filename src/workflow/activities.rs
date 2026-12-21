@@ -82,7 +82,7 @@ impl Activities {
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(input.file)?;
         let dir = stage_directory(&request, INSTALL)?;
-        act(
+        run_applier(
             &self.apply,
             &install_instruction(&request, input.version),
             &dir,
@@ -97,7 +97,7 @@ impl Activities {
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(input.file)?;
         let dir = stage_directory(&request, APPLY)?;
-        act(
+        run_applier(
             &self.apply,
             &applier_instruction(&request, input.version),
             &dir,
@@ -114,7 +114,7 @@ impl Activities {
     ) -> Result<Reading, ActivityError> {
         let request = admit(file)?;
         let dir = stage_directory(&request, VERIFY)?;
-        run_stage(&self.verify, &verifier_instruction(&request), &dir, reading)
+        run_verifier(&self.verify, &verifier_instruction(&request), &dir)
     }
 
     /// Retries with the same `Reply` write the same result to the same path.
@@ -129,10 +129,15 @@ impl Activities {
     }
 }
 
-/// `act` runs the applier's `command` on `instruction` and returns its evidence where it passed.
+/// `run_applier` runs the applier's `command` on `instruction` and returns its evidence where it
+/// passed.
 /// A failure's details are the run's [`Acted`]: a refusal at the target, status 3 with evidence,
 /// which the engine does not retry, or another failure with the evidence it wrote.
-fn act(command: &[String], instruction: &str, dir: &Path) -> Result<PathBuf, ActivityError> {
+fn run_applier(
+    command: &[String],
+    instruction: &str,
+    dir: &Path,
+) -> Result<PathBuf, ActivityError> {
     match run(command, instruction, dir) {
         Ok(evidence) => Ok(evidence),
         Err(RunError::Failed(failure)) => {
@@ -156,20 +161,19 @@ fn act(command: &[String], instruction: &str, dir: &Path) -> Result<PathBuf, Act
     }
 }
 
-/// `run_stage` returns what `read` makes of the evidence, and includes it in the application
-/// failure's details only when `failure.evidence_written` is true.
-fn run_stage<T: Serialize + Send + Sync + 'static>(
+/// `run_verifier` returns what the verifier's evidence states, and includes it in the
+/// application failure's details only when `failure.evidence_written` is true.
+fn run_verifier(
     command: &[String],
     instruction: &str,
     dir: &Path,
-    read: impl Fn(PathBuf) -> T,
-) -> Result<T, ActivityError> {
+) -> Result<Reading, ActivityError> {
     match run(command, instruction, dir) {
-        Ok(evidence) => Ok(read(evidence)),
+        Ok(evidence) => Ok(reading(evidence)),
         Err(RunError::Failed(failure)) => {
             let details = failure
                 .evidence_written
-                .then(|| read(failure.evidence.clone()));
+                .then(|| reading(failure.evidence.clone()));
             let message = RunError::Failed(failure).to_string();
             Err(ActivityError::application(
                 ApplicationFailure::builder(message)

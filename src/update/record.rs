@@ -439,9 +439,10 @@ impl Record {
         version.is_some_and(|v| v.version > FIRST && v.installed_at.is_none())
     }
 
-    /// The version whose install is open, where one is.
+    /// The present version, where its install is open.
     fn installing(&self) -> Option<u64> {
-        let open = |a: &&Action| a.kind == "install" && a.outcome == "open";
+        let version = self.version();
+        let open = |a: &&Action| a.kind == "install" && a.outcome == "open" && a.version == version;
         self.actions.iter().find(open).map(|action| action.version)
     }
 
@@ -475,10 +476,10 @@ impl Record {
     /// Takes the next version at `at` for `to` by `cause`, and opens its install. An install or an
     /// application that is open is left to run and its entry ends `unknown`; an open application
     /// gives way to an assignment of `to`, and an open assignment waits for the instruction of
-    /// `to`.
+    /// `to`. An open verification goes on under its own version, since it changes nothing.
     fn raise(&mut self, to: String, cause: &'static str, at: SystemTime) {
         for action in &mut self.actions {
-            if action.outcome == "open" && action.kind != "verify" {
+            if action.outcome == "open" && matches!(action.kind, "install" | "apply") {
                 action.ended_at = Some(Moment(at));
                 action.outcome = "unknown";
             }
@@ -490,15 +491,19 @@ impl Record {
             at: Moment(at),
             installed_at: None,
         });
-        if let Some(Opened::Application) = self.opened {
-            self.ends.push((Stage::Application, at));
-            self.answered_by = None;
-        }
-        if let Some(Opened::Assignment { .. } | Opened::Application) = self.opened {
-            self.opened = Some(Opened::Assignment { laid: false });
+        match self.opened {
+            Some(Opened::Application) => {
+                self.ends.push((Stage::Application, at));
+                self.answered_by = None;
+                self.opened = Some(Opened::Assignment { laid: false });
+            }
+            Some(Opened::Assignment { .. }) => {
+                self.opened = Some(Opened::Assignment { laid: false })
+            }
+            Some(Opened::Verification) | None => {}
         }
         self.holder = to;
-        self.act("install", at);
+        self.open_action("install", at);
     }
 
     /// Judges a transfer to `to` that expects `expect` in a task at `at`, behind the deadlines
@@ -585,14 +590,14 @@ impl Record {
 
     /// Ends the open stage at `at` and opens `next`, with its action of `kind` under the holder.
     fn pass(&mut self, next: Opened, kind: &'static str, at: SystemTime) {
-        self.act(kind, at);
+        self.open_action(kind, at);
         if let Some(opened) = self.opened.replace(next) {
             self.ends.push((opened.stage(), at));
         }
     }
 
     /// Opens an action of `kind` at `at` under the holder and the present version.
-    fn act(&mut self, kind: &'static str, at: SystemTime) {
+    fn open_action(&mut self, kind: &'static str, at: SystemTime) {
         self.actions.push(Action {
             number: self.actions.len() + 1,
             kind,
@@ -606,21 +611,19 @@ impl Record {
         });
     }
 
-    /// Ends the open action of `kind`, under `version` where given, at `at` with `outcome`, its
-    /// evidence and its revision; it runs ahead of the [`Record::pass`] or [`Record::close`] that
-    /// ends the stage.
+    /// Ends the open action of `kind` at `at` with `outcome`, its evidence and its revision. At
+    /// most one action of each kind is open: a raise ends an open install or application, and an
+    /// open verification is the stage's own.
     fn end(
         &mut self,
-        (kind, version): (&str, Option<u64>),
+        kind: &str,
         at: SystemTime,
         outcome: &'static str,
         evidence: Option<PathBuf>,
         revision: Option<String>,
     ) {
-        let open = |a: &&mut Action| {
-            a.kind == kind && a.outcome == "open" && version.is_none_or(|v| a.version == v)
-        };
-        if let Some(action) = self.actions.iter_mut().rfind(open) {
+        let open = |a: &&mut Action| a.kind == kind && a.outcome == "open";
+        if let Some(action) = self.actions.iter_mut().find(open) {
             action.ended_at = Some(Moment(at));
             action.outcome = outcome;
             action.evidence = evidence;
@@ -682,8 +685,9 @@ struct Opening {
 /// the deadlines that `at` reaches. An answer is kept with its verdict; a refused one changes
 /// nothing else. A transfer that [`Record::refusal`] takes raises the version for its holder,
 /// and a refused one changes nothing. Any other event the record does not wait for leaves it
-/// equal: the end of a laying of another name or version than the one to lay, the end of a stage
-/// that is not open, a timer, a second reply's end.
+/// equal: the end of a laying of another name or version than the one to lay, or one laid while
+/// the duty moves, the end of an install or an application under a former version, the end of a
+/// stage that is not open, a timer, a second reply's end.
 pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
     record.reckon(at);
     let opened = record.opened.clone();
@@ -709,7 +713,7 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
         }
         (Some(_), Event::Installed { version, ended }) if record.installing() == Some(*version) => {
             let (outcome, evidence) = ended.entry();
-            record.end(("install", Some(*version)), at, outcome, evidence, None);
+            record.end("install", at, outcome, evidence, None);
             match ended {
                 Acted::Completed(_) => {
                     if let Some(installed) = record.versions.last_mut() {
@@ -724,7 +728,7 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
             if *version == record.version() =>
         {
             let (outcome, evidence) = ended.entry();
-            record.end(("apply", Some(*version)), at, outcome, evidence, None);
+            record.end("apply", at, outcome, evidence, None);
             match ended {
                 Acted::Completed(_) => record.pass(Opened::Verification, "verify", at),
                 _ => record.close(Err(None), at),
@@ -736,7 +740,7 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
                 Err(None) => (None, None),
             };
             let outcome = if ended.is_ok() { "completed" } else { "failed" };
-            record.end(("verify", None), at, outcome, evidence.clone(), revision);
+            record.end("verify", at, outcome, evidence.clone(), revision);
             let ended = match evidence {
                 Some(evidence) if ended.is_ok() => Ok(evidence),
                 evidence => Err(evidence),

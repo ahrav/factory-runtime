@@ -99,7 +99,8 @@ value, passed, or the call ended with another error. The update is then taken wh
 returns, unless the server lost it, and the same command again or `record` settles it. Status 0
 says nothing of the target. The duty's
 deadline hands the duty to the successor by the same step, once, at the first workflow task at or
-behind that deadline, where no answer has counted and the successor does not hold it already;
+behind that deadline, where the assignment is open, no answer has counted under the present
+version and the successor does not hold it already;
 both deadlines stay as the acceptance set them through every transfer. `transfer` checks the
 expected version and the name alone and grants no use of the runtime: who may call it is the
 adopting factory's to decide.
@@ -145,7 +146,7 @@ failed sync failing it, so a version the record shows as installed is one the di
 install then ends at status 0, and an application appends its line unless a line of the request
 stands, and ends at status 0. An instruction with no version, or with no request or target,
 ends it at status 2 with no evidence. The example needs `flock` of util-linux beside the programs
-it used before.
+it used before: the store's `dd`, `sync` and `mv` are of coreutils, as its `cat` and `tail` are.
 
 ## The record
 
@@ -165,7 +166,8 @@ events:
 - `request`: the accepted request as the runtime carries it, its file's path and text.
 - `accepted_at`: the workflow's start time as the engine recorded it; both deadlines count from
   it.
-- `state`: `held` while a stage is open under a version the target holds, `moving` while the
+- `state`: `held` while a stage is open under the first version or one whose install returned,
+  `moving` while the
   install of the present version has not returned, `closed` once the result is fixed.
 - `holder`: who holds the duty: the owner, and the holder of each later version.
 - `authority_version`: the duty's authority version, 1 at the acceptance.
