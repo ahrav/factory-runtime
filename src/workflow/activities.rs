@@ -557,14 +557,17 @@ fn lay(path: &Path, own: &dyn Fn(u64) -> String, version: u64) -> Result<(), For
         stated.is_some_and(|n| n < version && bytes == own(n).as_bytes())
     };
     match publish_once(path, &text, &|bytes| bytes == text.as_bytes()) {
-        Err(FormatError::Stands { .. })
-            if fs::symlink_metadata(path).is_ok_and(|entry| entry.is_file())
-                && fs::read(path).is_ok_and(|bytes| earlier(&bytes)) =>
-        {
-            replace(path, &text)
-        }
+        Err(FormatError::Stands { .. }) if earlier_stands(path, &earlier)? => replace(path, &text),
         laid => laid,
     }
+}
+
+/// Whether the entry at `path`, which the publication found standing, is a regular file whose
+/// bytes `earlier` takes as this request's earlier instruction; a failed look or read is handed
+/// on as the system error it is.
+fn earlier_stands(path: &Path, earlier: &dyn Fn(&[u8]) -> bool) -> Result<bool, FormatError> {
+    let io = |error| FormatError::io(path, error);
+    Ok(fs::symlink_metadata(path).map_err(io)?.is_file() && earlier(&fs::read(path).map_err(io)?))
 }
 
 #[cfg(test)]
@@ -1352,5 +1355,29 @@ mod tests {
             matches!(&refused, FormatError::Io { path: at, .. } if *at == path),
             "{refused:?}"
         );
+    }
+
+    /// A second read of a valid lower-version instruction that fails, where the duty came back
+    /// to its holder, is handed on as the system error it is and tried again, not as a refusal
+    /// of a file that stands, which ends the laying at once (the later round).
+    #[test]
+    fn a_failed_second_read_of_an_earlier_instruction_is_tried_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("factory-runtime-back-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, "result.json");
+        let earlier = assignment_instruction(&request, "ada", 1);
+        let path = dir.join("update-7.md");
+        fs::write(&path, &earlier).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        let read = earlier_stands(&path, &|bytes| bytes == earlier.as_bytes());
+        let readable = fs::read(&path).is_ok();
+        fs::remove_dir_all(&dir).unwrap();
+        if readable {
+            eprintln!("the file reads under mode 000 here, so no read can fail: case passed over");
+            return;
+        }
+        let read = classified(read.expect_err("a failed read"));
+        assert_eq!(handed(read), (true, false), "a failed read ends the laying");
     }
 }
