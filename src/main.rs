@@ -603,10 +603,18 @@ mod tests {
             .status()
             .unwrap();
         assert!(made.success(), "mkfifo ended with {made}");
-        let fifo = report(&request, ended(), wait).expect_err("a FIFO");
+        let (sent, got) = std::sync::mpsc::channel();
+        let reading = request.clone();
+        std::thread::spawn(move || sent.send(report(&reading, ended(), wait)));
+        let fifo = got.recv_timeout(Duration::from_secs(10));
+        let fifo = fifo.expect("report ends over a FIFO").expect_err("a FIFO");
         let stays = fs::symlink_metadata(dir.join("result.json")).unwrap();
         fs::remove_dir_all(&dir).unwrap();
-        assert!(fifo.contains("is not a regular file"), "{fifo}");
+        let entry = format!(
+            "the entry at {} is not a regular file",
+            dir.join("result.json").display()
+        );
+        assert!(fifo.contains(&entry), "{fifo}");
         assert!(std::os::unix::fs::FileTypeExt::is_fifo(&stays.file_type()));
         assert!(
             nothing.contains("ended with no result: nothing stands at"),
