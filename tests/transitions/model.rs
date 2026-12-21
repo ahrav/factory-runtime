@@ -871,6 +871,26 @@ mod steps {
                 &[("install", None)],
             )
         };
+        let answers = json!([
+            { "name": "ada", "verdict": "counted", "version": 1, "at": when(3) },
+            { "name": "ada", "verdict": "counted", "at": when(4) },
+            { "name": "kai", "verdict": "refused", "at": when(7) },
+        ]);
+        let timer = json!({ "kind": "timer", "deadline": "duty" });
+        let answered = put(put(returned(), "/open/1", timer), "/answers", answers);
+        let handed_on = out(
+            "moving",
+            &[
+                (ADA, "accepted", 0, None),
+                (KAI, "transfer", 5, Some(6)),
+                (LIN, "deadline", 20, None),
+            ],
+            &[
+                ("install", 2, "completed", None),
+                ("install", 3, "open", None),
+            ],
+            &[("install", None)],
+        );
         let mut model = Model::default();
         // Each step with the counts it raises, its state behind it first.
         let steps = [
@@ -952,6 +972,15 @@ mod steps {
                     "a move by an explicit transfer",
                 ],
             ),
+            // The handoff over answers that did not count under the standing version (D3): one
+            // counted under a former version it names, one counted with no version in a name
+            // that first held a former one, and one refused under the standing version.
+            (
+                answered.clone(),
+                (Event::Due(Deadline::Duty), 20),
+                put(handed_on, "/answers", answered["answers"].clone()),
+                &["moving", "a move by the deadline's handoff"],
+            ),
         ];
         for (before, step, after, raises) in steps {
             let mut expected = model.counts;
@@ -980,9 +1009,9 @@ mod steps {
         let fixed = Some(at(120));
         let step = model.step((&failed, fixed), (&lay, at(120)), &listed);
         step.unwrap_or_else(|broken| panic!("{broken}"));
-        // The twelve steps and this one: each state and each kind of step, counted by hand.
-        let counted = "held: 2, moving: 5, closing: 3, closed: 3, \
-            a move by an explicit transfer: 3, a move by the deadline's handoff: 3, \
+        // The thirteen steps and this one: each state and each kind of step, counted by hand.
+        let counted = "held: 2, moving: 6, closing: 3, closed: 3, \
+            a move by an explicit transfer: 3, a move by the deadline's handoff: 4, \
             the install's return: 1, a close: 2, a fixed result: 2";
         assert_eq!(model.counted(), Ok(counted.to_owned()));
     }
