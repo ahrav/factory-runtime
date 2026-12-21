@@ -80,7 +80,8 @@ case "$name $*" in
 "cargo clippy"*) [ "$STAND_IN_CASE" != check ] || exit 101 ;;
 "cargo clean "* | "cargo build "*)
     # In the case orphan the build writes its process id and waits, as one that a kill cuts.
-    [ "$1 $STAND_IN_CASE" != "build orphan" ] || { echo $$ >"$STAND_IN_WORLD/cargo.pid"; exec sleep 600; }
+    [ "$1 $STAND_IN_CASE" != "build orphan" ] || { echo $$ >"$STAND_IN_WORLD/pid" &&
+        mv "$STAND_IN_WORLD/pid" "$STAND_IN_WORLD/cargo.pid"; exec sleep 600; }
     # The earlier build, as cargo keeps it: the package's artifact holds the names of the files of
     # the tree it was built from, and is built anew where it is missing or a file of the tree is
     # newer than it; clean removes it, and the program is a copy of it. A commit of zeros has no
