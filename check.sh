@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The one command: runs the README's three checks, holds the tree's pins to docs/VERSIONS.md,
 # starts the pinned Temporal server on a PostgreSQL cluster of its own as processes of the caller,
-# runs every test marked #[ignore] on them, and stops and removes what it started, also behind a
-# failed step or an interrupt. Its status is that of its first failed step.
+# runs every test marked #[ignore] on them and then, alone, the case that stops and starts the
+# cluster, and stops and removes what it started, also behind a failed step or an interrupt. Its
+# status is that of its first failed step.
 set -euo pipefail
 # Job control would make setsid fork and exit 0, so run would wait on that launcher, not the step.
 set +o monitor
@@ -388,4 +389,16 @@ TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE \
     run cargo test --workspace --all-features --locked -- --ignored --show-output ||
     fail_log $? "$scratch/server.log" "the ignored tests failed"
 running "$server_pid" || fail_log 1 "$scratch/server.log" "the server ended during the tests"
+
+# 10. The outage's case, alone on the same stack, since a stopped database fails whichever case
+# runs beside it. The case stops and starts the cluster as step 6 and the cleanup do, by the
+# cluster's directory and the log of its start, and passes over itself where they are not set.
+step "the outage's case alone on the stack"
+TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE \
+    STACK_CLUSTER=$cluster STACK_CLUSTER_LOG=$scratch/cluster.log \
+    run cargo test --workspace --all-features --locked --test stack_update -- --ignored --exact \
+    --show-output \
+    outage::an_outage_of_the_database_over_an_ending_applier_is_read_and_completes_once ||
+    fail_log $? "$scratch/server.log" "the outage's case failed"
+running "$server_pid" || fail_log 1 "$scratch/server.log" "the server ended during the outage"
 step "passed"

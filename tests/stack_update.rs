@@ -19,6 +19,8 @@ mod support;
 mod driver;
 #[path = "stack/effect.rs"]
 mod effect;
+#[path = "stack/outage.rs"]
+mod outage;
 #[path = "stack/record.rs"]
 mod record;
 #[path = "stack/refusal.rs"]

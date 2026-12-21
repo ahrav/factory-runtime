@@ -69,7 +69,7 @@ impl Case {
 }
 
 /// The actions of a read-out as `(kind, outcome, found)`, `found` empty where it states none.
-fn entries(out: &Value) -> Vec<[String; 3]> {
+pub(super) fn entries(out: &Value) -> Vec<[String; 3]> {
     let entries = out["actions"].as_array().map_or(&[][..], Vec::as_slice);
     let text = |entry: &Value, name: &str| entry[name].as_str().unwrap_or_default().to_owned();
     (entries.iter())
@@ -77,7 +77,7 @@ fn entries(out: &Value) -> Vec<[String; 3]> {
         .collect()
 }
 
-fn entry(kind: &str, outcome: &str, found: &str) -> [String; 3] {
+pub(super) fn entry(kind: &str, outcome: &str, found: &str) -> [String; 3] {
     [kind, outcome, found].map(str::to_owned)
 }
 
