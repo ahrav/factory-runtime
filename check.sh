@@ -62,7 +62,7 @@ step() {
 }
 
 # The cleanup's record, each empty until it is set: what the command made or started, the signal
-# it ends by, and what it could not remove.
+# it ends by, what it could not remove, and what stood behind its KILL.
 scratch=
 tests=
 partial=
@@ -73,6 +73,7 @@ job=
 job_start=
 signal=
 removed=
+standing=
 
 # now uses whole seconds from /proc/uptime, so wall-clock adjustments leave each deadline
 # unchanged.
@@ -134,11 +135,13 @@ stands() {
 # the gap of one half second between two probes stays, in which the id would have to come back
 # through the ids up to pid_max and lead a group whose leader has ended. It waits by probes, not
 # by wait: the shell's job table can list a job that the shell has reaped, and a wait on it would
-# not end; run has waited for its job, and the cleanup's shell exits behind it.
+# not end; run has waited for its job, and the cleanup's shell exits behind it. It returns above 0
+# where the job stands behind the KILL's wait.
 stop() {
     local deadline name grace
-    for name in TERM KILL; do
+    for name in TERM KILL ''; do
         stands "$1" "$2" "$3" || return 0
+        [ -n "$name" ] || return 1
         kill -"$name" -- "$2" 2>/dev/null ||
             ! running "$1" "$3" || kill -"$name" -- "$1" 2>/dev/null || true
         grace=$STOP_WAIT_SECONDS
@@ -160,8 +163,9 @@ postmaster_running() {
 }
 
 cleanup() {
-    [ -z "$job" ] || stop "$job" "-$job" "$job_start"
-    [ -z "$server_pid" ] || stop "$server_pid" "$server_pid" "$server_pid_start"
+    [ -z "$job" ] || stop "$job" "-$job" "$job_start" || standing="the job $job"
+    [ -z "$server_pid" ] || stop "$server_pid" "$server_pid" "$server_pid_start" ||
+        standing="${standing:+$standing and }the server $server_pid"
     if [ -n "$cluster" ]; then
         # Cleanup can begin before the forked postmaster writes its id to postmaster.pid. Behind
         # the stops above it waits up to 5 s, ten ticks of half a second, for a file that holds
@@ -177,6 +181,11 @@ cleanup() {
             scratch=
             [ "$status" -ne 0 ] || status=1
         fi
+    fi
+    if [ -n "$standing" ]; then
+        echo "check.sh: $standing did not stop; ${scratch:+$scratch and }$tests stay" >&2
+        scratch= tests=
+        [ "$status" -ne 0 ] || status=1
     fi
     rm -f -- "$partial" || removed=$partial
     rm -rf -- "$tests" || removed="${removed:+$removed and }$tests"
@@ -239,13 +248,15 @@ spawn() {
 }
 
 # A HUP, INT or TERM delivered to the shell during the wait triggers the cleanup while job still
-# holds the process id. Once the job's leader has returned, what is left of its group is stopped.
+# holds the process id. Once the job's leader has returned, what is left of its group is stopped;
+# where that stands behind its KILL, the command ends, by the job's status where it failed.
 run() {
     local job_status=0
     spawn job setsid "$@"
     wait "$job" || job_status=$?
-    stop "$job" "-$job" "$job_start"
+    stop "$job" "-$job" "$job_start" || standing="the job $job"
     job=
+    [ -z "$standing" ] || exit $((job_status ? job_status : 1))
     return "$job_status"
 }
 

@@ -118,6 +118,13 @@ case "$name $*" in
         pid=$(cat "$STAND_IN_WORLD/server.pid") && kill "$pid"
         while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
         ;;
+    stands)
+        # A member of this group that its parent never reaps stands through any signal: the
+        # parent goes to a session of its own and runs sleep, which waits on no child.
+        sh -c 'sleep 1 & exec setsid sleep 600' >/dev/null 2>&1 &
+        until read -r comm <"/proc/$!/comm" && [ "$comm" = sleep ]; do sleep 0.05; done
+        exit 101
+        ;;
     esac
     ;;
 "cargo test"*)
@@ -1135,6 +1142,25 @@ fn a_child_of_a_job_that_ignores_term_is_stopped_behind_a_term() {
 fn a_child_of_a_job_that_ignores_term_is_stopped_behind_the_job_s_end() {
     let run = run("orphan-101", false);
     ends_on("orphan-101", &run, 101, "the ignored tests failed", true, 1);
+}
+
+/// The stand-in of cargo's ignored tests ends at 101 and leaves a member of its group that
+/// stands through the stop's KILL. The command names it, keeps its two directories and ends
+/// above 0; the process that never reaps the member left the job's session and runs on.
+#[test]
+fn a_job_that_stands_behind_its_kill_is_named_and_its_directories_stay() {
+    let run = run("stands", false);
+    assert_eq!(run.status.code(), Some(101), "{}", run.output);
+    let ours = |line: &&str| line.starts_with("check.sh: ");
+    let last = run.output.lines().rfind(ours).unwrap_or_default();
+    assert!(last.starts_with("check.sh: the job "), "{}", run.output);
+    assert!(last.contains(" did not stop; "), "{}", run.output);
+    for kept in ["/factory-runtime-check.", "/factory-runtime-tests."] {
+        assert!(last.contains(kept), "{kept}: {}", run.output);
+        let stays = run.left.iter().any(|left| left.contains(kept));
+        assert!(stays, "{kept} went: {:?}", run.left);
+    }
+    assert_eq!(run.left.len(), 3, "{:?}", run.left);
 }
 
 /// setsid's stand-in sends the TERM to the command, then 10 s or more later starts the real
