@@ -146,6 +146,18 @@ async fn carried(case: &Case, id: &str) -> Vec<Value> {
         .collect()
 }
 
+/// Holds that the last line of `record` names its conflict with the result of `id` and the next
+/// step, a separate output.
+fn names_the_result(case: &Case, id: &str) {
+    let log = fs::read_to_string(case.path("record.log")).expect("read the record's log");
+    let said = log.lines().last().unwrap_or_default();
+    let conflict = format!("--out names the result of request {id}");
+    assert!(
+        said.contains(&conflict) && said.ends_with("choose a separate output file"),
+        "{log}"
+    );
+}
+
 /// The owner stays silent to the duty's deadline, and the successor's answer brings the result.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
@@ -200,8 +212,8 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
 
     // Behind the result.
     let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
-    let written = fs::read_to_string(case.path("result.json")).expect("read the result");
-    let written: Value = serde_json::from_str(&written).expect("the result is JSON");
+    let result_text = fs::read_to_string(case.path("result.json")).expect("read the result");
+    let written: Value = serde_json::from_str(&result_text).expect("the result is JSON");
     assert_eq!(closed["result"], written);
     let actions = closed["actions"].as_array().expect("the actions");
     assert_eq!(actions.len(), 2, "{closed}");
@@ -231,6 +243,18 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
         assert_eq!(owner[field], closed[field], "{field}");
     }
 
+    let (read, after) = case.record(id, "result.json", until).await;
+    assert!(
+        after.as_deref() == Some(result_text.as_bytes()),
+        "record: {read}; the published result changed"
+    );
+    assert_eq!(
+        read.code(),
+        Some(1),
+        "the result cannot also be the read-out"
+    );
+    names_the_result(&case, id);
+
     // With no worker, `record` ends above status 0 at its call timeout, which its message
     // names as the README states it, and writes nothing: the directory stands as it stood.
     case.worker = None;
@@ -247,6 +271,36 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
         log.trim_end()
             .ends_with("no worker gave the record of request read-out in 15s"),
         "{log}"
+    );
+}
+
+/// A result may itself be named `record.json`, the example destination for a read-out.
+/// Reading during assignment must not occupy the name the reply will need: the read ends at
+/// status 1 with nothing laid, and the owner's answer then brings the reply to that name.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn reading_a_duty_does_not_displace_its_pending_result() {
+    let id = "pending-result";
+    let text = request(id, 30, 120).replace("result.json", "record.json");
+    let case = Case::new(Some(&text), None).await;
+    let (_, deadline) = case.deadlines();
+    let (mut requester, started, _) = case.request();
+    let until = started + deadline;
+    case.wait_for("assignments/ada/pending-result.md", until)
+        .await;
+    let (read, laid) = case.record(id, "record.json", until).await;
+    let at_result = (read.code(), laid.is_some());
+    assert_eq!(at_result, (Some(1), false), "status; a file at the result");
+    names_the_result(&case, id);
+    assert!(case.answer(id, "ada", until).await.success());
+    let reply = requester.wait(until).await;
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    assert!(reply.success(), "record: {read}; request: {reply}");
+    assert_eq!(
+        UpdateResult::read(&case.path("record.json"))
+            .unwrap()
+            .outcome,
+        Outcome::Completed
     );
 }
 
