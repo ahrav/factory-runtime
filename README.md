@@ -230,8 +230,9 @@ The prerequisites of `./check.sh`:
   runs it; an older `sync` ignores its operand: a run of a distribution's build of 8.22 on Linux
   arm64 printed `ignoring all arguments`, called `sync(2)`, a sync of every file system, and no
   `fsync(2)`, and ended at status 0 for an operand that does not exist as well), `awk`, `sed`,
-  `grep`, `find`, `head`, `readlink` and `setsid` (util-linux), and network access to crates.io
-  and to the server's release archive on github.com.
+  `grep`, `find`, `head`, `readlink` and `setsid` (util-linux), `env` (GNU coreutils 8.28 or later,
+  the first release whose `env -C` runs a program in another directory; the plain tests use it),
+  and network access to crates.io and to the server's release archive on github.com.
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
 runtime and no system service. It reads `TMPDIR` for its scratch directory, a path that, with its
