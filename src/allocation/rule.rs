@@ -110,7 +110,7 @@ pub struct Ruling {
 /// or more (the limits' reader refuses 0), each lead's number and name stand once, each duty's
 /// request once, and each holder a summary names and each lead a move names stands among `leads`:
 /// a lead the factory named stands while an open duty of the key names it or an unsettled move of
-/// the key names it as its target.
+/// the key names it as its target, and a refused or lost move holds it only until the move settles.
 ///
 /// A key with no limit gets no transfer and no ask, and each lead asked for it is leaving. With a
 /// limit, the rule first marks, where the bound fell below the one it last used, the asked leads
