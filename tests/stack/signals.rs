@@ -3,13 +3,13 @@
 //! holds no task. They pass a worker that ends at SIGHUP as at a kill, a runner that leaves the
 //! group of a command whose leader a signal ended, a worker that ends at status 0 over an
 //! activity task the engine has handed it, and a worker that keeps an inherited ignore of
-//! SIGCHLD. Each case holds the update at its moment by a made applier, or by a made verifier
-//! and a hold of the worker, sends its signal, and reads what stands: the worker's end, the
-//! processes of the command's group, the result, the target, and the server's description of
-//! the update and of its namespace.
+//! SIGCHLD. Each case holds the update at its moment by a made applier, or by a directory at the
+//! instruction's name and a hold of the worker, sends its signal, and reads what stands: the
+//! worker's end, the processes of the command's group, the result, the target, and the server's
+//! description of the update and of its namespace.
 //!
 //! The made delays and bounds of these cases: the second of case 9's applier, in which SIGHUP
-//! reaches the worker; the gates of the ended applier's child and of the leaving applier's
+//! reaches the worker; the gates of the ended applier's first child and of the leaving applier's
 //! member, which the cases open behind the reply and which open by themselves after ten
 //! seconds; and the engine's retry interval of a second, inside which the case of the activity
 //! task holds its worker.
@@ -53,25 +53,26 @@ async fn a_hangup_over_an_open_application_loses_no_outcome() {
 }
 
 /// A made applier whose leader is a shell that waits for its child, as a script waits for the
-/// tool it runs. The child records its start, waits for the case's gate, ten seconds at most,
-/// and applies as the shipped applier does.
+/// tool it runs. The child records its start; on the first run alone it waits for the case's gate,
+/// ten seconds at most; and it applies as the shipped applier does.
 const CHILD_APPLIER: &str = "#!/bin/sh
 echo $$ > applier.pid
 sh -c 'echo started >> applications.log
-i=0; while [ ! -e gate ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
+i=0; [ \"$(wc -l < applications.log)\" -gt 1 ] && i=200
+while [ ! -e gate ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
 exec sh apply.sh \"$1\" \"$2\"' child \"$1\" \"$2\"
 echo \"the leader went on at status $?\" >> applications.log
 ";
 
 /// SIGTERM reaches the applier's leader alone while its child works, as an operator's `kill` of
-/// the applier or the kernel's choice of one process does. The application fails, the update
-/// replies `failed` at `application`, and no process of the applier's group is left behind the
-/// reply, so the target stays as it was when the case opens the child's gate. Rejects a runner
-/// that stops a command's group at its limit alone: the leader's end ends the run and its
-/// timer, the child runs on with a worker above it and no limit, and it changes the target
-/// behind a reply that reads `failed`. The leader waits for its gated child, and the case sees
-/// the leader and its child in the group just ahead of its signal to the leader's id: a scan
-/// that sees no process fails the case.
+/// the applier or the kernel's choice of one process does. The application fails, the read
+/// behind it finds the change absent, a second application applies it, and the update completes
+/// with the change once; no process of the first applier's group is left behind the reply.
+/// Rejects a runner that stops a command's group at its limit alone: the leader's end ends the
+/// run and its timer, and the first child runs on with a worker above it and no limit, at its
+/// gate behind the reply. The leader waits for its gated child, and the case sees the leader and
+/// its child in the group just ahead of its signal to the leader's id: a scan that sees no
+/// process fails the case.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_applier_ended_by_a_signal_leaves_no_process_to_change_the_target_behind_the_reply() {
@@ -106,43 +107,38 @@ async fn an_applier_ended_by_a_signal_leaves_no_process_to_change_the_target_beh
         tokio::time::sleep(POLL).await;
     }
 
-    assert!(!status.success(), "request ended with {status}");
+    assert!(status.success(), "request ended with {status}");
     let result = case.result(id);
-    assert_eq!(result.outcome, Outcome::Failed(Stage::Application));
+    assert_eq!(result.outcome, Outcome::Completed);
     let runs = fs::read_to_string(case.path("applications.log")).expect("read the applier's runs");
-    assert_eq!(runs, "started\n", "the leader ran on behind its signal");
+    assert_eq!(
+        runs, "started\nstarted\nthe leader went on at status 0\n",
+        "the first leader ran on behind its signal"
+    );
     assert!(
         left.is_empty(),
         "behind the reply, the processes {left:?} of the ended applier's group run on"
     );
     assert_eq!(
         case.dashboard(),
-        DASHBOARD,
-        "the target changed behind a reply that reads failed at application"
+        format!("{DASHBOARD}{}\n", line(id)),
+        "the target does not hold the change once"
     );
 }
 
-/// A made verifier: it records each run, fails its first run with no evidence, and verifies as
-/// the shipped verifier does from its second run on.
-const RETRIED_VERIFIER: &str = "#!/bin/sh
-echo started >> verifications.log
-[ \"$(wc -l < verifications.log)\" -gt 1 ] || exit 1
-exec sh shipped-verify.sh \"$1\" \"$2\"
-";
-
-/// The update's open verification as the server describes it: its attempt, and whether the
-/// engine has handed that attempt to a worker. `None` where no verification is open.
-async fn verification(case: &Case, id: &str) -> Option<(i32, bool)> {
+/// The update's open laying of an instruction as the server describes it: its attempt, and
+/// whether the engine has handed that attempt to a worker. `None` where no laying is open.
+async fn laying(case: &Case, id: &str) -> Option<(i32, bool)> {
     let described = case
         .client
         .get_workflow_handle::<DashboardUpdate>(id)
         .describe(WorkflowDescribeOptions::default())
         .await
         .expect("describe the workflow");
-    let verify = ActivityDefinition::name(&Activities::verify);
+    let assign = ActivityDefinition::name(&Activities::assign);
     let open = described.raw().pending_activities.iter().find(|open| {
         let kind = open.activity_type.as_ref();
-        kind.is_some_and(|kind| kind.name == verify)
+        kind.is_some_and(|kind| kind.name == assign)
     })?;
     Some((open.attempt, open.state() == PendingActivityState::Started))
 }
@@ -166,73 +162,69 @@ async fn completes_polls(case: &Case) -> bool {
     capabilities.is_some_and(|capabilities| capabilities.worker_poll_complete_on_shutdown)
 }
 
-/// SIGTERM reaches the worker while an activity task is in its hands and not begun. The
-/// verification's first attempt fails, and the engine holds the second for its retry interval,
-/// a second; the case holds the worker by SIGSTOP inside that second, waits until the engine
-/// has handed the second attempt to the held worker's standing poll, and sends SIGTERM and then
-/// SIGCONT. The attempt reaches the worker ahead of the end of its polls, so the worker runs
-/// it, reports it and ends at status 0, and the update completes on a second worker with the
-/// verifier run twice in all. Rejects a stack whose namespaces do not report
-/// `worker_poll_complete_on_shutdown`: there the worker ends its polls at the signal, and where
-/// the handed attempt has not reached it by then, it ends at status 0 over an attempt that it
-/// neither ran nor gave back, which the engine holds as started for its 60 seconds, whatever
+/// SIGTERM reaches the worker while an activity task is in its hands and not begun. The laying
+/// of the owner's instruction fails its first attempt on a directory that stands at the
+/// instruction's name, and the engine holds the second for its retry interval, a second; the
+/// case holds the worker by SIGSTOP inside that second, waits until the engine has handed the
+/// second attempt to the held worker's standing poll, takes the directory away, and sends
+/// SIGTERM and then SIGCONT. The attempt reaches the worker ahead of the end of its polls, so
+/// the worker runs it, lays the instruction, reports it and ends at status 0, and the owner's
+/// answer completes the update on a second worker. Rejects a stack whose namespaces do not
+/// report `worker_poll_complete_on_shutdown`: there the worker ends its polls at the signal, and
+/// where the handed attempt has not reached it by then, it ends at status 0 over an attempt that
+/// it neither ran nor gave back, which the engine holds as started for its 60 seconds, whatever
 /// worker waits.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_worker_stopped_with_an_activity_task_in_its_hands_runs_and_reports_it() {
     let id = "activity-in-hand";
     let mut case = Case::new(Some(&request(id, 20, 40)), None).await;
-    fs::rename(case.path("verify.sh"), case.path("shipped-verify.sh")).expect("keep the verifier");
-    case.dir.write("verify.sh", RETRIED_VERIFIER);
-    let runs = |case: &Case| {
-        let log = fs::read_to_string(case.path("verifications.log")).unwrap_or_default();
-        log.lines().count()
-    };
+    let instruction = case.path("assignments/ada/activity-in-hand.md");
+    fs::create_dir_all(&instruction).expect("lay a directory at the instruction's name");
     let completes_polls = completes_polls(&case).await;
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;
 
-    case.wait_for("assignments/ada/activity-in-hand.md", until)
-        .await;
-    assert!(case.answer(id, "ada", until).await.success());
-    while !matches!(verification(&case, id).await, Some((2, _))) {
-        assert!(
-            runs(&case) < 2,
-            "the second attempt began ahead of the hold"
-        );
+    case.accepted(id, until).await;
+    while !matches!(laying(&case, id).await, Some((2, _))) {
         assert!(Instant::now() < until, "no second attempt in time");
         tokio::time::sleep(POLL).await;
     }
     let mut worker = case.worker.take().expect("the case's worker");
     worker.signal(Signal::STOP);
-    while verification(&case, id).await == Some((2, false)) {
+    while laying(&case, id).await == Some((2, false)) {
         assert!(
             Instant::now() < until,
             "the second attempt was not handed out"
         );
         tokio::time::sleep(POLL).await;
     }
-    let begun = runs(&case);
+    let held = laying(&case, id).await;
+    fs::remove_dir(&instruction).expect("take the directory from the instruction's name");
     worker.terminate();
     worker.signal(Signal::CONT);
     let ended = worker.wait(until).await;
-    let ran = runs(&case);
+    let laid = instruction.is_file();
 
-    assert_eq!(begun, 1, "the second attempt began ahead of the hold");
-    assert!(ended.success(), "the worker ended with {ended}");
     assert_eq!(
-        ran, 2,
-        "the worker ended at status 0 over a verification's attempt that the engine had handed \
-         it, and ran none of it; its namespace reports worker_poll_complete_on_shutdown: \
+        held,
+        Some((2, true)),
+        "the second attempt began ahead of the hold"
+    );
+    assert!(ended.success(), "the worker ended with {ended}");
+    assert!(
+        laid,
+        "the worker ended at status 0 over a laying's attempt that the engine had handed it, and \
+         ran none of it; its namespace reports worker_poll_complete_on_shutdown: \
          {completes_polls}"
     );
     drop(worker);
     case.start_worker();
+    assert!(case.answer(id, "ada", until).await.success());
     let status = request.wait(until).await;
     assert!(status.success(), "request ended with {status}");
     assert_eq!(case.result(id).outcome, Outcome::Completed);
-    assert_eq!(runs(&case), 2, "the verification ran again");
     assert!(
         completes_polls,
         "the namespace does not report worker_poll_complete_on_shutdown: the stack's server \

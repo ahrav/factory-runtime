@@ -1,7 +1,9 @@
 # factory-runtime
 
-factory-runtime is a portable runtime for a software factory. It provides the orchestration, scaling
-and durability that the factory's work runs on. The project is under construction: its crate holds
+factory-runtime is a portable runtime for a software factory. Its aim is the orchestration,
+scaling and durability that the factory's work runs on; the tree holds today one dashboard update
+on a local stack and no scaling, and "What stands today" names what the tree holds.
+The project is under construction: its crate holds
 the parts of the runtime built so far, and each release is cut as
 [docs/RELEASING.md](docs/RELEASING.md) says and recorded under [release/notes/](release/notes/).
 
@@ -16,12 +18,15 @@ and the local stack with its checks. The sections
 ## First outcome
 
 The runtime delivers one dashboard update from request through assignment, application, independent
-verification and a reply to the requester. The update finishes when the lead loses context or stops
-responding.
+verification and a reply to the requester. The update ends with a result also where the duty's
+owner, the lead of this update, loses context or stops responding: the duty's deadline hands the
+duty to the successor, and the request's deadline fails the update, each in a task of a running
+worker.
 
 The binary `factory-runtime` runs it by three commands on a Temporal server that serves the
 namespace, here on a copy of the shipped example in a fresh directory, whose dashboard target is
-the file `dashboard/dashboard.md` beside its request. The commands need a server that listens at
+the file `dashboard/dashboard.md` beside its request, which the request names by its directory
+`dashboard`. The commands need a server that listens at
 the address `TEMPORAL_ADDRESS` names and holds the namespace `TEMPORAL_NAMESPACE` names, and no
 command of the runtime starts a server or registers a namespace. The prerequisites of
 `./check.sh` under "Checks" below are the example's as well. In one shell, from the repository's
@@ -72,7 +77,8 @@ ends that script, whose failure the worker then reports, and a worker killed ove
 application loses its outcome. Under systemd that is `KillMode=mixed` with `TimeoutStopSec` above
 60 seconds, since the default `KillMode=control-group` signals the scripts with the worker; a
 container runtime's default of 10 seconds ahead of its kill is too short. The tree ships no unit
-file.
+file. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts nothing again
+by itself: until a worker of the namespace runs, the update stays open.
 
 The stop relies on the server's dynamic configuration key
 `frontend.enableCancelWorkerPollsOnShutdown`, which the local stack sets. A worker reads it once,
@@ -97,7 +103,8 @@ answer sent inside a duty can be read behind the duty's deadline, where it count
 the duty goes to the successor.
 
 `request` starts the update and
-waits for its reply. It refuses, ahead of any start, a request file whose text is larger than
+waits for its reply; an update whose history the engine's limit ended has no reply (issue 127).
+It refuses, ahead of any start, a request file whose text is larger than
 196,608 bytes (192 KiB) of UTF-8, since each carried form escapes the text again and the engine
 refuses a payload above its limit: measured on a quote-dense request, at 256 KiB the record's
 encoded read-out at acceptance already exceeded 1 MiB, the cap on it, and at 192 KiB it
@@ -115,10 +122,13 @@ successor `lin` under the next authority version, with an instruction of its own
 count from the moment the server accepts the request. One process applies the change, another
 reads the target and verifies it, and
 `request` ends at status 0 once `result.json` reads `completed` with the verifier's evidence, and
-above status 0 with the failed stage otherwise. The result names the failed stage, and the stages
+above status 0 with the failed stage otherwise, and a failed result says what the target holds
+in its `effect` alone, which a failed application or verification states, below. The result
+names the failed stage, and the stages
 leave their files: a failed application or verification leaves each run's instruction and output,
 and the evidence where the run wrote one, under `runs/<id>/` beside the result, and a failed
-assignment leaves the laid instructions under `assignments/` and no `runs/<id>/`.
+assignment, at which no application started, leaves the laid instructions under `assignments/`
+and, where a transfer or the handoff took a version, under `runs/<id>/` that version's install.
 
 `./check.sh` runs these commands as its whole-run case, beside cases of a stopped lead, of a
 reported success over an unchanged target, of no answer at all, of a failed application, of a
@@ -134,7 +144,11 @@ worker takes within its call timeout, a message that is no answer of the present
 laying in the task of the duty's timer, a former holder's late application, which the target
 refuses behind a transfer, and an install that fails at each attempt, which fails the update at
 the request's deadline; the case of the stopped lead also runs the shipped applier under the
-former version behind the handoff, which the target refuses. Beside them stand the cases of the
+former version behind the handoff, which the target refuses; and beside the cases of the
+uncertain effect: a reply that comes late behind a missed heartbeat, a worker killed behind the
+effect and ahead of its acknowledgement, the request's deadline over an applier that writes
+behind it, an application that runs past the heartbeat timeout, and a transfer taken while the
+verifier runs. Beside them stand the cases of the
 address: a request with no pair, resolved from a holders file and scanned for the engine's names,
 a pair that the file contradicts, and an address that the file lacks, and the cases of the stop:
 a hangup over an open application, an applier whose leader a signal ends while its child works,
@@ -145,16 +159,38 @@ namespace: its first run completes the example, a second run of the same id ends
 where `request` ends first, a run whose worker the case ends behind the assignment ends above
 status 0, a run that the case sends a TERM behind the assignment ends at status 1, and a run
 whose worker ends ahead of the assignment ends above status 0; behind each run the worker and
-`request` have ended.
+`request` have ended. One case more runs alone behind them,
+since it stops the stack's database once a made applier has started and starts it again 18
+seconds later, a working value, while the applier changes the target and ends: the target is
+read, and the update completes with the change once. It shows one outage of the database at one
+moment, on one host, with the server and the worker alive, and no other outage.
 
 The example's verifier reads the dashboard once and ends its evidence with the list item
 `- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with
 `- found: present` where it passes or `- found: absent` where no line of the dashboard ends with
-`(request <id>)`; it states no finding for any other reading.
+`(request <id>)`; it states no finding for any other reading, and it copies each line of the
+dashboard behind `> `. The worker's instruction to the
+verifier asks any `--verify` command for the same two items: `- found: absent` only where a
+complete read of the target finds no line that ends with `(request <id>)`, for every other
+reading no finding at all and a status above 0, and a revision only where the read gave one;
+and each line copied from the target behind `> `, since a line of the evidence that begins
+`- revision: ` or `- found: ` is read as that item.
+Behind an application that ended `failed` or `unknown`, and in the update's close, a pass that
+states `- found: present` and a failure that states `- found: absent` are the reads that count,
+and any other is inconclusive; a verification behind a completed application completes the
+update on any pass. The first line that begins with each item's name counts, up to 256 bytes
+with the name and the line's end; a first line longer than that states nothing, and no later
+line takes its place.
 
-The applier runs once for an application: where it fails, or runs to its 60 seconds, the update
-fails at `application`. An install, laying an instruction and verifying each have up to 3
-attempts of 60 seconds. What an applier or a verifier prints stays in `output.log` in its attempt's directory,
+Each run of the applier or the verifier is one attempt of up to 60 seconds, with a heartbeat
+each second and a heartbeat timeout of 3 seconds, and the engine retries none of them: the
+update counts up to 3 attempts of an install, of an application and of a read under each
+authority version, a read's behind the latest application; these are working values. Laying an
+instruction and replying each have up to 3 attempts of 60 seconds. An attempt that ends with
+no report of its run, past its bound or stopped at it, behind a missed heartbeat, never
+started,
+or left open at a transfer or the update's end, ends `unknown`, and its later report counts for
+nothing. What an applier or a verifier prints stays in `output.log` in its attempt's directory,
 `runs/<id>/apply/attempt-<n>` or `runs/<id>/verify/attempt-<n>` beside the result. Where a
 command ends above status 0 or writes no evidence, its stage's failure in the engine's history
 holds the command's end and that file's path, and no line of the output.
@@ -165,18 +201,43 @@ with its leader, the process the worker started: at the leader's end, by an exit
 or by a signal, the worker kills the rest of the group as it does at the 60 seconds, so no
 process of the group takes a step of its own behind the report of the script's end. The worker
 waits for the leader alone: a system call that a killed process was inside can still finish
-behind that report. A process that must outlive its script leaves the group. Where the request's
-deadline takes effect over an open application or verification, the reply names that stage, and the
-stage's script runs on until it ends or reaches its 60 seconds, so the target can still change
-behind the reply. A rerun of the example in the same namespace takes a new id in `request.json`,
-in the instruction's path that the script waits for and in the `answer` command. A rerun meets
+behind that report. A process that must outlive its script leaves the group. Behind an
+application that failed or ended `unknown`, the next action on the target is the verifier's
+read: a read that finds the change present completes the update with no second application, one
+that finds it absent alone lets a further application start, and one that finds neither is
+read again. An application of unknown end that no later version's install fences can still
+write, so no further application starts behind it: the update closes. Where the update ends, at
+the request's deadline or otherwise, behind such an application, over an action that is open,
+or over an action of unknown end with no read behind it that found the change present or
+absent, the update closes: it takes the next authority version, which no name holds,
+installs it at the
+target, which then refuses every action under an earlier version, reads the target and replies,
+the install and the read each in one attempt inside 5 seconds, a working value; the close's read
+alone states the effect. A result that
+failed at `application` or `verification` states `effect`: `applied` or `absent` with the
+evidence of the read that found it so, or `unread` with no evidence where the close's install or
+read did not end inside its bound or no read found either; a result that reads `unread` says
+nothing of the target. A change found behind the deadline leaves the result `failed`, with
+`applied`. A run that outlives its attempt keeps running to its 60 seconds, and the target
+refuses it once a later version is installed. Where the request's deadline takes effect over an
+open install, application or verification, the attempt's script runs on until it ends or reaches
+its 60 seconds: where no application started, the reply names `assignment` at once, and behind
+an application the update closes, as above, ahead of its reply. A rerun of the example in the same
+namespace takes a new id in `request.json`, in the instruction's path that the script waits for
+and in the `answer` command. A rerun meets
 three refusals: the server refuses an id that the namespace has seen, for as long as the
 namespace keeps the closed update, and `request` refuses a result that stands at the request's
 `result` path and an id whose `runs/<id>` its lookup finds beside the result; a lookup that fails
 other than on a missing entry does not refuse, so `runs` must be searchable by the user that runs
-`request`.
+`request`. So a rerun in the directory of an earlier run takes, beside the new id, another
+`result`, or the earlier result moved away.
 
-The worker runs every update that a client of its namespace starts, with the worker's own
+The example's applier holds an exclusive `flock` of `dashboard.lock` beside the dashboard over
+its check and its write, as "The authority version and the transfer" says, so two updates of one
+dashboard at once each add their line.
+
+Each worker of a namespace runs updates that any client of the namespace starts, with the
+worker's own
 permissions and at the paths the request names, so its Temporal server admits trusted clients
 alone. The local stack that `./check.sh` starts authenticates no client. The worker and the
 example's scripts act in the directories a request names with the worker's own permissions, so
@@ -195,7 +256,10 @@ result's, then the laid instruction and its directory; the result and its direct
 command leaves its evidence as a symbolic link fails its attempt ahead of every sync, since the
 walk reaches the link's name alone. The example's verifier syncs the dashboard's content ahead of
 its one read of it. So where every directory on the result's path stood, durable, ahead of the
-update, each file an end names is reachable behind a loss of power under the model.
+update, each file an end names is reachable behind a loss of power under the model. The update's
+own state, who holds the duty and what is open, is the engine's history, whose durability is the
+Temporal server's and its database's and no promise of the runtime; the stack that `./check.sh`
+starts is removed when the command ends.
 
 What is not held: no test cuts power, so the tests show the order of the calls, and the model is
 taken on trust for the host's file system and disk. A write that a loss of power cuts inside one
@@ -224,7 +288,10 @@ is the caller's.
 
 The live step stays outstanding. A live update needs a dashboard of a running factory as its
 target, an applier and a verifier for that dashboard, and the adopting factory's grant of one live
-target for a pinned release. Until then every result reads `live_adoption` as `pending`.
+target for a pinned release. In this release every result reads `live_adoption` as `pending`,
+whatever its target: the field states that the project's own live step is outstanding, no
+request, option or variable changes it, and it says nothing of the update it stands in, whose
+`outcome` and evidence do.
 
 ## The authority version and the transfer
 
@@ -240,7 +307,12 @@ another version stands, the duty is closed, the duty is unassigned, `--to` holds
 request's form; and at status 3 where no outcome came: no connection to the server was made, its
 call timeout of 15 seconds, a working value, passed, or the call ended with another error. A sent
 update is then taken when a worker returns, unless the server lost it, and the same command
-again or `record` settles it. Status 0
+again or `record` settles it; behind 2,000 transfers of one duty the server refuses each further
+one, and the command still ends at status 3 (issue 127). A read of the record of an open update
+that is under way while no
+worker serves the update can make the next worker judge an answer or a deadline that arrived
+meanwhile at an earlier task's time (issue 122), so a reader starts a worker and lets it take its
+first task before it reads the record of an open update. Status 0
 says nothing of the target. The duty's
 deadline hands the duty to the successor by the same step, once, at the first workflow task at or
 behind that deadline, where the assignment is open, no answer has counted under the present
@@ -262,8 +334,13 @@ under a later version answers with it. Any other answer, a message that is no an
 form among them, changes nothing but its own entry in the record, which states the reason; the
 one input that still fails a workflow task is a payload the SDK takes as a reference to
 external storage, which it refuses ahead of every handler. A
-delivered answer or transfer, or a laid instruction, completes nothing by itself. An
-instruction is laid for whoever holds the duty, also a name the request does not hold; a laying
+delivered answer or transfer, or a laid instruction, completes nothing by itself. `answer` checks
+the name and the version alone and holds no credential of a holder: whoever reaches the namespace
+and types the holder's name answers for the holder. Who may call it is the adopting factory's to
+decide, as part 8 of the contract has it for the server. An
+instruction is laid for whoever holds the duty, also a name the request does not hold, save a
+holder that a transfer named over an open verification, who holds the duty under the new version
+with no answer due while the target is read again; a laying
 replaces a standing file only where its bytes are exactly this request's own instruction for that
 holder at a lower version, and is refused by any other, one of a higher version among them; one
 that fails to its attempts' end fails the update at once at `assignment`. A workflow
@@ -278,14 +355,18 @@ the list item `- authority: <n>`, and one with no change is an install. A versio
 or the handoff takes is installed at the target by the applier's command first: until that
 install has returned the duty is `moving`, and no instruction is laid, no answer counts and no
 application starts under the version; behind its return the duty is `held` and the holder's
-instruction is laid, or, where the version moved meanwhile, the present version's install runs.
+instruction is laid, or, where the version moved meanwhile, the present version's install runs;
+behind a transfer over an open verification no instruction is laid, and the new holder holds the
+duty under that version, with no answer due, while the target is read again.
 An application or a verification that is open when the duty moves is left to run: its entry in
-the record ends `unknown` and stays so, its files stand in its own attempt directory, and the
-next holder is assigned anew and answers under the new version. An install whose attempts are
-spent leaves the duty `moving`, with nothing started under its version, until the request's
-deadline fails the update, unless a transfer or the handoff takes a further version first. A
-refusal at the target ends its entry `refused` and is never retried; one under the present
-version fails its stage.
+the record ends `unknown` and stays so, and its files stand in its own attempt directory. Over an
+application the next holder is assigned anew and answers under the new version, and behind the
+install's return the verifier reads the target ahead of any application under that version;
+over a verification the target is read again once the install returned, with no second
+application. An install whose attempts are spent leaves the duty `moving`, with nothing started
+under its version, until the request's deadline fails the update, unless a transfer or the
+handoff takes a further version first. A refusal at the target ends its entry `refused` and is
+never retried; one under the present version fails its stage.
 
 The example's applier keeps, beside `dashboard.md`, one file `<id>.authority` for each request
 id, which holds the highest version it admitted for that request, and takes an exclusive `flock`
@@ -327,9 +408,12 @@ no answer or transfer counts meanwhile, and nothing else starts. The resolution 
 and the successor of version 1, and the instruction is laid for that holder; a resolution that
 returns at or behind the duty's deadline hands the duty to the successor in the same step. Where
 the file names no holder of the address, or the worker was given no file, the update fails at
-once at `assignment`, well inside its deadlines. The resolution tries to the request's deadline in
-attempts of 5 seconds, a working value: one that a lost worker held ends at its 5 seconds, and the
-engine's next attempt goes to the next worker that polls, behind the engine's retry interval.
+once at `assignment`, well inside its deadlines. The resolution tries in attempts of 5 seconds, a
+working value, by the engine's default retry policy: the interval between attempts doubles from 1
+second up to 100, and where the next interval would pass the request's deadline the engine ends
+the resolution ahead of it, so the update fails at `assignment` at the deadline while the record
+names `resolve` open until then (issue 120). An attempt that a lost worker held ends at its 5
+seconds, and the engine's next attempt goes to the next worker that polls, behind that interval.
 
 The holders file is one JSON object of `version` 0, read by the request's rules: the version
 first, and a missing, unknown or repeated field, or a value outside the rules, refused by the
@@ -366,8 +450,10 @@ adapter boundaries.
     factory-runtime record --request dashboard-update-1 --out record.json
 
 `record` writes the update's record whole at the file `--out` names, as one JSON object of
-`version` 0, while the update runs and after it ends. The record is the workflow's own state in
-Temporal, which a query of the workflow returns as it stands: the command keeps no copy, and
+`version` 0, while the update runs and after it ends. How long an ended update can be read is the
+namespace's retention, which the party that makes the namespace sets. The record is the
+workflow's own state in Temporal, which a query of the workflow returns as it stands: the command
+keeps no copy, and
 reading a record changes nothing in the record and grants no use of the runtime. It writes a new
 file beside `--out` and renames it into place, so it replaces a file that stands there and keeps
 that file's access bits and, where the caller may give it, its group; a group it cannot give has
@@ -404,13 +490,16 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
   it.
 - `state`: `unassigned` while a request with no pair waits for its address's resolution, `held`
   while a stage is open under the first version or one whose install returned, `moving` while
-  the install of the present version has not returned, `closed` once the result is fixed.
-- `holder`: who holds the duty: the owner, and the holder of each later version; left out until
-  a holder is named, as `versions` and `successor` are, also in a duty closed with none.
+  the install of the present version has not returned, `closing` while the update's close
+  installs its version and reads the target, `closed` once the result is fixed.
+- `holder`: who holds the duty: the owner, and the holder of each later version; no name holds
+  the close's version; left out until a holder is named, as `versions` and `successor` are, also
+  in a duty closed with none.
 - `authority_version`: the duty's authority version, 1 at the acceptance and until a holder is
   named, also in a duty closed with none.
-- `versions`: each version with its holder, its cause (`accepted`, `transfer` or `deadline`),
-  when the record took it and, for each version but the first, when its install returned.
+- `versions`: each version with its holder, its cause (`accepted`, `transfer`, `deadline` or
+  `close`), when the record took it and, for each version but the first, when its install
+  returned.
 - `successor`: whom the duty's deadline hands the duty to.
 - `target_revision`: the target's revision as the latest verification read it.
 - `open`: what the update waits for: its timers with their due moments, the resolution of the
@@ -422,10 +511,11 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
   handoff or a transfer of an earlier task, is left to run and stands in no entry; one that ends in that task is listed.
 - `answers`: each answer the update read: the name and the version it named where it named
   them, when, and `counted`, or `refused` with the reason.
-- `actions`: each install, application and verification the workflow starts, one activity with
-  the engine's retries inside it: its number, `install`, `apply` or `verify`, its holder and
-  version, its start and end, `open`, `completed`, `failed`, `refused`, or `unknown` where the
-  duty moved while it was open, its evidence and, on a verification, the revision.
+- `actions`: each install, application and read of the verifier the workflow starts, each one
+  attempt: its number, `install`, `apply` or `verify`, its holder and version, its start and
+  end, `open`, `completed`, `failed`, `refused`, or `unknown` with the `reason` no report of its
+  run came, its evidence, `found` with what a read found of the change and, on an application,
+  what a read behind it found, and, on a read, the revision.
 - `result`: the result as the reply wrote it.
 
 ## What the runtime owns
@@ -469,7 +559,8 @@ One command runs the checks and the tests on a local stack, from the top directo
 
 It runs the three plain checks, holds the tree's pins to [docs/VERSIONS.md](docs/VERSIONS.md),
 starts the pinned Temporal server on a PostgreSQL cluster of its own, runs every test marked
-`#[ignore]` on them, and stops and removes what it started. Every listener binds the loopback
+`#[ignore]` on them and then, in a step of its own, the one case that stops and starts that
+cluster, and stops and removes what it started. Every listener binds the loopback
 address. What the runtime trusts on its host stands in [docs/TRUST.md](docs/TRUST.md). It ends at
 status 0 where every step passed, and above status 0 with the failed step named. Where a process
 of a step's job stands behind the stop's KILL, it names the job, keeps its scratch and tests'
@@ -535,7 +626,8 @@ uses:
 - `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, a directory of the caller's
   own outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
 
-The platforms: Linux on arm64 or amd64.
+The platforms: Linux on arm64 or amd64; no run of the checks stands on amd64, as the notes and
+[docs/VERSIONS.md](docs/VERSIONS.md) have it.
 
 ## Releases
 
@@ -543,11 +635,12 @@ The package's version, `0.1.0`, names the release `v0.1.0`, whose tag a maintain
 its landing and whose notes stand in [release/notes/v0.1.0.md](release/notes/v0.1.0.md);
 [docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked. The request and
 result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
-promises nothing from one release to the next, so a party pins a release. The pinned stack and
-its licenses stand in [docs/VERSIONS.md](docs/VERSIONS.md); the code is under the MIT License, in
-[LICENSE](LICENSE). "First outcome", "The authority version and the transfer", "The address and
-the holders file", "The record", "Checks" and "Public text" state what the tree holds today;
-"What the runtime owns", "What the factory owns" and "Design" state an aim the tree holds in part.
+promises nothing from one release to the next, so a party pins a release. Of the binary's
+commands that contract holds three, `worker`, `request` and `answer`; `transfer`, `record` and
+the worker's holders file stand in this release, and a caller relies on none of their forms,
+statuses or fields until a release of the duty contract states them (part 7 of the contract).
+The pinned stack and its licenses stand in [docs/VERSIONS.md](docs/VERSIONS.md); the code is
+under the MIT License, in [LICENSE](LICENSE). "What stands today" says what the tree holds.
 
 ## Public text
 
