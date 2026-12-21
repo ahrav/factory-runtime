@@ -18,7 +18,9 @@ use temporalio_client::{
     tonic, Client, WorkflowDescribeOptions, WorkflowExecutionStatus, WorkflowGetResultOptions,
     WorkflowIdReusePolicy, WorkflowQueryOptions, WorkflowSignalOptions, WorkflowStartOptions,
 };
-use temporalio_common::protos::temporal::api::workflowservice::v1::DescribeNamespaceRequest;
+use temporalio_common::protos::temporal::api::workflowservice::v1::{
+    DescribeNamespaceRequest, DescribeWorkflowExecutionResponse,
+};
 use temporalio_common::worker::WorkerDeploymentOptions;
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 use tokio::signal::unix::{signal, Signal, SignalKind};
@@ -310,23 +312,13 @@ fn standing(path: &Path, readable: bool, file: &Path, id: &str) -> String {
 /// for an open update and an ended one, so one question asks which; where it gets no answer, the
 /// refusal says open or ended.
 async fn seen(client: &Client, target: &Target, request: &Request) -> String {
-    use WorkflowExecutionStatus as Status;
     let id = request.id();
     let open = client
         .get_workflow_handle::<DashboardUpdate>(id)
         .describe(WorkflowDescribeOptions::default())
         .await
         .ok()
-        .and_then(|described| match described.status() {
-            Status::Running | Status::Paused => Some(true),
-            Status::Completed
-            | Status::Failed
-            | Status::Canceled
-            | Status::Terminated
-            | Status::TimedOut
-            | Status::ContinuedAsNew => Some(false),
-            _ => None,
-        });
+        .and_then(|described| open(described.raw()));
     let refused = format!(
         "request {id} did not start: the namespace {} holds",
         target.namespace
@@ -345,6 +337,23 @@ async fn seen(client: &Client, target: &Target, request: &Request) -> String {
             "{refused} an update of this id, open or ended, and an id serves one update; where \
              it is open, {stands}"
         ),
+    }
+}
+
+/// Whether the update that the server's `reply` describes is open. A reply is input from outside
+/// the process: one that holds no execution info, or a status that tells neither, reads as
+/// `None`, and the library's own reading of the status panics on the first.
+fn open(reply: &DescribeWorkflowExecutionResponse) -> Option<bool> {
+    use WorkflowExecutionStatus as Status;
+    match Status::from(reply.workflow_execution_info.as_ref()?.status()) {
+        Status::Running | Status::Paused => Some(true),
+        Status::Completed
+        | Status::Failed
+        | Status::Canceled
+        | Status::Terminated
+        | Status::TimedOut
+        | Status::ContinuedAsNew => Some(false),
+        _ => None,
     }
 }
 
@@ -598,6 +607,25 @@ mod tests {
     use std::cell::Cell;
 
     thread_local!(static RIVAL: Cell<Option<u32>> = const { Cell::new(None) });
+
+    /// A describe reply that holds no execution info tells neither open nor ended, and one that
+    /// holds a status tells it by the server's own numbers: 1 is running, 2 completed. Rejects
+    /// the library's reading of the status, which panics on a reply with no execution info
+    /// (panel finding C17).
+    #[test]
+    fn a_describe_reply_with_no_execution_info_tells_neither_open_nor_ended() {
+        use temporalio_common::protos::temporal::api::workflow::v1::WorkflowExecutionInfo;
+        let reply = |status: Option<i32>| DescribeWorkflowExecutionResponse {
+            workflow_execution_info: status.map(|status| WorkflowExecutionInfo {
+                status,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(open(&reply(None)), None);
+        assert_eq!(open(&reply(Some(1))), Some(true));
+        assert_eq!(open(&reply(Some(2))), Some(false));
+    }
 
     /// Lays another call's record at `out`, at the mode a test set for it, once.
     pub(super) fn rival(out: &Path) {
