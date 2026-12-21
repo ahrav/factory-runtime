@@ -103,7 +103,8 @@ is durable once an attempt that synced its level has ended with success. It stay
 creating attempt failed or was killed ahead of that walk or at a sync in it, and while a stage
 that created it has not reached its walk: a later attempt finds the directory standing and cannot
 tell, so the files below it, the result among them, can be unreachable behind a loss of power. A
-caller that needs the promise makes the result's directory ahead of the request; the name of a
+caller that needs the promise makes the result's directory ahead of the request, and where it made
+a level of it, syncs that level's parent or lets one update end there first; the name of a
 directory that stood ahead of the update is the caller's.
 
 The live step stays outstanding. A live update needs a dashboard of a running factory as its
