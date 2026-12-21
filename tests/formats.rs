@@ -1000,6 +1000,61 @@ fn the_reader_reads_the_text_it_is_handed() {
     assert_eq!(linked.target(), link.join("board"));
 }
 
+/// The reader's bound on the text counts UTF-8 bytes: a text of 196,608 bytes, 192 KiB, reads,
+/// and a text of 196,609 bytes is refused by the field `text` with both sizes, as a carried form
+/// and as a file. The longer text is the shorter with one `x` of its change made `é`, two bytes,
+/// so it holds 196,608 characters. Rejects a reader with no bound, one that counts characters,
+/// a read of the file that stops short of a text at the bound, and one that drops a byte of it.
+#[test]
+fn a_text_at_the_bound_reads_and_a_text_one_byte_above_it_is_refused() {
+    let dir = TempDir::new();
+    let path = dir.write("request.json", REQUEST);
+    let file = Request::read(&path).expect("it reads").file().clone();
+    let change = "Add a row for the nightly run";
+    let filled = "x".repeat(196_608 - REQUEST.len() + change.len());
+    let text = edited(REQUEST, change, &filled);
+    let above = edited(&text, "x", "é");
+    let sizes = (text.len(), above.len(), above.chars().count());
+    assert_eq!(sizes, (196_608, 196_609, 196_608));
+    let read = |text: &str, filed: bool| match filed {
+        true => Request::read(&dir.write("sized.json", text)),
+        false => Request::parse(handed(&file, "text", text)),
+    };
+    for filed in [false, true] {
+        let at = read(&text, filed).expect("a text at the bound reads");
+        let carried = serde_json::to_value(at.file()).expect("the carried form encodes");
+        let held = carried["text"].as_str().expect("the carried text");
+        assert!(
+            held.as_bytes() == text.as_bytes(),
+            "{} of the 196608 bytes",
+            held.len()
+        );
+        assert_eq!(at.change().len(), filled.len());
+        let refused = read(&above, filed).map(|_| ());
+        let error = refused.expect_err("a text one byte above the bound reads");
+        assert_eq!(
+            error.to_string(),
+            "field `text`: expected at most 196608 bytes, found 196609"
+        );
+        assert_refused(error, "text", "a text one byte above the bound");
+    }
+}
+
+/// The reader's bound on the carried path: an absolute path of 4,096 bytes reads, and one of
+/// 4,097 bytes is refused by the field `path` with its size and the bound. Rejects a reader that
+/// bounds the text alone, which lets a client that starts the workflow carry a path of any size.
+#[test]
+fn a_carried_path_above_4096_bytes_is_refused_by_path() {
+    let dir = TempDir::new();
+    let file = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
+    let path = |len: usize| format!("/{}", "a".repeat(len - 1));
+    Request::parse(handed(file.file(), "path", &path(4096))).expect("a path at the bound reads");
+    let error = Request::parse(handed(file.file(), "path", &path(4097))).expect_err("it reads");
+    let refusal = "field `path`: expected at most 4096 bytes, found 4097";
+    assert_eq!(error.to_string(), refusal);
+    assert_refused(error, "path", "a path one byte above the bound");
+}
+
 fn completed() -> UpdateResult {
     UpdateResult {
         id: "update-7".into(),
@@ -1582,6 +1637,167 @@ fn a_result_outside_the_rules_is_refused_by_the_field_name() {
     for (case, text, field) in cases {
         let error = UpdateResult::read(&dir.write("result.json", &text)).expect_err(case);
         assert_refused(error, field, case);
+    }
+}
+
+/// The contract's fixtures, `docs/contract/v0`, beside the contract's document.
+fn fixtures(kind: &str, class: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("docs/contract/v0")
+        .join(kind)
+        .join(class)
+}
+
+/// The entries of the fixtures' directory `dir`, by name; the directory holds at least one.
+fn entries(dir: &Path) -> Vec<PathBuf> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    entries.sort();
+    assert!(!entries.is_empty(), "{} holds no fixture", dir.display());
+    entries
+}
+
+/// The name of a fixture, or of a field's directory, as text.
+fn name(path: &Path) -> &str {
+    path.file_name().and_then(|name| name.to_str()).unwrap()
+}
+
+/// The reader's refusal of the fixture at `path`, a request or a result by its `kind`.
+fn refusal(kind: &str, path: &Path) -> FormatError {
+    let read = match kind {
+        "request" => Request::read(path).map(drop),
+        _ => UpdateResult::read(path).map(drop),
+    };
+    read.expect_err(&format!("{} is refused", path.display()))
+}
+
+/// Each fixture of the contract reads as its place says: a file under `accepted` reads, to the
+/// value written by hand here; a file under `refused/<field>` is refused by that field's name;
+/// a file under `not-an-object` is refused as no JSON object, with no field named. An accepted
+/// result is, byte for byte, what the writer lays for the value read from it, so the fixtures
+/// hold the indentation, the order of the fields and the line feed at the end that the
+/// contract states. The six accepted results are the bytes of results that runs on the local
+/// stack left, with the names and the directory replaced.
+#[test]
+fn each_fixture_of_the_contract_reads_as_its_place_says() {
+    let evidence = |attempt: u8| {
+        let runs = "/srv/factory/replies/runs/dashboard-update-1";
+        Some(PathBuf::from(format!(
+            "{runs}/verify/attempt-{attempt}/evidence.md"
+        )))
+    };
+    let failed = Outcome::Failed;
+    let results = [
+        ("completed", Outcome::Completed, Some("ada"), evidence(1)),
+        (
+            "completed-behind-the-handoff",
+            Outcome::Completed,
+            Some("lin"),
+            evidence(1),
+        ),
+        (
+            "failed-at-application",
+            failed(Stage::Application),
+            Some("ada"),
+            None,
+        ),
+        (
+            "failed-at-assignment",
+            failed(Stage::Assignment),
+            None,
+            None,
+        ),
+        (
+            "failed-at-verification",
+            failed(Stage::Verification),
+            Some("ada"),
+            None,
+        ),
+        (
+            "failed-at-verification-with-evidence",
+            failed(Stage::Verification),
+            Some("ada"),
+            evidence(3),
+        ),
+    ];
+    let accepted = fixtures("result", "accepted");
+    assert_eq!(
+        entries(&accepted).len(),
+        results.len(),
+        "each accepted result has its value here"
+    );
+    let dir = TempDir::new();
+    for (case, outcome, answered_by, evidence) in results {
+        let path = &accepted.join(format!("{case}.json"));
+        let read = UpdateResult::read(path).expect(case);
+        let value = UpdateResult {
+            id: "dashboard-update-1".into(),
+            outcome,
+            answered_by: answered_by.map(Into::into),
+            evidence,
+        };
+        assert_eq!(read, value, "{case}");
+        let written = dir.path().join(format!("{case}.json"));
+        read.write(&written).expect(case);
+        assert_eq!(
+            fs::read_to_string(&written).unwrap(),
+            fs::read_to_string(path).unwrap(),
+            "{case}: the writer lays the fixture's bytes"
+        );
+    }
+
+    // (the id's bytes, the duty's deadline, the request's deadline, the owner of its pair) of
+    // each accepted request; each names the address of scope `dashboards` and responsibility
+    // `build-report`, and a pair's successor is `lin`.
+    let requests = [
+        ("absolute-paths", 18, 20, 120, Some("ada")),
+        ("at-the-bounds", 200, 0, 3_153_600_000, Some("ada")),
+        ("fields-in-another-order", 18, 20, 120, Some("ada")),
+        ("no-pair", 18, 20, 120, None),
+    ];
+    let accepted = fixtures("request", "accepted");
+    assert_eq!(
+        entries(&accepted).len(),
+        requests.len(),
+        "each accepted request has its values here"
+    );
+    for (case, id_bytes, duty, deadline, owner) in requests {
+        let read = Request::read(&accepted.join(format!("{case}.json"))).expect(case);
+        let values = (
+            read.id().len(),
+            read.duty_deadline_seconds(),
+            read.deadline_seconds(),
+        );
+        assert_eq!(values, (id_bytes, duty, deadline), "{case}");
+        let address = (read.scope(), read.responsibility());
+        assert_eq!(address, ("dashboards", "build-report"), "{case}");
+        let pair = read
+            .pair()
+            .map(|pair| (pair.owner.as_str(), pair.successor.as_str()));
+        assert_eq!(pair, owner.map(|owner| (owner, "lin")), "{case}");
+    }
+    let absolute = Request::read(&accepted.join("absolute-paths.json")).unwrap();
+    assert_eq!(absolute.target(), Path::new("/srv/dashboards/builds"));
+    let reply = "/srv/factory/replies/dashboard-update-1.json";
+    assert_eq!(absolute.result(), Path::new(reply));
+
+    for kind in ["request", "result"] {
+        for field in entries(&fixtures(kind, "refused")) {
+            for path in entries(&field) {
+                let case = path.display().to_string();
+                assert_refused(refusal(kind, &path), name(&field), &case);
+            }
+        }
+        for path in entries(&fixtures(kind, "not-an-object")) {
+            let error = refusal(kind, &path);
+            assert!(
+                matches!(error, FormatError::Json(_)),
+                "{}: {error}",
+                path.display()
+            );
+        }
     }
 }
 

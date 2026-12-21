@@ -1,8 +1,9 @@
 # factory-runtime
 
 factory-runtime is a portable runtime for a software factory. It provides the orchestration, scaling
-and durability that the factory's work runs on. The project is under construction: it has published 0
-releases, and its crate holds the parts of the runtime built so far.
+and durability that the factory's work runs on. The project is under construction: its crate holds
+the parts of the runtime built so far, and each release is cut as
+[docs/RELEASING.md](docs/RELEASING.md) says and recorded under [release/notes/](release/notes/).
 
 ## First outcome
 
@@ -35,11 +36,17 @@ repository's root, the commands stop at the first one that fails and stop the wo
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
 it starts the scripts in its own working directory. On SIGTERM or SIGINT it takes no new task,
 waits for the scripts it runs, reports them and ends at status 0. `request` starts the update and
-waits for its reply. The owner `ada` finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
+waits for its reply. It refuses, ahead of any start, a request file whose text is larger than
+196,608 bytes (192 KiB) of UTF-8, since each carried form escapes the text again and the engine
+refuses a payload above its limit: measured on a quote-dense request, at 256 KiB the record's
+encoded read-out at acceptance already exceeded 1 MiB, the cap on it, and at 192 KiB it
+was 786,757 bytes, leaving 261,819 bytes of that 1 MiB for other record data. The owner `ada`
+finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
 with the third command once it stands; the wait ends the script where the worker or `request`
-ends first. Where no answer in the owner's name counts by the duty's deadline, the duty goes to
-the successor `lin` under the next authority version, with an instruction of its own. Both
-deadlines count from the moment the server accepts the request. One
+ends first. Where the assignment is still open when the duty's deadline takes effect in a
+worker's task, the deadline hands the duty to the successor `lin` under the next authority
+version, with an instruction of its own. Both deadlines count from the moment the server accepts
+the request. One
 process applies the change, another reads the target and verifies it, and `request` ends at
 status 0 once `result.json` reads `completed` with the verifier's evidence, and above status 0
 with the failed stage otherwise. `./check.sh` runs these commands as its whole-run case, beside
@@ -65,15 +72,20 @@ The example's verifier reads the dashboard once and ends its evidence with the l
 
 The applier runs once for a request: where it fails, or runs to its 60 seconds, the update
 fails at `application`. Laying an instruction and verifying each have up to 3 attempts of 60
-seconds. The worker kills the process group of an applier or a verifier that reaches its 60
+seconds. What an applier or a verifier prints stays in `output.log` in its attempt's directory,
+`runs/<id>/apply/attempt-<n>` or `runs/<id>/verify/attempt-<n>` beside the result. Where a
+command ends above status 0 or writes no evidence, its stage's failure in the engine's history
+holds the command's end and that file's path, and no line of the output.
+The worker kills the process group of an applier or a verifier that reaches its 60
 seconds, so a hung script holds the worker no longer; an applier stopped there can leave the
 target changed in part, and a process that left the script's group runs on. Where the request's
-deadline passes over an open application or verification, the reply names that stage, and the
+deadline takes effect over an open application or verification, the reply names that stage, and the
 stage's script runs on until it ends or reaches its 60 seconds, so the target can still change
 behind the reply. A rerun of the example in the
 same namespace takes a new id in `request.json`, in the instruction's path that the script waits
-for and in the `answer` command: `request` refuses an id whose `runs/<id>` stands beside the
-result.
+for and in the `answer` command: `request` refuses an id whose `runs/<id>` its lookup finds beside
+the result; a lookup that fails other than on a missing entry does not refuse, so `runs` must be
+searchable by the user that runs `request`.
 
 The worker runs every update that a client of its namespace starts, with the worker's own
 permissions and at the paths the request names, so its Temporal server admits trusted clients
@@ -324,8 +336,10 @@ It runs the three plain checks, holds the tree's pins to [docs/VERSIONS.md](docs
 starts the pinned Temporal server on a PostgreSQL cluster of its own, runs every test marked
 `#[ignore]` on them, and stops and removes what it started. Every listener binds the loopback
 address. What the runtime trusts on its host stands in [docs/TRUST.md](docs/TRUST.md). It ends at
-status 0 where every step passed, and above status 0 with the failed step named. The three plain
-checks run alone with no stack:
+status 0 where every step passed, and above status 0 with the failed step named. Where a process
+of a step's job stands behind the stop's KILL, it names the job, keeps its scratch and tests'
+directories and ends above 0; a process that has ended, which no signal reaches, counts as
+stopped. The three plain checks run alone with no stack:
 
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -338,8 +352,14 @@ the commit hook on a scratch repository, so it needs `git`. Enable the commit ho
     git config core.hooksPath hooks
 
 Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of the PostgreSQL
-programs and of the server. For these it needs the programs of the last line of the prerequisites
-below, and neither PostgreSQL nor Temporal.
+programs, of `strace` and of the server. For these it needs the programs of the last line of the
+prerequisites below and `mkfifo`, and neither PostgreSQL, Temporal nor `strace`.
+
+One stack case checks what a loss of power leaves of an update: it records the file system calls
+of one dashboard update under `strace`, builds the states that the least `fsync(2)` promises
+allow behind each op on the update's directory, and judges each by the runtime's own readers.
+[docs/VERIFICATION.md](docs/VERIFICATION.md) states its model, its rules, its bounds and what it
+does not establish.
 
 The prerequisites of `./check.sh`:
 
@@ -348,24 +368,43 @@ The prerequisites of `./check.sh`:
 - The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql17-server` and `postgresql17-contrib`).
+- `strace` 6.6 or later (LGPL-2.1-or-later) on the `PATH`, with a kernel that lets a process
+  trace its children, for the stack case of a loss of power: where it is absent, older or cannot
+  trace a child, `./check.sh` fails at its step "the tracer", naming it; where it traces a
+  child and refuses the case's filter of calls alone, the case fails.
 - `git`, for the test that the tree holds no Python and the test of the commit hook.
 - `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `sync` (GNU coreutils 8.24 or later, the first
   release whose `sync FILE` syncs the named file and reports its failure; the example's verifier
   runs it; an older `sync` ignores its operand: a run of a distribution's build of 8.22 on Linux
   arm64 printed `ignoring all arguments`, called `sync(2)`, a sync of every file system, and no
   `fsync(2)`, and ended at status 0 for an operand that does not exist as well), `awk`, `sed`,
-  `grep` and `setsid` (util-linux), and network access to crates.io and to the server's release
-  archive on github.com.
+  `grep`, `find`, `head`, `readlink` and `setsid` (util-linux), `env` (GNU coreutils 8.28 or later,
+  the first release whose `env -C` runs a program in another directory; the plain tests use it),
+  and network access to crates.io and to the server's release archive on github.com.
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
-runtime and no system service. It reads `TMPDIR` for its scratch directory, a path of the
-characters `A-Z a-z 0-9 / . _ + -`. Two variables move what it uses:
+runtime and no system service. It reads `TMPDIR` for its scratch directory, a path that, with its
+links resolved, holds the characters `A-Z a-z 0-9 / . _ + -` alone. Two variables move what it
+uses:
 
-- `FACTORY_RUNTIME_PORT_BASE`: the first of its 10 ports on 127.0.0.1, default 17230.
+- `FACTORY_RUNTIME_PORT_BASE`: the first of its 10 ports on 127.0.0.1, default 17230, from 1024
+  to 32758, since the server keeps each membership port in a column of PostgreSQL's `smallint`.
 - `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, a directory of the caller's
   own outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
 
 The platforms: Linux on arm64 or amd64.
+
+## Releases
+
+The package's version, `0.1.0`, names the release `v0.1.0`, whose tag a maintainer makes behind
+its landing and whose notes stand in [release/notes/v0.1.0.md](release/notes/v0.1.0.md);
+[docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked. The request and
+result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
+promises nothing from one release to the next, so a party pins a release. The pinned stack and
+its licenses stand in [docs/VERSIONS.md](docs/VERSIONS.md); the code is under the MIT License, in
+[LICENSE](LICENSE). "First outcome", "The authority version and the transfer", "The address and
+the holders file", "The record", "Checks" and "Public text" state what the tree holds today;
+"What the runtime owns", "What the factory owns" and "Design" state an aim the tree holds in part.
 
 ## Public text
 

@@ -1,0 +1,173 @@
+# Releasing
+
+How a release of factory-runtime is cut and checked: its steps and its checks alone. A release
+grants no use: an adopting factory's own check decides each use of the runtime, and every result
+file reads `live_adoption` as `pending`. Nothing that builds or checks the runtime runs on a
+release of it.
+
+## What a release holds
+
+A release holds, by path, at its tag:
+
+- the source of the tree;
+- `README.md`, the contract's document `docs/contract/v0.md`, this document and
+  `docs/VERSIONS.md`;
+- `./check.sh` and the three plain checks that the README names;
+- the manifest `release/contract-release.json`;
+- the license, `LICENSE`;
+- its notes, `release/notes/v<version>.md`.
+
+`cargo test --locked --test release` holds that each file this list names by its path stands, the
+notes at the package's version among them.
+
+## Two numbers
+
+- The package's version, in `Cargo.toml`, names a release: `<version>`, such as `0.1.0`, the tag
+  `v<version>` and the notes `release/notes/v<version>.md`. It is also the build id that a worker
+  registers, so each release changes that id.
+- The contract's version names what the request and result files hold: their `version`, 0,
+  which `docs/contract/v0.md` states.
+
+Neither number promises anything of the library's Rust items.
+
+## The manifest
+
+`release/contract-release.json` is one JSON object with exactly six members:
+
+- `contract_version`: the contract's version as a string, `"0"`; it equals the `version` of each
+  request under `request/accepted` of the directory that `fixtures` names.
+- `contract`: the contract's document, `docs/contract/v0.md`.
+- `fixtures`: `docs/contract/v0`, the request and result files that the format tests hold to the
+  readers and the writer, each read as its place says.
+- `reference_client`: `examples/dashboard-update`, the applier and the verifier that the three
+  commands drive in the README's script and in the whole-run stack case.
+- `conformance_tests`: `tests/formats.rs`, which holds the request and the result files.
+- `build`: an object of exactly two members, `path`, which is `Cargo.lock`, and `sha256`, that
+  file's SHA-256 sum as 64 lower-case hex digits.
+
+Each of the four paths `contract`, `fixtures`, `reference_client` and `conformance_tests` is
+relative to the tree's top directory and made of plain parts: it has no leading `/`, no empty
+part, and no part `.` or `..`, at its start or anywhere else. It names a regular file, or a
+directory that holds a regular file, inside the tree. The sum is of `Cargo.lock`, whose pins and
+`rust-toolchain.toml` beside it are the pinned build. `Cargo.toml` ends with an empty `[workspace]`
+table, which makes the package its own workspace root, so that a `--locked` command reads the
+tree's own `Cargo.lock` also in a checkout that stands inside another Cargo workspace.
+
+`cargo test --locked --test release` holds, wherever `cargo test` runs and with no stack, the
+manifest's members, each path to the rule above, `contract_version` to the accepted requests'
+`version`, and the sum to `Cargo.lock` as the program `sha256sum` reads it. It prints that sum,
+which is the one to write: a failing run shows it in its output, and a passing run shows it under
+`cargo test --locked --test release -- --show-output`. A reviewer reads each path's value against
+this list.
+
+**The lock rule.** A pull request that changes `Cargo.lock` changes `build.sha256` in the same
+change. The test fails on a sum left behind.
+
+**The contract rule.** A pull request that changes what a file of `version` 0 holds, or what a
+command of the contract does, changes `docs/contract/v0.md` in the same change, and the notes of
+the release that carries it name the change.
+
+## The cut
+
+One pull request cuts a release, on `main`:
+
+1. The version: `version` in `Cargo.toml` takes the release's number.
+2. The lock file's line: `cargo update --workspace` moves the package's one line of `Cargo.lock`.
+   Until it runs, a command with `--locked` ends above status 0.
+3. The manifest's sum: `cargo test --locked --test release` fails on the sum left behind and
+   shows in its output the sum to write in `build.sha256`; behind the edit it passes, and
+   `cargo test --locked --test release -- --show-output` shows the sum on a passing run.
+4. The notes, `release/notes/v<version>.md`, as the section below has them, and the README's
+   section "Releases", which names the release's version, its tag and its notes.
+5. The author's run at the pull request's head: the commit, the platform, the three plain checks
+   and `./check.sh`, each with its status and its counts (tests passed and ignored, stack cases
+   run), in the pull request's body.
+6. A second party's run of the same checks at the same head, recorded on the pull request.
+7. The landing, by the repository's own rules.
+
+**The notes** hold what the release holds by path; what was not run; its performance, or "not
+measured at this revision" with the pull request that brings the first baseline; each condition
+of a release that its capability does not meet, with what brings it; what else is no part of
+it; the issues that stand open and concern the released code; the versions and licenses, by
+`docs/VERSIONS.md`; the license; and that a release grants no use. They hold no count and no
+commit id: no file can state a run at the commit that holds it. The runs stand in the record of
+the clean checkout and in the release's text on the review host.
+
+## Behind the landing
+
+A maintainer makes these acts in this order. The pull request that cuts the release creates no
+tag and no release.
+
+1. **The clean checkout.** A party that wrote none of the release clones the repository with no
+   credential, checks the landed commit out by its id, and runs the README's prerequisites, the
+   documented build as `cargo build --locked`, and `./check.sh`. Its record, on the release's
+   issue, states the commit, the platform, each command, its status and its counts: tests passed
+   and ignored, and stack cases run, the whole-run stack case
+   `the_whole_run_completes_behind_the_owners_one_answer` among them. Its build and its check:
+
+       git clone https://github.com/ahrav/factory-runtime <dir> && cd <dir> &&
+           git checkout --detach <commit> && export CARGO_TARGET_DIR="$(mktemp -d)" &&
+           cargo build --locked && ./check.sh
+
+   Each build and test of this section names a new, empty target directory, so that Cargo runs
+   binaries built from the cloned source. A run that fails is repaired
+   on `main` and repeated at the repaired commit, and no tag stands until one passed.
+2. **The tag.** The annotated tag at the commit that the passed record names, made only where the
+   id names that commit, and pushed only where it was made:
+
+       test "$(git remote get-url origin)" = https://github.com/ahrav/factory-runtime &&
+           test "$(git rev-parse --verify '<commit>^{commit}')" = <record> &&
+           git tag -a v<version> <commit> -m "factory-runtime v<version>" &&
+           git push origin refs/tags/v<version>
+
+   where `<commit>` is the commit the maintainer types and `<record>` the full commit id that the
+   passed record names, copied from it. The comparison comes first, so a run whose `<commit>`
+   names no commit or another than the record's leaves no local tag;
+   where `git tag -a` refuses, as it does where a tag of that name stands already, nothing is
+   pushed. A local tag that was never pushed is removed with `git tag -d v<version>` ahead of a
+   retry, and "never moved" binds the pushed tag. The first `test` holds `origin` to the release's
+   repository, the one the notes name, so the tag goes to no other remote; an `origin` spelled
+   otherwise, as with `.git` at its end, fails it and is set to that name by `git remote set-url`
+   ahead of a retry.
+3. **The clone of the tag.** One anonymous clone of the tag shows the commit the tag names, which
+   is the record's, and the manifest is checked there by `cargo test --locked --test release`; a
+   maintainer may hold the same rules by a check of its own as well. Where the clone shows another
+   commit, or the manifest's test fails there, no release is made from that tag: the fault is
+   recorded on the release's issue, and the repair is a new release. The clone and its checks:
+
+       git clone --branch v<version> https://github.com/ahrav/factory-runtime <dir> && cd <dir> &&
+           test "$(git rev-parse --verify 'refs/tags/v<version>^{tag}^{commit}')" = <record> &&
+           CARGO_TARGET_DIR="$(mktemp -d)" cargo test --locked --test release
+
+   A failed `test` shows a tag that names another commit than the record's, and the manifest's
+   test runs only behind a passed one, so its failure is a failed run of that test.
+
+4. **The release on the review host**, from the tag that stands, with the notes' text and the
+   record's commands, statuses and counts:
+
+       gh release create v<version> -R ahrav/factory-runtime --verify-tag \
+           --title "factory-runtime v<version>" --notes-file <file>
+
+   where `<file>` holds the notes' text and the record's runs. `-R` names the release's repository,
+   whatever remote the working directory holds, and `--verify-tag` makes nothing where the tag
+   does not stand there.
+
+## How a reader checks a release
+
+- The tag `v<version>` names the commit that the clean checkout's record, on the release's issue
+  that the notes name, names, as
+  `git rev-parse --verify 'refs/tags/v<version>^{tag}^{commit}'` prints it;
+  `git rev-parse --verify 'refs/tags/v<version>^{tag}'` prints the id of the annotated tag's own
+  object. Each names the tag by its full ref, so neither reads a branch or another ref of that
+  name, and each fails where no annotated tag of that name stands.
+- The files of "What a release holds" stand at that commit:
+
+      ls README.md docs/contract/v0.md docs/RELEASING.md docs/VERSIONS.md check.sh release/contract-release.json LICENSE release/notes/v<version>.md
+
+- At that commit, `cargo test --locked --test release` passes: it holds the manifest and the
+  files of "What a release holds", run in a new, empty target directory:
+
+      CARGO_TARGET_DIR="$(mktemp -d)" cargo test --locked --test release
+
+- A tag is made once and never moved. A release that needs a change is a new release, with its
+  own number, notes and tag.
