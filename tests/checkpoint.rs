@@ -7,28 +7,35 @@
 //! of `open`, are each read in as what they are, and each read-in reads out as its text; a state
 //! `closed` over an open stage, an `authority_version` that no entry of `versions` gives, the
 //! awaited answer taken out of `open`, an unknown field and a time with an offset in place of `Z`
-//! are each refused. Rejects a read-in that takes a derived field on trust. The walk of
+//! are each refused, and so are two members in another order, other blank space, another
+//! `successor` than the request's, an awaited answer whose entries give another stage, a holder
+//! outside the request's two names, a version the acceptance does not make, an action whose end
+//! and end moment disagree, and an action that reads `unknown`. Rejects a read-in that takes a
+//! derived field on trust, and a comparison that is not byte for byte. The walk of
 //! `tests/transitions.rs` holds the round trip at every record it reaches.
 //!
 //! Group 2, whole or refused (P2): a whole set passes, and `next` changes none of its files; a
 //! copy removed, a copy of another revision in its place (once at another length, once at an
 //! equal one), a copy cut short, `record.json` changed in one byte, a manifest of another
-//! `version`, with an unknown or a missing field, a named path with no entry, an entry the
-//! record does not name, entries in another order and a `copy` with a separator are each
-//! refused at status 1 with the file named and nothing on the output. The digest's function
-//! gives NIST's value for `abc` and `sha256sum`'s for a file longer than its piece. Rejects a
-//! check of names or lengths alone.
+//! `version`, with an unknown or a missing field at its top, in `record` or in an entry, a named
+//! path with no entry, a path in another spelling, an entry the record does not name, entries in
+//! another order, a digest in upper case and a `copy` with a separator are each refused at status
+//! 1 with the file named and nothing on the output; a set with its record and a copy damaged
+//! names the record. The record names a file once where two entries state it. The digest's
+//! function gives NIST's value for `abc` and `sha256sum`'s for a file longer than its piece.
+//! Rejects a check of names or lengths alone, and one in another order than D2's.
 //!
 //! Group 3, the next safe action state by state (P3): by the built binary with both connection
 //! variables unset. An awaited answer prints `answer` with the holder and version 1; behind the
 //! duty's deadline `lay` for the successor; behind the request's deadline `reply`, failed at
 //! `assignment`, also at the present moment where no `--at` is given; a closed duty whose reply
-//! ended prints `none` with the result's path, and the revision its verification read or that
-//! none was read; a spent reply says that the record holds no result. An instruction not yet
-//! laid, an application that reads `open`, and a closed duty with an entry that reads `open` are
-//! each refused at status 1 with that item named, and `--at` with no time behind it prints the
-//! usage at status 2. Rejects a reader that needs a connection, one that counts a deadline from
-//! its own start, and one that names an action over an unseen end.
+//! ended prints `none` with the result's path, and the revision its verification read, also one
+//! that failed, or that none was read; a spent reply says that the record holds no result; a
+//! closed duty that names no file reads the same with no `files/` directory. An instruction not
+//! yet laid, an application that reads `open`, and a closed duty with an entry that reads `open`
+//! are each refused at status 1 with that item named, and `--at` with no time behind it prints
+//! the usage at status 2. Rejects a reader that needs a connection, one that counts a deadline
+//! from its own start, and one that names an action over an unseen end.
 
 mod common;
 
@@ -220,6 +227,17 @@ fn verified() -> String {
     text("closed", "ada", &rest)
 }
 
+/// The verification failed at 4.25 s with evidence that states the revision `4f2c`, and the
+/// reply wrote the result, failed at `verification` with that evidence.
+fn failed_verification() -> String {
+    let failed = "\"failed\",\n    \"failed_stage\": \"verification\"";
+    let verify = VERIFIED.replace("completed", "failed");
+    let result = COMPLETED.replace("\"completed\"", failed);
+    verified()
+        .replace(VERIFIED, &verify)
+        .replace(COMPLETED, &result)
+}
+
 /// The request's deadline closed the duty over the open application, whose entry reads `open`,
 /// and the reply wrote the result.
 fn closed_over_the_application() -> String {
@@ -376,9 +394,9 @@ fn an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due
 }
 
 /// Group 3: a closed duty whose reply wrote the result prints `none` with the result's path and
-/// the revision its verification read; one that the request's deadline closed ahead of any
-/// verification prints that no revision was read; and one whose reply spent its attempts says
-/// that the record holds no result, and nothing of the disk.
+/// the revision its verification read, a passed one and a failed one alike; one that the
+/// request's deadline closed ahead of any verification prints that no revision was read; and one
+/// whose reply spent its attempts says that the record holds no result, and nothing of the disk.
 #[test]
 fn a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision() {
     let copies = [ADA_MD, APPLIED_MD, VERIFIED_MD];
@@ -386,6 +404,22 @@ fn a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision(
     printed(
         &next(dir.path(), &[]),
         "next: none /updates/result.json\nrevision: 4f2c\n",
+    );
+    // A verification that failed with evidence: the revision is the one it read, and its
+    // evidence is a file the record names. Rejects a revision of a passed verification alone.
+    let dir = checkpoint(&failed_verification(), &copies);
+    printed(
+        &next(dir.path(), &[]),
+        "next: none /updates/result.json\nrevision: 4f2c\n",
+    );
+    // A duty whose laying failed names no file: its checkpoint holds no copy, and reads the same
+    // with no `files/` directory.
+    let unlaid_closed = text("closed", "ada", &[FAILED_ASSIGNMENT.into()]);
+    let dir = checkpoint(&unlaid_closed, &[]);
+    fs::remove_dir(dir.path().join("files")).expect("remove files/");
+    printed(
+        &next(dir.path(), &[]),
+        "next: none /updates/result.json\nrevision: none read\n",
     );
     let dir = checkpoint(
         &closed_in_the_assignment(Some(FAILED_ASSIGNMENT)),
@@ -507,6 +541,21 @@ fn damaged(damage: impl FnOnce(&Path), line: &str) {
     refused(&next(dir.path(), &[]), &line);
 }
 
+/// As [`damaged`], for a manifest behind `change` whose refusal is one line that names the
+/// manifest and begins with `start`; the JSON reader's own words end it.
+#[track_caller]
+fn misread(change: impl FnOnce(&mut serde_json::Value), start: &str) {
+    let dir = checkpoint(&verified(), &[ADA_MD, APPLIED_MD, VERIFIED_MD]);
+    manifest(dir.path(), change);
+    let output = next(dir.path(), &[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let named = format!("factory-runtime: {}/manifest.json: ", dir.path().display());
+    assert!(stderr.starts_with(&format!("{named}{start}")), "{stderr}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+}
+
 /// The manifest of `dir` behind `change`, written back.
 fn manifest(dir: &Path, change: impl FnOnce(&mut serde_json::Value)) {
     let path = dir.join("manifest.json");
@@ -536,13 +585,19 @@ fn contents(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
 
 /// Group 2: a whole set passes, and each damaged one is refused with the file named. The copy
 /// of another revision at an equal length and the record changed in one byte pass every check
-/// of names and lengths.
+/// of names and lengths. A set with its record and a copy damaged names the record, which D2's
+/// order reads first, by its digest and ahead of its read-in.
 #[test]
 fn a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named() {
     let whole = checkpoint(&verified(), &[ADA_MD, APPLIED_MD, VERIFIED_MD]);
     let before = contents(whole.path());
     assert_eq!(next(whole.path(), &[]).status.code(), Some(0));
     assert_eq!(contents(whole.path()), before, "next changed no file");
+    // An application and a verification that state one evidence file: the record names that
+    // path once, and the set with its one copy is whole.
+    let shared = verified().replace(APPLIED_MD.0, VERIFIED_MD.0);
+    let once = checkpoint(&shared, &[ADA_MD, VERIFIED_MD]);
+    assert_eq!(next(once.path(), &[]).status.code(), Some(0));
     let write = |name: &'static str, text: &'static str| {
         move |dir: &Path| fs::write(dir.join(name), text).expect("write over a file")
     };
@@ -572,6 +627,26 @@ fn a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named() {
         "{dir}/record.json: its SHA-256 is not the one the manifest states",
     );
     damaged(
+        |dir| {
+            // Two files damaged, the record into a text of equal length that is no read-out:
+            // the check holds the record to the manifest ahead of its read-in and of any copy.
+            let text = verified().replace("\"state\": \"closed\"", "\"state\": \"opened\"");
+            fs::write(dir.join("record.json"), text).expect("change the record");
+            fs::remove_file(dir.join("files/apply.md")).expect("remove a copy")
+        },
+        "{dir}/record.json: its SHA-256 is not the one the manifest states",
+    );
+    damaged(
+        |dir| {
+            manifest(dir, |m| {
+                let digest = m["files"][2]["sha256"].as_str().unwrap().to_uppercase();
+                assert_ne!(m["files"][2]["sha256"], digest, "the digest holds a letter");
+                m["files"][2]["sha256"] = digest.into();
+            })
+        },
+        "{dir}/files/verify.md: its SHA-256 is not the one the manifest states",
+    );
+    damaged(
         |dir| manifest(dir, |m| m["version"] = 1.into()),
         "{dir}/manifest.json: field `version`: expected 0, found 1",
     );
@@ -582,6 +657,31 @@ fn a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named() {
     damaged(
         |dir| manifest(dir, |m| _ = m.as_object_mut().unwrap().remove("files")),
         "{dir}/manifest.json: field `files`: missing",
+    );
+    damaged(
+        |dir| manifest(dir, |m| _ = m.as_object_mut().unwrap().remove("record")),
+        "{dir}/manifest.json: field `record`: missing",
+    );
+    misread(
+        |m| m["record"]["signed"] = true.into(),
+        "field `record`: unknown field `signed`",
+    );
+    misread(
+        |m| m["files"][0]["signed"] = true.into(),
+        "field `files`: unknown field `signed`",
+    );
+    misread(
+        |m| _ = m["files"][1].as_object_mut().unwrap().remove("bytes"),
+        "field `files`: missing field `bytes`",
+    );
+    damaged(
+        |dir| {
+            // Another spelling of the first path: the paths are compared as the record names them.
+            let spelled = "/updates/assignments/ada//form-1.md";
+            manifest(dir, |m| m["files"][0]["path"] = spelled.into())
+        },
+        "/updates/assignments/ada/form-1.md: the record names it, and no entry of the manifest \
+         gives it",
     );
     damaged(
         |dir| manifest(dir, |m| _ = m["files"].as_array_mut().unwrap().remove(1)),
@@ -642,9 +742,16 @@ fn a_pending_reply_and_a_spent_one_are_each_read_in_as_what_they_are() {
 /// Rejects a read-in that takes `state`, `authority_version`, `open` or the stage on trust.
 /// A duty handed to a name that is neither the request's owner nor its successor is refused at
 /// `holder`, and one whose acceptance took version 2 at `versions`. An ended action with no end
-/// moment, and an open one that states one, are refused at `actions`.
+/// moment, and an open one that states one, are refused at `actions`. Two members in another
+/// order than the table's, and a member with other blank space, are refused though the text is
+/// the same JSON value: rejects a comparison that is not byte for byte. A `successor` other than
+/// the request's is refused: rejects a read-in that takes it from the text. An action that reads
+/// `unknown`, which no end reads at this base, is refused.
 #[test]
 fn a_text_that_no_record_reads_out_as_is_refused() {
+    let (state, holder) = ("  \"state\": \"held\"", "  \"holder\": \"ada\"");
+    let swapped = format!("{holder},\n{state}");
+    let completed = "\"outcome\": \"completed\"";
     let ended_at = "      \"ended_at\": \"2026-01-01T00:00:03.000Z\",\n";
     let outcome = "      \"outcome\": \"open\"";
     let second = awaiting().replace("\"authority_version\": 1", "\"authority_version\": 2");
@@ -658,6 +765,19 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
         awaiting().replace(&format!(",\n{}", list("instructions", &[ADA_LAID])), "");
     let counted_awaited = awaiting().replace("\n}\n", &format!(",\n{ADA_COUNTED}\n}}\n"));
     let cases = [
+        (
+            awaiting().replace(&format!("{state},\n{holder}"), &swapped),
+            "holder",
+        ),
+        (awaiting().replace(state, "  \"state\":  \"held\""), "state"),
+        (
+            awaiting().replace("\"successor\": \"lin\"", "\"successor\": \"zed\""),
+            "successor",
+        ),
+        (
+            verified().replacen(completed, "\"outcome\": \"unknown\"", 1),
+            "actions",
+        ),
         (unlaid_awaited, "open"),
         (counted_awaited, "open"),
         (stranger, "holder"),
