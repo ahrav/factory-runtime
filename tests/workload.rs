@@ -1063,34 +1063,45 @@ fn a_comparison_runs_its_arms_by_turns_and_reports_no_arms_whose_workloads_diffe
     );
 }
 
-/// `./bench.sh` hands `./check.sh` the workload's command with the caller's arguments, an
-/// example's relative path read against the caller's directory, and refuses a revision whose
-/// commit holds no workload by its name, ahead of any tree laid and any stack started. The
-/// script runs in a copy of its own beside a stand-in of `check.sh`, with a stand-in of `git`
-/// that resolves the revision and finds no workload in its commit. Rejects a command that goes
-/// on to lay and build such a revision.
-#[test]
-fn bench_sh_hands_the_workload_to_check_sh_and_refuses_a_revision_with_no_workload() {
-    let dir = TempDir::new();
-    let at = fs::canonicalize(dir.path()).expect("the directory's path");
-    for sub in ["tree", "bin"] {
-        fs::create_dir(at.join(sub)).expect("a directory");
+/// A copy of `bench.sh` in a directory of its own, beside a stand-in of `check.sh` that records
+/// its words in the file `calls`, with stand-ins on the `PATH` of `git`, which answers by the
+/// arms `git` of a shell's `case` on its first two words, and of `cargo`, which leaves a build
+/// in its target directory and names the workload's program there. The cache is the directory
+/// `cache` beside them.
+struct Bench {
+    _dir: TempDir,
+    at: std::path::PathBuf,
+}
+
+impl Bench {
+    fn new(git: &str) -> Bench {
+        let dir = TempDir::new();
+        let at = fs::canonicalize(dir.path()).expect("the directory's path");
+        for sub in ["tree", "bin"] {
+            fs::create_dir(at.join(sub)).expect("a directory");
+        }
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("bench.sh");
+        fs::copy(script, at.join("tree/bench.sh")).expect("copy bench.sh");
+        let record = "#!/bin/sh\necho \"$(basename \"$0\") $*\" >>\"$STAND_IN/calls\"\n";
+        stand_in(&at.join("tree"), "check.sh", record);
+        let git = format!("{record}case \"$1 $2\" in\n{git}\n*) exit 2 ;;\nesac\n");
+        stand_in(&at.join("bin"), "git", &git);
+        let built = r#"mkdir -p "$CARGO_TARGET_DIR" && : >"$CARGO_TARGET_DIR/workload" || exit 2
+printf '{"reason":"compiler-artifact","target":{"kind":["bench"]},"executable":"%s"}\n' \
+    "$CARGO_TARGET_DIR/workload"
+"#;
+        stand_in(&at.join("bin"), "cargo", &format!("{record}{built}"));
+        Bench { _dir: dir, at }
     }
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("bench.sh");
-    fs::copy(script, at.join("tree/bench.sh")).expect("copy bench.sh");
-    let record = "#!/bin/sh\necho \"$(basename \"$0\") $*\" >>\"$STAND_IN/calls\"\n";
-    stand_in(&at.join("tree"), "check.sh", record);
-    let commit = "0123456789abcdef0123456789abcdef01234567";
-    let git = format!(
-        "{record}case \"$1 $2\" in\n\"rev-parse --verify\") echo {commit} ;;\n\
-         \"cat-file -e\") exit 1 ;;\n*) exit 2 ;;\nesac\n"
-    );
-    stand_in(&at.join("bin"), "git", &git);
-    let path = std::env::var("PATH").expect("a PATH");
-    let run = |args: &[&str]| {
+
+    /// Runs the script with `args` in the directory's top: its status, its error stream and the
+    /// calls of the stand-ins.
+    fn run(&self, args: &[&str]) -> (Option<i32>, String, String) {
+        let at = &self.at;
+        let path = std::env::var("PATH").expect("a PATH");
         let mut bench = std::process::Command::new("bash");
         let bench = bench.arg(at.join("tree/bench.sh")).args(args);
-        let bench = bench.current_dir(&at).env("STAND_IN", &at);
+        let bench = bench.current_dir(at).env("STAND_IN", at);
         let bench = bench.env("PATH", format!("{}:{path}", at.join("bin").display()));
         let output = bench
             .env("FACTORY_RUNTIME_CACHE", at.join("cache"))
@@ -1100,14 +1111,28 @@ fn bench_sh_hands_the_workload_to_check_sh_and_refuses_a_revision_with_no_worklo
         let _ = fs::remove_file(at.join("calls"));
         let errors = String::from_utf8_lossy(&output.stderr).into_owned();
         (output.status.code(), errors, calls)
-    };
+    }
+}
+
+/// `./bench.sh` hands `./check.sh` the workload's command with the caller's arguments, an
+/// example's relative path read against the caller's directory, and refuses a revision whose
+/// commit holds no workload by its name, ahead of any tree laid and any stack started. The
+/// script runs in a copy of its own beside a stand-in of `check.sh`, with a stand-in of `git`
+/// that resolves the revision and finds no workload in its commit. Rejects a command that goes
+/// on to lay and build such a revision.
+#[test]
+fn bench_sh_hands_the_workload_to_check_sh_and_refuses_a_revision_with_no_workload() {
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let git = format!("\"rev-parse --verify\") echo {commit} ;;\n\"cat-file -e\") exit 1 ;;");
+    let bench = Bench::new(&git);
+    let at = &bench.at;
     let handed = format!(
         "check.sh cargo bench --locked --bench workload -- --runs 1 --example {}/copy\n",
         at.display()
     );
-    let passed = run(&["--runs", "1", "--example", "copy"]);
+    let passed = bench.run(&["--runs", "1", "--example", "copy"]);
     assert_eq!(passed, (Some(0), String::new(), handed));
-    let (status, errors, calls) = run(&["--against", "v0"]);
+    let (status, errors, calls) = bench.run(&["--against", "v0"]);
     let refusal = format!("bench.sh: the revision v0 ({commit}) holds no workload\n");
     assert_eq!((status, errors), (Some(1), refusal));
     assert!(
@@ -1115,6 +1140,86 @@ fn bench_sh_hands_the_workload_to_check_sh_and_refuses_a_revision_with_no_worklo
         "the stack was started: {calls}"
     );
     assert!(!at.join("cache/bench").exists(), "a tree was laid");
+}
+
+/// `./bench.sh --against` keeps under `bench/` of the cache directory the trees of 3 base arms,
+/// each with its build: the one it compares against and the 2 used last before it. Against the
+/// revisions v1 to v4 in turn, whose commits are 40 times their digit, v1's tree goes at v4;
+/// then v2 is compared against once more, with no tree laid again, and at v5 the tree that goes
+/// is v3's, the one used longest ago, where v2's was laid first. Each comparison hands
+/// `check.sh` its commit and the program built in its tree. A directory under `bench/` that is
+/// no commit's stays. Rejects a command that keeps every tree, and one that removes by the
+/// order of laying.
+#[test]
+fn bench_sh_keeps_the_trees_of_the_three_base_arms_used_last() {
+    let git = "\"rev-parse --verify\") rev=${4%%^*}; printf '%040d\\n' 0 | tr 0 \"${rev#v}\" ;;\n\
+               \"cat-file -e\") exit 0 ;;\n\
+               \"archive \"*) tar -c -C \"$STAND_IN/source\" . ;;";
+    let bench = Bench::new(git);
+    let (at, trees) = (&bench.at, bench.at.join("cache/bench"));
+    fs::create_dir(at.join("source")).expect("the commits' tree");
+    fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
+    fs::create_dir_all(trees.join("kept-by-hand")).expect("a directory that is no commit's");
+    let commit = |digit: u32| digit.to_string().repeat(40);
+    // Sets when the tree of the digit's commit was used last, in seconds of the epoch.
+    let used_at = |digit: u32, seconds: u64| set_time(&trees.join(commit(digit)), seconds);
+    set_time(&trees.join("kept-by-hand"), 0);
+    let standing = || {
+        let entries = fs::read_dir(&trees).expect("the trees");
+        let name = |entry: std::io::Result<fs::DirEntry>| {
+            let name = entry.expect("an entry").file_name();
+            name.into_string().expect("a name")
+        };
+        let mut names: Vec<String> = entries.map(name).collect();
+        names.sort();
+        names
+    };
+    // Compares against the digit's revision, and gives the calls of the stand-ins.
+    let against = |digit: u32| {
+        let revision = format!("v{digit}");
+        let (status, errors, calls) = bench.run(&["--against", &revision, "--runs", "1"]);
+        assert_eq!((status, errors.as_str()), (Some(0), ""), "against v{digit}");
+        let tree = trees.join(commit(digit));
+        let handed = format!(
+            "check.sh cargo bench --locked --bench workload -- --base {} --base-run {} --runs 1\n",
+            commit(digit),
+            tree.join("target/workload").display()
+        );
+        assert!(calls.ends_with(&handed), "against v{digit}: {calls}");
+        assert!(tree.join("Cargo.toml").exists(), "v{digit}'s tree is laid");
+        calls
+    };
+    let kept = |digits: &[u32]| {
+        let mut names: Vec<String> = digits.iter().map(|digit| commit(*digit)).collect();
+        names.push("kept-by-hand".into());
+        names
+    };
+    for digit in 1..=3 {
+        against(digit);
+        used_at(digit, 1_000 * u64::from(digit));
+    }
+    assert_eq!(standing(), kept(&[1, 2, 3]));
+    against(4);
+    used_at(4, 4_000);
+    assert_eq!(standing(), kept(&[2, 3, 4]));
+    let again = against(2);
+    assert!(
+        !again.contains("git archive"),
+        "v2's tree was laid again: {again}"
+    );
+    against(5);
+    assert_eq!(standing(), kept(&[2, 4, 5]));
+    // The definitions state the count the script keeps.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/PERFORMANCE.md");
+    let text = fs::read_to_string(path).expect("read the definitions");
+    assert!(text.contains("The trees of 3 commits stay"), "the count");
+}
+
+/// Sets the modification time of the directory `dir`, in seconds of the epoch.
+fn set_time(dir: &Path, seconds: u64) {
+    let at = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+    let dir = fs::File::open(dir).expect("the directory");
+    dir.set_modified(at).expect("set the directory's time");
 }
 
 /// Each value that `docs/PERFORMANCE.md` states stands on the line that names it, as the

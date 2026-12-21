@@ -4,11 +4,33 @@
 # and prints its report. With --against it lays the commit REVISION resolves to under
 # bench/<commit>/ of the cache directory of ./check.sh, once, builds that tree's own workload
 # there, and the program runs the two arms by turns. A revision with no workload is refused.
+# The trees of TREES_KEPT base arms stay there with their builds, the ones used last.
 set -euo pipefail
+
+# A working value: how many trees of base arms stay in the cache, this run's among them.
+TREES_KEPT=3
 
 fail() {
     echo "bench.sh: $*" >&2
     exit 1
+}
+
+# keep_trees marks the tree of the commit $1 as used now, and removes each other commit's tree
+# under bench/ of the cache but the TREES_KEPT - 1 used last, with its build and without crossing
+# a file system. A directory there whose name is no commit's stays; a tree that does not go is
+# named, and the run goes on.
+keep_trees() {
+    local name kept=1
+    touch -- "$CACHE/bench/$1"
+    while read -r _ name; do
+        [[ $name =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ && $name != "$1" ]] || continue
+        if [ "$kept" -lt "$TREES_KEPT" ]; then
+            kept=$((kept + 1))
+        else
+            rm -rf --one-file-system -- "$CACHE/bench/$name" ||
+                echo "bench.sh: the tree of $name in $CACHE/bench was not removed" >&2
+        fi
+    done < <(find "$CACHE/bench" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' | sort -rn)
 }
 
 # The caller's relative paths are read against the caller's directory, before the cd, and
@@ -49,9 +71,10 @@ if [ "${1:-}" = --against ]; then
         rm -rf -- "$partial"
         trap - EXIT
     fi
-    # The base arm's harness, built in its own tree, where its build stays; a target directory
-    # of the caller's would hold one binary for both arms. The diagnostics go to the error
-    # stream.
+    keep_trees "$commit"
+    # The base arm's harness, built in its own tree, where its build stays while the tree does; a
+    # target directory of the caller's would hold one binary for both arms. The diagnostics go
+    # to the error stream.
     program=$(cd "$tree" && CARGO_TARGET_DIR=$tree/target cargo bench --locked --bench workload \
         --no-run --message-format=json-render-diagnostics |
         grep -F '"kind":["bench"]' | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -n 1) ||

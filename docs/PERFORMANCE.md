@@ -117,12 +117,15 @@ claim of capacity.
 
 `./bench.sh --against REVISION` compares the head, the tree the command runs in, with the
 commit REVISION names, normally the commit the head is based on. That commit's tree is laid
-once under `bench/<commit>/` of the cache directory of `./check.sh`, and its build stays there;
-a revision with no workload is refused by name. The two arms run by turns on one stack, and the
-arm that goes first changes from pair to pair. Each arm runs on its own revision's harness, and
-one line of JSON for each run is all that passes between them: the workload's identifier, the
-scenario with its parameters, the counts and each figure by name. Arms are compared only where
-the identifier, the scenario and its parameters are equal.
+once under `bench/<commit>/` of the cache directory of `./check.sh`, and its build stays there
+with it. The trees of 3 commits stay, a working value: the one compared against and the 2
+compared against last before it; an older one goes with its build, and a later comparison
+against it lays and builds it again. A revision with no workload is refused by name. The two
+arms run by turns on one stack, and the arm that goes first changes from pair to pair. Each arm
+runs on its own revision's harness, and one line of JSON for each run is all that passes
+between them: the workload's identifier, the scenario with its parameters, the counts and each
+figure by name. Arms are compared only where the identifier, the scenario and its parameters
+are equal.
 
 A comparison judges the two delays by their medians and their p95, the CPU time for each
 verified completion and over the idle window, the peak memory and the two recovery times, where

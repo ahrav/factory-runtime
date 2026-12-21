@@ -141,8 +141,9 @@ runtime and no system service. It reads `TMPDIR` for its scratch directory, a pa
 characters `A-Z a-z 0-9 / . _ + -`. Two variables move what it uses:
 
 - `FACTORY_RUNTIME_PORT_BASE`: the first of its 10 ports on 127.0.0.1, default 17230.
-- `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, a directory of the caller's
-  own outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
+- `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive and, under `bench/`, of
+  the trees that `./bench.sh --against` lays, a directory of the caller's own outside the tree;
+  default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
 
 The platforms: Linux on arm64 or amd64.
 
@@ -156,7 +157,10 @@ prints one report over 5 runs:
 
 `./bench.sh --scenario idle` and `./bench.sh --scenario recovery` measure the idle cost and the
 recovery time, and `./bench.sh --against REVISION` compares the tree with the commit REVISION
-names. It needs the prerequisites of `./check.sh`.
+names. It needs the prerequisites of `./check.sh`. A comparison lays its commit's tree with a
+release build of it under `bench/<commit>/` of the cache directory, and keeps there the trees of
+the 3 commits compared against last; removing `bench/` clears them, and the next comparison
+lays and builds its own again.
 
 ## Public text
 
