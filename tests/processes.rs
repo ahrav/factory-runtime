@@ -619,6 +619,35 @@ fn a_failed_read_of_the_last_byte_leaves_the_dashboard_as_it_was() {
     assert_eq!(dashboard(&dir), "# Dashboard");
 }
 
+/// A failed look at the stored version fails the applier with nothing written: behind an install
+/// of 2, an application under 1 whose listing of the target fails ends at status 1, not 3, with
+/// no evidence, and the dashboard and `2` stand (panel round 2, C34). Rejects a failed look read
+/// as version 0, which admits the application, stores 1 and appends its line.
+#[test]
+fn a_failed_look_at_the_stored_version_fails_with_nothing_written() {
+    let (dir, request) = shipped_request();
+    act(&dir, &install_instruction(&request, 2), "install").expect("the install passes");
+    let bin = stub(&dir, "ls", "#!/bin/sh\nexit 1\n");
+    let failed = failure(run(
+        &script_with(&bin, &[], &example("apply.sh")),
+        &applier_instruction(&request, 1),
+        &dir.path().join("apply"),
+    ));
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(!failed.evidence.exists());
+    assert_eq!(dashboard(&dir), DASHBOARD);
+    assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
+    // A caller's quoting of names in the listing hides no stored version.
+    let quoted = [("QUOTING_STYLE", Path::new("c"))];
+    let refused = failure(run(
+        &script_with(&dir.path().join("none"), &quoted, &example("apply.sh")),
+        &applier_instruction(&request, 1),
+        &dir.path().join("apply-quoted"),
+    ));
+    assert_eq!(refused.status.code(), Some(3));
+    assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
+}
+
 /// An instruction with no list, and one that lacks any one of its script's items, is refused:
 /// the applier's request, target and version, the verifier's request, target and change. A
 /// script that refused only where all of them are missing would go on with an empty value.
@@ -1574,12 +1603,14 @@ fn an_applier_behind_the_kill_of_the_locks_holder_makes_its_change() {
 
 /// Stand-ins for a compare and a store at once: `mv` marks `$HELD` and holds the install between
 /// its write of the new version and its rename until `$ARRIVED` stands or the clock reaches
-/// `$BOUND`; `flock` marks `$ARRIVED` ahead of the real `flock`.
+/// `$BOUND`, and ends at status 7 with no rename where `$ARRIVED` never stood, so a run with no
+/// contention fails (panel round 2, C60); `flock` marks `$ARRIVED` ahead of the real `flock`.
 const HOLD_STORE: &str = "#!/bin/sh
 : >\"$HELD\"
 while [ ! -e \"$ARRIVED\" ] && [ \"$(date +%s)\" -lt \"$BOUND\" ]; do
     sleep 0.05
 done
+[ -e \"$ARRIVED\" ] || exit 7
 exec \"$REAL_MV\" \"$@\"
 ";
 const ARRIVE: &str = "#!/bin/sh
