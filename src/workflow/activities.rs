@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use temporalio_macros::activities;
@@ -114,6 +114,7 @@ impl Activities {
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(input.file)?;
         let instruction = install_instruction(&request, input.version);
+        let until = ctx.info().deadline;
         heartbeating(&ctx, || {
             run_applier(
                 &self.apply,
@@ -121,6 +122,7 @@ impl Activities {
                 INSTALL,
                 &instruction,
                 ACTIVITY_TIMEOUT,
+                until,
             )
         })
     }
@@ -133,8 +135,16 @@ impl Activities {
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(input.file)?;
         let instruction = applier_instruction(&request, input.version);
+        let until = ctx.info().deadline;
         heartbeating(&ctx, || {
-            run_applier(&self.apply, &request, APPLY, &instruction, ACTIVITY_TIMEOUT)
+            run_applier(
+                &self.apply,
+                &request,
+                APPLY,
+                &instruction,
+                ACTIVITY_TIMEOUT,
+                until,
+            )
         })
     }
 
@@ -148,9 +158,17 @@ impl Activities {
     ) -> Result<Reading, ActivityError> {
         let request = admit(file)?;
         let instruction = verifier_instruction(&request);
-        let limit = ACTIVITY_TIMEOUT;
+        let (limit, until) = (ACTIVITY_TIMEOUT, ctx.info().deadline);
         heartbeating(&ctx, || {
-            run_stage(&self.verify, &request, VERIFY, &instruction, limit, reading)
+            run_stage(
+                &self.verify,
+                &request,
+                VERIFY,
+                &instruction,
+                limit,
+                until,
+                reading,
+            )
         })
     }
 
@@ -281,7 +299,8 @@ fn sync_evidence(evidence: &Path, stood: &Path) -> Result<(), FormatError> {
 /// that wrote no evidence, ran to its limit or failed to run syncs nothing. The command runs in
 /// the worker's working directory, and the stage's directory holds the attempt's files. The
 /// limit `limit`, which the activities give as `ACTIVITY_TIMEOUT`, bounds the command alone: the
-/// runner stops it there. The syncs behind the command have no bound of their own.
+/// runner stops it there. The syncs behind the command have no bound of their own. `until` is
+/// the attempt's bound, which the activities take from the engine.
 ///
 /// The engine keeps a failure's message in the update's history, which every client of the
 /// namespace can read. So the message of a run that failed holds the run's end, as
@@ -293,9 +312,10 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
     stage: &str,
     instruction: &str,
     limit: Duration,
+    until: Option<SystemTime>,
     read: impl Fn(PathBuf) -> T,
 ) -> Result<T, ActivityError> {
-    match staged(command, request, stage, instruction, limit)? {
+    match staged(command, request, stage, instruction, limit, until)? {
         Ok(evidence) => Ok(read(evidence)),
         Err(RunError::Failed(failure)) => {
             let details = failure
@@ -331,8 +351,9 @@ fn run_applier(
     stage: &str,
     instruction: &str,
     limit: Duration,
+    until: Option<SystemTime>,
 ) -> Result<PathBuf, ActivityError> {
-    let (message, ended) = match staged(command, request, stage, instruction, limit)? {
+    let (message, ended) = match staged(command, request, stage, instruction, limit, until)? {
         Ok(evidence) => return Ok(evidence),
         Err(RunError::Failed(failure)) => {
             let evidence = failure.evidence_written.then(|| failure.evidence.clone());
@@ -359,7 +380,8 @@ fn run_applier(
 
 /// Runs `command` for the stage and syncs the evidence it wrote, as [`run_stage`] states: the
 /// evidence of a run that passed, or the failed run, whose evidence, where it wrote some, synced,
-/// or the run the runner stopped at its limit, `limit`.
+/// or the run the runner stopped at its limit, `limit`; its run comes by [`ridden`] within
+/// `until`.
 /// A refusal of the applier whose syncs fail stays a refusal, not run again, with no evidence.
 fn staged(
     command: &[String],
@@ -367,10 +389,11 @@ fn staged(
     stage: &str,
     instruction: &str,
     limit: Duration,
+    until: Option<SystemTime>,
 ) -> Result<Result<PathBuf, RunError>, ActivityError> {
     let dir = stage_directory(request, stage)?;
     let stood = deepest_standing(request.beside());
-    match run(command, instruction, &dir, limit) {
+    match ridden(until, || run(command, instruction, &dir, limit)) {
         Ok(evidence) => {
             sync_evidence(&evidence, &stood)?;
             Ok(Ok(evidence))
@@ -394,6 +417,15 @@ fn staged(
         Err(stopped @ RunError::Stopped { .. }) => Ok(Err(stopped)),
         Err(error) => Err(error.into()),
     }
+}
+
+/// The run of an action on the target that `run` makes, within `until`, its attempt's bound:
+/// one run, whose end is the stage's.
+fn ridden(
+    _until: Option<SystemTime>,
+    mut run: impl FnMut() -> Result<PathBuf, RunError>,
+) -> Result<PathBuf, RunError> {
+    run()
 }
 
 /// The most bytes of one line of the evidence that [`reading`] holds at a time: a line longer
@@ -663,12 +695,13 @@ mod tests {
 
     /// A result's directory at the boundary of the longest path that the runner derives under a
     /// stage, `runs/<id>/<stage>/attempt-1/instruction.md`, which no laying and no check of the
-    /// request's meets: at 4,095 bytes the stage's command runs, and a byte more ends the stage
-    /// at once with no start, for the application and the verification. A system error that time
-    /// cures is still tried again, as the case of a run that never started holds. Rejects a name
-    /// too long tried again to the request's deadline with no start (the later round).
+    /// request's meets: at 4,095 bytes the stage's command runs, and a byte more ends the stage's
+    /// one attempt with the runner's report, no start and no second making, though its bound
+    /// stands 10 seconds on: one attempt's directory stands, which the refused write of its
+    /// instruction left. Rejects a name too long made again while the attempt's bound stands,
+    /// which leaves a directory for each making (the ruling on pull request 67, B.3).
     #[test]
-    fn a_name_too_long_for_a_runs_own_path_ends_the_stage_at_once() {
+    fn a_name_too_long_for_a_runs_own_path_is_not_made_again() {
         let base = std::path::absolute(std::env::temp_dir()).unwrap();
         let base = base.join(format!("factory-runtime-path-{}", std::process::id()));
         fs::create_dir(&base).unwrap();
@@ -684,27 +717,111 @@ mod tests {
             beside.push("d".repeat(need - 1));
             fs::create_dir_all(&beside).unwrap();
             let request = request_in(&dir, beside.join("result.json").to_str().unwrap());
+            let (command, limit) = (noted(&dir, 0), ACTIVITY_TIMEOUT);
+            let until = Some(SystemTime::now() + Duration::from_secs(10));
             let ran = match stage {
                 APPLY => {
                     let instruction = applier_instruction(&request, 1);
-                    let command = noted(&dir, 0);
-                    let limit = ACTIVITY_TIMEOUT;
-                    run_applier(&command, &request, APPLY, &instruction, limit).map(|_| ())
+                    let applied =
+                        run_applier(&command, &request, APPLY, &instruction, limit, until);
+                    applied.map(|_| ())
                 }
                 _ => {
                     let instruction = verifier_instruction(&request);
-                    let command = noted(&dir, 0);
-                    let limit = ACTIVITY_TIMEOUT;
-                    run_stage(&command, &request, VERIFY, &instruction, limit, reading).map(|_| ())
+                    let read = reading;
+                    let verified =
+                        run_stage(&command, &request, VERIFY, &instruction, limit, until, read);
+                    verified.map(|_| ())
                 }
             };
-            ends.push((ran.map_err(|e| handed(e).0), starts(&dir)));
+            let made = fs::read_dir(request.runs().join(stage)).map_or(0, |d| d.count());
+            ends.push((ran.is_ok(), starts(&dir), made));
         }
         fs::remove_dir_all(&base).unwrap();
         assert_eq!(
             ends,
-            [(Ok(()), 1), (Err(false), 0), (Ok(()), 1), (Err(false), 0)]
+            [(true, 1, 1), (false, 0, 1), (true, 1, 1), (false, 0, 1)]
         );
+    }
+
+    /// A making of an attempt's files that the file system refuses twice and then takes starts the
+    /// command once, in the one call of the stage that the attempt makes: `runs` takes no name
+    /// until 1.5 seconds behind the call, so the makings 1 second apart meet it closed twice, and
+    /// the third makes the attempt and starts the applier ahead of the attempt's bound, 10 seconds
+    /// on. Rejects an action that ends its attempt at the first refused making, as one whose
+    /// command did not start. Passed over where the mode binds nothing, as for root.
+    #[test]
+    fn a_making_refused_twice_and_then_taken_starts_the_command_once_in_one_attempt() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("factory-runtime-ride-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, "result.json");
+        let runs = dir.join("runs");
+        fs::create_dir(&runs).unwrap();
+        fs::set_permissions(&runs, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::create_dir(runs.join("probe")).is_ok() {
+            fs::remove_dir_all(&dir).unwrap();
+            eprintln!("mode 555 binds nothing here: case passed over");
+            return;
+        }
+        let opened = runs.clone();
+        let opening = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            fs::set_permissions(&opened, fs::Permissions::from_mode(0o755)).unwrap();
+        });
+        let until = Some(SystemTime::now() + Duration::from_secs(10));
+        let command = noted(&dir, 0);
+        let applied = run_applier(&command, &request, APPLY, "", ACTIVITY_TIMEOUT, until);
+        opening.join().unwrap();
+        let made = fs::read_dir(request.runs().join(APPLY)).map_or(0, |d| d.count());
+        let started = starts(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        let evidence = applied.expect("the run behind the third making");
+        assert!(
+            evidence.ends_with("apply/attempt-1/evidence.md"),
+            "{evidence:?}"
+        );
+        assert_eq!(
+            (started, made),
+            (1, 1),
+            "the starts and the attempts' directories"
+        );
+    }
+
+    /// A start that the system refuses for want of a resource is tried again 1 second later while
+    /// the attempt's bound stands, and the run behind two refusals starts the command once; one
+    /// that every try meets ends the attempt with the last refusal ahead of its bound, 1.5 seconds
+    /// on: tried twice. Rejects such a refusal that ends the attempt at once, and one tried past the
+    /// attempt's bound, which the engine would end with no report. The refusals are made here;
+    /// `tests/start_refused.rs` holds the runner's.
+    #[test]
+    fn a_start_refused_for_want_of_a_resource_is_tried_again() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-want-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, "result.json");
+        let stage = request.runs().join(VERIFY);
+        let command = noted(&dir, 0);
+        let wanting = || RunError::Unavailable(std::io::Error::from_raw_os_error(11));
+        let mut refusals = 2;
+        let until = Some(SystemTime::now() + Duration::from_secs(10));
+        let ran = ridden(until, || {
+            if refusals > 0 {
+                refusals -= 1;
+                return Err(wanting());
+            }
+            run(&command, "", &stage, ACTIVITY_TIMEOUT)
+        });
+        let started = starts(&dir);
+        let mut tries = 0;
+        let until = Some(SystemTime::now() + Duration::from_millis(1500));
+        let spent = ridden(until, || {
+            tries += 1;
+            Err(wanting())
+        });
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((ran.is_ok(), refusals, started), (true, 0, 1));
+        assert!(matches!(spent, Err(RunError::Unavailable(_))), "{spent:?}");
+        assert_eq!(tries, 2, "the tries ahead of the bound");
     }
 
     #[test]
@@ -744,7 +861,15 @@ mod tests {
         let messages = scripts.map(|script| {
             let command = ["sh", "-c", script].map(String::from);
             let limit = ACTIVITY_TIMEOUT;
-            match run_stage(&command, &request, APPLY, "# Stage\n", limit, identity) {
+            match run_stage(
+                &command,
+                &request,
+                APPLY,
+                "# Stage\n",
+                limit,
+                None,
+                identity,
+            ) {
                 Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
                 other => panic!("expected an application failure, found {other:?}"),
             }

@@ -11,6 +11,7 @@
 //! A case whose mode binds nothing, as for root, is passed over.
 
 use super::driver::{count, history};
+use super::effect::entries;
 use super::record::read_out;
 use super::*;
 
@@ -92,9 +93,11 @@ enum Closed {
 
 /// The shape of groups 1 to 3: the directory `dir` of the case's, `.` for the result's own, takes
 /// no new name (mode 555) as `closed` says, and then takes names again; the update ends
-/// `completed` with one result, the change once in the target and one start of the applier, and
-/// `request` ends at status 0. `runs` stands ahead, as an earlier request leaves it. Rejects a
-/// stage that a refused write ends early.
+/// `completed` with one result, the change once in the target and one start of the applier, the
+/// record holds one application and one read, each `completed`, and `request` ends at status 0.
+/// `runs` stands ahead, as an earlier request leaves it. Rejects a stage that a refused write ends
+/// early, and an action on the target that a refused making ends with no start, behind which the
+/// record holds a further entry.
 async fn completes_behind(id: &str, dir: &str, closed: Closed) {
     let case = counting(id, 20, 60).await;
     fs::create_dir(case.path("runs")).expect("make the runs directory");
@@ -147,6 +150,12 @@ async fn completes_behind(id: &str, dir: &str, closed: Closed) {
     let starts = said(&case, "applications.log");
     assert_eq!(starts, "started\n", "the applier did not start once");
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+    let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let ended: Vec<[String; 2]> = (entries(&closed).into_iter())
+        .map(|[kind, outcome, _]| [kind, outcome])
+        .collect();
+    let once = [["apply", "completed"], ["verify", "completed"]];
+    assert_eq!(ended, once.map(|e| e.map(str::to_owned)), "{closed}");
 }
 
 /// Group 1, the reply, critical: the result's directory takes no name from the answer on, for 5
