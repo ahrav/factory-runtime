@@ -1,6 +1,6 @@
 //! The refusal at the target on the stack (the parent specification's D4): a former holder's late
-//! action behind a transfer, expired authority behind the deadline's handoff, and an install
-//! refused under the present version. Each
+//! action behind a transfer, expired authority behind the deadline's handoff, an install
+//! refused under the present version, and an install that fails to its attempts' end. Each
 //! expectation comes from D4 and from what a case reads at the target, in the version the target
 //! stores, in the evidence files and in the record.
 
@@ -191,4 +191,50 @@ async fn an_install_refused_under_the_present_version_fails_its_stage() {
     assert!(!again.exists(), "the refused install was tried again");
     assert_eq!(case.dashboard(), DASHBOARD);
     assert_eq!(case.stored(id).as_deref(), Some("9\n"));
+}
+
+/// A made applier that ends at status 1 with no evidence; the case below runs it for an install
+/// alone.
+const FAILING_APPLIER: &str = "#!/bin/sh
+exit 1
+";
+
+/// An install that fails to its attempts' end fails the update at the original deadline (the
+/// parent's D4): `transfer` moves the duty to the successor, so that the duty's deadline hands
+/// nothing on, and the install of version 2 fails at each attempt. Each of its 3 entries, one an
+/// attempt (D5), ends `failed` and the version states no return of its install; no instruction
+/// is laid for the successor and
+/// the target stores nothing; and the update fails at its assignment no earlier than the
+/// request's deadline, with the dashboard as it was. Rejects a driver or a record that takes a
+/// failed install as returned, which lays the successor's instruction over a target that never
+/// took the version, and one that fails the update where the install ends.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_install_that_fails_to_its_attempts_end_fails_the_update_at_the_original_deadline() {
+    let id = "failed-install";
+    let case = Case::new(Some(&request(id, 6, 12)), Some(FAILING_APPLIER)).await;
+    let (duty, deadline) = case.deadlines();
+    let (mut request, started, started_at) = case.request();
+    let until = started + deadline + duty;
+
+    case.instruction(id, "ada", until).await;
+    let status = case.transfer(id, "lin", 1).wait(until).await;
+    assert!(status.success(), "transfer ended with {status}");
+    let status = request.wait(until).await;
+    assert!(!status.success(), "request ended with {status}");
+    assert_eq!(case.result(id).outcome, Outcome::Failed(Stage::Assignment));
+    assert!(
+        case.written() >= started_at + deadline,
+        "the update failed ahead of the request's deadline"
+    );
+    assert_eq!(
+        case.assignments(),
+        [format!("ada/{id}.md")],
+        "an instruction was laid under a version the target never took"
+    );
+    let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    assert_eq!(actions(&closed), [("install", 2, "failed"); 3]);
+    assert!(closed["versions"][1]["installed_at"].is_null(), "{closed}");
+    assert_eq!(case.dashboard(), DASHBOARD);
+    assert_eq!(case.stored(id), None);
 }

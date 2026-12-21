@@ -30,8 +30,9 @@
 //! number. The close's install and read each run inside the close's bound from their schedule, so
 //! one that never starts ends there too. Laying an instruction and replying are the workflow's
 //! own writes and keep three engine attempts each: a laying that runs twice lays one file, and
-//! a reply that runs twice writes one result. An action that the record no longer names is left
-//! to run, and its end counts for nothing.
+//! a reply that runs twice writes one result.
+//! The resolution tries to the request's deadline, and a miss takes no second attempt. An
+//! action that the record no longer names is left to run, and its end counts for nothing.
 //!
 //! The worker kills the process group of an applier or a verifier that runs for 60 seconds, so a
 //! command that hangs holds its activity slot no longer than that, also behind a close's step
@@ -83,6 +84,7 @@ pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 const CLOSE_STEP: Duration = Duration::from_secs(5);
 /// The engine's attempts of the workflow's own writes, `assign` and `reply`.
 const WRITE_ATTEMPTS: u32 = 3;
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One dashboard update. Its id is the request's.
 #[workflow]
@@ -122,7 +124,10 @@ impl DashboardUpdate {
     /// accepts the request at the workflow's start time.
     #[init]
     pub fn new(ctx: &WorkflowContextView, file: RequestFile) -> Self {
-        let accepted = |request| match ctx.start_time() {
+        let accepted = |request: Request| match ctx.start_time() {
+            _ if request.id() != ctx.workflow_id() => {
+                Err("field `id`: expected the id the update was started under".to_owned())
+            }
             Some(at) => Ok(Record::accept(request, at)),
             None => Err("the engine recorded no start time for the update".to_owned()),
         };
@@ -383,6 +388,30 @@ fn begin<'a>(
             Box::pin(async move {
                 let ok = laid.await.is_ok();
                 Ok(Event::Laid { name, version, ok })
+            })
+        }
+        Open::Resolve => {
+            // The tries end with the request's deadline, with no maximum of attempts. The
+            // request's timer counts to the same moment from this task, so the history can hold
+            // its firing and the resolution's timeout in either order; the task that takes either
+            // reads the request's deadline ahead of its ends, and the request's timer ends it.
+            let left = ctx.state(|s| {
+                let r = s.record.as_ref().ok()?;
+                let due = r.accepted_at() + Duration::from_secs(r.request().deadline_seconds());
+                due.duration_since(at).ok()
+            });
+            let timeouts = temporalio_sdk::ActivityCloseTimeouts::ScheduleAndStartToClose {
+                schedule_to_close: left.unwrap_or_default(),
+                start_to_close: RESOLVE_TIMEOUT,
+            };
+            let options = ActivityOptions::with_close_timeouts(timeouts).build();
+            let resolved = ctx.execute_activity(Activities::resolve, file, options);
+            Box::pin(async move {
+                Ok(match resolved.await {
+                    // Out of time: the request's deadline closes the assignment, not a miss.
+                    Err(e) if e.as_timeout().is_some() => Event::Due(record::Deadline::Request),
+                    ended => Event::Resolved(ended.ok()),
+                })
             })
         }
         Open::Install {

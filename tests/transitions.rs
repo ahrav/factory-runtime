@@ -38,6 +38,10 @@
 //! in a task at or behind the request's deadline, a transfer read ahead of an answer of its task,
 //! and an end read ahead of a transfer. Beside them, the ends of the effect that no stack case
 //! forces, each as a course of its own.
+//!
+//! Group 3, a request with no pair (the parent's D8): the duty is unassigned until the
+//! resolution of its address returns. Rejects an answer counted while the duty is unassigned,
+//! and an unresolved address that waits for a deadline.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -48,7 +52,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use factory_runtime::update::record::{
     self, Acted, Deadline, Ended, Event, Open, Read, Reading, Record, Stated, ATTEMPTS,
 };
-use factory_runtime::update::{rfc3339, Request, RequestFile, Stage};
+use factory_runtime::update::{rfc3339, Holding, Request, RequestFile, Stage};
 use serde_json::{json, Map, Value};
 
 const OWNER: &str = "ada";
@@ -125,7 +129,7 @@ fn application() -> PathBuf {
 fn acts() -> [Acted; 5] {
     [
         Acted::Completed(application()),
-        Acted::Refused(application()),
+        Acted::Refused(Some(application())),
         Acted::Failed(Some(application())),
         Acted::Failed(None),
         Acted::Unknown(LOST.to_owned()),
@@ -194,11 +198,16 @@ fn answers_of(out: &Value) -> &[Value] {
 
 /// The walk's request, read by the one reader from a made-up file.
 fn request() -> Request {
-    let text = format!(
-        r#"{{"version": 0, "id": "walk-1", "target": "dashboard", "change": "Add a row",
+    parsed(&format!(
+        r#"{{"version": 0, "id": "walk-1", "scope": "reports", "responsibility": "board",
+        "target": "dashboard", "change": "Add a row",
         "owner": "{OWNER}", "successor": "{SUCCESSOR}", "duty_deadline_seconds": {DUTY_SECONDS},
         "deadline_seconds": {DEADLINE_SECONDS}, "result": "result.json"}}"#
-    );
+    ))
+}
+
+/// The request of `text`, read by the one reader as the walk's file holds it.
+fn parsed(text: &str) -> Request {
     let carried = serde_json::json!({ "path": "/updates/request.json", "text": text });
     let file: RequestFile = serde_json::from_value(carried).expect("the carried form decodes");
     Request::parse(file).expect("the walk's request reads")
@@ -261,6 +270,13 @@ fn ends_of(action: &Open) -> Vec<Event> {
             .to_vec(),
         Open::Reply { .. } => [true, false].map(|ok| Event::Replied { ok }).to_vec(),
         Open::Answer => Vec::new(),
+        Open::Resolve => {
+            let holding = Holding {
+                owner: STRANGER.to_owned(),
+                successor: SUCCESSOR.to_owned(),
+            };
+            vec![Event::Resolved(Some(holding)), Event::Resolved(None)]
+        }
     }
 }
 
@@ -320,6 +336,7 @@ fn alphabet(entries: usize) -> Vec<Event> {
     let actions = [timer(Deadline::Duty), timer(Deadline::Request)]
         .into_iter()
         .chain(lays)
+        .chain([Open::Resolve])
         .chain([reply]);
     let passed = (1..=entries + 1).flat_map(|number| {
         [
@@ -994,7 +1011,7 @@ fn timer(deadline: Deadline) -> Open {
 fn act(ended: &Acted) -> (&'static str, Option<PathBuf>, Option<String>) {
     match ended {
         Acted::Completed(evidence) => ("completed", Some(evidence.clone()), None),
-        Acted::Refused(evidence) => ("refused", Some(evidence.clone()), None),
+        Acted::Refused(evidence) => ("refused", evidence.clone(), None),
         Acted::Failed(evidence) => ("failed", evidence.clone(), None),
         Acted::Unknown(reason) => ("unknown", None, Some(reason.clone())),
     }
@@ -1124,6 +1141,7 @@ fn read_out_holds(out: &Value, open: &[Open], rules: &Rules) -> Result<(), &'sta
                 json!({ "kind": "lay", "name": name, "evidence": file })
             }
             Open::Answer => json!({ "kind": "answer", "name": rules.holds() }),
+            Open::Resolve => json!({ "kind": "resolve" }),
             Open::Install { .. } => json!({ "kind": "install", "evidence": runs("install") }),
             Open::Apply { .. } => json!({ "kind": "apply", "evidence": runs("apply") }),
             Open::Verify { .. } => json!({ "kind": "verify", "evidence": runs("verify") }),
@@ -2338,7 +2356,7 @@ fn the_effect_of_each_end_that_no_stack_case_forces() {
     let refused = course(&[(
         Event::Applied {
             number: 1,
-            ended: Acted::Refused(application()),
+            ended: Acted::Refused(Some(application())),
         },
         1,
     )]);
@@ -2440,7 +2458,7 @@ fn causes(out: &Value) -> Vec<Value> {
 fn a_refusal_behind_a_fenced_unknown_application_fails_with_no_close() {
     let refused = Event::Applied {
         number: 4,
-        ended: Acted::Refused(application()),
+        ended: Acted::Refused(Some(application())),
     };
     let failed = record::transition(answered_behind_a_fenced_unknown(), &refused, at(5));
     let unread = Some(Err((Stage::Application, Some(Stated::Unread))));
@@ -2501,4 +2519,110 @@ fn reads_of_unknown_end_behind_a_failed_application_close_the_duty() {
         closing: true,
     };
     assert_eq!(record::open(&record), [close]);
+}
+
+/// The walk's request with its address alone, accepted at the walk's acceptance.
+fn unassigned() -> Record {
+    let text = format!(
+        r#"{{"version": 0, "id": "walk-1", "scope": "reports", "responsibility": "board",
+        "target": "dashboard", "change": "Add a row", "duty_deadline_seconds": {DUTY_SECONDS},
+        "deadline_seconds": {DEADLINE_SECONDS}, "result": "result.json"}}"#
+    );
+    Record::accept(parsed(&text), at(0))
+}
+
+fn resolved(owner: &str, successor: &str) -> Event {
+    Event::Resolved(Some(Holding {
+        owner: owner.to_owned(),
+        successor: successor.to_owned(),
+    }))
+}
+
+/// Group 3, a request that names no pair (the parent's D8): the duty is unassigned, the
+/// resolution alone is open beside the request's timer, and an answer or a transfer counts for
+/// nothing until the resolution returns. The return names the holder and the successor under
+/// version 1, with the duty's timer, the holder's laying and the awaited answer; a return at or
+/// behind the duty's deadline hands the duty to the successor in the same task, and the
+/// successor stays the record's; a return in a task at the request's deadline counts for
+/// nothing, as every other end there; a resolution that finds no holder fails the assignment at
+/// once, and the duty it closes refuses a transfer as closed. Rejects an answer counted while
+/// the duty is unassigned, a holder taken from a default, an unresolved address that waits for
+/// the deadline, a return read ahead of the request's deadline, which names a holder on a duty
+/// that is closed, a closed duty that still reads as unassigned to a transfer, a resolved
+/// holder whose silence wakes nobody at the duty's deadline, and a successor that a version
+/// above 1 takes from the request's pair, which a resolved duty has not.
+#[test]
+fn an_unassigned_duty_waits_for_its_resolution_alone() {
+    let waiting = unassigned();
+    let request_timer = Open::Timer {
+        deadline: Deadline::Request,
+        due: at(DEADLINE_SECONDS),
+    };
+    assert_eq!(record::open(&waiting), [request_timer, Open::Resolve]);
+    let out = read_out(&waiting);
+    assert_eq!(out["state"], "unassigned");
+    assert_eq!(out["authority_version"], 1);
+    for field in ["holder", "versions", "successor", "instructions"] {
+        assert!(out.get(field).is_none(), "{field}: {out}");
+    }
+
+    let early = vec![answer(STRANGER), transfer(OWNER, 1)];
+    let early = record::task(waiting.clone(), early, at(1));
+    assert_eq!(acting(&read_out(&early)), acting(&out));
+    let reasons: Vec<Value> = answers_of(&read_out(&early))
+        .iter()
+        .map(|a| a["reason"].clone())
+        .collect();
+    assert_eq!(reasons, ["the duty is unassigned"]);
+    assert_eq!(
+        waiting.refusal(OWNER, 1).as_deref(),
+        Some("the duty is unassigned")
+    );
+
+    let held = record::transition(early, &resolved(STRANGER, SUCCESSOR), at(2));
+    assert_eq!((held.holder(), held.version()), (Some(STRANGER), 1));
+    let out = read_out(&held);
+    assert_eq!(
+        (&out["state"], &out["successor"]),
+        (&"held".into(), &SUCCESSOR.into())
+    );
+    let first = serde_json::json!([
+        { "version": 1, "holder": STRANGER, "cause": "accepted", "at": rfc3339(at(2)) }
+    ]);
+    assert_eq!(out["versions"], first);
+    let named = [
+        timer(Deadline::Request),
+        timer(Deadline::Duty),
+        lay(STRANGER, 1),
+        Open::Answer,
+    ];
+    assert_eq!(record::open(&held), named);
+    let counted = record::transition(held, &answer(STRANGER), at(3));
+    assert_eq!(counted.answered_by(), Some(STRANGER));
+
+    let late = record::transition(
+        unassigned(),
+        &resolved(STRANGER, SUCCESSOR),
+        at(DUTY_SECONDS),
+    );
+    assert_eq!((late.holder(), late.version()), (Some(SUCCESSOR), 2));
+    assert_eq!(read_out(&late)["successor"], SUCCESSOR);
+
+    let missing = record::transition(unassigned(), &Event::Resolved(None), at(1));
+    assert_eq!(missing.result(), Some(&Err((Stage::Assignment, None))));
+    assert_eq!(missing.ends(), [(Stage::Assignment, at(1))]);
+    assert_eq!(
+        missing.refusal(OWNER, 1).as_deref(),
+        Some("the duty is closed")
+    );
+    let due = vec![Event::Due(Deadline::Request)];
+    let spent = record::task(unassigned(), due, at(DEADLINE_SECONDS));
+    assert_eq!(spent.result(), Some(&Err((Stage::Assignment, None))));
+    let returned = resolved(STRANGER, SUCCESSOR);
+    let over = record::transition(unassigned(), &returned, at(DEADLINE_SECONDS));
+    assert_eq!(over.result(), Some(&Err((Stage::Assignment, None))));
+    let out = read_out(&over);
+    for field in ["holder", "versions", "successor"] {
+        assert!(out.get(field).is_none(), "{field}: {out}");
+    }
 }

@@ -78,7 +78,8 @@ fn request_in_a_directory(name: &str) -> (PathBuf, Request) {
     ));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("request.json");
-    let text = r#"{"version": 0, "id": "update-7", "target": "board", "change": "Add a row",
+    let text = r#"{"version": 0, "id": "update-7", "scope": "reports", "responsibility": "board",
+        "target": "board", "change": "Add a row",
         "owner": "ada", "successor": "lin", "duty_deadline_seconds": 5,
         "deadline_seconds": 30, "result": "result.json"}"#;
     fs::write(&path, text).unwrap();

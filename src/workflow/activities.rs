@@ -18,16 +18,18 @@ use crate::update::record::{Acted, Ended, Reading};
 use crate::update::{
     applier_instruction, assignment_instruction, deepest_standing, install_instruction,
     publish_once, replace, run, stated_authority, sync, verifier_instruction, Durable, FormatError,
-    Request, RequestFile, RunError, UpdateResult, APPLY, INSTALL, VERIFY,
+    Holders, Holding, Request, RequestFile, RunError, UpdateResult, APPLY, INSTALL, VERIFY,
 };
 
 /// The applier's status for a refusal at the target (the parent's D4).
 const REFUSED: i32 = 3;
 
-/// The activities, with the two commands the worker runs them on.
+/// The activities, with the two commands the worker runs them on and the holders file it read
+/// at its start, the default where it was given none.
 pub struct Activities {
     apply: Vec<String>,
     verify: Vec<String>,
+    holders: Holders,
 }
 
 /// The input of [`Activities::assign`]: the request's file, and the name of the duty's holder
@@ -57,16 +59,43 @@ pub struct Reply {
 }
 
 impl Activities {
-    /// The worker takes `apply` and `verify` as command argument vectors.
-    pub fn new(apply: Vec<String>, verify: Vec<String>) -> Self {
-        Activities { apply, verify }
+    /// The worker takes `apply` and `verify` as command argument vectors, and the holders file
+    /// it read.
+    pub fn new(apply: Vec<String>, verify: Vec<String>, holders: Holders) -> Self {
+        Activities {
+            apply,
+            verify,
+            holders,
+        }
     }
 }
 
 #[activities]
 impl Activities {
-    /// Lays the instruction of the holder the record names, the request's owner or successor or
-    /// another name a transfer took.
+    /// Resolves the request's address to the holding that the worker's holders file names for
+    /// it. Where the file names none, a worker given no file among them, it fails with no
+    /// further attempt: no holder can answer, and waiting changes nothing. It reads the request
+    /// by the one reader and touches no file.
+    #[activity]
+    pub fn resolve(
+        self: Arc<Self>,
+        _ctx: ActivityContext,
+        file: RequestFile,
+    ) -> Result<Holding, ActivityError> {
+        let request = Request::parse(file)?;
+        let (scope, responsibility) = (request.scope(), request.responsibility());
+        let found = self.holders.holding(scope, responsibility).cloned();
+        found.ok_or_else(|| {
+            let missing = format!(
+                "the worker's holders file names no holder of scope {scope} and responsibility \
+                 {responsibility}"
+            );
+            ActivityError::application(ApplicationFailure::non_retryable(missing))
+        })
+    }
+
+    /// Lays the instruction of the holder the record names: the owner, the successor, or another
+    /// name a transfer took.
     #[activity]
     pub fn assign(_ctx: ActivityContext, input: Assignment) -> Result<(), ActivityError> {
         let request = &admit(input.file)?;
@@ -256,7 +285,7 @@ fn run_applier(
             let evidence = failure.evidence_written.then(|| failure.evidence.clone());
             let ended = match evidence {
                 Some(evidence) if failure.status.code() == Some(REFUSED) => {
-                    Acted::Refused(evidence)
+                    Acted::Refused(Some(evidence))
                 }
                 evidence => Acted::Failed(evidence),
             };
@@ -265,14 +294,19 @@ fn run_applier(
         Err(stopped @ RunError::Stopped { .. }) => return Err(stopped_at_bound(stopped)),
         Err(error) => return Err(error.into()),
     };
+    let refused = matches!(ended, Acted::Refused(_));
     Err(ActivityError::application(
-        ApplicationFailure::builder(message).details(ended).build(),
+        ApplicationFailure::builder(message)
+            .details(ended)
+            .non_retryable(refused)
+            .build(),
     ))
 }
 
 /// Runs `command` for the stage and syncs the evidence it wrote, as [`run_stage`] states: the
 /// evidence of a run that passed, or the failed run, whose evidence, where it wrote some, synced,
 /// or the run the runner stopped at its limit, `limit`.
+/// A refusal of the applier whose syncs fail stays a refusal, not run again, with no evidence.
 fn staged(
     command: &[String],
     request: &Request,
@@ -306,9 +340,14 @@ fn staged(
         Err(RunError::Failed(failure)) => {
             if failure.evidence_written {
                 if let Err(error) = sync_evidence(&failure.evidence) {
+                    let refused =
+                        matches!(stage, APPLY | INSTALL) && failure.status.code() == Some(REFUSED);
                     // The message keeps the run's own failure behind the sync's.
                     let message = format!("{error}; the run: {}", RunError::Failed(failure));
-                    return Err(ActivityError::application(ApplicationFailure::new(message)));
+                    let failed = ApplicationFailure::builder(message)
+                        .maybe_details(refused.then_some(Acted::Refused(None)))
+                        .non_retryable(refused);
+                    return Err(ActivityError::application(failed.build()));
                 }
             }
             Ok(Err(RunError::Failed(failure)))
@@ -511,7 +550,8 @@ mod tests {
     fn request_in(dir: &Path, result: &str) -> Request {
         let file = dir.join("request.json");
         let text = format!(
-            r#"{{"version": 0, "id": "update-7", "target": "board", "change": "Add a row",
+            r#"{{"version": 0, "id": "update-7", "scope": "reports", "responsibility": "board",
+            "target": "board", "change": "Add a row",
             "owner": "ada", "successor": "lin", "duty_deadline_seconds": 5,
             "deadline_seconds": 30, "result": "{result}"}}"#
         );
@@ -638,7 +678,8 @@ mod tests {
             })
             .unwrap();
         let path = dir.join("request.json");
-        let text = r#"{"version": 0, "id": "update-7", "target": "board", "change": "Add a row",
+        let text = r#"{"version": 0, "id": "update-7", "scope": "reports", "responsibility": "board",
+            "target": "board", "change": "Add a row",
             "owner": "mira", "successor": "tomas", "duty_deadline_seconds": 5,
             "deadline_seconds": 30, "result": "result.json"}"#;
         fs::write(&path, text).unwrap();
@@ -646,13 +687,13 @@ mod tests {
             let carried = serde_json::json!({ "path": path.to_str().unwrap(), "text": text });
             serde_json::from_value(carried).unwrap()
         };
-        let read = admit(handed(text)).map(|request| request.owner().to_owned());
+        let read = admit(handed(text)).map(|request| request.pair().map(|p| p.owner.clone()));
         let owner = admit(handed(&text.replace(r#""mira""#, r#""../mira""#)));
         let runs = text.replace(r#""result.json""#, r#""runs""#);
         let named = Request::parse(handed(&runs)).map(|_| ());
         let result = admit(handed(&runs));
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(read.unwrap(), "mira");
+        assert_eq!(read.unwrap().as_deref(), Some("mira"));
         for (refused, field) in [(owner, "owner"), (result, "result")] {
             let refused = refused.expect_err(field);
             assert_eq!(refused.field(), Some(field), "{refused}");
