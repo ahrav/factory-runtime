@@ -523,6 +523,92 @@ fn synced(dir: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::update::record::Deadline;
+    use crate::update::{recorder, Request};
+    use std::time::Duration;
+
+    /// The read-out of a record at a safe pause that names two files, laid in `work`: `ada`'s
+    /// instruction, and `lin`'s behind the duty's deadline.
+    fn laid(work: &Path) -> String {
+        let text = r#"{"version": 0, "id": "form-1", "target": "board", "change": "Add a row",
+            "owner": "ada", "successor": "lin", "duty_deadline_seconds": 20,
+            "deadline_seconds": 120, "result": "result.json"}"#;
+        let carried = serde_json::json!({ "path": work.join("request.json"), "text": text });
+        let request = Request::parse(serde_json::from_value(carried).unwrap()).unwrap();
+        let at = |seconds| UNIX_EPOCH + Duration::from_secs(seconds);
+        let laid = |name: &str| Event::Laid {
+            name: name.to_owned(),
+            ok: true,
+        };
+        let duty = Event::Due(Deadline::Duty);
+        let course = [(laid("ada"), 1), (duty, 20), (laid("lin"), 21)];
+        let step = |record, (event, s): &(Event, u64)| record::transition(record, event, at(*s));
+        let record = course.iter().fold(Record::accept(request, at(0)), step);
+        for file in record.files() {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "An instruction.\n").unwrap();
+        }
+        record.read_out()
+    }
+
+    /// The export of the record [`laid`] gives to `set` in a new directory `work`, run on a thread
+    /// of its own whose recorder fails the call `fail` and watches the name `watched` in `work`;
+    /// `stop` is handed each point and the staging name. Returns `work`, the export's end, each
+    /// call's path within `work`, behind `held ` where the caller held its handle, and for each
+    /// call `1` where `watched` stood, else `0`.
+    fn recorded(
+        tag: &str,
+        fail: Option<usize>,
+        watched: &str,
+        mut stop: impl FnMut(Point, &Path) -> bool + Send + 'static,
+    ) -> (PathBuf, Result<(), String>, Vec<String>, String) {
+        let id = std::process::id();
+        let work = std::env::temp_dir().join(format!("factory-runtime-syncs-{id}-{tag}"));
+        fs::create_dir(&work).unwrap();
+        let (to, staging) = (work.join("set"), work.join(".set.export"));
+        let (text, watched) = (laid(&work), work.join(watched));
+        let ran = std::thread::spawn(move || {
+            recorder::start(fail, Some(&watched));
+            let read = async || Ok::<_, String>(text.clone());
+            let export = export(&to, &staging, read, |point| stop(point, &staging));
+            (futures::executor::block_on(export), recorder::take())
+        });
+        let (ended, calls) = ran.join().unwrap();
+        let path = |call: &recorder::Call| call.path.strip_prefix(&work).unwrap().to_owned();
+        let held = calls
+            .iter()
+            .map(|c| format!("{}{}", ["", "held "][c.held as usize], path(c).display()));
+        let stood = calls.iter().map(|c| ["0", "1"][c.stands as usize]);
+        (work.clone(), ended, held.collect(), stood.collect())
+    }
+
+    /// For a record that names two files the export syncs `record.json` and each copy through the
+    /// handle that wrote it, `files/` and the staging directory, each with no manifest standing;
+    /// the manifest and the staging directory again, with it standing; and the directory of
+    /// `<dir>` last, through the handle opened ahead of the rename, with `<dir>` standing at that
+    /// call and at no call ahead of it. Rejects a sync moved across the manifest or the rename, a
+    /// file synced by a handle of its own, and a sync left out.
+    #[test]
+    fn the_export_syncs_its_copies_then_its_directories_then_the_manifest_then_its_name() {
+        let watched = ".set.export/manifest.json";
+        let (work, ended, manifest, before) = recorded("manifest", None, watched, |_, _| false);
+        let (again, named_ended, named, behind) = recorded("name", None, "set", |_, _| false);
+        fs::remove_dir_all(work).unwrap();
+        fs::remove_dir_all(again).unwrap();
+        assert_eq!((ended, named_ended), (Ok(()), Ok(())));
+        let order = [
+            "held .set.export/record.json",
+            "held .set.export/files/1-form-1.md",
+            "held .set.export/files/2-form-1.md",
+            ".set.export/files",
+            ".set.export",
+            "held .set.export/manifest.json",
+            ".set.export",
+            "held ",
+        ];
+        assert_eq!([manifest, named], [order, order]);
+        assert_eq!([before, behind], ["00000110", "00000001"]);
+    }
 
     /// A copy of a file of 0640 gets 0600 where its group stays another, and 0640 carried, by hand
     /// (second round, C1); no run here makes a directory of a second group.
