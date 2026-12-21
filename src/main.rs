@@ -170,17 +170,16 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
     let wait = Duration::from_secs(request.deadline_seconds()) + REPLY_MARGIN;
     // The wait counts from the start of the update, as the request's deadline does.
     let limit = tokio::time::Instant::now() + wait;
-    let started = client
-        .start_workflow(DashboardUpdate::run, request.file().clone(), options)
-        .await;
-    let handle = match started {
-        Ok(handle) => handle,
-        Err(WorkflowStartError::AlreadyStarted { .. }) => {
+    let start = client.start_workflow(DashboardUpdate::run, request.file().clone(), options);
+    let handle = match tokio::time::timeout_at(limit, start).await {
+        Ok(Ok(handle)) => handle,
+        Ok(Err(WorkflowStartError::AlreadyStarted { .. })) => {
             let held = held(&client, &request).await;
             let refused = format!("request {id}: the namespace holds an update of this id");
             return Err(later(refused, held));
         }
-        Err(e) => return Err(unstarted(id, e)),
+        Ok(Err(e)) => return Err(unstarted(id, Some(e))),
+        Err(_) => return Err(unstarted(id, None)),
     };
     let end = handle.get_result(WorkflowGetResultOptions::default());
     let end = tokio::time::timeout_at(limit, end).await.ok();
@@ -191,8 +190,9 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
 const REPLY_MARGIN: Duration = Duration::from_secs(12);
 
 /// RPC codes outside `refused` leave the start outcome unknown: a transport or server fault can
-/// occur after the server accepts the start request.
-fn unstarted(id: &str, error: WorkflowStartError) -> String {
+/// occur after the server accepts the start request. `None` is a start with no answer by the
+/// wait's limit.
+fn unstarted(id: &str, error: Option<WorkflowStartError>) -> String {
     let refused = [
         Code::InvalidArgument,
         Code::NotFound,
@@ -202,15 +202,17 @@ fn unstarted(id: &str, error: WorkflowStartError) -> String {
         Code::Unimplemented,
     ];
     match error {
-        WorkflowStartError::Rpc(status) if refused.contains(&status.code()) => format!(
+        Some(WorkflowStartError::Rpc(status)) if refused.contains(&status.code()) => format!(
             "request {id} did not start: the server refused it: {}",
             status.code().description()
         ),
-        WorkflowStartError::Rpc(_) => format!(
+        Some(WorkflowStartError::PayloadConversion(_)) => {
+            format!("request {id} did not start: it could not be encoded for the server")
+        }
+        _ => format!(
             "request {id}: no answer from the server to its start, so it may have started: a \
              later request of this file says how it stands"
         ),
-        _ => format!("request {id} did not start: it could not be encoded for the server"),
     }
 }
 
@@ -502,7 +504,7 @@ mod tests {
     /// A transport or server fault can occur after the server accepts the start request.
     #[test]
     fn a_start_whose_code_judges_no_request_may_have_started() {
-        let said = |status| unstarted("update-7", WorkflowStartError::Rpc(status));
+        let said = |status| unstarted("update-7", Some(WorkflowStartError::Rpc(status)));
         let unknown = [
             tonic::Status::unknown("the response ended with no status"),
             tonic::Status::internal("the stream was reset"),
@@ -513,6 +515,11 @@ mod tests {
             let line = said(status);
             assert!(line.contains("so it may have started"), "{line}");
         }
+        let unanswered = unstarted("update-7", None);
+        assert!(
+            unanswered.contains("so it may have started"),
+            "{unanswered}"
+        );
         let refusals = [
             tonic::Status::invalid_argument("bad"),
             tonic::Status::not_found("no namespace"),
