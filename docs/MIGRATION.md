@@ -255,7 +255,10 @@ directory the export created is removed
 (`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`); where
 the removal fails, the line names the staging directory as well (no case shows it). One step
 fails behind the rename: the sync of `<dir>`'s directory, where the line says that the set
-stands whole at `<dir>` and its name is not shown durable (no case shows it). An
+stands whole at `<dir>` and its name is not shown durable, and the export touches the staging
+name it gave up no more (in `src/checkpoint.rs`,
+`only_a_failure_ahead_of_the_rename_removes_the_staging_directory`; no run fails a directory's
+sync). An
 export stopped ahead of the creation of its staging directory leaves nothing (none of the cases
 stops one there; the refusals show the steps ahead of it leave nothing). One stopped behind it
 and ahead of its rename leaves no `<dir>` and its staging directory, which no command reads

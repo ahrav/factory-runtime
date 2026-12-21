@@ -236,11 +236,21 @@ pub enum Point {
 /// How a step of [`export`] behind the staging directory's creation ended other than with the
 /// set durable at its place.
 enum Halt {
-    /// A refusal or a failed step: the staging directory is removed where it stands. Behind the
-    /// rename it stands no more, and the line says that the set stands.
+    /// A refusal or a failed step ahead of the rename: the staging directory is removed.
     Failed(String),
+    /// A failed step behind the rename: the set stands at its place, the staging name is given up,
+    /// and nothing is removed.
+    Published(String),
     /// A stop at a point: what stands stays as it is.
     Stopped(Point),
+}
+
+impl Halt {
+    /// Whether the export removes its staging directory behind this halt: behind a failure ahead
+    /// of the rename alone.
+    fn removes_staging(&self) -> bool {
+        matches!(self, Halt::Failed(_))
+    }
 }
 
 impl From<String> for Halt {
@@ -317,14 +327,20 @@ pub async fn export(
     fs::create_dir(staging).map_err(|e| fault(staging, e))?;
     match stage_and_rename(to, staging, &text, &record, &mut read, &mut stop).await {
         Ok(()) => Ok(()),
-        Err(Halt::Stopped(point)) => Err(format!("stopped at {point:?}")),
-        Err(Halt::Failed(problem)) => match fs::remove_dir_all(staging) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!(
-                "{problem}; {}: not removed: {e}",
-                staging.display()
-            )),
-            _ => Err(problem),
-        },
+        Err(halt) => {
+            let removes = halt.removes_staging();
+            let problem = match halt {
+                Halt::Stopped(point) => format!("stopped at {point:?}"),
+                Halt::Failed(problem) | Halt::Published(problem) => problem,
+            };
+            match removes.then(|| fs::remove_dir_all(staging)) {
+                Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => Err(format!(
+                    "{problem}; {}: not removed: {e}",
+                    staging.display()
+                )),
+                _ => Err(problem),
+            }
+        }
     }
 }
 
@@ -400,7 +416,7 @@ async fn stage_and_rename(
     stop_at(Point::Renamed)?;
     parent.sync_all().map_err(|e| {
         let problem = format!("the set stands whole, and the sync of its name failed: {e}");
-        Halt::Failed(fault(to, problem))
+        Halt::Published(fault(to, problem))
     })
 }
 
@@ -454,4 +470,21 @@ fn synced(dir: &Path) -> Result<(), String> {
     File::open(dir)
         .and_then(|dir| dir.sync_all())
         .map_err(|e| fault(dir, e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A failure behind the rename asks no removal of the staging name the rename gave up, a stop
+    /// asks none, and each failure ahead of the rename asks one (round 1's C5, with W4). Rejects
+    /// a cleanup by the staging name behind a published set. No run fails a directory's sync.
+    #[test]
+    fn only_a_failure_ahead_of_the_rename_removes_the_staging_directory() {
+        let ahead = Halt::from("a file the record names does not read".to_owned());
+        let behind = Halt::Published("the sync of its name failed".to_owned());
+        assert!(ahead.removes_staging());
+        assert!(!behind.removes_staging());
+        assert!(!Halt::Stopped(Point::Renamed).removes_staging());
+    }
 }
