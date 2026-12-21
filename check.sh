@@ -83,8 +83,8 @@ now() {
 }
 
 # start_of prints the start of the process $1, in clock ticks since boot, where /proc holds it.
-# A process id and its start name one process, since an id taken again starts later, at the
-# least a clock tick behind a process that has started, ended and been reaped.
+# A process id and its start name one process: the kernel gives an ended process's id again only
+# behind the ids up to pid_max, so the id's new holder starts later.
 start_of() {
     local stat
     { read -r stat </proc/"$1"/stat; } 2>/dev/null || return 1
@@ -125,19 +125,24 @@ stands() {
 }
 
 # stop signals $2, the job $1's process id or process group, while it stands: TERM, then KILL
-# once STOP_WAIT_SECONDS have passed. Where the job runs and no group of its id stands yet, as
-# ahead of its setsid, the signal goes to its process id. $3 is the job's start, which holds
-# every signal to that job. Once a probe finds the job ended, the stop sends nothing more, so a
-# group that takes the id later goes unsignalled. It waits for no job: the shell's job table can
-# list one that the shell has reaped, and a wait on it would not end; run has waited for its job,
-# and the cleanup's shell exits behind it.
+# once STOP_WAIT_SECONDS have passed, and then up to 5 s for the KILL to take. Where the job runs
+# and no group of its id stands yet, as ahead of its setsid, the signal goes to its process id.
+# $3 is the job's start, which holds every signal to the job's own process. Once a probe finds the
+# job ended, the stop sends nothing more, so a group that takes the id later goes unsignalled;
+# the gap of one half second between two probes stays, in which the id would have to come back
+# through the ids up to pid_max and lead a group whose leader has ended. It waits by probes, not
+# by wait: the shell's job table can list a job that the shell has reaped, and a wait on it would
+# not end; run has waited for its job, and the cleanup's shell exits behind it.
 stop() {
-    local deadline=$(($(now) + STOP_WAIT_SECONDS)) name
+    local deadline name grace
     for name in TERM KILL; do
         stands "$1" "$2" "$3" || return 0
         kill -"$name" -- "$2" 2>/dev/null ||
             ! running "$1" "$3" || kill -"$name" -- "$1" 2>/dev/null || true
-        while [ "$name" = TERM ] && [ "$(now)" -lt "$deadline" ]; do
+        grace=$STOP_WAIT_SECONDS
+        [ "$name" = TERM ] || grace=5
+        deadline=$(($(now) + grace))
+        while [ "$(now)" -lt "$deadline" ]; do
             stands "$1" "$2" "$3" || return 0
             sleep 0.5
         done
