@@ -207,10 +207,16 @@ The mode of the request file decides who else on the host reads what the runtime
 request, and only while that file holds the accepted request's bytes: a new file takes the
 request file's read and write bits with owner read and no execute bit, and a new directory takes
 its access bits with owner `rwx` and with search where read stands, each less what the creating
-process's umask masks; a file that a command writes keeps the command's mode. Where the request
-file's path names no regular file when an entry is created, or the file there cannot be read or
-holds other bytes than the accepted text, the entry is its owner's alone: 600 or 700, less the
-umask's bits.
+thread's umask masks, or 077 where the thread reports none; a file that a command writes keeps the
+command's mode. Where the request file's path names no regular file when an entry is created, or
+the file there cannot be read or holds other bytes than the accepted text, the entry is its owner's
+alone: 600 or 700, less the umask's bits. An instruction that a laying puts in the place of a lower
+version's takes only the bits that both that mode and the instruction that stood there hold. A
+default ACL of the parent, under which the kernel applies no umask, can narrow an entry further,
+and equal bits carry neither the request file's group nor its ACL. A mode short of owner `rwx`
+for a directory the worker creates in, or of owner read for a file it reads back, as a umask of
+0200, 0100 or 0400 leaves, fails the operation ahead of that entry, with the path, the mode and
+the umask in the failure; an equal file that stands still counts as written.
 
 An update's files are written to survive a killed process. Behind a loss of power the runtime
 holds to the least that `fsync(2)` promises: a file's content is durable once the file was synced,

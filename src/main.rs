@@ -51,7 +51,8 @@ status 0. `transfer` ends at 0 where the record took the next version and its ho
 where the update refused it, and at 3 with no connection or no outcome in 15 seconds. `record`
 writes the update's record as a worker returns it, and waits up to 15 seconds for one. The worker
 reads the holders file once, at its start, and resolves from it the address of a request that
-names no owner and successor.";
+names no owner and successor. A file or directory mode that the worker's umask leaves short of an
+owner bit it needs fails the operation ahead of the entry.";
 
 #[tokio::main]
 async fn main() -> ExitCode {

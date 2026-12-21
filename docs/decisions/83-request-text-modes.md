@@ -18,7 +18,10 @@ each directory a laying and a reply create; and the staging file of `record
 mode is set behind a creation. The mode handed holds no bit that the creating
 thread's umask masks, as `/proc/thread-self/status` gives it, and no group or
 other bit where that gives none. `UpdateResult::write`, which has no request,
-hands 600.
+hands 600. An instruction laid in the place of a lower version's takes the
+bits that both its mode and the standing instruction hold, and a mode short
+of owner `rwx` for a directory the runtime creates in, or of owner read for a
+file it reads back, is refused ahead of the entry (issue 124).
 
 **Reason:** a request kept at mode 600 had its id, its change and its names
 copied into files of 644 under directories of 755 at the usual umask (issue
@@ -29,7 +32,11 @@ A file that came to stand at the request's path later, with another request
 or other bytes, lent its bits to the older request's record and entries, and
 a request file with an execute bit gave the files of text made for it an
 execute bit (issue 124, part 1): only the accepted bytes lend bits now, and
-a file of text takes none of execute.
+a file of text takes none of execute. A replaced instruction came back at
+the later worker's mode, wider than the one that stood, and under a umask
+that masks an owner bit a worker made entries it could not use (issue 124,
+parts 2 and 3); `docs/decisions/124-replaced-and-unusable-modes.md` states
+both rules.
 
 **What would change it:** a worker that runs as another user than the
 requester, for whom equal bits name other parties; or a request that states
