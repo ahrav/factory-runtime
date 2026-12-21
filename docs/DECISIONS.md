@@ -361,13 +361,14 @@ replays them on the update's directory, builds the states that the least
 judges each distinct state by the runtime's own readers on four rules:
 `whole`, `evidence`, `target` and `published`. The model is the one the
 ordered syncs hold to, stated in [VERIFICATION.md](VERIFICATION.md). The
-recorder is `strace`, a tool of the check alone: where it is absent or cannot
-trace a child, the case says so in one line and is passed over, and the plain
-tests, which hold the model, the replay and the rules on records written by
-hand, need no tracer. This departs from the design note's D11, which made the
-recorder a prerequisite of `./check.sh` that fails the command where it is
-missing: the tests that run `check.sh` itself on stand-ins would then need a
-tracer on the host as well, so the recorder is the case's alone.
+recorder is `strace`, a tool of the check alone: where it is absent, older
+than 6.6 or cannot trace a child, the case says so in one line and is passed
+over, and the plain tests, which hold the model, the replay and the rules on
+records written by hand, need no tracer. This departs from the design note's
+D11, which made the recorder a prerequisite of `./check.sh` that fails the
+command where it is missing: the tests that run `check.sh` itself on
+stand-ins would then need a tracer on the host as well, so the recorder is
+the case's alone.
 
 **Reason:** no test can cut power on a host that gives no root, and a check of
 the order of the calls alone says nothing of which states that order leaves.

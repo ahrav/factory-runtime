@@ -71,14 +71,20 @@ impl Op {
     }
 
     /// Whether `self` and `other` touch one entry: a path that both name, or a directory that
-    /// one syncs and in which the other names an entry.
+    /// one syncs and in which the other makes, links or removes a name.
     fn meets(&self, other: &Op) -> bool {
         let parent = |path: &str| path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
-        let syncs = |op: &Op, under: &Op| match op {
-            Op::Sync { path, .. } => under
-                .paths()
-                .iter()
-                .any(|p| !p.is_empty() && parent(p) == *path),
+        let changed = |op: &Op| match op {
+            Op::MakeDir(path)
+            | Op::Open {
+                path, create: true, ..
+            }
+            | Op::Remove(path) => Some(path.clone()),
+            Op::Link(_, to) => Some(to.clone()),
+            _ => None,
+        };
+        let syncs = |op: &Op, under: &Op| match (op, changed(under)) {
+            (Op::Sync { path, .. }, Some(name)) => !name.is_empty() && parent(&name) == *path,
             _ => false,
         };
         let shared = self.paths().iter().any(|p| other.paths().contains(p));
@@ -311,13 +317,16 @@ fn copy(call: &Call, to: &str, root: &str) -> Result<Option<Op>, String> {
 /// Refuses a call that the replay does not know where an fd or a path it names lies in the
 /// update's directory, or where it names a relative path with no directory shown, which reads
 /// against the working directory: the worker's is the update's directory. An `AT_FDCWD` alone
-/// does not count, since it is that directory.
+/// does not count, since it is that directory, and a string that is no UTF-8 text is no path.
 fn unknown(call: &Call, root: &str) -> Result<Option<Op>, String> {
     let touches = call.args.iter().enumerate().any(|(i, arg)| {
         let path = match arg.as_bytes().first() {
-            Some(b'"') => match at(i.checked_sub(1).map_or("", |i| &call.args[i]), arg) {
-                Some(path) => path,
-                None => return true,
+            Some(b'"') => match String::from_utf8(strings(arg)) {
+                Ok(text) => match at(i.checked_sub(1).map_or("", |i| &call.args[i]), arg) {
+                    Some(path) => path,
+                    None => return !text.is_empty(),
+                },
+                Err(_) => return false,
             },
             _ if arg.starts_with("AT_FDCWD") => return false,
             _ => match fd_path(arg) {
@@ -833,18 +842,39 @@ mod tests {
         assert!(behind.iter().any(|state| state["f"] == Some(Vec::new())));
     }
 
-    /// Two open names give, beside the two ends, each name alone; and a name in a directory
-    /// that is itself open stands in the least end with it, with that directory. Worked by hand.
-    /// Rejects an enumeration of the four ends alone, and a least end without the directories
-    /// on a name's path.
+    /// Three open names give every subset of them, the ends, each alone and each pair; two open
+    /// contents give each of them whole or as synced; and a name in a directory that is itself
+    /// open stands in the least end with it, with that directory. Worked by hand. Rejects an
+    /// enumeration of the four ends alone, one without the most end without a change or without
+    /// the states of a content, and a least end without the directories on a name's path.
     #[test]
     fn a_crash_points_states_are_its_ends_and_one_choice_away_from_them() {
-        let two = Hand::new(ROOT).make("a").write("a", "1").sync("a");
-        let two = two.make("b").write("b", "2").sync("b");
+        let names = Hand::new(ROOT).make("a").make("b").make("c");
+        let all = [("a", Some("")), ("b", Some("")), ("c", Some(""))];
+        let states: BTreeSet<Tree> = states_at(&names, &tree_of(&all), None)
+            .into_iter()
+            .collect();
+        // Of three open names, the ends, each alone and each pair: every subset.
+        let subset = |bits: usize| {
+            let kept = all.iter().enumerate().filter(|(i, _)| bits >> i & 1 == 1);
+            tree_of(&kept.map(|(_, entry)| *entry).collect::<Vec<_>>())
+        };
+        assert_eq!(states, (0..8).map(subset).collect());
+        let contents = Hand::new(ROOT)
+            .make("a")
+            .write("a", "1")
+            .make("b")
+            .write("b", "2");
         let after = tree_of(&[("a", Some("1")), ("b", Some("2"))]);
-        let states: BTreeSet<Tree> = states_at(&two, &after, None).into_iter().collect();
-        let alone = [tree_of(&[("a", Some("1"))]), tree_of(&[("b", Some("2"))])];
-        let expected = BTreeSet::from([Tree::new(), alone[0].clone(), alone[1].clone(), after]);
+        let states: BTreeSet<Tree> = states_at(&contents.sync(""), &after, None)
+            .into_iter()
+            .collect();
+        let expected = BTreeSet::from([
+            tree_of(&[("a", Some("")), ("b", Some(""))]),
+            tree_of(&[("a", Some("1")), ("b", Some(""))]),
+            tree_of(&[("a", Some("")), ("b", Some("2"))]),
+            after,
+        ]);
         assert_eq!(states, expected);
         let under = Hand::new(ROOT).mkdir("d").make("d/f").make("g").make("h");
         let entries = [
@@ -897,12 +927,13 @@ mod tests {
 2 write(1</elsewhere/log>, "x", 1) = 1
 2 openat(AT_FDCWD</u>, "f", O_RDONLY|O_CLOEXEC) = 5</u/f>
 2 copy_file_range(5</u/f>, NULL, 6</elsewhere/copy>, NULL, 3, 0) = 3
+2 linkat(AT_FDCWD</u>, "./g", AT_FDCWD</u>, "../u/k", 0) = 0
 2 --- SIGCHLD {si_signo=SIGCHLD} ---
 1 <... write resumed>)          = 3
 "#;
-        let after = tree_of(&[("f", Some("a\"b")), ("g", Some(""))]);
+        let after = tree_of(&[("f", Some("a\"b")), ("g", Some("")), ("k", Some(""))]);
         let replayed = replay(record, ROOT, &Tree::new(), &after, &[]).expect("it replays");
-        assert_eq!(replayed.steps, ["make f", "make g", "write f"]);
+        assert_eq!(replayed.steps, ["make f", "make g", "link g k", "write f"]);
     }
 
     /// Unknown calls on the directory (a rename, a cut by a relative path, a copy into it), two
@@ -930,6 +961,14 @@ mod tests {
         assert!(refusal(cut, &f, &f).contains("does not know"));
         let copy = "1 copy_file_range(5</v/x>, NULL, 6</u/f>, NULL, 0, 0) = 0\n";
         assert!(refusal(copy, &f, &f).contains("does not know"));
+        let sent = "1 sendfile(6</u/f>, 5</v/x>, NULL, 0) = 0\n";
+        assert!(refusal(sent, &f, &f).contains("does not know"));
+        let spliced = "1 splice(5</v/x>, NULL, 6</u/f>, NULL, 0, 0) = 0\n";
+        assert!(refusal(spliced, &f, &f).contains("does not know"));
+        let data = "1 fdatasync(3</u>) = 0\n";
+        assert!(refusal(data, &[], &[]).contains("fdatasync of the directory"));
+        let elsewhere = "1 pwrite64(7</v/db>, \"\\xff\", 1, 0) = 1\n";
+        assert_eq!(refusal(elsewhere, &[], &[]), "replayed");
         let writes = "1 write(3</u/f>, \"a\", 1 <unfinished ...>\n2 write(4</u/f>, \"b\", 1) = 1\n\
                       1 <... write resumed>) = 1\n";
         assert!(refusal(writes, &f, &[("f", Some("ba"))]).contains("overlap"));

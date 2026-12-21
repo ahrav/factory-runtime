@@ -134,7 +134,8 @@ fn read_tree(dir: &Path) -> Tree {
 async fn no_crash_state_of_a_recorded_update_breaks_a_rule() {
     if !traces() {
         eprintln!(
-            "strace is absent or cannot trace a child here: the recorded update is passed over"
+            "strace is absent, older than 6.6 or cannot trace a child here: the recorded update \
+             is passed over"
         );
         return;
     }
