@@ -32,7 +32,12 @@ manifest's paths, once each and in the record's order, and each copy has its ent
 digest; else it is refused in one line that names the first file that fails
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`), with each control
 character of a path or of a file's text escaped
-(`a_refusal_is_one_line_with_each_control_character_escaped`). A text reads in as a
+(`a_refusal_is_one_line_with_each_control_character_escaped`). Each entry is a plain file: a
+link, a named pipe, a device, a socket or a directory is refused by name ahead of its open
+(`an_entry_that_is_no_plain_file_is_refused_by_name_ahead_of_its_open`), and the length of
+`record.json` and of each copy is compared with the manifest's ahead of its read
+(`a_record_longer_than_the_manifest_states_is_refused_by_its_length_ahead_of_its_read`);
+`manifest.json` states no length of its own and is read whole. A text reads in as a
 record only where the record it builds reads out equal to that text byte for byte, its holder
 is the request's owner or its successor, and the successor in an assignment beside the
 successor's instruction, its `versions` are the acceptance's one entry, and

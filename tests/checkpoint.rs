@@ -11,7 +11,7 @@
 //! `successor` than the request's, an awaited answer whose entries give another stage, a holder
 //! outside the request's two names, a version the acceptance does not make, an action whose end
 //! and end moment disagree, and an action that reads `unknown`. Rejects a read-in that takes a
-//! derived field on trust, and a comparison that is not byte for byte. Thirteen kinds of text that
+//! derived field on trust, and a comparison that is not byte for byte. Sixteen kinds of text that
 //! no history writes are read in today, and the case lists them. The walk of
 //! `tests/transitions.rs` holds the round trip at every record it reaches.
 //!
@@ -26,6 +26,8 @@
 //! line with each control character escaped, whether a manifest's value, a path of the manifest
 //! or of the record, or the directory's own name holds it. The digest's
 //! function gives NIST's value for `abc` and `sha256sum`'s for a file longer than its piece.
+//! A named pipe at `record.json` and a link at a copy are refused at once by name, and a
+//! `record.json` longer than the manifest states by both counts, ahead of its read.
 //! Rejects a check of names or lengths alone, one in another order than D2's, and a refusal that
 //! prints a path or a file's text as it is.
 //!
@@ -762,6 +764,66 @@ fn a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named() {
         "{dir}/manifest.json: field `files`: expected a copy that is one file name with no \
          separator, found \"../ada.md\"",
     );
+}
+
+/// The checkpoint of the closed duty with three copies, behind `damage`, refused with `line` by
+/// `next` within ten seconds, in which `{dir}` stands for the checkpoint's directory.
+#[track_caller]
+fn refused_at_once(damage: impl FnOnce(&Path), line: &str) {
+    let dir = checkpoint(&verified(), &[ADA_MD, APPLIED_MD, VERIFIED_MD]);
+    damage(dir.path());
+    let bin = env!("CARGO_BIN_EXE_factory-runtime");
+    let output = Command::new("timeout")
+        .args(["10", bin, "next", "--from"])
+        .arg(dir.path())
+        .output()
+        .expect("run the binary under timeout");
+    let line = line.replace("{dir}", &dir.path().display().to_string());
+    refused(&output, &line);
+}
+
+/// Group 2: an entry that is no plain file is refused by name ahead of its open. A named pipe at
+/// `record.json`, which an open would wait on for a writer without end, is refused at once, and
+/// a link at a copy whose target holds the copy's bytes is refused. Rejects a check that opens
+/// an entry with no look at its kind, or follows a link.
+#[test]
+fn an_entry_that_is_no_plain_file_is_refused_by_name_ahead_of_its_open() {
+    refused_at_once(
+        |dir| {
+            fs::remove_file(dir.join("record.json")).expect("remove the record");
+            let made = Command::new("mkfifo").arg(dir.join("record.json")).status();
+            assert!(made.expect("run mkfifo").success(), "a named pipe");
+        },
+        "{dir}/record.json: expected a plain file, found a named pipe",
+    );
+    refused_at_once(
+        |dir| {
+            fs::rename(dir.join("files/ada.md"), dir.join("ada.md")).expect("move a copy");
+            std::os::unix::fs::symlink("../ada.md", dir.join("files/ada.md")).expect("a link");
+        },
+        "{dir}/files/ada.md: expected a plain file, found a link",
+    );
+}
+
+/// Group 2: a `record.json` longer than the manifest states is refused with both counts ahead of
+/// its read. It is a sparse file of a tebibyte, which a read of it whole would ask memory for:
+/// rejects a check that reads a file whole ahead of comparing its length.
+#[test]
+fn a_record_longer_than_the_manifest_states_is_refused_by_its_length_ahead_of_its_read() {
+    let tebibyte: u64 = 1 << 40;
+    let line = format!(
+        "{{dir}}/record.json: {tebibyte} bytes, where the manifest states {}",
+        verified().len()
+    );
+    let grow = |dir: &Path| {
+        let record = fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join("record.json"));
+        record
+            .and_then(|file| file.set_len(tebibyte))
+            .expect("grow the record");
+    };
+    refused_at_once(grow, &line);
 }
 
 /// Group 2: a refusal is one line whatever the set and its directory's name hold. A manifest

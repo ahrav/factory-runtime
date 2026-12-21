@@ -4,6 +4,18 @@ An entry is a heading with its date (UTC) and its subject, then `Decision`,
 `Reason` and `What would change it`; entries stand oldest first; a later entry
 that changes an earlier one names it, and the earlier one stays as written.
 
+A pull request does not append its entry here; it adds it as a file of its
+own under `docs/decisions/`, named by its issue's number and a short subject
+(`<number>-<subject>.md`), with the heading the entry will carry and its
+three parts. Behind the pull request's landing a change on `main` that does
+nothing else appends the entry here, byte for byte behind one empty line, in
+the order of landing, and removes the file. On `main`, each file under
+`docs/decisions/` is a landed pull request's entry awaiting its append; a
+reader reads them behind the last entry here in the order their pull requests
+entered `main`. On a pull request's branch, the file it adds is the entry it
+proposes and binds nothing until it lands. An entry of a file is bound
+by everything that binds an entry here.
+
 In these records "the owner" and "the project's maintainers" are the people
 who hold the repository, never an agent run.
 
@@ -351,85 +363,3 @@ ms on an update of 117 ms.
 than `fsync(2)` states, an update whose syncs cost more than its budget once
 M6 sets one, or a test that cuts power and shows a state the model does not
 allow.
-
-## 2026-12-21: A checkpoint is a directory read with no engine, and its digest is SHA-256 by `aws-lc-rs`
-
-**Decision:** a checkpoint is a directory of plain files (M3's D1):
-`record.json`, the record's read-out byte for byte; `manifest.json`, one JSON
-object of `version` 0 whose `record` and `files` give each file's length and
-SHA-256; and `files/`, a copy of each file the record names, where it names
-one. A set is
-whole by one ordered check that refuses in one line with the first file that
-fails (D2). The record gains a read-in, `Record::read_in`, with one rule: the
-record it builds reads out equal to the text byte for byte, else the text is
-refused with the line and the member where they first differ; it checks no
-derived field by itself, and the moments of the stages' ends that no entry
-states are left out (D3). It rebuilds the open stage from the entries, and
-beside the comparison it holds three fields that the read-out writes back as
-read: the holder to the request's owner or successor, `versions` to the
-acceptance's one entry, and each action's end moment to its outcome. A safe
-pause is one predicate, `record::safe_pause`: the record keeps open its timers
-and the awaited answer alone, and no action reads `open` (D4).
-`factory-runtime next --from <dir> [--at <time>]` checks the set, refuses a
-record outside a safe pause with the open item named, takes each deadline due
-at `--at` by the transition function, the request's first, and prints the
-lines `next: `, `revision: ` and `open: ` (D6); it calls no connection. The
-digest is SHA-256 by the crate `aws-lc-rs` 1.20.0, licensed
-`ISC AND (Apache-2.0 OR ISC)`, which the build compiled already behind the
-client's TLS, named by one line of `Cargo.toml` with its default features off;
-one function of `src/checkpoint.rs` holds it and reads a file in pieces of
-64 KiB. `docs/MIGRATION.md` holds the section on what a checkpoint carries.
-
-**Reason:** the reader is the record's own two functions behind a command, so
-a checkpoint is a reading of one authoritative record and nothing is stored
-twice, and the one comparison of the read-in catches a member of the
-read-out that the read-in leaves untaken or rebuilds otherwise; a field that
-both sides derive alike needs a case of its own. Weighed for the digest:
-`ring`, in the lock file and compiled by no build; a crate new to the build; a
-digest by hand; and lengths alone, which miss a change of equal length. The
-price: 662 changed production lines against the milestone's bound of 450,
-most of them the read-in, the manifest's reader and their documentation; a
-walk some 2 seconds longer; and `jq` among the programs `cargo test` needs,
-since a case runs the document's hand check as written.
-
-**What would change it:** a version of the client that stops compiling
-`aws-lc-rs`, which this line then keeps compiling; or a checkpoint handed to
-a worker by another party, which needs a signature.
-
-## 2026-12-21: A checkpoint is written by a command of its own, at a safe pause, from two reads, durable ahead of its rename
-
-**Decision:** `factory-runtime export --request <id> --to <dir>` writes a
-duty's checkpoint (M3's D5), and `record --out` stays as it is, in every
-state and as one file. The export refuses a `<dir>` that stands, and refuses
-a record outside a safe pause by `record::safe_pause` with the open item or
-entry named; it neither waits for a pause nor holds the duty at one. It
-takes the record by the one function `record` takes it by, inside the same
-call timeout of 15 seconds, a working value; once ahead of its copies and
-once behind its check of the set, and refuses where the two read-outs differ
-byte for byte. It writes in a staging directory beside `<dir>`, new for each
-export and refused where its name stands: `record.json`, then the copies,
-each copied in pieces and synced, then `files/` and the staging directory,
-then the manifest, and the staging directory is synced again ahead of the
-one rename, which replaces nothing (`RENAME_NOREPLACE` by the crate `rustix`
-the build holds, with its `fs` feature), that puts it at `<dir>`, with
-`<dir>`'s directory, opened ahead
-of the rename, synced behind it. A refusal or a failed step ahead of the
-rename removes the staging directory it made; behind the rename, a failed
-sync leaves the set whole at `<dir>` and removes nothing; a stopped export
-leaves its staging directory, and a later export takes another name.
-
-**Reason:** a second form of `record --out` would change a contract that
-issue 22 published for every state, and a directory is no file. A refusal
-needs no bound and no second outcome, where a wait needs both, and a hold
-would change the record's form; the caller's second call is the retry. The
-second read is what makes a set of one moment: a set whose record changed
-while its copies were made is refused, where one read alone would pass it.
-The durable order keeps a manifest from naming a copy that a crash lost, and
-the rename keeps `<dir>` whole or absent. The price: two queries an export,
-a staging directory that a stopped export leaves for its operator to remove,
-and one failure, of the sync behind the rename, that ends at status 1 with
-the set standing whole at `<dir>`, which its line says.
-
-**What would change it:** a target whose actions outlast the time an
-operator can wait, which asks for an export that holds a duty at a safe
-pause.
