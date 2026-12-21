@@ -469,7 +469,7 @@ fn text_faults(text: &str, name: &str, version: &str, commit: &str) -> Vec<Strin
         .filter(|(_, found)| found.is_none())
         .map(|(heading, _)| format!("{name} lacks the heading \"## {heading}\""))
         .collect();
-    let [release, run, ..] = &sections;
+    let [release, run, _, again, _] = &sections;
     if release
         .as_deref()
         .is_some_and(|text| first_version(text) != Some(version))
@@ -486,6 +486,12 @@ fn text_faults(text: &str, name: &str, version: &str, commit: &str) -> Vec<Strin
             "{name}: the first commit under Run is not {commit}"
         ));
     }
+    let again = again.as_deref().unwrap_or_default();
+    for other in commits(again).filter(|id| *id != commit) {
+        faults.push(format!(
+            "{name}: the commit {other} under Run it again is not {commit}"
+        ));
+    }
     for private in private_paths(text) {
         faults.push(format!(
             "{name} holds {private:?}, a path under a home or a temporary directory"
@@ -497,9 +503,10 @@ fn text_faults(text: &str, name: &str, version: &str, commit: &str) -> Vec<Strin
 /// most once, with that kind's file as its record, the directory's version, a commit of 40
 /// lower-case hex digits and no private path; its record is a regular Markdown file beside it
 /// with the five headings, the row's version first under `Release`, the row's commit first under
-/// `Run`, and no private path; each other entry of the directory is a record that a row names;
-/// and `release/evidence` holds directories alone and is reached through no link. A tree with no
-/// directory of records, such as a cut's head whose version has moved, passes.
+/// `Run` and as each full commit id under `Run it again`, and no private path; each other entry
+/// of the directory is a record that a row names; and `release/evidence` holds directories alone
+/// and is reached through no link. A tree with no directory of records, such as a cut's head
+/// whose version has moved, passes.
 #[test]
 fn each_table_of_records_names_records_that_stand_with_its_version_and_commit() {
     let faults = evidence_faults(&tree());
@@ -756,6 +763,28 @@ fn a_records_readers_find_its_private_paths_and_its_first_version_and_commit() {
     ] {
         assert_eq!(faults(&text).len(), 1, "{text:?} fails the record once");
     }
+    // Each full commit id under `Run it again` is the row's; a command with no id passes.
+    let again = |line: &str| {
+        let tag = "521b75be2114ac6b7b60acac5163492b9ddc075e";
+        let text = format!(
+            "## Release\nv0.1.0\n## Run\n{tag}\n## Commands\n## Run it again\n    {line}\n\
+             ## What this record does not show\n"
+        );
+        text_faults(&text, "checks.md", "0.1.0", tag)
+    };
+    for line in [
+        "git checkout --detach 521b75be2114ac6b7b60acac5163492b9ddc075e",
+        "git checkout --detach <commit>",
+    ] {
+        assert_eq!(again(line), Vec::<String>::new(), "{line:?}");
+    }
+    assert_eq!(
+        again("git checkout --detach 521b75be2114ac6b7b60acac5163492b9ddc075f"),
+        [
+            "checks.md: the commit 521b75be2114ac6b7b60acac5163492b9ddc075f under Run it again \
+          is not 521b75be2114ac6b7b60acac5163492b9ddc075e"
+        ]
+    );
 }
 
 #[test]
