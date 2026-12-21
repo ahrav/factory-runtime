@@ -189,7 +189,25 @@ impl Request {
     /// distinct name within its resolved parent directory. The resolved `target` must lie outside
     /// both trees formed by joining that parent with each reserved name. These rules resolve the
     /// paths in the file system, so they stand outside the reader, behind it.
+    ///
+    /// Where `result` holds a `..`, its path up to and including the last `..` must be a
+    /// directory that stands: the file system reads `sub/..` as nothing while `sub` does not
+    /// stand, and the runtime's later writes make `sub`, so the checks and the writes of one
+    /// request would read different files.
     pub fn check_paths(&self) -> Result<(), FormatError> {
+        let parts: Vec<Component> = self.result.components().collect();
+        if let Some(last) = parts.iter().rposition(|part| *part == Component::ParentDir) {
+            let through: PathBuf = parts[..=last].iter().collect();
+            if !through.is_dir() {
+                return Err(refuse(
+                    "result",
+                    format!(
+                        "expected {} to be a directory that stands",
+                        through.display()
+                    ),
+                ));
+            }
+        }
         let beside = resolved(self.result.parent().unwrap_or(Path::new("/")));
         let result = beside.join(self.result.file_name().unwrap_or_default());
         let target = resolved(&self.target);

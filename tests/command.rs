@@ -175,6 +175,39 @@ fn request_refuses_a_runs_directory_that_is_a_link() {
     assert!(stderr.contains(&named), "{stderr}");
 }
 
+/// A `result` spelled `sub/../result.json`, with no directory `sub` beside the request, reads to
+/// nothing until a write makes `sub`, and to `result.json` from then: the command refuses it by
+/// its field ahead of any connection, where a result stands at `result.json`, and makes no `sub`.
+#[test]
+fn request_refuses_a_result_through_a_directory_that_does_not_stand_beside_a_result() {
+    let (dir, file) = request(r#""result.json""#, r#""sub/../result.json""#);
+    let standing = dir.write("result.json", "an earlier result\n");
+    let output = run(&["request", &file]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("field `result`"), "{stderr}");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!dir.path().join("sub").exists());
+    assert_eq!(
+        fs::read_to_string(&standing).expect("read the standing file"),
+        "an earlier result\n"
+    );
+}
+
+/// The same `result`, where `runs` beside the request is a link: the command refuses it by its
+/// field ahead of any connection.
+#[test]
+fn request_refuses_a_result_through_a_directory_that_does_not_stand_beside_a_linked_runs() {
+    let (dir, file) = request(r#""result.json""#, r#""sub/../result.json""#);
+    fs::create_dir(dir.path().join("elsewhere")).expect("lay another directory");
+    std::os::unix::fs::symlink(dir.path().join("elsewhere"), dir.path().join("runs"))
+        .expect("lay runs as a link");
+    let output = run(&["request", &file]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("field `result`"), "{stderr}");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!dir.path().join("sub").exists());
+}
+
 #[test]
 fn a_missing_request_file_is_named_once() {
     let dir = TempDir::new();

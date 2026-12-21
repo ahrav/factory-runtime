@@ -17,6 +17,19 @@ verify a change, or write a pull request's body.
 Read `docs/DECISIONS.md` before you merge, deploy, change the tracker, or
 commit to a cost, and `docs/SPEND.md` before you commit to a cost.
 
+## No Python
+
+The project holds no Python. This is the owner's rule. Its code, checks,
+helpers, generators and scripts are Rust, or shell for a short script. A
+session writes and runs no Python for this project, inside the checkout or
+outside it: a measurement, a probe and an edit of a file are done in Rust or
+shell as well. Each prompt a session writes for a subagent carries this
+paragraph.
+
+`tests/no_python.rs` holds the rule for the tree, and `cargo test` runs it. In
+each clone, `git config core.hooksPath hooks` enables `hooks/pre-commit`,
+which refuses a commit that adds a Python file.
+
 ## Ownership and autonomy
 
 You own this project and are its long-term maintainer. Its design, structure,
