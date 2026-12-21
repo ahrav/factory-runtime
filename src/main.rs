@@ -126,8 +126,9 @@ fn stop_signal(kind: SignalKind) -> Result<Signal, String> {
 /// result, and at an instruction of its id under `assignments/` there. Where an entry stands at
 /// the result's path, the hold of its own id stands on that path, the runs of its id stand, or an
 /// instruction of its id stands, or where the namespace holds an update of its id, it starts
-/// nothing, ends at status 1 and says so, and adds, where the server holds that update, whether
-/// it is open or how it ended. Where nothing stands at the result's path and the hold of another
+/// nothing, ends at status 1 and says so, and adds, where the server holds that update with a
+/// status this build names, whether it is open or how it ended. Where nothing stands at the
+/// result's path and the hold of another
 /// id, or an entry that reads as no hold, stands on it, it starts nothing, ends at status 1 and
 /// says why, by [`held_elsewhere`] or [`no_hold`]. Else it starts
 /// the update with the file's path and text and waits for its end, no longer than the request's
@@ -340,7 +341,8 @@ impl Standing {
 }
 
 /// How the server holds the update of the request's id: open, with where its result stands or
-/// will stand, or how it ended; `None` where the server holds none or gives no answer.
+/// will stand, or how it ended; `None` where the server holds none, gives no answer, or gives a
+/// status this build does not name.
 async fn held(client: &Client, request: &Request) -> Option<String> {
     let handle = client.get_workflow_handle::<DashboardUpdate>(request.id());
     let described = handle.describe(WorkflowDescribeOptions::default()).await;

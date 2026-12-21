@@ -150,7 +150,8 @@ its attempt's timeout of 70 seconds lets the engine start the next attempt, whic
 and can start a second applier: each attempt starts at most one, and that case stays open. At a
 second place the same limit of a write that hangs, read and not run: an attempt of a reply, a
 laying or an application that hangs past its attempt's timeout, between its read of the hold and
-its removal, can remove the hold of a later request once its own result was moved away, and an
+its removal, can remove the hold of a later request once its own result, or the entry it found
+at the result's path, was moved away, and an
 attempt of a reply that hangs between its take
 and its result's link can link its result at the path of a later holder; an attempt of a laying or
 an application that hangs past its timeout ahead of its take can, once the path is free again,

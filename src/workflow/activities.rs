@@ -1014,4 +1014,36 @@ mod tests {
         assert!(!laid_behind, "an instruction was laid behind a result");
         assert!(!left, "the laying left the hold it took behind a result");
     }
+
+    /// A laying that finds an entry at the result's path syncs the result's directory ahead of
+    /// its release of the hold: where that sync fails, the laying is tried again and the hold
+    /// stands. Rejects a release ahead of the sync, under which a loss of power can keep the
+    /// hold's removal and lose the result's name.
+    #[test]
+    fn a_laying_behind_a_result_keeps_its_hold_where_the_sync_of_the_result_fails() {
+        use crate::update::recorder;
+        let dir = hold_dir("laying-sync");
+        let request = request_in(&dir, "result.json");
+        fs::write(request.result(), "a result of another update\n").unwrap();
+        recorder::start(None, Some(&request.hold()));
+        assigned(&request, "ada").expect_err("a result stands");
+        let behind = recorder::take()
+            .iter()
+            .position(|call| call.path == request.beside() && call.stands);
+        let index = behind.expect("a sync of the result's directory behind the link");
+        recorder::start(Some(index), Some(&request.hold()));
+        let again = handed(assigned(&request, "ada").expect_err("a failed sync")).0;
+        recorder::take();
+        let held = Hold::read(&request.hold());
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            again,
+            "a failed sync of the result's directory ends the laying"
+        );
+        assert_eq!(
+            held,
+            Hold::Of("update-7".into()),
+            "the hold went ahead of the sync"
+        );
+    }
 }

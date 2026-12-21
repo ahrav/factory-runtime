@@ -8,7 +8,9 @@ counts as taken, another line ends the activity at once, and a laying or an appl
 finds an entry at the result's path behind its take ends at once as well, removing the hold
 where the line is its own. A reply under another's hold writes nothing, unless its own equal
 result stands; behind its result's link, and behind an end at once at another entry at the path,
-it removes its own hold. Each removal re-reads the line and removes its own alone. `request`
+it removes its own hold. Each removal re-reads the line and removes the file where the line it
+read is its own; an attempt that hangs between that read and the removal, or ahead of its take,
+can remove a later holder's hold or leave one, as the README's limits state. `request`
 writes no hold: it reads the hold behind its look at the result's path, asks the engine in its
 own namespace whether the holder's update is open, starts nothing, and names the holder, or the
 file an operator removes once no update writes at the path where the holder's update ended, the
@@ -24,8 +26,9 @@ C29). The smaller way, a look at the result's path ahead of the applier's start 
 refusal named, leaves the window from the second update's start to the first's reply open: the
 second instruction is laid, and both applications start ahead of the first's reply. The take in
 each activity closes it for the runtime's own second request, with no lock: a taker links and
-never replaces a name, and a hold is removed only by its own update, behind its result or behind
-an entry at the result's path, so that no hold stays behind an update that replied. An update
+never replaces a name, and a hold is removed by its own update, behind its result or behind an
+entry at the result's path, so that no hold stays behind an update that replied, outside the
+windows of an attempt that hangs. An update
 ended from outside, or one that failed ahead of its reply, leaves its hold for the operator.
 
 **What would change it:** a caller that needs `request` to join an open update, or to free an
