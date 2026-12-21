@@ -275,12 +275,16 @@ enum Standing {
 }
 
 fn stands(request: &Request) -> Standing {
-    match UpdateResult::read(request.result()) {
+    let path = request.result();
+    match path.symlink_metadata() {
+        Ok(entry) if entry.is_file() => {}
+        Ok(_) => return Standing::Entry("is not a regular file".to_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Standing::Nothing,
+        Err(e) => return Standing::Entry(format!("cannot be read: {e}")),
+    }
+    match UpdateResult::read(path) {
         Ok(result) if result.id == request.id() => Standing::Own(result),
         Ok(result) => Standing::Other(result.id),
-        Err(FormatError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-            Standing::Nothing
-        }
         Err(FormatError::Io { source, .. }) => Standing::Entry(format!("cannot be read: {source}")),
         Err(_) => Standing::Entry("reads as no result".to_owned()),
     }
@@ -319,9 +323,12 @@ impl Standing {
 /// will stand, or how it ended; `None` where the server holds none or gives no answer.
 async fn held(client: &Client, request: &Request) -> Option<String> {
     let handle = client.get_workflow_handle::<DashboardUpdate>(request.id());
-    let described = handle.describe(WorkflowDescribeOptions::default()).await;
+    let described = handle
+        .describe(WorkflowDescribeOptions::default())
+        .await
+        .ok()?;
     let standing = stands(request);
-    Some(match described.ok()?.status() {
+    Some(match described.status() {
         WorkflowExecutionStatus::Running => {
             format!(
                 "the update of this id is open, and {}",
@@ -579,7 +586,14 @@ mod tests {
         let failed_workflow = report(&request, ended(), wait);
         result("update-7", "failed");
         let failed = report(&request, ended(), wait);
+        // `report` classifies `result.json` by its directory entry type even when the symlink
+        // points to the request's own completed result.
+        result("update-7", "completed");
+        fs::rename(dir.join("result.json"), dir.join("elsewhere.json")).unwrap();
+        std::os::unix::fs::symlink(dir.join("elsewhere.json"), dir.join("result.json")).unwrap();
+        let linked = report(&request, ended(), wait).expect_err("a link");
         fs::remove_dir_all(&dir).unwrap();
+        assert!(linked.contains("is not a regular file"), "{linked}");
         assert!(
             nothing.contains("ended with no result: nothing stands at"),
             "{nothing}"
