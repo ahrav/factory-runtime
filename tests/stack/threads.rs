@@ -5,18 +5,20 @@
 //! failed with nothing started, no applier of that stage starts later (issue 130).
 //!
 //! The three cases reject a worker that runs an activity on its runtime's pool for blocking
-//! work, which queues the work ahead of the thread's start, so that a start that can start no
-//! thread fails the activity and leaves its work queued, to run once the pool next gets a
-//! thread.
+//! work, which queues the work ahead of the thread's start, so that a start that the host
+//! refuses while no thread of the pool is alive fails the activity and leaves its work queued,
+//! to run once the pool next gets a thread. Each also holds that the refused stage made no
+//! directory of its runs while the fault held, so the start refused was the activity's own, not
+//! its command's.
 
 use super::record::read_out;
 use super::*;
 use rustix::process::{getrlimit, prlimit, Resource, Rlimit};
 use serde_json::Value;
 
-/// The one made delay of each case: the runtime's pool for blocking work ends a thread that
-/// stood idle for 10 seconds (tokio's default), so behind 11 seconds the next activity of a
-/// worker that runs its activities there needs a new thread.
+/// The made delay that the three cases share: the runtime's pool for blocking work ends a thread
+/// that stood idle for 10 seconds (tokio's default), so behind 11 seconds a worker that runs its
+/// activities there holds no idle thread, and its next activity needs a new one.
 const IDLE: Duration = Duration::from_secs(11);
 
 /// A made applier that notes each of its starts with the authority version its instruction
@@ -54,6 +56,34 @@ async fn first(case: &Case, id: &str, kind: EventType) -> String {
     format!("{}.{:09}", at.seconds, at.nanos)
 }
 
+/// Waits until the history of `id` holds a failed activity, as where the fault binds, or the
+/// update's completion, as where it binds nothing, and says whether an activity failed.
+async fn failed_or_completed(case: &Case, id: &str, until: Instant) -> bool {
+    loop {
+        let events = case.history(id).await;
+        let held = |kind| events.iter().any(|e| e.event_type() == kind);
+        let failed = held(EventType::ActivityTaskFailed);
+        if failed || held(EventType::WorkflowExecutionCompleted) {
+            return failed;
+        }
+        assert!(
+            Instant::now() < until,
+            "no failed activity and no completion in time"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// Whether nothing stands at `name` in the case's directory, read with no link followed; a
+/// failed read fails the case.
+fn absent(case: &Case, name: &str) -> bool {
+    match fs::symlink_metadata(case.path(name)) {
+        Ok(_) => false,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => panic!("read {name}: {e}"),
+    }
+}
+
 /// The owner answers while the worker can start no thread: the application's one attempt ends
 /// as failed at once, with nothing started, and the update fails at `application`. The fault is
 /// lifted as soon as the history holds that failure, so the reply is written. The result reads
@@ -74,21 +104,25 @@ async fn an_application_that_no_thread_started_starts_no_applier_behind_its_fail
     case.worker_may_start(Some(1));
     let answered = case.answer(id, "ada", until).await;
     assert!(answered.success(), "answer ended with {answered}");
-    case.reached(id, EventType::ActivityTaskFailed, 1, until)
-        .await;
+    let bound = failed_or_completed(&case, id, until).await;
+    let ran = !absent(&case, &format!("runs/{id}"));
     case.worker_may_start(None);
 
     let status = request.wait(until + Duration::from_secs(10)).await;
     let result = case.result(id);
-    let failed = first(&case, id, EventType::ActivityTaskFailed).await;
     match result.outcome {
         // The fault did not bind, as for a user the limit does not hold: the update completes.
-        Outcome::Completed => {
+        Outcome::Completed if !bound => {
             eprintln!("the worker's limit bound nothing here: case passed over");
             assert!(status.success(), "request ended with {status}");
         }
-        Outcome::Failed(stage) => {
-            assert_eq!(stage, Stage::Application);
+        outcome => {
+            assert_eq!(outcome, Outcome::Failed(Stage::Application));
+            assert!(
+                !ran,
+                "the application made its runs' directory under the fault"
+            );
+            let failed = first(&case, id, EventType::ActivityTaskFailed).await;
             assert_eq!(
                 (case.dashboard().as_str(), case.applier_starts().as_str()),
                 (DASHBOARD, ""),
@@ -121,6 +155,7 @@ async fn an_ended_updates_application_does_not_start_with_the_next_updates_first
     let answered = case.answer(id, "ada", until).await;
     assert!(answered.success(), "answer ended with {answered}");
     let ended = case.closed(id, until).await;
+    let ran = !absent(&case, &format!("runs/{id}"));
     case.worker_may_start(None);
     let status = first_request.wait(until).await;
     if ended == WorkflowExecutionStatus::Completed {
@@ -129,6 +164,10 @@ async fn an_ended_updates_application_does_not_start_with_the_next_updates_first
     }
     assert_eq!(ended, WorkflowExecutionStatus::Failed);
     assert!(!status.success(), "request ended with {status}");
+    assert!(
+        !ran,
+        "the application made its runs' directory under the fault"
+    );
     let failed = first(&case, id, EventType::WorkflowExecutionFailed).await;
     // Nothing of the ended update starts by itself: three seconds on, the target is as it was.
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -192,12 +231,14 @@ async fn an_install_that_no_thread_started_runs_no_applier_behind_its_failure() 
     let status = case.transfer(id, "kai", 1).wait(until).await;
     assert!(status.success(), "transfer to kai ended with {status}");
     let out = read_out(&case, id, |out| install(out, 2).is_some(), until).await;
+    let ran = !absent(&case, &format!("runs/{id}/install"));
     case.worker_may_start(None);
     if install(&out, 2).as_deref() == Some("completed") {
         eprintln!("the worker's limit bound nothing here: case passed over");
         return;
     }
     assert_eq!(install(&out, 2).as_deref(), Some("failed"), "{out}");
+    assert!(!ran, "the install made its runs' directory under the fault");
     // Nothing of the failed install starts by itself: three seconds on, no applier started.
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(case.applier_starts(), "", "ahead of the second transfer");

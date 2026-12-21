@@ -14,8 +14,9 @@
 //! are case 5's, ahead of its worker's start, the second that case 9's applier takes, in which
 //! the signal reaches its worker, and the two seconds that each load case gives its read-out's
 //! query to reach the server ahead of its worker's start, and in `stack/threads.rs` the idle
-//! 11 seconds, the waits of 3 seconds and of 1 second, and the 20 seconds in which the second
-//! request lays its instruction.
+//! 11 seconds and the waits of 3 seconds and of 1 second, with two bounds of its own: the 10
+//! seconds past its first case's request deadline and the 20 seconds in which its second request
+//! lays its instruction.
 
 mod common;
 mod support;

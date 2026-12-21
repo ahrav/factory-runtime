@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use temporalio_macros::activities;
@@ -26,32 +26,65 @@ const REFUSED: i32 = 3;
 
 /// The `#[activities]` macro hands each plain `fn` activity of this file to
 /// `tokio::task::spawn_blocking` by a path that names no crate, which resolves to this module
-/// (issue 130). The runtime's pool for blocking work queues the work ahead of its thread's start,
-/// so a start that the host refuses fails the activity and leaves the work to run once the pool
-/// next gets a thread. Here each activity's work runs on a thread of its own: a start that fails
-/// leaves nothing behind, and the activity fails with the start's error under its stage's retry
-/// rule. The worker's activity slots bound these threads, 100 by the SDK's default; a thread runs
-/// on behind an attempt that the engine ended until its work ends. Where the macro names the
-/// crate, the lint of dead code fails the checks on this unused function.
+/// (issue 130); an `#[activities]` block in another module would need it in scope as well. The
+/// runtime's pool for blocking work queues the work ahead of its thread's start, so a start that
+/// the host refuses while no thread of the pool is alive fails the activity and leaves the work
+/// to run once the pool next gets a thread. Here each activity's work runs on a thread of its
+/// own, outside the runtime's context: a start that fails leaves nothing behind, and the
+/// activity fails with the start's error under its stage's retry rule. The worker's activity
+/// slots bound these threads, 100 by the SDK's default: an attempt that the engine ended keeps
+/// its slot until its work returns. Where the macro names the crate, the lint of dead code fails
+/// the checks on this unused function.
 mod tokio {
     pub mod task {
         use futures::channel::oneshot;
+        use std::any::Any;
+        use std::cell::Cell;
         use std::future::Future;
-        use std::io;
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        use std::{io, time::Instant};
+
+        thread_local! {
+            static HANDED: Cell<Option<Instant>> = const { Cell::new(None) };
+        }
+
+        /// The moment the work that this thread runs was handed to it, on an activity's thread.
+        pub fn handed() -> Option<Instant> {
+            HANDED.get()
+        }
 
         pub fn spawn_blocking<R: Send + 'static>(
             work: impl FnOnce() -> R + Send + 'static,
         ) -> impl Future<Output = Result<R, io::Error>> {
             let (sent, received) = oneshot::channel();
+            let handed = Instant::now();
             let started = std::thread::Builder::new()
                 .name("activity".to_owned())
-                .spawn(move || sent.send(work()).map_err(drop))
-                .map(drop);
+                .spawn(move || {
+                    HANDED.set(Some(handed));
+                    let done = catch_unwind(AssertUnwindSafe(work));
+                    sent.send(done).map_err(drop)
+                })
+                .map(drop)
+                .map_err(|e| {
+                    let refused = format!("the worker could start no thread for the activity: {e}");
+                    io::Error::new(e.kind(), refused)
+                });
             async move {
                 started?;
-                let ended = "the activity's thread ended with no result";
-                received.await.map_err(|_| io::Error::other(ended))
+                match received.await {
+                    Ok(Ok(done)) => Ok(done),
+                    Ok(Err(panic)) => Err(io::Error::other(panicked(&*panic))),
+                    Err(_) => Err(io::Error::other("the activity's thread gave no result")),
+                }
             }
+        }
+
+        fn panicked(panic: &(dyn Any + Send)) -> String {
+            let text = panic.downcast_ref::<&str>().copied();
+            let text = text.or(panic.downcast_ref::<String>().map(String::as_str));
+            let text = text.unwrap_or("no message");
+            format!("the activity's work panicked: {text}")
         }
     }
 }
@@ -146,8 +179,7 @@ impl Activities {
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(input.file)?;
         let instruction = install_instruction(&request, input.version);
-        let (stage, deadline) = (INSTALL, ctx.info().deadline);
-        run_applier(&self.apply, &request, (stage, deadline), &instruction)
+        run_applier(&self.apply, &request, INSTALL, deadline(&ctx), &instruction)
     }
 
     #[activity]
@@ -158,8 +190,7 @@ impl Activities {
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(input.file)?;
         let instruction = applier_instruction(&request, input.version);
-        let (stage, deadline) = (APPLY, ctx.info().deadline);
-        run_applier(&self.apply, &request, (stage, deadline), &instruction)
+        run_applier(&self.apply, &request, APPLY, deadline(&ctx), &instruction)
     }
 
     /// Returns what the verifier's evidence states, which a failure carries as well where the
@@ -172,8 +203,8 @@ impl Activities {
     ) -> Result<Reading, ActivityError> {
         let request = admit(file)?;
         let instruction = verifier_instruction(&request);
-        let stage = (VERIFY, ctx.info().deadline);
-        run_stage(&self.verify, &request, stage, &instruction, reading)
+        let by = deadline(&ctx);
+        run_stage(&self.verify, &request, VERIFY, by, &instruction, reading)
     }
 
     /// Retries with the same `Reply` write the same result to the same path.
@@ -234,9 +265,10 @@ fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatEr
 /// limit, `ACTIVITY_TIMEOUT`, bounds the command alone: the runner stops it there. The syncs
 /// behind the command have no bound of their own.
 ///
-/// The stage comes with its attempt's deadline, where the engine gave one: a call that begins
-/// behind it fails its attempt with nothing made and no command started, since the engine has
-/// ended that attempt and may have started another (issue 130).
+/// The stage comes with the moment by which its attempt's command must start, from
+/// [`deadline`]: a call that begins at or behind it fails its attempt with nothing made and no
+/// command started, since the engine has ended that attempt and may have started another (issue
+/// 130). The check is made once, at the call's start.
 ///
 /// The engine keeps a failure's message in the update's history, which every client of the
 /// namespace can read. So the message of a run that failed holds the run's end, as
@@ -248,11 +280,12 @@ fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatEr
 fn run_stage<T: Serialize + Send + Sync + 'static>(
     command: &[String],
     request: &Request,
-    stage: Attempt,
+    stage: &str,
+    deadline: Option<Instant>,
     instruction: &str,
     read: impl Fn(PathBuf) -> T,
 ) -> Result<T, ActivityError> {
-    match staged(command, request, stage, instruction)? {
+    match staged(command, request, stage, deadline, instruction)? {
         Ok(evidence) => Ok(read(evidence)),
         Err(failure) => {
             let details = failure
@@ -275,10 +308,11 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
 fn run_applier(
     command: &[String],
     request: &Request,
-    stage: Attempt,
+    stage: &str,
+    deadline: Option<Instant>,
     instruction: &str,
 ) -> Result<PathBuf, ActivityError> {
-    let failure = match staged(command, request, stage, instruction)? {
+    let failure = match staged(command, request, stage, deadline, instruction)? {
         Ok(evidence) => return Ok(evidence),
         Err(failure) => failure,
     };
@@ -297,8 +331,17 @@ fn run_applier(
     ))
 }
 
-/// A stage's name with its attempt's deadline.
-type Attempt<'a> = (&'a str, Option<SystemTime>);
+/// The moment by which the attempt's command must start, on the worker's monotonic clock: the
+/// allowance that the engine gave the attempt, its deadline less its start as the engine stamped
+/// both, counted from the work's hand-over to its thread. It reads no wall clock, so a worker
+/// whose clock differs from the engine's ends no attempt early or late by that difference; the
+/// time the task took to reach the worker is not counted. `None` where the engine gave no
+/// deadline.
+fn deadline(ctx: &ActivityContext) -> Option<Instant> {
+    let info = ctx.info();
+    let allowance = info.deadline?.duration_since(info.started_time?);
+    tokio::task::handed()?.checked_add(allowance.unwrap_or_default())
+}
 
 /// Runs `command` for the stage and syncs the evidence it wrote, as [`run_stage`] states: the
 /// evidence of a run that passed, or the failed run, whose evidence, where it wrote some, synced.
@@ -306,10 +349,11 @@ type Attempt<'a> = (&'a str, Option<SystemTime>);
 fn staged(
     command: &[String],
     request: &Request,
-    (stage, deadline): Attempt,
+    stage: &str,
+    deadline: Option<Instant>,
     instruction: &str,
 ) -> Result<Result<PathBuf, Failure>, ActivityError> {
-    if deadline.is_some_and(|deadline| deadline <= SystemTime::now()) {
+    if deadline.is_some_and(|deadline| deadline <= Instant::now()) {
         let late = format!("the attempt's deadline passed ahead of the {stage} command's start");
         return Err(ActivityError::application(ApplicationFailure::new(late)));
     }
@@ -591,7 +635,7 @@ mod tests {
         ];
         let messages = scripts.map(|script| {
             let command = ["sh", "-c", script].map(String::from);
-            match run_stage(&command, &request, (APPLY, None), "# Stage\n", identity) {
+            match run_stage(&command, &request, APPLY, None, "# Stage\n", identity) {
                 Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
                 other => panic!("expected an application failure, found {other:?}"),
             }
@@ -611,33 +655,63 @@ mod tests {
         assert_eq!(printed, ["a-line\n", "a-line\n"]);
     }
 
-    /// A stage whose attempt's deadline has passed where its work begins starts no command and
-    /// makes no directory of its runs, and its failure says so; one whose deadline lies ahead
-    /// runs its command once (issue 130). Rejects a check left out or made behind the command's
-    /// start, and one that compares the wrong way.
+    /// A stage whose deadline has passed where its work begins, as one at the case's start has,
+    /// starts no command and makes no directory of its runs, and its failure says so; one whose
+    /// deadline lies ahead runs its command once (issue 130). The deadlines are made on the
+    /// monotonic clock that the check reads. Rejects a check left out or made behind the
+    /// command's start, and one that compares the wrong way.
     #[test]
     fn a_stage_that_begins_behind_its_attempts_deadline_starts_no_command() {
         let base = std::path::absolute(std::env::temp_dir()).unwrap();
         let dir = base.join(format!("factory-runtime-deadline-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let request = request_in(&dir, "result.json");
-        let ran = dir.join("ran");
-        let script = format!("echo started >>'{}'; echo evidence >\"$1\"", ran.display());
-        let command = ["sh", "-c", &script].map(String::from);
-        let (now, minute) = (SystemTime::now(), std::time::Duration::from_secs(60));
-        let stage = |deadline| run_stage(&command, &request, (APPLY, Some(deadline)), "", identity);
-        let late = match stage(now - minute) {
+        let ran = dir.join("ran").to_str().unwrap().to_owned();
+        // The marker is the script's `$0`; the runner adds the instruction and the evidence.
+        let script = "echo started >>\"$0\"; echo evidence >\"$2\"";
+        let command = ["sh", "-c", script, &ran].map(String::from);
+        let now = Instant::now();
+        let stage = |deadline| run_stage(&command, &request, APPLY, Some(deadline), "", identity);
+        let late = match stage(now) {
             Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
             other => panic!("expected an application failure, found {other:?}"),
         };
         let runs = dir.join("runs").exists();
-        let ahead = stage(now + minute);
+        let ahead = stage(now + std::time::Duration::from_secs(60));
         let started = fs::read_to_string(&ran).unwrap_or_default();
         fs::remove_dir_all(&dir).unwrap();
         let expected = "the attempt's deadline passed ahead of the apply command's start";
         assert_eq!((late.as_str(), runs), (expected, false));
         assert!(ahead.is_ok(), "{ahead:?}");
         assert_eq!(started, "started\n");
+    }
+
+    /// An activity's work runs on a thread of its own, which knows the moment of its hand-over,
+    /// and gives back its value; a panic of the work reaches the awaiting side as a failure that
+    /// names the panic's message. Each wait is bounded from outside, so a result that never comes
+    /// fails the case. Rejects a hand-over to the runtime's pool, a work's panic that leaves the
+    /// future pending, and one reported with no message.
+    #[test]
+    fn an_activitys_work_runs_on_a_thread_of_its_own_and_its_panic_fails_the_activity() {
+        fn within<R: Send + 'static>(
+            work: impl FnOnce() -> R + Send + 'static,
+        ) -> std::io::Result<R> {
+            let (sent, received) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let done = futures::executor::block_on(super::tokio::task::spawn_blocking(work));
+                sent.send(done)
+            });
+            let done = received.recv_timeout(std::time::Duration::from_secs(10));
+            done.expect("the work's end in time")
+        }
+        let thread = || {
+            let name = std::thread::current().name().map(str::to_owned);
+            (name, super::tokio::task::handed().is_some())
+        };
+        assert_eq!(within(thread).unwrap(), (Some("activity".into()), true));
+        let panicked = within(|| -> u8 { panic!("a made panic") }).unwrap_err();
+        let expected = "the activity's work panicked: a made panic";
+        assert_eq!(panicked.to_string(), expected);
     }
 
     /// The instruction's path read as `<dir>/sub/../assignments` names nothing while `sub` does
