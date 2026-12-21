@@ -847,6 +847,13 @@ echo started >> applications.log
 exit 1
 ";
 
+/// A made applier that installs a version as the shipped applier does, where its instruction
+/// names no change, and fails every application.
+const FAILING_APPLICATION: &str = "#!/bin/sh
+grep -q '^- change: ' \"$1\" || exec sh \"$(dirname \"$0\")/apply.sh\" \"$@\"
+exit 1
+";
+
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_failed_application_fails_the_update_with_one_application_started() {
@@ -1263,13 +1270,14 @@ async fn a_worker_whose_error_stream_is_a_full_pipe_stops_at_sigterm() {
 /// statuses its work gives: the worker's two lines, the line of `request` behind its start, its
 /// outcome line and the line behind its failed application, `transfer`'s two and `answer`'s. The
 /// update fails at its application, so `request` and the refused transfer end at status 1, and
-/// the rest at 0. Rejects a line printed by a macro that panics on a failed write, which ends
+/// the rest at 0; the install of `kai`'s version runs the shipped applier, so the update reaches
+/// the application. Rejects a line printed by a macro that panics on a failed write, which ends
 /// its command at 101.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_run_whose_lines_cannot_be_written_ends_at_the_statuses_of_its_work() {
     let id = "unwritable-lines";
-    let case = Case::without_worker(Some(&request(id, 20, 120)), Some(FAILING_APPLIER)).await;
+    let case = Case::without_worker(Some(&request(id, 20, 120)), Some(FAILING_APPLICATION)).await;
     let (_, deadline) = case.deadlines();
     let unwritable =
         |name, args: &[&str]| Process::unwritable(name, case.dir.path(), &case.namespace, args);
