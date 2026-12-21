@@ -227,7 +227,9 @@ reading a record changes nothing in the record and grants no use of the runtime.
 file beside `--out` and renames it into place, so it replaces a file that stands there and keeps
 that file's access bits and, where the caller may give it, its group; a group it cannot give has
 no more access than others, and neither set-ID bits nor an ACL are carried. It ends at status 0
-once the file stands. A link at `--out` is replaced by a file with its target's bits, and an entry
+once the file stands. A link at `--out` to a file is replaced by a file with its target's bits; a
+link that points to nothing is not replaced, since the writer's link meets its name on each of
+three tries, and `record` ends at status 1 with nothing written; an entry
 that is no regular file is refused. Where the server knows no update of that id it ends above
 status 0 at once; where no worker answers the query within its call timeout of 15 seconds it ends
 above status 0 then; in both cases it writes nothing. A record whose answer, the record as one
@@ -237,7 +239,12 @@ open task travels, answer or refusal, in that task's message, and the update goe
 own commands and the transfers that task takes leave that room in the pinned stack's 4 MiB a
 message, with one query buffered for an update; `docs/DECISIONS.md` gives the measured sizes. If
 `--out` names this request's result entry, `record` exits with status 1 without writing a
-snapshot; choose a separate output file. The entry is told by its directory, as the `record`
+snapshot; choose a separate output file. Where `--out` ends in the result's name, or in one equal
+to it without regard to case, and it cannot compare the two, as where a parent of either path is
+no directory or its lookup fails, it ends at status 1 with `<out>: not compared with the result:
+<error>` and writes nothing, but for a result's directory that plainly does not stand yet: its
+first component that does not resolve is no entry at all, with no `..` behind it.
+The entry is told by its directory, as the `record`
 process reads the result's path, and by its name: the same bytes; in a directory set to fold
 case, the result's name lowercased alike; or a name at which a result that stands is found, no
 link followed, as one file of one link, which tells a published result and no pending one. Not

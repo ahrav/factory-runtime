@@ -13,9 +13,13 @@ the directory carries the case-folding attribute (`FS_CASEFOLD_FL`, read by
 a file system that answers the call as not supported never is; or where a look
 at each name, no link followed, finds one file of one link, which tells a
 result that stands whatever the attribute says. A file of more links is
-another entry, and a link at the destination is not followed, since the writer
-replaces the link itself. It writes nothing either where the names are one
-without regard to case and a directory's lookup or the call fails, but for a
+another entry, and a link at the destination is not followed: the writer
+replaces a link to a file, and a link that points to nothing it does not
+replace, since its own link meets that name on each try and nothing is
+written, at status 1. It writes nothing either, and ends at status 1 with
+`<out>: not compared with the result: <error>`, where the names are one
+without regard to case and a directory's lookup or the call fails, or a parent
+is no directory, but for a
 result's directory that plainly does not stand yet: its first component that
 does not resolve is no entry at all, no link followed, with no `..` behind it,
 while a dangling link or a `..` behind a missing component may come to resolve
