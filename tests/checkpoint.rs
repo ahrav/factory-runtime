@@ -50,7 +50,8 @@
 //! a reply, a duty that the request's deadline closed over an application whose entry reads
 //! `open`, an instruction file that is missing or does not read, and a copy changed behind its
 //! write are each refused with nothing new beside `<dir>`; a `<dir>` that stands and a staging
-//! name that stands are each refused and stay as they were. Stopped behind
+//! name that stands are each refused and stay as they were. The refusal outside a safe pause is
+//! one line where the open item's path holds control characters. Stopped behind
 //! the copies, the staging directory holds the record and every copy and no manifest; stopped
 //! ahead of the rename, no `<dir>` stands and a second export passes; stopped behind it, `<dir>`
 //! is whole by the reader's check. The syncs' order and two failed syncs are held in
@@ -1427,6 +1428,65 @@ async fn a_copy_of_a_file_with_an_acl_gives_its_group_no_more_than_others() {
     let exported = run_export(&work, &staging, vec![text.clone(), text], None).await;
     assert_eq!(exported, Ok(()));
     assert_eq!(mode(&to.join("files/1-form-1.md")), 0o600);
+}
+
+/// A destination whose directory's default ACL reads `user::rwx, user:<the caller>:r--,
+/// group::---, mask::r--, other::---` gives each file made under it that named entry, and the
+/// bits a file takes behind it set the entry's mask. The copy of a file of 0640 that carries no
+/// ACL takes 0640 and holds no ACL, while `record.json`, which that ACL decides, holds one.
+/// Rejects a copy that keeps its directory's entry under its file's group bits, which would let
+/// the named user read what the file's own bits keep from it. Passed over where the file system
+/// refuses the attribute.
+#[tokio::test]
+async fn a_copy_under_a_default_acl_holds_no_entry_of_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let work = TempDir::new();
+    let text = lay(&work, &awaiting(), &[ADA_MD]);
+    let file = work.path().join("assignments/ada/form-1.md");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).expect("set the bits");
+    let sets = work.path().join("sets");
+    fs::create_dir(&sets).expect("lay the destination's directory");
+    // The attribute's form: a version of 2, then each entry's tag and bits in one word, and its id.
+    let user = rustix::process::getuid().as_raw();
+    let words = [
+        2, 0x7_0001, !0, 0x4_0002, user, 0x4, !0, 0x4_0010, !0, 0x20, !0,
+    ];
+    let acl: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let flags = rustix::fs::XattrFlags::empty();
+    if let Err(e) = rustix::fs::setxattr(&sets, "system.posix_acl_default", &acl, flags) {
+        eprintln!("passed over: the file system refuses an ACL here: {e}");
+        return;
+    }
+    let to = sets.join("checkpoint");
+    let staging = checkpoint::staging(&to).expect("a name");
+    let reads = scripted(vec![text.clone(), text]);
+    let exported = checkpoint::export(&to, &staging, reads, |_| false).await;
+    assert_eq!(exported, Ok(()));
+    let held = |name: &str| rustix::fs::getxattr_query(to.join(name), "system.posix_acl_access");
+    // The default ACL reaches the set: `record.json` holds its entries.
+    assert!(held("record.json").is_ok());
+    assert_eq!(held("files/1-form-1.md"), Err(rustix::io::Errno::NODATA));
+    let copy = fs::metadata(to.join("files/1-form-1.md")).expect("the copy");
+    assert_eq!(copy.permissions().mode() & 0o777, 0o640);
+}
+
+/// Group 4: the refusal outside a safe pause is one line where the result's directory, and so the
+/// open item's path, holds an escape and a line feed, as JSON writes them in the record: each
+/// shows escaped, as `next` shows it. Rejects an export that returns the record's path as it
+/// stands.
+#[tokio::test]
+async fn an_export_s_refusal_outside_a_safe_pause_is_one_line() {
+    let work = TempDir::new();
+    let result = (r#"\"result.json\""#, r#"\"\\u001b[2J\\nset/result.json\""#);
+    let set = r"/updates/\u001b[2J\nset";
+    let text = edited(&applying(), result.0, result.1)
+        .replace("/updates/runs", &format!("{set}/runs"))
+        .replace("/updates/assignments", &format!("{set}/assignments"));
+    let staging = checkpoint::staging(&work.path().join("checkpoint")).expect("a name");
+    let refusal = run_export(&work, &staging, vec![text], None).await;
+    let line =
+        r"no safe pause: the record keeps open: apply /updates/\u{1b}[2J\nset/runs/form-1/apply";
+    assert_eq!(refusal, Err(line.to_owned()));
 }
 
 /// A destination whose name is 255 bytes exports, its staging name cut to fit beside it (second

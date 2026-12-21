@@ -129,7 +129,8 @@ reading a record changes nothing in the update and grants no use of the runtime.
 file beside `--out` and renames it into place, so it replaces a file that stands there and keeps
 that file's access bits and, where the caller may give it, its group; a group it cannot give has
 no more access than others, as has its group where that file carries an extended ACL, whose mask
-its group bits are; neither set-ID bits nor an ACL are carried. It ends at status 0
+its group bits are; neither set-ID bits nor an ACL are carried, and where the directory holds a
+default ACL, the new file holds none of its entries. It ends at status 0
 once the file stands. A link at `--out` is replaced by a file with its target's bits, and an entry
 that is no regular file is refused. Where the server knows no update of that id it ends above
 status 0 at once; where no worker answers the query within its call timeout of 15 seconds it ends

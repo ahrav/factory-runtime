@@ -245,13 +245,19 @@ group are others to the copy then; no ACL is carried (`a_copy_takes_its_file_s_a
 second group). Where a file carries an extended access ACL, its group bits are the ACL's mask,
 and its copy's group has no more access than others, as has the group of the file `record --out`
 writes in place of such a file (`a_copy_of_a_file_with_an_acl_gives_its_group_no_more_than_others`,
-passed over where the file system takes no ACL, and by hand in `src/checkpoint.rs`). On a file
+passed over where the file system takes no ACL, and by hand in `src/checkpoint.rs`). Where the
+directory above a copy holds a default ACL, the copy holds none of it: the entries it took from
+that ACL are taken off ahead of its bits, which would be their mask
+(`a_copy_under_a_default_acl_holds_no_entry_of_it`, passed over where the file system takes no
+ACL); the file `record --out` writes in place of another takes its bits by the same function (no
+case shows it there). On a file
 system that keeps no access bits, the mount's mask decides a copy's bits
 where it takes the change, and the export reads no bits back; where it refuses the change, the
 export ends with its error (no case shows either). `record.json`
 and the manifest take the caller's umask, as a new file of `record --out` does, and where the
-directory above holds a default ACL, that ACL decides in the umask's place (no case shows
-either).
+directory above holds a default ACL, that ACL decides in the umask's place
+(`a_copy_under_a_default_acl_holds_no_entry_of_it` shows `record.json` holding such an ACL's
+entries; no case shows the umask).
 
 The export syncs each file as it writes it, `files/` and the staging directory ahead of the
 manifest, the staging directory again ahead of the rename, and the directory of `<dir>`, which
@@ -271,7 +277,9 @@ ends at status 1 with one line on the error stream where `<dir>` stands (in `tes
 where the record is outside a safe pause, where the server knows no update of that id, and
 where no worker answers the query within the call timeout, as `record` does
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`, whose
-log holds both streams). The
+log holds both streams). The line of a record outside a safe pause shows each control character
+of the open item's path escaped, as `next` shows it
+(`an_export_s_refusal_outside_a_safe_pause_is_one_line`, by the export's function). The
 export's function refuses, with the line the command prints, a staging name that stands
 (`an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was`), a file the record names
 that is missing or does not read, two read-outs that differ, and a second read that fails

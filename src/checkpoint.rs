@@ -367,7 +367,8 @@ pub async fn export(
     let text = read().await?;
     let record =
         Record::read_in(&text).map_err(|e| format!("the record as read does not read in: {e}"))?;
-    record::safe_pause(&record).map_err(|problem| format!("no safe pause: {problem}"))?;
+    // The open item's path is the request's text: its control characters show escaped.
+    record::safe_pause(&record).map_err(|problem| shown(&format!("no safe pause: {problem}")))?;
     fs::create_dir(staging).map_err(|e| fault(staging, e))?;
     match stage_and_rename(to, staging, &text, &record, &mut read, &mut stop).await {
         Ok(()) => Ok(()),
@@ -499,12 +500,18 @@ impl Read for Copying<'_> {
 /// Gives `file` the access bits of `kept`, and its group where the caller may give it; where the
 /// group stays another, that group has no more access than others have. Set-ID and sticky bits
 /// are left off, and an ACL is not carried; the group is held so too where `from` carries one.
+/// An ACL that `file` took from its directory's default ACL is taken off ahead of the bits, which
+/// would be its mask and open its named entries.
 pub fn carry(file: &File, kept: &fs::Metadata, from: &Path) -> io::Result<()> {
     if file.metadata()?.gid() != kept.gid() {
         let _ = std::os::unix::fs::fchown(file, None, Some(kept.gid()));
     }
     let carried = file.metadata()?.gid() == kept.gid();
     let bits = access(kept.mode(), carried, extended(from)?);
+    match rustix::fs::fremovexattr(file, "system.posix_acl_access") {
+        Ok(()) | Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => {}
+        Err(e) => return Err(e.into()),
+    }
     file.set_permissions(fs::Permissions::from_mode(bits))
 }
 
