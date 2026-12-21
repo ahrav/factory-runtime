@@ -274,11 +274,13 @@ One command runs the checks and the tests on a local stack, from the top directo
     ./check.sh
 
 It runs the three plain checks, holds the tree's pins to [docs/VERSIONS.md](docs/VERSIONS.md),
-starts the pinned Temporal server on a PostgreSQL cluster of its own, runs every test marked
-`#[ignore]` on them, and stops and removes what it started. Every listener binds the loopback
-address. What the runtime trusts on its host stands in [docs/TRUST.md](docs/TRUST.md). It ends at
-status 0 where every step passed, and above status 0 with the failed step named. The three plain
-checks run alone with no stack:
+builds the commit the head stands on beside the head, starts the pinned Temporal server on a
+PostgreSQL cluster of its own, runs every test marked `#[ignore]` on them, among them the case
+that carries an update across the two builds both ways
+([docs/VERIFICATION.md](docs/VERIFICATION.md)), and stops and removes what it started. Every
+listener binds the loopback address. What the runtime trusts on its host stands in
+[docs/TRUST.md](docs/TRUST.md). It ends at status 0 where every step passed, and above status 0
+with the failed step named. The three plain checks run alone with no stack:
 
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -290,9 +292,11 @@ the commit hook on a scratch repository, so it needs `git`. Enable the commit ho
 
     git config core.hooksPath hooks
 
-Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of the PostgreSQL
-programs and of the server. For these it needs the programs of the last line of the prerequisites
-below, and neither PostgreSQL nor Temporal.
+Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of `git`, of
+`flock`, of the PostgreSQL programs and of the server. For these it needs the programs of the
+prerequisites' line that begins with `bash` (`bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`,
+`sed`, `grep` and `setsid`) and, for the test of the cache's lock, `flock` itself; it needs
+neither PostgreSQL nor Temporal.
 
 The prerequisites of `./check.sh`:
 
@@ -301,18 +305,33 @@ The prerequisites of `./check.sh`:
 - The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql17-server` and `postgresql17-contrib`).
-- `git`, for the test that the tree holds no Python and the test of the commit hook.
-- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`, `sed`, `grep`, and `setsid` and `flock`
-  (util-linux), and network access to crates.io and to the server's release archive on
-  github.com.
+- `git`, for the test that the tree holds no Python, the test of the commit hook and the
+  two-build runs. The plain tests run git, so on a host with no `git` the command fails at its
+  three checks.
+- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `awk`, `sed`, `grep` and `setsid` (util-linux), and
+  network access to crates.io and to the server's release archive on github.com.
+- `flock` (util-linux), for the example's applier, for the two-build runs and for the plain test
+  of the cache's lock, so on a host with no `flock` the command fails at its three checks; and
+  for the two-build runs the earlier commit in the clone: a clone of depth 1 or a tree with no
+  repository passes over them with one line. The stage checks for `git` once more ahead of the
+  build, a second guard behind the three checks.
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
 runtime and no system service. It reads `TMPDIR` for its scratch directory, a path of the
-characters `A-Z a-z 0-9 / . _ + -`. Two variables move what it uses:
+characters `A-Z a-z 0-9 / . _ + -`. Three variables move what it uses:
 
 - `FACTORY_RUNTIME_PORT_BASE`: the first of its 10 ports on 127.0.0.1, default 17230.
-- `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, a directory of the caller's
-  own outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
+- `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive and of the earlier build,
+  a directory of the caller's own outside the tree; default `factory-runtime` under
+  `$XDG_CACHE_HOME`, else under `~/.cache`. The earlier build takes one directory there,
+  `replay`, beside its lock `replay.lock`; a `replay` that the stage did not make, with no `mark`
+  of the stage's in it, fails the command and stands as it is. The directory holds about 2 GB
+  behind its first build, which took 64 seconds with the dependencies on
+  an arm64 host, and more where commits of other dependencies were built there (2.4 GB behind
+  two). A build behind a changed commit rebuilds the package alone (13 seconds), and the
+  dependencies where they changed (56 seconds); a build of the same commit is kept.
+- `FACTORY_RUNTIME_REPLAY_BASE`: the commit of the earlier build, default `HEAD^1`; empty reads
+  as unset. A value that names no commit fails the command.
 
 The platforms: Linux on arm64 or amd64.
 

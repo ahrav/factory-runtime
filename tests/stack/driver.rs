@@ -8,13 +8,13 @@
 use super::*;
 
 /// The update's history as the server holds it.
-async fn history(case: &Case, id: &str) -> Vec<HistoryEvent> {
+pub(super) async fn history(case: &Case, id: &str) -> Vec<HistoryEvent> {
     case.client
         .get_workflow_handle::<DashboardUpdate>(id)
         .fetch_history(WorkflowFetchHistoryOptions::default())
         .into_events()
         .await
-        .expect("read the workflow's history")
+        .unwrap_or_else(|e| panic!("{id}: read the workflow's history: {e}"))
 }
 
 fn count(events: &[HistoryEvent], kind: EventType) -> usize {

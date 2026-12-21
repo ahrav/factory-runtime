@@ -1,0 +1,150 @@
+# Verification
+
+Each check of this file runs under the one command, `./check.sh`. For each, the section states
+what it shows, under which assumptions and bounds, and what it does not establish.
+
+## Replay across two builds
+
+### The stage and the case
+
+Ahead of the ignored tests, `./check.sh` builds a second build of the runtime beside the head:
+the commit that `FACTORY_RUNTIME_REPLAY_BASE` names, else `HEAD^1`, the commit the head stands
+on. It builds that commit in one directory of its cache, `replay` under `FACTORY_RUNTIME_CACHE`,
+under a lock that covers the lay, the build and the copy. The directory holds the commit's tree,
+a target directory that the stage sets itself, and the id of the commit whose build ended whole
+there. Where that id differs from the commit, or the program `debug/factory-runtime` of that
+target directory is missing, the stage removes the id first, then the tree, the worker's program
+and the package's own artifacts; it lays the commit's tree by `git archive`, builds
+`cargo build --locked --bin factory-runtime` by the head's pinned toolchain, with the target and
+the build directory both set to that directory, and writes the id last, once the program stands
+at `debug/factory-runtime`. Where the id is the commit's and the program stands, the build is
+kept. Either way the stage copies the program into the command's scratch directory and hands the
+copy to the tests in `FACTORY_RUNTIME_REPLAY_PROGRAM`, so no test holds a path that a later stage
+for another commit writes again. The stage prints the commit, and the build's time or that the
+build is kept.
+
+Plain `cargo test` holds the stage on stand-ins of `git` and `cargo`
+(`tests/one_command.rs`): in a world that is a repository the tests get a copy, in the scratch
+directory, of the program built from the tree of the first parent, the same program where the
+build is kept, and the variable's commit's program behind another commit's build, from that
+commit's tree alone; a commit with no worker's program fails the command and leaves no id and no
+program, and the next commit is built anew. The stand-in of cargo keeps an artifact that no file
+of the laid tree is newer than, as cargo does, and the stand-in of git archives a tree of an
+earlier time, so the tests get the named commit's program only where the stage cleans the
+package's artifacts or lays the tree with the time of its laying; it does both, and either
+alone is enough. One more test holds the cache's lock itself and shows the stage waiting for it
+with no directory made and nothing built; it runs the host's `flock`. A file system mounted
+below the tree is held by no test.
+
+The case, `replay::an_update_ends_under_the_other_build_with_its_history_replayed` in
+`tests/stack/replay.rs`, runs one schedule in four runs side by side, each in a namespace and a
+directory of its own: each build alone, and the two crossings, in which the first worker,
+`request` and the first answer are one build's and the second worker and answer the other's:
+
+1. A worker starts, and `request` starts an update of the shipped example.
+2. Once the owner's instruction stands and the history shows that the workflow completed the
+   task that took the end of the instruction's laying, the first build's `answer` sends one answer
+   in a third name. The record keeps it out, so it changes no state, and it stands in the history.
+3. Once the history ends in a workflow task completed behind that answer, the worker is killed
+   by SIGKILL and the update's sticky task queue is reset through the client, so the server hands
+   the next task to the workflow's own queue with the whole history.
+4. A second worker starts, its build's `answer` sends the owner's answer, and `request` ends
+   inside the request's duty deadline from its start, 20 seconds for the shipped request, which
+   bounds each wait of the run.
+
+At each poll of the history a run fails at its first failed or timed-out workflow task, and
+prints a failed task's cause and message or a timed-out task's kind of timeout, with the
+history's rows. Each run shows `request` at status
+0; 0 failed and 0 timed-out workflow tasks; the first workflow task behind the stop on the
+workflow's own queue, which holds that the second worker replayed the whole history, the first
+build's answer in it; each workflow task ahead of the stop completed by the first worker's
+process and each behind it by the second's, read from the process id by which the history names
+the worker that completed a task; a `completed` result in the owner's name; and the request's
+line once in the target. The four results are equal but for the request's id and the run's
+directory, and the four histories read equal as lists. With no earlier program the head runs
+alone. The case prints each run's programs, and a plain test of its module holds that the
+command hands the earlier build's program on in the variable the case reads.
+
+### The list
+
+`tests/stack/list.rs` reads a history as a list: each event's kind, an activity's type, a
+signal's name, and a timer's deadline in whole seconds, which is the timer's start-to-fire time
+plus the started time of the workflow task whose completion wrote it, less the time of the
+history's first event. A timer whose sum is no whole number of seconds, to the nanosecond, fails
+the reading with the timer named. The list names no timer by its id or its order and compares no
+start-to-fire times: two runs whose tasks start at other moments, and whose start-to-fire times
+differ by as much, read one timer equal, and two timers started in the other order read apart.
+Its rules are plain tests on rows written by hand, and the reader's on events written by hand.
+
+### Why the pair is the upgrade and the rollback
+
+At a landing the check runs on the combined commit, whose first parent is the base branch. Its
+pair is then the build that ran before the landing and the one that runs behind it: an update
+that the base's worker started ends under the landing's worker, which is the upgrade, and one
+that the landing's worker started ends under the base's, which is the rollback. At a pull
+request's head the pair is the head and its first parent, which is the base only where the head
+stands on the base directly; on a branch of several commits `HEAD^1` is the branch's own earlier
+commit, and a pull request that stands on another unlanded pull request runs on that commit too.
+The variable names the commit a reader wants beside the head, such as the base.
+
+### The engine's rule, and what a contributor keeps
+
+A worker replays a history by running the workflow again over its events, and the engine's
+library holds each command the workflow gives against the one the history recorded at its place.
+A change stays replayable where it keeps the same commands in the same order for the same events,
+and still reads every payload an earlier build wrote: the workflow's input, each activity's
+result and each message. A contributor keeps both, and runs the case on the change's pair.
+
+What fails the case:
+
+- A change of the kind, the name or the order of the commands that the schedule reaches, by
+  the list, and where the kind differs at one position also by a failed workflow task in a
+  crossing. The engine's library checks a command's kind as it replays it; where it replays a
+  timer's start it checks neither the timer's id nor its duration (it checks the id where the
+  timer fires), so two timers started in the other order replay with 0 failed tasks, and each is
+  read as the other's deadline. The list reads them apart.
+- Such a change behind the SDK's patch marker, `patched` on the workflow's context, also fails
+  it: the marker lets the later build replay the earlier build's histories, the upgrade, while
+  the earlier build, which has no `patched` call at the marker's place, fails the task where it
+  meets the marker in the later build's history, the rollback; and in any case the later build's
+  list holds the marker and the new commands, which the earlier build's lacks. Until a pull
+  request can declare a break of replay (see What waits in the parent specification, issue 37),
+  such a change comes to the maintainer.
+- A change of a command's attribute that changes a result, by the results, which the case
+  compares as well as the lists.
+
+What does not fail it: a change of a command's other attributes that alters neither a list nor
+a result, and a change that the schedule does not reach.
+
+### What the case does not establish
+
+- One schedule, crossed at one place, the wait for the answer.
+- A first answer that changes no state: the answer that counts is the carrying build's.
+- A command's attributes beyond its kind and its name, and a change that the schedule does not
+  reach.
+- One host, one engine and one database.
+- A pair whose two workers do the same shows the harness alone, as the head's own pair does
+  where its first parent holds the same `src/`.
+
+### Where the two-build runs do not run
+
+Where `FACTORY_RUNTIME_REPLAY_BASE` is unset or empty and no commit stands at `HEAD^1` of a
+repository whose top level is the tree, as in a source archive or a clone of depth 1, the command
+passes over the earlier build with one line, and the case runs the head alone:
+
+    check.sh: the two-build runs did not run: <the reason>
+
+The reasons: `the tree is the top level of no repository` and `HEAD has no first parent in this
+clone`. A host with no `git` fails the command at its three checks, ahead of the stage, since
+`cargo test` runs git for the test that the tree holds no Python and for the test of the commit
+hook; the stage's own check for `git` is a second guard, whose line reads `git is not on the
+PATH`, as a pass-over where the variable is unset and as a failure where it is set. A host with
+no `flock` fails at the three checks as well, by the plain test of the cache's lock. The command
+fails where the variable names no commit, or is set where the tree is the top level of no
+repository; where the tree holds `.git` and git reads no repository there; where `flock` is
+missing for a build; and where the variable or `HEAD^1` names a commit whose program
+`factory-runtime` cannot be built, or is built outside `debug/` of the target directory, as under
+a caller's build target. Where a file system is mounted at or below the stage's tree, the stage
+leaves that file system as it stands and fails. Where `replay` stands without the stage's mark,
+the file `mark` that the stage writes in the directory it makes, the stage names it, removes
+nothing and fails.

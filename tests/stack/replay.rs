@@ -1,0 +1,314 @@
+//! The two-build case (docs/VERIFICATION.md, "Replay across two builds", which states the
+//! schedule): one schedule, run side by side, each run in its own namespace and directory.
+//! `./check.sh` hands the case a copy of the earlier build's program in
+//! `FACTORY_RUNTIME_REPLAY_PROGRAM`; with it the runs are each build alone and the two
+//! crossings, in which the first worker, `request` and the first answer are one build's and the
+//! second worker and answer the other's. With none the head runs alone.
+
+use super::*;
+use driver::history;
+use list::{Entry, Row};
+use temporalio_client::grpc::WorkflowService;
+use temporalio_client::tonic;
+use temporalio_common::protos::temporal::api::common::v1::WorkflowExecution;
+use temporalio_common::protos::temporal::api::enums::v1::TaskQueueKind;
+use temporalio_common::protos::temporal::api::workflowservice::v1::ResetStickyTaskQueueRequest;
+
+/// The variable that names the earlier build's program.
+const EARLIER: &str = "FACTORY_RUNTIME_REPLAY_PROGRAM";
+
+/// The name of the first answer, neither the owner's nor the successor's.
+const STRANGER: &str = "noor";
+
+/// The shipped request's owner.
+const OWNER: &str = "ada";
+
+const WORKER: [&str; 5] = [
+    "worker",
+    "--apply",
+    "sh apply.sh",
+    "--verify",
+    "sh verify.sh",
+];
+
+/// What a run ended with: its result's text with the run's directory and id taken out, and its
+/// history's rows and list.
+struct Ran {
+    id: &'static str,
+    result: String,
+    rows: Vec<Row>,
+    list: Vec<Entry>,
+}
+
+/// The first failed or timed-out workflow task of `events`, with a failed task's cause and
+/// message, or a timed-out task's kind of timeout.
+fn failed_task(events: &[HistoryEvent]) -> Option<String> {
+    events.iter().find_map(|event| {
+        let at = event.event_id;
+        match &event.attributes {
+            Some(Attributes::WorkflowTaskFailedEventAttributes(failed)) => {
+                let cause = failed.cause().as_str_name();
+                let message = failed.failure.as_ref().map_or("", |f| f.message.as_str());
+                Some(format!(
+                    "the workflow task of event {at} failed, {cause}: {message}"
+                ))
+            }
+            Some(Attributes::WorkflowTaskTimedOutEventAttributes(timed_out)) => {
+                let kind = timed_out.timeout_type().as_str_name();
+                Some(format!("the workflow task of event {at} timed out, {kind}"))
+            }
+            _ => None,
+        }
+    })
+}
+
+/// Reads the update's history once, and fails the run at its first failed or timed-out workflow
+/// task, with the history's rows.
+async fn checked(case: &Case, id: &str) -> Vec<HistoryEvent> {
+    let events = history(case, id).await;
+    if let Some(failed) = failed_task(&events) {
+        panic!("{id}: {failed}; the rows:\n{:#?}", list::rows(&events));
+    }
+    events
+}
+
+/// Reads the update's history until `done` holds of it, and returns it; the run fails as
+/// [`checked`] says, and where `done` does not hold at `until`, with `what` and the rows named.
+async fn watch(
+    case: &Case,
+    id: &str,
+    what: &str,
+    until: Instant,
+    done: impl Fn(&[HistoryEvent]) -> bool,
+) -> Vec<HistoryEvent> {
+    loop {
+        let events = checked(case, id).await;
+        if done(&events) {
+            return events;
+        }
+        assert!(
+            Instant::now() < until,
+            "{id}: {what} did not come in time; the rows:\n{:#?}",
+            list::rows(&events)
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// Whether the workflow has completed the task that took the end of the owner's laying, the
+/// update's first activity.
+fn laid(events: &[HistoryEvent]) -> bool {
+    let kind = |at: usize| events[at].event_type();
+    let laid = (0..events.len()).find(|&at| kind(at) == EventType::ActivityTaskCompleted);
+    laid.is_some_and(|laid| {
+        (laid..events.len()).any(|at| kind(at) == EventType::WorkflowTaskCompleted)
+    })
+}
+
+/// Whether the history holds a signal and ends in a completed workflow task. The server writes a
+/// signal that reaches a running task behind that task's completion, so such a history holds no
+/// signal that a task has not taken, and the worker holds no task.
+fn taken(events: &[HistoryEvent]) -> bool {
+    let signaled =
+        |event: &HistoryEvent| event.event_type() == EventType::WorkflowExecutionSignaled;
+    let ends =
+        events.last().map(HistoryEvent::event_type) == Some(EventType::WorkflowTaskCompleted);
+    ends && events.iter().any(signaled)
+}
+
+/// The process id of the worker that completed each workflow task of `events`, in their order. A
+/// worker names itself to the engine as its process id, `@` and its host.
+fn completed_by(events: &[HistoryEvent]) -> Vec<&str> {
+    let tasks = events.iter().filter_map(|event| match &event.attributes {
+        Some(Attributes::WorkflowTaskCompletedEventAttributes(completed)) => {
+            completed.identity.split('@').next()
+        }
+        _ => None,
+    });
+    tasks.collect()
+}
+
+/// Resets the update's sticky task queue through the client, so that the server hands the next
+/// task to the workflow's own queue with the whole history, at once and not behind the timeout
+/// of a task on the killed worker's queue.
+async fn reset(case: &Case, id: &str) {
+    let request = ResetStickyTaskQueueRequest {
+        namespace: case.namespace.clone(),
+        execution: Some(WorkflowExecution {
+            workflow_id: id.to_owned(),
+            ..Default::default()
+        }),
+    };
+    case.client
+        .clone()
+        .reset_sticky_task_queue(tonic::Request::new(request))
+        .await
+        .unwrap_or_else(|e| panic!("{id}: reset the sticky task queue: {e}"));
+}
+
+/// Runs `program`'s `answer` once in the name `name`, and fails the run where it does not end at
+/// status 0 by `until`.
+async fn answer(case: &Case, program: &Path, id: &str, name: &str, until: Instant) {
+    let args = ["answer", "--request", id, "--as", name];
+    let log = format!("answer-{name}");
+    let mut answer = Process::start(program, &log, case.dir.path(), &case.namespace, &args);
+    let status = answer.wait(until).await;
+    assert!(
+        status.success(),
+        "{id}: the answer as {name} ended with {status}"
+    );
+}
+
+/// One run of the schedule for the update `id`: `first` carries it to the stranger's answer,
+/// `second` to its result. Each wait ends at the latest at the request's duty deadline from its
+/// start, ahead of which the owner answers.
+async fn run(id: &'static str, first: &Path, second: &Path) -> Ran {
+    let shipped = fs::read_to_string(example("request.json")).expect("read the shipped request");
+    let text = shipped.replace("\"dashboard-update-1\"", &format!("\"{id}\""));
+    assert_ne!(text, shipped, "the shipped request has another id");
+    let case = Case::without_worker(Some(&text), None).await;
+    let start = |program: &Path, name: &str, args: &[&str]| {
+        Process::start(program, name, case.dir.path(), &case.namespace, args)
+    };
+    let file = case.path("request.json");
+    let file = file.to_str().expect("a UTF-8 path");
+    let (duty, _) = case.deadlines();
+
+    let first_worker = start(first, "worker-1", &WORKER);
+    let first_id = first_worker.child.id().to_string();
+    let started = Instant::now();
+    let mut request = start(first, "request", &["request", file]);
+    let until = started + duty;
+    case.wait_for(&format!("assignments/{OWNER}/{id}.md"), until)
+        .await;
+    watch(&case, id, "the task behind the laying's end", until, laid).await;
+    answer(&case, first, id, STRANGER, until).await;
+    let what = "a completed task behind the third name's answer";
+    let stopped = watch(&case, id, what, until, taken).await.len();
+    // The drop kills the worker by SIGKILL and reaps it.
+    drop(first_worker);
+    reset(&case, id).await;
+    let second_worker = start(second, "worker-2", &WORKER);
+    let second_id = second_worker.child.id().to_string();
+    answer(&case, second, id, OWNER, until).await;
+    let status = loop {
+        let events = checked(&case, id).await;
+        if let Some(status) = request.child.try_wait().expect("look at request") {
+            break status;
+        }
+        let rows = list::rows(&events);
+        assert!(
+            Instant::now() < until,
+            "{id}: request did not end in time; the rows:\n{rows:#?}"
+        );
+        tokio::time::sleep(POLL).await;
+    };
+
+    let events = checked(&case, id).await;
+    let rows = list::rows(&events);
+    assert!(
+        status.success(),
+        "{id}: request ended with {status}; the rows:\n{rows:#?}"
+    );
+    let behind = events[stopped..]
+        .iter()
+        .find_map(|event| match &event.attributes {
+            Some(Attributes::WorkflowTaskScheduledEventAttributes(scheduled)) => {
+                scheduled.task_queue.clone()
+            }
+            _ => None,
+        });
+    let behind = behind
+        .as_ref()
+        .map(|queue| (queue.name.as_str(), queue.kind()));
+    assert_eq!(
+        behind,
+        Some((TASK_QUEUE, TaskQueueKind::Normal)),
+        "{id}: the first task behind the stop went to another queue; the rows:\n{rows:#?}"
+    );
+    let ahead = completed_by(&events[..stopped]).len();
+    let workers = completed_by(&events);
+    let side = |task| if task < ahead { &first_id } else { &second_id };
+    let sides: Vec<&str> = (0..workers.len()).map(|task| side(task).as_str()).collect();
+    assert_eq!(
+        workers, sides,
+        "{id}: the process ids of the workers that completed the workflow tasks, against the \
+         first worker's for each task ahead of the stop and the second's for each behind it; \
+         the rows:\n{rows:#?}"
+    );
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed, "{id}");
+    assert_eq!(result.answered_by.as_deref(), Some(OWNER), "{id}");
+    let text = fs::read_to_string(case.path("result.json")).expect("read the result");
+    let directory = case.dir.path().to_str().expect("a UTF-8 path");
+    let result = text.replace(directory, "<directory>").replace(id, "<id>");
+    let list = list::list(&rows).unwrap_or_else(|e| panic!("{id}: {e}; the rows:\n{rows:#?}"));
+    Ran {
+        id,
+        result,
+        rows,
+        list,
+    }
+}
+
+/// V1 and V2: each run carries its update to a completed result in the owner's name, with the
+/// request's line once in the target, 0 failed and 0 timed-out workflow tasks, its first task
+/// behind the stop on the workflow's own queue, and each workflow task completed by the worker of
+/// its side of the stop; the results are equal but for id and directory, and the lists are equal.
+/// Rejects an earlier build whose commands differ in kind at one position, whose first task
+/// behind the stop fails; one whose timers start in the other order, whose list reads them apart;
+/// and a run whose first worker outlives the stop and takes a task behind it, under which a
+/// crossing replays nothing.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_update_ends_under_the_other_build_with_its_history_replayed() {
+    let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+    let earlier = std::env::var_os(EARLIER).map(PathBuf::from);
+    let mut pairs = vec![("head-alone", head, head)];
+    if let Some(earlier) = earlier.as_deref() {
+        pairs.extend([
+            ("earlier-alone", earlier, earlier),
+            ("earlier-to-head", earlier, head),
+            ("head-to-earlier", head, earlier),
+        ]);
+    }
+    for (id, first, second) in &pairs {
+        let (first, second) = (first.display(), second.display());
+        println!(
+            "{id}: the first worker, request and first answer of {first}; the second worker and \
+             answer of {second}"
+        );
+    }
+    let runs = pairs
+        .iter()
+        .map(|(id, first, second)| run(id, first, second));
+    let ran = futures::future::join_all(runs).await;
+
+    let (one, others) = ran.split_first().expect("a run");
+    for other in others {
+        assert_eq!(
+            other.result, one.result,
+            "the results of {} and {}",
+            one.id, other.id
+        );
+        assert_eq!(
+            other.list, one.list,
+            "the lists of {} and {}; the rows of {}:\n{:#?}\nthe rows of {}:\n{:#?}",
+            one.id, other.id, one.id, one.rows, other.id, other.rows
+        );
+    }
+}
+
+/// Rejects a command that hands the earlier build's program on under another name than the one
+/// the case reads, or under none: the case would run the head alone and pass.
+#[test]
+fn the_command_hands_the_program_on_in_the_variable_the_case_reads() {
+    let command = Path::new(env!("CARGO_MANIFEST_DIR")).join("check.sh");
+    let command = fs::read_to_string(command).expect("read check.sh");
+    let handed = format!("export {EARLIER}=$scratch/earlier-factory-runtime\n");
+    assert!(
+        command.contains(&handed),
+        "check.sh holds no line {handed:?}"
+    );
+}
