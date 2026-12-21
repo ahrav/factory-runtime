@@ -25,6 +25,10 @@ const MAX_NAME_BYTES: usize = 200;
 /// exceeded 1 MiB, the cap proposed for that answer, at 256 KiB at acceptance; at 192 KiB it
 /// was 786,877 bytes, leaving 261,699 bytes of that 1 MiB for other record data.
 const MAX_TEXT_BYTES: usize = 192 * 1024;
+/// The reader refuses a carried path of more than 4,096 bytes: a path the system opened is at
+/// most 4,095, and with no bound a client that starts the workflow itself could carry a path that
+/// makes a payload larger than its limit whatever the text holds.
+const MAX_PATH_BYTES: usize = 4096;
 
 /// The rule of the request's `result` field, which a refusal states.
 const RESULT_RULE: &str =
@@ -98,7 +102,8 @@ impl Request {
     /// NUL, as a value of `path`; a text that is not one JSON object, as such, with no field
     /// named; and, each by the field's name, another version, a repeated field, a missing field,
     /// a value of another type, an empty string, a string with a NUL in it and an unknown field.
-    /// Ahead of the text's reading it refuses a text of more than 196,608 bytes, by `text`.
+    /// Ahead of the text's reading it refuses a text of more than 196,608 bytes, by `text`, and a
+    /// path of more than 4,096 bytes, by `path`.
     ///
     /// The text's relative paths are read against the directory of the file's path and come out
     /// absolute. The values are then held to the rules in this order: `id` is an id; the
@@ -119,6 +124,13 @@ impl Request {
                 "path",
                 "expected the request file's absolute path, free of NUL",
             ));
+        }
+        if file.path.len() > MAX_PATH_BYTES {
+            let problem = format!(
+                "expected at most {MAX_PATH_BYTES} bytes, found {}",
+                file.path.len()
+            );
+            return Err(refuse("path", problem));
         }
         if file.text.len() > MAX_TEXT_BYTES {
             return Err(too_long(file.text.len()));

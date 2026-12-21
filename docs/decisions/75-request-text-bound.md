@@ -23,9 +23,12 @@ bytes, above 1 MiB, which issue 75 names as the cap proposed for that answer
 and which no code of this change holds; at 192 KiB the serialized
 `RequestFile` is 393,110 bytes and the encoded read-out 786,877 bytes, which
 leaves 261,699 bytes of that 1 MiB for other record data. These are one
-fixture's sizes and no maxima over all valid requests: the carried path has
-no bound of its own. `tests/read_out.rs` holds them as ceilings, so a format
-that grows them fails a check.
+fixture's sizes and no maxima over all valid requests; `tests/read_out.rs`
+holds them as ceilings, so a format that grows them fails a check. The reader
+also refuses a carried path of more than 4,096 bytes, by the field `path`: a
+path the system opened is at most 4,095 bytes, so the bound refuses no file the
+command reads, and a client that starts the workflow itself can no longer make
+a reply's input larger than one payload by the path it carries.
 
 **What would change it:** a carried form that escapes the text no further, a
 record that reads out in parts, or a request inside the bound that the engine

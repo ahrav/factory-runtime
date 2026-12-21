@@ -889,6 +889,21 @@ fn a_text_at_the_bound_reads_and_a_text_one_byte_above_it_is_refused() {
     }
 }
 
+/// The reader's bound on the carried path: an absolute path of 4,096 bytes reads, and one of
+/// 4,097 bytes is refused by the field `path` with its size and the bound. Rejects a reader that
+/// bounds the text alone, which lets a client that starts the workflow carry a path of any size.
+#[test]
+fn a_carried_path_above_4096_bytes_is_refused_by_path() {
+    let dir = TempDir::new();
+    let file = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
+    let path = |len: usize| format!("/{}", "a".repeat(len - 1));
+    Request::parse(handed(file.file(), "path", &path(4096))).expect("a path at the bound reads");
+    let error = Request::parse(handed(file.file(), "path", &path(4097))).expect_err("it reads");
+    let refusal = "field `path`: expected at most 4096 bytes, found 4097";
+    assert_eq!(error.to_string(), refusal);
+    assert_refused(error, "path", "a path one byte above the bound");
+}
+
 fn completed() -> UpdateResult {
     UpdateResult {
         id: "update-7".into(),
