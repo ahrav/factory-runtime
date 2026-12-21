@@ -761,6 +761,141 @@ fn a_result_through_a_directory_that_does_not_stand_is_refused() {
     }
 }
 
+/// `Request::is_result` tells the result's entry, `out/result.json` beside the request, in each
+/// spelling, while no result stands there: a path relative to the working directory, a doubled
+/// separator, a `..` behind a directory, behind a link to it, and behind a removed directory
+/// that this process holds open, which no path names. So does a request whose own result is
+/// spelled through the link. A sibling, the name in another directory and a link to the result
+/// are other entries; a `..` behind a file, and a file as the parent on either side, are errors
+/// (`NotADirectory`, the later review's finding on the directory's lookup). Rejects a comparison
+/// of the two paths as text or as they resolve, a `..` folded without reading what stands ahead
+/// of it, and a parent's lookup that takes any entry.
+#[test]
+fn the_results_entry_is_told_in_each_spelling_and_a_sibling_is_not() {
+    let dir = TempDir::new();
+    fs::create_dir_all(dir.path().join("out/sub")).expect("lay out/sub");
+    std::os::unix::fs::symlink("out/sub", dir.path().join("link")).expect("link out/sub");
+    let request = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
+    let base = dir.path().to_str().expect("a UTF-8 path");
+    // From the working directory one `..` a level up to the root, then down to the case's.
+    let levels = std::env::current_dir().expect("a working directory");
+    let up = "../".repeat(levels.components().count() - 1);
+    let relative = format!("{up}{}/out/result.json", &base[1..]);
+    let told = |spelled: &str| request.is_result(Path::new(spelled));
+    assert!(told(&relative).unwrap(), "{relative}");
+    for same in [
+        "out//result.json",
+        "out/sub/../result.json",
+        "link/../result.json",
+    ] {
+        assert!(told(&format!("{base}/{same}")).unwrap(), "{same}");
+    }
+    for other in ["out/record.json", "result.json", "out/sub/result.json"] {
+        assert!(!told(&format!("{base}/{other}")).unwrap(), "{other}");
+    }
+    dir.write("out/notes.txt", "");
+    assert!(told(&format!("{base}/out/notes.txt/../result.json")).is_err());
+    // A file as the parent, on either side, is no directory to compare.
+    let filed = edited(REQUEST, "out/result.json", "out/notes.txt/result.json");
+    let filed = Request::read(&dir.write("filed.json", &filed)).expect("it reads");
+    for kind in [
+        told(&format!("{base}/out/notes.txt/result.json")),
+        filed.is_result(&dir.path().join("out/result.json")),
+    ] {
+        assert_eq!(kind.map_err(|e| e.kind()), Err(ErrorKind::NotADirectory));
+    }
+    let through = edited(REQUEST, "out/result.json", "link/../result.json");
+    let linked = Request::read(&dir.write("linked.json", &through)).expect("it reads");
+    let same = format!("{base}/out/result.json");
+    let of_linked = |spelled: &str| linked.is_result(Path::new(spelled)).unwrap();
+    assert!(of_linked(&same) && !of_linked(&format!("{base}/result.json")));
+    // A link to a result that stands, under its name in another directory, is an entry of its
+    // own, which a writer of it replaces.
+    let alias = dir.path().join("result.json");
+    std::os::unix::fs::symlink(dir.write("out/result.json", ""), &alias).expect("link it");
+    assert!(!request.is_result(&alias).unwrap() && told(&same).unwrap());
+    // Behind a removed directory that is held open the kernel still reads `..`; no path names it.
+    let held = fs::File::open(dir.path().join("out/sub")).expect("hold out/sub");
+    fs::remove_dir(dir.path().join("out/sub")).expect("remove out/sub");
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&held);
+    assert!(told(&format!("/proc/self/fd/{fd}/../result.json")).unwrap());
+}
+
+/// Where the result's directory is not found, `Request::is_result` takes it for another only where
+/// its first component that does not resolve is no entry at all, with no `..` behind it, and else
+/// is an error: `sub/..` with `sub` absent and a link `alias` that dangles to `missing/..` are the
+/// destination's directory once the runtime makes `sub` or `missing`. Rejects every `NotFound`
+/// of the result's side taken for no match (the later review's critical finding on `is_result`).
+/// The result's side gives two answers, held apart: a directory plainly absent at any depth is no
+/// match, and a lookup that fails otherwise, as behind a file, is an error. Rejects every failure
+/// of that side taken for no match, and every one taken for an error.
+#[test]
+fn a_results_directory_is_another_where_it_is_plainly_absent_alone() {
+    let dir = TempDir::new();
+    std::os::unix::fs::symlink("missing/..", dir.path().join("alias")).expect("lay the link");
+    let out = dir.path().join("result.json");
+    let told = |result: &str| {
+        let text = edited(REQUEST, "out/result.json", result);
+        let request = Request::read(&dir.write("request.json", &text)).expect("it reads");
+        request.is_result(&out)
+    };
+    dir.write("notes.txt", "");
+    assert!(told("notes.txt/inner/result.json").is_err());
+    assert!(!told("absent/inner/result.json").unwrap());
+    assert!(!told("absent/result.json").unwrap());
+    assert!(told("sub/../result.json").is_err() && told("alias/result.json").is_err());
+}
+
+/// Tells this test binary, run again as a child, the request whose result it asks for from a
+/// working directory it removed.
+const REMOVED_CWD: &str = "FACTORY_RUNTIME_TEST_REMOVED_CWD";
+
+/// A child enters `out/sub`, removes it, and asks `Request::is_result` of `../result.json`,
+/// which is the result `out/result.json`. Rejects a guard that makes the destination absolute
+/// first, which fails there, and takes the failure for no match (the later review's finding).
+#[test]
+fn from_a_removed_working_directory_the_results_entry_is_told() {
+    if let Some(request) = std::env::var_os(REMOVED_CWD) {
+        let request = Request::read(Path::new(&request)).expect("it reads");
+        let sub = request.result().with_file_name("sub");
+        std::env::set_current_dir(&sub).expect("enter out/sub");
+        fs::remove_dir(&sub).expect("remove out/sub");
+        let told = request.is_result(Path::new("../result.json"));
+        std::process::exit(if told.is_ok_and(|told| told) { 3 } else { 4 });
+    }
+    let dir = TempDir::new();
+    fs::create_dir_all(dir.path().join("out/sub")).expect("lay out/sub");
+    let child = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        .args([
+            "--exact",
+            "from_a_removed_working_directory_the_results_entry_is_told",
+        ])
+        .env(REMOVED_CWD, dir.write("request.json", REQUEST))
+        .output()
+        .expect("run this test again as a child");
+    assert_eq!(child.status.code(), Some(3), "{child:?}");
+}
+
+/// `Request::one_name` with the directory's rule given as a value: `Record.json` is the result
+/// `record.json` under a rule that folds case and another name under one that does not, and a
+/// name that differs by more than case is another under both. On a directory, a second hard link
+/// to a result that stands is another entry of the same file and is taken. Rejects a comparison
+/// that ignores the rule or folds more than case, and an entry told by its file alone.
+#[test]
+fn a_name_the_directory_folds_onto_the_results_is_its_entry_and_a_hard_link_is_not() {
+    let (result, folded) = (Path::new("out/record.json"), Path::new("out/Record.json"));
+    assert!(Request::one_name(folded, result, true) && !Request::one_name(folded, result, false));
+    let other = Path::new("out/Report.json");
+    assert!(!Request::one_name(other, result, true) && !Request::one_name(other, result, false));
+    let dir = TempDir::new();
+    fs::create_dir(dir.path().join("out")).expect("lay out");
+    let request = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
+    let standing = dir.write("out/result.json", "");
+    let copy = dir.path().join("out/copy.json");
+    fs::hard_link(&standing, &copy).expect("link the result");
+    assert!(!request.is_result(&copy).unwrap() && request.is_result(&standing).unwrap());
+}
+
 /// `file`'s carried form as the JSON that travels, with its field `field` replaced by `value`.
 fn handed(file: &RequestFile, field: &str, value: &str) -> RequestFile {
     let mut carried = serde_json::to_value(file).expect("the carried form encodes");
