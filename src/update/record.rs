@@ -158,7 +158,8 @@ pub enum Open {
 }
 
 /// The state of the work of an open duty (D7 of the specification of scaling): what the record
-/// awaits first, in this order. A closed record has none.
+/// awaits first, in this order, which is also the order of the variants: [`Record::work_state`]
+/// takes the least. A closed record has none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WorkState {
@@ -183,7 +184,7 @@ pub struct Summary {
     pub request: String,
     /// The count of this duty's tells, which the workflow that sends them keeps.
     pub number: u64,
-    /// The request's address.
+    /// The request's scope and responsibility, its address.
     pub scope: String,
     pub responsibility: String,
     /// The acceptance, from which both deadlines count.
@@ -191,19 +192,20 @@ pub struct Summary {
     /// The request's deadline as a moment.
     pub closes_by: SystemTime,
     /// Who holds the duty; none while it is unassigned.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub holder: Option<String>,
+    /// The authority version that stands; 1 while the duty is unassigned.
     pub authority_version: u64,
     /// Why the record took the version that stands; none while the duty is unassigned.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cause: Option<String>,
     /// Whom the duty's deadline hands the duty to; none while the duty is unassigned.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub successor: Option<String>,
     /// The record's state as its read-out names it.
     pub state: String,
     /// The state of the duty's work; none where the record is closed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub work_state: Option<WorkState>,
     /// Whether the duty may move: it is held, no answer counted and no task read its own
     /// deadline.
@@ -484,7 +486,7 @@ impl Record {
 
     /// The record's state as its read-out names it: `closed` once the result is fixed, else
     /// `unassigned` while no one holds the duty, else `held`.
-    pub fn state(&self) -> &'static str {
+    fn state(&self) -> &'static str {
         match (&self.opened, &self.holder) {
             (None, _) => "closed",
             (Some(_), None) => "unassigned",
@@ -506,6 +508,7 @@ impl Record {
             // A reply stands open on a closed record alone.
             Open::Reply { .. } => None,
         };
+        // A closed record has none.
         self.opened.as_ref()?;
         open(self).iter().filter_map(word).min()
     }
@@ -515,7 +518,8 @@ impl Record {
     /// task that reads that deadline on, whoever holds the duty then, and behind a transfer over
     /// an open application.
     pub fn may_move(&self) -> bool {
-        self.state() == "held" && self.answered_by.is_none() && !self.duty_read
+        let held = self.opened.is_some() && self.holder.is_some();
+        held && self.answered_by.is_none() && !self.duty_read
     }
 
     /// The summary the duty tells the allocation, as its `number`th tell: the request's id and

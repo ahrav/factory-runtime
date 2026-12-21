@@ -66,6 +66,23 @@ fn a_limits_file_is_taken_with_its_fields_in_any_order() {
     assert_eq!(limits.limit("reports", "ledger"), Some(&THREE_TWO_SIX));
     assert_eq!(limits.limit("reports", "other"), None);
 
+    // A key is the scope and the responsibility together: one responsibility in two scopes is
+    // two keys.
+    let audits = r#"{"scope": "audits", "responsibility": "board", "leads_at_most": 1,
+        "held_at_most": 1, "spare_seconds": 0}"#;
+    let both = read(&file(
+        "leads",
+        &format!("{}, {audits}", entry("reports", "board")),
+    ));
+    assert_eq!(both.limit("reports", "board"), Some(&THREE_TWO_SIX));
+    let one = Limit {
+        leads_at_most: 1,
+        held_at_most: 1,
+        spare_seconds: 0,
+    };
+    assert_eq!(both.limit("audits", "board"), Some(&one));
+    assert_eq!(both.limit("audits", "ledger"), None);
+
     let shuffled = r#"{"limits": [{"spare_seconds": 600, "held_at_most": 2,
         "responsibility": "ledger", "leads_at_most": 3, "scope": "reports"},
         {"held_at_most": 2, "scope": "reports", "spare_seconds": 600, "leads_at_most": 3,
@@ -102,7 +119,6 @@ fn instructions_are_read_against_the_files_directory() {
         "/factories/north/../north/leads"
     );
     assert_ne!(up, read(&file("leads", &one)));
-    assert_eq!(refused(&file("", &one)), "instructions");
     let relative = Limits::parse("limits.json", &file("leads", &one)).unwrap_err();
     assert_eq!(relative.field(), Some("path"));
 }
@@ -136,9 +152,9 @@ fn the_bounds_take_their_edges() {
     );
     assert_eq!(refused(&spare("3153600001")), "limits[0].spare_seconds");
 
-    let long = "r".repeat(201);
-    let limits = read(&file("leads", &entry(&long, "board-2_b")));
-    assert_eq!(limits.limit(&long, "board-2_b"), Some(&THREE_TWO_SIX));
+    let (scope, responsibility) = ("r".repeat(201), format!("{}-2_B", "b".repeat(201)));
+    let limits = read(&file("leads", &entry(&scope, &responsibility)));
+    assert_eq!(limits.limit(&scope, &responsibility), Some(&THREE_TWO_SIX));
 }
 
 /// Two limits are equal where `instructions` and the entries, as a set by key, are equal.
@@ -187,81 +203,79 @@ fn changed(name: &str, value: &str) -> String {
 #[test]
 fn each_fault_is_refused_by_its_fields_name() {
     let top = |rest: &str| format!(r#"{{"version": 0, {rest}}}"#);
-    let mut cases: Vec<(String, String)> = [
-        (
-            r#"{"version": 1, "instructions": "leads", "limits": []}"#.to_owned(),
-            "version",
-        ),
-        (
-            r#"{"version": "0", "instructions": "leads", "limits": []}"#.to_owned(),
-            "version",
-        ),
-        (
-            r#"{"instructions": "leads", "limits": []}"#.to_owned(),
-            "version",
-        ),
-        (
-            top(r#""instructions": "leads", "limits": [], "budget": 2"#),
-            "budget",
-        ),
-        (
-            top(r#""instructions": "a", "instructions": "b", "limits": []"#),
-            "instructions",
-        ),
-        (top(r#""limits": []"#), "instructions"),
-        (top(r#""instructions": 7, "limits": []"#), "instructions"),
-        (top(r#""instructions": "leads""#), "limits"),
-        (top(r#""instructions": "leads", "limits": {}"#), "limits"),
-        (
-            file("leads", &format!("{}, 4", entry("reports", "ledger"))),
-            "limits[1]",
-        ),
-        (
-            second(&FIELDS).replace("board", "ledger"),
-            "limits[1].responsibility",
-        ),
-        (
-            second(&[FIELDS.as_slice(), &[("note", "1")]].concat()),
-            "limits[1].note",
-        ),
-        (
-            second(&[&[("scope", r#""a""#)], FIELDS.as_slice()].concat()),
-            "limits[1].scope",
-        ),
-        (changed("scope", r#""re ports""#), "limits[1].scope"),
-        (changed("scope", r#""""#), "limits[1].scope"),
-        (changed("scope", "5"), "limits[1].scope"),
-        (
-            changed("responsibility", r#""bo/ard""#),
-            "limits[1].responsibility",
-        ),
-        (
-            changed("responsibility", r#""böard""#),
-            "limits[1].responsibility",
-        ),
-        (
-            changed("spare_seconds", "3153600001"),
-            "limits[1].spare_seconds",
-        ),
-        ("[]".to_owned(), "no field"),
-        ("not json".to_owned(), "no field"),
-    ]
-    .map(|(text, field)| (text, field.to_owned()))
-    .into();
+    let mut cases: Vec<(String, String)> = Vec::new();
+    let mut case = |text: String, field: &str| cases.push((text, field.to_owned()));
+    case(
+        r#"{"version": 1, "instructions": "leads", "limits": []}"#.to_owned(),
+        "version",
+    );
+    case(
+        r#"{"version": "0", "instructions": "leads", "limits": []}"#.to_owned(),
+        "version",
+    );
+    case(
+        r#"{"instructions": "leads", "limits": []}"#.to_owned(),
+        "version",
+    );
+    case(
+        top(r#""instructions": "leads", "limits": [], "budget": 2"#),
+        "budget",
+    );
+    case(
+        top(r#""instructions": "a", "instructions": "b", "limits": []"#),
+        "instructions",
+    );
+    case(top(r#""limits": []"#), "instructions");
+    case(top(r#""instructions": 7, "limits": []"#), "instructions");
+    case(top(r#""instructions": "", "limits": []"#), "instructions");
+    case(top(r#""instructions": "leads""#), "limits");
+    case(top(r#""instructions": "leads", "limits": {}"#), "limits");
+    case(
+        file("leads", &format!("{}, 4", entry("reports", "ledger"))),
+        "limits[1]",
+    );
+    case(
+        changed("responsibility", r#""ledger""#),
+        "limits[1].responsibility",
+    );
+    let twice = FIELDS.map(|(n, v)| match n {
+        "responsibility" => (n, r#""ledger""#),
+        "held_at_most" => (n, "4"),
+        _ => (n, v),
+    });
+    case(second(&twice), "limits[1].responsibility");
+    case(
+        second(&[FIELDS.as_slice(), &[("note", "1")]].concat()),
+        "limits[1].note",
+    );
+    case(
+        second(&[&[("scope", r#""a""#)], FIELDS.as_slice()].concat()),
+        "limits[1].scope",
+    );
+    case(changed("scope", r#""re ports""#), "limits[1].scope");
+    case(changed("scope", r#""""#), "limits[1].scope");
+    case(changed("scope", "5"), "limits[1].scope");
+    case(
+        changed("responsibility", r#""bo/ard""#),
+        "limits[1].responsibility",
+    );
+    case(
+        changed("responsibility", r#""böard""#),
+        "limits[1].responsibility",
+    );
+    case("[]".to_owned(), "no field");
+    case("not json".to_owned(), "no field");
     for (name, _) in FIELDS {
         let rest: Vec<(&str, &str)> = FIELDS.into_iter().filter(|(n, _)| *n != name).collect();
-        cases.push((second(&rest), format!("limits[1].{name}")));
+        case(second(&rest), &format!("limits[1].{name}"));
     }
     for name in ["leads_at_most", "held_at_most"] {
         for bad in ["0", "1.5", r#""2""#, "-1", "null"] {
-            cases.push((changed(name, bad), format!("limits[1].{name}")));
+            case(changed(name, bad), &format!("limits[1].{name}"));
         }
     }
     for bad in ["1.5", r#""600""#, "-1", "null"] {
-        cases.push((
-            changed("spare_seconds", bad),
-            "limits[1].spare_seconds".to_owned(),
-        ));
+        case(changed("spare_seconds", bad), "limits[1].spare_seconds");
     }
     for (text, field) in cases {
         assert_eq!(refused(&text), field, "{text}");

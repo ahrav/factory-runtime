@@ -599,6 +599,9 @@ impl Rules {
     }
 }
 
+/// The refusal of W1, which the walk names at the accepted request and behind every delivery.
+const W1: &str = "W1: the work state or may_move is not the one the rules give";
+
 fn timer(deadline: Deadline) -> Open {
     let seconds = match deadline {
         Deadline::Duty => DUTY_SECONDS,
@@ -807,7 +810,7 @@ fn hold(
         return Err("P8: a stage is open with no answer that counted or no passed application");
     }
     if (after.work_state(), after.may_move()) != rules.work() {
-        return Err("W1: the work state or may_move is not the one the rules give");
+        return Err(W1);
     }
     Ok(())
 }
@@ -940,15 +943,12 @@ impl Seen {
 }
 
 /// What a walk that held every rule covered: its nodes, its deliveries, each result it fixed, and
-/// W1's counts over its nodes: the open records of each work state, those that may move, and
-/// the open ones that may not.
+/// W1's count of the open nodes by their work state and whether they may move.
 struct Report {
     nodes: usize,
     deliveries: usize,
     results: Vec<Ended>,
-    worked: HashMap<WorkState, usize>,
-    movable: usize,
-    held_in_place: usize,
+    worked: HashMap<(WorkState, bool), usize>,
 }
 
 /// The deliveries from the accepted request to the node `node`, then `last`.
@@ -973,6 +973,10 @@ fn walk() -> Result<Report, String> {
     // those moments alone take the same deliveries to the same ends.
     let mut seen = Seen::default();
     seen.insert(&read_out(&nodes[0].0), at(0), &nodes[0].2);
+    // W1 at the accepted request; `hold` holds it at every record a delivery reaches.
+    if (nodes[0].0.work_state(), nodes[0].0.may_move()) != nodes[0].2.work() {
+        return Err(W1.to_owned());
+    }
     let (mut deliveries, mut next) = (0, 0);
     while next < nodes.len() {
         let (record, now, was, _) = nodes[next].clone();
@@ -1034,23 +1038,13 @@ fn walk() -> Result<Report, String> {
         next += 1;
     }
     let mut results: Vec<Ended> = Vec::new();
-    let (mut worked, mut movable, mut held_in_place) = (HashMap::new(), 0, 0);
-    for (node, (record, _, rules, _)) in nodes.iter().enumerate() {
+    let mut worked = HashMap::new();
+    for (record, ..) in &nodes {
         if let Some(ended) = record.result().filter(|ended| !results.contains(ended)) {
             results.push(ended.clone());
         }
-        let work = (record.work_state(), record.may_move());
-        if work != rules.work() {
-            let broken = "W1: the work state or may_move is not the one the rules give";
-            return Err(trace(&nodes, node, broken.to_owned()));
-        }
-        if let Some(word) = work.0 {
-            *worked.entry(word).or_insert(0) += 1;
-            if work.1 {
-                movable += 1;
-            } else {
-                held_in_place += 1;
-            }
+        if let Some(word) = record.work_state() {
+            *worked.entry((word, record.may_move())).or_insert(0) += 1;
         }
     }
     Ok(Report {
@@ -1058,8 +1052,6 @@ fn walk() -> Result<Report, String> {
         deliveries,
         results,
         worked,
-        movable,
-        held_in_place,
     })
 }
 
@@ -1073,15 +1065,24 @@ fn every_order_of_events_holds_the_rules() {
         report.nodes, report.deliveries
     );
     // W1: each count fails at 0, so the walk reaches every word that a record at this base
-    // reaches, and open records that may move and that may not. No record here keeps timers
-    // alone open, so no count of `blocked` is asserted.
-    let count = |word| report.worked.get(&word).copied().unwrap_or(0);
+    // reaches, open records that may move and that may not, and an assignment whose own
+    // deadline a task read. No record here keeps timers alone open, so no count of `blocked`
+    // is asserted.
+    let count = |kept: &dyn Fn(WorkState, bool) -> bool| -> usize {
+        let kept = |((word, may_move), _): &(&(WorkState, bool), &usize)| kept(*word, *may_move);
+        report.worked.iter().filter(kept).map(|(_, n)| n).sum()
+    };
+    let assigning = |word| matches!(word, WorkState::Queued | WorkState::Idle);
     let counts = [
-        ("active", count(WorkState::Active)),
-        ("queued", count(WorkState::Queued)),
-        ("idle", count(WorkState::Idle)),
-        ("may move", report.movable),
-        ("open, may not move", report.held_in_place),
+        ("active", count(&|word, _| word == WorkState::Active)),
+        ("queued", count(&|word, _| word == WorkState::Queued)),
+        ("idle", count(&|word, _| word == WorkState::Idle)),
+        ("may move", count(&|_, may_move| may_move)),
+        ("open, may not move", count(&|_, may_move| !may_move)),
+        (
+            "assigning, may not move",
+            count(&|word, may_move| assigning(word) && !may_move),
+        ),
     ];
     eprintln!("W1's counts: {counts:?}");
     for (name, counted) in counts {
@@ -1430,25 +1431,18 @@ fn an_unassigned_duty_waits_for_its_resolution_alone() {
     }
 }
 
-/// The summary of `record`'s `number`th tell as written here by hand from the walk's request:
-/// its id and address, the acceptance, the request's deadline 120 seconds behind it, and the
-/// authority and state the case names.
+/// The summary of a duty's `number`th tell as written here by hand from the walk's request: its
+/// id and address, the acceptance, the request's deadline 120 seconds behind it, and the state
+/// the case names. `held` names the holder, the version and its cause, beside the request's
+/// successor; where it is none, the duty is unassigned and reads version 1.
 fn told(
     number: u64,
-    authority: Option<(&str, u64, &str, &str)>,
+    held: Option<(&str, u64, &str)>,
     state: &str,
     work_state: Option<WorkState>,
     may_move: bool,
 ) -> Summary {
-    let (holder, version, cause, successor) = match authority {
-        Some((holder, version, cause, successor)) => (
-            Some(holder.to_owned()),
-            version,
-            Some(cause.to_owned()),
-            Some(successor.to_owned()),
-        ),
-        None => (None, 1, None, None),
-    };
+    let named = |name: &str| Some(name.to_owned());
     Summary {
         request: "walk-1".to_owned(),
         number,
@@ -1456,10 +1450,10 @@ fn told(
         responsibility: "board".to_owned(),
         accepted_at: at(0),
         closes_by: at(120),
-        holder,
-        authority_version: version,
-        cause,
-        successor,
+        holder: held.and_then(|(holder, ..)| named(holder)),
+        authority_version: held.map_or(1, |(_, version, _)| version),
+        cause: held.and_then(|(.., cause)| named(cause)),
+        successor: held.and_then(|_| named(SUCCESSOR)),
         state: state.to_owned(),
         work_state,
         may_move,
@@ -1470,132 +1464,129 @@ fn told(
 /// for a record of each word a record at this base reaches and for a closed one, each field
 /// written by hand from the case's request and events: the cause reads `accepted`, `deadline`
 /// and `transfer` in turn. A duty whose own deadline a task read while the successor held it
-/// keeps its version and may not move, and nor may one moved over an open application. Rejects
-/// a word taken from the stage alone, a word on a closed record or on one whose reply is open,
-/// a `may_move` that holds behind a read deadline or over an open application, a cause of an
-/// earlier version, and a summary that carries a field of the record beyond its table.
+/// keeps its version and may not move, and nor may one moved over an open application. A duty
+/// whose address resolved has the holder and the successor the resolution returned. Rejects a
+/// word taken from the stage alone, a word on a closed record or on one whose reply is open, a
+/// `may_move` that holds behind a read deadline or over an open application, a cause of an
+/// earlier version, a holder or successor read from the request rather than the record, and a
+/// summary that carries a field of the record beyond its table.
 #[test]
 fn a_summary_states_the_duty_as_its_record_holds_it() {
-    let queued = accepted();
-    let ada = |version, cause| Some((OWNER, version, cause, SUCCESSOR));
-    let first = ada(1, "accepted");
-    assert_eq!(
-        queued.summary(1),
-        told(1, first, "held", Some(WorkState::Queued), true)
+    let (queued, idle, active) = (
+        Some(WorkState::Queued),
+        Some(WorkState::Idle),
+        Some(WorkState::Active),
     );
-    let idle = record::transition(queued, &laid(OWNER, 1, true), at(1));
+    let accepted_by_owner = Some((OWNER, 1, "accepted"));
+    let waiting = accepted();
     assert_eq!(
-        idle.summary(2),
-        told(2, first, "held", Some(WorkState::Idle), true)
+        waiting.summary(1),
+        told(1, accepted_by_owner, "held", queued, true)
     );
-    let handed = record::task(idle.clone(), Vec::new(), at(DUTY_SECONDS));
-    let lin = |version, cause| Some((SUCCESSOR, version, cause, SUCCESSOR));
+    let laid_for_owner = record::transition(waiting, &laid(OWNER, 1, true), at(1));
+    assert_eq!(
+        laid_for_owner.summary(2),
+        told(2, accepted_by_owner, "held", idle, true)
+    );
+    let handed = record::task(laid_for_owner.clone(), Vec::new(), at(DUTY_SECONDS));
+    let by_deadline = Some((SUCCESSOR, 2, "deadline"));
     assert_eq!(
         handed.summary(3),
-        told(
-            3,
-            lin(2, "deadline"),
-            "held",
-            Some(WorkState::Queued),
-            false
-        )
+        told(3, by_deadline, "held", queued, false)
     );
 
     let moved = record::transition(accepted(), &transfer(SUCCESSOR, 1), at(1));
+    let to_successor = Some((SUCCESSOR, 2, "transfer"));
     assert_eq!(
         moved.summary(1),
-        told(1, lin(2, "transfer"), "held", Some(WorkState::Queued), true)
+        told(1, to_successor, "held", queued, true)
     );
     let read = record::task(moved, Vec::new(), at(DUTY_SECONDS));
-    assert_eq!(read.version(), 2);
     assert_eq!(
         read.summary(2),
-        told(
-            2,
-            lin(2, "transfer"),
-            "held",
-            Some(WorkState::Queued),
-            false
-        )
+        told(2, to_successor, "held", queued, false)
     );
 
-    let applying = record::transition(idle, &answer(OWNER), at(2));
+    let applying = record::transition(laid_for_owner, &answer(OWNER), at(2));
     assert_eq!(
         applying.summary(3),
-        told(3, first, "held", Some(WorkState::Active), false)
+        told(3, accepted_by_owner, "held", active, false)
     );
     let over = record::transition(applying, &transfer(STRANGER, 1), at(3));
-    let noor = Some((STRANGER, 2, "transfer", SUCCESSOR));
-    assert_eq!(
-        over.summary(4),
-        told(4, noor, "held", Some(WorkState::Active), false)
-    );
+    let to_stranger = Some((STRANGER, 2, "transfer"));
+    assert_eq!(over.summary(4), told(4, to_stranger, "held", active, false));
     let failed = record::transition(over, &Event::Applied(Err(None)), at(4));
     assert!(matches!(record::open(&failed)[..], [Open::Reply { .. }]));
-    assert_eq!(failed.summary(5), told(5, noor, "closed", None, false));
+    assert_eq!(
+        failed.summary(5),
+        told(5, to_stranger, "closed", None, false)
+    );
     let replied = record::transition(failed, &Event::Replied { ok: true }, at(5));
-    assert_eq!(replied.summary(6), told(6, noor, "closed", None, false));
+    assert_eq!(
+        replied.summary(6),
+        told(6, to_stranger, "closed", None, false)
+    );
+
+    let resolution = record::transition(unassigned(), &resolved(STRANGER, SUCCESSOR), at(2));
+    let found = Some((STRANGER, 1, "accepted"));
+    assert_eq!(resolution.summary(1), told(1, found, "held", queued, true));
 }
 
 /// The summary encodes for the engine as one JSON object of the table's fields alone, with no
 /// file, no version and no engine name; a field that holds nothing is left out, and the object
 /// decodes to the summary it came from. An unassigned duty has no holder, cause or successor,
 /// reads version 1, is `queued` and may not move. Rejects a summary that carries the request's
-/// file or a version, and an unassigned duty read as idle, blocked or free to move.
+/// file or a version, a field written as null, and an unassigned duty read as idle, blocked or
+/// free to move.
 #[test]
 fn a_summary_encodes_as_one_object_of_its_table() {
-    let waiting = unassigned();
-    assert_eq!(waiting.work_state(), Some(WorkState::Queued));
-    assert!(!waiting.may_move());
-    let summary = waiting.summary(1);
+    let waiting = unassigned().summary(1);
+    let queued = Some(WorkState::Queued);
+    assert_eq!(waiting, told(1, None, "unassigned", queued, false));
+    let closed = record::transition(accepted(), &laid(OWNER, 1, false), at(1)).summary(2);
     assert_eq!(
-        summary,
-        told(1, None, "unassigned", Some(WorkState::Queued), false)
+        closed,
+        told(2, Some((OWNER, 1, "accepted")), "closed", None, false)
     );
-    let held = accepted().summary(7);
-    for (summary, fields) in [
+    let table = [
+        "request",
+        "number",
+        "scope",
+        "responsibility",
+        "accepted_at",
+        "closes_by",
+        "holder",
+        "authority_version",
+        "cause",
+        "successor",
+        "state",
+        "work_state",
+        "may_move",
+    ];
+    let left_out = |absent: &[&str]| -> Vec<&str> {
+        let mut names: Vec<&str> = table.into_iter().filter(|n| !absent.contains(n)).collect();
+        names.sort_unstable();
+        names
+    };
+    for (summary, fields, word) in [
         (
-            summary,
-            &[
-                "request",
-                "number",
-                "scope",
-                "responsibility",
-                "accepted_at",
-                "closes_by",
-                "authority_version",
-                "state",
-                "work_state",
-                "may_move",
-            ][..],
+            waiting,
+            left_out(&["holder", "cause", "successor"]),
+            json!("queued"),
         ),
-        (
-            held,
-            &[
-                "request",
-                "number",
-                "scope",
-                "responsibility",
-                "accepted_at",
-                "closes_by",
-                "holder",
-                "authority_version",
-                "cause",
-                "successor",
-                "state",
-                "work_state",
-                "may_move",
-            ][..],
-        ),
+        (accepted().summary(7), left_out(&[]), json!("queued")),
+        (closed, left_out(&["work_state"]), Value::Null),
     ] {
         let encoded = serde_json::to_value(&summary).expect("a summary encodes");
-        let names: Vec<&str> = (encoded.as_object().expect("one JSON object").keys())
+        let mut names: Vec<&str> = (encoded.as_object().expect("one JSON object").keys())
             .map(String::as_str)
             .collect();
-        let mut expected = fields.to_vec();
-        expected.sort_unstable();
-        assert_eq!(names, expected);
-        assert_eq!(encoded["work_state"], "queued");
+        names.sort_unstable();
+        assert_eq!(names, fields);
+        assert_eq!(
+            encoded.get("work_state").cloned().unwrap_or(Value::Null),
+            word
+        );
         let decoded: Summary = serde_json::from_value(encoded).expect("a summary decodes");
         assert_eq!(decoded, summary);
     }

@@ -261,9 +261,10 @@ pub(crate) fn check_id(field: &str, value: &str) -> Result<(), FormatError> {
     }
 }
 
-/// The rule of every string of the request, the holders file and the result: not empty, and free commentlint: allow(JUDGE)
-/// of NUL, which no path or process argument can carry. The readers hold a file's strings to it, commentlint: allow(JUDGE)
-/// and the request's reader holds the path it is handed to it as well. commentlint: allow(JUDGE)
+/// The rule of every string of the request, the holders file, the limits' file and the result: commentlint: allow(JUDGE)
+/// not empty, and free of NUL, which no path or process argument can carry. The readers hold a commentlint: allow(JUDGE)
+/// file's strings to it, and the request's and the limits' readers hold the path they are handed commentlint: allow(JUDGE)
+/// to it as well. commentlint: allow(JUDGE)
 pub(crate) fn holds_string(text: &str) -> bool {
     !text.is_empty() && !text.contains('\0')
 }

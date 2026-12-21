@@ -1,7 +1,7 @@
 //! The limits' file: one JSON object of `version` 0 that names the directory of the leads'
 //! instructions and, for each scope and responsibility, the factory's limits.
 
-use crate::update::{check_id, refuse, Fields, FormatError, MAX_DEADLINE_SECONDS};
+use crate::update::{check_id, holds_string, refuse, Fields, FormatError, MAX_DEADLINE_SECONDS};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -20,7 +20,9 @@ pub struct Limit {
 
 /// A limits' file that the reader accepted: the directory of the leads' instructions, absolute,
 /// and each key's limits, a key at most once. Two limits are equal where the directories, as
-/// the reader gives them, and the entries, as a set by key, are equal.
+/// the reader gives them, and the entries, as a set by key, are equal. It has no serde form: in a
+/// message or a carried record it travels as the file's path and text, which [`Limits::parse`]
+/// reads again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limits {
     instructions: PathBuf,
@@ -44,8 +46,7 @@ impl Limits {
     ///
     /// Reading the file authorizes nothing and lays nothing under `instructions`.
     pub fn parse(path: &str, text: &str) -> Result<Limits, FormatError> {
-        let path = Path::new(path);
-        if !path.is_absolute() || path.to_string_lossy().contains('\0') {
+        if !Path::new(path).is_absolute() || !holds_string(path) {
             return Err(refuse(
                 "path",
                 "expected the limits' file's absolute path, free of NUL",
@@ -55,6 +56,7 @@ impl Limits {
         let named = fields.string("instructions")?;
         let entries = fields.entries("limits")?;
         fields.finish()?;
+        let path = Path::new(path);
         let base = path.parent().unwrap_or(path);
         let instructions = base.join(named).components().collect();
         let mut limits = BTreeMap::new();

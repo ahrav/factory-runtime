@@ -16,7 +16,8 @@ pub(crate) const RUNS: &str = "runs";
 pub(crate) const APPLY: &str = "apply";
 /// The name of the verification's directory under `runs/<id>/`, numbered as the application's.
 pub(crate) const VERIFY: &str = "verify";
-/// The reader refuses `deadline_seconds` values above 100 years of 365 days each.
+/// The readers refuse a request's `deadline_seconds` and a limit's `spare_seconds` above 100 years
+/// of 365 days each.
 pub(crate) const MAX_DEADLINE_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
 pub(crate) const MAX_NAME_BYTES: usize = 200;
 
