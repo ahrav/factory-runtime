@@ -29,11 +29,13 @@ CACHE=${FACTORY_RUNTIME_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/factory-runtime}
 NAMESPACE=factory-runtime-check
 
 # The script resolves the caller's relative paths against the caller's directory before the cd.
-# TMPDIR is resolved once, physically, so the check of its characters in step 5 reads the path
-# that each mktemp and the cluster use.
+# TMPDIR is resolved once, physically, so the check of its characters in step 5 reads the path in
+# which the scratch's and the tests' mktemp and the cluster work. A relative TMPDIR takes ./ ahead
+# of it, so cd reads no CDPATH and no - as its old directory.
 case $CACHE in /*) ;; *) CACHE=$PWD/$CACHE ;; esac
-TMPDIR=$(CDPATH='' cd -P -- "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P) || {
-    echo "check.sh: TMPDIR names no directory: ${TMPDIR:-/tmp}" >&2
+case ${TMPDIR:=/tmp} in /*) ;; *) TMPDIR=./$TMPDIR ;; esac
+TMPDIR=$(cd -P -- "$TMPDIR" 2>/dev/null && pwd -P) || {
+    echo "check.sh: TMPDIR names no directory: $TMPDIR" >&2
     exit 1
 }
 case ${RUSTC:-} in /* | '') ;; */*) RUSTC=$PWD/$RUSTC ;; esac
@@ -78,7 +80,9 @@ running() {
 }
 
 # stands tells whether the job $1 runs, or, where $2 names its process group, whether a signal 0
-# reaches a process of that group, since a job's leader can return while its group runs on.
+# reaches a process of that group, since a job's leader can return while its group runs on. A
+# member that has ended stands until its parent reaps it, so on a host whose first process reaps
+# no adopted child the stop waits its STOP_WAIT_SECONDS for it.
 stands() {
     running "$1" || { [ "$2" = "-$1" ] && kill -0 -- "$2" 2>/dev/null; }
 }
@@ -110,9 +114,9 @@ cleanup() {
     [ -z "$job" ] || stop "$job" "-$job"
     [ -z "$server_pid" ] || stop "$server_pid" "$server_pid"
     if [ -n "$cluster" ]; then
-        # Cleanup can begin before the forked postmaster writes its id to postmaster.pid. It waits
-        # 5 s for a file that holds bytes, from the end of the job that started the cluster or,
-        # with no job, from its own start; a postmaster that writes it later stays.
+        # Cleanup can begin before the forked postmaster writes its id to postmaster.pid. Behind
+        # the stops above it waits up to 5 s, ten ticks of half a second, for a file that holds
+        # bytes; a postmaster that writes it later stays.
         for ((tick = 0; tick < 10; tick++)); do
             [ ! -s "$cluster/postmaster.pid" ] || break
             sleep 0.5
@@ -195,12 +199,13 @@ run() {
     return "$job_status"
 }
 
-# made runs mktemp with $@ in a child that ignores HUP, INT and TERM, so an interrupt cannot end
-# it between the entry's creation and its name's print; the trap runs behind the assignment.
-made() {
+# made runs mktemp with $@ in a child of its own that ignores HUP, INT and TERM, so an interrupt
+# cannot end it between the entry's creation and its name's print; the trap runs behind the
+# assignment.
+made() (
     trap '' HUP INT TERM
     mktemp "$@"
-}
+)
 
 # Prints at most LOG_BYTES of a log's last lines with the run's password masked, cut behind the
 # mask, and ends the command. The password reaches awk through its environment, which no other
@@ -248,8 +253,9 @@ done
 "$RUSTC" --version | grep -qF "rustc $rust_channel " ||
     fail "the toolchain in use is $("$RUSTC" --version), where the pin is $rust_channel"
 
-# 2. The three checks. The two runs of cargo test take a TMPDIR of their own, which the cleanup
-# removes, so a test that an interrupt ends leaves no entry in the caller's.
+# 2. The three checks. The plain run of cargo test here and the run of step 9 take a TMPDIR of
+# their own, which the cleanup removes, so a test that an interrupt ends leaves no entry in the
+# caller's.
 step "the three checks"
 tests=$(made -d "$TMPDIR/factory-runtime-tests.XXXXXX")
 run cargo fmt --all --check
@@ -260,7 +266,7 @@ ignored=$(cargo test --workspace --all-features --locked -- --ignored --list 2>/
 [[ $ignored == *': test'* ]] || fail "no test is marked #[ignore]"
 
 # 3. The prerequisites. find, head and readlink serve the readiness probe of step 8 and the
-# cleanup, and the probe asks find for a link by its name, printed once.
+# cleanup, and the probe asks find for a link by its target, printed once.
 step "the prerequisites"
 for program in initdb pg_ctl postgres curl tar gzip sha256sum find head readlink; do
     command -v "$program" >/dev/null || fail "the program $program is not on the PATH"
@@ -301,7 +307,8 @@ for offset in "${!ports[@]}"; do
     ! listening "$port" || fail "the port $port is taken"
 done
 
-# 5. The server's archive for this platform, held to its sha256 on every run. One command
+# 5. The server's archive for this platform, held to its sha256 on every run, and the scratch
+# directory that the stack works in. One command
 # substitution reads the platform: bash 5.2 parses a word's second one with a signal pending from
 # the first, fails the signal's trap on a syntax error, and ends at status 2, not by the signal.
 platform=$(uname -sm)
@@ -323,6 +330,7 @@ step "the stack in $scratch"
 # tar extracts the copy in the scratch directory whose sum was checked, since the cache's entry
 # can change after the check.
 copy=$scratch/$archive_name
+# held leaves the copy's sum in digest.
 held() {
     digest=$(sha256sum <"$copy") && digest=${digest%% *} && [ "$digest" = "$sum" ]
 }
@@ -341,8 +349,8 @@ if [ -f "$archive" ]; then
             rm -f -- "$archive"
             fail "the archive $archive_name is not at its pinned sha256; it is removed"
         fi
-        fail "the archive $archive_name is not at its pinned sha256; the cache's entry has" \
-            "changed since its copy, and stays"
+        fail "the archive $archive_name is not at its pinned sha256; the cache's entry changed" \
+            "or went since its copy, and check.sh leaves it"
     fi
 else
     step "fetching $archive_name"

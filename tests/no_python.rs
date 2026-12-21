@@ -386,9 +386,10 @@ fn a_checkout_that_git_cannot_list_fails_the_check_and_is_not_walked() {
     );
 }
 
-/// A git around the run, as around a hook or `git rebase -x`, names its repository by `GIT_DIR`.
-/// Here the case sets it itself, behind the helper that clears it, to a second repository whose
-/// index holds a Python file; the check reads the checkout it is named all the same.
+/// A git around the run, as around a hook or `git rebase -x` in a linked worktree, names its
+/// repository by `GIT_DIR`, and a hook's git its index by `GIT_INDEX_FILE`. Here the case sets
+/// both itself, behind the helper that clears them, to a second repository whose index holds a
+/// Python file; the check reads the checkout it is named all the same.
 #[test]
 fn a_checkout_is_read_by_its_own_git_when_git_dir_names_another() {
     let root = made("own-dir", &[("kept.sh", "#!/bin/sh\necho done\n")]);
@@ -396,7 +397,13 @@ fn a_checkout_is_read_by_its_own_git_when_git_dir_names_another() {
     let other = made("other-dir", &[("tool.py", "print(1)\n")]);
     git(&other, &["init", "--quiet"]);
     git(&other, &["add", "--all"]);
-    let (passed, printed) = checked(&root, &[("GIT_DIR", &other.join(".git"))]);
+    let dir = other.join(".git");
+    let index = dir.join("index");
+    let vars = [
+        ("GIT_DIR", dir.as_path()),
+        ("GIT_INDEX_FILE", index.as_path()),
+    ];
+    let (passed, printed) = checked(&root, &vars);
     fs::remove_dir_all(&root).expect("the directory removed");
     fs::remove_dir_all(&other).expect("the directory removed");
     assert!(

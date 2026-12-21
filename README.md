@@ -133,7 +133,7 @@ the commit hook on a scratch repository, so it needs `git`. Enable the commit ho
 
 Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of the PostgreSQL
 programs and of the server. For these it needs the programs of the last line of the prerequisites
-below, and neither PostgreSQL nor Temporal.
+below and `mkfifo`, and neither PostgreSQL nor Temporal.
 
 The prerequisites of `./check.sh`:
 
@@ -148,8 +148,9 @@ The prerequisites of `./check.sh`:
   on github.com.
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
-runtime and no system service. It reads `TMPDIR` for its scratch directory, a path of the
-characters `A-Z a-z 0-9 / . _ + -`. Two variables move what it uses:
+runtime and no system service. It reads `TMPDIR` for its scratch directory, a path that, with its
+links resolved, holds the characters `A-Z a-z 0-9 / . _ + -` alone. Two variables move what it
+uses:
 
 - `FACTORY_RUNTIME_PORT_BASE`: the first of its 10 ports on 127.0.0.1, default 17230, from 1024
   to 32758, since the server keeps each membership port in a column of PostgreSQL's `smallint`.
