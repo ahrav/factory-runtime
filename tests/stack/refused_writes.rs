@@ -14,6 +14,8 @@ use super::record::read_out;
 use super::*;
 
 use std::os::unix::fs::PermissionsExt;
+use temporalio_common::protos::temporal::api::common::v1::Payloads;
+use temporalio_common::protos::temporal::api::workflow::v1::PendingActivityInfo;
 
 /// A directory whose mode a case changed. Dropping it gives the directory back whole, so that
 /// the case reads what the update left and its directory goes with it.
@@ -521,4 +523,53 @@ async fn request_ends_at_status_3_over_an_update_that_is_open_and_names_its_resu
         !case.path("assignments").exists(),
         "an instruction was laid"
     );
+}
+
+/// The engine's half of a kept hold (issue 77): the owner's directory takes no new name, so the
+/// laying's first attempt links the hold, fails at the instruction's write and records the hold
+/// in its heartbeat, which the engine keeps for the next attempt. The case then lays the result
+/// that the update's reply writes, the directory still closed; the next attempt ends at once at
+/// it, the update fails at `assignment` and no hold stands. Rejects a carry that records nothing,
+/// under which no later attempt is handed the note.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_laying_that_linked_the_hold_hands_it_to_its_next_attempt_by_its_heartbeat() {
+    let id = "carried-hold";
+    let case = counting(id, 20, 60).await;
+    let owner = case.path("assignments/ada");
+    fs::create_dir_all(&owner).expect("make the owner's directory");
+    let closed = Mode::set(owner.clone(), 0o555);
+    if takes_a_name(&owner) {
+        eprintln!("the directory takes a name under mode 555 here: case passed over");
+        return;
+    }
+    let (duty, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let handle = case.client.get_workflow_handle::<DashboardUpdate>(id);
+    let noted = |pending: &[PendingActivityInfo]| {
+        let note = |details: &Payloads| details.payloads.iter().any(|p| p.data == b"true");
+        let noted = |a: &PendingActivityInfo| a.heartbeat_details.as_ref().is_some_and(note);
+        pending
+            .iter()
+            .any(|activity| activity.attempt >= 2 && noted(activity))
+    };
+    loop {
+        let described = handle.describe(WorkflowDescribeOptions::default()).await;
+        if described.is_ok_and(|d| noted(&d.raw_description.pending_activities)) {
+            break;
+        }
+        assert!(started.elapsed() < duty, "no next attempt holds the note");
+        tokio::time::sleep(POLL).await;
+    }
+    let own = UpdateResult::of(id, None, Err((Stage::Assignment, None)));
+    own.write(&case.path("result.json"))
+        .expect("lay the result");
+    let status = request.wait(started + deadline).await;
+    drop(closed);
+
+    let told = said(&case, "request.log");
+    assert_eq!(status.code(), Some(1), "request said {told:?}");
+    assert!(told.contains("failed at assignment"), "{told}");
+    assert!(!case.path("holds/result.json").exists(), "the hold stands");
+    assert!(!case.path("runs").exists(), "a stage ran");
 }
