@@ -14,6 +14,7 @@ use factory_runtime::update::{FormatError, Outcome, Request, UpdateResult};
 use factory_runtime::workflow::{self, Activities, DashboardUpdate, TASK_QUEUE};
 use temporalio_client::{Client, WorkflowGetResultOptions, WorkflowQueryOptions};
 use temporalio_common::worker::WorkerDeploymentOptions;
+use temporalio_sdk::runtime::PollerBehavior;
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 use tokio::signal::unix::{signal, Signal, SignalKind};
 
@@ -26,6 +27,12 @@ const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 /// whether the worker lives, so a task that waits this long on a busy worker's own queue moves
 /// as well.
 const STICKY_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// A working value: how many polls for workflow tasks the worker holds open. The SDK holds 5 by
+/// default, 4 of them on the worker's own queue and 1 on the task queue. Where thousands of
+/// deadlines fall due together, a task that waits [`STICKY_TIMEOUT`] on the worker's own queue
+/// moves to the task queue, which 1 poll would serve alone; with 20, 4 serve it.
+const WORKFLOW_TASK_POLLS: usize = 20;
 
 const USAGE: &str = "usage:
   factory-runtime worker --apply <command> --verify <command>
@@ -93,6 +100,7 @@ async fn worker(apply: &str, verify: &str) -> Result<ExitCode, String> {
         .map_err(|e| format!("the workflow did not register: {e}"))?
         .register_activities(Activities::new(apply, verify))
         .sticky_queue_schedule_to_start_timeout(STICKY_TIMEOUT)
+        .workflow_task_poller_behavior(PollerBehavior::SimpleMaximum(WORKFLOW_TASK_POLLS))
         // A named build id: without one the SDK checksums the whole executable at each start.
         .deployment_options(WorkerDeploymentOptions::from_build_id(
             env!("CARGO_PKG_VERSION").to_owned(),
