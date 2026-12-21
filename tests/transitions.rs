@@ -493,6 +493,9 @@ struct Rules {
     unnamed: Option<(String, u64, SystemTime)>,
     /// The moment of the delivery that named the present laying.
     since: SystemTime,
+    /// An answer counted in a task whose driver's step has not come: what it makes due has no
+    /// entry, since an attempt's entry stands for an attempt the driver starts (D5).
+    due: bool,
 }
 
 impl Rules {
@@ -512,6 +515,7 @@ impl Rules {
             actions: Vec::new(),
             unnamed: None,
             since: at(0),
+            due: false,
         }
     }
 
@@ -721,6 +725,12 @@ impl Rules {
         }
     }
 
+    /// The driver's step behind a task's messages: it starts what is due, and so opens its entry.
+    fn drive(&mut self) {
+        self.due = false;
+        self.next();
+    }
+
     /// Enters at `t` the end of the stage `before`, where it no longer runs.
     fn ended_at(&mut self, before: Option<Stage>, t: SystemTime) {
         if let Some(stage) = before.filter(|stage| self.running() != Some(*stage)) {
@@ -854,7 +864,7 @@ impl Rules {
                 self.counted = name.clone();
                 self.counted_under.push(self.version());
                 self.phase = Some(Phase::Application);
-                self.next();
+                self.due = true;
             }
             Event::Transfer { to, expect } if self.takes(to, *expect) => {
                 self.raise(Some(to), "transfer")
@@ -1319,7 +1329,7 @@ fn hold(
         return Err("D5: the action open on the target is not the one entry the rules open");
     }
     let staged = matches!(rules.phase, Some(Phase::Application | Phase::Verification));
-    if staged && rules.held() && on_target.is_empty() {
+    if staged && rules.held() && !rules.due && on_target.is_empty() {
         return Err("D5: the application or the verification waits with nothing on the target");
     }
     read_before_retry(out_after)?;
@@ -1493,14 +1503,18 @@ fn trace(nodes: &[Node], mut node: usize, last: String) -> String {
     steps.join(", ")
 }
 
-/// Walks by `walk` every order of deliveries from the accepted request brought through `course`
-/// and holds the rules at each one. Two records that differ in their answers alone are one node,
-/// so the answers of every order end the walk.
+/// Walks by `walk` every order of deliveries from the accepted request brought through `course`,
+/// each event of it in a task of its own, and holds the rules at each one. Two records that
+/// differ in their answers alone are one node, so the answers of every order end the walk. The
+/// task of a message stays open while the rules hold an answer of it counted with what it made
+/// due unopened: a message at the same moment joins that task, and every other delivery stands
+/// behind the driver's step, which the walk takes as the workflow's driver does.
 fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
     let (mut first, mut rules) = (accepted(), Rules::new());
     for (event, t) in course {
-        first = record::transition(first, event, *t);
+        first = record::task(first, vec![event.clone()], *t);
         rules.read(event, *t);
+        rules.drive();
     }
     let now = course.last().map_or(at(0), |(_, t)| *t);
     let mut nodes: Vec<Node> = vec![(first, now, rules, None)];
@@ -1515,7 +1529,20 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
         let out = seen.keys[next].0.clone();
         // One taken transfer a walk; behind it, the transfers that expect a former version.
         let stale = |expect: u64| was.transfers() < 1 || expect < was.version();
-        let delivered = deliveries_of(walk, &record, now, &stale, &was.unnamed);
+        let message =
+            |event: &Event| matches!(event, Event::Answer { .. } | Event::Transfer { .. });
+        let mut delivered: Vec<(Event, SystemTime, bool)> =
+            (deliveries_of(walk, &record, now, &stale, &was.unnamed).into_iter())
+                .filter(|(event, t)| !was.due || message(event) && *t == now)
+                .map(|(event, t)| (event, t, false))
+                .collect();
+        let driven = was.due.then(|| {
+            let (record, mut rules) = (record::task(record.clone(), Vec::new(), now), was.clone());
+            rules.drive();
+            let behind = deliveries_of(walk, &record, now, &stale, &rules.unnamed);
+            delivered.extend(behind.into_iter().map(|(event, t)| (event, t, true)));
+            (read_out(&record), record, rules)
+        });
         let mut awaited: Vec<Event> = record::open(&record).iter().flat_map(ends_of).collect();
         if let Some((name, version, _)) = was.unnamed.as_ref().filter(|(.., t)| *t == now) {
             awaited.extend([true, false].map(|ok| laid(name, *version, ok)));
@@ -1523,42 +1550,54 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
         let entries = out["actions"].as_array().map_or(0, Vec::len);
         for event in alphabet(entries) {
             let after = record::transition(record.clone(), &event, now);
-            let message = matches!(event, Event::Answer { .. } | Event::Transfer { .. });
-            if !message && !awaited.contains(&event) && after != record {
+            if !message(&event) && !awaited.contains(&event) && after != record {
                 let broken = "an event the record does not wait for changed it".to_owned();
                 return Err(trace(&nodes, next, format!("{broken}: {event:?}")));
             }
         }
-        let mut ahead: Vec<(SystemTime, Rules, Value)> = Vec::new();
-        for (event, t) in delivered {
+        let mut ahead: Vec<((SystemTime, bool), Rules, Value)> = Vec::new();
+        for (event, t, behind) in delivered {
             deliveries += 1;
-            let after = record::transition(record.clone(), &event, t);
+            let (out, record, was) = match (&driven, behind) {
+                (Some(driven), true) => (&driven.0, &driven.1, &driven.2),
+                _ => (&out, &record, &was),
+            };
+            let handled = record::transition(record.clone(), &event, t);
             let mut rules = was.clone();
             rules.read(&event, t);
+            let after = if message(&event) && rules.due {
+                handled
+            } else {
+                rules.drive();
+                record::task(handled, Vec::new(), t)
+            };
             // The read-out is a function of the record alone.
             let read;
-            let out_after = if after == record {
-                &out
+            let out_after = if after == *record {
+                out
             } else {
                 read = read_out(&after);
                 &read
             };
-            if !ahead.iter().any(|(at, ..)| *at == t) {
+            let key = (t, was.due);
+            if !ahead.iter().any(|(at, ..)| *at == key) {
                 let mut due = was.clone();
                 due.reckon(t);
-                let reckoned = record::task(record.clone(), Vec::new(), t);
-                let out_due = if reckoned == record {
+                // A timer's end reads the deadlines `t` reaches and decides nothing.
+                let timer = Event::Due(Deadline::Request);
+                let reckoned = record::transition(record.clone(), &timer, t);
+                let out_due = if reckoned == *record {
                     out.clone()
                 } else {
                     read_out(&reckoned)
                 };
-                ahead.push((t, due, out_due));
+                ahead.push((key, due, out_due));
             }
-            let (_, due, out_due) = ahead.iter().find(|(at, ..)| *at == t).expect("kept");
+            let (_, due, out_due) = ahead.iter().find(|(at, ..)| *at == key).expect("kept");
             let delivery = (&event, t);
             if let Err(rule) = hold(
-                (&record, &out),
-                &was,
+                (record, out),
+                was,
                 delivery,
                 (&after, out_after),
                 &rules,
@@ -1707,7 +1746,7 @@ fn a_task_at_the_duty_deadline_hands_the_duty_on_ahead_of_its_answers_and_ends()
     let out = read_out(&held);
     assert_eq!(out["state"], "held");
     assert_eq!(out["versions"][1]["installed_at"], rfc3339(at(21)));
-    let successor = record::transition(held, &answer(SUCCESSOR), at(21));
+    let successor = record::task(held, vec![answer(SUCCESSOR)], at(21));
     assert_eq!(successor.answered_by(), Some(SUCCESSOR));
     let apply = Open::Apply {
         number: 2,
@@ -1750,7 +1789,7 @@ fn a_stages_end_in_a_task_at_the_request_deadline_fails_that_stage() {
     let failed = Some(Err((Stage::Assignment, None)));
     assert_eq!(assigned.result().cloned(), failed);
     assert_eq!(assigned.answered_by(), None);
-    let applying = record::transition(accepted(), &answer(OWNER), at(0));
+    let applying = record::task(accepted(), vec![answer(OWNER)], at(0));
     let applied = Event::Applied {
         number: 1,
         ended: Acted::Completed(application()),
@@ -1825,13 +1864,13 @@ fn a_laying_that_stands_is_listed_behind_the_messages_of_its_task() {
 
 /// Group 2: the answers of a task come ahead of its transfers, and its transfers ahead of its
 /// ends, whatever order they reach it in: the owner's answer counts and the transfer of the same
-/// task still raises the version over the open application, whose entry ends `unknown`, and the
-/// duty moves to the successor with its install open, the owner's answer the last that counted;
-/// the application's later end counts for nothing. A transfer hands the duty on ahead of the end
-/// of the former holder's laying, which then counts for nothing; of two transfers that expect
-/// version 1 the first takes it. Rejects a transfer read ahead of an answer of its task, an end
-/// read ahead of a transfer, a second transfer that passes the same compare, and a late
-/// completion that is counted.
+/// task still raises the version over the application it made due, which the driver never
+/// started and so has no entry, and the duty moves to the successor with its install open, the
+/// owner's answer the last that counted; an application's end counts for nothing. A transfer
+/// hands the duty on ahead of the end of the former holder's laying, which then counts for
+/// nothing; of two transfers that expect version 1 the first takes it. Rejects a transfer read
+/// ahead of an answer of its task, an end read ahead of a transfer, a second transfer that passes
+/// the same compare, and a late completion that is counted.
 #[test]
 fn a_task_reads_its_answers_then_its_transfers_then_its_ends() {
     let task = |events| record::task(accepted(), events, at(0));
@@ -1844,7 +1883,7 @@ fn a_task_reads_its_answers_then_its_transfers_then_its_ends() {
     assert_eq!(answers_of(&read_out(&both))[0]["verdict"], "counted");
     assert_eq!(both.answered_by(), Some(OWNER));
     assert_eq!((both.holder(), both.version()), (Some(SUCCESSOR), 2));
-    assert!(record::open(&both).contains(&install(2)));
+    assert!(record::open(&both).contains(&install(1)));
     let late = Event::Applied {
         number: 1,
         ended: Acted::Completed(application()),
@@ -1852,8 +1891,8 @@ fn a_task_reads_its_answers_then_its_transfers_then_its_ends() {
     let late = record::transition(both.clone(), &late, at(1));
     assert_eq!(late, both);
     let out = read_out(&late);
-    assert_eq!(out["actions"][0]["kind"], "apply");
-    assert_eq!(out["actions"][0]["outcome"], "unknown");
+    assert_eq!(out["actions"][0]["kind"], "install");
+    assert_eq!(out["actions"][0]["outcome"], "open");
 
     let moved = task(vec![laid(OWNER, 1, false), transfer(STRANGER, 1)]);
     assert!(record::open(&moved).contains(&install(1)));
@@ -1878,7 +1917,7 @@ fn a_task_reads_its_answers_then_its_transfers_then_its_ends() {
 /// behind one that completed.
 #[test]
 fn a_transfer_in_one_task_with_the_verifications_end_closes_nothing() {
-    let applying = record::transition(accepted(), &answer(OWNER), at(0));
+    let applying = record::task(accepted(), vec![answer(OWNER)], at(0));
     let applied = Event::Applied {
         number: 1,
         ended: Acted::Completed(application()),
@@ -1938,7 +1977,7 @@ fn a_transfer_in_one_task_with_the_verifications_end_closes_nothing() {
 /// former version, and an application behind the unknown one with no read (E1).
 #[test]
 fn a_transfer_in_one_task_with_the_applications_end_leaves_that_end_unknown() {
-    let applying = record::transition(accepted(), &answer(OWNER), at(0));
+    let applying = record::task(accepted(), vec![answer(OWNER)], at(0));
     let applied = Event::Applied {
         number: 1,
         ended: Acted::Completed(application()),
@@ -1969,7 +2008,7 @@ fn a_transfer_in_one_task_with_the_applications_end_leaves_that_end_unknown() {
         ended: Acted::Completed(application()),
     };
     let held = record::transition(early, &installed, at(DUTY_SECONDS));
-    let counted = record::transition(held, &answered, at(DUTY_SECONDS));
+    let counted = record::task(held, vec![answered], at(DUTY_SECONDS));
     assert_eq!(counted.answered_by(), Some(SUCCESSOR));
     let read = Open::Verify {
         number: 3,
@@ -1987,6 +2026,85 @@ fn a_transfer_in_one_task_with_the_applications_end_leaves_that_end_unknown() {
         version: 2,
     };
     assert_eq!(record::open(&applying)[1..], [apply]);
+}
+
+/// Group 2: the owner's counted answer and a transfer to the successor in one task, the new
+/// version's install returned, then the request's deadline with no further answer. An attempt's
+/// entry stands for an attempt the driver starts (D5), and the driver starts what a task's
+/// handlers made due only behind them, so no application started: no `apply` entry, no read
+/// behind the install, and the result fails at `assignment` with no `answered_by` and no
+/// `effect` (D6). The driver's stand-in reports each read it would start as finding the change
+/// absent. Rejects an entry of an application the driver never started that the transfer ends
+/// `unknown` (panel finding C21).
+#[test]
+fn an_answer_and_a_transfer_in_one_task_start_no_application() {
+    let events = vec![answer(OWNER), transfer(SUCCESSOR, 1)];
+    let moved = record::task(accepted(), events, at(1));
+    let install = record::open(&moved)
+        .into_iter()
+        .find_map(|action| match action {
+            Open::Install { number, .. } => Some(number),
+            _ => None,
+        });
+    let returned = installed(
+        install.expect("the install"),
+        Acted::Completed(application()),
+    );
+    let mut record = record::task(moved, vec![returned], at(2));
+    for action in record::open(&record.clone()) {
+        if let Open::Verify { number, .. } = action {
+            record = record::task(record, vec![verified(number, reads()[2].clone())], at(3));
+        }
+    }
+    let failed = record::task(
+        record,
+        vec![Event::Due(Deadline::Request)],
+        at(DEADLINE_SECONDS),
+    );
+    let replied = record::task(
+        failed,
+        vec![Event::Replied { ok: true }],
+        at(DEADLINE_SECONDS),
+    );
+    let out = read_out(&replied);
+    let actions = out["actions"].as_array().expect("the actions");
+    let kinds: Vec<Value> = actions.iter().map(|a| a["kind"].clone()).collect();
+    assert_eq!(kinds, ["install"], "{out}");
+    let result = &out["result"];
+    assert_eq!(result["failed_stage"], "assignment", "{out}");
+    assert!(result.get("answered_by").is_none(), "{out}");
+    assert!(result.get("effect").is_none(), "{out}");
+}
+
+/// Group 2: two tasks at one moment: in the first the owner's answer counts and the driver
+/// starts the application; in the second, at the same moment, a transfer to the successor is
+/// taken. The application started, so its entry stands and ends `unknown`, and a read is due
+/// behind the new version's install (D5, E1). Rejects a rule that tells an entry the driver
+/// never started by its start time being the task's, under which the applier could run twice.
+#[test]
+fn a_transfer_in_a_later_task_at_the_same_moment_leaves_the_application_unknown() {
+    let applying = record::task(accepted(), vec![answer(OWNER)], at(1));
+    let apply = Open::Apply {
+        number: 1,
+        version: 1,
+    };
+    assert_eq!(record::open(&applying)[1..], [apply]);
+    let moved = record::task(applying, vec![transfer(SUCCESSOR, 1)], at(1));
+    let out = read_out(&moved);
+    assert_eq!(out["actions"][0]["kind"], "apply", "{out}");
+    assert_eq!(out["actions"][0]["outcome"], "unknown", "{out}");
+    let returned = installed(2, Acted::Completed(application()));
+    let held = record::task(moved, vec![returned], at(2));
+    let read = Open::Verify {
+        number: 3,
+        version: 2,
+        closing: false,
+    };
+    assert!(
+        record::open(&held).contains(&read),
+        "{:?}",
+        record::open(&held)
+    );
 }
 
 /// Group 2: a transfer to a name that is no id of a request's form, such as one that leaves its
@@ -2049,7 +2167,7 @@ fn an_answer_is_an_object_with_a_name_and_an_optional_whole_number_version() {
 /// The record behind `events` from the owner's counted answer at 0 s, each in a task of its own
 /// at the moment it names.
 fn course(events: &[(Event, u64)]) -> Record {
-    let applying = record::transition(accepted(), &answer(OWNER), at(0));
+    let applying = record::task(accepted(), vec![answer(OWNER)], at(0));
     let step =
         |record, (event, seconds): &(Event, u64)| record::transition(record, event, at(*seconds));
     events.iter().fold(applying, step)
@@ -2177,11 +2295,11 @@ fn answered_behind_a_fenced_unknown() -> Record {
         number: 1,
         ended: Acted::Completed(application()),
     };
-    let applying = record::transition(accepted(), &answer(OWNER), at(0));
+    let applying = record::task(accepted(), vec![answer(OWNER)], at(0));
     let moved = record::task(applying, vec![applied, transfer(SUCCESSOR, 1)], at(1));
     let held = record::transition(moved, &installed(2, Acted::Completed(application())), at(2));
     let absent = record::transition(held, &verified(3, reads()[2].clone()), at(3));
-    let answered = record::transition(absent, &answer_as(SUCCESSOR, Some(2)), at(4));
+    let answered = record::task(absent, vec![answer_as(SUCCESSOR, Some(2))], at(4));
     let apply = Open::Apply {
         number: 4,
         version: 2,

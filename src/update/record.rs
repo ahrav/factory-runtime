@@ -709,8 +709,9 @@ impl Record {
     }
 
     /// Reads an answer in `name` that names `authority` at `at`, and keeps it with its verdict.
-    /// It counts where D3 lets it, and then opens the application; any other answer is refused
-    /// with its reason and changes nothing else.
+    /// It counts where D3 lets it, and then makes the application due, which [`task`] opens in
+    /// the driver's step behind the task's messages; any other answer is refused with its reason
+    /// and changes nothing else.
     fn judge(&mut self, name: Option<&str>, authority: Option<u64>, at: SystemTime) {
         let version = self.version();
         let holder = self.holder.as_deref().unwrap_or_default();
@@ -749,7 +750,6 @@ impl Record {
             self.unname(at);
             self.answered_by = name.map(str::to_owned);
             self.pass(Opened::Application, at);
-            self.advance(at);
         }
         self.answers.push(Answer {
             name: name.map(str::to_owned),
@@ -1168,10 +1168,14 @@ pub fn open(record: &Record) -> Vec<Open> {
 /// task, with the deadlines that `at` reaches read behind a laying that stands and ahead of the
 /// rest. So an answer or a stage's end in a task at or behind the request's deadline counts for
 /// nothing, an answer in a task at or behind the duty's deadline meets the handoff, and an end
-/// comes behind the answers and transfers.
+/// comes behind the answers and transfers. Last, as the driver's step that starts what the record
+/// names, it opens the action that is due, so an entry stands only for an action the driver
+/// starts: a transfer or the duty's end in the task of an answer that made an application due
+/// finds no entry of it (panel finding C21).
 pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
     events.sort_by_key(Event::place);
     let mut record = (events.iter()).fold(record, |record, event| transition(record, event, at));
     record.reckon(at);
+    record.advance(at);
     record
 }
