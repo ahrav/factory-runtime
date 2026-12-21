@@ -216,6 +216,10 @@ impl Request {
         if !holds_result(&self.result) {
             return Err(refuse("result", RESULT_RULE));
         }
+        if self.result.to_string_lossy().contains(['\n', '\r']) {
+            let problem = "expected a path that, read against the request's directory, is one line";
+            return Err(refuse("result", problem));
+        }
         let named = [
             ("id", self.id.len()),
             ("result", self.result.file_name().map_or(0, |n| n.len())),

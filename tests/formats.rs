@@ -101,8 +101,18 @@ fn a_request_in_a_directory_whose_path_breaks_a_line_is_refused() {
             r#""board""#,
             &format!("{:?}", elsewhere.to_str().unwrap()),
         );
-        fs::write(inner.join("absolute.json"), absolute).expect("write the request");
-        let request = Request::read(&inner.join("absolute.json")).expect(name);
+        fs::write(inner.join("absolute.json"), &absolute).expect("write the request");
+        let error = Request::read(&inner.join("absolute.json")).expect_err(name);
+        assert_refused(error, "result", name);
+        // With an absolute result as well, the directory stays out of the instructions.
+        let out = dir.path().join("result.json");
+        let both = edited(
+            &absolute,
+            r#""out/result.json""#,
+            &format!("{:?}", out.to_str().unwrap()),
+        );
+        fs::write(inner.join("both.json"), both).expect("write the request");
+        let request = Request::read(&inner.join("both.json")).expect(name);
         assert_eq!(request.target(), elsewhere);
     }
 }
