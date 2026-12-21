@@ -246,19 +246,9 @@ share=$(sed -n 's/^share_path=//p' <<<"$settings")
 [ -f "$share/extension/btree_gin.control" ] ||
     fail "the PostgreSQL extension btree_gin is not installed under $share/extension"
 
-# 3. The three checks, which the word `stack` skips.
-if [ -z "$serve" ]; then
-    step "the three checks"
-    run cargo fmt --all --check
-    run cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-    run cargo test --workspace --all-features --locked
-    ignored=$(cargo test --workspace --all-features --locked -- --ignored --list 2>/dev/null) ||
-        fail "cargo test failed to list the tests marked #[ignore]"
-    [[ $ignored == *': test'* ]] || fail "no test is marked #[ignore]"
-fi
-
-# 4. The ports: the base plus a fixed offset for each listener, each free before any start. The
-# names are those that stack/temporal.yaml reads.
+# 3. The ports: the base plus a fixed offset for each listener, each free ahead of the three
+# checks and once more behind them, since a port can be taken during the builds. The names are
+# those that stack/temporal.yaml reads.
 ports=(STACK_POSTGRES_PORT STACK_FRONTEND_PORT STACK_FRONTEND_MEMBERSHIP_PORT STACK_FRONTEND_HTTP_PORT
     STACK_HISTORY_PORT STACK_HISTORY_MEMBERSHIP_PORT STACK_MATCHING_PORT STACK_MATCHING_MEMBERSHIP_PORT
     STACK_WORKER_PORT STACK_WORKER_MEMBERSHIP_PORT)
@@ -272,12 +262,28 @@ PORT_BASE=$((10#$PORT_BASE))
 listening() {
     (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
 }
-for offset in "${!ports[@]}"; do
-    port=$((PORT_BASE + offset))
-    printf -v "${ports[offset]}" %d "$port"
-    ! listening "$port" || fail "the port $port is taken; name the first of ${#ports[@]} free" \
-        "ports in FACTORY_RUNTIME_PORT_BASE"
-done
+free_ports() {
+    local offset port
+    for offset in "${!ports[@]}"; do
+        port=$((PORT_BASE + offset))
+        printf -v "${ports[offset]}" %d "$port"
+        ! listening "$port" || fail "the port $port is taken; name the first of ${#ports[@]} free" \
+            "ports in FACTORY_RUNTIME_PORT_BASE"
+    done
+}
+free_ports
+
+# 4. The three checks, which the word `stack` skips.
+if [ -z "$serve" ]; then
+    step "the three checks"
+    run cargo fmt --all --check
+    run cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+    run cargo test --workspace --all-features --locked
+    ignored=$(cargo test --workspace --all-features --locked -- --ignored --list 2>/dev/null) ||
+        fail "cargo test failed to list the tests marked #[ignore]"
+    [[ $ignored == *': test'* ]] || fail "no test is marked #[ignore]"
+    free_ports
+fi
 
 # 5. The server's archive for this platform, held to its sha256 on every run. One command
 # substitution reads the platform: bash 5.2 parses a word's second one with a signal pending from

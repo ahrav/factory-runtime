@@ -575,9 +575,9 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         );
         let tested = run.calls.contains("--ignored --show-output");
         assert_eq!(tested, started, "{case}: {}", run.calls);
-        // A wrong prerequisite is named ahead of the three checks and every build.
-        // Rejects a command that runs the checks ahead of the prerequisites.
-        if matches!(case, "major" | "extension") {
+        // A wrong prerequisite and a taken port are named ahead of the three checks and every build.
+        // Rejects a command that runs the checks ahead of the prerequisites or the ports.
+        if matches!(case, "major" | "extension" | "port") {
             assert!(!run.calls.contains("cargo "), "{case}: {}", run.calls);
         }
         left_nothing(case, &run, cached);

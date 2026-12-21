@@ -246,10 +246,10 @@ starts the pinned Temporal server on a PostgreSQL cluster of its own, runs every
 address. What the runtime trusts on its host stands in [docs/TRUST.md](docs/TRUST.md). It ends at
 status 0 where every step passed, and above status 0 with the failed step named. With the pins
 and ahead of the three checks and of every build, it checks the toolchain's version, the programs
-of the last three of the prerequisites below, the PostgreSQL major and `btree_gin`, so a missing
-one is named first. With the word `stack` it runs none of the three plain checks and no test, and
-serves the stack of the example above until a HUP, an INT or a TERM. The three plain checks run
-alone with no stack:
+of the last three of the prerequisites below, the PostgreSQL major and `btree_gin`, and that its
+ports are free, so a missing one or a taken port is named first. With the word `stack` it runs
+none of the three plain checks and no test, and serves the stack of the example above until a
+HUP, an INT or a TERM. The three plain checks run alone with no stack:
 
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
