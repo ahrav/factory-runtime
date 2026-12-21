@@ -320,12 +320,14 @@ impl Standing {
 }
 
 /// How the server holds the update of the request's id: open, with where its result stands or
-/// will stand, or how it ended; `None` where the server holds none or gives no answer.
+/// will stand, or how it ended; `held` returns `None` when `describe` fails or times out after
+/// `REPLY_MARGIN`.
 async fn held(client: &Client, request: &Request) -> Option<String> {
     let handle = client.get_workflow_handle::<DashboardUpdate>(request.id());
-    let described = handle
-        .describe(WorkflowDescribeOptions::default())
+    let described = handle.describe(WorkflowDescribeOptions::default());
+    let described = tokio::time::timeout(REPLY_MARGIN, described)
         .await
+        .ok()?
         .ok()?;
     let standing = stands(request);
     Some(match described.status() {
