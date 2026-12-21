@@ -4,6 +4,18 @@ An entry is a heading with its date (UTC) and its subject, then `Decision`,
 `Reason` and `What would change it`; entries stand oldest first; a later entry
 that changes an earlier one names it, and the earlier one stays as written.
 
+A pull request does not append its entry here; it adds it as a file of its
+own under `docs/decisions/`, named by its issue's number and a short subject
+(`<number>-<subject>.md`), with the heading the entry will carry and its
+three parts. Behind the pull request's landing a change on `main` that does
+nothing else appends the entry here, byte for byte behind one empty line, in
+the order of landing, and removes the file. On `main`, each file under
+`docs/decisions/` is a landed pull request's entry awaiting its append; a
+reader reads them behind the last entry here in the order their pull requests
+entered `main`. On a pull request's branch, the file it adds is the entry it
+proposes and binds nothing until it lands. An entry of a file is bound
+by everything that binds an entry here.
+
 In these records "the owner" and "the project's maintainers" are the people
 who hold the repository, never an agent run.
 
