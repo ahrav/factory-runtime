@@ -467,7 +467,8 @@ impl Record {
     /// (D1), with a line's end behind it. A field that holds nothing is left out. The text is a
     /// function of the record alone, so two read-outs of one record are equal byte for byte.
     pub fn read_out(&self) -> String {
-        let verified = self.actions.iter().rev().find(|a| a.kind == "verify");
+        let read = |a: &&Action| a.kind == "verify" && a.revision.is_some();
+        let verified = self.actions.iter().rev().find(read);
         let out = ReadOut {
             version: VERSION,
             request: self.request.file(),

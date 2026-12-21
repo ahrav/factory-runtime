@@ -1104,9 +1104,10 @@ fn read_out_holds(out: &Value, open: &[Open], rules: &Rules) -> Result<(), &'sta
     if out.get("open").cloned().unwrap_or_else(|| json!([])) != Value::Array(named) {
         return Err("open is not what the second function names, with the file each writes");
     }
-    let verified = rules.actions.iter().rev().find(|e| e.kind == "verify");
+    let read = |e: &&Entry| e.kind == "verify" && e.revision.is_some();
+    let verified = rules.actions.iter().rev().find(read);
     if out["target_revision"] != json!(verified.and_then(|e| e.revision.as_deref())) {
-        return Err("target_revision is not the revision of the latest read");
+        return Err("target_revision is not the revision the latest read recorded");
     }
     let result = match (&rules.ended, rules.replied) {
         (Some(ended), Some(true)) => {
@@ -2130,6 +2131,9 @@ fn the_effect_of_each_end_that_no_stack_case_forces() {
         let again = record::transition(failed.clone(), &verified(2, read_again), at(2));
         assert_eq!(record::open(&again)[1..], [read(3)]);
     }
+    // The read-out keeps the revision a read recorded while a later read is open (W3).
+    let again = record::transition(failed.clone(), &verified(2, reads()[1].clone()), at(2));
+    assert_eq!(read_out(&again)["target_revision"], "revision-passed");
     let absent = record::transition(failed, &verified(2, reads()[2].clone()), at(2));
     let further = Open::Apply {
         number: 3,
