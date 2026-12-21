@@ -842,11 +842,12 @@ mod tests {
         assert!(behind.iter().any(|state| state["f"] == Some(Vec::new())));
     }
 
-    /// Three open names give every subset of them, the ends, each alone and each pair; two open
-    /// contents give each of them whole or as synced; and a name in a directory that is itself
-    /// open stands in the least end with it, with that directory. Worked by hand. Rejects an
-    /// enumeration of the four ends alone, one without the most end without a change or without
-    /// the states of a content, and a least end without the directories on a name's path.
+    /// Three open names give every subset of them, the ends, each alone and each pair; three
+    /// open contents beside one open name give the ten states worked by hand below; and a name
+    /// in a directory that is itself open stands in the least end with it, with that directory.
+    /// Rejects an enumeration of the four ends alone, one without the most end without a change,
+    /// without either state of a content or with a content's synced state on the least end of
+    /// the names, and a least end without the directories on a name's path.
     #[test]
     fn a_crash_points_states_are_its_ends_and_one_choice_away_from_them() {
         let names = Hand::new(ROOT).make("a").make("b").make("c");
@@ -865,15 +866,34 @@ mod tests {
             .write("a", "1")
             .make("b")
             .write("b", "2");
-        let after = tree_of(&[("a", Some("1")), ("b", Some("2"))]);
-        let states: BTreeSet<Tree> = states_at(&contents.sync(""), &after, None)
+        let contents = contents.make("c").write("c", "3").sync("").make("n");
+        // Each file whole (1) or as synced (0), with the open name `n` or without it.
+        let state = |whole: [u8; 3], named: bool| {
+            let text = |i: usize, bytes: &'static str| if whole[i] == 1 { bytes } else { "" };
+            let mut files = vec![
+                ("a", Some(text(0, "1"))),
+                ("b", Some(text(1, "2"))),
+                ("c", Some(text(2, "3"))),
+            ];
+            files.extend(named.then_some(("n", Some(""))));
+            tree_of(&files)
+        };
+        let states: BTreeSet<Tree> = states_at(&contents, &state([1, 1, 1], true), None)
             .into_iter()
             .collect();
+        // The four ends; the least end with `n` and the most end without it; for each file, the
+        // least end with it whole and the most end with it as synced.
         let expected = BTreeSet::from([
-            tree_of(&[("a", Some("")), ("b", Some(""))]),
-            tree_of(&[("a", Some("1")), ("b", Some(""))]),
-            tree_of(&[("a", Some("")), ("b", Some("2"))]),
-            after,
+            state([0, 0, 0], false),
+            state([1, 1, 1], false),
+            state([0, 0, 0], true),
+            state([1, 1, 1], true),
+            state([1, 0, 0], false),
+            state([0, 1, 0], false),
+            state([0, 0, 1], false),
+            state([0, 1, 1], true),
+            state([1, 0, 1], true),
+            state([1, 1, 0], true),
         ]);
         assert_eq!(states, expected);
         let under = Hand::new(ROOT).mkdir("d").make("d/f").make("g").make("h");
