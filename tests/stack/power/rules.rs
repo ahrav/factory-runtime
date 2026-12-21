@@ -232,9 +232,9 @@ pub fn report(replay: &Replay, judged: &Judged) -> String {
     text
 }
 
-/// For `whole`, `evidence` and `published`, a record written by hand that breaks the rule and
-/// one that holds it, with the crash point of each first broken state worked by hand. Rejects a
-/// rule that no state can break.
+/// For each of the four rules, a record written by hand that breaks the rule and one that holds
+/// it, with the crash point of each first broken state worked by hand. Rejects a rule that no
+/// state can break.
 mod tests {
     use super::super::states::{tree_of, Hand};
     use super::*;
@@ -342,6 +342,44 @@ mod tests {
             (hand.sync(""), tree_of(&[("result.json", Some(&*result))]))
         };
         assert_eq!(broken(outside), BTreeMap::from([("evidence", 4)]));
+    }
+
+    /// A result that reads `completed` over a dashboard whose line was written and never synced
+    /// breaks `target` behind the result's link, op 13: the shipped verifier, run on the laid
+    /// state, reads a dashboard without the line. With the dashboard synced ahead of the result,
+    /// no rule breaks. The evidence is durable in both, so `evidence` holds. Rejects a `target`
+    /// that always holds.
+    #[test]
+    fn target_breaks_where_a_completed_result_stands_over_an_unsynced_dashboard() {
+        let written = |synced: bool| {
+            move |root: &str| {
+                let dashboard = "dashboard/dashboard.md";
+                let line = format!("- {} (request rules)\n", crate::CHANGE);
+                let result = format!(
+                    "{{\"version\": 0, \"id\": \"rules\", \"outcome\": \"completed\", \
+                     \"answered_by\": \"ada\", \"evidence\": \"{root}/evidence.md\", \
+                     \"live_adoption\": \"pending\"}}\n"
+                );
+                let hand = Hand::new(root).mkdir("dashboard").make(dashboard);
+                let hand = hand.sync("dashboard").sync("").make("evidence.md");
+                let hand = hand
+                    .write("evidence.md", "# Evidence\n")
+                    .sync("evidence.md");
+                let hand = hand.sync("").write(dashboard, &line);
+                let hand = if synced { hand.sync(dashboard) } else { hand };
+                let hand = hand.publish(STAGING, "result.json", &result, true);
+                let files = [
+                    ("dashboard", None),
+                    (dashboard, Some(&*line)),
+                    ("evidence.md", Some("# Evidence\n")),
+                    ("result.json", Some(&*result)),
+                ];
+                (hand.sync(""), tree_of(&files))
+            }
+        };
+        // mkdir, make, sync, sync, make, write, sync, sync, write, make, write, sync, link.
+        assert_eq!(broken(written(false)), BTreeMap::from([("target", 13)]));
+        assert!(broken(written(true)).is_empty());
     }
 
     /// A result failed at its verification that names the evidence at `evidence`.
