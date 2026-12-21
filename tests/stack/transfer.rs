@@ -523,6 +523,58 @@ async fn one_task_with_a_transfer_that_expects_the_handoffs_version() {
     assert_eq!(versions(&out), owned(&moved));
 }
 
+/// Group 6 beside the handoff, with no worker until the duty's deadline has passed: the first
+/// workflow task holds the handoff to `lin` and a transfer that expects version 2, so the duty
+/// stands at version 3 with `kai`, the task schedules the install of version 3 alone, and `kai`'s
+/// answer completes the update. Rejects a first task that also schedules the install its
+/// acceptance names, of version 2, which the record no longer names (panel finding C4).
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_first_task_behind_the_handoff_installs_the_records_version_alone() {
+    let id = "first-task-behind-handoff";
+    let mut case = Case::without_worker(Some(&request(id, 2, 40)), None).await;
+    let (duty, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    case.sleep_behind_start(id, duty + Duration::from_secs(1), until)
+        .await;
+    let mut kai = case.transfer(id, "kai", 2);
+    tokio::time::sleep(AHEAD).await;
+    case.start_worker();
+    let status = kai.wait(until).await;
+    assert!(
+        status.success(),
+        "transfer ended with {status}: {}",
+        case.said("kai")
+    );
+    assert!(case.said("kai").contains("version 3, held by kai"));
+    case.instruction(id, "kai", until).await;
+    case.answer_as(id, "kai", 3, until).await;
+    let status = request.wait(until).await;
+    assert!(status.success(), "request ended with {status}");
+
+    let events = case.history(id).await;
+    let accepted = (events.iter())
+        .position(|e| e.event_type() == EventType::WorkflowExecutionUpdateAccepted)
+        .expect("the transfer's acceptance");
+    if events[..accepted].iter().filter(|e| completed(e)).count() != 1 {
+        eprintln!("{id}: the history does not show the transfer in the first task");
+        return;
+    }
+    let installs: Vec<u64> = (events.iter())
+        .filter_map(|e| match &e.attributes {
+            Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled))
+                if scheduled.activity_type.as_ref()?.name.contains("install") =>
+            {
+                let input = scheduled.input.as_ref()?.payloads.first()?;
+                serde_json::from_slice::<Value>(&input.data).ok()?["version"].as_u64()
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(installs, [3], "the versions of the scheduled installs");
+}
+
 /// Group 6, a transfer behind the handoff, then no answer: the transfer that expects version 2
 /// hands the duty to its name under version 3, with its instruction, and the update fails at its
 /// assignment at the request's deadline counted from the acceptance. Rejects a transfer that
