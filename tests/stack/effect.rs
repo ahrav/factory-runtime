@@ -339,12 +339,13 @@ async fn an_application_past_the_heartbeat_timeout_completes_while_it_heartbeats
     assert_eq!(entries(&closed), ran, "{closed}");
 }
 
-/// The verification's one made delay: the case's verifier waits this long on its first run,
-/// so a transfer reaches the update while it runs.
-const VERIFYING: Duration = Duration::from_secs(3);
+/// The most whole seconds the case's verifier waits on its first run for the case's release, so
+/// a case that fails ends.
+const RELEASE_WITHIN: u64 = 20;
 
 /// A transfer taken while the verifier runs: the owner's application completes, the first read
-/// waits [`VERIFYING`], and meanwhile `transfer` moves the duty to `kai`. That read's entry ends
+/// marks its start and waits for the case's release, and meanwhile `transfer` moves the duty to
+/// `kai`, behind whose success the case releases the read. That read's entry ends
 /// `unknown`; behind the install of version 2 the target is read again under version 2, and
 /// the update completes in the owner's name with the change once, with no second answer and no
 /// second application. Rejects a transfer that sends a completed change back to the assignment,
@@ -358,8 +359,7 @@ async fn a_transfer_while_the_verifier_runs_reads_again_with_no_second_applicati
     let id = "transfer-over-verification";
     let mut case = Case::without_worker(Some(&request(id, 20, 30)), None).await;
     fs::rename(case.path("verify.sh"), case.path("shipped-verify.sh")).expect("keep the verifier");
-    let wait = VERIFYING.as_secs();
-    let waiting = format!("#!/bin/sh\n[ -e waited ] || {{ : >waited; sleep {wait}; }}\nexec sh shipped-verify.sh \"$@\"\n");
+    let waiting = format!("#!/bin/sh\n[ -e verifying ] || {{ : >verifying; n=0; while [ ! -e released ] && [ $n -lt {RELEASE_WITHIN} ]; do sleep 1; n=$((n + 1)); done; }}\nexec sh shipped-verify.sh \"$@\"\n");
     case.dir.write("verify.sh", &waiting);
     case.start_worker();
     let (_, deadline) = case.deadlines();
@@ -369,14 +369,14 @@ async fn a_transfer_while_the_verifier_runs_reads_again_with_no_second_applicati
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
     assert!(case.answer(id, "ada", until).await.success());
-    case.wait_for(&format!("runs/{id}/verify/attempt-1/instruction.md"), until)
-        .await;
+    case.wait_for("verifying", until).await;
     let status = case.transfer(id, "kai", 1).wait(until).await;
     assert!(
         status.success(),
         "transfer ended with {status}: {}",
         case.said("kai")
     );
+    case.dir.write("released", "");
     let status = request.wait(until).await;
 
     assert!(status.success(), "request ended with {status}");
