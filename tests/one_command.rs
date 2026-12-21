@@ -91,6 +91,12 @@ case "$name $*" in
     case $STAND_IN_CASE in
     test) exit 101 ;;
     interrupt) sleep 600 & wait ;;
+    testdir-ignored)
+        # An ignored test lays a directory in its TMPDIR and waits until the TERM ends it.
+        mkdir "$TMPDIR/a-test-s-directory" &&
+            echo "an ignored test's directory" >>"$STAND_IN_WORLD/calls"
+        sleep 600 & wait
+        ;;
     orphan-term | orphan-101)
         # A child that ignores TERM outlives this process, which the TERM or its own end at 101
         # ends. The child marks its start once it ignores TERM.
@@ -946,9 +952,9 @@ fn a_term_between_mktemp_s_entry_and_its_name_leaves_no_entry() {
     ends_by_term("mktemp-partial", None, 0);
 }
 
-/// The stand-in of the plain `cargo test` lays a directory in its TMPDIR and waits, and the test
-/// sends the command a TERM.
+/// Both test stand-ins leave a directory in their assigned `TMPDIR` to exercise cleanup on `TERM`.
 #[test]
 fn a_test_s_directory_goes_with_the_cleanup_behind_an_interrupt() {
     ends_by_term("testdir", Some("a test's directory"), 1);
+    ends_by_term("testdir-ignored", Some("an ignored test's directory"), 1);
 }
