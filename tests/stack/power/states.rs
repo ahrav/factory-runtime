@@ -203,16 +203,24 @@ fn strings(arg: &str) -> Vec<u8> {
         .collect()
 }
 
-/// The path that `-y` shows for an fd, as in `3</a/b>` or `AT_FDCWD</a>`.
+/// The path that `-y` shows for an fd, as in `3</a/b>` or `AT_FDCWD</a>`, also where the mark
+/// `(deleted)` of a file whose name was removed stands behind it.
 fn fd_path(arg: &str) -> Option<String> {
     let (_, path) = arg.split_once('<')?;
+    let path = path.strip_suffix("(deleted)").unwrap_or(path);
     String::from_utf8(unescape(path.strip_suffix('>')?)).ok()
 }
 
 /// The path of the string argument `path`, read against the directory of `dirfd` where it is
-/// relative; `None` for a relative path with no directory shown.
+/// relative; `None` for a relative path with no directory shown, and for a string that is no
+/// UTF-8 text.
 fn at(dirfd: &str, path: &str) -> Option<String> {
-    let path = String::from_utf8(strings(path)).ok()?;
+    against(dirfd, String::from_utf8(strings(path)).ok()?)
+}
+
+/// `path`, read against the directory of `dirfd` where it is relative; `None` where that shows
+/// no directory.
+fn against(dirfd: &str, path: String) -> Option<String> {
     if path.starts_with('/') {
         return Some(path);
     }
@@ -272,6 +280,10 @@ fn op(call: &Call, root: &str) -> Result<Option<Op>, String> {
     let rel: Vec<Option<String>> = paths.iter().flatten().map(|p| inside(root, p)).collect();
     if rel.iter().all(Option::is_none) {
         return Ok(None);
+    }
+    let gone = |arg: &String| arg.ends_with(">(deleted)");
+    if call.args.iter().chain([&call.ret]).any(gone) {
+        return Err(format!("a call {name} through a name that was removed"));
     }
     let Some(mut rel) = rel.into_iter().collect::<Option<Vec<String>>>() else {
         return Err(format!(
@@ -334,21 +346,23 @@ fn copy(call: &Call, to: &str, root: &str) -> Result<Option<Op>, String> {
 /// Refuses a call that the replay does not know where an fd or a path it names lies in the
 /// update's directory, or where it names a relative path with no directory shown, which reads
 /// against the working directory: the worker's is the update's directory. An `AT_FDCWD` alone
-/// does not count, since it is that directory, and a string that is no UTF-8 text is no path.
+/// does not count, since it is that directory. An fd whose shown path it cannot read is refused
+/// as well, and a string that is no UTF-8 text is placed by its bytes as far as they are text.
 fn unknown(call: &Call, root: &str) -> Result<Option<Op>, String> {
     let touches = call.args.iter().enumerate().any(|(i, arg)| {
         let path = match arg.as_bytes().first() {
-            Some(b'"') => match String::from_utf8(strings(arg)) {
-                Ok(text) => match at(i.checked_sub(1).map_or("", |i| &call.args[i]), arg) {
+            Some(b'"') => {
+                let text = String::from_utf8_lossy(&strings(arg)).into_owned();
+                let named = !text.is_empty();
+                match against(i.checked_sub(1).map_or("", |i| &call.args[i]), text) {
                     Some(path) => path,
-                    None => return !text.is_empty(),
-                },
-                Err(_) => return false,
-            },
+                    None => return named,
+                }
+            }
             _ if arg.starts_with("AT_FDCWD") => return false,
             _ => match fd_path(arg) {
                 Some(path) => path,
-                None => return false,
+                None => return arg.contains('<'),
             },
         };
         inside(root, &path).is_some()
@@ -1069,5 +1083,19 @@ mod tests {
         assert!(refusal(&cut, &f, &[]).contains("line 1: a call writev whose bytes"));
         let short = "1 write(3</u/f>, \"\\x61\\x62\", 2) = 1\n";
         assert_eq!(refusal(short, &f, &[("f", Some("a"))]), "replayed");
+        // A file whose name was removed, which the tracer marks behind its fd's path: outside it
+        // is no op; in the directory a known call through it is refused, where its former name
+        // would place it, and so is an unknown one. An fd's path and a path that are no text are
+        // no proof that a call lies outside.
+        let outside = "1 write(4</v/x>(deleted), \"\\x61\", 1) = 1\n";
+        assert_eq!(refusal(outside, &[], &[]), "replayed");
+        let through = "1 write(4</u/f>(deleted), \"\\x61\", 1) = 1\n";
+        assert!(refusal(through, &f, &[("f", Some("a"))]).contains("was removed"));
+        let cut = "1 ftruncate(4</u/f>(deleted), 0) = 0\n";
+        assert!(refusal(cut, &f, &f).contains("does not know"));
+        let unread = "1 ftruncate(4<\\xff>, 0) = 0\n";
+        assert!(refusal(unread, &[], &[]).contains("does not know"));
+        let bytes = "1 mknodat(AT_FDCWD</u>, \"\\xff\", S_IFREG|0644) = 0\n";
+        assert!(refusal(bytes, &[], &[]).contains("does not know"));
     }
 }
