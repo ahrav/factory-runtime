@@ -90,6 +90,12 @@ case "$name $*" in
     [ "$STAND_IN_CASE" != platform ] || kill -TERM "$PPID"
     PATH=${PATH#*:} exec uname "$@"
     ;;
+"git "*)
+    # The world names another repository by GIT_DIR and GIT_WORK_TREE, as a git hook's caller has
+    # them; the call records each of them that reaches git.
+    [ -z "${GIT_DIR+set}${GIT_WORK_TREE+set}" ] ||
+        echo "git reads GIT_DIR=${GIT_DIR-} GIT_WORK_TREE=${GIT_WORK_TREE-}" >>"$STAND_IN_WORLD/calls"
+    ;;
 esac
 "#;
 
@@ -295,6 +301,8 @@ impl World {
             .env("TMPDIR", &self.tmp)
             .env("FACTORY_RUNTIME_CACHE", self.dir.join("cache"))
             .env("FACTORY_RUNTIME_PORT_BASE", self.base.to_string())
+            .env("GIT_DIR", self.dir.join("other/.git"))
+            .env("GIT_WORK_TREE", self.dir.join("other"))
             .env(
                 "FACTORY_RUNTIME_REPLAY_BASE",
                 if case == "replay-base" { "HEAD" } else { "" },
@@ -491,6 +499,9 @@ fn a_passing_run_ends_at_0_with_the_ignored_tests_run_and_leaves_nothing() {
         run.output
     );
     assert!(!run.calls.contains("cargo build"), "{}", run.calls);
+    // check.sh clears the caller's GIT_DIR and GIT_WORK_TREE ahead of its git calls.
+    assert!(run.calls.contains("git rev-parse"), "{}", run.calls);
+    assert!(!run.calls.contains("git reads"), "{}", run.calls);
     left_nothing("pass", &run, 1);
 }
 
