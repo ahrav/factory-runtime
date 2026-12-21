@@ -9,13 +9,14 @@
 //! fault of the release: an applier that reads the stated items alone fails where the other
 //! instruction reaches it.
 
+mod common;
+
 use factory_runtime::update::{applier_instruction, install_instruction, Request};
 use std::fs;
-use std::path::Path;
 
-/// A file of the tree, by its path from the top directory.
+/// A file of the tree under test, by its path from the top directory.
 fn tree(path: &str) -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(path)
+    common::tree().join(path)
 }
 
 /// Each instruction that the contract's document states: a run of lines indented by four
