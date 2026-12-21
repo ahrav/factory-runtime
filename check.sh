@@ -6,7 +6,7 @@
 set -euo pipefail
 # Job control would make setsid fork and exit 0, so run would wait on that launcher, not the step.
 set +o monitor
-unset "${!STACK_@}" "${!PG@}" "${!SQL_@}" "${!TEMPORAL_@}"
+unset "${!STACK_@}" "${!PG@}" "${!SQL_@}" "${!TEMPORAL_@}" FACTORY_RUNTIME_REPLAY_PROGRAM
 
 # The pins. docs/VERSIONS.md names each one; the toolchain's pin is in rust-toolchain.toml and the
 # SDK's in Cargo.lock.
@@ -306,7 +306,63 @@ fi
 run tar -xzf "$copy" -C "$scratch" temporal-server temporal-sql-tool
 rm -f -- "$copy"
 
-# 6. A scratch directory, and in it a cluster with a user and a password made for the run.
+# 6. The earlier build, for the two-build runs (docs/VERIFICATION.md, "Replay across two
+# builds"): the commit that FACTORY_RUNTIME_REPLAY_BASE names, else the first parent of HEAD,
+# built by the pinned toolchain in one directory of the cache, with a copy of its program in the
+# scratch directory for the ignored tests. Where the variable is unset and no first parent stands
+# in a repository whose top level is the tree, one line says that the two-build runs did not run.
+earlier=
+if [ -n "${FACTORY_RUNTIME_REPLAY_BASE:-}" ]; then
+    command -v git >/dev/null || fail "FACTORY_RUNTIME_REPLAY_BASE is set, and git is not on the PATH"
+    top=$(git rev-parse --show-toplevel 2>/dev/null) && [ "$top" -ef "$repo" ] ||
+        fail "FACTORY_RUNTIME_REPLAY_BASE is set, and the tree is the top level of no repository"
+    earlier=$(git rev-parse --verify -q "$FACTORY_RUNTIME_REPLAY_BASE^{commit}") ||
+        fail "FACTORY_RUNTIME_REPLAY_BASE names no commit: $FACTORY_RUNTIME_REPLAY_BASE"
+elif ! command -v git >/dev/null; then
+    step "the two-build runs did not run: git is not on the PATH"
+elif ! top=$(git rev-parse --show-toplevel 2>/dev/null) || [ ! "$top" -ef "$repo" ]; then
+    step "the two-build runs did not run: the tree is the top level of no repository"
+elif ! earlier=$(git rev-parse --verify -q 'HEAD^1^{commit}'); then
+    step "the two-build runs did not run: HEAD has no first parent in this clone"
+fi
+if [ -n "$earlier" ]; then
+    command -v flock >/dev/null || fail "the program flock is not on the PATH"
+    replay=$CACHE/replay
+    step "the earlier build of $earlier"
+    mkdir -p -- "$replay"
+    # The lock covers the lay, the build and the copy, so that no other command's stage changes
+    # the directory between them.
+    exec {lock}>>"$replay/lock"
+    run flock "$lock"
+    built_at=$(now)
+    if [ "$(cat -- "$replay/id" 2>/dev/null)" = "$earlier" ]; then
+        step "the earlier build of $earlier is kept"
+    else
+        # The id goes first and comes last, so it names a commit only beside a build of that
+        # commit's tree that ended whole. The package's own artifacts go too: a tree laid from a
+        # commit keeps the commit's times, which can be older than another commit's artifacts,
+        # and cargo would keep those. A crate that the package gains by a local path joins the
+        # package's own in the clean below.
+        rm -f -- "$replay/id"
+        rm -rf -- "$replay/tree"
+        rm -f -- "$replay/target/debug/factory-runtime"
+        run cargo clean --locked --manifest-path "$repo/Cargo.toml" --target-dir "$replay/target" \
+            --package factory-runtime
+        mkdir -- "$replay/tree"
+        run git archive --format=tar --output="$replay/tree.tar" "$earlier"
+        run tar -xf "$replay/tree.tar" -C "$replay/tree"
+        rm -f -- "$replay/tree.tar"
+        run cargo build --locked --manifest-path "$replay/tree/Cargo.toml" \
+            --target-dir "$replay/target" --bin factory-runtime ||
+            fail "the earlier build of $earlier failed: its program factory-runtime was not built"
+        printf '%s\n' "$earlier" >"$replay/id"
+        step "the earlier build of $earlier took $(($(now) - built_at))s"
+    fi
+    cp -- "$replay/target/debug/factory-runtime" "$scratch/earlier-factory-runtime"
+    exec {lock}>&-
+fi
+
+# 7. A scratch directory, and in it a cluster with a user and a password made for the run.
 # Shell tracing would print the password in the lines below.
 set +o xtrace
 STACK_POSTGRES_USER=check
@@ -323,7 +379,7 @@ cluster=$(cd "$scratch/cluster" && pwd -P)
 run pg_ctl -D "$cluster" -l "$scratch/cluster.log" -w -t 60 start >/dev/null ||
     fail_log $? "$scratch/cluster.log" "the cluster did not start"
 
-# 7. The schema of each store, by the archive's own tool. The databases' names are those that
+# 8. The schema of each store, by the archive's own tool. The databases' names are those that
 # stack/temporal.yaml names.
 step "the schema"
 schema() {
@@ -339,7 +395,7 @@ schema() {
 schema temporal postgresql/v12/temporal
 schema temporal_visibility postgresql/v12/visibility
 
-# 8. The server, on stack/temporal.yaml, which takes every port, the user and the password from
+# 9. The server, on stack/temporal.yaml, which takes every port, the user and the password from
 # the environment, so the password stands in no file. LOCALHOST_IP holds the listeners that
 # bindOnLocalHost places to the loopback address, whatever the caller's environment sets.
 step "the server"
@@ -382,8 +438,10 @@ until server_listens "$STACK_FRONTEND_PORT" && frontend_serves; do
     sleep 0.5
 done
 
-# 9. Every test marked #[ignore], on the stack.
+# 10. Every test marked #[ignore], on the stack, with the earlier build's program where one was
+# built.
 step "the ignored tests on 127.0.0.1:$STACK_FRONTEND_PORT, namespace $NAMESPACE"
+[ -z "$earlier" ] || export FACTORY_RUNTIME_REPLAY_PROGRAM=$scratch/earlier-factory-runtime
 TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE \
     run cargo test --workspace --all-features --locked -- --ignored --show-output ||
     fail_log $? "$scratch/server.log" "the ignored tests failed"

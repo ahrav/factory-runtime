@@ -292,6 +292,10 @@ impl World {
             .env("TMPDIR", &self.tmp)
             .env("FACTORY_RUNTIME_CACHE", self.dir.join("cache"))
             .env("FACTORY_RUNTIME_PORT_BASE", self.base.to_string())
+            .env(
+                "FACTORY_RUNTIME_REPLAY_BASE",
+                if case == "base" { "HEAD" } else { "" },
+            )
             .env("STAND_IN_WORLD", &self.dir)
             .env("STAND_IN_CASE", case)
             .env("STAND_IN_MAJOR", if case == "major" { "16" } else { "17" })
@@ -469,6 +473,20 @@ fn a_passing_run_ends_at_0_with_the_ignored_tests_run_and_leaves_nothing() {
         run.base + 1
     );
     assert!(run.calls.contains(&tests), "{}", run.calls);
+    // The world's tree is the top level of no repository, so the two-build runs are passed over
+    // in one line, and no earlier build starts.
+    let over: Vec<_> = run
+        .output
+        .lines()
+        .filter(|l| l.contains("two-build"))
+        .collect();
+    assert_eq!(
+        over,
+        ["check.sh: the two-build runs did not run: the tree is the top level of no repository"],
+        "{}",
+        run.output
+    );
+    assert!(!run.calls.contains("cargo build"), "{}", run.calls);
     left_nothing("pass", &run, 1);
 }
 
@@ -498,6 +516,7 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("port", 1, "the port PORT is taken", false, 1),
         ("fetched", 1, "is not at its pinned sha256", false, 0),
         ("archive", 1, "is not at its pinned sha256; it is removed", false, 0),
+        ("base", 1, "FACTORY_RUNTIME_REPLAY_BASE is set, and the tree is the top level of no repository", false, 1),
     ];
     for (case, status, line, started, cached) in cases {
         let run = run(case, false);
