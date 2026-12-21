@@ -483,27 +483,27 @@ impl Driver {
             example,
             clocks: Some(Clocks::watch(clocks)),
         };
-        for script in ["apply.sh", "verify.sh"] {
-            let copied = fs::copy(driver.example.join(script), driver.work.0.join(script));
-            copied.map_err(|e| Fault(format!("the example's {script} was not copied: {e}")))?;
-        }
+        let copy = driver.work.0.join(EXAMPLE);
+        copy_example(&driver.example, &copy)
+            .map_err(|e| Fault(format!("the example's directory was not copied: {e}")))?;
         driver.start_worker()?;
         Ok(driver)
     }
 
-    /// Starts a worker of the run's namespace in the run's directory, on the copies of the
-    /// example's scripts there, so no path with a blank reaches its commands, which it splits at
-    /// blank space. Its errors reach the command's error stream; its output goes nowhere, since
-    /// the run's line is the run's output.
+    /// Starts a worker of the run's namespace in the run's directory, on the copy of the
+    /// example's directory there, by the scripts' paths `example/apply.sh` and
+    /// `example/verify.sh`: no path with a blank reaches its commands, which it splits at blank
+    /// space, and a script finds the files beside it by its own path. Its errors reach the
+    /// command's error stream; its output goes nowhere, since the run's line is the run's output.
     fn start_worker(&mut self) -> Result<(), Fault> {
         let mut command = Command::new(env!("CARGO_BIN_EXE_factory-runtime"));
         command
             .args([
                 "worker",
                 "--apply",
-                "sh apply.sh",
+                "sh example/apply.sh",
                 "--verify",
-                "sh verify.sh",
+                "sh example/verify.sh",
             ])
             .current_dir(&self.work.0)
             .env("TEMPORAL_NAMESPACE", &self.namespace)
@@ -705,6 +705,32 @@ impl Driver {
             .map(|k| self.prepare(&format!("u-{k}"), 0, after))
             .collect()
     }
+}
+
+/// The name of the copy of the example's directory in the run's directory, which no update's
+/// directory takes.
+const EXAMPLE: &str = "example";
+
+/// Copies the example's directory `from` whole to the new directory `to`: each directory, each
+/// file with its mode, and each symbolic link as the link it is; any other entry is a fault.
+pub fn copy_example(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let (path, into) = (entry.path(), to.join(entry.file_name()));
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_example(&path, &into)?;
+        } else if kind.is_file() {
+            fs::copy(&path, &into)?;
+        } else if kind.is_symlink() {
+            std::os::unix::fs::symlink(fs::read_link(&path)?, &into)?;
+        } else {
+            let what = format!("{} is no file, directory or link", path.display());
+            return Err(std::io::Error::other(what));
+        }
+    }
+    Ok(())
 }
 
 /// The request of the update `id` from the example's request text: the id set, both deadlines

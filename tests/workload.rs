@@ -555,6 +555,38 @@ fn an_answer_that_did_not_go_is_a_fault_and_one_to_a_closed_workflow_is_none() {
     assert_eq!(drive::answer_failed("u-1", "ada", &Ok(())), None);
 }
 
+/// The run's worker runs on a copy of the example's whole directory, so a script finds what
+/// stands beside it: an applier that loads a helper by its own path, from a directory below it,
+/// and reads a file by a link beside it, runs from the run's directory by the path
+/// `example/apply.sh`, as the worker calls it, and prints the helper's word and the file's.
+/// Rejects a copy of the two entry scripts alone, under which the helper is not found.
+#[test]
+fn the_worker_runs_on_a_copy_of_the_examples_whole_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let (example, run) = (TempDir::new(), TempDir::new());
+    let apply = "#!/bin/sh\nset -eu\nhere=$(dirname \"$0\")\n. \"$here/lib/helper.sh\"\n\
+                 printf '%s %s\\n' \"$(word)\" \"$(cat \"$here/data\")\"\n";
+    let path = example.write("apply.sh", apply);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("its mode");
+    example.write("verify.sh", "#!/bin/sh\nexit 0\n");
+    fs::create_dir(example.path().join("lib")).expect("a directory of the example");
+    example.write("lib/helper.sh", "word() { echo helped; }\n");
+    example.write("data.txt", "read\n");
+    std::os::unix::fs::symlink("data.txt", example.path().join("data")).expect("a link");
+    let copy = run.path().join("example");
+    drive::copy_example(example.path(), &copy).expect("the copy");
+    let mode = fs::metadata(copy.join("apply.sh")).expect("the copy's applier");
+    assert_eq!(mode.permissions().mode() & 0o777, 0o755);
+    let ran = std::process::Command::new("sh")
+        .arg("example/apply.sh")
+        .current_dir(run.path())
+        .output()
+        .expect("the applier runs");
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success(), "{said}");
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "helped read\n");
+}
+
 /// A `failed` result written at or behind its request's deadline is `timed out`, one written
 /// ahead of it `failed`, and a `completed` one is `completed` whenever it was written.
 #[test]
