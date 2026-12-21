@@ -98,6 +98,12 @@ pub(crate) mod recorder {
 
     thread_local! {
         static RECORDER: RefCell<Option<Recorder>> = const { RefCell::new(None) };
+        static HOOK: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    /// Runs `hook` once on this thread, at the helper's next call and ahead of its sync.
+    pub(crate) fn at_next_call(hook: impl FnOnce() + 'static) {
+        HOOK.with(|cell| *cell.borrow_mut() = Some(Box::new(hook)));
     }
 
     /// Sets a new recorder for this thread. It fails the call of index `fail`, counted from 0,
@@ -127,6 +133,9 @@ pub(crate) mod recorder {
     /// Notes a call of the helper at `path`, `held` where the caller handed its handle, and
     /// returns the error it is to fail with.
     pub(super) fn note(path: &Path, held: bool) -> Option<io::Error> {
+        if let Some(hook) = HOOK.with(|cell| cell.borrow_mut().take()) {
+            hook();
+        }
         RECORDER.with(|cell| {
             let mut cell = cell.borrow_mut();
             let recorder = cell.as_mut()?;

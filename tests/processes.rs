@@ -6,7 +6,7 @@ mod common;
 use common::{example, TempDir};
 use factory_runtime::update::{
     self, applier_instruction, assignment_instruction, install_instruction, verifier_instruction,
-    Failure, Request, RunError,
+    Failure, Request, RunError, UpdateResult,
 };
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -26,7 +26,7 @@ const LIMIT: Duration = Duration::from_secs(60);
 
 /// The runner's `run` under [`LIMIT`].
 fn run<S: AsRef<OsStr>>(command: &[S], instruction: &str, dir: &Path) -> Result<PathBuf, RunError> {
-    update::run(command, instruction, dir, LIMIT)
+    update::run(command, instruction, dir, LIMIT, (0o600, 0o700))
 }
 
 /// Whether the process `pid` runs. One that has ended and waits for its parent to read its
@@ -156,6 +156,54 @@ fn a_verification_behind_a_passed_one_reads_the_target_again() {
     let failure = failure(verify(&dir, &request));
     assert_eq!(failure.status.code(), Some(1));
     assert_eq!(dashboard(&dir), DASHBOARD);
+}
+
+/// A request whose file its owner keeps at mode 600 leaves its text in no file or directory that
+/// another user of the host reads: the application's attempt directory, its instruction and its
+/// output, and the result, each of which holds the request's id and the first two its change.
+/// The expected bits are the request file's own, set by hand here. Rejects files and directories
+/// made at the caller's umask, which the usual umask 022 makes 644 and 755, as `main` at 090f5b6
+/// makes them; under a umask of 077 that implementation passes as well.
+/// The runner and the writer take the request's modes here, as the activities hand them.
+#[test]
+fn an_owner_only_request_leaves_its_text_in_no_file_another_user_reads() {
+    let (dir, _) = shipped_request();
+    let file = dir.path().join("request.json");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("keep the request");
+    let request = Request::read(&file).expect("the request reads");
+    let stage = request.runs().join("apply");
+    let evidence = update::run(
+        &script(&example("apply.sh")),
+        &applier_instruction(&request, 1),
+        &stage,
+        LIMIT,
+        request.modes(),
+    )
+    .expect("the applier passes");
+    UpdateResult::of(request.id(), Some("ada".into()), Ok(evidence.clone()))
+        .write_as(request.result(), request.modes().0)
+        .expect("the result is written");
+    let attempt = evidence.parent().expect("the attempt's directory");
+    let others = 0o077;
+    let wider: Vec<String> = [
+        dir.path().join("runs"),
+        request.runs(),
+        stage.clone(),
+        attempt.to_path_buf(),
+        attempt.join("instruction.md"),
+        attempt.join("output.log"),
+        request.result().to_path_buf(),
+    ]
+    .iter()
+    .map(|path| (path, fs::metadata(path).expect("the runtime made it")))
+    .filter(|(_, meta)| meta.permissions().mode() & others != 0)
+    .map(|(path, meta)| format!("{:o} {}", meta.permissions().mode() & 0o777, path.display()))
+    .collect();
+    assert!(
+        wider.is_empty(),
+        "the request is 600, and these are wider:\n{}",
+        wider.join("\n")
+    );
 }
 
 #[test]
@@ -1980,6 +2028,7 @@ fn a_command_that_outlives_its_limit_is_stopped_with_its_descendants() {
         "# Hang\n",
         &dir.path().join("stage"),
         limit,
+        (0o600, 0o700),
     );
     let took = began.elapsed();
 
@@ -2015,7 +2064,8 @@ fn a_command_that_outlives_its_limit_is_stopped_with_its_descendants() {
 fn a_stopped_run_names_its_limit() {
     let dir = TempDir::new();
     let limit = Duration::from_millis(100);
-    let stopped = update::run(&words("sleep 3"), "# Hang\n", dir.path(), limit)
+    let modes = (0o600, 0o700);
+    let stopped = update::run(&words("sleep 3"), "# Hang\n", dir.path(), limit, modes)
         .expect_err("the run is stopped");
     assert_eq!(
         stopped.to_string(),
