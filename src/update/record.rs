@@ -351,6 +351,18 @@ impl Record {
         self.versions.last().map_or(AUTHORITY, |v| v.version)
     }
 
+    /// The due moment that bounds the attempts of `action`, an action the record keeps open: the
+    /// duty's deadline for the owner's laying, the request's for the successor's laying, the
+    /// application and the verification. The reply, whose equal retry counts as written, the
+    /// timers and the answer have none.
+    pub fn bound(&self, action: &Open) -> Option<SystemTime> {
+        match action {
+            Open::Lay(name) if name == self.request.owner() => Some(self.due(Deadline::Duty)),
+            Open::Lay(_) | Open::Apply | Open::Verify => Some(self.due(Deadline::Request)),
+            Open::Timer { .. } | Open::Answer | Open::Reply { .. } => None,
+        }
+    }
+
     /// The due moment of `deadline`: the acceptance plus the request's whole seconds.
     fn due(&self, deadline: Deadline) -> SystemTime {
         let seconds = match deadline {

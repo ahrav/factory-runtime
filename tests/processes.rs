@@ -1168,19 +1168,37 @@ fn a_failure_carries_20_long_lines_whole() {
     assert_eq!(lines.last(), Some(&format!("line 40 {zeros}").as_str()));
 }
 
+/// A command that cannot start ends with its reason: one with no word reaches no start and lays
+/// nothing, and a program that does not stand leaves in the attempt's output log one line with
+/// the program and the cause, and no argument. A directory that cannot be made is a system error
+/// ahead of the start. Rejects a run that cannot start read as a refused write, which the
+/// application tries again, and a log that holds no reason (issue 58's line on a command that did
+/// not start).
 #[test]
-fn a_run_that_cannot_start_is_an_io_error() {
+fn a_run_that_cannot_start_keeps_its_reason_in_its_log() {
     let dir = TempDir::new();
     let empty: [&str; 0] = [];
     assert!(matches!(
         run(&empty, "# Nothing\n", dir.path()),
-        Err(RunError::Io(_))
+        Err(RunError::Unstartable(_))
     ));
+    assert_eq!(
+        fs::read_dir(dir.path()).unwrap().count(),
+        0,
+        "a run laid files"
+    );
     let missing = dir.path().join("no-such-program");
-    match run(&[&missing], "# Nothing\n", &dir.path().join("stage")) {
-        Err(RunError::Io(error)) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
-        other => panic!("expected an I/O error, found {other:?}"),
+    let command = [missing.as_os_str(), OsStr::new("--an-argument")];
+    match run(&command, "# Nothing\n", &dir.path().join("stage")) {
+        Err(RunError::Unstartable(error)) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
+        other => panic!("expected a run that cannot start, found {other:?}"),
     }
+    let log = fs::read_to_string(dir.path().join("stage/attempt-1/output.log")).unwrap();
+    let line = format!(
+        "the runner did not start {}: No such file or directory (os error 2)\n",
+        missing.display()
+    );
+    assert_eq!(log, line);
     assert!(matches!(
         run(&["true"], "# Nothing\n", Path::new("")),
         Err(RunError::Io(_))
@@ -1214,6 +1232,32 @@ fn verify_fails_over_a_dashboard_that_is_a_symbolic_link() {
     assert_eq!(verified.status.code(), Some(1));
     let evidence = fs::read_to_string(&verified.evidence).unwrap();
     assert!(evidence.contains("is a symbolic link"), "{evidence}");
+}
+
+/// A dashboard that stands and cannot be read: the verifier writes its evidence and ends at
+/// status 1, a judged no, which the runtime counts, where it ended with no evidence, which the
+/// runtime reads as no judgement and runs again to the request's deadline. Passed over where
+/// the mode binds nothing, as for root.
+#[test]
+fn verify_judges_no_over_a_dashboard_it_cannot_read() {
+    let (dir, request) = shipped_request();
+    let target = dir.path().join("dashboard/dashboard.md");
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&target).is_ok() {
+        eprintln!("the dashboard reads under mode 000 here: case passed over");
+        return;
+    }
+    let verified = failure(verify(&dir, &request));
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(verified.status.code(), Some(1));
+    assert!(
+        verified.evidence_written,
+        "no evidence: {}",
+        verified.output
+    );
+    let evidence = fs::read_to_string(&verified.evidence).unwrap();
+    assert!(evidence.contains("cannot be read"), "{evidence}");
+    assert_eq!(dashboard(&dir), DASHBOARD);
 }
 
 /// A command that runs past the run's limit is stopped with the descendants of its process

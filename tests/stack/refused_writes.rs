@@ -1,0 +1,457 @@
+//! Writes that the file system refuses, as the worker's own user can make it refuse them: a case
+//! takes a mode bit from a directory that the update writes in, ahead of the request or from the
+//! answer on, for some seconds or for good, with no interposed call, no privilege and no made
+//! delay but the refusal's own; and writes that the writer's own rule refuses, where the case
+//! lays an entry at a publication's name behind the request's start. Each case reads what
+//! `request` says beside what the update left. The first increment's cases refuse no write: they
+//! pass an application that ends for good at one refusal ahead of its applier's start, a reply
+//! whose three attempts are spent inside three seconds, an engine's end of the tries at their
+//! bound handed on as a failure, and a `request` that waits with no end.
+//!
+//! A case whose mode binds nothing, as for root, is passed over.
+
+use super::*;
+
+use std::os::unix::fs::PermissionsExt;
+
+/// A directory whose mode a case changed. Dropping it gives the directory back whole, so that
+/// the case reads what the update left and its directory goes with it.
+struct Mode(PathBuf);
+
+impl Mode {
+    fn set(path: PathBuf, mode: u32) -> Mode {
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("set the mode");
+        Mode(path)
+    }
+
+    /// Moves the directory to `mode` in one step, so that no other mode stands between.
+    fn to(&self, mode: u32) {
+        fs::set_permissions(&self.0, fs::Permissions::from_mode(mode)).expect("set the mode");
+    }
+}
+
+impl Drop for Mode {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+    }
+}
+
+/// Whether `dir` takes a new name; a file the probe made is removed.
+fn takes_a_name(dir: &Path) -> bool {
+    let probe = dir.join("probe");
+    let made = fs::File::create_new(&probe).is_ok();
+    if made {
+        fs::remove_file(&probe).expect("remove the probe");
+    }
+    made
+}
+
+/// What the process that wrote `log` in the case's directory said.
+fn said(case: &Case, log: &str) -> String {
+    fs::read_to_string(case.path(log)).unwrap_or_else(|e| panic!("read {log}: {e}"))
+}
+
+/// A made applier: it notes its start in `applications.log`, which the case lays ahead, and
+/// then applies as the shipped applier does.
+const COUNTING_APPLIER: &str = "#!/bin/sh
+echo started >> applications.log
+exec sh apply.sh \"$1\" \"$2\"
+";
+
+/// The working values of the engine's spacing of tries, from `src/workflow/mod.rs`, and the
+/// wait of `request` behind the request's deadline, from `src/main.rs`: the bounds of a case's
+/// waits that ride them out.
+const RETRY_CAP: Duration = Duration::from_secs(30);
+const REPLY_MARGIN: Duration = Duration::from_secs(12);
+
+/// The case of a request `id` with a counting applier, its log and the logs of `answer` laid
+/// ahead, so that a closed directory refuses none of the case's own writes.
+async fn counting(id: &str, duty: u64, deadline: u64) -> Case {
+    let case = Case::new(Some(&request(id, duty, deadline)), Some(COUNTING_APPLIER)).await;
+    for log in [
+        "applications.log",
+        "answer-ada.log",
+        "answer-lin.log",
+        "request.log",
+    ] {
+        case.dir.write(log, "");
+    }
+    case
+}
+
+/// When a case closes its directory: ahead of the request, to open it again that many seconds
+/// behind the request's start; or from the owner's answer on, made where it does not stand, to
+/// open it again that many seconds behind the answer.
+#[derive(Clone, Copy)]
+enum Closed {
+    Ahead(u64),
+    FromTheAnswer(u64),
+}
+
+/// The shape of groups 1 to 3: the directory `dir` of the case's, `.` for the result's own, takes
+/// no new name (mode 555) as `closed` says, and then takes names again; the update ends
+/// `completed` with one result, the change once in the target and one start of the applier, and
+/// `request` ends at status 0. Rejects a stage that a refused write ends early.
+async fn completes_behind(id: &str, dir: &str, closed: Closed) {
+    let case = counting(id, 20, 60).await;
+    let (_, deadline) = case.deadlines();
+    let path = case.path(dir);
+    let close = || {
+        fs::create_dir_all(&path).expect("make the directory");
+        let mode = Mode::set(path.clone(), 0o555);
+        (!takes_a_name(&path)).then_some(mode)
+    };
+    let mut ahead = None;
+    if let Closed::Ahead(_) = closed {
+        ahead = close();
+        if ahead.is_none() {
+            eprintln!("{dir} takes a name under mode 555 here: case passed over");
+            return;
+        }
+    }
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    if let Closed::Ahead(seconds) = closed {
+        tokio::time::sleep_until((started + Duration::from_secs(seconds)).into()).await;
+        drop(ahead.take());
+    }
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    let answered = if let Closed::FromTheAnswer(seconds) = closed {
+        let Some(mode) = close() else {
+            eprintln!("{dir} takes a name under mode 555 here: case passed over");
+            return;
+        };
+        let answered = case.answer(id, "ada", until).await;
+        tokio::time::sleep(Duration::from_secs(seconds)).await;
+        drop(mode);
+        answered
+    } else {
+        case.answer(id, "ada", until).await
+    };
+    assert!(answered.success(), "answer ended with {answered}");
+    let status = request.wait(until).await;
+
+    let told = said(&case, "request.log");
+    assert!(
+        status.success(),
+        "request ended with {status} and said {told:?}"
+    );
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    let starts = said(&case, "applications.log");
+    assert_eq!(starts, "started\n", "the applier did not start once");
+    assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+}
+
+/// Group 1, the reply, critical: the result's directory takes no name from the answer on, for 5
+/// seconds, so that the application, which makes `runs` there, and the reply wait for it. At the
+/// base the application's one attempt fails at `application`.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_result_directory_closed_for_5_seconds_from_the_answer_on_holds_no_stage_back() {
+    completes_behind("closed-5", ".", Closed::FromTheAnswer(5)).await;
+}
+
+/// Group 1 for 12 seconds, past the engine's fourth try, 7 seconds behind the first.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_result_directory_closed_for_12_seconds_from_the_answer_on_holds_no_stage_back() {
+    completes_behind("closed-12", ".", Closed::FromTheAnswer(12)).await;
+}
+
+/// Group 2, a laying: the owner's directory of instructions takes no name for the request's
+/// first 5 seconds, and the laying stands inside the duty's deadline.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_instructions_directory_closed_for_5_seconds_holds_the_laying_back() {
+    completes_behind("closed-owner", "assignments/ada", Closed::Ahead(5)).await;
+}
+
+/// Group 2, a verification ahead of its verifier's start: the verification's directory takes no
+/// name for 5 seconds from the answer on, so no verifier starts until it does.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_verification_directory_closed_for_5_seconds_holds_the_verifier_back() {
+    completes_behind(
+        "closed-verify",
+        "runs/closed-verify/verify",
+        Closed::FromTheAnswer(5),
+    )
+    .await;
+}
+
+/// Group 3, one start, critical: `runs` beside the result, as an earlier request leaves it,
+/// takes no name for 2 seconds behind the answer, so no application's directory is made and no
+/// applier starts until it does; then the applier starts once.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_runs_directory_closed_for_2_seconds_behind_the_answer_starts_the_applier_once() {
+    completes_behind("closed-runs", "runs", Closed::FromTheAnswer(2)).await;
+}
+
+/// Group 2, a laying refused to the duty's deadline: the owner's directory of instructions takes
+/// no name for the whole update. The engine ends the laying's tries at the duty's deadline, the
+/// timer of that deadline hands the duty on, the successor's instruction is laid, and the
+/// successor's answer completes the update. Rejects the engine's end of the tries handed on as a
+/// failure, which fails the update at `assignment` ahead of the duty's deadline.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_owners_directory_closed_to_the_duty_deadline_hands_the_duty_to_the_successor() {
+    let id = "closed-to-handoff";
+    let case = counting(id, 4, 30).await;
+    let owner = case.path("assignments/ada");
+    fs::create_dir_all(&owner).expect("make the owner's directory");
+    let _closed = Mode::set(owner.clone(), 0o555);
+    if takes_a_name(&owner) {
+        eprintln!("the directory takes a name under mode 555 here: case passed over");
+        return;
+    }
+    let (duty, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.wait_for(&format!("assignments/lin/{id}.md"), until)
+        .await;
+    assert!(
+        started.elapsed() >= duty,
+        "the successor's instruction stood ahead of the duty's deadline"
+    );
+    assert!(case.answer(id, "lin", until).await.success());
+    let status = request.wait(until).await;
+
+    let told = said(&case, "request.log");
+    assert!(
+        status.success(),
+        "request ended with {status} and said {told:?}"
+    );
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some("lin"));
+    assert_eq!(case.assignments(), [format!("lin/{id}.md")]);
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+}
+
+/// Waits for the update's history to hold `activities` completed activities, and fails the case
+/// where it does not at `until`.
+async fn completed(case: &Case, id: &str, activities: usize, until: Instant) {
+    let handle = case.client.get_workflow_handle::<DashboardUpdate>(id);
+    loop {
+        let events = handle
+            .fetch_history(WorkflowFetchHistoryOptions::default())
+            .into_events()
+            .await
+            .expect("read the workflow's history");
+        let ended = |event: &&HistoryEvent| event.event_type() == EventType::ActivityTaskCompleted;
+        if events.iter().filter(ended).count() >= activities {
+            return;
+        }
+        assert!(
+            Instant::now() < until,
+            "{activities} activities did not end in time"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// Group 4, a sync that failed behind its link. The result's directory takes no name from the
+/// answer on, with `runs` made ahead as an earlier request leaves it, so the stages pass and the
+/// reply cannot stage its file; once the verification has ended, the directory takes names and
+/// cannot be read, so the reply links its result, which reads `completed`, and its sync of the
+/// directory fails. A later `request` of the file says that the update is open and where its
+/// result stands, while the first one waits; with the directory readable the reply's next try
+/// settles the equal result, and the first `request` ends at status 0. Rejects a reply that ends
+/// at that sync, behind which `request` names no result that stands, and one that reports the
+/// result written on an unconfirmed sync.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_result_whose_directory_cannot_be_read_stands_open_until_it_can() {
+    let id = "unread-beside";
+    let case = counting(id, 20, 60).await;
+    fs::create_dir(case.path("runs")).expect("make the runs directory");
+    case.dir.write("request-later.log", "");
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    let mode = Mode::set(case.dir.path().to_path_buf(), 0o555);
+    if takes_a_name(case.dir.path()) {
+        eprintln!("the directory takes a name under mode 555 here: case passed over");
+        return;
+    }
+    assert!(case.answer(id, "ada", until).await.success());
+    completed(&case, id, 3, until).await;
+    mode.to(0o300);
+    if fs::read_dir(case.dir.path()).is_ok() {
+        eprintln!("the directory reads under mode 300 here: case passed over");
+        return;
+    }
+    let path = case.path("result.json");
+    case.wait_for("result.json", until).await;
+    let standing = UpdateResult::read(&path).expect("the result reads");
+    assert_eq!(standing.outcome, Outcome::Completed);
+    let file = case.path("request.json");
+    let file = file.to_str().expect("a UTF-8 path");
+    let later = case
+        .start("request-later", &["request", file])
+        .wait(until)
+        .await;
+    let first = request.child.try_wait().expect("look at request");
+    drop(mode);
+    let status = request.wait(until).await;
+
+    let told = said(&case, "request-later.log");
+    assert_eq!(later.code(), Some(1), "the later request said {told:?}");
+    let stands = format!("open, and its result stands at {}", path.display());
+    assert!(told.contains(&stands), "{told}");
+    assert_eq!(first, None, "the first request ended ahead of the sync");
+    assert!(status.success(), "request ended with {status}");
+    assert_eq!(case.result(id).outcome, Outcome::Completed);
+    assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+}
+
+/// Another request's result, as its writer leaves it.
+const OTHER_RESULT: &str = r#"{"version": 0, "id": "another-update", "outcome": "completed",
+  "answered_by": "ada", "evidence": "/evidence.md", "live_adoption": "pending"}
+"#;
+
+/// Group 5, an end no retry cures, at the reply: behind the request's start, which found no
+/// result, the case lays another request's result at the path. The reply ends at once and
+/// leaves it as it stands, and `request` ends at status 1 and names that request's id. Rejects
+/// the other id's result tried again, behind which `request` ends at status 3 at the end of its
+/// wait.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn another_requests_result_at_the_path_ends_the_reply_at_once() {
+    let id = "other-result";
+    let case = counting(id, 20, 60).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    case.dir.write("result.json", OTHER_RESULT);
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = request.wait(until).await;
+
+    let told = said(&case, "request.log");
+    assert_eq!(status.code(), Some(1), "request said {told:?}");
+    let named = format!(
+        "{} is the result of request another-update",
+        case.path("result.json").display()
+    );
+    assert!(told.contains(&named), "{told}");
+    assert_eq!(
+        fs::read_to_string(case.path("result.json")).unwrap(),
+        OTHER_RESULT
+    );
+    assert_eq!(case.status(id).await, WorkflowExecutionStatus::Failed);
+}
+
+/// Group 5, an end no retry cures, at a laying: behind the request's start, with no worker yet,
+/// the case lays other bytes at the owner's instruction's name. The laying ends at once, the
+/// update fails at `assignment` with no applier started, and the bytes stay. Rejects a conflicting
+/// entry tried again to the duty's deadline.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn other_bytes_at_an_instructions_name_fail_the_assignment_at_once() {
+    const OTHER: &str = "# Another instruction\n";
+    let id = "other-instruction";
+    let mut case = Case::without_worker(Some(&request(id, 20, 60)), None).await;
+    let (duty, _) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + duty;
+
+    case.accepted(id, until).await;
+    fs::create_dir_all(case.path("assignments/ada")).expect("make the owner's directory");
+    let instruction = case.dir.write(&format!("assignments/ada/{id}.md"), OTHER);
+    case.start_worker();
+    let status = request.wait(until).await;
+
+    let told = said(&case, "request.log");
+    assert_eq!(status.code(), Some(1), "request said {told:?}");
+    assert!(told.contains("failed at assignment"), "{told}");
+    assert_eq!(case.result(id).outcome, Outcome::Failed(Stage::Assignment));
+    assert_eq!(fs::read_to_string(instruction).unwrap(), OTHER);
+    assert!(
+        !case.path("runs").exists(),
+        "a stage behind the assignment ran"
+    );
+    assert_eq!(case.dashboard(), DASHBOARD);
+}
+
+/// Group 6, the end of `request`: the result's directory takes no name from ahead of the request
+/// past its deadline of 3 seconds, so nothing is laid, the stage ends at the request's deadline,
+/// and the reply waits for the directory. `request` ends at status 3 inside the deadline and its
+/// 12 seconds, says that the update is open and names the result's path; with the directory open
+/// again, the reply's next try writes the result, which reads `failed` at `assignment`, and a
+/// second `request` of the file starts nothing and says so. No line of either holds the engine's
+/// words. By the engine's spacing the case takes near 19 seconds. Rejects a `request` that waits
+/// for its reply with no end.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn request_ends_at_status_3_over_an_update_that_is_open_and_names_its_result() {
+    let id = "open-at-the-end";
+    let case = counting(id, 1, 3).await;
+    case.dir.write("request-again.log", "");
+    let (_, deadline) = case.deadlines();
+    let closed = Mode::set(case.dir.path().to_path_buf(), 0o555);
+    if takes_a_name(case.dir.path()) {
+        eprintln!("the directory takes a name under mode 555 here: case passed over");
+        return;
+    }
+    let (mut request, started, _) = case.request();
+    let status = request
+        .wait(started + deadline + REPLY_MARGIN + Duration::from_secs(1))
+        .await;
+    let ended = started.elapsed();
+    drop(closed);
+    let path = case.path("result.json");
+    let until = started + deadline + REPLY_MARGIN + RETRY_CAP;
+    case.wait_for("result.json", until).await;
+    let file = case.path("request.json");
+    let file = file.to_str().expect("a UTF-8 path");
+    let again = case
+        .start("request-again", &["request", file])
+        .wait(until)
+        .await;
+
+    let told = said(&case, "request.log");
+    assert_eq!(status.code(), Some(3), "request said {told:?}");
+    assert!(
+        ended >= deadline + REPLY_MARGIN,
+        "request ended {ended:?} behind its start"
+    );
+    let open = format!(
+        "open at the end of its wait of 15 seconds; its result will stand at {}",
+        path.display()
+    );
+    assert!(told.contains(&open), "{told}");
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
+    let told_again = said(&case, "request-again.log");
+    assert_eq!(
+        again.code(),
+        Some(1),
+        "the second request said {told_again:?}"
+    );
+    let ended = format!(
+        "so this request starts nothing; the update of this id failed at assignment; result {}",
+        path.display()
+    );
+    assert!(told_again.contains(&ended), "{told_again}");
+    for line in told.lines().chain(told_again.lines()) {
+        assert!(
+            !line.contains("Workflow") && !line.contains("Activity"),
+            "{line}"
+        );
+    }
+    assert!(
+        !case.path("assignments").exists(),
+        "an instruction was laid"
+    );
+}

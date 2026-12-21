@@ -22,20 +22,58 @@ fn count(events: &[HistoryEvent], kind: EventType) -> usize {
     events.iter().filter(of_kind).count()
 }
 
-/// The options of each start of `activity` in the history: the seconds one attempt may run, and
-/// the attempts it has.
-fn starts(events: &[HistoryEvent], activity: &str) -> Vec<(Option<i64>, Option<i32>)> {
-    let options = |event: &HistoryEvent| match &event.attributes {
-        Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled))
-            if schedules(event, activity) =>
-        {
-            let seconds = scheduled.start_to_close_timeout.as_ref().map(|t| t.seconds);
-            let attempts = scheduled.retry_policy.as_ref().map(|p| p.maximum_attempts);
-            Some((seconds, attempts))
-        }
-        _ => None,
+/// The options of each start of `activity` in the history, as the engine recorded them.
+#[derive(Debug)]
+struct Start {
+    /// When the task that scheduled it started, the workflow's time at that task.
+    task_at: Duration,
+    /// The seconds one attempt may run, and the whole tries where they are bound.
+    attempt: Option<Duration>,
+    bound: Option<Duration>,
+    /// The retry policy: its count of attempts (0 for none), the first interval, its growth and
+    /// its cap.
+    attempts: i32,
+    spacing: (Option<Duration>, f64, Option<Duration>),
+}
+
+fn starts(events: &[HistoryEvent], activity: &str) -> Vec<Start> {
+    macro_rules! seconds {
+        ($d:expr) => {
+            $d.as_ref()
+                .map(|d| Duration::new(d.seconds as u64, d.nanos as u32))
+        };
+    }
+    let at = |event: &HistoryEvent| {
+        let time = event.event_time.as_ref().expect("an event's time");
+        Duration::new(time.seconds as u64, time.nanos as u32)
     };
-    events.iter().filter_map(options).collect()
+    let mut task_at = Duration::ZERO;
+    let mut found = Vec::new();
+    for event in events {
+        if event.event_type() == EventType::WorkflowTaskStarted {
+            task_at = at(event);
+        }
+        if let Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled)) = &event.attributes
+        {
+            if !schedules(event, activity) {
+                continue;
+            }
+            let policy = scheduled.retry_policy.clone().unwrap_or_default();
+            found.push(Start {
+                task_at,
+                attempt: seconds!(scheduled.start_to_close_timeout),
+                // The engine records a timeout that is not set as 0.
+                bound: seconds!(scheduled.schedule_to_close_timeout).filter(|d| !d.is_zero()),
+                attempts: policy.maximum_attempts,
+                spacing: (
+                    seconds!(policy.initial_interval),
+                    policy.backoff_coefficient,
+                    seconds!(policy.maximum_interval),
+                ),
+            });
+        }
+    }
+    found
 }
 
 /// Waits until the worker has read the end of the owner's laying and the history ends on a
@@ -90,17 +128,21 @@ fn answer_and_timer_in_one_task(events: &[HistoryEvent]) -> bool {
 /// the worker starts ahead of the duty's deadline. The first is the holder's alone among them, so
 /// the update completes in the owner's name, with the owner's instruction laid in that first
 /// task; the record names two timers and four activities on the way, and the history starts each
-/// once, each activity under the options the first increment gave it: 60 seconds an attempt, one
-/// attempt of the application and three of the others. Rejects a driver that keeps the first or
+/// once, under a request's deadline that leaves an attempt its time: 70 seconds an attempt of
+/// the application and of the verification, 60 of the laying and of the reply; no count of
+/// attempts and one spacing, 1 second doubling to 30, for every one; the laying's tries bound to
+/// the duty's deadline, the application's and the verification's to the request's, counted from
+/// the task that starts each, and none for the reply. Rejects a driver that keeps the first or
 /// the last answer of a task, one whose signal hands its answer to the record ahead of the
 /// record's first actions, which lays no instruction, one that starts a named action again in a
 /// later step, one that cancels the duty's timer in the task that started it, which leaves one
-/// timer in the history, and an activity started under another bound or count of attempts.
+/// timer in the history, an activity started under a count of attempts, and a bound counted from
+/// another moment than the record's.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn the_owners_answer_among_three_in_the_first_task_counts_and_each_action_starts_once() {
     let id = "three-answers";
-    let mut case = Case::without_worker(Some(&request(id, 20, 60)), None).await;
+    let mut case = Case::without_worker(Some(&request(id, 20, 120)), None).await;
     let (duty, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;
@@ -133,18 +175,45 @@ async fn the_owners_answer_among_three_in_the_first_task_counts_and_each_action_
         timers, 2,
         "the two deadlines' timers did not start once each"
     );
+    let accepted = case.accepted(id, until).await;
+    let since = |at: SystemTime| at.duration_since(SystemTime::UNIX_EPOCH).expect("a time");
+    let (duty_due, request_due) = (since(accepted + duty), since(accepted + deadline));
+    let spacing = (
+        Some(Duration::from_secs(1)),
+        2.0,
+        Some(Duration::from_secs(30)),
+    );
     let once = [
-        (ActivityDefinition::name(&Activities::assign), 3),
-        (ActivityDefinition::name(&Activities::apply), 1),
-        (ActivityDefinition::name(&Activities::verify), 3),
-        (ActivityDefinition::name(&Activities::reply), 3),
+        (
+            ActivityDefinition::name(&Activities::assign),
+            60,
+            Some(duty_due),
+        ),
+        (
+            ActivityDefinition::name(&Activities::apply),
+            70,
+            Some(request_due),
+        ),
+        (
+            ActivityDefinition::name(&Activities::verify),
+            70,
+            Some(request_due),
+        ),
+        (ActivityDefinition::name(&Activities::reply), 60, None),
     ];
-    for (activity, attempts) in once {
-        assert_eq!(
-            starts(&events, activity),
-            [(Some(60), Some(attempts))],
-            "{activity} did not start once under its options"
-        );
+    for (activity, attempt, due) in once {
+        let started = starts(&events, activity);
+        let [start] = started.as_slice() else {
+            panic!("{activity} did not start once: {started:?}");
+        };
+        let options = (start.attempt, start.attempts, start.spacing);
+        // The engine cuts an attempt's timeout to the bound where the bound is the shorter, as
+        // the laying's 20 seconds are.
+        let asked = Duration::from_secs(attempt);
+        let attempt = Some(start.bound.map_or(asked, |bound| asked.min(bound)));
+        assert_eq!(options, (attempt, 0, spacing), "{activity}: {start:?}");
+        let ends = start.bound.map(|bound| start.task_at + bound);
+        assert_eq!(ends, due, "{activity}: {start:?}");
     }
 }
 

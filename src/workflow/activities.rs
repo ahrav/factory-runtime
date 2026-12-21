@@ -12,11 +12,11 @@ use temporalio_macros::activities;
 use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::ApplicationFailure;
 
-use super::ACTIVITY_TIMEOUT;
+use super::COMMAND_LIMIT;
 use crate::update::record::Reading;
 use crate::update::{
-    applier_instruction, assignment_instruction, deepest_standing, publish_once, run, sync,
-    verifier_instruction, Durable, FormatError, Request, RequestFile, RunError, Stage,
+    applier_instruction, assignment_instruction, attempts, deepest_standing, publish_once, run,
+    sync, verifier_instruction, Durable, FormatError, Request, RequestFile, RunError, Stage,
     UpdateResult, APPLY, VERIFY,
 };
 
@@ -53,7 +53,7 @@ impl Activities {
 impl Activities {
     #[activity]
     pub fn assign(_ctx: ActivityContext, input: Assignment) -> Result<(), ActivityError> {
-        let request = &admit(input.file)?;
+        let request = &admit(input.file).map_err(refused)?;
         if input.name != request.owner() && input.name != request.successor() {
             let refused = format!("{} is neither the owner nor the successor", input.name);
             return Err(ActivityError::application(
@@ -62,39 +62,112 @@ impl Activities {
         }
         let path = request.instruction(&input.name);
         owner_directory(&path)?;
-        Ok(lay_instruction(request, &input.name)?)
+        lay_instruction(request, &input.name).map_err(refused)
     }
 
+    /// Starts the applier at most once across the attempts of one update: an attempt that finds
+    /// a log in a directory of the application, behind an applier that started, also one whose
+    /// worker died behind its start, starts nothing and ends at once.
     #[activity]
     pub fn apply(
         self: Arc<Self>,
         _ctx: ActivityContext,
         file: RequestFile,
     ) -> Result<PathBuf, ActivityError> {
-        let request = admit(file)?;
-        let instruction = applier_instruction(&request);
-        run_stage(&self.apply, &request, APPLY, &instruction, identity)
+        let request = admit(file).map_err(refused)?;
+        application(&self.apply, &request)
     }
 
     /// Returns what the verifier's evidence states, which a failure carries as well where the
-    /// evidence is a regular file whose syncs passed.
+    /// evidence is a regular file whose syncs passed. A verifier that wrote no evidence did not
+    /// judge and is run again; behind `JUDGED` runs that wrote evidence and failed, no further
+    /// verifier starts.
     #[activity]
     pub fn verify(
         self: Arc<Self>,
         _ctx: ActivityContext,
         file: RequestFile,
     ) -> Result<Reading, ActivityError> {
-        let request = admit(file)?;
-        let instruction = verifier_instruction(&request);
-        run_stage(&self.verify, &request, VERIFY, &instruction, reading)
+        let request = admit(file).map_err(refused)?;
+        verification(&self.verify, &request)
     }
 
     /// Retries with the same `Reply` write the same result to the same path.
     #[activity]
     pub fn reply(_ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
-        let request = &admit(reply.file)?;
+        let request = &admit(reply.file).map_err(refused)?;
         let result = UpdateResult::of(request.id(), reply.answered_by, reply.ended);
-        Ok(write_result(request, &result)?)
+        write_result(request, &result).map_err(refused)
+    }
+}
+
+/// How many runs of the verifier that wrote evidence and failed end the verification.
+const JUDGED: usize = 3;
+
+/// The failure of an activity with `message`, carrying `details` where given. With `again` the
+/// engine tries the activity again while its bound stands; without, the failure ends it at once,
+/// as one that every attempt would meet.
+fn failed<T: Serialize + Send + Sync + 'static>(
+    message: String,
+    again: bool,
+    details: Option<T>,
+) -> ActivityError {
+    let failure = ApplicationFailure::builder(message)
+        .non_retryable(!again)
+        .maybe_details(details)
+        .build();
+    ActivityError::application(failure)
+}
+
+/// A failure of the request's file or of a publication: a refusal by the format's rules, and an
+/// entry that stands at a publication's name, end at once; a system error is tried again.
+fn refused(error: FormatError) -> ActivityError {
+    let again = matches!(error, FormatError::Io { .. });
+    failed::<()>(error.to_string(), again, None)
+}
+
+/// The application of `request` by `command`, once.
+fn application(command: &[String], request: &Request) -> Result<PathBuf, ActivityError> {
+    let dir = stage_directory(request, APPLY)?;
+    let left = attempts(&dir).map_err(|e| refused(FormatError::io(&dir, e)))?;
+    if let Some(log) = left.into_iter().find_map(|attempt| attempt.log) {
+        let started = format!(
+            "{}: an applier started for this update already, so no second one starts",
+            log.display()
+        );
+        return Err(failed::<()>(started, false, None));
+    }
+    let instruction = applier_instruction(request);
+    match run_stage(command, request, &dir, &instruction, identity) {
+        Ok(evidence) => Ok(evidence),
+        Err(Unpassed::Again(message)) => Err(failed::<()>(message, true, None)),
+        Err(Unpassed::Ended(message)) => Err(failed::<()>(message, false, None)),
+        Err(Unpassed::Started { message, read }) => Err(failed(message, false, read)),
+    }
+}
+
+/// The verification of `request` by `command`: a run that judged no counts, and the `JUDGED`th
+/// ends it, also where an earlier attempt's worker died behind it.
+fn verification(command: &[String], request: &Request) -> Result<Reading, ActivityError> {
+    let dir = stage_directory(request, VERIFY)?;
+    let left = attempts(&dir).map_err(|e| refused(FormatError::io(&dir, e)))?;
+    let judged: Vec<PathBuf> = left
+        .into_iter()
+        .filter_map(|attempt| attempt.evidence)
+        .collect();
+    if let Some(last) = judged.last().filter(|_| judged.len() >= JUDGED) {
+        let ended = format!("{} runs of the verifier judged already", judged.len());
+        return Err(failed(ended, false, Some(reading(last.clone()))));
+    }
+    let instruction = verifier_instruction(request);
+    match run_stage(command, request, &dir, &instruction, reading) {
+        Ok(read) => Ok(read),
+        Err(Unpassed::Again(message)) => Err(failed::<()>(message, true, None)),
+        Err(Unpassed::Ended(message)) => Err(failed::<()>(message, false, None)),
+        Err(Unpassed::Started { message, read }) => {
+            let again = read.is_none() || judged.len() + 1 < JUDGED;
+            Err(failed(message, again, read))
+        }
     }
 }
 
@@ -134,28 +207,41 @@ fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatEr
     result.write(request.result())
 }
 
-/// `run_stage` runs `command` for the stage at `runs/<id>/<stage>` beside the result of
-/// `request`, and returns what `read` makes of the evidence; it includes that in the application
-/// failure's details only when `failure.evidence_written` is true. Wherever the command wrote
-/// evidence, it first syncs the evidence's content and then each directory from the attempt's up
-/// to the result's directory, and on up to the deepest directory that stood when the call began:
-/// a stage's end that names evidence stands behind those syncs. A sync that fails ends the call
-/// with a retryable failure whose message names the path and that carries no evidence. A run
-/// that wrote no evidence, ran to its limit or failed to run syncs nothing. The command runs in
-/// the worker's working directory, and the stage's directory holds the attempt's files. The
-/// limit, `ACTIVITY_TIMEOUT`, bounds the command alone: the runner stops it there. The syncs
-/// behind the command have no bound of their own.
+/// How a stage's run did not pass, which each stage's activity hands the engine by its rule.
+enum Unpassed<T> {
+    /// No command started, for a system error on the runtime's own files or for want of a
+    /// resource, or a sync behind the command failed, or the wait for it failed.
+    Again(String),
+    /// The command cannot start: it holds no word, or its program does not stand or may not be
+    /// run.
+    Ended(String),
+    /// The command started and did not pass: it ran to its limit, or it ended with a failure,
+    /// with what `read` makes of its evidence where it wrote evidence whose syncs passed.
+    Started { message: String, read: Option<T> },
+}
+
+/// `run_stage` runs `command` for the stage in `dir`, under `runs/<id>/` beside the result of
+/// `request`, and returns what `read` makes of the evidence, which a failure carries only where
+/// `failure.evidence_written` is true. Wherever the command wrote evidence, it first syncs the
+/// evidence's content and then each directory from the attempt's up to the result's directory,
+/// and on up to the deepest directory that stood when the call began: a stage's end that names
+/// evidence stands behind those syncs. A sync that fails ends the call with a message that
+/// names the path and carries no evidence. A run that wrote no evidence, ran to its limit or did
+/// not start syncs nothing. The command runs in the worker's working directory, and the stage's
+/// directory holds the attempt's files. The limit, `COMMAND_LIMIT`, bounds the command
+/// alone: the runner stops it there. The attempt's own timeout gives it 10 seconds more, as the
+/// engine counts from the attempt's dispatch, and the syncs behind the command have no bound of
+/// their own.
 ///
 /// When the evidence path is a symbolic link, `sync_evidence` returns a `FormatError::io` that
 /// names the evidence path.
-fn run_stage<T: Serialize + Send + Sync + 'static>(
+fn run_stage<T>(
     command: &[String],
     request: &Request,
-    stage: &str,
+    dir: &Path,
     instruction: &str,
     read: impl Fn(PathBuf) -> T,
-) -> Result<T, ActivityError> {
-    let dir = stage_directory(request, stage)?;
+) -> Result<T, Unpassed<T>> {
     let stood = deepest_standing(request.beside());
     let sync_evidence = |evidence: &Path| {
         let entry = fs::symlink_metadata(evidence).map_err(|e| FormatError::io(evidence, e))?;
@@ -173,30 +259,33 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
             upto: &stood,
         })
     };
-    match run(command, instruction, &dir, ACTIVITY_TIMEOUT) {
-        Ok(evidence) => {
-            sync_evidence(&evidence)?;
-            Ok(read(evidence))
-        }
+    match run(command, instruction, dir, COMMAND_LIMIT) {
+        Ok(evidence) => match sync_evidence(&evidence) {
+            Ok(()) => Ok(read(evidence)),
+            Err(error) => Err(Unpassed::Again(error.to_string())),
+        },
         Err(RunError::Failed(failure)) => {
             if failure.evidence_written {
                 if let Err(error) = sync_evidence(&failure.evidence) {
                     // The message keeps the run's own failure behind the sync's.
-                    let message = format!("{error}; the run: {}", RunError::Failed(failure));
-                    return Err(ActivityError::application(ApplicationFailure::new(message)));
+                    let run = RunError::Failed(failure);
+                    return Err(Unpassed::Again(format!("{error}; the run: {run}")));
                 }
             }
-            let details = failure
+            let read = failure
                 .evidence_written
                 .then(|| read(failure.evidence.clone()));
             let message = RunError::Failed(failure).to_string();
-            Err(ActivityError::application(
-                ApplicationFailure::builder(message)
-                    .maybe_details(details)
-                    .build(),
-            ))
+            Err(Unpassed::Started { message, read })
         }
-        Err(error) => Err(error.into()),
+        Err(stopped @ RunError::Stopped { .. }) => Err(Unpassed::Started {
+            message: stopped.to_string(),
+            read: None,
+        }),
+        Err(unstartable @ RunError::Unstartable(_)) => {
+            Err(Unpassed::Ended(unstartable.to_string()))
+        }
+        Err(error) => Err(Unpassed::Again(error.to_string())),
     }
 }
 
@@ -373,6 +462,116 @@ mod tests {
         );
         fs::write(&file, text).unwrap();
         Request::read(&file).unwrap()
+    }
+
+    /// How an activity's failure reaches the engine: whether a later attempt is to come, and
+    /// whether it carries details, which the engine alone decodes: `details` reads the details
+    /// the activity built as of no encoding, and absent details as none.
+    fn handed(error: ActivityError) -> (bool, bool) {
+        match error {
+            ActivityError::Application(failure) => {
+                let carries = !matches!(failure.details::<Reading>(), Ok(None));
+                (!failure.is_non_retryable(), carries)
+            }
+            other => panic!("expected an application failure, found {other:?}"),
+        }
+    }
+
+    /// A command that notes each start in `starts` beside the stage, writes evidence and ends at
+    /// `status`.
+    fn noted(dir: &Path, status: u8) -> Vec<String> {
+        let starts = dir.join("starts");
+        let script = format!(
+            "echo started >>'{}'; printf '# Evidence\\n\\n- found: absent\\n' >\"$2\"; exit {status}",
+            starts.display()
+        );
+        vec!["sh".into(), "-c".into(), script, "stage".into()]
+    }
+
+    fn starts(dir: &Path) -> usize {
+        fs::read_to_string(dir.join("starts")).map_or(0, |s| s.lines().count())
+    }
+
+    /// One start of an applier: over a directory of the application that holds an attempt's
+    /// log, an attempt starts no command and ends at once, also where that attempt wrote no
+    /// evidence, as behind a worker that died behind the start; an applier that started and
+    /// failed ends at once. Rejects an application that runs again with no look at the log, which
+    /// can apply the change twice, and one whose failure is tried again.
+    #[test]
+    fn an_application_whose_directory_holds_a_log_starts_no_applier() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-once-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, "result.json");
+        let failed = application(&noted(&dir, 1), &request).expect_err("an applier at 1");
+        let (again, _) = handed(failed);
+        let first = starts(&dir);
+        let stage = request.runs().join(APPLY);
+        fs::remove_dir_all(stage.join("attempt-1")).unwrap();
+        fs::create_dir_all(stage.join("attempt-2")).unwrap();
+        fs::write(stage.join("attempt-2/output.log"), "").unwrap();
+        let refused = application(&noted(&dir, 0), &request).expect_err("a log stands");
+        let message = format!("{refused:?}");
+        let (refused_again, _) = handed(refused);
+        let later = starts(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            (first, again),
+            (1, false),
+            "a failed applier is tried again"
+        );
+        assert!(!refused_again, "an attempt behind a log is tried again");
+        assert!(message.contains("attempt-2/output.log"), "{message}");
+        assert_eq!(later, 1, "a second applier started");
+    }
+
+    /// The verification's counts: a verifier that ended with no evidence did not judge and is
+    /// tried again with nothing carried; a judged no is tried again with its reading until the
+    /// third, which ends it at once; over three judged attempts no verifier starts, and the end
+    /// carries a reading. Rejects a count of runs in place of judged ones, a fourth run, and a
+    /// verifier with no evidence that ends the verification.
+    #[test]
+    fn a_verifier_is_run_again_until_three_runs_judged_no() {
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-judged-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, "result.json");
+        let silent = vec!["sh".into(), "-c".into(), "exit 1".into()];
+        let unjudged = handed(verification(&silent, &request).expect_err("no evidence"));
+        let judged: Vec<(bool, bool)> = (0..3)
+            .map(|_| handed(verification(&noted(&dir, 1), &request).expect_err("a no")))
+            .collect();
+        let ran = starts(&dir);
+        let over = handed(verification(&noted(&dir, 0), &request).expect_err("three noes"));
+        let later = starts(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(unjudged, (true, false));
+        assert_eq!(judged, [(true, true), (true, true), (false, true)]);
+        assert_eq!(
+            (ran, later),
+            (3, 3),
+            "a verifier started over three judged noes"
+        );
+        assert_eq!(over, (false, true));
+    }
+
+    /// A publication's two kinds of error and the reader's refusal: an entry that stands and a
+    /// refused field end at once, a system error is tried again. Rejects an end that no retry
+    /// cures tried again until its bound (issue 36's row C4).
+    #[test]
+    fn a_refusal_ends_at_once_and_a_system_error_is_tried_again() {
+        let path = Path::new("/results/result.json");
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let field = FormatError::Field {
+            field: "owner".into(),
+            problem: "expected an id".into(),
+        };
+        let kinds = [
+            FormatError::stands(path),
+            field,
+            FormatError::io(path, denied),
+        ];
+        let tried: Vec<bool> = kinds.into_iter().map(|e| handed(refused(e)).0).collect();
+        assert_eq!(tried, [false, false, true]);
     }
 
     #[test]

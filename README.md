@@ -35,37 +35,73 @@ repository's root, the commands stop at the first one that fails and stop the wo
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
 it starts the scripts in its own working directory. On SIGTERM or SIGINT it takes no new task,
 waits for the scripts it runs, reports them and ends at status 0. `request` starts the update and
-waits for its reply. The owner `ada` finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
+waits for its end, no longer than the request's deadline and 12 seconds more. The owner `ada` finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
 with the third command once it stands; the wait ends the script where the worker or `request`
 ends first. Where no answer in the owner's name comes by the duty's deadline, the instruction goes
 to the successor `lin`. Both deadlines count from the moment the server accepts the request. One
 process applies the change, another reads the target and verifies it, and `request` ends at
-status 0 once `result.json` reads `completed` with the verifier's evidence, and above status 0
-with the failed stage otherwise. `./check.sh` runs these commands as its whole-run case, beside
+status 0 once `result.json` reads `completed` with the verifier's evidence, and at status 1 where
+it reads `failed` with the failed stage or where the update ended with no result of its own at
+that path, and then it says what stands there. It ends at status 3, no outcome yet, where the
+update is open at the end of its wait or the server gave no answer to the wait, and says where
+the result stands or will stand. The update goes on behind the end of its `request`, and the
+same file asks again: a later `request` of it starts nothing, ends at status 1, and says whether
+the update of its id is open or how it ended; `record` shows how it stands. A request of a new
+`id`, once the server admits it, starts the change a second time. `./check.sh` runs these commands as its whole-run case, beside
 cases of a stopped lead, of a reported success over an unchanged target, of no answer at all, of
 a failed application, of a request that waits for its worker, of a worker that starts behind the
 request's deadline, of a linked `assignments` directory, of a worker stopped over an open
 application, of a request file that the reader refuses, which fails the update ahead of every
 activity, of a result named as the runtime's directory `runs`, which the activities refuse, of
-an answer that waits with the start, and of the record read out at three moments; each case runs
-in a namespace of its own, and the cases run side by side.
+an answer that waits with the start, of the record read out at three moments, of directories
+that the file system closes for some seconds or to a deadline, of entries that stand at a
+publication's name, and of a `request` that ends over an open update; each case runs in a
+namespace of its own, and the cases run side by side.
 
 The example's verifier reads the dashboard once and ends its evidence with the list item
 `- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with
 `- found: present` where it passes or `- found: absent` where no line of the dashboard ends with
-`(request <id>)`; it states no finding for any other reading.
+`(request <id>)`; it states no finding for any other reading. Over a dashboard that it may not
+read it writes its evidence and ends at status 1, a judged no.
 
-The applier runs once for a request: where it fails, or runs to its 60 seconds, the update
-fails at `application`. Laying an instruction and verifying each have up to 3 attempts of 60
-seconds. The worker kills the process group of an applier or a verifier that reaches its 60
-seconds, so a hung script holds the worker no longer; an applier stopped there can leave the
-target changed in part, and a process that left the script's group runs on. Where the request's
-deadline passes over an open application or verification, the reply names that stage, and the
-stage's script runs on until it ends or reaches its 60 seconds, so the target can still change
-behind the reply. A rerun of the example in the
-same namespace takes a new id in `request.json`, in the instruction's path that the script waits
-for and in the `answer` command: `request` refuses an id whose `runs/<id>` stands beside the
-result.
+The applier starts at most once for a request: an attempt of the application that finds the
+`output.log` of an earlier attempt under `runs/<id>/apply` starts nothing and ends at once, also
+behind a worker that died behind the start, and a script named through a shell, as
+`sh apply.sh`, counts as started once the shell starts. Every write of an update runs in an
+activity, and the engine tries each activity again with no count of attempts, 1 second behind
+the first try and twice as long behind each later one, up to 30 seconds, until the deadline that
+bounds it: the owner's instruction until the duty's deadline; the successor's, the application
+and the verification until the request's; the reply, whose equal retry counts as written, with
+no bound. Tried again: a system error on the runtime's own files ahead of a command's start or
+inside a publication, a file that stands with its sync unconfirmed, a start refused for want of
+a resource, and a verifier that ended with no evidence, which did not judge: a verifier that
+hangs is stopped at its 60 seconds and run again until the request's deadline. Ended at once, the
+same at every attempt: a request that the reader refuses; an entry at a publication's name
+other than its own (at the result's path anything readable but its own equal result, another
+request's result among it; at an instruction's name other bytes, a link or a directory); a link
+where the runtime expects its directory; a name neither the owner's nor the successor's; a
+program that does not stand or may not be run, with its reason in the attempt's `output.log`;
+and an applier that started and did not pass, which fails the update at `application`. A verifier
+that ends above status 0 with evidence judges no, and the verification fails at its third such
+run. Where the engine ends a stage's tries at its deadline, the deadline's timer ends the stage,
+so no refused write ends a stage early, and an owner's instruction refused to the duty's deadline
+hands the duty to the successor. The worker kills the process group of an applier or a verifier
+that reaches its 60 seconds, so a hung script holds the worker no longer; an applier stopped
+there can leave the target changed in part, and a process that left the script's group runs on.
+Where the request's deadline passes over an open application or verification, the reply names
+that stage, and the stage's script runs on until it ends or reaches its 60 seconds, so the
+target can still change behind the reply. A rerun of the example in the same namespace takes a
+new id in `request.json`, in the instruction's path that the script waits for and in the
+`answer` command.
+
+The limits of the retries. A refusal that names the path itself, as a directory that takes no
+name, is tried until its holder's deadline and no further. A reply's system error that time does
+not cure keeps the update open until it is ended from outside. While a result waits for its
+disk the duty is outside a safe pause. Read in the engine's source and not run: an update that
+an earlier build started with an owner's or a successor's name of over 200 bytes does not replay
+on this build, whose reader refuses it; and a write ahead of an applier's start that hangs past
+its attempt's timeout of 70 seconds lets the engine start the next attempt, which finds no log
+and can start a second applier: each attempt starts at most one, and that case stays open.
 
 The worker runs every update that a client of its namespace starts, with the worker's own
 permissions and at the paths the request names, so its Temporal server admits trusted clients
@@ -94,11 +130,12 @@ call can leave part of its bytes; no end names such a file, since each end comes
 that follows the write. A sync that fails fails its attempt with an error that names the path,
 and that failure names no file as its end; it can leave its file visible, with its durability
 unconfirmed, and a later sync of the same file or directory that returns 0, by an equal retry or
-a stage's next attempt, is taken as kept by the model, though Linux does not promise it. The
-stage's own rule decides a further attempt: in a new attempt's directory for a stage, and by the
-equal retry for an instruction or the result. A reply whose attempts all fail ends the update with
-no reply that was acknowledged, and `request` ends above status 0; a result file may stand that no
-end reported. Where the runtime creates a directory at or above the result's, that directory's name
+a stage's next attempt, is taken as kept by the model, though Linux does not promise it. A
+further attempt is the engine's, by the rules above: in a new attempt's directory for a stage,
+and by the equal retry for an instruction or the result. A reply is tried again while a sync of
+its result fails, so a result that stands with its sync unconfirmed leaves the update open until
+a try settles it; a reply that ends at once, at an entry other than its own equal result at the
+path, ends the update with no result of its own, and `request` says what stands there. Where the runtime creates a directory at or above the result's, that directory's name
 is durable once an attempt that synced its level has ended with success. It stays open where the
 creating attempt failed or was killed ahead of that walk or at a sync in it, and while a stage
 that created it has not reached its walk: a later attempt finds the directory standing and cannot

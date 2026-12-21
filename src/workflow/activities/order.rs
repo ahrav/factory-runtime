@@ -123,22 +123,19 @@ fn stage(request: &Request, stage: &str, command: &[String], fail: Option<usize>
         read_behind.set(Some(recorder::noted()));
         evidence
     };
-    let ended = run_stage(command, request, stage, "# Stage\n", read);
+    let dir = stage_directory(request, stage).expect("the stage's directory");
+    let ended = run_stage(command, request, &dir, "# Stage\n", read);
     let calls = recorder::take();
     let ended = ended.map_err(|error| match error {
-        ActivityError::Application(failure) => {
-            assert!(
-                !failure.is_non_retryable(),
-                "the stage's rule decides a further attempt"
-            );
-            Failed {
-                message: failure.source_error().to_string(),
-                // `details` reads the details the activity built as of no encoding, and reads
-                // absent details as none.
-                carries_evidence: !matches!(failure.details::<PathBuf>(), Ok(None)),
-            }
-        }
-        other => panic!("expected an application failure, found {other:?}"),
+        Unpassed::Again(message) => Failed {
+            message,
+            carries_evidence: false,
+        },
+        Unpassed::Started { message, read } => Failed {
+            message,
+            carries_evidence: read.is_some(),
+        },
+        Unpassed::Ended(message) => panic!("the command did not start: {message}"),
     });
     StageEnd {
         calls,

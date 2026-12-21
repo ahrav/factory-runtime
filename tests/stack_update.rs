@@ -9,8 +9,9 @@
 //! itself, so a case is alone on the one task queue and the cases run
 //! side by side. Each wait of a case ends at the latest moment its expectation allows, counted
 //! from the request's start by the request's own deadlines; the cases set no time bound of their
-//! own, and the made delays are case 5's, ahead of its worker's start, and the second that case
-//! 9's applier takes, in which the signal reaches its worker.
+//! own, and the made delays are case 5's, ahead of its worker's start, the second that case
+//! 9's applier takes, in which the signal reaches its worker, and the seconds for which the cases
+//! of refused writes close a directory.
 
 mod common;
 mod support;
@@ -19,6 +20,8 @@ mod support;
 mod driver;
 #[path = "stack/record.rs"]
 mod record;
+#[path = "stack/refused_writes.rs"]
+mod refused_writes;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -564,9 +567,14 @@ async fn a_reported_success_over_an_unchanged_target_fails_the_verification() {
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Failed(Stage::Verification));
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
-    // The verifier fails each of its three attempts, and the result names the last one's file.
+    // The verifier judges no in each of its three runs, and the result names the third one's
+    // file; no fourth starts.
     let evidence = case.path("runs/unchanged-target/verify/attempt-3/evidence.md");
     assert_eq!(result.evidence.as_deref(), Some(evidence.as_path()));
+    assert!(
+        !case.path("runs/unchanged-target/verify/attempt-4").exists(),
+        "a fourth verifier ran"
+    );
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
 }
 

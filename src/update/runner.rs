@@ -32,11 +32,20 @@ const EVIDENCE_BYTES: usize = 64 * 1024;
 /// Why a run did not pass.
 #[derive(Debug)]
 pub enum RunError {
-    /// The runner returns `Io` if the command or `dir` is empty, or any of these steps fails:
-    /// making `dir` absolute, creating `dir`, reading it, creating the attempt directory,
-    /// writing the instruction, creating the output file, starting the process, starting the
-    /// limit's timer, or waiting for the process.
+    /// The runner returns `Io` if `dir` is empty, or any of these steps fails: making `dir`
+    /// absolute, creating `dir`, reading it, creating the attempt directory, writing the
+    /// instruction, creating the output file, starting the limit's timer, or waiting for the
+    /// process. Every step but the last two comes ahead of the start, so no command started.
     Io(io::Error),
+    /// The command did not start for want of a resource of the system (`EAGAIN`, `ENOMEM`,
+    /// `EMFILE`, `ENFILE`, or `EPERM` from the C library's start of a process at its start). The
+    /// runner removed the attempt's output log, so the attempt holds nothing that reads as a
+    /// start.
+    Unavailable(io::Error),
+    /// The command cannot start: it holds no word, or its start failed for another reason, as
+    /// a program that does not stand or may not be run. Where the attempt's output log stands,
+    /// it holds one line with the program and the reason.
+    Unstartable(io::Error),
     /// The process ended without a passed run.
     Failed(Failure),
     /// The process ran to the run's `limit`, and the runner killed its process group. The
@@ -68,6 +77,13 @@ impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RunError::Io(error) => write!(f, "the run failed: {error}"),
+            RunError::Unavailable(error) => {
+                write!(
+                    f,
+                    "the process did not start for want of a resource: {error}"
+                )
+            }
+            RunError::Unstartable(error) => write!(f, "the process cannot start: {error}"),
             RunError::Failed(failure) => {
                 write!(f, "the process ended with {}", failure.status)?;
                 if !failure.evidence_written {
@@ -106,6 +122,9 @@ impl std::error::Error for RunError {}
 /// `evidence.md`, both in the attempt directory. Standard output and standard error go to
 /// `output.log` in the attempt directory; it keeps the whole output, and the attempt
 /// directories stay after the run: bounding and removing them are the caller's. The runner
+/// creates `output.log` last ahead of the start: where the start fails for want of a resource
+/// it removes the log, and for any other cause it writes there the program's name and why, so
+/// a log that stands names an attempt whose command started or cannot start. The runner
 /// syncs none of the attempt's files or directories; making the evidence durable is the
 /// caller's as well, ahead of the return of the activity that reports it. The run
 /// passes where the process ends at status 0 and the evidence file holds text. The runner reads
@@ -144,7 +163,7 @@ pub fn run<S: AsRef<OsStr>>(
     limit: Duration,
 ) -> Result<PathBuf, RunError> {
     let (program, words) = command.split_first().ok_or_else(|| {
-        RunError::Io(io::Error::new(
+        RunError::Unstartable(io::Error::new(
             ErrorKind::InvalidInput,
             "the command holds no word",
         ))
@@ -163,16 +182,23 @@ pub fn run<S: AsRef<OsStr>>(
         .create_new(true)
         .open(&output_path)
         .map_err(RunError::Io)?;
-    let mut child = Command::new(program)
-        .args(words)
-        .arg(&instruction_path)
-        .arg(&evidence)
-        .stdin(Stdio::null())
-        .stdout(output.try_clone().map_err(RunError::Io)?)
-        .stderr(output)
-        .process_group(0)
-        .spawn()
-        .map_err(RunError::Io)?;
+    let spawned = output.try_clone().and_then(|stdout| {
+        Command::new(program)
+            .args(words)
+            .arg(&instruction_path)
+            .arg(&evidence)
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .stderr(output.try_clone()?)
+            .process_group(0)
+            .spawn()
+    });
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(error) => return Err(unstarted(output, &output_path, program.as_ref(), error)),
+    };
+    // The runner's own handle of the output file closes here: the command holds its two.
+    drop(output);
     let (status, stopped) = wait_within(&mut child, limit).map_err(RunError::Io)?;
     if stopped {
         return Err(RunError::Stopped { limit });
@@ -188,6 +214,32 @@ pub fn run<S: AsRef<OsStr>>(
             output: tail(&output_path),
         }))
     }
+}
+
+/// The error of a start of `program` that failed with `error`, `output` being the attempt's
+/// output log at `path`. For want of a resource the log goes, so that nothing of the attempt
+/// reads as a start; for any other cause, and where the log cannot go, the log keeps one line
+/// with the program and the reason, and no argument.
+fn unstarted(output: File, path: &Path, program: &OsStr, error: io::Error) -> RunError {
+    // `EPERM` among them: glibc 2.34's `posix_spawn`, which the standard library starts the
+    // command by, returns it where the kernel refused its `clone` with `EAGAIN` or `ENOMEM`, as
+    // a run on Linux arm64 under a limit of 0 processes showed. A program that may not be run
+    // ends with `EACCES` or `ENOEXEC`.
+    let wanting = [
+        Errno::AGAIN,
+        Errno::NOMEM,
+        Errno::MFILE,
+        Errno::NFILE,
+        Errno::PERM,
+    ];
+    if Errno::from_io_error(&error).is_some_and(|errno| wanting.contains(&errno))
+        && fs::remove_file(path).is_ok()
+    {
+        return RunError::Unavailable(error);
+    }
+    let named = Path::new(program).display();
+    let _ = writeln!(&output, "the runner did not start {named}: {error}");
+    RunError::Unstartable(error)
 }
 
 /// Waits for `child`, the leader of a process group of its own, to end, and reads its status.
@@ -258,14 +310,46 @@ fn create_attempt(dir: &Path) -> io::Result<PathBuf> {
 fn highest_attempt(dir: &Path) -> io::Result<u64> {
     let mut highest = 0;
     for entry in fs::read_dir(dir)? {
-        let name = entry?.file_name();
-        let n = name
-            .to_str()
-            .and_then(|name| name.strip_prefix(ATTEMPT))
-            .and_then(|n| n.parse::<u64>().ok());
-        highest = highest.max(n.unwrap_or(0));
+        highest = highest.max(number(&entry?.file_name()).unwrap_or(0));
     }
     Ok(highest)
+}
+
+/// The `n` of an entry named `attempt-<n>`.
+fn number(name: &OsStr) -> Option<u64> {
+    name.to_str()?.strip_prefix(ATTEMPT)?.parse().ok()
+}
+
+/// What one attempt directory holds of a run: its output log, which stands where a start was
+/// tried, and its evidence, where it holds text by the runner's judgement of a run.
+pub(crate) struct Attempt {
+    pub log: Option<PathBuf>,
+    pub evidence: Option<PathBuf>,
+}
+
+/// The attempts of the runs in `dir`, in the order of their numbers; none where `dir` does not
+/// stand.
+pub(crate) fn attempts(dir: &Path) -> io::Result<Vec<Attempt>> {
+    let entries = match fs::read_dir(dir) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut numbered = Vec::new();
+    for entry in entries {
+        let name = entry?.file_name();
+        if let Some(n) = number(&name) {
+            numbered.push((n, dir.join(name)));
+        }
+    }
+    numbered.sort();
+    let attempt = |(_, attempt): (u64, PathBuf)| {
+        let (log, evidence) = (attempt.join(OUTPUT), attempt.join(EVIDENCE));
+        Attempt {
+            log: log.symlink_metadata().is_ok().then_some(log),
+            evidence: holds_text(&evidence).then_some(evidence),
+        }
+    };
+    Ok(numbered.into_iter().map(attempt).collect())
 }
 
 /// Whether `path` names a regular file of UTF-8 text with a character other than white space,

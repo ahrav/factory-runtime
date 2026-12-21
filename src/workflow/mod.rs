@@ -14,14 +14,23 @@
 //! A completion that reaches the workflow in one task with the deadline's timer counts as behind the deadline.
 //! An answer counts by the task that takes it, with a handoff that is due made first.
 //!
-//! The application has one attempt: an applier that failed, or that the worker stopped at its
-//! attempt's timeout, can have changed the target in part, so a timeout or an applier failure
-//! fails the application. Laying an instruction, verifying and replying have three attempts
-//! each. An action that the record no longer names is left to run, and its end counts for
-//! nothing.
+//! Every activity is tried by the engine with no count of attempts, within the deadline that
+//! bounds it ([`Record::bound`]): the owner's laying to the duty's deadline, the successor's,
+//! the application and the verification to the request's; the reply, whose equal retry counts
+//! as written, has no bound. A failure that every attempt would meet ends an activity at once:
+//! a refusal of the request's rules, an entry that stands at a publication's name, a link where
+//! the runtime expects its directory, a command that cannot start, and an applier that started,
+//! so that one update starts its applier at most once. A system error on the runtime's own
+//! files, a start refused for want of a resource, and a verifier that wrote no evidence, which
+//! did not judge, are tried again; a verifier that judged no is run up to three times. Where the
+//! engine ends an activity's tries at its bound, the driver hands the record no end: the timer
+//! of that bound ends the stage or the owner's turn. An action that the record no longer names
+//! is left to run to its bound, and its end counts for nothing.
 //!
-//! The worker kills the process group of an applier or a verifier that runs to its attempt's
-//! timeout, so a command that hangs holds its activity slot no longer than that.
+//! An applier's or a verifier's command runs up to its limit of 60 seconds, at which the worker
+//! kills its process group; its attempt has 70 seconds, as the engine counts from the attempt's
+//! dispatch and the runner from the command's start. The syncs behind a command have no bound of
+//! their own.
 
 mod activities;
 
@@ -38,9 +47,9 @@ use temporalio_common::error::IncomingError;
 use temporalio_common::RetryPolicy;
 use temporalio_macros::{workflow, workflow_methods};
 use temporalio_sdk::{
-    ActivityExecutionError, ActivityOptions, ApplicationFailure, SyncWorkflowContext,
-    WaitConditionOptions, WorkflowCancellationToken, WorkflowContext, WorkflowContextView,
-    WorkflowResult,
+    ActivityCloseTimeouts, ActivityExecutionError, ActivityOptions, ApplicationFailure, RetryState,
+    SyncWorkflowContext, WaitConditionOptions, WorkflowCancellationToken, WorkflowContext,
+    WorkflowContextView, WorkflowResult,
 };
 
 use crate::update::record::{self, Event, Open, Record};
@@ -50,12 +59,19 @@ use activities::{Assignment, Reply};
 /// The task queue on which the worker polls and the command starts the workflow.
 pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
 
-/// A working value: how long one attempt of an activity may run. `Activities::apply` and
-/// `Activities::verify` stop their command at it, counted from the command's start.
-const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
-/// `assign`, `verify`, and `reply` share this attempt limit.
-const ACTIVITY_ATTEMPTS: u32 = 3;
-const APPLY_ATTEMPTS: u32 = 1;
+/// A working value: how long the applier's or the verifier's command may run, counted from its
+/// start; the runner stops it there.
+const COMMAND_LIMIT: Duration = Duration::from_secs(60);
+/// A working value: how long one attempt of an activity may run, counted by the engine from the
+/// attempt's dispatch.
+const ATTEMPT: Duration = Duration::from_secs(60);
+/// A working value: an attempt of the application or the verification, its command's limit and
+/// 10 seconds for the steps ahead of the start and behind the end.
+const COMMAND_ATTEMPT: Duration = Duration::from_secs(70);
+/// Working values: the engine's wait ahead of the first retry of an activity, which doubles at
+/// each further retry up to `RETRY_CAP`.
+const FIRST_RETRY: Duration = Duration::from_secs(1);
+const RETRY_CAP: Duration = Duration::from_secs(30);
 
 /// One dashboard update. Its id is the request's.
 #[workflow]
@@ -236,8 +252,10 @@ async fn next_task(
 }
 
 /// Starts `action` at the task's time `at` on the request's `file`, and returns its end as the
-/// record's event. An activity whose attempts are spent ends as failed; the reply's failure
-/// stays an error, which ends the workflow.
+/// record's event. An activity that ended for good ends as failed; the reply's failure stays an
+/// error, which ends the workflow. An activity whose tries the engine ended at its bound hands
+/// the record no end, and neither does one whose bound has come at `at`, which starts nothing:
+/// the timer of that bound, which the record names beside it, ends the stage or the owner's turn.
 fn begin<'a>(
     ctx: &'a WorkflowContext<DashboardUpdate>,
     file: &RequestFile,
@@ -245,6 +263,11 @@ fn begin<'a>(
     at: SystemTime,
 ) -> Pending<'a> {
     let file = file.clone();
+    let bound = ctx.state(|s| s.record.as_ref().ok()?.bound(action));
+    if bound.is_some_and(|due| due <= at) {
+        return Box::pin(std::future::pending());
+    }
+    let options = |attempt| options(attempt, bound, at);
     match action.clone() {
         Open::Timer { deadline, due } => {
             let fired = ctx.timer(due.duration_since(at).unwrap_or_default());
@@ -258,24 +281,35 @@ fn begin<'a>(
                 file,
                 name: name.clone(),
             };
-            let laid = ctx.execute_activity(Activities::assign, input, options(ACTIVITY_ATTEMPTS));
+            let laid = ctx.execute_activity(Activities::assign, input, options(ATTEMPT));
             Box::pin(async move {
-                let ok = laid.await.is_ok();
+                let laid = laid.await;
+                if at_bound(&laid) {
+                    std::future::pending::<()>().await;
+                }
+                let ok = laid.is_ok();
                 Ok(Event::Laid { name, ok })
             })
         }
         Open::Apply => {
-            let applied = ctx.execute_activity(Activities::apply, file, options(APPLY_ATTEMPTS));
+            let applied = ctx.execute_activity(Activities::apply, file, options(COMMAND_ATTEMPT));
             Box::pin(async move {
-                let ended = applied.await.map_err(|e| reported(&e));
+                let applied = applied.await;
+                if at_bound(&applied) {
+                    std::future::pending::<()>().await;
+                }
+                let ended = applied.map_err(|e| reported(&e));
                 Ok(Event::Applied(ended))
             })
         }
         Open::Verify => {
-            let verified =
-                ctx.execute_activity(Activities::verify, file, options(ACTIVITY_ATTEMPTS));
+            let verified = ctx.execute_activity(Activities::verify, file, options(COMMAND_ATTEMPT));
             Box::pin(async move {
-                let ended = verified.await.map_err(|e| reported(&e));
+                let verified = verified.await;
+                if at_bound(&verified) {
+                    std::future::pending::<()>().await;
+                }
+                let ended = verified.map_err(|e| reported(&e));
                 Ok(Event::Verified(ended))
             })
         }
@@ -285,8 +319,7 @@ fn begin<'a>(
                 answered_by,
                 ended,
             };
-            let replied =
-                ctx.execute_activity(Activities::reply, reply, options(ACTIVITY_ATTEMPTS));
+            let replied = ctx.execute_activity(Activities::reply, reply, options(ATTEMPT));
             Box::pin(async move {
                 replied.await?;
                 Ok(Event::Replied { ok: true })
@@ -294,6 +327,14 @@ fn begin<'a>(
         }
         Open::Answer => Box::pin(std::future::pending()),
     }
+}
+
+/// Whether the engine ended an activity's tries at its bound, whose timer the record names beside
+/// it: the driver then hands the record no end. An end at a count of attempts, which only a
+/// history of an earlier build holds, stays the failure it was.
+fn at_bound<T>(end: &Result<T, ActivityExecutionError>) -> bool {
+    matches!(end, Err(ActivityExecutionError::Failed(failed))
+        if failed.retry_state() == RetryState::Timeout)
 }
 
 /// `reported` reads what the final attempt's application failure details carry: the evidence
@@ -305,8 +346,25 @@ fn reported<T: DeserializeOwned + 'static>(error: &ActivityExecutionError) -> Op
     }
 }
 
-fn options(attempts: u32) -> ActivityOptions {
-    ActivityOptions::with_start_to_close_timeout(ACTIVITY_TIMEOUT)
-        .retry_policy(RetryPolicy::builder().maximum_attempts(attempts).build())
+/// The options of every activity, the one place of its retries: an attempt asks for `attempt`;
+/// the engine tries again with no count of attempts, 1 second behind the first and twice as long
+/// behind each later one, up to 30 seconds; and where the record names a `bound`, the
+/// schedule-to-close timeout runs from the task's time `at` to it, which ends the tries and cuts
+/// an attempt's timeout to what is left, so that the engine schedules no attempt behind it.
+fn options(attempt: Duration, bound: Option<SystemTime>, at: SystemTime) -> ActivityOptions {
+    let close = match bound {
+        Some(due) => ActivityCloseTimeouts::ScheduleAndStartToClose {
+            schedule_to_close: due.duration_since(at).unwrap_or_default(),
+            start_to_close: attempt,
+        },
+        None => ActivityCloseTimeouts::StartToClose(attempt),
+    };
+    let retries = RetryPolicy::builder()
+        .initial_interval(FIRST_RETRY)
+        .backoff_coefficient(2.0)
+        .maximum_interval(RETRY_CAP)
+        .build();
+    ActivityOptions::with_close_timeouts(close)
+        .retry_policy(retries)
         .build()
 }
