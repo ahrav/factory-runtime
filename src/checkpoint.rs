@@ -205,7 +205,8 @@ pub fn check(dir: &Path) -> Result<Record, String> {
 /// [`record::safe_pause`]. It takes each deadline that is due at `at` by the transition
 /// function, the request's first, as a driver takes a timer whose due moment its task's time has
 /// reached. Then it states the first item the record keeps open that is no timer: `answer` with
-/// the holder's name and the authority version, `lay` with the name and the instruction's file,
+/// the holder's name and the authority version, `lay` with the name, the instruction's file and
+/// the authority version it is laid under,
 /// or `reply` with the result's path and the failed stage; and `none` with the result's path
 /// where nothing stays open. `none` speaks of the read-out: where the reply spent its attempts,
 /// the read-out holds no result, and the line says so and nothing of the disk. The line
@@ -229,11 +230,10 @@ pub fn next(dir: &Path, at: SystemTime) -> Result<String, String> {
     let open = record::open(&record);
     let result = record.request().result().display();
     let action = match open.iter().find(|item| !matches!(item, Open::Timer { .. })) {
-        Some(item @ Open::Answer) => {
-            let version = record.authority_version();
+        Some(item @ (Open::Answer | Open::Lay { .. })) => {
+            let version = record.version();
             format!("{} version {version}", record.describe(item))
         }
-        Some(item @ Open::Lay(_)) => record.describe(item),
         Some(
             item @ Open::Reply {
                 ended: Err((stage, _)),
@@ -584,18 +584,21 @@ mod tests {
     /// The read-out of a record at a safe pause that names two files, laid in `work`: `ada`'s
     /// instruction, and `lin`'s behind the duty's deadline.
     fn laid(work: &Path) -> String {
-        let text = r#"{"version": 0, "id": "form-1", "target": "board", "change": "Add a row",
+        let text = r#"{"version": 0, "id": "form-1", "scope": "reports", "responsibility": "board",
+            "target": "board", "change": "Add a row",
             "owner": "ada", "successor": "lin", "duty_deadline_seconds": 20,
             "deadline_seconds": 120, "result": "result.json"}"#;
         let carried = serde_json::json!({ "path": work.join("request.json"), "text": text });
         let request = Request::parse(serde_json::from_value(carried).unwrap()).unwrap();
         let at = |seconds| UNIX_EPOCH + Duration::from_secs(seconds);
-        let laid = |name: &str| Event::Laid {
+        let laid = |name: &str, version| Event::Laid {
             name: name.to_owned(),
+            version,
             ok: true,
         };
         let duty = Event::Due(Deadline::Duty);
-        let course = [(laid("ada"), 1), (duty, 20), (laid("lin"), 21)];
+        // The handoff at the duty's deadline takes version 2, under which `lin`'s is laid.
+        let course = [(laid("ada", 1), 1), (duty, 20), (laid("lin", 2), 21)];
         let step = |record, (event, s): &(Event, u64)| record::transition(record, event, at(*s));
         let record = course.iter().fold(Record::accept(request, at(0)), step);
         for file in record.files() {
