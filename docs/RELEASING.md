@@ -79,7 +79,9 @@ One pull request cuts a release, on `main`:
    shows in its output the sum to write in `build.sha256`; behind the edit it passes, and
    `cargo test --locked --test release -- --show-output` shows the sum on a passing run.
 4. The notes, `release/notes/v<version>.md`, as the section below has them, and the README's
-   section "Releases", which names the release's version, its tag and its notes.
+   section "Releases", which names the release's version, its tag and its notes. The notes' list
+   of open issues is read against the tracker as the last act ahead of the tag, and a pull
+   request that closes an issue the notes name changes the notes in the same change.
 5. The author's run at the pull request's head: the commit, the platform, the three plain checks
    and `./check.sh`, each with its status and its counts (tests passed and ignored, stack cases
    run), in the pull request's body.

@@ -50,7 +50,8 @@ version, with an instruction of its own. Both deadlines count from the moment th
 the request. One
 process applies the change, another reads the target and verifies it, and `request` ends at
 status 0 once `result.json` reads `completed` with the verifier's evidence, and above status 0
-with the failed stage otherwise. `./check.sh` runs these commands as its whole-run case, beside
+with the failed stage otherwise, and a failed result does not say that the target is unchanged.
+`./check.sh` runs these commands as its whole-run case, beside
 cases of a stopped lead, of a reported success over an unchanged target, of no answer at all, of
 a failed application, of a request that waits for its worker, of a worker that starts behind the
 request's deadline, of a linked `assignments` directory, of a worker stopped over an open
@@ -166,7 +167,10 @@ another version stands, the duty is closed, the duty is unassigned, `--to` holds
 request's form; and at status 3 where no outcome came: no connection to the server was made, its
 call timeout of 15 seconds, a working value, passed, or the call ended with another error. A sent
 update is then taken when a worker returns, unless the server lost it, and the same command
-again or `record` settles it. Status 0
+again or `record` settles it. A read of the record of an open update that is under way while no
+worker serves the update can make the next worker judge an answer or a deadline that arrived
+meanwhile at an earlier task's time (issue 122), so a reader starts a worker and lets it take its
+first task before it reads the record of an open update. Status 0
 says nothing of the target. The duty's
 deadline hands the duty to the successor by the same step, once, at the first workflow task at or
 behind that deadline, where the assignment is open, no answer has counted under the present
@@ -188,7 +192,10 @@ under a later version answers with it. Any other answer, a message that is no an
 form among them, changes nothing but its own entry in the record, which states the reason; the
 one input that still fails a workflow task is a payload the SDK takes as a reference to
 external storage, which it refuses ahead of every handler. A
-delivered answer or transfer, or a laid instruction, completes nothing by itself. An
+delivered answer or transfer, or a laid instruction, completes nothing by itself. `answer` checks
+the name and the version alone and holds no credential of a holder: whoever reaches the namespace
+and types the holder's name answers for the holder. Who may call it is the adopting factory's to
+decide, as part 8 of the contract has it for the server. An
 instruction is laid for whoever holds the duty, also a name the request does not hold; a laying
 replaces a standing file only where its bytes are exactly this request's own instruction for that
 holder at a lower version, and is refused by any other, one of a higher version among them; one
@@ -253,9 +260,12 @@ no answer or transfer counts meanwhile, and nothing else starts. The resolution 
 and the successor of version 1, and the instruction is laid for that holder; a resolution that
 returns at or behind the duty's deadline hands the duty to the successor in the same step. Where
 the file names no holder of the address, or the worker was given no file, the update fails at
-once at `assignment`, well inside its deadlines. The resolution tries to the request's deadline in
-attempts of 5 seconds, a working value: one that a lost worker held ends at its 5 seconds, and the
-engine's next attempt goes to the next worker that polls, behind the engine's retry interval.
+once at `assignment`, well inside its deadlines. The resolution tries in attempts of 5 seconds, a
+working value, by the engine's default retry policy: the interval between attempts doubles from 1
+second up to 100, and where the next interval would pass the request's deadline the engine ends
+the resolution ahead of it, so the update fails at `assignment` at the deadline while the record
+names `resolve` open until then (issue 120). An attempt that a lost worker held ends at its 5
+seconds, and the engine's next attempt goes to the next worker that polls, behind that interval.
 
 The holders file is one JSON object of `version` 0, read by the request's rules: the version
 first, and a missing, unknown or repeated field, or a value outside the rules, refused by the
