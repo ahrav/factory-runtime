@@ -10,6 +10,7 @@
 //!
 //! A case whose mode binds nothing, as for root, is passed over.
 
+use super::record::read_out;
 use super::*;
 
 use std::os::unix::fs::PermissionsExt;
@@ -234,6 +235,65 @@ async fn an_owners_directory_closed_to_the_duty_deadline_hands_the_duty_to_the_s
     assert_eq!(result.answered_by.as_deref(), Some("lin"));
     assert_eq!(case.assignments(), [format!("lin/{id}.md")]);
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+}
+
+/// Group 2 behind a transfer (issue 28): with the owner's instruction laid, a transfer to a third
+/// name takes version 2, and the new holder's directory of instructions takes no name for 6
+/// seconds from the transfer on. The update stays open with the new holder's laying open in the
+/// record and no instruction of that name; once the directory takes names the instruction of
+/// version 2 is laid, and the new holder's answer under it completes the update, the applier
+/// started once. Rejects a laying of a transferred duty that a refused write ends early, which
+/// fails the update at `assignment` ahead of the duty's deadline.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_new_holders_directory_closed_for_6_seconds_behind_a_transfer_holds_the_laying_back() {
+    let id = "closed-behind-transfer";
+    let case = counting(id, 20, 60).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    let holder = case.path("assignments/kai");
+    fs::create_dir_all(&holder).expect("make the new holder's directory");
+    let closed = Mode::set(holder.clone(), 0o555);
+    if takes_a_name(&holder) {
+        eprintln!("the directory takes a name under mode 555 here: case passed over");
+        return;
+    }
+    let transferred = case.transfer(id, "kai", 1).wait(until).await;
+    assert!(transferred.success(), "transfer ended with {transferred}");
+    let opened = Instant::now() + Duration::from_secs(6);
+
+    tokio::time::sleep_until(opened.into()).await;
+    let held = read_out(&case, id, |out| out["holder"] == "kai", until).await;
+    let laying = (held["open"].as_array().expect("what is open").iter())
+        .any(|open| open["kind"] == "lay" && open["name"] == "kai");
+    assert!(laying, "the new holder's laying is not open: {held}");
+    assert_eq!(held["state"], "held", "{held}");
+    assert!(held.get("result").is_none(), "{held}");
+    let file = format!("assignments/kai/{id}.md");
+    assert!(
+        !case.path(&file).exists(),
+        "{file} stood in a closed directory"
+    );
+    drop(closed);
+    let instruction = case.instruction(id, "kai", until).await;
+    assert!(instruction.contains("- authority: 2\n"), "{instruction}");
+    case.answer_as(id, "kai", 2, until).await;
+    let status = request.wait(until).await;
+
+    let told = said(&case, "request.log");
+    assert!(
+        status.success(),
+        "request ended with {status} and said {told:?}"
+    );
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some("kai"));
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    let starts = said(&case, "applications.log");
+    assert_eq!(starts, "started\n", "the applier did not start once");
 }
 
 /// Waits for the update's history to hold `activities` completed activities, and fails the case
