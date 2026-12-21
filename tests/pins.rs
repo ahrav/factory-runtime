@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+mod common;
 
 const STEP_2: &str = "# 2. The prerequisites";
 const FILES: [&str; 4] = [
@@ -20,7 +21,7 @@ fn copy(case: &str) -> PathBuf {
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("pins-{}-{case}", std::process::id()));
     fs::create_dir(&dir).expect("a new directory for the copy");
     fs::create_dir(dir.join("docs")).expect("the copy's docs directory");
-    let tree = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let tree = common::tree();
     for file in FILES {
         fs::copy(tree.join(file), dir.join(file)).expect("the copy of a file");
     }

@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
+mod common;
 
 const FILES: [&str; 5] = [
     "check.sh",
@@ -221,7 +222,7 @@ fn world(case: &str) -> World {
         symlink(&stand_in, dir.join("pack").join(name)).expect("a stand-in for the archive");
     }
 
-    let tree = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let tree = common::tree();
     let script = fs::read_to_string(tree.join("check.sh")).expect("check.sh");
     let pin = |name: &str| {
         let line = script.lines().find_map(|line| line.strip_prefix(name));
@@ -612,8 +613,7 @@ fn listed_programs(readme: &str) -> Vec<&str> {
 /// leave a program of the list unchecked, and one that runs the checks first.
 #[test]
 fn each_missing_program_of_the_readmes_list_is_named_ahead_of_every_build() {
-    let readme = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md"))
-        .expect("read the README");
+    let readme = fs::read_to_string(common::tree().join("README.md")).expect("read the README");
     let programs = listed_programs(&readme);
     // The list of the ticket that moved the step named 12, and C17 added `find` and `cmp`; a
     // later one names no fewer.
@@ -632,6 +632,21 @@ fn each_missing_program_of_the_readmes_list_is_named_ahead_of_every_build() {
         assert!(!run.calls.contains("cargo "), "{case}: {}", run.calls);
         left_nothing(&case, &run, 1);
     }
+}
+
+/// A binary that Cargo reuses from another copy of the tree reads the tree named to the run: the
+/// test of the README's list, run with an empty tree named, fails on reading the README.
+#[test]
+fn the_tests_read_the_tree_that_cargo_names_to_the_run() {
+    let empty = common::TempDir::new();
+    let name = "each_missing_program_of_the_readmes_list_is_named_ahead_of_every_build";
+    let ran = Command::new(std::env::current_exe().expect("the test binary's path"))
+        .args(["--exact", name])
+        .env("CARGO_MANIFEST_DIR", empty.path())
+        .output()
+        .expect("the test binary runs");
+    let printed = String::from_utf8_lossy(&ran.stdout);
+    assert!(printed.contains("read the README"), "{printed}");
 }
 
 #[test]
@@ -710,8 +725,7 @@ fn ignored(signal: i32) -> bool {
 /// default port base.
 #[test]
 fn the_word_stack_serves_the_stack_alone_until_a_signal_and_leaves_nothing() {
-    let readme = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md"))
-        .expect("read the README");
+    let readme = fs::read_to_string(common::tree().join("README.md")).expect("read the README");
     let lines = readme
         .lines()
         .filter_map(|line| line.strip_prefix("    export TEMPORAL_ADDRESS="));
@@ -720,8 +734,7 @@ fn the_word_stack_serves_the_stack_alone_until_a_signal_and_leaves_nothing() {
     };
     assert_eq!(shown, scripts, "the script's line is the line shown");
     // The frontend's port at the default port base of check.sh, which the README's line names.
-    let script = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("check.sh"))
-        .expect("read check.sh");
+    let script = fs::read_to_string(common::tree().join("check.sh")).expect("read check.sh");
     let default = script
         .lines()
         .find_map(|line| line.strip_prefix("PORT_BASE=${FACTORY_RUNTIME_PORT_BASE:-"))

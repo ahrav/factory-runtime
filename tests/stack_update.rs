@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-use common::{example, TempDir};
+use common::{example, tree, TempDir};
 use factory_runtime::update::{Outcome, Request, RequestFile, Stage, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
 use rustix::process::{
@@ -972,7 +972,7 @@ fn readme_script_in(namespace: &str) -> String {
     let address = factory_runtime::connection::Target::from_env()
         .expect("the stack's address")
         .address;
-    let readme = Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md");
+    let readme = tree().join("README.md");
     let text = fs::read_to_string(readme).expect("read the README");
     let mut script: Vec<String> = text
         .lines()
