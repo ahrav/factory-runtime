@@ -117,10 +117,12 @@ pub(super) fn owned(entries: &[(u64, &str, &str)]) -> Vec<(u64, String, String)>
 }
 
 /// Whether the read-out keeps open nothing that can still end, only timers and the awaited
-/// answer: two read-outs taken while a laying, a stage or the reply runs can straddle its end.
+/// answer, and its duty is not moving, which a failed install leaves it (the second review round,
+/// C18): two read-outs taken while a laying, a stage or the reply runs can straddle its end.
 fn at_rest(out: &Value) -> bool {
     let kinds = ["timer", "answer"].map(Value::from);
-    (out["open"].as_array().into_iter().flatten()).all(|entry| kinds.contains(&entry["kind"]))
+    let mut open = out["open"].as_array().into_iter().flatten();
+    out["state"] != "moving" && open.all(|entry| kinds.contains(&entry["kind"]))
 }
 
 /// The made delay of group 2, and of a laying's end in one task with a transfer: the transfers
