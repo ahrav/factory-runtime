@@ -623,14 +623,8 @@ impl Record {
             ))
         } else if Some(to) == self.holder.as_deref() {
             Some(format!("{to} holds the duty at version {version}"))
-        } else if to.len() > MAX_NAME_BYTES {
-            // The name becomes a directory of its instruction's path.
-            Some(format!(
-                "a name of {} bytes: expected at most {MAX_NAME_BYTES}",
-                to.len()
-            ))
         } else {
-            check_id("to", to).err().map(|refused| refused.to_string())
+            target_refusal(to)
         }
     }
 
@@ -762,6 +756,19 @@ impl Record {
             self.ends.push((stage, at));
             self.result = Some(ended.map_err(|evidence| (stage, evidence)));
         }
+    }
+}
+
+/// Every record uses the same target-name rules.
+pub(crate) fn target_refusal(to: &str) -> Option<String> {
+    if to.len() > MAX_NAME_BYTES {
+        // The name becomes a directory of its instruction's path. commentlint: allow(JUDGE)
+        Some(format!(
+            "a name of {} bytes: expected at most {MAX_NAME_BYTES}",
+            to.len()
+        ))
+    } else {
+        check_id("to", to).err().map(|refused| refused.to_string())
     }
 }
 

@@ -934,6 +934,58 @@ fn a_removed_and_restored_entry_keeps_the_bound_last_used_and_the_marks_across_t
 }
 
 #[test]
+fn a_factory_lead_whose_name_a_transfer_refuses_gives_no_room_to_placement_or_the_fit() {
+    // A holder's name of 201 bytes passes a request's rules; a transfer refuses it as a target.
+    let long = "x".repeat(201);
+    let leads = vec![named("ada", 1), named(&long, 2), named("lin", 3)];
+    let duties = vec![
+        duty("d1", 1, "ada", 1),
+        duty("d2", 2, "ada", 1),
+        duty("d3", 3, "ada", 1),
+        duty("d4", 4, &long, 1),
+        duty("d5", 5, "lin", 1),
+    ];
+    let mut world = World::new(Some(limit(3, 2, 2)), leads, duties);
+    // ada counts 3 against 2: its newest, d3, goes to lin, the first lead a transfer can name.
+    let to_lin = Ruling {
+        transfers: vec![moving("d3", "ada", "lin", 1)],
+        ask: 0,
+        retirements: vec![],
+        spare: false,
+        leaving: vec![],
+        waiting: Some(0),
+        bound: Some(3),
+        marked: vec![],
+    };
+    assert_eq!(world.rule(), to_lin);
+    // After lin and d5 leave, d3 waits for a target a transfer can name, so the ruling asks for
+    // one lead.
+    world.leads.pop();
+    world.duties.pop();
+    let asks = Ruling {
+        transfers: vec![],
+        ask: 1,
+        waiting: Some(1),
+        ..to_lin.clone()
+    };
+    assert_eq!(world.rule(), asks);
+    // ada is full, and only the long name has room for the asked lead nia's d6: spare is false.
+    let leads = vec![named("ada", 1), named(&long, 2), asked(1, Some("nia"))];
+    let duties = vec![
+        duty("d1", 1, "ada", 1),
+        duty("d2", 2, "ada", 1),
+        duty("d4", 4, &long, 1),
+        duty("d6", 6, "nia", 2),
+    ];
+    let fit = World::new(Some(limit(3, 2, 2)), leads, duties);
+    let held = Ruling {
+        transfers: vec![],
+        ..to_lin
+    };
+    assert_eq!(fit.rule(), held);
+}
+
+#[test]
 fn a_lead_a_lowered_bound_marks_retires_at_the_first_ruling_whatever_the_span() {
     let world = {
         let leads = vec![named("ada", 1), asked(1, None)];
