@@ -381,12 +381,13 @@ async fn stop_over_the_answers_task(case: &mut Case, id: &str, until: Instant) -
 /// neither completed nor failed, which leaves the update standing until the engine's timeout
 /// of that task, the update's 2 seconds, whatever worker waits.
 ///
-/// The worker does that today: the case stands registered for issue #87, which holds the
-/// worker's stop, and expects its failure's message, so the gate, which runs every case marked
+/// The worker does that today. Issue #87, which held the worker's stop, closed with the task in
+/// hand left to its timeout, and no open issue holds giving it back: the case stands registered
+/// as that known failure and expects its message, so the gate, which runs every case marked
 /// ignored, passes while it fails, and its output shows the expected panic with the case's logs;
-/// the change that gives the task back removes the mark.
+/// the change that makes a stopped worker give a task in hand back removes the mark.
 #[tokio::test]
-#[ignore = "needs the stack that ./check.sh starts; fails until #87 gives a task in hand back"]
+#[ignore = "needs the stack that ./check.sh starts; fails while a stop drops a task in hand"]
 #[should_panic(expected = "the worker ended at status 0 over a workflow task it had taken")]
 async fn a_worker_stopped_with_a_workflow_task_in_its_hands_gives_the_task_back() {
     let id = "task-in-hand";

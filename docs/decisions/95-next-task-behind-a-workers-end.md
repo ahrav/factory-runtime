@@ -66,8 +66,9 @@ together, the idle cost, and one restart of an update that keeps some
 10,000 answers. Not measured: the cost under saturation, the load at which
 the first bound fires and the size of a replay that passes the second as
 the values move, and counts of polls other than the SDK's and 20 beyond
-one trial. A stopped worker still gives no task in hand back; issue #87
-holds that, and its registered case expects the failure until then.
+one trial. A stopped worker still gives no task in hand back: issue #87
+closed with that task left to its timeout, no open issue holds it, and the
+registered case expects the failure until a change gives the task back.
 
 **What would change it:** a healthy run whose tasks time out under the
 shorter bounds, a replay that does not go on behind a restart, a burst or a
