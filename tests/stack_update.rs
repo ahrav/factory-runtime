@@ -17,6 +17,8 @@ mod support;
 
 #[path = "stack/driver.rs"]
 mod driver;
+#[path = "stack/load.rs"]
+mod load;
 #[path = "stack/record.rs"]
 mod record;
 
