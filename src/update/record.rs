@@ -728,6 +728,31 @@ impl Record {
                 deadline";
             return Err(refuse("answers", problem));
         }
+        // Each moment the entries state, each a task's.
+        let acted = actions
+            .iter()
+            .flat_map(|a| [Some(a.started_at), a.ended_at]);
+        let stated: Vec<SystemTime> = (record.versions.iter())
+            .flat_map(|v| [Some(v.at), v.installed_at])
+            .chain(acted)
+            .flatten()
+            .chain(instructions.iter().map(|i| i.at))
+            .chain(answers.iter().map(|a| a.at))
+            .map(|Moment(at)| at)
+            .collect();
+        // The duty's deadline hands the duty over in the first task at or behind it that finds
+        // the duty held, so no task of a held duty stands behind that deadline's millisecond and
+        // ahead of the handoff's; one of the handoff's own millisecond may stand ahead of it.
+        let held_from = record.versions.first().map_or(accepted_at, |v| v.at.0);
+        let read_ahead = |h: &Version| {
+            let between = |&at: &SystemTime| held_from <= at && duty < at && at < h.at.0;
+            stated.iter().any(between)
+        };
+        if handed_at.is_some_and(read_ahead) {
+            let problem = "expected the duty's deadline's handoff in the first task at or behind \
+                that deadline that found the duty held";
+            return Err(refuse("versions", problem));
+        }
         // The stage's rebuild reads the entries, and the comparison below holds `open` to it: an
         // instruction stands for the holder under the present version once laid, and the answer
         // that counted under the present version opens the application, which its verification
@@ -893,16 +918,7 @@ impl Record {
             let next = effective(a).and_then(|v| v.checked_add(1));
             next.and_then(version_of).is_some_and(|v| duty <= v.at.0)
         });
-        let acted = actions
-            .iter()
-            .flat_map(|a| [Some(a.started_at), a.ended_at]);
-        let late = (record.versions.iter())
-            .flat_map(|v| [Some(v.at), v.installed_at])
-            .chain(acted)
-            .flatten()
-            .chain(instructions.iter().map(|i| i.at))
-            .chain(answers.iter().map(|a| a.at))
-            .any(|Moment(at)| duty < at);
+        let late = stated.iter().any(|at| duty < *at);
         let duty_read = match (&opened, &record.holder) {
             (Some(Opened::Assignment { .. }), Some(_))
                 if timed && (handed || late) || !timed && !handed && !passed && !returned =>

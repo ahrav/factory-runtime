@@ -2523,3 +2523,61 @@ fn a_counted_answer_excuses_a_missing_duty_timer_only_where_its_stage_ran_to_the
     assert_eq!((read.holder(), read.version()), (Some("kai"), 2));
     assert_eq!(read.stage(), Some(Stage::Assignment));
 }
+
+/// The read of the last merge, finding 3: the duty's deadline hands the duty over in the first
+/// task at or behind it that finds the duty held, so a version by the deadline stands behind no
+/// entry of a later millisecond than the deadline's. Built by the transition function, each
+/// with its third version: the owner's answer at 2 s, a transfer to `kai` at 25 s, whose task
+/// read the deadline over the application, and a transfer to the successor at 30 s; and a
+/// transfer to `kai` at 5 s, `kai`'s install returned at 19 s, and a task at 30 s that hands the
+/// duty to the successor. The second reads in; the first with its third version's cause made
+/// `deadline`, and the second with the install's return moved to 25 s, are each refused at
+/// `versions`. Rejects a read-in that holds a handoff to the deadline's moment alone.
+#[test]
+fn a_handoff_stands_behind_no_task_that_read_the_duty_deadline_ahead_of_it() {
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let transfer = |to: &str, expect| Event::Transfer {
+        to: to.to_owned(),
+        expect,
+    };
+    let installed = Event::Installed {
+        version: 2,
+        ended: Acted::Completed(INSTALLED_MD.0.into()),
+    };
+    let build = |history: &[(Event, &str)]| {
+        let built = history.iter().fold(start.clone(), |r, (event, at)| {
+            record::transition(r, event, moment(at))
+        });
+        built.read_out()
+    };
+    let read_twice = build(&[
+        (
+            Event::answer_of(br#"{"name": "ada"}"#),
+            "2026-01-01T00:00:02.000Z",
+        ),
+        (transfer("kai", 1), "2026-01-01T00:00:25.000Z"),
+        (transfer("lin", 2), "2026-01-01T00:00:30.000Z"),
+    ]);
+    let third = "\"version\": 3,\n      \"holder\": \"lin\",\n      \"cause\": \"transfer\"";
+    let claimed = edited(&read_twice, third, &third.replace("transfer", "deadline"));
+    let handed = build(&[
+        (transfer("kai", 1), "2026-01-01T00:00:05.000Z"),
+        (installed, "2026-01-01T00:00:19.000Z"),
+        (
+            Event::Due(record::Deadline::Duty),
+            "2026-01-01T00:00:30.000Z",
+        ),
+    ]);
+    let handoff =
+        "\"version\": 3,\n      \"holder\": \"lin\",\n      \"cause\": \"deadline\",\n      \
+        \"at\": \"2026-01-01T00:00:30.000Z\"";
+    assert!(handed.contains(handoff), "{handed}");
+    let read = Record::read_in(&handed).unwrap_or_else(|e| panic!("{e}\n{handed}"));
+    assert_eq!(read.read_out(), handed);
+    assert_eq!((read.holder(), read.version()), (Some("lin"), 3));
+    let returned_late = handed.replace("T00:00:19.000Z", "T00:00:25.000Z");
+    for text in [claimed, returned_late] {
+        let refusal = Record::read_in(&text).expect_err(&text);
+        assert_eq!(refusal.field(), Some("versions"), "{refusal}\n{text}");
+    }
+}

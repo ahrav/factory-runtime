@@ -52,7 +52,10 @@ holds each entry to the others, and refuses a text by the field where one does n
   `successor` beside it under the pair's rules; each later one takes the next number, by a
   transfer to another name than the holder before, one that a transfer takes (an id of at most
   200 bytes), or by the duty's deadline to the successor,
-  once and at or behind that deadline, each at no moment ahead of the one before and none behind
+  once and at or behind that deadline, in the first task at or behind it that found the duty
+  held, so that no entry of a later millisecond than the deadline's stands ahead of it
+  (`a_handoff_stands_behind_no_task_that_read_the_duty_deadline_ahead_of_it`),
+  each at no moment ahead of the one before and none behind
   the request's deadline. The holder is the last version's. The first version states no
   `installed_at`; a later one states it where its install returned, at or behind its own step,
   none behind the request's deadline, and at or ahead of the next version's step (issue 29)
