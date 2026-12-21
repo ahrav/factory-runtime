@@ -183,17 +183,28 @@ fn activity<A: ActivityDefinition>(activity: A) -> Entry {
     Entry::Activity(ActivityDefinition::name(&activity).to_string())
 }
 
-/// Holds, in `events`, a history, that the successor's work waits for the new version's
-/// install: behind the accepted update `update`, an install scheduled there returns, by its
-/// first attempt or by a later one, ahead of every laying or read scheduled behind that
-/// acceptance, and a read is among them. Another order fails as "order not held".
-fn behind_the_install(events: &[HistoryEvent], update: &str) -> Result<(), String> {
-    let named = |event: &HistoryEvent, activity: &str| match &event.attributes {
-        Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled)) => {
-            (scheduled.activity_type.as_ref()).is_some_and(|kind| kind.name == activity)
+/// Holds, in `events`, a history, that the successor's work waits for the install of
+/// `version`, the one the transfer took: behind the accepted update `update`, an install of
+/// that version scheduled there returns, by its first attempt or by a later one, ahead of
+/// every laying under that version and every read scheduled behind that acceptance, and a
+/// read is among them. A laying or an install whose input names another version is neither:
+/// a former holder's laying may stand behind the acceptance. Another order fails as "order
+/// not held".
+fn behind_the_install(events: &[HistoryEvent], update: &str, version: u64) -> Result<(), String> {
+    // Whether `event` schedules `activity`, with the version its input names where it names one.
+    let under = |event: &HistoryEvent, activity: &str| match &event.attributes {
+        Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled))
+            if (scheduled.activity_type.as_ref()).is_some_and(|kind| kind.name == activity) =>
+        {
+            let input = scheduled.input.as_ref().and_then(|i| i.payloads.first());
+            let input = input.and_then(|i| serde_json::from_slice::<Value>(&i.data).ok());
+            Some(input.and_then(|i| i["version"].as_u64()))
         }
-        _ => false,
+        _ => None,
     };
+    let named = |event: &HistoryEvent, activity: &str| under(event, activity).is_some();
+    let versioned =
+        |event: &HistoryEvent, activity: &str| under(event, activity) == Some(Some(version));
     let [lay, install, verify] = [
         ActivityDefinition::name(&Activities::assign),
         ActivityDefinition::name(&Activities::install),
@@ -215,7 +226,7 @@ fn behind_the_install(events: &[HistoryEvent], update: &str) -> Result<(), Strin
         .filter(|e| e.event_id > accepted.event_id)
         .collect();
     let installs: Vec<i64> = (behind.iter())
-        .filter(|e| named(e, &install))
+        .filter(|e| versioned(e, &install))
         .map(|e| e.event_id)
         .collect();
     if installs.is_empty() {
@@ -229,7 +240,7 @@ fn behind_the_install(events: &[HistoryEvent], update: &str) -> Result<(), Strin
     });
     let returned = returned.ok_or("order not held: the install did not return")?;
     let work: Vec<&&HistoryEvent> = (behind.iter())
-        .filter(|e| named(e, &lay) || named(e, &verify))
+        .filter(|e| versioned(e, &lay) || named(e, &verify))
         .collect();
     if !work.iter().any(|e| named(e, &verify)) {
         return Err("order not held: no read behind the transfer".to_owned());
@@ -244,7 +255,7 @@ fn behind_the_install(events: &[HistoryEvent], update: &str) -> Result<(), Strin
 /// update, an activity's schedule and an activity's completion, each with its event id.
 mod written {
     use super::*;
-    use temporalio_common::protos::temporal::api::common::v1::ActivityType;
+    use temporalio_common::protos::temporal::api::common::v1::{ActivityType, Payload, Payloads};
     use temporalio_common::protos::temporal::api::history::v1::{
         ActivityTaskCompletedEventAttributes, ActivityTaskScheduledEventAttributes,
         WorkflowExecutionUpdateAcceptedEventAttributes,
@@ -281,10 +292,28 @@ mod written {
     }
 
     pub fn scheduled(event_id: i64, activity: &str) -> HistoryEvent {
+        schedule(event_id, activity, None)
+    }
+
+    /// The schedule of `activity` whose input names `version`.
+    pub fn under(event_id: i64, activity: &str, version: u64) -> HistoryEvent {
+        let input = serde_json::json!({ "version": version }).to_string();
+        let payload = Payload {
+            data: input.into_bytes(),
+            ..Default::default()
+        };
+        let input = Payloads {
+            payloads: vec![payload],
+        };
+        schedule(event_id, activity, Some(input))
+    }
+
+    fn schedule(event_id: i64, activity: &str, input: Option<Payloads>) -> HistoryEvent {
         let scheduled = ActivityTaskScheduledEventAttributes {
             activity_type: Some(ActivityType {
                 name: format!("Activities::{activity}"),
             }),
+            input,
             ..Default::default()
         };
         let attributes = Attributes::ActivityTaskScheduledEventAttributes(scheduled);
@@ -305,22 +334,49 @@ mod written {
 /// expects, word for word. Rejects a driver that dispatches the read, or the successor's
 /// laying, between the install's schedule and its return; a check that asks one item of the
 /// successor's work behind the return in place of every item; a check that takes another
-/// activity's completion for the install's; and a check that refuses an install whose first
-/// attempt did not return and whose later one did (D4), or admits a read ahead of that return.
+/// activity's completion for the install's; a check that refuses an install whose first
+/// attempt did not return and whose later one did (D4), or admits a read ahead of that return;
+/// and a check that takes a laying or an install by its activity's name alone, which refuses a
+/// former holder's laying behind the acceptance and admits a read behind another version's
+/// install.
 #[test]
 fn a_read_dispatched_ahead_of_the_installs_return_is_no_order_held() {
-    use written::{accepted, completed, scheduled};
+    use written::{accepted, completed, scheduled, under};
     let transfer = "transfer-1-kai";
     let early = "order not held: a laying or a read ahead of the install's return";
-    let histories: [(&str, Vec<HistoryEvent>, Result<(), &str>); 10] = [
+    let histories: [(&str, Vec<HistoryEvent>, Result<(), &str>); 12] = [
+        (
+            "the owner's laying under version 1 behind the acceptance, ahead of the return",
+            vec![
+                accepted(5, transfer),
+                under(6, "assign", 1),
+                under(7, "install", 2),
+                completed(8, 7),
+                under(9, "assign", 2),
+                scheduled(10, "verify"),
+            ],
+            Ok(()),
+        ),
+        (
+            "a read behind another version's install's return and ahead of the new version's",
+            vec![
+                accepted(5, transfer),
+                under(6, "install", 3),
+                under(7, "install", 2),
+                completed(8, 6),
+                scheduled(9, "verify"),
+                completed(10, 7),
+            ],
+            Err(early),
+        ),
         (
             "an install that returned by its second attempt, the work behind that return",
             vec![
                 accepted(5, transfer),
-                scheduled(6, "install"),
-                scheduled(8, "install"),
+                under(6, "install", 2),
+                under(8, "install", 2),
                 completed(9, 8),
-                scheduled(10, "assign"),
+                under(10, "assign", 2),
                 scheduled(11, "verify"),
             ],
             Ok(()),
@@ -329,11 +385,11 @@ fn a_read_dispatched_ahead_of_the_installs_return_is_no_order_held() {
             "a read between an install's first attempt and the return of its second",
             vec![
                 accepted(5, transfer),
-                scheduled(6, "install"),
+                under(6, "install", 2),
                 scheduled(7, "verify"),
-                scheduled(8, "install"),
+                under(8, "install", 2),
                 completed(9, 8),
-                scheduled(10, "assign"),
+                under(10, "assign", 2),
             ],
             Err(early),
         ),
@@ -342,9 +398,9 @@ fn a_read_dispatched_ahead_of_the_installs_return_is_no_order_held() {
             vec![
                 scheduled(3, "apply"),
                 accepted(5, transfer),
-                scheduled(6, "install"),
+                under(6, "install", 2),
                 completed(7, 6),
-                scheduled(8, "assign"),
+                under(8, "assign", 2),
                 scheduled(9, "verify"),
             ],
             Ok(()),
@@ -353,11 +409,11 @@ fn a_read_dispatched_ahead_of_the_installs_return_is_no_order_held() {
             "a read dispatched ahead of the return, the laying behind it",
             vec![
                 accepted(5, transfer),
-                scheduled(6, "install"),
+                under(6, "install", 2),
                 scheduled(7, "verify"),
                 completed(8, 6),
                 completed(9, 7),
-                scheduled(10, "assign"),
+                under(10, "assign", 2),
             ],
             Err(early),
         ),
@@ -365,8 +421,8 @@ fn a_read_dispatched_ahead_of_the_installs_return_is_no_order_held() {
             "a laying dispatched ahead of the return, the read behind it",
             vec![
                 accepted(5, transfer),
-                scheduled(6, "install"),
-                scheduled(7, "assign"),
+                under(6, "install", 2),
+                under(7, "assign", 2),
                 completed(8, 6),
                 scheduled(9, "verify"),
             ],
@@ -377,7 +433,7 @@ fn a_read_dispatched_ahead_of_the_installs_return_is_no_order_held() {
             vec![
                 scheduled(3, "apply"),
                 accepted(5, transfer),
-                scheduled(6, "install"),
+                under(6, "install", 2),
                 completed(7, 3),
                 scheduled(8, "verify"),
                 completed(9, 6),
@@ -388,9 +444,9 @@ fn a_read_dispatched_ahead_of_the_installs_return_is_no_order_held() {
             "no read",
             vec![
                 accepted(5, transfer),
-                scheduled(6, "install"),
+                under(6, "install", 2),
                 completed(7, 6),
-                scheduled(8, "assign"),
+                under(8, "assign", 2),
             ],
             Err("order not held: no read behind the transfer"),
         ),
@@ -398,7 +454,7 @@ fn a_read_dispatched_ahead_of_the_installs_return_is_no_order_held() {
             "an install that did not return",
             vec![
                 accepted(5, transfer),
-                scheduled(6, "install"),
+                under(6, "install", 2),
                 scheduled(7, "verify"),
             ],
             Err("order not held: the install did not return"),
@@ -412,7 +468,7 @@ fn a_read_dispatched_ahead_of_the_installs_return_is_no_order_held() {
             "another update",
             vec![
                 accepted(5, "transfer-2-lin"),
-                scheduled(6, "install"),
+                under(6, "install", 2),
                 completed(7, 6),
                 scheduled(8, "verify"),
             ],
@@ -420,7 +476,7 @@ fn a_read_dispatched_ahead_of_the_installs_return_is_no_order_held() {
         ),
     ];
     for (label, history, expected) in histories {
-        let held = behind_the_install(&history, transfer);
+        let held = behind_the_install(&history, transfer, 2);
         assert_eq!(held, expected.map_err(str::to_owned), "{label}");
     }
 }
@@ -507,7 +563,7 @@ async fn a_former_holders_write_between_a_transfer_and_the_installs_store_counts
         activity(Activities::verify),
     ];
     case.listed(id, &named).await;
-    behind_the_install(&driver::history(&case, id).await, "transfer-1-kai")
+    behind_the_install(&driver::history(&case, id).await, "transfer-1-kai", 2)
         .unwrap_or_else(|broken| panic!("{broken}"));
 }
 
