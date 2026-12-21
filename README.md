@@ -65,7 +65,11 @@ The example's verifier reads the dashboard once and ends its evidence with the l
 
 The applier runs once for a request: where it fails, or runs to its 60 seconds, the update
 fails at `application`. Laying an instruction and verifying each have up to 3 attempts of 60
-seconds. The worker kills the process group of an applier or a verifier that reaches its 60
+seconds. What an applier or a verifier prints stays in `output.log` in its attempt's directory,
+`runs/<id>/apply/attempt-<n>` or `runs/<id>/verify/attempt-<n>` beside the result. Where a
+command ends above status 0 or writes no evidence, its stage's failure in the engine's history
+holds the command's end and that file's path, and no line of the output.
+The worker kills the process group of an applier or a verifier that reaches its 60
 seconds, so a hung script holds the worker no longer; an applier stopped there can leave the
 target changed in part, and a process that left the script's group runs on. Where the request's
 deadline passes over an open application or verification, the reply names that stage, and the

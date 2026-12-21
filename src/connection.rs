@@ -11,8 +11,8 @@ use temporalio_client::{
     errors::ClientConnectError, Client, ClientOptions, ConnectionOptions, Url,
 };
 
-const ADDRESS_VAR: &str = "TEMPORAL_ADDRESS";
-const NAMESPACE_VAR: &str = "TEMPORAL_NAMESPACE";
+pub(crate) const ADDRESS_VAR: &str = "TEMPORAL_ADDRESS";
+pub(crate) const NAMESPACE_VAR: &str = "TEMPORAL_NAMESPACE";
 /// A working value: how long each try of a TCP connection to the server may take, behind the
 /// resolution of its host's name; a host with addresses of two families can take a try of each.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
