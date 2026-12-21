@@ -236,7 +236,8 @@ const EVIDENCE: &str = "release/evidence";
 /// The table of a directory of records, and its first line, the names of its columns.
 const TABLE: &str = "records.tsv";
 const COLUMNS: &str = "kind\tversion\tcommit\tplatform\trecord";
-/// Each `records.tsv` row must name one of these evidence kinds.
+/// The five kinds whose records this repository writes, each with its record's file name: a row
+/// names one of them, at most once, and the record of that kind's file.
 const KINDS: [(&str, &str); 5] = [
     ("local checks", "checks.md"),
     ("recovery", "recovery.md"),
@@ -487,23 +488,33 @@ fn text_faults(text: &str, name: &str, version: &str, commit: &str) -> Vec<Strin
     }
     faults
 }
-/// Each directory of records that stands is held to its table: each row names one of the kinds
-/// this repository supplies, at most once, the directory's version, a full commit id, no private
-/// path, and a record that stands beside it with its headings, its version and its commit and no
-/// private path; each other entry of the directory is a record that a row names; and
-/// `release/evidence` holds directories alone and is reached through no link. A tree with no
+/// Each directory of records that stands is held to its table: each row names one of `KINDS`, at
+/// most once, with that kind's file as its record, the directory's version, a commit of 40
+/// lower-case hex digits and no private path; its record is a regular Markdown file beside it
+/// with the five headings, the row's version first under `Release`, the row's commit first under
+/// `Run`, and no private path; each other entry of the directory is a record that a row names;
+/// and `release/evidence` holds directories alone and is reached through no link. A tree with no
 /// directory of records, such as a cut's head whose version has moved, passes.
 #[test]
 fn each_table_of_records_names_records_that_stand_with_its_version_and_commit() {
-    let tree = tree();
-    let mut faults: Vec<String> = evidence_fault(&tree).into_iter().collect();
-    for (dir, is_dir) in evidence(&tree) {
+    let faults = evidence_faults(&tree());
+    assert!(
+        faults.is_empty(),
+        "the records under {EVIDENCE} break the rules of a release:\n{}",
+        faults.join("\n")
+    );
+}
+
+/// The faults of the records under `release/evidence` of `tree`, as the first case reads them.
+fn evidence_faults(tree: &Path) -> Vec<String> {
+    let mut faults: Vec<String> = evidence_fault(tree).into_iter().collect();
+    for (dir, is_dir) in evidence(tree) {
         let at = format!("{EVIDENCE}/{dir}");
         if !is_dir {
             faults.push(format!("{at} is no directory of records"));
             continue;
         }
-        let rows = match table(&tree, &at) {
+        let rows = match table(tree, &at) {
             Ok(rows) => rows,
             Err(fault) => {
                 faults.push(fault);
@@ -555,7 +566,7 @@ fn each_table_of_records_names_records_that_stand_with_its_version_and_commit() 
                 continue;
             }
             named.push(record);
-            let found = record_faults(&tree, &at, record, version, commit);
+            let found = record_faults(tree, &at, record, version, commit);
             faults.extend(found.into_iter().map(|fault| format!("{row}: {fault}")));
         }
         for entry in fs::read_dir(tree.join(&at)).into_iter().flatten().flatten() {
@@ -565,11 +576,7 @@ fn each_table_of_records_names_records_that_stand_with_its_version_and_commit() 
             }
         }
     }
-    assert!(
-        faults.is_empty(),
-        "the records under {EVIDENCE} break the rules of a release:\n{}",
-        faults.join("\n")
-    );
+    faults
 }
 
 /// Each path under `release/evidence` ending in `.md` that `docs/ADOPTION.md` names is a record
@@ -711,4 +718,91 @@ fn the_document_of_uses_names_a_record_in_plain_text_and_in_emphasis() {
     ] {
         assert!(record_paths(text).is_empty(), "{text:?} names no record");
     }
+}
+
+/// The first case's reading on records written in the test's own scratch directory: a right table
+/// passes, and each fault of a row, of its record or of a file that no row names reads its own
+/// message.
+#[test]
+fn a_directory_of_records_reads_each_fault_of_a_row() {
+    let tree = Path::new(env!("CARGO_TARGET_TMPDIR")).join("release-records");
+    let at = tree.join(EVIDENCE).join("v0.1.0");
+    // Writes the table of `rows` and, for each row of five cells, its record with the row's
+    // version and commit; then removes `gone` and writes `extra`, and reads the tree's faults.
+    let faults = |rows: &[&[&str]], gone: &str, extra: &str| {
+        let _ = fs::remove_dir_all(&tree);
+        fs::create_dir_all(&at).expect("the scratch directory is made");
+        let lines: Vec<String> = rows.iter().map(|cells| cells.join("\t")).collect();
+        let table = format!("{COLUMNS}\n{}\n", lines.join("\n"));
+        fs::write(at.join(TABLE), table).expect("the table is written");
+        for cells in rows {
+            if let [_, version, commit, _, record] = cells[..] {
+                let text = format!(
+                    "## Release\nv{version}\n## Run\n{commit}\n## Commands\n## Run it again\n\
+                     ## What this record does not show\n"
+                );
+                fs::write(at.join(record), text).expect("the record is written");
+            }
+        }
+        if !gone.is_empty() {
+            fs::remove_file(at.join(gone)).expect("the record is removed");
+        }
+        if !extra.is_empty() {
+            fs::write(at.join(extra), "").expect("the file is written");
+        }
+        evidence_faults(&tree)
+    };
+    let row = |n: u8, fault: &str| format!("release/evidence/v0.1.0/records.tsv, row {n}: {fault}");
+    let (c, up) = ("c".repeat(40), "C".repeat(40));
+    let checks = ["local checks", "0.1.0", &c, "Linux aarch64", "checks.md"];
+    let recovery = ["recovery", "0.1.0", &c, "Linux aarch64", "recovery.md"];
+    let upper_case = ["local checks", "0.1.0", &up, "Linux aarch64", "checks.md"];
+    assert_eq!(faults(&[&checks, &recovery], "", ""), Vec::<String>::new());
+    let cases: [(&[&[&str]], Vec<String>); 6] = [
+        (
+            &[&["local checks", "0.1.0", &c, "checks.md"]],
+            vec![row(1, "expected 5 cells between tabs, found 4")],
+        ),
+        (
+            &[&["observation", "0.1.0", &c, "Linux aarch64", "checks.md"]],
+            vec![row(
+                1,
+                "\"observation\" is none of the kinds [\"local checks\", \"recovery\", \
+                 \"rollback\", \"budgets\", \"rollback rehearsal\"]",
+            )],
+        ),
+        (
+            &[&["recovery", "0.1.0", &c, "Linux aarch64", "checks.md"]],
+            vec![row(
+                1,
+                "the record of \"recovery\" is \"recovery.md\", where the row names \"checks.md\"",
+            )],
+        ),
+        (
+            &[&checks, &checks],
+            vec![
+                row(2, "the kind \"local checks\" stands in an earlier row"),
+                row(
+                    2,
+                    "the record \"checks.md\" is the table or named by an earlier row",
+                ),
+            ],
+        ),
+        (
+            &[&["local checks", "0.2.0", &c, "Linux aarch64", "checks.md"]],
+            vec![row(1, "the version \"0.2.0\" is not the directory's")],
+        ),
+        (
+            &[&upper_case],
+            vec![row(1, &format!("\"{up}\" is not 40 lower-case hex digits"))],
+        ),
+    ];
+    for (rows, due) in cases {
+        assert_eq!(faults(rows, "", ""), due, "{rows:?}");
+    }
+    let gone = row(1, "release/evidence/v0.1.0/checks.md is no regular file");
+    assert_eq!(faults(&[&checks], "checks.md", ""), [gone]);
+    let extra = "release/evidence/v0.1.0/notes.md: no row of records.tsv names it";
+    assert_eq!(faults(&[&checks], "", "notes.md"), [extra]);
+    fs::remove_dir_all(&tree).expect("the scratch directory is removed");
 }
