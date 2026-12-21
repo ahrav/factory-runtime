@@ -355,15 +355,19 @@ fn verify_fails_over_a_target_that_holds_the_line_twice_or_without_the_change() 
 
 /// The verifier's two items, run through the runner: over a dashboard with the request's line,
 /// `- found: present` and the revision that `sha256sum` gives for the file; with no such line,
-/// `- found: absent` and status 1; with the line twice, a line of the request that is not the
-/// change, or a NUL byte in the request's line, status 1 and no finding. Rejects a revision that
-/// is not the file's checksum, and a finding stated for an unclear target.
+/// also where the marker stands inside a line or the dashboard holds no byte, `- found: absent`
+/// and status 1; with the line twice, a line of the request that is not the change, or a NUL
+/// byte in the request's line, status 1 and no finding. Rejects a revision that is not the
+/// file's checksum, a finding stated for an unclear target, and no finding where no line ends
+/// with the marker.
 #[test]
 fn the_verifier_states_the_dashboards_revision_and_what_it_found() {
     let other = "- Hide the builds (request dashboard-update-1)";
     let targets = [
         (format!("{DASHBOARD}{LINE}\n"), None, Some("present")),
         (DASHBOARD.to_owned(), Some(1), Some("absent")),
+        (format!("{DASHBOARD}{MID_LINE}\n"), Some(1), Some("absent")),
+        (String::new(), Some(1), Some("absent")),
         (format!("{DASHBOARD}{LINE}\n{LINE}\n"), Some(1), None),
         (format!("{DASHBOARD}{other}\n"), Some(1), None),
         // A NUL byte in the line of the request: a dashboard the verifier cannot read as text.
