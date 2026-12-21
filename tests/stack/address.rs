@@ -168,6 +168,8 @@ async fn a_request_with_no_pair_completes_under_the_holder_its_file_names() {
         .replace(PAIR, "")
         .replace("result.json", "later.json");
     case.start_carried(later, &text).await;
+    case.reached(later, EventType::WorkflowTaskCompleted, 1, until)
+        .await;
     let again = read_out(&case, later, |out| out.get("instructions").is_some(), until).await;
     assert_eq!(again["holder"], "noor", "{again}");
 }
