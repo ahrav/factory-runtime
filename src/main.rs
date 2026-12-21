@@ -199,10 +199,13 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         },
     };
     if let Some(refused) = standing {
-        let held = match connect().await {
-            Ok(client) => held(&client, &request).await,
-            Err(_) => None,
-        };
+        // The connection and the look behind it end inside one wait, so a server that stalls
+        // holds no refusal: behind the wait the refusal has no word of the update.
+        let look = async { held(&connect().await.ok()?, &request).await };
+        let held = tokio::time::timeout(REPLY_MARGIN, look)
+            .await
+            .ok()
+            .flatten();
         return Err(later(refused, held));
     }
     let client = connect().await?;
