@@ -20,7 +20,10 @@ crash, retry, second process or second request leaves no half state and loses no
 caller's. A failure of that kind is a defect of the runtime.
 
 The runtime owes no defense against another party that writes, links, mounts or swaps a name in
-those directories between two of its steps.
+those directories between two of its steps. So the directories a request names are writable by the
+worker's user and by parties it trusts alone, and the one helper through which the runtime syncs
+an update's files owes no defense against a party that swaps a name there between its steps
+(issue #12).
 
 The first change that lets a request reach a worker from a party other than the worker's user
 owns the file operations that hold against such a party: opens relative to a held directory, with
