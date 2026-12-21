@@ -5,8 +5,12 @@
 //! three. Each file's fields stand in the table's order. With the worker stopped, `record`
 //! writes nothing. Rejects a record kept beside the acting state, a time taken at the read, a
 //! file written through another form than the read-out's, and a file written with no worker.
+//! Behind the reply, `record` at the result's own path ends at status 1 and leaves its bytes.
 //!
-//! A second case reads the records behind a verification and an application that failed, with
+//! A case of a result that is the read-out's own destination: ahead of the reply `record` ends
+//! at status 1 with nothing laid there, and the owner's answer then brings the reply to it.
+//!
+//! Another case reads the records behind a verification and an application that failed, with
 //! what each failure carried through the engine, and then asks for two records that do not
 //! exist: of an id the server does not know, and of an update that refused its request's file.
 
@@ -248,11 +252,7 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
         after.as_deref() == Some(result_text.as_bytes()),
         "record: {read}; the published result changed"
     );
-    assert_eq!(
-        read.code(),
-        Some(1),
-        "the result cannot also be the read-out"
-    );
+    assert_eq!(read.code(), Some(1), "a read-out at the result");
     names_the_result(&case, id);
 
     // With no worker, `record` ends above status 0 at its call timeout, which its message

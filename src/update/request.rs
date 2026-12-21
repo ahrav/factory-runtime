@@ -3,6 +3,7 @@
 use super::format::{check_id, holds_string, refuse, Fields, FormatError};
 use super::result::holds_result;
 use serde::{Deserialize, Serialize};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::{fs, io};
 
@@ -269,13 +270,19 @@ impl Request {
         &self.result
     }
 
-    /// Whether `path`, read against the working directory, names the result's entry: the parent
-    /// directories resolve to one, as [`Request::check_paths`] resolves them, and the final
-    /// names are equal. Neither entry need stand, and a link at `path` is not followed.
-    pub fn is_result(&self, path: &Path) -> bool {
-        std::path::absolute(path).is_ok_and(|path| {
-            path.file_name() == self.result.file_name()
-                && path.parent().map(resolved) == Some(resolved(self.beside()))
+    /// Whether `path` names the result's entry: the final names are equal, and its parent
+    /// directory, as a writer of `path` reaches it, is the result's directory by device and
+    /// inode. The result need not stand, and a link at `path` is not followed. With equal names
+    /// a failed lookup is the error, but for a result's directory that does not stand yet.
+    pub fn is_result(&self, path: &Path) -> io::Result<bool> {
+        let id = |dir: &Path| fs::metadata(dir).map(|dir| (dir.dev(), dir.ino()));
+        let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+        Ok(path.file_name() == self.result.file_name() && {
+            let out = id(parent.unwrap_or(Path::new(".")))?;
+            match id(self.beside()) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+                dir => dir? == out,
+            }
         })
     }
 

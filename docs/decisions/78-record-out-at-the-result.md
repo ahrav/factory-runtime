@@ -3,25 +3,28 @@
 **Decision:** this entry changes "The record's read-out at version 0, and the
 verifier's two items": `record --request <id> --out <file>` writes the
 read-out at every destination but one. Ahead of staging it reads the request
-that the read-out carries by the request's one reader, and where the
-destination's parent directory and the result's resolve to one directory and
-the final names are equal, it ends at status 1, writes nothing and names a
-separate output file as the next step. Neither entry need stand, and a link
-at the destination is not followed, since the writer replaces the link
-itself. The workflow, the result's writer and the formats stay as they are.
-Every other file of the update's directories, a rename by another party
-between the comparison and the write, and an output on another file system
-stay open.
+that the read-out carries by the request's one reader, and where the final
+names are equal and the destination's parent directory, as the command
+reaches it, is the result's directory by device and inode, it ends at status
+1, writes nothing and names a separate output file as the next step. The
+result need not stand, and a link at the destination is not followed, since
+the writer replaces the link itself. It writes nothing either where the names
+are equal and a directory's lookup fails, but for a result's directory that
+does not stand yet, or where the read-out carries no request that reads. The
+workflow, the result's writer and the formats stay as they are. Open: every
+other file of the update's directories, a rename by another party between the
+comparison and the write, an output on another file system, a name that the
+directory folds onto the result's, and a result path that the worker's
+process reads otherwise than the command's.
 
 **Reason:** the reply lays the result once and replaces no file, while
 `record` links its text where nothing stands and renames it over a file that
 stands (issue 78). At the result's entry a read ahead of the reply took the
 reply's place, and `request` ended at status 1 with no reply over a changed
 target; a read behind the reply replaced the published result. The caller
-spells the destination, so the comparison is of resolved parents and names,
-as `check_paths` compares the runtime's directories: a comparison of text
-passes every other spelling of the result's path.
+spells the destination, and a directory has more paths than the one it
+resolves to (a second mount, a `..` behind a removed working directory), so
+the directories are compared as the file system tells them, never as text.
 
 **What would change it:** a result's writer that replaces, a read-out that
-carries no request, or a file system that folds two names of a directory
-into one entry, where names compared as bytes pass the guard.
+carries no request, or a way to ask a directory which names it folds.

@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize, Serializer};
 
-use super::format::{rfc3339, FormatError, VERSION};
+use super::format::{rfc3339, VERSION};
 use super::request::{APPLY, VERIFY};
 use super::{Request, RequestFile, Stage, UpdateResult};
 
@@ -471,12 +471,12 @@ struct ReadOut<'a> {
 
 /// The request that the read-out `text` carries in its field `request`, by the request's one
 /// reader. The read-out's other fields are passed over.
-pub fn request_of(text: &str) -> Result<Request, FormatError> {
+pub fn request_of(text: &str) -> Result<Request, super::FormatError> {
     #[derive(Deserialize)]
     struct Carried {
         request: RequestFile,
     }
-    let carried: Carried = serde_json::from_str(text).map_err(FormatError::Json)?;
+    let carried: Carried = serde_json::from_str(text).map_err(super::FormatError::Json)?;
     Request::parse(carried.request)
 }
 

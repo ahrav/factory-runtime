@@ -205,9 +205,9 @@ async fn answer(id: &str, name: &str) -> Result<ExitCode, String> {
 /// Where the server knows no such id, where no worker answers within `RECORD_TIMEOUT`, or where
 /// the update refused its request or its record's answer is above the workflow's `READ_OUT_CAP`,
 /// it ends above status 0 and writes nothing. The server's message of an invalid argument, the
-/// handler's refusal where the query failed, is printed as it stands. Where `out` names the
-/// result of the request that the record carries, which the reply lays once and never replaces,
-/// it ends at status 1 ahead of any staging.
+/// handler's refusal where the query failed, is printed as it stands.
+/// Where the record carries no request that reads, or `out` names that request's result, which
+/// the reply lays once and never replaces, it ends at status 1 ahead of any staging.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let name = out.file_name().ok_or("the --out path names no file")?;
     let client = connect().await?;
@@ -226,7 +226,8 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
         })?;
     let request = factory_runtime::update::record::request_of(&text)
         .map_err(|e| format!("the record of request {id} carries no request that reads: {e}"))?;
-    if request.is_result(out) {
+    let named = request.is_result(out);
+    if named.map_err(|e| format!("{}: not compared with the result: {e}", out.display()))? {
         return Err(format!(
             "{}: --out names the result of request {id}; no record was written; \
              choose a separate output file",

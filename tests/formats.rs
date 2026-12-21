@@ -744,9 +744,11 @@ fn a_result_through_a_directory_that_does_not_stand_is_refused() {
 
 /// `Request::is_result` tells the result's entry, `out/result.json` beside the request, in each
 /// spelling, while no result stands there: a path relative to the working directory, a doubled
-/// separator, a `..` behind a directory, and a `..` behind a link to that directory. A sibling
-/// file and the result's name in another directory are other entries. Rejects a comparison of the
-/// two paths as text, and one that folds a `..` without reading the link ahead of it.
+/// separator, a `..` behind a directory, behind a link to it, and behind a removed directory
+/// that this process holds open, which no path names. So does a request whose own result is
+/// spelled through the link. A sibling, the name in another directory and a link to the result
+/// are other entries, and a `..` behind a file is an error. Rejects a comparison of the two
+/// paths as text or as they resolve, and a `..` folded without reading what stands ahead of it.
 #[test]
 fn the_results_entry_is_told_in_each_spelling_and_a_sibling_is_not() {
     let dir = TempDir::new();
@@ -758,19 +760,34 @@ fn the_results_entry_is_told_in_each_spelling_and_a_sibling_is_not() {
     let levels = std::env::current_dir().expect("a working directory");
     let up = "../".repeat(levels.components().count() - 1);
     let relative = format!("{up}{}/out/result.json", &base[1..]);
-    assert!(request.is_result(Path::new(&relative)), "{relative}");
+    let told = |spelled: &str| request.is_result(Path::new(spelled));
+    assert!(told(&relative).unwrap(), "{relative}");
     for same in [
         "out//result.json",
         "out/sub/../result.json",
         "link/../result.json",
     ] {
-        let spelled = format!("{base}/{same}");
-        assert!(request.is_result(Path::new(&spelled)), "{same}");
+        assert!(told(&format!("{base}/{same}")).unwrap(), "{same}");
     }
     for other in ["out/record.json", "result.json", "out/sub/result.json"] {
-        let spelled = format!("{base}/{other}");
-        assert!(!request.is_result(Path::new(&spelled)), "{other}");
+        assert!(!told(&format!("{base}/{other}")).unwrap(), "{other}");
     }
+    dir.write("out/notes.txt", "");
+    assert!(told(&format!("{base}/out/notes.txt/../result.json")).is_err());
+    let through = edited(REQUEST, "out/result.json", "link/../result.json");
+    let linked = Request::read(&dir.write("linked.json", &through)).expect("it reads");
+    let same = format!("{base}/out/result.json");
+    let of_linked = |spelled: &str| linked.is_result(Path::new(spelled)).unwrap();
+    assert!(of_linked(&same) && !of_linked(&format!("{base}/result.json")));
+    // A link to a result that stands is an entry of its own, which a writer of it replaces.
+    let alias = dir.path().join("out/alias.json");
+    std::os::unix::fs::symlink(dir.write("out/result.json", ""), &alias).expect("link it");
+    assert!(!request.is_result(&alias).unwrap() && told(&same).unwrap());
+    // Behind a removed directory that is held open the kernel still reads `..`; no path names it.
+    let held = fs::File::open(dir.path().join("out/sub")).expect("hold out/sub");
+    fs::remove_dir(dir.path().join("out/sub")).expect("remove out/sub");
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&held);
+    assert!(told(&format!("/proc/self/fd/{fd}/../result.json")).unwrap());
 }
 
 /// `file`'s carried form as the JSON that travels, with its field `field` replaced by `value`.
