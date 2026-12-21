@@ -396,6 +396,11 @@ async fn stop_over_the_answers_task(
 /// as that known failure and expects its message, so the gate, which runs every case marked
 /// ignored, passes while it fails, and its output shows the expected panic with the case's logs;
 /// the change that makes a stopped worker give a task in hand back removes the mark.
+///
+/// The case rests on a race inside the SDK's shutdown, between the held poll's response and the
+/// stop, which no wait of the case can order, since it runs inside the worker behind SIGCONT: the
+/// worker drops the task as the usual outcome of that race, and a run that does not panic can be
+/// the worker winning it, which is read against the worker and the SDK before the mark goes.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts; fails while a stop drops a task in hand"]
 #[should_panic(expected = "the worker ended at status 0 over a workflow task it had taken")]
