@@ -461,10 +461,12 @@ fn group_3() -> Vec<(Summary, Reads)> {
         to: "lin".to_owned(),
         expect: 1,
     };
-    let spent = duty::Event::Installed {
-        version: 2,
+    // The transfer's install, failed until its attempts under the version are spent.
+    let spent = (1..=duty::ATTEMPTS).map(|number| duty::Event::Installed {
+        number,
         ended: Acted::Failed(None),
-    };
+    });
+    let moved_and_spent: Vec<_> = std::iter::once(transfer).chain(spent).collect();
     let ledger = |summary: Summary| Summary {
         scope: "billing".to_owned(),
         responsibility: "ledger".to_owned(),
@@ -486,7 +488,7 @@ fn group_3() -> Vec<(Summary, Reads)> {
             ("reports", "board", Some("ada"), active),
         ),
         (
-            real("board-4", true, &[transfer, spent]),
+            real("board-4", true, &moved_and_spent),
             ("reports", "board", Some("lin"), blocked),
         ),
         (
