@@ -214,29 +214,18 @@ fn heartbeating<T>(ctx: &ActivityContext, work: impl FnOnce() -> T) -> T {
     })
 }
 
-/// The failure of an activity with `message`, carrying `details` where given. With `again` the
-/// engine tries the activity again while its bound stands; without, the failure ends it at once,
-/// as one that every attempt would meet.
-fn failed<T: Serialize + Send + Sync + 'static>(
-    message: String,
-    again: bool,
-    details: Option<T>,
-) -> ActivityError {
-    let failure = ApplicationFailure::builder(message)
-        .non_retryable(!again)
-        .maybe_details(details)
-        .build();
-    ActivityError::application(failure)
-}
-
-/// Format-rule refusals and occupied publication paths are terminal. The activity marks I/O
-/// errors that time can cure, by [`curable`], as retryable.
+/// Format-rule refusals and occupied publication paths are terminal, ending the activity at once
+/// as an end that every attempt would meet. The activity marks I/O errors that time can cure, by
+/// [`curable`], as retryable, which the engine tries again while its bound stands.
 fn classified(error: FormatError) -> ActivityError {
     let again = match &error {
         FormatError::Io { source, .. } => curable(source),
         _ => false,
     };
-    failed::<()>(error.to_string(), again, None)
+    let failure = ApplicationFailure::builder(error.to_string())
+        .non_retryable(!again)
+        .build();
+    ActivityError::application(failure)
 }
 
 /// Whether a system error is tried again, as time can cure it: every one but a name too long for
@@ -688,15 +677,10 @@ mod tests {
         Request::read(&file).unwrap()
     }
 
-    /// How an activity's failure reaches the engine: whether a later attempt is to come, and
-    /// whether it carries details, which the engine alone decodes: `details` reads the details
-    /// the activity built as of no encoding, and absent details as none.
-    fn handed(error: ActivityError) -> (bool, bool) {
+    /// How an activity's failure reaches the engine: whether a later attempt is to come.
+    fn handed(error: ActivityError) -> bool {
         match error {
-            ActivityError::Application(failure) => {
-                let carries = !matches!(failure.details::<Reading>(), Ok(None));
-                (!failure.is_non_retryable(), carries)
-            }
+            ActivityError::Application(failure) => !failure.is_non_retryable(),
             other => panic!("expected an application failure, found {other:?}"),
         }
     }
@@ -732,7 +716,7 @@ mod tests {
             field,
             FormatError::io(path, denied),
         ];
-        let tried: Vec<bool> = kinds.into_iter().map(|e| handed(classified(e)).0).collect();
+        let tried: Vec<bool> = kinds.into_iter().map(|e| handed(classified(e))).collect();
         assert_eq!(tried, [false, false, true]);
         // The test expects a 4096-byte path component to trigger a terminal `lay_instruction`
         // error.
@@ -741,10 +725,7 @@ mod tests {
         let request = request_in(&dir, &format!("{}/result.json", "a".repeat(4096)));
         let laid = lay_instruction(&request, "ada", 1).expect_err("a name too long");
         fs::remove_dir_all(&dir).unwrap();
-        assert!(
-            !handed(classified(laid)).0,
-            "a name too long is tried again"
-        );
+        assert!(!handed(classified(laid)), "a name too long is tried again");
     }
 
     /// A result's directory at the boundary of the longest path that the runner derives under a
@@ -1230,6 +1211,6 @@ mod tests {
             return;
         }
         let read = classified(read.expect_err("a failed read"));
-        assert_eq!(handed(read), (true, false), "a failed read ends the laying");
+        assert!(handed(read), "a failed read ends the laying");
     }
 }
