@@ -159,7 +159,7 @@ tag and no release.
    the tag:
 
        git merge-base --is-ancestor <the commit the records name> <commit> &&
-           git diff --name-only <the commit the records name> <commit>
+           git diff --name-only --no-renames <the commit the records name> <commit>
 
    It ends at status 0 and prints paths under `release/evidence/v<version>/` alone; where it does
    not, no tag stands, and the records are written again by step 6 of the cut.
@@ -226,7 +226,7 @@ tag and no release.
   landing, a merge commit, and `main` did not move under the cut, the two trees differ by the
   records alone, so this command prints paths under `release/evidence/v<version>/` alone:
 
-      git diff --name-only <the commit the records name> 'v<version>^{commit}'
+      git diff --name-only --no-renames <the commit the records name> 'v<version>^{commit}'
 
   The tag of v0.1.0 holds no records: its records are written behind the tag, on `main`. The
   records of local checks and of recovery name the tag's commit; a record whose command the
