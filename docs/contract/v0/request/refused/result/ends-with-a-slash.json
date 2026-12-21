@@ -1,0 +1,11 @@
+{
+  "version": 0,
+  "id": "dashboard-update-1",
+  "target": "dashboard",
+  "change": "Show the count of builds that passed this week",
+  "owner": "ada",
+  "successor": "lin",
+  "duty_deadline_seconds": 20,
+  "deadline_seconds": 120,
+  "result": "replies/"
+}
