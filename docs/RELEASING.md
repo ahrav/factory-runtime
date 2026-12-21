@@ -129,12 +129,16 @@ tag and no release.
 
 ## How a reader checks a release
 
-- The tag `v<version>` names the commit that the clean checkout's record names, as
+- The tag `v<version>` names the commit that the clean checkout's record, on the release's issue
+  that the notes name, names, as
   `git rev-parse --verify 'refs/tags/v<version>^{tag}^{commit}'` prints it;
   `git rev-parse --verify 'refs/tags/v<version>^{tag}'` prints the id of the annotated tag's own
   object. Each names the tag by its full ref, so neither reads a branch or another ref of that
-  name, and each fails where no annotated tag of that name stands. The record stands on the
-  release's issue, which the notes name under "Where the runs stand".
+  name, and each fails where no annotated tag of that name stands.
+- The files of "What a release holds" stand at that commit:
+
+      ls README.md docs/contract/v0.md docs/RELEASING.md docs/VERSIONS.md check.sh release/contract-release.json LICENSE release/notes/v<version>.md
+
 - At that commit, `cargo test --locked --test release` passes: it holds the manifest and the
   files of "What a release holds".
 - A tag is made once and never moved. A release that needs a change is a new release, with its
