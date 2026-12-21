@@ -31,6 +31,8 @@ A record it cannot account for ends the replay, with the record's line. It refus
   second start of one process ahead of its first's end, and a call that never ended;
 - a call it does not know that touches the directory or names a path relative to the working
   directory;
+- a write into the directory whose bytes the record cut: a string with the tracer's mark of a
+  cut, or fewer bytes than the call returned;
 - two calls that overlap on one entry or on a directory and a name in it;
 - a record that, replayed whole, is not the directory as it stood behind the reply, byte for
   byte.

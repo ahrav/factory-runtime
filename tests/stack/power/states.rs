@@ -242,7 +242,8 @@ fn inside(root: &str, path: &str) -> Option<String> {
 /// The op of one call on the update's directory at `root`: none for a failed call, a call
 /// outside the directory, a copy out of it and an open that neither makes nor cuts a file. A
 /// call that the replay does not know and that touches the directory is refused, and so is a
-/// known one between the directory and outside or on a path it cannot place.
+/// known one between the directory and outside or on a path it cannot place, and a write into
+/// the directory whose bytes the record cut.
 fn op(call: &Call, root: &str) -> Result<Option<Op>, String> {
     let count = call
         .ret
@@ -296,6 +297,10 @@ fn op(call: &Call, root: &str) -> Result<Option<Op>, String> {
         "linkat" | "link" => Op::Link(path, rel.remove(0)),
         "write" | "writev" => {
             let mut bytes = strings(arg(1));
+            if arg(1).contains("\"...") || bytes.len() < count {
+                let at = public(&path);
+                return Err(format!("a call {name} whose bytes the record cut, at {at}"));
+            }
             bytes.truncate(count);
             Op::Append(path, bytes)
         }
@@ -1054,5 +1059,15 @@ mod tests {
         assert!(refusal(sync, &a, &linked).contains("overlap"));
         let written = Hand::new(ROOT).make("f").write("f", "x");
         assert!(refusal(&written.text, &[], &[("f", Some("y"))]).contains("does not replay"));
+        // A string that the tracer cut, behind a removal that hides it from the round trip: by its
+        // length, and by its mark where a later part fills the count. A short write replays.
+        let gone = "1 unlinkat(AT_FDCWD</u>, \"f\", 0) = 0\n";
+        let cut = format!("1 write(3</u/f>, \"\\x61\", 2) = 2\n{gone}");
+        assert!(refusal(&cut, &f, &[]).contains("line 1: a call write whose bytes"));
+        let parts = "[{iov_base=\"\\x61\"..., iov_len=2}, {iov_base=\"\\x62\", iov_len=1}]";
+        let cut = format!("1 writev(3</u/f>, {parts}, 2) = 2\n{gone}");
+        assert!(refusal(&cut, &f, &[]).contains("line 1: a call writev whose bytes"));
+        let short = "1 write(3</u/f>, \"\\x61\\x62\", 2) = 1\n";
+        assert_eq!(refusal(short, &f, &[("f", Some("a"))]), "replayed");
     }
 }
