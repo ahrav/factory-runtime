@@ -206,8 +206,8 @@ async fn answer(id: &str, name: &str) -> Result<ExitCode, String> {
 /// the update refused its request or its record's answer is above the workflow's `READ_OUT_CAP`,
 /// it ends above status 0 and writes nothing. The server's message of an invalid argument, the
 /// handler's refusal where the query failed, is printed as it stands.
-/// Where the record carries no request that reads, or `out` names that request's result, which
-/// the reply lays once and never replaces, it ends at status 1 ahead of any staging.
+/// Where the record carries no request that reads, or `Request::is_result` tells `out` as that
+/// request's result, which the reply lays once, it ends at status 1 ahead of any staging.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let name = out.file_name().ok_or("the --out path names no file")?;
     let client = connect().await?;
