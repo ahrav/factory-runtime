@@ -37,4 +37,10 @@ opt-level = 3
 # the attempts.
 [profile.dev.package.factory-runtime]
 opt-level = 2
+
+# The end-to-end workload of ./bench.sh, which cargo test does not run.
+[[bench]]
+name = "workload"
+path = "benches/workload/main.rs"
+harness = false
 [workspace]
