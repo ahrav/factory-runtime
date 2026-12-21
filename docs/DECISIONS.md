@@ -224,3 +224,23 @@ fail an update that waits for a worker.
 a heartbeat, which can stop a command at the request's deadline as well, or a
 command that needs a step of its own ahead of its end, which asks for SIGTERM
 and a wait ahead of SIGKILL.
+
+## 2026-12-20: A request has one form and one reader
+
+**Decision:** wherever the runtime carries a request between its processes, it
+carries the request file's absolute path and its text, as the file gave them:
+the workflow's input and each activity's input. The command, the workflow and
+each activity read that form by one reader, `Request::parse`, which states
+every rule of a request's values once and reads no file, no clock and no
+working directory. `Request::check` and the serde form of the accepted request
+are gone. `Request::check_paths`, which resolves paths in the file system,
+stays outside the reader, behind it in the command and in each activity.
+
+**Reason:** with two forms, the accepted request's serde form carried no
+`version` and a second copy of the rules held it, and a rule held by one copy
+alone was lost to the other. The text keeps its `version`, so the version and
+every rule travel with the request, and a replay reads what the first run read.
+The price: the file's text stands in each payload of the workflow's history.
+
+**What would change it:** a request whose text is too large to stand in each
+payload of the history.

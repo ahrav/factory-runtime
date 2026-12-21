@@ -94,17 +94,13 @@ fn stop_signal(kind: SignalKind) -> Result<Signal, String> {
     signal(kind).map_err(|e| format!("no handler of a stop signal: {e}"))
 }
 
-/// `request` rejects an occupied result path before starting the workflow. After the workflow
-/// closes, `request` returns status 0 if the result id matches the request id and the outcome is
-/// `completed`.
+/// `request` reads the file once, holds its paths to the runtime's directories and rejects an
+/// occupied result path before it starts the workflow with the file's path and text. After the
+/// workflow closes, `request` returns status 0 if the result id matches the request id and the
+/// outcome is `completed`.
 async fn request(file: &Path) -> Result<ExitCode, String> {
     let request = Request::read(file)
-        .and_then(|request| {
-            request
-                .check()
-                .and_then(|()| request.check_paths())
-                .map(|()| request)
-        })
+        .and_then(|request| request.check_paths().map(|()| request))
         .map_err(|e| located(file, e))?;
     let path = request.result();
     match path.symlink_metadata() {
@@ -138,7 +134,7 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
         .build();
     let handle = client
-        .start_workflow(DashboardUpdate::run, request.clone(), options)
+        .start_workflow(DashboardUpdate::run, request.file().clone(), options)
         .await
         .map_err(|e| format!("request {} did not start: {e}", request.id()))?;
     handle

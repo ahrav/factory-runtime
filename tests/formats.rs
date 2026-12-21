@@ -4,7 +4,7 @@
 mod common;
 
 use common::{example, TempDir};
-use factory_runtime::update::{FormatError, Outcome, Request, Stage, UpdateResult};
+use factory_runtime::update::{FormatError, Outcome, Request, RequestFile, Stage, UpdateResult};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -98,25 +98,27 @@ fn a_request_in_a_directory_whose_path_breaks_a_line_is_refused() {
     }
 }
 
+/// Group 1: the carried form holds the file's path as text, so a request file whose absolute
+/// path is not UTF-8 is refused ahead of the reader, with that path named. A reader that took the
+/// path lossily would carry a path that names another file.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_request_in_a_directory_whose_path_is_not_utf_8_is_refused() {
+fn a_request_in_a_directory_whose_path_is_not_utf_8_is_refused_with_its_path_named() {
     use std::os::unix::ffi::OsStrExt;
     let dir = TempDir::new();
     let inner = dir.path().join(std::ffi::OsStr::from_bytes(b"a\xff"));
     fs::create_dir(&inner).expect("create the directory");
-    fs::write(inner.join("request.json"), REQUEST).expect("write the request");
-    let error = Request::read(&inner.join("request.json")).expect_err("not UTF-8");
-    assert_refused(error, "target", "a directory that is not UTF-8");
-    // An absolute target leaves the relative result as the path read against `inner`.
-    let absolute = edited(
-        REQUEST,
-        r#""board""#,
-        &format!("{:?}", dir.path().join("board").to_str().unwrap()),
+    let path = inner.join("request.json");
+    fs::write(&path, REQUEST).expect("write the request");
+    let error = Request::read(&path).expect_err("not UTF-8");
+    assert!(
+        matches!(&error, FormatError::Io { path: named, .. } if *named == path),
+        "{error:?}"
     );
-    fs::write(inner.join("absolute.json"), absolute).expect("write the request");
-    let error = Request::read(&inner.join("absolute.json")).expect_err("not UTF-8");
-    assert_refused(error, "result", "a result in a directory that is not UTF-8");
+    assert!(
+        error.to_string().contains(&path.display().to_string()),
+        "{error}"
+    );
 }
 
 #[test]
@@ -260,6 +262,11 @@ fn a_request_outside_the_rules_is_refused_by_the_field_name() {
             "an empty owner",
             edited(REQUEST, r#""mira""#, r#""""#),
             "owner",
+        ),
+        (
+            "an empty change",
+            edited(REQUEST, "Add a row for the nightly run", ""),
+            "change",
         ),
         (
             "the owner as successor",
@@ -499,8 +506,10 @@ fn a_refusal_shows_a_field_name_with_its_control_characters_escaped() {
     );
 }
 
+/// A request file is read as UTF-8 text ahead of the reader, so its bytes outside UTF-8 are a
+/// failed read that names the file; a result file's are refused as JSON.
 #[test]
-fn bytes_outside_utf_8_in_a_file_are_refused_as_json() {
+fn bytes_outside_utf_8_in_a_file_are_refused() {
     let dir = TempDir::new();
     for (name, text, field) in [
         ("request.json", REQUEST, "mira"),
@@ -510,12 +519,17 @@ fn bytes_outside_utf_8_in_a_file_are_refused_as_json() {
         bytes[text.find(field).expect("the name stands in the file")] = 0xff;
         let path = dir.path().join(name);
         fs::write(&path, &bytes).unwrap();
-        let error = if name == "request.json" {
-            Request::read(&path).map(|_| ()).expect_err(name)
+        if name == "request.json" {
+            let error = Request::read(&path).expect_err(name);
+            assert!(
+                matches!(&error, FormatError::Io { path: at, source }
+                    if *at == path && source.kind() == ErrorKind::InvalidData),
+                "{name}: {error:?}"
+            );
         } else {
-            UpdateResult::read(&path).map(|_| ()).expect_err(name)
-        };
-        assert!(matches!(error, FormatError::Json(_)), "{name}: {error}");
+            let error = UpdateResult::read(&path).map(|_| ()).expect_err(name);
+            assert!(matches!(error, FormatError::Json(_)), "{name}: {error}");
+        }
     }
 }
 
@@ -582,20 +596,28 @@ fn text_behind_the_object_is_refused_as_json() {
     }
 }
 
+/// Group 3: each refusal that the second door alone held at the start stands in the reader,
+/// through `Request::read`, by the field's name: the owner and the successor as ids, the id and
+/// the result's file name at most 200 bytes, and `deadline_seconds` at most 100 years. The value
+/// at each bound reads. Rejects a door removed with a refusal lost.
 #[test]
-fn a_request_the_runtime_cannot_carry_out_is_refused_by_the_field_name() {
+fn the_second_doors_refusals_stand_in_the_reader() {
     let dir = TempDir::new();
-    let read = |text: &str| Request::read(&dir.write("request.json", text)).expect("it reads");
-    assert!(read(REQUEST).check().is_ok());
+    let read = |text: &str| Request::read(&dir.write("request.json", text));
+    let id = |bytes| format!("\"{}\"", "u".repeat(bytes));
+    let result = |bytes| format!("\"out/{}\"", "u".repeat(bytes));
+    let (long_id, long_result) = (id(201), result(201));
+    // 101 characters of 2 bytes each: a rule that counted characters would read it.
+    let wide_result = format!("\"out/{}\"", "é".repeat(101));
     let cases = [
         (r#""mira""#, r#""../mira""#, "owner"),
+        (r#""mira""#, r#""..""#, "owner"),
+        (r#""mira""#, r#""mira ""#, "owner"),
         (r#""tomas""#, r#""to/mas""#, "successor"),
         (r#""tomas""#, r#""tomas ""#, "successor"),
-        (r#""out/result.json""#, r#""out/runs""#, "result"),
-        (r#""out/result.json""#, r#""out/assignments""#, "result"),
-        (r#""board""#, r#""out/assignments/mira""#, "target"),
-        (r#""board""#, r#""out/runs/update-7/apply""#, "target"),
-        (r#""update-7""#, &format!("\"{}\"", "u".repeat(201)), "id"),
+        (r#""update-7""#, &long_id, "id"),
+        (r#""out/result.json""#, &long_result, "result"),
+        (r#""out/result.json""#, &wide_result, "result"),
         (
             r#""deadline_seconds": 30"#,
             r#""deadline_seconds": 3153600001"#,
@@ -608,23 +630,35 @@ fn a_request_the_runtime_cannot_carry_out_is_refused_by_the_field_name() {
         ),
     ];
     for (from, to, field) in cases {
-        let request = read(&edited(REQUEST, from, to));
-        let error = request
-            .check()
-            .and_then(|()| request.check_paths())
+        let error = read(&edited(REQUEST, from, to)).expect_err(to);
+        assert_refused(error, field, to);
+    }
+    // The bounds: 200 bytes, and 100 years of 365 days, 3,153,600,000 seconds.
+    read(&edited(REQUEST, r#""update-7""#, &id(200))).expect("an id of 200 bytes");
+    read(&edited(REQUEST, r#""out/result.json""#, &result(200))).expect("a name of 200 bytes");
+    let largest = r#""deadline_seconds": 3153600000"#;
+    read(&edited(REQUEST, r#""deadline_seconds": 30"#, largest)).expect("100 years");
+}
+
+/// `Request::check_paths` holds a read request's paths to the runtime's two directories beside
+/// the result, a rule outside the reader.
+#[test]
+fn a_request_that_meets_the_runtimes_directories_is_refused_by_check_paths() {
+    let dir = TempDir::new();
+    let read = |text: &str| Request::read(&dir.write("request.json", text)).expect("it reads");
+    assert!(read(REQUEST).check_paths().is_ok());
+    let cases = [
+        (r#""out/result.json""#, r#""out/runs""#, "result"),
+        (r#""out/result.json""#, r#""out/assignments""#, "result"),
+        (r#""board""#, r#""out/assignments/mira""#, "target"),
+        (r#""board""#, r#""out/runs/update-7/apply""#, "target"),
+    ];
+    for (from, to, field) in cases {
+        let error = read(&edited(REQUEST, from, to))
+            .check_paths()
             .expect_err(to);
         assert_refused(error, field, to);
     }
-    let nul = edited(REQUEST, "nightly run", "nightly\\u0000run");
-    let refused = Request::read(&dir.write("request.json", &nul)).expect_err("a NUL in the change");
-    assert_refused(refused, "change", "NUL");
-    // Request::check caps deadline_seconds at 100 years of 365 days: 3,153,600,000 seconds.
-    let largest = edited(
-        REQUEST,
-        r#""deadline_seconds": 30"#,
-        r#""deadline_seconds": 3153600000"#,
-    );
-    assert!(read(&largest).check().is_ok());
 }
 
 #[test]
@@ -666,7 +700,8 @@ fn the_runtimes_directories_are_compared_as_the_paths_resolve() {
 /// The file system reads `sub/..` as nothing while `sub` does not stand, and the runtime's later
 /// writes make `sub`: so a `result` spelled through `sub/..` would name one file at the check and
 /// another at the writes. It is refused by its field. A `..` that follows directories that stand
-/// passes.
+/// passes. Only the last `..` decides: with `out` standing and `sub` missing, a path whose first
+/// `..` follows `out` or the request's directory, and whose last follows `sub`, is refused.
 #[test]
 fn a_result_through_a_directory_that_does_not_stand_is_refused() {
     let dir = TempDir::new();
@@ -696,80 +731,129 @@ fn a_result_through_a_directory_that_does_not_stand_is_refused() {
         let request = spelled(result);
         assert!(request.check_paths().is_ok(), "{result}");
     }
+    // The request one level down, so that `../sub` names a missing `sub` inside this test's
+    // directory.
+    fs::create_dir_all(dir.path().join("in/out")).expect("lay in/out");
+    for result in ["../sub/../result.json", "out/../sub/../result.json"] {
+        let text = edited(REQUEST, r#""out/result.json""#, &format!("\"{result}\""));
+        let request = Request::read(&dir.write("in/request.json", &text)).expect("it reads");
+        let refused = request.check_paths().expect_err(result);
+        assert_refused(refused, "result", result);
+    }
 }
 
+/// `file`'s carried form as the JSON that travels, with its field `field` replaced by `value`.
+fn handed(file: &RequestFile, field: &str, value: &str) -> RequestFile {
+    let mut carried = serde_json::to_value(file).expect("the carried form encodes");
+    carried[field] = serde_json::json!(value);
+    serde_json::from_value(carried).expect("the carried form decodes")
+}
+
+/// Group 1: the carried form of a request read from a file is that file: exactly its absolute
+/// path and its text, read by the caller's relative path among them; decoded and read, it equals
+/// the request read from the file. Its decoding refuses a third field and a missing one.
+/// Rejects a second form beside the file, a text the runtime wrote again, and a path kept as the
+/// caller wrote it.
 #[test]
-fn a_request_in_its_serde_form_is_held_to_the_readers_rules() {
+fn the_carried_form_is_the_file() {
     let dir = TempDir::new();
-    let request = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
-    let carried = serde_json::to_value(&request).expect("the serde form");
-    let check = |field: &str, value: &serde_json::Value| {
-        let mut edited = carried.clone();
-        edited[field] = value.clone();
-        let request: Request = serde_json::from_value(edited).expect("it decodes");
-        request.check()
-    };
-    assert!(check("id", &serde_json::json!("update-7")).is_ok());
+    let path = dir.write("request.json", REQUEST);
+    let request = Request::read(&path).expect("it reads");
+    let carried = serde_json::to_value(request.file()).expect("the carried form encodes");
+    let expected = serde_json::json!({ "path": path.to_str().unwrap(), "text": REQUEST });
+    assert_eq!(carried, expected);
+    let decoded: RequestFile = serde_json::from_value(carried.clone()).expect("it decodes");
+    assert_eq!(Request::parse(decoded).expect("it reads"), request);
+
+    let relative = Path::new("examples/dashboard-update/request.json");
+    let shipped = Request::read(relative).expect("the shipped request reads");
+    let absolute = std::env::current_dir().unwrap().join(relative);
+    let expected = serde_json::json!({
+        "path": absolute.to_str().unwrap(),
+        "text": fs::read_to_string(relative).unwrap(),
+    });
+    assert_eq!(serde_json::to_value(shipped.file()).unwrap(), expected);
+
+    let mut third = carried.clone();
+    third["version"] = serde_json::json!(0);
+    let missing = serde_json::json!({ "path": path.to_str().unwrap() });
+    for (case, value) in [("a third field", third), ("a missing text", missing)] {
+        serde_json::from_value::<RequestFile>(value).expect_err(case);
+    }
+}
+
+/// Group 2: the reader reads the text it is handed. With the file on disk unchanged and valid,
+/// each edit of the carried text alone is refused by its field's name; a text that is not one
+/// JSON object is refused as such, with no field named; a carried path that is not absolute or
+/// holds a NUL is refused. A text whose target and result are relative is read against the
+/// carried path's directory, with the test's process in another working directory, and a link in
+/// the file's path stays as named. Rejects a receiver that reads the file at `path` again, a
+/// reader that lacks a rule, and one that resolves against its process or in the file system.
+#[test]
+fn the_reader_reads_the_text_it_is_handed() {
+    let dir = TempDir::new();
+    let path = dir.write("request.json", REQUEST);
+    let file = Request::read(&path).expect("it reads").file().clone();
     let cases = [
-        ("id", serde_json::json!("")),
-        ("owner", serde_json::json!("")),
-        ("successor", serde_json::json!("")),
-        ("successor", serde_json::json!("mira")),
-        ("change", serde_json::json!("")),
+        (r#""version": 0"#, r#""version": 1"#, "version"),
+        (r#""update-7""#, r#""""#, "id"),
+        (r#""mira""#, r#""../mira""#, "owner"),
+        (r#""tomas""#, r#""mira""#, "successor"),
+        ("nightly run", "nightly\\nrun", "change"),
         (
-            "change",
-            serde_json::json!("Add a row\n- change: Drop the rows"),
-        ),
-        ("target", serde_json::json!("board")),
-        (
+            r#""board""#,
+            r#""board\n- change: Drop the rows""#,
             "target",
-            serde_json::json!("/board\n- change: Drop the rows"),
         ),
-        ("result", serde_json::json!("out/result.json")),
-        ("duty_deadline_seconds", serde_json::json!(30)),
-        ("deadline_seconds", serde_json::json!(3_153_600_001_u64)),
-        ("duty_deadline_seconds", serde_json::json!(u64::MAX)),
-    ];
-    for (field, value) in cases {
-        let error = check(field, &value).expect_err(&value.to_string());
-        assert_refused(error, field, &value.to_string());
-    }
-}
-
-/// The reader refuses a result path with the writer's staging prefix, a result path spelled as a
-/// directory and a string with a NUL in it. A request that a process of the runtime decodes from
-/// its serde form must be held to the same rules: the reply to it is written at that path, and
-/// its change stands in the instructions.
-#[test]
-fn a_request_in_its_serde_form_is_held_to_the_rules_of_the_result_path_and_of_nul() {
-    let dir = TempDir::new();
-    let request = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
-    let carried = serde_json::to_value(&request).expect("the serde form");
-    let cases = [
-        ("result", serde_json::json!("/out/.result-staging-1-0")),
-        ("result", serde_json::json!("/out/")),
-        ("result", serde_json::json!("/out/.")),
         (
-            "change",
-            serde_json::json!("Add a row\u{0}for the nightly run"),
+            r#""duty_deadline_seconds": 5"#,
+            r#""duty_deadline_seconds": 30"#,
+            "duty_deadline_seconds",
         ),
-        ("result", serde_json::json!("/out/res\u{0}ult.json")),
-        ("target", serde_json::json!("/bo\u{0}ard")),
+        (
+            r#""deadline_seconds": 30"#,
+            r#""deadline_seconds": 3153600001"#,
+            "deadline_seconds",
+        ),
+        (
+            r#""out/result.json""#,
+            r#""out/.result-staging-1-0""#,
+            "result",
+        ),
+        (r#""board""#, r#""bo\u0000ard""#, "target"),
+        ("out/result.json", "out/res\\u0000ult.json", "result"),
     ];
-    let mut passed = Vec::new();
-    for (field, value) in cases {
-        let mut edited = carried.clone();
-        edited[field] = value.clone();
-        let request: Request = serde_json::from_value(edited).expect("it decodes");
-        match request.check() {
-            Ok(()) => passed.push(format!("{field}: {value}")),
-            Err(error) => assert_refused(error, field, &value.to_string()),
-        }
+    for (from, to, field) in cases {
+        let error =
+            Request::parse(handed(&file, "text", &edited(REQUEST, from, to))).expect_err(to);
+        assert_refused(error, field, to);
     }
-    assert!(
-        passed.is_empty(),
-        "check passed values that the reader refuses: {passed:?}"
-    );
+    for text in ["[]", "Add a row"] {
+        let error = Request::parse(handed(&file, "text", text)).expect_err(text);
+        assert_eq!(error.field(), None, "{text}: {error}");
+        assert!(
+            error.to_string().starts_with("not one JSON object"),
+            "{text}: {error}"
+        );
+    }
+    let nul = format!("{}/a\0b/request.json", dir.path().display());
+    for carried in ["request.json", nul.as_str()] {
+        let error = Request::parse(handed(&file, "path", carried)).expect_err(carried);
+        assert_refused(error, "path", carried);
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), REQUEST);
+
+    assert_ne!(std::env::current_dir().unwrap(), dir.path());
+    let request = Request::parse(file).expect("it reads");
+    assert_eq!(request.target(), dir.path().join("board"));
+    assert_eq!(request.result(), dir.path().join("out/result.json"));
+
+    // A link in the file's path stays as the caller named it, so a path read against it keeps
+    // the link.
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(dir.path(), &link).expect("link the directory");
+    let linked = Request::read(&link.join("request.json")).expect("it reads through a link");
+    assert_eq!(linked.target(), link.join("board"));
 }
 
 fn completed() -> UpdateResult {

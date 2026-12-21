@@ -13,7 +13,7 @@ use temporalio_sdk::ApplicationFailure;
 use super::ACTIVITY_TIMEOUT;
 use crate::update::{
     applier_instruction, assignment_instruction, publish_once, run, verifier_instruction,
-    FormatError, Outcome, Request, RunError, Stage, UpdateResult, ASSIGNMENTS,
+    FormatError, Outcome, Request, RequestFile, RunError, Stage, UpdateResult, ASSIGNMENTS,
 };
 
 /// The name of the application's directory under `runs/<id>/`. The runner numbers each run's
@@ -28,17 +28,17 @@ pub struct Activities {
     verify: Vec<String>,
 }
 
-/// The input of [`Activities::assign`]: the request and the name of its present owner.
+/// The input of [`Activities::assign`]: the request's file and the name of its present owner.
 #[derive(Serialize, Deserialize)]
 pub struct Assignment {
-    pub(super) request: Request,
+    pub(super) file: RequestFile,
     pub(super) name: String,
 }
 
 /// The input of [`Activities::reply`]: how the update ended.
 #[derive(Serialize, Deserialize)]
 pub struct Reply {
-    pub(super) request: Request,
+    pub(super) file: RequestFile,
     pub(super) answered_by: Option<String>,
     /// The verifier's evidence, or the failed stage with the evidence its final attempt reported.
     pub(super) ended: Result<PathBuf, (Stage, Option<PathBuf>)>,
@@ -55,8 +55,7 @@ impl Activities {
 impl Activities {
     #[activity]
     pub fn assign(_ctx: ActivityContext, input: Assignment) -> Result<(), ActivityError> {
-        let request = &input.request;
-        admit(request)?;
+        let request = &admit(input.file)?;
         if input.name != request.owner() && input.name != request.successor() {
             let refused = format!("{} is neither the owner nor the successor", input.name);
             return Err(ActivityError::application(
@@ -72,9 +71,9 @@ impl Activities {
     pub fn apply(
         self: Arc<Self>,
         _ctx: ActivityContext,
-        request: Request,
+        file: RequestFile,
     ) -> Result<PathBuf, ActivityError> {
-        admit(&request)?;
+        let request = admit(file)?;
         let dir = stage_directory(&request, APPLY)?;
         run_stage(&self.apply, &applier_instruction(&request), &dir)
     }
@@ -83,9 +82,9 @@ impl Activities {
     pub fn verify(
         self: Arc<Self>,
         _ctx: ActivityContext,
-        request: Request,
+        file: RequestFile,
     ) -> Result<PathBuf, ActivityError> {
-        admit(&request)?;
+        let request = admit(file)?;
         let dir = stage_directory(&request, VERIFY)?;
         run_stage(&self.verify, &verifier_instruction(&request), &dir)
     }
@@ -93,8 +92,7 @@ impl Activities {
     /// Retries with the same `Reply` write the same result to the same path.
     #[activity]
     pub fn reply(_ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
-        let request = &reply.request;
-        admit(request)?;
+        let request = &admit(reply.file)?;
         let (outcome, evidence) = match reply.ended {
             Ok(evidence) => (Outcome::Completed, Some(evidence)),
             Err((stage, evidence)) => (Outcome::Failed(stage), evidence),
@@ -140,9 +138,12 @@ fn directory(request: &Request) -> &Path {
     request.result().parent().unwrap_or(Path::new("/"))
 }
 
-fn admit(request: &Request) -> Result<(), FormatError> {
-    request.check()?;
-    request.check_paths()
+/// Each activity reads the file it is handed by the one reader, [`Request::parse`], then holds
+/// its paths to the runtime's directories by [`Request::check_paths`].
+fn admit(file: RequestFile) -> Result<Request, FormatError> {
+    let request = Request::parse(file)?;
+    request.check_paths()?;
+    Ok(request)
 }
 
 /// The activity reports a non-retryable failure if `beside/assignments` or
@@ -245,9 +246,9 @@ mod tests {
         fs::create_dir(dir.join("elsewhere")).unwrap();
         std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("assignments")).unwrap();
         let request = request_in(&dir, "sub/../result.json");
-        let laid = admit(&request)
+        let laid = admit(request.file().clone())
             .map_err(ActivityError::from)
-            .and_then(|()| owner_directory(directory(&request), "ada"))
+            .and_then(|_| owner_directory(directory(&request), "ada"))
             .and_then(|owner| Ok(lay(&owner.join("update-7.md"), "# Assignment\n")?));
         let through = dir.join("elsewhere").join("ada").exists();
         let made = dir.join("sub").exists();
@@ -269,7 +270,7 @@ mod tests {
             std::env::temp_dir().join(format!("factory-runtime-behind-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let request = request_in(&dir, "sub/../result.json");
-        let made = admit(&request).and_then(|()| {
+        let made = admit(request.file().clone()).and_then(|_| {
             let parent = request.result().parent().unwrap();
             fs::create_dir_all(parent).map_err(|e| FormatError::io(parent, e))
         });
@@ -314,6 +315,45 @@ mod tests {
         assert!(linked.symlink_metadata().unwrap().file_type().is_symlink());
         assert_eq!(fs::read_to_string(&sentinel).unwrap(), "another file\n");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An activity reads the text it is handed, then holds its paths by `check_paths`: beside a
+    /// valid request file on disk, a handed text whose owner is no id is refused by `owner`, and
+    /// one whose result takes the name of the runtime's directory `runs`, which the reader
+    /// accepts, by `result`. Rejects an `admit` that reads the file at the handed path again, and
+    /// one that leaves `check_paths` out.
+    #[test]
+    fn an_activity_reads_the_text_it_is_handed() {
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = (0..)
+            .map(|n| base.join(format!("factory-runtime-admit-{}-{n}", std::process::id())))
+            .find(|dir| match fs::create_dir(dir) {
+                Ok(()) => true,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+                Err(error) => panic!("create {}: {error}", dir.display()),
+            })
+            .unwrap();
+        let path = dir.join("request.json");
+        let text = r#"{"version": 0, "id": "update-7", "target": "board", "change": "Add a row",
+            "owner": "mira", "successor": "tomas", "duty_deadline_seconds": 5,
+            "deadline_seconds": 30, "result": "result.json"}"#;
+        fs::write(&path, text).unwrap();
+        let handed = |text: &str| -> RequestFile {
+            let carried = serde_json::json!({ "path": path.to_str().unwrap(), "text": text });
+            serde_json::from_value(carried).unwrap()
+        };
+        let read = admit(handed(text)).map(|request| request.owner().to_owned());
+        let owner = admit(handed(&text.replace(r#""mira""#, r#""../mira""#)));
+        let runs = text.replace(r#""result.json""#, r#""runs""#);
+        let named = Request::parse(handed(&runs)).map(|_| ());
+        let result = admit(handed(&runs));
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(read.unwrap(), "mira");
+        for (refused, field) in [(owner, "owner"), (result, "result")] {
+            let refused = refused.expect_err(field);
+            assert_eq!(refused.field(), Some(field), "{refused}");
+        }
+        assert!(named.is_ok(), "the reader accepts a result named runs");
     }
 
     /// A regular file standing at the name that cannot be read is reported by the read's error,
