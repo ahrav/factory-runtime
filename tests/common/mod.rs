@@ -1,4 +1,5 @@
 //! Support for the tests: temporary directories and the shipped example's files.
+#![allow(dead_code, reason = "each test crate uses a part of it")]
 
 use std::fs;
 use std::io::ErrorKind;
@@ -47,11 +48,34 @@ impl Drop for TempDir {
     }
 }
 
-/// The path of a file of the shipped example; not every test binary that holds this module reads
-/// one.
-#[allow(dead_code)]
+/// The tree under test: the package's directory as Cargo names it to the running test. Cargo
+/// reuses a test binary that was built from another copy of the tree, so the name compiled into
+/// the binary can be that copy's; it serves only a run outside Cargo, which names no tree.
+pub fn tree() -> PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from)
+}
+
+/// The path of a file of the shipped example.
 pub fn example(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("examples/dashboard-update")
-        .join(name)
+    tree().join("examples/dashboard-update").join(name)
+}
+
+/// Lists of mounts written by hand in the form of the kernel's list of a process's mounts, whose
+/// fifth field is the mount point, with a blank written `\040`, each with the directory below
+/// `base` it is read for and whether it names a mount point there or below. `base` holds no byte
+/// that the list escapes.
+#[allow(dead_code)]
+pub fn mount_lists(base: &str) -> [(String, String, bool); 5] {
+    const ROOT_MOUNT: &str = "22 1 259:1 / / rw,relatime shared:1 - ext4 /dev/root rw\n";
+    assert!(!base.contains([' ', '\t', '\n', '\\']), "{base}");
+    let at = |point: &str| format!("{ROOT_MOUNT}36 22 0:40 / {base}/{point} rw - tmpfs t rw\n");
+    let dir = format!("{base}/d");
+    [
+        (dir.clone(), at("d"), true),
+        (dir.clone(), at("d/m"), true),
+        (dir.clone(), at("dx"), false),
+        (format!("{base}/a b"), at("a\\040b/m"), true),
+        (dir, ROOT_MOUNT.to_owned(), false),
+    ]
 }

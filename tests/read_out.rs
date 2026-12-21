@@ -16,10 +16,14 @@
 //! calendar arithmetic either way.
 //!
 //! Group 3, the cap on the query's answer, counted in the bytes of the read-out as it travels.
+//!
+//! Group 4, the sizes: one quote-dense request at the reader's bound on its text, with fixed
+//! paths, names and record state, against ceilings on its carried form and on its read-out at the
+//! acceptance as a query's encoded answer. Rejects a format that grows either.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use factory_runtime::update::record::{self, Event, Reading, Record};
+use factory_runtime::update::record::{self, Acted, Event, Read, Reading, Record};
 use factory_runtime::update::{parse_rfc3339, rfc3339, Request, RequestFile};
 use factory_runtime::workflow::capped;
 
@@ -143,7 +147,8 @@ const CLOSED: &str = r#"{
       "started_at": "2027-01-01T00:00:02.000Z",
       "ended_at": "2027-01-01T00:00:03.000Z",
       "outcome": "completed",
-      "evidence": "/updates/runs/form-1/apply/attempt-1/evidence.md"
+      "evidence": "/updates/runs/form-1/apply/attempt-1/evidence.md",
+      "found": "present"
     },
     {
       "number": 2,
@@ -154,6 +159,7 @@ const CLOSED: &str = r#"{
       "ended_at": "2027-01-01T00:00:04.250Z",
       "outcome": "completed",
       "evidence": "/updates/runs/form-1/verify/attempt-1/evidence.md",
+      "found": "present",
       "revision": "4f2c"
     }
   ],
@@ -226,8 +232,9 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
         authority: None,
     };
     let course = [(laid, 1000), (answer("noor"), 1500), (answer("ada"), 2000)];
-    let step =
-        |record, (event, millis): &(Event, u64)| record::transition(record, event, at(*millis));
+    let step = |record, (event, millis): &(Event, u64)| {
+        record::task(record, vec![event.clone()], at(*millis))
+    };
     let accepted = Record::accept(request, at(0));
     let (head, _) = APPLYING
         .split_once("  \"open\": [")
@@ -245,10 +252,19 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
     };
     let course = [
         (
-            Event::Applied(Ok("/updates/runs/form-1/apply/attempt-1/evidence.md".into())),
+            Event::Applied {
+                number: 1,
+                ended: Acted::Completed("/updates/runs/form-1/apply/attempt-1/evidence.md".into()),
+            },
             3000,
         ),
-        (Event::Verified(Ok(read)), 4250),
+        (
+            Event::Verified {
+                number: 2,
+                ended: Read::Passed(read),
+            },
+            4250,
+        ),
         (Event::Replied { ok: true }, 5000),
     ];
     // While the reply is open the read-out is CLOSED with no result, and with the open reply
@@ -263,6 +279,36 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
     assert_eq!(closed.read_out(), CLOSED);
     let read = Record::read_in(CLOSED).expect("the read-out reads in");
     assert_eq!(read, closed, "the read-in rebuilds the record whole");
+    // The request a read-out carries reads to the result beside the carried path, with no file
+    // and no working directory read; a read-out that carries no such request is refused.
+    let carried = record::request_of(CLOSED).expect("the read-out carries its request");
+    assert_eq!(carried.result().to_str(), Some("/updates/result.json"));
+    let other = CLOSED.replace("\\\"version\\\": 0", "\\\"version\\\": 1");
+    assert!(record::request_of("{}").is_err() && record::request_of(&other).is_err());
+}
+
+/// Group 4: the request of [`TEXT`] with a change of one `x` and 98,191 quote characters, each
+/// spelled `\"` in the file, is a text of 196,608 bytes, the reader's bound. Each form that carries
+/// the text escapes it again: the serialized `RequestFile` spells each of those quotes in four
+/// bytes, and the read-out as a query's answer, a string as JSON, in eight. The ceilings are the
+/// sizes measured at the bound, 393,070 and 786,757 bytes; the second is 261,819 bytes under
+/// 1 MiB, the cap on that answer. They are this fixture's sizes, no maxima of requests.
+#[test]
+fn a_quote_dense_request_at_the_bound_stays_inside_its_measured_ceilings() {
+    let text = TEXT.replace("Add a row", &format!("x{}", r#"\""#.repeat(98_191)));
+    let carried = serde_json::json!({ "path": "/updates/request.json", "text": text });
+    let file: RequestFile = serde_json::from_value(carried).expect("the carried form decodes");
+    let input = serde_json::to_vec(&file).expect("the carried form encodes");
+    let request = Request::parse(file).expect("the reader accepts a text at its bound");
+    let read_out = Record::accept(request, at(0)).read_out();
+    let answer = serde_json::to_vec(&read_out).expect("a string encodes");
+    assert_eq!(text.len(), 196_608);
+    assert!(
+        input.len() <= 393_070 && answer.len() <= 786_757,
+        "the serialized RequestFile is {} bytes and the encoded answer {} bytes",
+        input.len(),
+        answer.len()
+    );
 }
 
 #[test]

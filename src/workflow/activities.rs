@@ -1,24 +1,28 @@
 //! The activities of the dashboard update: each touches files or runs a process, outside the
-//! replayed workflow code.
+//! replayed workflow code. An install, an application and a read heartbeat while their process
+//! runs, and sync the data of the evidence file they name ahead of their end.
 
-use std::convert::identity;
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use temporalio_macros::activities;
 use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::ApplicationFailure;
 
-use super::ACTIVITY_TIMEOUT;
-use crate::update::record::Reading;
+use super::{ACTIVITY_TIMEOUT, HEARTBEAT_INTERVAL};
+use crate::update::record::{Acted, Ended, Reading};
 use crate::update::{
-    applier_instruction, assignment_instruction, deepest_standing, publish_once, replace, run,
-    stated_authority, sync, verifier_instruction, Durable, FormatError, Holders, Holding, Request,
-    RequestFile, RunError, Stage, UpdateResult, APPLY, VERIFY,
+    applier_instruction, assignment_instruction, deepest_standing, install_instruction,
+    publish_once, replace, run, stated_authority, sync, verifier_instruction, Durable, FormatError,
+    Holders, Holding, Request, RequestFile, RunError, UpdateResult, APPLY, INSTALL, VERIFY,
 };
+
+/// The applier's status for a refusal at the target (the parent's D4).
+const REFUSED: i32 = 3;
 
 /// The activities, with the two commands the worker runs them on and the holders file it read
 /// at its start, the default where it was given none.
@@ -37,13 +41,21 @@ pub struct Assignment {
     pub(super) version: u64,
 }
 
+/// The input of [`Activities::install`] and [`Activities::apply`]: the request's file and the
+/// authority version the applier's instruction states.
+#[derive(Serialize, Deserialize)]
+pub struct Act {
+    pub(super) file: RequestFile,
+    pub(super) version: u64,
+}
+
 /// The input of [`Activities::reply`]: how the update ended.
 #[derive(Serialize, Deserialize)]
 pub struct Reply {
     pub(super) file: RequestFile,
     pub(super) answered_by: Option<String>,
-    /// The verifier's evidence, or the failed stage with the evidence its final attempt reported.
-    pub(super) ended: Result<PathBuf, (Stage, Option<PathBuf>)>,
+    /// The verifier's evidence, or the failed stage with what the result states of the target.
+    pub(super) ended: Ended,
 }
 
 impl Activities {
@@ -92,15 +104,38 @@ impl Activities {
         Ok(lay_instruction(request, &input.name, input.version)?)
     }
 
+    /// Installs the version at the target by the applier's command, on an instruction with no
+    /// change.
+    #[activity]
+    pub fn install(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        input: Act,
+    ) -> Result<PathBuf, ActivityError> {
+        let request = admit(input.file)?;
+        let instruction = install_instruction(&request, input.version);
+        heartbeating(&ctx, || {
+            run_applier(
+                &self.apply,
+                &request,
+                INSTALL,
+                &instruction,
+                ACTIVITY_TIMEOUT,
+            )
+        })
+    }
+
     #[activity]
     pub fn apply(
         self: Arc<Self>,
-        _ctx: ActivityContext,
-        file: RequestFile,
+        ctx: ActivityContext,
+        input: Act,
     ) -> Result<PathBuf, ActivityError> {
-        let request = admit(file)?;
-        let instruction = applier_instruction(&request);
-        run_stage(&self.apply, &request, APPLY, &instruction, identity)
+        let request = admit(input.file)?;
+        let instruction = applier_instruction(&request, input.version);
+        heartbeating(&ctx, || {
+            run_applier(&self.apply, &request, APPLY, &instruction, ACTIVITY_TIMEOUT)
+        })
     }
 
     /// Returns what the verifier's evidence states, which a failure carries as well where the
@@ -108,12 +143,15 @@ impl Activities {
     #[activity]
     pub fn verify(
         self: Arc<Self>,
-        _ctx: ActivityContext,
+        ctx: ActivityContext,
         file: RequestFile,
     ) -> Result<Reading, ActivityError> {
         let request = admit(file)?;
         let instruction = verifier_instruction(&request);
-        run_stage(&self.verify, &request, VERIFY, &instruction, reading)
+        let limit = ACTIVITY_TIMEOUT;
+        heartbeating(&ctx, || {
+            run_stage(&self.verify, &request, VERIFY, &instruction, limit, reading)
+        })
     }
 
     /// Retries with the same `Reply` write the same result to the same path.
@@ -123,6 +161,26 @@ impl Activities {
         let result = UpdateResult::of(request.id(), reply.answered_by, reply.ended);
         Ok(write_result(request, &result)?)
     }
+}
+
+/// `heartbeating` runs `work` while a thread of its own records a heartbeat of the activity
+/// every [`HEARTBEAT_INTERVAL`], from the start until `work` returns, so the engine sees the
+/// attempt alive while its process runs and ends it where the worker stops or dies.
+fn heartbeating<T>(ctx: &ActivityContext, work: impl FnOnce() -> T) -> T {
+    let runtime = tokio::runtime::Handle::current();
+    let (done, stop) = mpsc::channel::<()>();
+    let ctx = ctx.clone();
+    std::thread::scope(|scope| {
+        scope.spawn(move || loop {
+            let _ = runtime.block_on(ctx.record_heartbeat(()));
+            if stop.recv_timeout(HEARTBEAT_INTERVAL) != Err(mpsc::RecvTimeoutError::Timeout) {
+                return;
+            }
+        });
+        let out = work();
+        drop(done);
+        out
+    })
 }
 
 /// Lays the instruction of `name` for `request`. Ahead of the publication it syncs each
@@ -171,8 +229,8 @@ fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatEr
 /// with a retryable failure whose message names the path and that carries no evidence. A run
 /// that wrote no evidence, ran to its limit or failed to run syncs nothing. The command runs in
 /// the worker's working directory, and the stage's directory holds the attempt's files. The
-/// limit, `ACTIVITY_TIMEOUT`, bounds the command alone: the runner stops it there. The syncs
-/// behind the command have no bound of their own.
+/// limit `limit`, which the activities give as `ACTIVITY_TIMEOUT`, bounds the command alone: the
+/// runner stops it there. The syncs behind the command have no bound of their own.
 ///
 /// The engine keeps a failure's message in the update's history, which every client of the
 /// namespace can read. So the message of a run that failed holds the run's end, as
@@ -186,8 +244,82 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
     request: &Request,
     stage: &str,
     instruction: &str,
+    limit: Duration,
     read: impl Fn(PathBuf) -> T,
 ) -> Result<T, ActivityError> {
+    match staged(command, request, stage, instruction, limit)? {
+        Ok(evidence) => Ok(read(evidence)),
+        Err(RunError::Failed(failure)) => {
+            let details = failure
+                .evidence_written
+                .then(|| read(failure.evidence.clone()));
+            let message = format!("{failure}; its output stands in {}", failure.log.display());
+            Err(ActivityError::application(
+                ApplicationFailure::builder(message)
+                    .maybe_details(details)
+                    .build(),
+            ))
+        }
+        Err(stopped @ RunError::Stopped { .. }) => Err(stopped_at_bound(stopped)),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The failure of a run that the runner stopped at its limit: its details are [`Acted::Unknown`],
+/// so an install, an application and a read stopped there end `unknown`.
+fn stopped_at_bound(stopped: RunError) -> ActivityError {
+    let ended = Acted::Unknown("it was stopped at its bound".to_owned());
+    let failure = ApplicationFailure::builder(stopped.to_string()).details(ended);
+    ActivityError::application(failure.build())
+}
+
+/// `run_applier` runs the applier's `command` for the stage as [`run_stage`] does, with the same
+/// syncs of its evidence, and returns its evidence where it passed. A failure's details are the
+/// run's [`Acted`]: a refusal at the target, status 3 with evidence, another failure with the
+/// evidence it wrote, or a run the runner stopped at its limit, of unknown end.
+fn run_applier(
+    command: &[String],
+    request: &Request,
+    stage: &str,
+    instruction: &str,
+    limit: Duration,
+) -> Result<PathBuf, ActivityError> {
+    let (message, ended) = match staged(command, request, stage, instruction, limit)? {
+        Ok(evidence) => return Ok(evidence),
+        Err(RunError::Failed(failure)) => {
+            let evidence = failure.evidence_written.then(|| failure.evidence.clone());
+            let ended = match evidence {
+                Some(evidence) if failure.status.code() == Some(REFUSED) => {
+                    Acted::Refused(Some(evidence))
+                }
+                evidence => Acted::Failed(evidence),
+            };
+            let message = format!("{failure}; its output stands in {}", failure.log.display());
+            (message, ended)
+        }
+        Err(stopped @ RunError::Stopped { .. }) => return Err(stopped_at_bound(stopped)),
+        Err(error) => return Err(error.into()),
+    };
+    let refused = matches!(ended, Acted::Refused(_));
+    Err(ActivityError::application(
+        ApplicationFailure::builder(message)
+            .details(ended)
+            .non_retryable(refused)
+            .build(),
+    ))
+}
+
+/// Runs `command` for the stage and syncs the evidence it wrote, as [`run_stage`] states: the
+/// evidence of a run that passed, or the failed run, whose evidence, where it wrote some, synced,
+/// or the run the runner stopped at its limit, `limit`.
+/// A refusal of the applier whose syncs fail stays a refusal, not run again, with no evidence.
+fn staged(
+    command: &[String],
+    request: &Request,
+    stage: &str,
+    instruction: &str,
+    limit: Duration,
+) -> Result<Result<PathBuf, RunError>, ActivityError> {
     let dir = stage_directory(request, stage)?;
     let stood = deepest_standing(request.beside());
     let sync_evidence = |evidence: &Path| {
@@ -206,29 +338,28 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
             upto: &stood,
         })
     };
-    match run(command, instruction, &dir, ACTIVITY_TIMEOUT) {
+    match run(command, instruction, &dir, limit) {
         Ok(evidence) => {
             sync_evidence(&evidence)?;
-            Ok(read(evidence))
+            Ok(Ok(evidence))
         }
         Err(RunError::Failed(failure)) => {
             let message = format!("{failure}; its output stands in {}", failure.log.display());
             if failure.evidence_written {
                 if let Err(error) = sync_evidence(&failure.evidence) {
+                    let refused =
+                        matches!(stage, APPLY | INSTALL) && failure.status.code() == Some(REFUSED);
                     // The message keeps the run's own failure behind the sync's.
                     let message = format!("{error}; the run: {message}");
-                    return Err(ActivityError::application(ApplicationFailure::new(message)));
+                    let failed = ApplicationFailure::builder(message)
+                        .maybe_details(refused.then_some(Acted::Refused(None)))
+                        .non_retryable(refused);
+                    return Err(ActivityError::application(failed.build()));
                 }
             }
-            let details = failure
-                .evidence_written
-                .then(|| read(failure.evidence.clone()));
-            Err(ActivityError::application(
-                ApplicationFailure::builder(message)
-                    .maybe_details(details)
-                    .build(),
-            ))
+            Ok(Err(RunError::Failed(failure)))
         }
+        Err(stopped @ RunError::Stopped { .. }) => Ok(Err(stopped)),
         Err(error) => Err(error.into()),
     }
 }
@@ -357,11 +488,14 @@ fn lay(path: &Path, own: &dyn Fn(u64) -> String, version: u64) -> Result<(), For
 }
 
 #[cfg(test)]
+mod ends;
+#[cfg(test)]
 mod order;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::convert::identity;
 
     #[test]
     fn an_assignments_directory_that_is_a_link_fails_the_instruction() {
@@ -387,10 +521,12 @@ mod tests {
             std::env::temp_dir().join(format!("factory-runtime-reading-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let long = "x".repeat(1 << 20);
+        // Lines copied from the target as the verifier's instruction asks (the second round's C4).
+        let copied = "> - found: absent (request update-7)\n> - revision: r0 (request update-7)\n";
         let path = dir.join("evidence.md");
         fs::write(
             &path,
-            format!("# Verification\n\n> {long}\n\n- revision: r1\n- found: present\n"),
+            format!("# Verification\n\n> {long}\n{copied}\n- revision: r1\n- found: present\n"),
         )
         .unwrap();
         let read = reading(path.clone());
@@ -467,7 +603,8 @@ mod tests {
         ];
         let messages = scripts.map(|script| {
             let command = ["sh", "-c", script].map(String::from);
-            match run_stage(&command, &request, APPLY, "# Stage\n", identity) {
+            let limit = ACTIVITY_TIMEOUT;
+            match run_stage(&command, &request, APPLY, "# Stage\n", limit, identity) {
                 Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
                 other => panic!("expected an application failure, found {other:?}"),
             }

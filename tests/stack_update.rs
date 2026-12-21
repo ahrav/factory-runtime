@@ -9,11 +9,16 @@
 //! itself, so a case is alone on the one task queue and the cases run
 //! side by side. Each wait of a case ends at the latest moment its expectation allows, counted
 //! from the request's start by the request's own deadlines; the cases set no time bound of their
-//! own, and the made delays are case 5's, ahead of its worker's start, the second that case 9's
-//! applier takes, in which the signal reaches its worker, and the two seconds that each load
-//! case gives its read-out's query to reach the server ahead of its worker's start. The export's
+//! own, save the 30 seconds of the README script's runs behind its first, which no request
+//! bounds, and the 10 seconds in which the script's processes end behind it, and the made delays
+//! are case 5's, ahead of its worker's start, the second that case 9's applier takes, in which
+//! the signal reaches its worker, and the two seconds that each load case gives its read-out's
+//! query to reach the server ahead of its worker's start. The export's
 //! case holds its applier until it has refused an export over the running application, and ends
 //! with one export that waits out the record's call timeout with its worker stopped.
+//! The outage's case of
+//! `stack/outage.rs` is the one that runs alone, in a step of its own behind the others, since it
+//! stops for 18 seconds the cluster they share and a case beside it would fail by that outage.
 
 mod common;
 mod support;
@@ -22,12 +27,20 @@ mod support;
 mod address;
 #[path = "stack/driver.rs"]
 mod driver;
+#[path = "stack/effect.rs"]
+mod effect;
 #[path = "stack/export.rs"]
 mod export;
 #[path = "stack/load.rs"]
 mod load;
+#[path = "stack/outage.rs"]
+mod outage;
+#[path = "stack/power.rs"]
+mod power;
 #[path = "stack/record.rs"]
 mod record;
+#[path = "stack/refusal.rs"]
+mod refusal;
 #[path = "stack/transfer.rs"]
 mod transfer;
 
@@ -36,10 +49,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-use common::{example, TempDir};
-use factory_runtime::update::{Outcome, Request, RequestFile, Stage, UpdateResult};
+use common::{example, tree, TempDir};
+use factory_runtime::update::{Effect, Outcome, Request, RequestFile, Stage, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
-use rustix::process::{kill_process, Pid, Signal};
+use rustix::process::{
+    kill_process, kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions,
+};
+use temporalio_client::errors::WorkflowInteractionError;
 use temporalio_client::{
     Client, WorkflowDescribeOptions, WorkflowExecutionStatus, WorkflowFetchHistoryOptions,
     WorkflowStartOptions,
@@ -473,10 +489,12 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
 
 /// Case 2, the lead stopped ahead of its answer: nobody answers in the owner's name by the
 /// duty's deadline, and the successor's answer ahead of it changes nothing. The successor's
-/// instruction stands behind the duty's deadline, a late answer in the owner's name changes
-/// nothing, and the successor's answer completes the update inside the request's deadline.
-/// Rejects a workflow that waits for the lead with no deadline, which never replies, and one
-/// that takes any answer.
+/// instruction stands behind the duty's deadline, where the target holds the handoff's version
+/// and refuses the shipped applier under version 1 (group 5 of `stack/refusal.rs`), a late
+/// answer in the owner's name changes nothing, and the successor's answer completes the update
+/// inside the request's deadline.
+/// Rejects a workflow that waits for the lead with no deadline, which never replies, one
+/// that takes any answer, and a handoff that installs nothing.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn the_successor_completes_inside_the_deadline_where_the_lead_stopped() {
@@ -504,6 +522,7 @@ async fn the_successor_completes_inside_the_deadline_where_the_lead_stopped() {
         started.elapsed() >= duty,
         "the successor's instruction stood ahead of the duty's deadline"
     );
+    refusal::expired_authority_is_refused(&case, id);
     let instruction = fs::read_to_string(case.path("assignments/lin/lead-stopped.md"))
         .expect("read the successor's instruction");
     assert!(
@@ -587,9 +606,15 @@ echo started >> applications.log
 exit 1
 ";
 
+/// An applier that fails: each failed application is followed by a read of the target, which
+/// finds the change absent and alone lets a further application start, and the update fails at
+/// `application` with `effect` `absent` and the evidence of that read. The record's entries are
+/// pairs, each a failed application with a read that found the change absent directly behind
+/// it, and `request` prints the failed stage with the effect. Rejects a retry with no read, a
+/// failed result that says nothing of the target, and a `request` that prints no effect.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
-async fn a_failed_application_fails_the_update_with_one_application_started() {
+async fn a_failed_application_fails_the_update_with_the_change_read_absent() {
     let id = "failed-application";
     let case = Case::new(Some(&request(id, 20, 120)), Some(FAILING_APPLIER)).await;
     let (_, deadline) = case.deadlines();
@@ -602,18 +627,34 @@ async fn a_failed_application_fails_the_update_with_one_application_started() {
     let status = request.wait(until).await;
 
     assert!(!status.success(), "request ended with {status}");
+    let said = fs::read_to_string(case.path("request.log")).expect("read what request printed");
+    let line = format!("request {id}: failed at application, effect absent; result ");
+    assert!(said.starts_with(&line), "{said}");
     assert_eq!(case.dashboard(), DASHBOARD);
     let started_runs =
         fs::read_to_string(case.path("applications.log")).expect("read the applier's runs");
-    assert_eq!(
-        started_runs, "started\n",
-        "the applier started more than once"
-    );
-    assert!(!case.path("runs/failed-application/verify").exists());
+    let closed = record::read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let entries = closed["actions"].as_array().expect("the actions");
+    let applications = entries.iter().filter(|a| a["kind"] == "apply").count();
+    assert_eq!(started_runs, "started\n".repeat(applications), "{closed}");
+    assert!(!entries.is_empty() && entries.len() % 2 == 0, "{closed}");
+    for pair in entries.chunks(2) {
+        let read = [
+            &pair[0]["kind"],
+            &pair[0]["outcome"],
+            &pair[1]["kind"],
+            &pair[1]["found"],
+        ];
+        assert_eq!(read, ["apply", "failed", "verify", "absent"], "{closed}");
+    }
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Failed(Stage::Application));
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
-    assert_eq!(result.evidence, None);
+    assert_eq!(result.effect, Some(Effect::Absent));
+    let evidence = result.evidence.expect("the read's evidence");
+    assert!(evidence.starts_with(case.path("runs/failed-application/verify")));
+    let read = fs::read_to_string(&evidence).expect("read the read's evidence");
+    assert!(read.contains("- found: absent\n"), "{read}");
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
 }
 
@@ -623,9 +664,10 @@ exit 3
 ";
 
 /// What a failing applier prints stays in its attempt's directory (issue #81): the marker stands
-/// in the attempt's `output.log`, the applier's failure in the update's history is the exit
-/// status with that log's path, written out by hand here, and no event of the history holds the
-/// marker. The history is read as its events' debug text, which shows each string of an event
+/// in each attempt's `output.log`, each of the applier's three failures in the update's history
+/// is the exit status with that attempt's log's path, and each read behind it the verifier's
+/// status with its own log's path, written out by hand here, and no event of the history holds
+/// the marker. The history is read as its events' debug text, which shows each string of an event
 /// whole and a payload's bytes in base64. Rejects an activity whose message carries the last
 /// lines of its command's output.
 #[tokio::test]
@@ -642,9 +684,15 @@ async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
     assert!(case.answer(id, "ada", until).await.success());
     assert!(!request.wait(until).await.success());
 
-    let log = case.path("runs/talking-applier/apply/attempt-1/output.log");
-    let printed = fs::read_to_string(&log).expect("read the attempt's log");
-    assert_eq!(printed, "a-marker-of-the-appliers-output\n");
+    let runs = case.path("runs/talking-applier");
+    let logs = [1, 2, 3].map(|n| {
+        let log = |stage| runs.join(format!("{stage}/attempt-{n}/output.log"));
+        (log("apply"), log("verify"))
+    });
+    for (log, _) in &logs {
+        let printed = fs::read_to_string(log).expect("read the attempt's log");
+        assert_eq!(printed, "a-marker-of-the-appliers-output\n");
+    }
     let events = case
         .client
         .get_workflow_handle::<DashboardUpdate>(id)
@@ -660,8 +708,17 @@ async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
     };
     let failures: Vec<String> = events.iter().filter_map(failed).collect();
     let end = "the process ended with exit status: 3 and wrote no evidence";
-    let expected = format!("{end}; its output stands in {}", log.display());
-    assert_eq!(failures, [expected]);
+    let read = "the process ended with exit status: 1";
+    let expected: Vec<String> = logs
+        .iter()
+        .flat_map(|(applied, verified)| {
+            [
+                format!("{end}; its output stands in {}", applied.display()),
+                format!("{read}; its output stands in {}", verified.display()),
+            ]
+        })
+        .collect();
+    assert_eq!(failures, expected);
     let history = format!("{events:?}");
     assert!(
         !history.contains("a-marker"),
@@ -688,10 +745,10 @@ async fn no_answer_fails_the_assignment_at_the_original_deadline() {
 
     assert!(!status.success(), "request ended with {status}");
     assert_eq!(case.dashboard(), DASHBOARD);
-    assert!(
-        !case.path("runs").exists(),
-        "a stage behind the assignment ran"
-    );
+    for stage in ["apply", "verify"] {
+        let path = case.path(&format!("runs/nobody-answers/{stage}"));
+        assert!(!path.exists(), "a stage behind the assignment ran");
+    }
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
     assert_eq!(result.answered_by, None);
@@ -961,6 +1018,105 @@ async fn refused_ahead_of_every_activity(valid: &str, id: &str, text: &str, fiel
     assert_eq!(case.dashboard(), DASHBOARD);
 }
 
+/// The reader's bound on a request's text, in UTF-8 bytes.
+const TEXT_BOUND: usize = 196_608;
+
+/// A request whose text is one byte above the reader's bound, under an id of its own and beside
+/// a worker of its namespace: `request` ends at status 1 with the reader's refusal alone, which
+/// names the field `text`, the text's size and the bound; the server holds no execution of the
+/// id, in its own words for that, which are not its words for a namespace it does not hold;
+/// and no instruction, no run and no result stands, with the target as it stood. Rejects a
+/// command that starts such a request: near the largest that the engine starts, the reply's
+/// input was above the server's limit of one payload, the task that starts the reply failed at
+/// every attempt, and `request` waited behind both deadlines over a changed target.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_request_one_byte_above_the_texts_bound_is_refused_ahead_of_any_start() {
+    let id = "text-above-bound";
+    let short = request(id, 5, 30);
+    let case = Case::new(Some(&short), None).await;
+    let (_, deadline) = case.deadlines();
+    let fill = TEXT_BOUND + 1 - short.replace(CHANGE, "").len();
+    let text = short.replace(CHANGE, &"x".repeat(fill));
+    assert_eq!(text.len(), TEXT_BOUND + 1);
+    // `Case::new` and `deadlines` read the case's file by the reader, so the longer text is laid
+    // behind both.
+    let file = case.dir.write("request.json", &text);
+    let (mut request, started, _) = case.request();
+    let status = request.wait(started + deadline).await;
+
+    assert_eq!(status.code(), Some(1), "request ended with {status}");
+    let log = fs::read_to_string(case.path("request.log")).expect("read the request's log");
+    let refusal = format!(
+        "factory-runtime: {}: field `text`: expected at most {TEXT_BOUND} bytes, found {}\n",
+        file.display(),
+        TEXT_BOUND + 1
+    );
+    assert_eq!(log, refusal);
+    let described = case
+        .client
+        .get_workflow_handle::<DashboardUpdate>(id)
+        .describe(WorkflowDescribeOptions::default())
+        .await;
+    let absent = format!("workflow not found for ID: {id}");
+    assert!(
+        matches!(&described, Err(WorkflowInteractionError::NotFound(told)) if told.message() == absent),
+        "the server holds an execution of {id}, or answered in other words: {:?}",
+        described.map(|execution| execution.status())
+    );
+    for name in ["assignments", "runs", "result.json"] {
+        assert!(!case.path(name).exists(), "{name} stands");
+    }
+    assert_eq!(case.dashboard(), DASHBOARD);
+}
+
+/// A quote-dense request of exactly the text's bound, each quote spelled `\"` in the file, is
+/// held, answered and closed on the stack: the record reads out while it is held and behind its
+/// result, each read-out holding the request's text as filed, `request` gets its reply at status
+/// 0, and the target holds the change once. Rejects a bound at which the reply's input or the
+/// record's read-out is larger than one payload, and a read-out that carries another text.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_quote_dense_request_at_the_texts_bound_gets_its_reply() {
+    let id = "text-at-bound";
+    let short = request(id, 20, 120);
+    let room = TEXT_BOUND - short.replace(CHANGE, "").len();
+    let change = format!("{}{}", "x".repeat(room % 2), r#"\""#.repeat(room / 2));
+    let text = short.replace(CHANGE, &change);
+    assert_eq!(text.len(), TEXT_BOUND);
+    let case = Case::new(Some(&text), None).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    let carries = |out: Option<Vec<u8>>, when: &str| {
+        let out = out.unwrap_or_else(|| panic!("no read-out stands {when}"));
+        let out: serde_json::Value = serde_json::from_slice(&out).expect("one JSON object");
+        let carried = out["request"]["text"].as_str();
+        assert!(
+            carried == Some(text.as_str()),
+            "the read-out {when} holds another text"
+        );
+    };
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    let (held, out) = case.record(id, "held.json", until).await;
+    assert!(held.success(), "record ended with {held} while held");
+    carries(out, "while held");
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = request.wait(until).await;
+    assert!(status.success(), "request ended with {status}");
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some("ada"));
+    let (closed, out) = case.record(id, "closed.json", until).await;
+    assert!(closed.success(), "record ended with {closed} once closed");
+    carries(out, "once closed");
+    let marker = format!(" (request {id})");
+    let board = case.dashboard();
+    let lines = board.lines().filter(|line| line.ends_with(&marker)).count();
+    assert_eq!(lines, 1, "the target holds the change other than once");
+}
+
 /// A request that the reader accepts and `check_paths` refuses fails in its activities with
 /// nothing laid: a client of the case's own starts the workflow with a carried form whose result
 /// is named `runs`, the runtime's directory, which the `request` command refuses ahead of any
@@ -1010,4 +1166,290 @@ async fn an_answer_that_waits_with_the_start_counts() {
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Completed);
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
+}
+
+/// A working value: how long the README's script may run in its runs behind the first, which
+/// end well ahead of the request's deadline, within a second or two on a quiet host.
+const SCRIPT_END: Duration = Duration::from_secs(30);
+
+/// A working value: how long the script's worker and `request` may take to end once the script
+/// has ended, where the worker ends a TERM within a second on a quiet host.
+const STOPPED: Duration = Duration::from_secs(10);
+
+/// The README's example script as the README holds it, the block that begins with `set -e`,
+/// with its one line that names the server and the namespace naming the stack's address and
+/// `namespace`; a README with no such line, or with two, fails the case.
+fn readme_script_in(namespace: &str) -> String {
+    let address = factory_runtime::connection::Target::from_env()
+        .expect("the stack's address")
+        .address;
+    let readme = tree().join("README.md");
+    let text = fs::read_to_string(readme).expect("read the README");
+    let mut script: Vec<String> = text
+        .lines()
+        .skip_while(|line| *line != "    set -e")
+        .map_while(|line| line.strip_prefix("    "))
+        .map(str::to_owned)
+        .collect();
+    let named: Vec<&mut String> = script
+        .iter_mut()
+        .filter(|line| line.starts_with("export TEMPORAL_ADDRESS="))
+        .collect();
+    let [line]: [&mut String; 1] = named
+        .try_into()
+        .unwrap_or_else(|named: Vec<_>| panic!("{} lines name the server", named.len()));
+    *line = format!("export TEMPORAL_ADDRESS={address} TEMPORAL_NAMESPACE={namespace}");
+    script.join("\n") + "\n"
+}
+
+/// The processes that work in `demo`, each with its command line, its words apart by a NUL. The
+/// kernel names a process's directory by its path without symbolic links, as `demo` is named,
+/// and names none for a process that has ended.
+fn working_in(demo: &Path) -> Vec<(Pid, String)> {
+    let entries = fs::read_dir("/proc").into_iter().flatten().flatten();
+    let found = entries.filter_map(|entry| {
+        let pid = Pid::from_raw(entry.file_name().to_str()?.parse().ok()?)?;
+        let cwd = fs::read_link(entry.path().join("cwd")).ok()?;
+        let line = fs::read(entry.path().join("cmdline")).ok()?;
+        (cwd == demo).then(|| (pid, String::from_utf8_lossy(&line).into_owned()))
+    });
+    found.collect()
+}
+
+/// The example's worker in `demo`, found by its directory and its subcommand, and its start.
+fn worker_in(demo: &Path) -> Option<(Pid, String)> {
+    let mut working = working_in(demo).into_iter();
+    let (pid, _) = working.find(|(_, line)| line.split('\0').nth(1) == Some("worker"))?;
+    Some((pid, start_of(pid)?))
+}
+
+/// When the process `pid` started, which a later process of its number does not share.
+fn start_of(pid: Pid) -> Option<String> {
+    let stat = fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero())).ok()?;
+    let fields = stat.rsplit_once(')')?.1;
+    fields.split_whitespace().nth(19).map(str::to_owned)
+}
+
+/// Kills the worker `pid` that started at `start`, or says that its number names it no longer.
+fn end_worker(pid: Pid, start: &str) -> rustix::io::Result<()> {
+    if start_of(pid).as_deref() == Some(start) {
+        return kill_process(pid, Signal::KILL);
+    }
+    println!("the number {pid:?} is no longer the worker's: nothing sent");
+    Ok(())
+}
+
+/// A number that names a process of another start is sent nothing; rejects a stop by number.
+#[test]
+fn a_number_that_names_a_process_of_another_start_is_sent_nothing() {
+    let mut other = Command::new("sleep").arg("9").spawn().expect("sleep runs");
+    end_worker(Pid::from_child(&other), "another start").expect("nothing sent");
+    std::thread::sleep(Duration::from_millis(200));
+    let ended = other.try_wait().ok().flatten();
+    let _ = other.kill();
+    assert_eq!(ended, None, "another process was signalled");
+}
+
+/// The one directory that the script made in its `TMPDIR`, the example's copy.
+fn made_in(tmp: &Path) -> Option<PathBuf> {
+    let entry = fs::read_dir(tmp)
+        .expect("the script's TMPDIR")
+        .flatten()
+        .next();
+    entry.map(|entry| entry.path())
+}
+
+/// The script's shell, which leads a process group of its own. It is left unreaped until its
+/// group is signalled, so the group's id names its group and no later one, as the runner does;
+/// dropping an unreaped one kills its group and reaps it, on every end of the case.
+struct Leader(Option<Child>);
+
+impl Leader {
+    /// Whether the shell has ended, by a look that reaps nothing. A failed look counts as an
+    /// end.
+    fn has_ended(&self) -> bool {
+        let Some(child) = self.0.as_ref() else {
+            return true;
+        };
+        let flags = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+        waitid(WaitId::Pid(Pid::from_child(child)), flags).map_or(true, |found| found.is_some())
+    }
+
+    /// Kills the shell's group and reaps the shell.
+    fn end(&mut self) -> Option<ExitStatus> {
+        let mut child = self.0.take()?;
+        let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
+        child.wait().ok()
+    }
+}
+
+impl Drop for Leader {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// What the case does to a run of the script once the owner's instruction stands.
+#[derive(Clone, Copy, PartialEq)]
+enum Once {
+    Nothing,
+    /// Kills the script's worker.
+    EndTheWorker,
+    /// Sends the script's shell a TERM.
+    Term,
+}
+
+/// Runs the script `script` by `sh` from `root`, a stand-in of the repository's top, with
+/// `TMPDIR` at `tmp`, and returns its status and the example's copy that it made. The script
+/// leads a process group of its own: one that has not ended after `limit` is killed with its
+/// group and fails the case, and the group is killed behind every end. Once the script has
+/// ended, a process that still works in the example's copy after [`STOPPED`] fails the case:
+/// that rejects a script whose exit leaves its worker or `request` running.
+async fn run_readme_script(
+    root: &Path,
+    script: &Path,
+    tmp: PathBuf,
+    limit: Duration,
+    once: Once,
+) -> (ExitStatus, PathBuf) {
+    use std::os::unix::process::CommandExt;
+    fs::create_dir(&tmp).expect("the script's TMPDIR");
+    let log = tmp.with_extension("log");
+    let output = fs::File::create(&log).expect("the script's log");
+    let path = std::env::var("PATH").expect("a PATH");
+    let child = Command::new("sh")
+        .arg(script)
+        .current_dir(root)
+        .env("PATH", format!("{}:{path}", root.join("bin").display()))
+        .env("TMPDIR", &tmp)
+        .stdin(Stdio::null())
+        .stdout(output.try_clone().expect("share the log"))
+        .stderr(output)
+        .process_group(0)
+        .spawn()
+        .expect("sh runs");
+    let shell = Pid::from_child(&child);
+    let mut leader = Leader(Some(child));
+    let started = Instant::now();
+    let until = started + limit;
+    let mut acted = once == Once::Nothing;
+    while !leader.has_ended() {
+        // A poll a hundred times as often as the script's own, so that the worker ends well
+        // ahead of the update's end where the script answers at once. The shell took its traps
+        // ahead of the instruction, and it stands unreaped, so its id names it.
+        if !acted {
+            let laid = made_in(&tmp)
+                .filter(|demo| demo.join("assignments/ada/dashboard-update-1.md").exists());
+            if let Some((worker, start)) = laid.and_then(|demo| worker_in(&demo)) {
+                let _ = match once {
+                    Once::Term => kill_process(shell, Signal::TERM),
+                    _ => end_worker(worker, &start),
+                };
+                acted = true;
+            }
+        }
+        if Instant::now() > until {
+            leader.end();
+            let said = fs::read_to_string(&log).unwrap_or_default();
+            panic!("the README's script did not end within {limit:?}: {said}");
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let took = started.elapsed();
+    let said = fs::read_to_string(&log).expect("read the script's log");
+    let demo = made_in(&tmp).unwrap_or_else(|| panic!("the script made no copy: {said}"));
+    // The shell stays unreaped, and its group unkilled, while the script's processes end.
+    let stopped_by = Instant::now() + STOPPED;
+    let mut left = working_in(&demo);
+    while !left.is_empty() && Instant::now() < stopped_by {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        left = working_in(&demo);
+    }
+    let stopped = STOPPED - stopped_by.saturating_duration_since(Instant::now());
+    let status = leader.end().expect("the shell's status");
+    println!("the README's script ended with {status} in {took:.1?}, its processes {stopped:.1?} behind it: {said}");
+    assert!(
+        left.is_empty(),
+        "the script's exit left {left:?} running: {said}"
+    );
+    assert!(acted, "the script ended ahead of the case's act: {said}");
+    (status, demo)
+}
+
+/// The README's example script, run as its text stands but for its line that names the server
+/// and the namespace. Its first run completes the example at status 0. A second run of the same
+/// id ends at status 1, where `request` ends first, a run in another namespace whose worker
+/// the case ends behind the assignment ends above status 0, a run in a third that the case
+/// sends a TERM behind the assignment ends at status 1, and a run in a fourth whose
+/// worker ends at its start, ahead of the assignment, ends above status 0. Rejects a script
+/// whose waits ask
+/// for the worker and for `request` by one `kill -0`, which succeeds while one of them lives,
+/// one that waits behind the answer for `request` alone, one whose first wait asks for
+/// `request` alone, each of which fails a run at its [`SCRIPT_END`], and one with no trap of
+/// the signals, which a TERM ends by the signal. The
+/// first run is bounded by the shipped request's deadline.
+///
+/// The repository's top is a stand-in: the shipped example, the built binary at `target/debug`,
+/// and a `cargo` on the `PATH` that builds nothing, since the binary under test is built. In
+/// the fifth run the stand-in's binary ends its `worker` at once and is the built binary in
+/// every other command.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn the_readmes_script_completes_and_ends_where_either_of_its_processes_ends() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new();
+    let root = &dir.path().canonicalize().expect("the stand-in's path");
+    for sub in ["examples/dashboard-update", "target/debug", "bin"] {
+        fs::create_dir_all(root.join(sub)).expect("a directory of the stand-in");
+    }
+    for name in ["request.json", "apply.sh", "verify.sh"] {
+        let copy = root.join("examples/dashboard-update").join(name);
+        fs::copy(example(name), copy).expect("copy the example");
+    }
+    let binary = root.join("target/debug/factory-runtime");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_factory-runtime"), &binary).expect("the binary");
+    let cargo = dir.write("bin/cargo", "#!/bin/sh\n");
+    let runs = |file: &Path| {
+        fs::set_permissions(file, fs::Permissions::from_mode(0o755)).expect("its mode");
+    };
+    runs(&cargo);
+    let mut scripts = Vec::new();
+    for case in [
+        "readme-script",
+        "readme-script-worker-ended",
+        "readme-script-term",
+        "readme-script-worker-ended-first",
+    ] {
+        let namespace = support::namespace(case);
+        support::client(&namespace).await;
+        scripts.push(dir.write(&format!("{case}.sh"), &readme_script_in(&namespace)));
+    }
+    let run = |script, tmp: &str, limit, once| {
+        run_readme_script(root, script, root.join(tmp), limit, once)
+    };
+
+    let request = Request::read(&example("request.json")).expect("the shipped request");
+    let deadline = Duration::from_secs(request.deadline_seconds());
+    let (first, demo) = run(&scripts[0], "tmp-1", deadline, Once::Nothing).await;
+    assert_eq!(first.code(), Some(0), "the first run");
+    let result = UpdateResult::read(&demo.join("result.json")).expect("the first run's result");
+    assert_eq!(result.outcome, Outcome::Completed);
+
+    let (second, _) = run(&scripts[0], "tmp-2", SCRIPT_END, Once::Nothing).await;
+    assert_eq!(second.code(), Some(1), "the second run of the id");
+
+    let (third, _) = run(&scripts[1], "tmp-3", SCRIPT_END, Once::EndTheWorker).await;
+    let above_0 = third.code().is_some_and(|code| code > 0);
+    assert!(above_0, "the run whose worker ended: {third}");
+
+    let (fourth, _) = run(&scripts[2], "tmp-4", SCRIPT_END, Once::Term).await;
+    assert_eq!(fourth.code(), Some(1), "the run that a TERM ended");
+
+    // The stand-in's binary now ends its worker at once, while `request` waits for its reply.
+    fs::rename(&binary, binary.with_extension("built")).expect("move the binary");
+    let ends = "#!/bin/sh\n[ \"$1\" != worker ] || exit 1\nexec \"$0.built\" \"$@\"\n";
+    runs(&dir.write("target/debug/factory-runtime", ends));
+    let (fifth, _) = run(&scripts[3], "tmp-5", SCRIPT_END, Once::Nothing).await;
+    let above_0 = fifth.code().is_some_and(|code| code > 0);
+    assert!(above_0, "the run whose worker ended first: {fifth}");
 }

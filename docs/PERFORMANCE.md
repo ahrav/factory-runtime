@@ -1,0 +1,224 @@
+# Performance
+
+These are the definitions of the one end-to-end benchmark, `./bench.sh`. They stand ahead of
+every comparison. A measured figure stands in a pull request's body or in a release's notes,
+and in no file of the tree.
+
+## The command
+
+    ./bench.sh [--against REVISION] [--scenario load|idle|recovery] [--rate PER_SECOND]
+               [--seconds SECONDS] [--runs RUNS] [--example DIRECTORY]
+
+`./bench.sh` hands `cargo bench --locked --bench workload` with its arguments to `./check.sh`,
+which runs it on the local stack in place of the ignored tests, with the server's address, the
+server's process id and the cluster's directory. The bench target `benches/workload/` builds in
+Cargo's bench profile, which takes the release profile's settings, with the binary it drives.
+The command needs the prerequisites of `./check.sh` and nothing more, and it ends above status
+0 where a run has no line, with no figure printed.
+
+## The workload
+
+The workload's identifier is `dashboard-update-1`. Each run's line carries it; a change of
+the workload these definitions state changes it. It covers no script of the example.
+
+Each run has a namespace and a worker of its own: the release build's `worker` subcommand as
+a child process on the example's applier and verifier, ended by its process id. `--example`
+names the example's directory, the tree's `examples/dashboard-update` by default. Each update
+is the example's request with an id and a directory of its own, its target `dashboard` and its
+result `result.json` in that directory whatever the example names, written as a file, read by
+the request reader and started as `request` starts it; its deadlines stay the example's (the
+shipped request's 20 and 120 seconds), and the run's parameters name them, so arms whose
+deadlines differ compare as differing workloads. The worker runs on a copy of the example's
+whole directory in the run's directory, its scripts by the paths `example/apply.sh` and
+`example/verify.sh`, so a script finds the files beside it by its own path, as it does in the
+example's directory. A scripted owner answers each update by the signal that `answer`
+sends, a stated time behind its instruction file's appearance, read as the moment the runtime
+linked it into place (the file's change time), in the owner's name and, behind a handoff, in
+the successor's. An answer that does not go is a fault of the run, whatever became of its
+update, unless the server refused it because the update's workflow had closed ahead of it; the
+run joins every answer it sent ahead of its line. Requests and answers go by the library calls
+behind `request` and `answer` on one client. No agent and no model is called. A run works in a
+directory of its own under the scratch directory of `./check.sh`, which the teardown removes.
+Behind each worker's end the teardown stops every process of the run that outlived it, with the
+group each leads:
+the run reaps the orphans of its processes, so each script of an ended worker, and each process
+a script left behind, is its child, and a process that does not end, or a record in `/proc` that
+does not read, leaves the run with no figure.
+
+One update ahead of the arrivals warms each run, must complete, and stands outside the figures;
+its workflow closes ahead of any reading.
+
+Arrivals are open: one update starts each 1/rate seconds from the run's start, whatever the
+replies do. A start that the server accepts later than the bound behind its moment makes the
+run invalid, since the delays count from the acceptance: a start held back on its way, in the
+client as well, is as late as one sent late.
+
+## The values
+
+Each value is a working value, set from the harness's first runs; the first baseline adopts it
+or sets another.
+
+- The reference rate, `--rate` of `load`: 1 update a second.
+- The arrival window, `--seconds` of `load`: 60 seconds.
+- The owner's answer in `load`: 100 ms behind its instruction's appearance.
+- The runs of a report, `--runs`: 5 runs, also the fewest an arm that a comparison judges.
+- The bound on a late send: 100 ms from its moment to the server's acceptance of its start.
+- The bound on the clocks' drift: 5 ms between two readings of the watch, 100 ms apart.
+- The grace of the wait for results: 60 seconds behind a request's deadline, counted from its
+  acceptance.
+- The idle window, `--seconds` of `idle`: 60 seconds from the instruction's appearance.
+- The recovery's rate, `--rate` of `recovery`: 8 updates a second.
+- The recovery's window, `--seconds` of `recovery`: 10 seconds.
+- The owner's answer in `recovery`: 1000 ms behind its instruction's appearance.
+- The threshold of a comparison: 0.1 of the base arm's median.
+- The workload's identifier: `dashboard-update-1`.
+
+## The scenarios
+
+- **`load`**, the default: the arrivals at the rate over the window.
+- **`idle`**, the cost of one campaign at rest: the stack and one worker with one update open
+  and unanswered, its deadlines the window behind the example's, read over the window from its
+  instruction's appearance. The owner is held over the window; at its end the owner answers,
+  and the run ends as any run does.
+- **`recovery`**: the arrivals at the recovery's rate over its window. At the window's end the
+  owner holds its answers until the history of every update records its reply's completion, or
+  its instruction's with no answer sent, so every update open at the kill is open in its
+  assignment and no activity is open on the worker; then the worker is killed by its process
+  id, the next one starts at once, and the owner answers again. The run reads the times from
+  the kill to the first workflow task started behind it that a worker completed, as the
+  update's history names it by its start, and to the last result of the updates open at the
+  kill, each of which must end `completed` with its line once. A task the server handed to the
+  killed worker's poll in the moment ahead of the poll's drop is stamped behind the kill and
+  times out, so it does not count, and a run with no task behind the kill that a worker
+  completed is invalid. The report states how many stood open, and a run with none open is
+  invalid. So is a run whose worker had ended
+  ahead of its kill, or ended by another cause than the kill, and one in which the history of
+  any update, one with its reply or its result as well, shows an activity open at the kill: a
+  retried activity counts open until the start-to-close timeout behind its last attempt's
+  start, since the history records no earlier attempt and the worker stops each at that
+  timeout.
+
+## What a run reads
+
+Every time of an update is read from its workflow's history, on the server's clock. The
+accepted request is the workflow's start event, and the queue delay ends at its first started
+workflow task. The end-to-end latency ends at the completion of the reply, the activity that
+writes the result file, as the history records it, a moment at or behind the result file's
+appearance. A run takes the median and the p95 of each over every update it started, by
+nearest rank: the ⌈p·n/100⌉-th smallest. A result's time is its appearance at its name, the
+runtime's link of it into place, read as the file's change time, as an instruction's is; it
+must stand at or behind its update's acceptance and at or ahead of its reply's completion, and
+no pair of an update's times may stand reversed, else the run is invalid.
+
+The server's stamps, the files' times and the moments of the schedule and of the kill are all
+read on the host's wall clock. A watch reads that clock against the monotonic clock every
+100 ms, from the run's start to its line, and a drift between two readings of more than 5 ms,
+as a step of the wall clock or a suspend of the host gives, makes the run invalid.
+
+Every update started is counted once: `completed` behind a passed verification, `timed out`
+where its `failed` result appeared at or behind its request's deadline counted from its
+acceptance, and `failed` for any other `failed` result. A run waits for every update it started
+until it has its result, and at the longest until the grace behind each request's deadline
+counted from its start's reply, which comes behind its acceptance; a result must appear by the
+grace behind its deadline counted from its acceptance, in every scenario, else the run is
+invalid. Verified completions a second, a figure
+of `load` and of `recovery`, are the `completed` updates whose result appeared inside the
+arrival window, over that window's length; `idle` has no arrival window.
+
+Correctness is read from the files behind each run: every update started has its one result,
+and every `completed` one has its request's line exactly once in its target; the target of a
+failed or timed-out update is asked nothing. A run that fails either names the update and the
+fault, prints no performance figure and ends the command above status 0, as an invalid run
+does.
+
+CPU time and memory are read from `/proc` for three groups: the worker, the server, and the
+database's postmaster, each with its descendants. CPU time is the group's user and system time,
+that of its ended children included, in `load` from 50 ms ahead of the first arrival to the
+moment the run sees the last result, whatever the starts' replies do, and also for each verified
+completion, that is each `completed` update; in `idle` over the window, from the run's sight of
+the instruction, which must come within 50 ms of its appearance, to the window's end. A timer
+that fires or an activity scheduled inside the idle window, as a duty deadline shorter than the
+instruction's latency gives, makes the run invalid; the owner's assignment, which laid the
+instruction, is ahead of the window whatever its stamp reads, since a file's change time is the
+kernel's coarse clock and can stand up to a tick ahead of the server's stamp of it.
+Each reading of it comes from a census of `/proc` that the census behind it agrees with, each
+member standing in both with the same time of its reaped children, so a process reaped while
+the census reads is counted once; where no pair agrees within 100 censuses the run has no
+figure. Memory is the peak of the group's summed proportional set size, sampled each second,
+every member's read: a member whose record does not read leaves the run with no figure. A child
+of the worker that has not yet executed its program, which shares the worker's address space
+until then, is not counted in a memory sample. One stack
+serves every run of a command, so a report states the order of its runs.
+
+## The report
+
+A report gives each count and each figure with its least, median and greatest over its runs,
+5 by default. It names the scenario with its parameters, the workload's identifier, the commit
+of the harness with whether its tree is clean, and the host's architecture, cores and memory,
+and no name or path of the host. A figure holds for the host shape its report states and is no
+claim of capacity.
+
+## A comparison
+
+`./bench.sh --against REVISION` compares the head, the tree the command runs in, with the
+commit REVISION names, normally the commit the head is based on. That commit's tree is laid
+once under `bench/<commit>/` of the cache directory of `./check.sh`, and its build stays there
+with it. A tree stands under its commit's name only whole: it is laid under another name,
+marked with its commit and moved into place, and it goes by a move aside ahead of its removal,
+so a tree found there with no mark is laid again. The trees of 3 commits stay, a working value:
+the one compared against and the 2 compared against last before it; an older one goes with its
+build, and a later comparison against it lays and builds it again. A revision with no workload
+is refused by name. The two arms run by turns on one stack, and the arm that goes first changes
+from pair to pair. Each arm runs on its own revision's harness, and one line of JSON for each
+run is all that passes between them: the workload's identifier, the scenario with its
+parameters, the counts and each figure by name. Arms are compared only where the identifier,
+the scenario and its parameters are equal.
+
+A comparison judges the two delays by their medians and their p95, the CPU time for each
+verified completion and over the idle window, the peak memory and the two recovery times, where
+the greater is the worse, and verified completions a second, where the smaller is the worse. It
+prints the counts for both arms and judges none. Where the arms' ranges of a judged figure do not
+overlap and their medians differ by more than the threshold, the figure reads `slower` if the
+head's median stands on the worse side and `faster` otherwise. Else it reads `inconclusive`, as
+it does with fewer than 5 runs an arm, whatever `--runs` says, or with a run that holds no
+value of the figure. The threshold is a tenth of the base arm's median, and a difference within
+a billionth of the greater median of it stands at it, so that medians a tenth apart in decimal,
+as 0.33 against 0.3, whose difference in floating point is a hair above, read `inconclusive`.
+It is a working value held against the spread of the head compared with itself:
+the first baseline keeps it where that comparison reads `inconclusive` in every judged figure,
+and sets a greater one where it reads a difference.
+
+## The budget
+
+The budget is text: a report prints figures and judges none against it. It holds for the
+reference workload on a host of 16 cores, as working values.
+
+- End-to-end latency, p95: 250 ms. Queue delay, p95: 10 ms.
+- Updates `failed`: 0. Updates `timed out`: 0.
+- CPU time for each verified completion: 60 ms for the worker, 120 ms for the server, 30 ms for
+  the database.
+- Peak memory: 64 MiB for the worker, 1,024 MiB for the server, 512 MiB for the database.
+- CPU time over the idle window of 60 seconds: 0.1 s for the worker, 2 s for the server, 0.5 s
+  for the database.
+- Recovery: 15 seconds to the first workflow task behind the kill that a worker completed, 20
+  seconds to the last result.
+
+## The ladder
+
+The baseline's procedure for the stack's limit: the reference rate, then 4 updates a second
+and each doubling, one run a rung (`--rate R --runs 1`), up to the first rung where verified
+completions a second fall under 0.9 of the rate or the queue delay's p95 passes one second.
+
+## The records
+
+- The first baseline is the report in the body of the pull request that landed the harness, at
+  that pull request's head, taken by a session other than its author and other than the author
+  of the measured code, on an idle host, by the command alone.
+- A pull request that changes a path the workload runs states in its body its comparison
+  against the commit it is based on, where that commit holds the workload; a release publishes
+  its own.
+- A change of what the harness calls or reads changes the harness in the same pull request.
+- `./check.sh` with no argument runs the short form among the ignored tests: 5 updates at once
+  on one worker through the harness's code, read for correctness and for what the run leaves
+  behind, and for no figure. It holds each revision's harness to its own runtime, which a
+  comparison rests on.

@@ -5,7 +5,7 @@ mod common;
 
 use common::{example, TempDir};
 use factory_runtime::update::{
-    FormatError, Holders, Holding, Outcome, Request, RequestFile, Stage, UpdateResult,
+    Effect, FormatError, Holders, Holding, Outcome, Request, RequestFile, Stage, UpdateResult,
 };
 use std::fs;
 use std::io::ErrorKind;
@@ -606,9 +606,10 @@ fn text_behind_the_object_is_refused_as_json() {
 }
 
 /// Group 3: each refusal that the second door alone held at the start stands in the reader,
-/// through `Request::read`, by the field's name: the owner and the successor as ids, the id and
-/// the result's file name at most 200 bytes, and `deadline_seconds` at most 100 years. The value
-/// at each bound reads. Rejects a door removed with a refusal lost.
+/// through `Request::read`, by the field's name: the owner and the successor as ids, the id, the
+/// owner, the successor and the result's file name at most 200 bytes, the bound of a transfer's
+/// name (panel finding C22), and `deadline_seconds` at most 100 years. The value at each bound
+/// reads. Rejects a door removed with a refusal lost.
 #[test]
 fn the_second_doors_refusals_stand_in_the_reader() {
     let dir = TempDir::new();
@@ -625,6 +626,8 @@ fn the_second_doors_refusals_stand_in_the_reader() {
         (r#""tomas""#, r#""to/mas""#, "successor"),
         (r#""tomas""#, r#""tomas ""#, "successor"),
         (r#""update-7""#, &long_id, "id"),
+        (r#""mira""#, &long_id, "owner"),
+        (r#""tomas""#, &long_id, "successor"),
         (r#""out/result.json""#, &long_result, "result"),
         (r#""out/result.json""#, &wide_result, "result"),
         (
@@ -644,6 +647,8 @@ fn the_second_doors_refusals_stand_in_the_reader() {
     }
     // The bounds: 200 bytes, and 100 years of 365 days, 3,153,600,000 seconds.
     read(&edited(REQUEST, r#""update-7""#, &id(200))).expect("an id of 200 bytes");
+    read(&edited(REQUEST, r#""mira""#, &id(200))).expect("an owner of 200 bytes");
+    read(&edited(REQUEST, r#""tomas""#, &id(200))).expect("a successor of 200 bytes");
     read(&edited(REQUEST, r#""out/result.json""#, &result(200))).expect("a name of 200 bytes");
     let largest = r#""deadline_seconds": 3153600000"#;
     read(&edited(REQUEST, r#""deadline_seconds": 30"#, largest)).expect("100 years");
@@ -749,6 +754,141 @@ fn a_result_through_a_directory_that_does_not_stand_is_refused() {
         let refused = request.check_paths().expect_err(result);
         assert_refused(refused, "result", result);
     }
+}
+
+/// `Request::is_result` tells the result's entry, `out/result.json` beside the request, in each
+/// spelling, while no result stands there: a path relative to the working directory, a doubled
+/// separator, a `..` behind a directory, behind a link to it, and behind a removed directory
+/// that this process holds open, which no path names. So does a request whose own result is
+/// spelled through the link. A sibling, the name in another directory and a link to the result
+/// are other entries; a `..` behind a file, and a file as the parent on either side, are errors
+/// (`NotADirectory`, the later review's finding on the directory's lookup). Rejects a comparison
+/// of the two paths as text or as they resolve, a `..` folded without reading what stands ahead
+/// of it, and a parent's lookup that takes any entry.
+#[test]
+fn the_results_entry_is_told_in_each_spelling_and_a_sibling_is_not() {
+    let dir = TempDir::new();
+    fs::create_dir_all(dir.path().join("out/sub")).expect("lay out/sub");
+    std::os::unix::fs::symlink("out/sub", dir.path().join("link")).expect("link out/sub");
+    let request = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
+    let base = dir.path().to_str().expect("a UTF-8 path");
+    // From the working directory one `..` a level up to the root, then down to the case's.
+    let levels = std::env::current_dir().expect("a working directory");
+    let up = "../".repeat(levels.components().count() - 1);
+    let relative = format!("{up}{}/out/result.json", &base[1..]);
+    let told = |spelled: &str| request.is_result(Path::new(spelled));
+    assert!(told(&relative).unwrap(), "{relative}");
+    for same in [
+        "out//result.json",
+        "out/sub/../result.json",
+        "link/../result.json",
+    ] {
+        assert!(told(&format!("{base}/{same}")).unwrap(), "{same}");
+    }
+    for other in ["out/record.json", "result.json", "out/sub/result.json"] {
+        assert!(!told(&format!("{base}/{other}")).unwrap(), "{other}");
+    }
+    dir.write("out/notes.txt", "");
+    assert!(told(&format!("{base}/out/notes.txt/../result.json")).is_err());
+    // A file as the parent, on either side, is no directory to compare.
+    let filed = edited(REQUEST, "out/result.json", "out/notes.txt/result.json");
+    let filed = Request::read(&dir.write("filed.json", &filed)).expect("it reads");
+    for kind in [
+        told(&format!("{base}/out/notes.txt/result.json")),
+        filed.is_result(&dir.path().join("out/result.json")),
+    ] {
+        assert_eq!(kind.map_err(|e| e.kind()), Err(ErrorKind::NotADirectory));
+    }
+    let through = edited(REQUEST, "out/result.json", "link/../result.json");
+    let linked = Request::read(&dir.write("linked.json", &through)).expect("it reads");
+    let same = format!("{base}/out/result.json");
+    let of_linked = |spelled: &str| linked.is_result(Path::new(spelled)).unwrap();
+    assert!(of_linked(&same) && !of_linked(&format!("{base}/result.json")));
+    // A link to a result that stands, under its name in another directory, is an entry of its
+    // own, which a writer of it replaces.
+    let alias = dir.path().join("result.json");
+    std::os::unix::fs::symlink(dir.write("out/result.json", ""), &alias).expect("link it");
+    assert!(!request.is_result(&alias).unwrap() && told(&same).unwrap());
+    // Behind a removed directory that is held open the kernel still reads `..`; no path names it.
+    let held = fs::File::open(dir.path().join("out/sub")).expect("hold out/sub");
+    fs::remove_dir(dir.path().join("out/sub")).expect("remove out/sub");
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&held);
+    assert!(told(&format!("/proc/self/fd/{fd}/../result.json")).unwrap());
+}
+
+/// Where the result's directory is not found, `Request::is_result` takes it for another only where
+/// its first component that does not resolve is no entry at all, with no `..` behind it, and else
+/// is an error: `sub/..` with `sub` absent and a link `alias` that dangles to `missing/..` are the
+/// destination's directory once the runtime makes `sub` or `missing`. Rejects every `NotFound`
+/// of the result's side taken for no match (the later review's critical finding on `is_result`).
+/// The result's side gives two answers, held apart: a directory plainly absent at any depth is no
+/// match, and a lookup that fails otherwise, as behind a file, is an error. Rejects every failure
+/// of that side taken for no match, and every one taken for an error.
+#[test]
+fn a_results_directory_is_another_where_it_is_plainly_absent_alone() {
+    let dir = TempDir::new();
+    std::os::unix::fs::symlink("missing/..", dir.path().join("alias")).expect("lay the link");
+    let out = dir.path().join("result.json");
+    let told = |result: &str| {
+        let text = edited(REQUEST, "out/result.json", result);
+        let request = Request::read(&dir.write("request.json", &text)).expect("it reads");
+        request.is_result(&out)
+    };
+    dir.write("notes.txt", "");
+    assert!(told("notes.txt/inner/result.json").is_err());
+    assert!(!told("absent/inner/result.json").unwrap());
+    assert!(!told("absent/result.json").unwrap());
+    assert!(told("sub/../result.json").is_err() && told("alias/result.json").is_err());
+}
+
+/// Tells this test binary, run again as a child, the request whose result it asks for from a
+/// working directory it removed.
+const REMOVED_CWD: &str = "FACTORY_RUNTIME_TEST_REMOVED_CWD";
+
+/// A child enters `out/sub`, removes it, and asks `Request::is_result` of `../result.json`,
+/// which is the result `out/result.json`. Rejects a guard that makes the destination absolute
+/// first, which fails there, and takes the failure for no match (the later review's finding).
+#[test]
+fn from_a_removed_working_directory_the_results_entry_is_told() {
+    if let Some(request) = std::env::var_os(REMOVED_CWD) {
+        let request = Request::read(Path::new(&request)).expect("it reads");
+        let sub = request.result().with_file_name("sub");
+        std::env::set_current_dir(&sub).expect("enter out/sub");
+        fs::remove_dir(&sub).expect("remove out/sub");
+        let told = request.is_result(Path::new("../result.json"));
+        std::process::exit(if told.is_ok_and(|told| told) { 3 } else { 4 });
+    }
+    let dir = TempDir::new();
+    fs::create_dir_all(dir.path().join("out/sub")).expect("lay out/sub");
+    let child = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        .args([
+            "--exact",
+            "from_a_removed_working_directory_the_results_entry_is_told",
+        ])
+        .env(REMOVED_CWD, dir.write("request.json", REQUEST))
+        .output()
+        .expect("run this test again as a child");
+    assert_eq!(child.status.code(), Some(3), "{child:?}");
+}
+
+/// `Request::one_name` with the directory's rule given as a value: `Record.json` is the result
+/// `record.json` under a rule that folds case and another name under one that does not, and a
+/// name that differs by more than case is another under both. On a directory, a second hard link
+/// to a result that stands is another entry of the same file and is taken. Rejects a comparison
+/// that ignores the rule or folds more than case, and an entry told by its file alone.
+#[test]
+fn a_name_the_directory_folds_onto_the_results_is_its_entry_and_a_hard_link_is_not() {
+    let (result, folded) = (Path::new("out/record.json"), Path::new("out/Record.json"));
+    assert!(Request::one_name(folded, result, true) && !Request::one_name(folded, result, false));
+    let other = Path::new("out/Report.json");
+    assert!(!Request::one_name(other, result, true) && !Request::one_name(other, result, false));
+    let dir = TempDir::new();
+    fs::create_dir(dir.path().join("out")).expect("lay out");
+    let request = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
+    let standing = dir.write("out/result.json", "");
+    let copy = dir.path().join("out/copy.json");
+    fs::hard_link(&standing, &copy).expect("link the result");
+    assert!(!request.is_result(&copy).unwrap() && request.is_result(&standing).unwrap());
 }
 
 /// `file`'s carried form as the JSON that travels, with its field `field` replaced by `value`.
@@ -865,11 +1005,67 @@ fn the_reader_reads_the_text_it_is_handed() {
     assert_eq!(linked.target(), link.join("board"));
 }
 
+/// The reader's bound on the text counts UTF-8 bytes: a text of 196,608 bytes, 192 KiB, reads,
+/// and a text of 196,609 bytes is refused by the field `text` with both sizes, as a carried form
+/// and as a file. The longer text is the shorter with one `x` of its change made `é`, two bytes,
+/// so it holds 196,608 characters. Rejects a reader with no bound, one that counts characters,
+/// a read of the file that stops short of a text at the bound, and one that drops a byte of it.
+#[test]
+fn a_text_at_the_bound_reads_and_a_text_one_byte_above_it_is_refused() {
+    let dir = TempDir::new();
+    let path = dir.write("request.json", REQUEST);
+    let file = Request::read(&path).expect("it reads").file().clone();
+    let change = "Add a row for the nightly run";
+    let filled = "x".repeat(196_608 - REQUEST.len() + change.len());
+    let text = edited(REQUEST, change, &filled);
+    let above = edited(&text, "x", "é");
+    let sizes = (text.len(), above.len(), above.chars().count());
+    assert_eq!(sizes, (196_608, 196_609, 196_608));
+    let read = |text: &str, filed: bool| match filed {
+        true => Request::read(&dir.write("sized.json", text)),
+        false => Request::parse(handed(&file, "text", text)),
+    };
+    for filed in [false, true] {
+        let at = read(&text, filed).expect("a text at the bound reads");
+        let carried = serde_json::to_value(at.file()).expect("the carried form encodes");
+        let held = carried["text"].as_str().expect("the carried text");
+        assert!(
+            held.as_bytes() == text.as_bytes(),
+            "{} of the 196608 bytes",
+            held.len()
+        );
+        assert_eq!(at.change().len(), filled.len());
+        let refused = read(&above, filed).map(|_| ());
+        let error = refused.expect_err("a text one byte above the bound reads");
+        assert_eq!(
+            error.to_string(),
+            "field `text`: expected at most 196608 bytes, found 196609"
+        );
+        assert_refused(error, "text", "a text one byte above the bound");
+    }
+}
+
+/// The reader's bound on the carried path: an absolute path of 4,096 bytes reads, and one of
+/// 4,097 bytes is refused by the field `path` with its size and the bound. Rejects a reader that
+/// bounds the text alone, which lets a client that starts the workflow carry a path of any size.
+#[test]
+fn a_carried_path_above_4096_bytes_is_refused_by_path() {
+    let dir = TempDir::new();
+    let file = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
+    let path = |len: usize| format!("/{}", "a".repeat(len - 1));
+    Request::parse(handed(file.file(), "path", &path(4096))).expect("a path at the bound reads");
+    let error = Request::parse(handed(file.file(), "path", &path(4097))).expect_err("it reads");
+    let refusal = "field `path`: expected at most 4096 bytes, found 4097";
+    assert_eq!(error.to_string(), refusal);
+    assert_refused(error, "path", "a path one byte above the bound");
+}
+
 fn completed() -> UpdateResult {
     UpdateResult {
         id: "update-7".into(),
         outcome: Outcome::Completed,
         answered_by: Some("tomas".into()),
+        effect: None,
         evidence: Some("/results/update-7/verify/evidence.md".into()),
     }
 }
@@ -919,6 +1115,7 @@ fn a_different_result_leaves_the_first_in_place() {
             "another outcome",
             UpdateResult {
                 outcome: Outcome::Failed(Stage::Verification),
+                effect: Some(Effect::Absent),
                 ..completed()
             },
         ),
@@ -1181,6 +1378,21 @@ fn a_result_outside_the_rules_is_written_not_at_all() {
     .write(&path)
     .expect_err("refused");
     assert_refused(error, "evidence", "evidence with a NUL");
+    let error = UpdateResult {
+        outcome: Outcome::Failed(Stage::Application),
+        effect: Some(Effect::Unread),
+        ..completed()
+    }
+    .write(&path)
+    .expect_err("refused");
+    assert_refused(error, "evidence", "evidence where the effect is unread");
+    let error = UpdateResult {
+        outcome: Outcome::Failed(Stage::Verification),
+        ..completed()
+    }
+    .write(&path)
+    .expect_err("refused");
+    assert_refused(error, "effect", "no effect where the verification failed");
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -1199,13 +1411,18 @@ fn a_result_outside_the_rules_is_written_not_at_all() {
     );
 }
 
-/// The hand-written result, failed at `stage`, with or without its answer and its evidence.
-fn failed_at(stage: &str, answer: bool, evidence: bool) -> String {
+/// The hand-written result, failed at `stage`, with or without its answer, with the effect
+/// `effect` where given, and with or without its evidence.
+fn failed_at(stage: &str, answer: bool, effect: Option<&str>, evidence: bool) -> String {
     let mut text = edited(
         RESULT,
         r#""outcome": "completed","#,
         &format!("\"outcome\": \"failed\",\n  \"failed_stage\": \"{stage}\","),
     );
+    if let Some(effect) = effect {
+        let stated = format!("  \"effect\": \"{effect}\",\n  \"evidence\": ");
+        text = edited(&text, "  \"evidence\": ", &stated);
+    }
     if !answer {
         text = edited(&text, "  \"answered_by\": \"tomas\",\n", "");
     }
@@ -1219,33 +1436,40 @@ fn failed_at(stage: &str, answer: bool, evidence: bool) -> String {
     text
 }
 
+/// Group 2 of the effect (the parent's D6): each failed result the rules allow reads and
+/// writes back the same: a failed assignment with no answer, no effect and no evidence, and a
+/// failed application or verification with its answer and each effect, `applied` and `absent`
+/// with the evidence of the read that stated it and `unread` with none. Rejects a reader that
+/// drops the effect, and one that pairs an effect with other evidence than D6 states.
 #[test]
 fn each_failed_result_the_rules_allow_reads_and_writes_back_the_same() {
     let evidence = || Some(PathBuf::from("/results/update-7/verify/evidence.md"));
-    let failed = |stage, answered_by: Option<&str>, evidence| UpdateResult {
+    let failed = |stage, answered_by: Option<&str>, effect, evidence| UpdateResult {
         id: "update-7".into(),
         outcome: Outcome::Failed(stage),
         answered_by: answered_by.map(Into::into),
+        effect,
         evidence,
     };
-    let shapes = [
-        (
-            failed_at("assignment", false, false),
-            failed(Stage::Assignment, None, None),
-        ),
-        (
-            failed_at("application", true, false),
-            failed(Stage::Application, Some("tomas"), None),
-        ),
-        (
-            failed_at("verification", true, false),
-            failed(Stage::Verification, Some("tomas"), None),
-        ),
-        (
-            failed_at("verification", true, true),
-            failed(Stage::Verification, Some("tomas"), evidence()),
-        ),
-    ];
+    let mut shapes = vec![(
+        failed_at("assignment", false, None, false),
+        failed(Stage::Assignment, None, None, None),
+    )];
+    for (name, stage) in [
+        ("application", Stage::Application),
+        ("verification", Stage::Verification),
+    ] {
+        for (effect, read) in [
+            (Effect::Applied, evidence()),
+            (Effect::Absent, evidence()),
+            (Effect::Unread, None),
+        ] {
+            shapes.push((
+                failed_at(name, true, Some(effect.name()), read.is_some()),
+                failed(stage, Some("tomas"), Some(effect), read),
+            ));
+        }
+    }
     for (text, expected) in shapes {
         let dir = TempDir::new();
         let read = UpdateResult::read(&dir.write("hand.json", &text)).expect(&text);
@@ -1293,27 +1517,75 @@ fn a_result_outside_the_rules_is_refused_by_the_field_name() {
         ),
         (
             "evidence where the assignment failed",
-            failed_at("assignment", false, true),
+            failed_at("assignment", false, None, true),
             "evidence",
         ),
         (
-            "evidence where the application failed",
-            failed_at("application", true, true),
+            "evidence where the effect is unread",
+            failed_at("application", true, Some("unread"), true),
             "evidence",
+        ),
+        (
+            "no evidence where the change is applied",
+            failed_at("verification", true, Some("applied"), false),
+            "evidence",
+        ),
+        (
+            "no evidence where the change is absent",
+            failed_at("application", true, Some("absent"), false),
+            "evidence",
+        ),
+        (
+            "an effect where the outcome is completed",
+            edited(
+                RESULT,
+                "  \"evidence\": ",
+                "  \"effect\": \"applied\",\n  \"evidence\": ",
+            ),
+            "effect",
+        ),
+        (
+            "an effect where the assignment failed",
+            failed_at("assignment", false, Some("absent"), false),
+            "effect",
+        ),
+        (
+            "no effect where the application failed",
+            failed_at("application", true, None, true),
+            "effect",
+        ),
+        (
+            "no effect where the verification failed",
+            failed_at("verification", true, None, false),
+            "effect",
+        ),
+        (
+            "an unknown effect",
+            failed_at("application", true, Some("maybe"), true),
+            "effect",
+        ),
+        (
+            "an effect of null where the application failed",
+            edited(
+                &failed_at("application", true, Some("absent"), true),
+                r#""effect": "absent""#,
+                r#""effect": null"#,
+            ),
+            "effect",
         ),
         (
             "an answer where the assignment failed",
-            failed_at("assignment", true, false),
+            failed_at("assignment", true, None, false),
             "answered_by",
         ),
         (
             "no answer where the application failed",
-            failed_at("application", false, false),
+            failed_at("application", false, Some("absent"), true),
             "answered_by",
         ),
         (
             "no answer where the verification failed",
-            failed_at("verification", false, true),
+            failed_at("verification", false, Some("absent"), true),
             "answered_by",
         ),
         (
@@ -1403,7 +1675,7 @@ fn a_result_outside_the_rules_is_refused_by_the_field_name() {
         (
             "an answer of null where the assignment failed",
             edited(
-                &failed_at("assignment", false, false),
+                &failed_at("assignment", false, None, false),
                 r#""id": "update-7","#,
                 "\"id\": \"update-7\",\n  \"answered_by\": null,",
             ),
@@ -1412,7 +1684,7 @@ fn a_result_outside_the_rules_is_refused_by_the_field_name() {
         (
             "evidence of null where the verification failed",
             edited(
-                &failed_at("verification", true, false),
+                &failed_at("verification", true, Some("unread"), false),
                 r#""id": "update-7","#,
                 "\"id\": \"update-7\",\n  \"evidence\": null,",
             ),
@@ -1488,8 +1760,10 @@ fn refusal(kind: &str, path: &Path) -> FormatError {
 /// a file under `not-an-object` is refused as no JSON object, with no field named. An accepted
 /// result is, byte for byte, what the writer lays for the value read from it, so the fixtures
 /// hold the indentation, the order of the fields and the line feed at the end that the
-/// contract states. The six accepted results are the bytes of results that runs on the local
-/// stack left, with the names and the directory replaced.
+/// contract states. The accepted results with no `effect` are the bytes of results that runs on
+/// the local stack left, with the names and the directory replaced; the four that failed at
+/// `application` or `verification` state `effect`, each of its values at least once, and were
+/// written by hand as the writer lays them.
 #[test]
 fn each_fixture_of_the_contract_reads_as_its_place_says() {
     let evidence = |attempt: u8| {
@@ -1499,23 +1773,44 @@ fn each_fixture_of_the_contract_reads_as_its_place_says() {
         )))
     };
     let failed = Outcome::Failed;
+    let (applied, absent, unread) = (
+        Some(Effect::Applied),
+        Some(Effect::Absent),
+        Some(Effect::Unread),
+    );
     let results = [
-        ("completed", Outcome::Completed, Some("ada"), evidence(1)),
+        (
+            "completed",
+            Outcome::Completed,
+            Some("ada"),
+            None,
+            evidence(1),
+        ),
         (
             "completed-behind-the-handoff",
             Outcome::Completed,
             Some("lin"),
+            None,
             evidence(1),
         ),
         (
             "failed-at-application",
             failed(Stage::Application),
             Some("ada"),
-            None,
+            absent,
+            evidence(3),
+        ),
+        (
+            "failed-at-application-with-the-change-applied",
+            failed(Stage::Application),
+            Some("ada"),
+            applied,
+            evidence(1),
         ),
         (
             "failed-at-assignment",
             failed(Stage::Assignment),
+            None,
             None,
             None,
         ),
@@ -1523,12 +1818,14 @@ fn each_fixture_of_the_contract_reads_as_its_place_says() {
             "failed-at-verification",
             failed(Stage::Verification),
             Some("ada"),
+            unread,
             None,
         ),
         (
             "failed-at-verification-with-evidence",
             failed(Stage::Verification),
             Some("ada"),
+            absent,
             evidence(3),
         ),
     ];
@@ -1539,13 +1836,14 @@ fn each_fixture_of_the_contract_reads_as_its_place_says() {
         "each accepted result has its value here"
     );
     let dir = TempDir::new();
-    for (case, outcome, answered_by, evidence) in results {
+    for (case, outcome, answered_by, effect, evidence) in results {
         let path = &accepted.join(format!("{case}.json"));
         let read = UpdateResult::read(path).expect(case);
         let value = UpdateResult {
             id: "dashboard-update-1".into(),
             outcome,
             answered_by: answered_by.map(Into::into),
+            effect,
             evidence,
         };
         assert_eq!(read, value, "{case}");

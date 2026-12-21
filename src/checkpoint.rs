@@ -218,9 +218,11 @@ pub fn check(dir: &Path) -> Result<Record, String> {
 /// function, the request's first, as a driver takes a timer whose due moment its task's time has
 /// reached. Then it states the first item the record keeps open that is no timer: `answer` with
 /// the holder's name and the authority version, `lay` with the name, the instruction's file and
-/// the authority version it is laid under,
+/// the authority version it is laid under, `install` with the holder, the install's directory and
+/// the version a due handoff took (issue 29),
 /// or `reply` with the result's path and the failed stage; and `none` with the result's path
-/// where nothing stays open. `none` speaks of the read-out: where the reply spent its attempts,
+/// where nothing stays open. It refuses an open duty that keeps nothing but timers open. `none`
+/// speaks of the read-out: where the reply spent its attempts,
 /// the read-out holds no result, and the line says so and nothing of the disk. The line
 /// `revision:` gives the target's revision, or that none was read, and one line `open:` follows
 /// for each item the record keeps open, in the order of [`record::open`]. The record's texts in
@@ -255,6 +257,14 @@ pub fn next(dir: &Path, at: impl FnOnce() -> SystemTime) -> Result<String, Strin
             let version = record.version();
             format!("{} version {version}", record.describe(item))
         }
+        // The install's line names the holder of the version it installs, as `lay` names the
+        // name it lays for.
+        Some(item @ Open::Install { version, .. }) => {
+            let holder = record.holder().unwrap_or_default();
+            let words = record.describe(item);
+            let dir = words.strip_prefix("install ").unwrap_or(&words);
+            format!("install {holder} {dir} version {version}")
+        }
         Some(
             item @ Open::Reply {
                 ended: Err((stage, _)),
@@ -267,6 +277,15 @@ pub fn next(dir: &Path, at: impl FnOnce() -> SystemTime) -> Result<String, Strin
                 "the record keeps open: {}",
                 record.describe(item)
             )))
+        }
+        // An open duty that keeps nothing but its timers open moves to a version whose install
+        // spent its attempts (issue 29): no line of D6 states it, and `none` would read as closed.
+        None if record.stage().is_some() => {
+            let version = record.version();
+            return Err(refused(format!(
+                "the duty moves to version {version}, whose install has not returned, and keeps \
+                 open nothing but its timers"
+            )));
         }
         None if record.replied() == Some(true) => format!("none {result}"),
         None => {

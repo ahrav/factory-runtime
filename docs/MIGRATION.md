@@ -53,51 +53,114 @@ holds each entry to the others, and refuses a text by the field where one does n
   `successor` beside it under the pair's rules; each later one takes the next number, by a
   transfer to another name than the holder before, one that a transfer takes (an id of at most
   200 bytes), or by the duty's deadline to the successor,
-  once and at or behind that deadline, each at no moment ahead of the one before and none behind
-  the request's deadline. The holder is the last version's
+  once and at or behind that deadline, in the first task at or behind it that found the duty
+  held, so that no entry of a later millisecond than the deadline's stands ahead of it
+  (`a_handoff_stands_behind_no_task_that_read_the_duty_deadline_ahead_of_it`), and no transfer
+  ahead of it in the line of versions stands at a later millisecond, though it ties the
+  handoff's (`a_claimed_handoff_stands_behind_no_transfer_behind_the_duty_deadlines_millisecond`),
+  each at no moment ahead of the one before and none behind
+  the request's deadline; last, the close may take the next number with no holder, at the
+  moment the duty ended (issue 30), and no version follows it
+  (`each_kind_of_issue_30s_entries_reads_in_as_its_history_writes_it`). The holder is the last
+  version's, none under the close's. The first version states no
+  `installed_at`; a later one states it where its install returned, at or behind its own step,
+  none behind the request's deadline but the close's, and at or ahead of the next version's
+  step (issue 29)
   (`a_text_that_no_record_reads_out_as_is_refused`,
-  `a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`).
+  `a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`,
+  `an_install_and_its_return_are_held_to_the_versions_and_to_what_they_admit`).
+- `state`: `closing` stands exactly where the close's version stands and the duty is not
+  `closed` (`each_kind_of_issue_30s_entries_reads_in_as_its_history_writes_it`).
 - `instructions`: each stands under a version that its name held at the instruction's moment,
-  at or behind the step that took that version and at or ahead of the next one's, so a
-  successor's instruction ahead of the transfer or the deadline that gave it the duty is
-  refused; and its `file` is the request's instruction for its name
+  at or behind the step that took that version, and behind the return of its install where it is
+  a later one, and at or ahead of the next one's, so a
+  successor's instruction ahead of the transfer or the deadline that gave it the duty, or ahead
+  of its install's return, is refused; and its `file` is the request's instruction for its name
   (`a_text_that_no_record_reads_out_as_is_refused`,
-  `a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`).
-- `answers`: one answer counts at most, in the name of a version that stood at its moment,
-  naming that version or none where it is the first its name holds, behind any version by the
-  duty's deadline and none behind the request's deadline
-  (`a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`).
-- `actions`: an application stands where an answer counted, at that answer's moment and in its
-  name, and a counted answer has one, so a duty closed over an application names it; a
-  verification stands behind a passed application alone, at its end, and a passed application
-  has one; each action stands under a version that stood at its start, in that version's
-  holder's name, the application under the version the answer counted under and a verification
-  under that one or a later one, and a counted answer stands under no version below a version by
-  the deadline
-  (`an_answer_and_its_actions_hold_one_line_of_versions_where_two_stand_at_a_moment`); an open
-  action names no evidence and no revision, a completed one names its evidence, and a held
-  duty's last action is open; a revision stands on a verification beside its evidence alone;
-  and each action states an end moment exactly where its outcome is an end, at or behind its
-  start and none behind the request's deadline. A moment of that deadline's own millisecond
-  reads in, since the form cannot tell it from one just ahead of a deadline inside that
-  millisecond (`a_history_inside_the_deadlines_millisecond_reads_back_in`). A duty that the
-  request's deadline closed over an open application or an open verification reads in
-  (`a_records_actions_are_held_to_the_counted_answer_and_to_each_other`).
+  `a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`,
+  `an_install_and_its_return_are_held_to_the_versions_and_to_what_they_admit`).
+- `answers`: each counted answer is in the name of a version that stood at its moment, behind
+  the return of that version's install where it is a later one, naming that version or none
+  where it is the first its name holds, and none behind the request's deadline; a later counted
+  answer stands under a later version than the one before, since only a further version gives
+  the stage back to the assignment; and the duty's deadline's handoff stands ahead of each one
+  behind that deadline's millisecond, which can hold an answer ahead of the deadline, and at
+  it where the duty's deadline is 0 seconds, the acceptance itself
+  (`a_duty_of_zero_seconds_holds_no_count_ahead_of_its_handoff`), and ahead
+  of one that no transfer between them gave back to the assignment
+  (`a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`,
+  `an_install_and_its_return_are_held_to_the_versions_and_to_what_they_admit`,
+  `an_answer_and_its_reset_inside_the_duty_deadlines_millisecond_read_in`).
+- `actions`: each entry's `number` is its place, and one entry is open at a time, so each opens
+  at or behind the end of the one before (`each_counted_answer_has_an_application_of_its_own`);
+  each action stands under a version that stood at its start, in that version's holder's name,
+  in none under the close's. Each later version has its install at its step, and a retry at
+  the end of a failed install or one of unknown end, three under a version at most and one
+  under the close's (issue 30's D5); a version's `installed_at` is the end of its one
+  completed install
+  (`an_install_and_its_return_are_held_to_the_versions_and_to_what_they_admit`,
+  `each_kind_of_issue_30s_entries_reads_in_as_its_history_writes_it`). An application stands
+  under the answer that counted under its version, in that answer's name, as the version's
+  first at that answer's moment or behind a read that found the change absent; an answer whose
+  task gave the stage back ahead of the driver's step has none
+  (`each_counted_answer_has_an_application_of_its_own`,
+  `an_answer_and_its_actions_hold_one_line_of_versions_where_two_stand_at_a_moment`). A
+  further application behind one of failed or unknown end stands only where a read found the
+  change absent on it and, behind one of unknown end, a later version's install fences it, and
+  a version takes three applications at most
+  (`each_kind_of_issue_30s_entries_reads_in_as_its_history_writes_it`). A read stands behind an
+  application, at the end of the entry before it, and the close's behind its install's return;
+  an application that ended by its runner's report, or with none, is read at its end; a version
+  takes three reads behind the latest application at most; and a verification that a transfer
+  leaves open reads again under the next version once its install returned
+  (`each_passed_application_has_a_verification_of_its_own`). A counted answer stands against a
+  version by the deadline as the rule of `answers` above holds it
+  (`a_count_below_the_handoffs_version_and_an_unknown_verification_read_in`). An open action
+  names no evidence, no revision and no finding, and stands last, under the present version;
+  one that reads `unknown` names neither evidence nor revision and states its `reason`: the duty
+  moved while it was open, at the next version's step, the duty ended while it was open, at the
+  close's step or, where no application started, as the assignment failed, or its runner's
+  (`a_count_below_the_handoffs_version_and_an_unknown_verification_read_in`); one the record read
+  ended ahead of the next version's step; a completed one names its evidence; a verification is
+  never `refused`; a read's `found` states `present` on a pass and `absent` on a failure beside
+  its evidence, and an application's is the last that a read behind it stated; a refusal at the
+  target under a running version is followed by the close's entries alone, and the close's
+  last end fixes the result; a revision stands on a read beside its evidence alone; and each
+  action states an end moment exactly where its outcome is an end, at or behind its start and
+  none behind the request's deadline but with the duty's end or under the close's version. A
+  stage that runs keeps an entry open: the application an application or a read, the
+  verification a read or a later version's install, which may spend its attempts and leave the
+  duty moving, and the close its own; a closed duty keeps none, since the duty's end ends each
+  open entry `unknown`
+  (`a_records_actions_are_held_to_the_counted_answer_and_to_each_other`). A moment of that
+  deadline's own millisecond reads in, since the form cannot tell it from one just ahead of a
+  deadline inside that millisecond
+  (`a_history_inside_the_deadlines_millisecond_reads_back_in`). A duty that the request's
+  deadline came over while an entry was open, or an entry of unknown end stood with no read
+  behind it that stated the change, is `closing` and reads in, and so does its close
+  (`a_records_actions_are_held_to_the_counted_answer_and_to_each_other`,
+  `each_kind_of_issue_30s_entries_reads_in_as_its_history_writes_it`). A transfer during an
+  application ends its entry `unknown` and gives the stage back to the assignment, and an
+  install or an application that the target refused fails the duty at its stage; each reads in
+  as its history writes it (`each_kind_of_issue_29s_entries_reads_in_as_its_history_writes_it`).
 - `open`: an open assignment keeps the duty's timer exactly until a task has read the duty's
   deadline, which leaves the duty with the successor or a later holder: the timer stands beside
   no version by the deadline and no entry behind the deadline, and it is gone only beside a
-  version by the deadline or where the successor held the duty at the deadline
+  version by the deadline, where the successor held the duty at the deadline, or behind a
+  counted answer whose stage a later version gave back to the assignment at or behind that
+  deadline, since that version's task reads the deadline over the stage with no handoff
   (`a_text_that_no_record_reads_out_as_is_refused`,
-  `a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`).
+  `a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`,
+  `a_counted_answer_excuses_a_missing_duty_timer_only_where_its_stage_ran_to_the_deadline`).
 
 The walk holds the comparison at every record the transitions reach, a duty that a transfer
 gave to another name among them (in `tests/transitions.rs`,
 `every_order_of_events_holds_the_rules`). Beyond these rules the read-in holds no entry to the
-history that wrote it: five known kinds of text that no history of the record writes read in,
-an action's `number` other than its place, a counted answer that states a `reason`, a refused
+history that wrote it: four known kinds of text that no history of the record writes read in,
+a counted answer that states a `reason`, a refused
 answer that the record would have counted at its moment, an instruction listed twice under one
 version, and an instruction whose laying ended behind the counted answer
-(`the_read_in_takes_five_kinds_of_text_that_no_history_writes`). Each stands at a safe pause
+(`the_read_in_takes_four_kinds_of_text_that_no_history_writes`). Each stands at a safe pause
 and makes `next` print the lines it prints for the text it was edited from, and what holds a
 record against such an edit is the manifest's digest
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). Every moment reads
@@ -121,8 +184,8 @@ Each item that a checkpoint carries stands in `record.json`, in the fields below
   successor that an address resolved to stand in `versions` and `successor`
   (`a_text_that_no_record_reads_out_as_is_refused`,
   `an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`).
-- The target's revision: `target_revision`, the one the latest verification read; a duty that no
-  verification has read holds none
+- The target's revision: `target_revision`, the one the latest read that stated one read; a
+  duty that no read has stated one for holds none
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`,
   `an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`).
 - The owner and the authority version: `holder`, `authority_version` and `versions`, one entry
@@ -139,11 +202,14 @@ Each item that a checkpoint carries stands in `record.json`, in the fields below
 - The outstanding actions and callbacks: `open`, with the awaited answer in the holder's name,
   and `actions`, each with its `outcome`
   (`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`).
-- The retries: inside the one entry of `actions` that stands for an activity with the engine's
-  retries inside it, so a duty holds one application and one verification at most (in
-  `tests/transitions.rs`, `every_order_of_events_holds_the_rules`).
-- The results: `result` once the reply wrote it, and the item `reply` of `open` while a fixed
-  result waits for its reply
+- The retries: each install, application and read of the verifier is one entry of `actions`
+  and one engine attempt, three of each kind under a version at most, a read counted behind the
+  latest application, and one install and one read under the close's version (issue 30's D5;
+  in `tests/transitions.rs`, `every_order_of_the_ends_behind_the_counted_answer_holds_the_rules`;
+  `each_kind_of_issue_30s_entries_reads_in_as_its_history_writes_it`).
+- The results: `result` once the reply wrote it, with the effect a read stated of the target
+  where the application or the verification failed, and the item `reply` of `open` while a
+  fixed result waits for its reply
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`,
   `a_pending_reply_and_a_spent_one_are_each_read_in_as_what_they_are`).
 - The evidence: the `evidence` of each entry of `actions`, with its copy under `files/`
@@ -153,8 +219,8 @@ Carried, and so bound to their places: the paths the record names; a checkpoint 
 as the record names it, and a copy beside it, and moves no file to another place
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).
 
-Not carried: the target and the version stored beside it, the engine's history, a signature,
-and, at this base, each attempt of an action as an entry of its own, which issue 30 brings; the
+Not carried: the target and the version stored beside it, the engine's history and a
+signature; the
 reader reads the directory with no server standing and both connection variables unset, and a
 record or a manifest with a field of another name, such as `signed`, is refused
 (`a_text_that_no_record_reads_out_as_is_refused`,
@@ -177,13 +243,28 @@ It checks the digests alone; `next` checks the set whole
     factory-runtime next --from <dir> [--at <time>]
 
 `next` checks the set, reads the record in, and refuses a record outside a safe pause with the
-open item named: a record that keeps open anything but its timers and the awaited answer, the
-resolution of an unassigned duty's address among them, or
-holds an action that reads `open`
-(`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`). Of what the transfer
-brings, the laying of the new holder's instruction under the raised version is such an item,
-from the transfer or the handoff until that instruction stands: `next` refuses it with `lay`,
-the name and the file named. A transfer opens nothing else, and a refused one adds no version and
+open item named: a duty that is `closing`, whose close's read is to fix the result, a record
+that keeps open anything but its timers and the awaited answer, the resolution of an unassigned
+duty's address, an install and a read among them, or one that holds an action that reads
+`open`, or `unknown` with something still owed on it. The parent's D4 passes an `unknown` end
+behind a later read of its effect, and the rule takes the writer's own test of that, the one by
+which a duty that ends over the entry does not close (`Record::owed` in
+`src/update/record.rs`): an entry of unknown end owes nothing where a later read stated the
+change present or absent and, for an application, a later version's install fences it. So a
+pause stays refused over an install, an application or a read of unknown end that no read
+behind it stated, an application of unknown end that no later install fences, and so over an
+install of unknown end in a duty where no application started, though that duty's end does
+not close
+(`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`,
+`a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open`). Of what the transfer
+brings, the install of the raised version and then the laying of the new holder's instruction
+under it are such items, from the transfer or the handoff until that instruction stands: `next`
+refuses the first with `install` and its directory named, and the second with `lay`, the name
+and the file named. A transfer during an application leaves that application's entry
+`unknown`, and behind the install's return the read of the target that it owes stays open, and
+`next` refuses the record with `verify` named; once that read found the change absent the
+record is at a safe pause, and `next` prints the awaited answer. A transfer opens nothing else,
+and a refused one adds no version and
 no entry of its own, though the deadlines its task reaches still change the record ahead of it;
 behind the laying a duty that changed hands is at a safe pause, and `next` prints the
 awaited answer in the name of the holder that stands under the version that stands, with both
@@ -208,13 +289,19 @@ reply's end, bounds nothing
 prints:
 
 - one line `next: ` with the next safe action: `answer` with the holder's name and the
-  authority version; `lay` with the successor's name, the instruction's file and the authority
-  version the handoff takes, where the
-  duty's deadline is due; `reply` with the result's path and the failed stage, where the
+  authority version; `install` with the name the handoff gives the duty to, the install's
+  directory and the authority version the handoff takes, where the duty's deadline is due,
+  since the successor's install comes ahead of
+  its laying (issue 29); `lay` with the name, the instruction's file and the authority version,
+  where a due deadline leaves a laying first, which at this base no deadline does; `reply` with
+  the result's path and the failed stage, where the
   request's deadline is due
   (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`); or `none`
   with the result's path, for a closed duty
-  (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`);
+  (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`). A duty that
+  moves to a version whose install spent its attempts keeps nothing but its timers open; no line
+  states it, and `next` refuses it, naming the version, until a due deadline changes it
+  (`a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open`);
 - one line `revision: ` with the target's revision, or `none read`
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`);
 - one line `open: ` for each item the record keeps open, in the order the workflow starts them

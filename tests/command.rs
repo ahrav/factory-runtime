@@ -132,6 +132,27 @@ fn a_missing_request_file_is_named_once() {
     assert_eq!(stderr.matches(file).count(), 1, "{stderr}");
 }
 
+/// A request file far above the text's bound, a sparse file of 1 TiB, and a source with no end,
+/// `/dev/zero`: the command ends at status 1 with the text's refusal ahead of any connection,
+/// which states the file's whole size, and `more` where the source states none. Rejects a read of
+/// the whole file ahead of the bound, which takes the file's size in memory or does not end.
+#[test]
+fn request_refuses_a_file_far_above_the_texts_bound_with_no_read_of_it_whole() {
+    let dir = TempDir::new();
+    let sparse = dir.path().join("request.json");
+    let laid = fs::File::create(&sparse).and_then(|file| file.set_len(1 << 40));
+    laid.expect("lay a sparse file");
+    let sparse = sparse.to_str().expect("a UTF-8 path");
+    for (file, found) in [(sparse, "1099511627776"), ("/dev/zero", "more")] {
+        let output = run(&["request", file]);
+        assert_eq!(output.status.code(), Some(1), "{file}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let refusal =
+            format!("{file}: field `text`: expected at most 196608 bytes, found {found}\n");
+        assert_eq!(stderr, format!("factory-runtime: {refusal}"));
+    }
+}
+
 /// An unknown word prints the usage at status 2, and the usage names every command the binary
 /// takes, once each, in this order: the commands of issue 22, the transfer of issue 28, the export
 /// of issue 51 and the reader of issue 40. Rejects a usage that leaves out a command a merge
