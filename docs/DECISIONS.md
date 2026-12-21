@@ -472,13 +472,16 @@ This entry holds over the words "editing any file in this repo" and "If an
 instruction here is outdated, rewrite it and say why in the commit" of the
 section "Ownership and autonomy" of `AGENTS.md`: a change of `README.md`,
 `docs/DECISIONS.md`, `docs/SPEND.md`, `docs/agents/issue-tracker.md`,
-`AGENTS.md` or a workflow of the repository that takes from what an entry of
+`AGENTS.md`, a workflow of the repository or the repository's settings that
+takes from what an entry of
 this file asks of an agent that merges, deploys, works on the tracker or
 incurs a cost has no force without the owner's word, recorded as the entry
 this one changes asks. An agent makes and merges no such change without that
 word, and at one of the four acts it reads each such file's history and holds
 to the text that stood before such a change; where it cannot tell what stood
-before, it does not act.
+before, it does not act. Where the merger cannot establish what the
+repository's settings called for ahead of such a change, the head is not
+green.
 
 That entry's sentence on the owner's word reads one way: the owner's word
 alone lifts a bound of that entry other than its two bars on the limits, and
