@@ -1319,26 +1319,36 @@ fn the_store_writes_no_file_it_did_not_make() {
 
 /// Each admitted run writes the version anew (panel finding C6): behind an install whose sync of
 /// the stored version fails, an install under the same version publishes a file of its own at
-/// the stored name and ends at status 0. Rejects an equal-version run that skips its write and
-/// takes a later bare sync for the failed one.
+/// the stored name, syncs that file and the target directory, and ends at status 0. Rejects an
+/// equal-version run that skips its write and takes a later bare sync for the failed one, and
+/// one that skips the sync of the file or of its name.
 #[test]
 fn an_install_behind_a_failed_sync_writes_the_version_anew() {
     use std::os::unix::fs::MetadataExt;
     let (dir, request) = shipped_request();
     let (failed_once, real_sync) = (dir.path().join("failed-once"), on_path("sync"));
+    let synced = dir.path().join("synced");
     let vars = [
         ("FAILED", failed_once.as_path()),
+        ("SYNCED", synced.as_path()),
         ("REAL_SYNC", real_sync.as_path()),
     ];
     let fail_once = "#!/bin/sh\n[ -e \"$FAILED\" ] || { : >\"$FAILED\"; exit 1; }\n\
-                     exec \"$REAL_SYNC\" \"$@\"\n";
+                     echo \"$@\" >>\"$SYNCED\"\nexec \"$REAL_SYNC\" \"$@\"\n";
     let command = standing_in(&dir, "sync-bin", &[("sync", fail_once)], &vars);
     let instruction = install_instruction(&request, 2);
     let failed = failure(run(&command, &instruction, &dir.path().join("install")));
     assert_ne!(failed.status.code(), Some(0));
     let store = dir.path().join("dashboard/dashboard-update-1.authority");
     let first = fs::metadata(&store).expect("the first rename stands").ino();
-    act(&dir, &instruction, "install-again").expect("the second install passes");
+    run(&command, &instruction, &dir.path().join("install-again")).expect("the second passes");
+    let target = dir.path().join("dashboard");
+    let named = format!("{} {}\n", store.display(), target.display());
+    assert_eq!(
+        fs::read_to_string(&synced).unwrap(),
+        named,
+        "the second install synced less"
+    );
     assert_ne!(
         fs::metadata(&store).unwrap().ino(),
         first,
