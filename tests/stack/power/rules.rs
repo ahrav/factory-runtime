@@ -260,17 +260,63 @@ mod tests {
         (dir, judge, tree_of(&[("request.json", Some(&*request))]))
     }
 
-    /// The broken rules of the record that `hand` writes on an update's directory that holds the
-    /// request alone ahead of it, with the directory behind it that `hand` gives beside the
-    /// request.
-    fn broken(hand: impl Fn(&str) -> (Hand, Tree)) -> BTreeMap<&'static str, usize> {
+    /// The replay and the judging of the record that `hand` writes on an update's directory that
+    /// holds the request alone ahead of it, with the directory behind it that `hand` gives beside
+    /// the request.
+    fn judged(hand: impl Fn(&str) -> (Hand, Tree)) -> (Replay, Judged) {
         let (_dir, judge, before) = judge();
         let (hand, mut after) = hand(judge.root.to_str().expect("a UTF-8 path"));
         after.extend(before.clone());
         let replayed = judge
             .replay(&hand.text, &before, &after)
             .expect("it replays");
-        judge.judge(&replayed).broken
+        let judged = judge.judge(&replayed);
+        (replayed, judged)
+    }
+
+    /// The broken rules of the record that `hand` writes, as [`judged`] reads it.
+    fn broken(hand: impl Fn(&str) -> (Hand, Tree)) -> BTreeMap<&'static str, usize> {
+        judged(hand).1.broken
+    }
+
+    /// The report of a result published by a staging file and a sync of its directory, worked by
+    /// hand: 7 crash points name 4, 6, 8, 6, 8, 10 and 4 states, 46, of 5 distinct trees; a
+    /// result stands in none of them ahead of its link and in 4, 5 and 4 from it on, 13; and the
+    /// last 4 stand behind the publication. A result that names no evidence, one that names it
+    /// and one that reads `completed` tell the three counts of a result apart, and the call
+    /// behind the first broken state is the link, with the staging file's process id replaced.
+    /// Rejects a count of every state or of another kind, a report of another call, and a
+    /// staging name printed as it stands.
+    #[test]
+    fn the_report_counts_each_kind_of_state_and_names_the_first_broken_call() {
+        let report = |result: &dyn Fn(&str) -> String| {
+            let (replay, judged) = judged(|root: &str| {
+                let result = result(root);
+                let hand = Hand::new(root).publish(STAGING, "result.json", &result, true);
+                (hand.sync(""), tree_of(&[("result.json", Some(&*result))]))
+            });
+            report(&replay, &judged)
+        };
+        let counts = |completed: usize, evidence: usize| {
+            format!(
+                "7 crash points, 46 states, 5 distinct: a result stands in 13, reads completed \
+                 in {completed}, names evidence in {evidence}; 4 stand behind a publication\n"
+            )
+        };
+        let link = "first behind `link .result-staging-<pid>-0 result.json`\n";
+        assert_eq!(report(&|_| NOBODY.to_owned()), counts(0, 0));
+        let evidence = |root: &str| format!("{root}/evidence.md");
+        assert_eq!(
+            report(&|root| failed_verification(&evidence(root))),
+            format!("{}broken: evidence, {link}", counts(0, 13))
+        );
+        assert_eq!(
+            report(&|root| completed(&evidence(root))),
+            format!(
+                "{}broken: evidence, {link}broken: target, {link}",
+                counts(13, 13)
+            )
+        );
     }
 
     /// The malformed text is staged and synced ahead of its link, so the result never stands
@@ -356,11 +402,7 @@ mod tests {
             move |root: &str| {
                 let dashboard = "dashboard/dashboard.md";
                 let line = format!("- {} (request rules)\n", crate::CHANGE);
-                let result = format!(
-                    "{{\"version\": 0, \"id\": \"rules\", \"outcome\": \"completed\", \
-                     \"answered_by\": \"ada\", \"evidence\": \"{root}/evidence.md\", \
-                     \"live_adoption\": \"pending\"}}\n"
-                );
+                let result = completed(&format!("{root}/evidence.md"));
                 let hand = Hand::new(root).mkdir("dashboard").make(dashboard);
                 let hand = hand.sync("dashboard").sync("").make("evidence.md");
                 let hand = hand
@@ -381,6 +423,15 @@ mod tests {
         // mkdir, make, sync, sync, make, write, sync, sync, write, make, write, sync, link.
         assert_eq!(broken(written(false)), BTreeMap::from([("target", 13)]));
         assert!(broken(written(true)).is_empty());
+    }
+
+    /// A result that reads `completed` and names the evidence at `evidence`.
+    fn completed(evidence: &str) -> String {
+        format!(
+            "{{\"version\": 0, \"id\": \"rules\", \"outcome\": \"completed\", \
+             \"answered_by\": \"ada\", \"evidence\": \"{evidence}\", \
+             \"live_adoption\": \"pending\"}}\n"
+        )
     }
 
     /// A result failed at its verification that names the evidence at `evidence`.

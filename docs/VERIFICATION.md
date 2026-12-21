@@ -71,7 +71,8 @@ a crash point's states are its ends and the states one choice away from them, a
 name under an open directory falls with it, a staging file with its link and its removal leaves
 one file under one name, and a split call is joined. Plain tests hold each of the four rules
 on a record that breaks it, at the crash point worked by hand, and on one that holds it; the
-one for `target` runs the shipped verifier on each laid state.
+one for `target` runs the shipped verifier on each laid state. One plain test holds the counts
+and the line of a broken rule on a record whose counts are worked by hand.
 
 **The four rules**, each judged at every crash point:
 
