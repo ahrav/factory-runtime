@@ -231,8 +231,10 @@ update is then taken when a worker returns, unless the server lost it, and the s
 again or `record` settles it; behind 2,000 transfers of one duty the server refuses each further
 one, and the command still ends at status 3 (issue 127). A read of the record of an open update
 that is under way while no
-worker serves the update can make the next worker judge an answer or a deadline that arrived
-meanwhile at an earlier task's time (issue 122), so a reader starts a worker and lets it take its
+worker serves the update is answered in a pass of its own, at an earlier task's time, and can
+show an answer or a deadline that arrived meanwhile as no task judges it, such as the owner's
+answer as counted where the task that reads it refuses it (issue 122); the update's tasks judge
+them at their own times, whatever the read showed. So a reader starts a worker and lets it take its
 first task before it reads the record of an open update. Status 0
 says nothing of the target. The duty's
 deadline hands the duty to the successor by the same step, once, at the first workflow task at or
