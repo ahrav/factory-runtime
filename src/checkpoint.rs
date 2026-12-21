@@ -196,7 +196,8 @@ pub fn check(dir: &Path) -> Result<Record, String> {
 /// [`record::safe_pause`]. It takes each deadline that is due at `at` by the transition
 /// function, the request's first, as a driver takes a timer whose due moment its task's time has
 /// reached. Then it states the first item the record keeps open that is no timer: `answer` with
-/// the holder's name and the authority version, `lay` with the name and the instruction's file,
+/// the holder's name and the authority version, `lay` with the name, the instruction's file and
+/// the authority version it is laid under,
 /// or `reply` with the result's path and the failed stage; and `none` with the result's path
 /// where nothing stays open. `none` speaks of the read-out: where the reply spent its attempts,
 /// the read-out holds no result, and the line says so and nothing of the disk. The line
@@ -220,11 +221,10 @@ pub fn next(dir: &Path, at: SystemTime) -> Result<String, String> {
     let open = record::open(&record);
     let result = record.request().result().display();
     let action = match open.iter().find(|item| !matches!(item, Open::Timer { .. })) {
-        Some(item @ Open::Answer) => {
-            let version = record.authority_version();
+        Some(item @ (Open::Answer | Open::Lay { .. })) => {
+            let version = record.version();
             format!("{} version {version}", record.describe(item))
         }
-        Some(item @ Open::Lay(_)) => record.describe(item),
         Some(
             item @ Open::Reply {
                 ended: Err((stage, _)),

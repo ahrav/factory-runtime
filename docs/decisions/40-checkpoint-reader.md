@@ -10,10 +10,12 @@ fails (D2). The record gains a read-in, `Record::read_in`, with one rule: the
 record it builds reads out equal to the text byte for byte, else the text is
 refused with the line and the member where they first differ; it checks no
 derived field by itself, and the moments of the stages' ends that no entry
-states are left out (D3). It rebuilds the open stage from the entries, and
-beside the comparison it holds three fields that the read-out writes back as
-read: the holder to the request's owner or successor, `versions` to the
-acceptance's one entry, and each action's end moment to its outcome. A safe
+states are left out (D3). It rebuilds the holder from the last version and the
+open stage from the entries, and beside the comparison it holds what the
+read-out writes back as read: `versions` to the acceptance's entry and then
+the next number by a transfer or the deadline, each instruction to a version
+its name holds, the duty's timer of an open assignment to whether a task read
+the duty's deadline, and each action's end moment to its outcome. A safe
 pause is one predicate, `record::safe_pause`: the record keeps open its timers
 and the awaited answer alone, and no action reads `open` (D4).
 `factory-runtime next --from <dir> [--at <time>]` checks the set, refuses a

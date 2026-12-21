@@ -1,4 +1,5 @@
-//! These tests exercise CLI validation before the command connects to Temporal.
+//! These tests exercise CLI validation before the command connects to Temporal, and a transfer
+//! that makes no connection.
 
 mod common;
 
@@ -137,4 +138,24 @@ fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.starts_with("usage:"), "{stderr}");
+}
+
+/// `transfer` at a local port where nothing listens ends at 3 and says that the transfer has no
+/// outcome. Rejects a failed connection reported at 1, which reads as the update's refusal (the
+/// inline review's second finding).
+#[test]
+fn a_transfer_with_no_connection_ends_at_3_with_no_outcome() {
+    let address = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free port");
+    let output = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+        .args(["transfer", "--request", "dashboard-update-1", "--to", "kai"])
+        .args(["--expect", "1"])
+        .env("TEMPORAL_ADDRESS", address.to_string())
+        .env("TEMPORAL_NAMESPACE", "default")
+        .output()
+        .expect("run the binary");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(3), "{stderr}");
+    assert!(stderr.contains("the transfer has no outcome"), "{stderr}");
 }

@@ -37,15 +37,17 @@ link, a named pipe, a device, a socket or a directory is refused by name ahead o
 `record.json` and of each copy is compared with the manifest's ahead of its read
 (`a_record_longer_than_the_manifest_states_is_refused_by_its_length_ahead_of_its_read`);
 `manifest.json` states no length of its own and is read whole. A text reads in as a
-record only where the record it builds reads out equal to that text byte for byte, its holder
-is the request's owner or its successor, and the successor in an assignment beside the
-successor's instruction, its `versions` are the acceptance's one entry, and
-each action states an end moment exactly where its outcome is an end
+record only where the record it builds reads out equal to that text byte for byte, its
+`versions` open with the acceptance's entry and each later one takes the next number by a
+transfer or by the duty's deadline, its holder is the last version's, each instruction stands
+under a version that its name holds, an open assignment keeps the duty's timer exactly until a
+task has read the duty's deadline, which leaves the duty with the successor or a later holder,
+and each action states an end moment exactly where its outcome is an end
 (`a_text_that_no_record_reads_out_as_is_refused`; in `tests/transitions.rs`,
 `every_order_of_events_holds_the_rules`). Beyond that the read-in holds no entry to the history
-that wrote it: sixteen kinds of text that no history of the record writes read in, such as an
+that wrote it: eighteen kinds of text that no history of the record writes read in, such as an
 action's `number` other than its place or an instruction's `file` other than the request's
-(`the_read_in_takes_sixteen_kinds_of_text_that_no_history_writes`). Each makes `next` print
+(`the_read_in_takes_eighteen_kinds_of_text_that_no_history_writes`). Each makes `next` print
 lines that some record the transitions build also prints, and what holds a record
 against such an edit is the manifest's digest
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). The digest is SHA-256
@@ -67,7 +69,8 @@ Each item that a checkpoint carries stands in `record.json`, in the fields below
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`,
   `an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`).
 - The owner and the authority version: the request's `owner`, `holder`, `authority_version` and
-  `versions`, which reads 1 at this base
+  `versions`, one entry for the acceptance and one for each transfer and for the deadline's
+  handoff, the last of which names the holder
   (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`).
 - The successor: `successor`, the request's own
   (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`).
@@ -125,7 +128,8 @@ the present moment where none is given
 (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`). It prints:
 
 - one line `next: ` with the next safe action: `answer` with the holder's name and the
-  authority version; `lay` with the successor's name and the instruction's file, where the
+  authority version; `lay` with the successor's name, the instruction's file and the authority
+  version the handoff takes, where the
   duty's deadline is due; `reply` with the result's path and the failed stage, where the
   request's deadline is due
   (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`); or `none`
