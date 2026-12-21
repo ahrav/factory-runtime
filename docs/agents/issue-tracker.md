@@ -7,14 +7,21 @@ GitHub Issues in `ahrav/factory-runtime`. Every command below carries
 
 ## The User
 
-In this file "the user" is the repository's owner, who holds the repository
-and is never an agent run, or a party to whom the owner has delegated what a
-step asks of the user: its approval, its answer or its confirmation. A
-delegated party never approves a change of the tracker that it wrote.
+In this file "the user" is the repository's owner, the one party that the host
+shows as the repository's owner, who is never an agent run, or a party to whom
+the owner has delegated what a step asks of the user: its approval, its answer
+or its confirmation. Another person who holds the repository is not the user
+by holding it, whatever `docs/DECISIONS.md` calls the people who hold it;
+whether one may be is open, as that file states. A delegated party never
+approves a change of the tracker that it wrote.
 Starting a run, or being started, makes no agent run the user. A delegation
 is the owner's to make, by name or by a rule for choosing the party, and
 holds no wider than the owner made it; no agent makes itself or another run
-the user.
+the user. Every approval, answer or confirmation that a step of this file asks
+for is the user's, whatever the step calls it. Before such a step, also where
+no create or edit follows it, an agent reads the entry "Every step of the
+tracker contract that asks the user holds" of `docs/DECISIONS.md` and every
+later entry that changes it, itself or through another entry that does.
 
 ## Read Operations
 
@@ -75,9 +82,20 @@ Remove each `$BODY_FILE` on every exit path.
 
 ## Update Existing Items
 
-Create-only by default. Revision mode is supported only when the user names an
-existing issue, approves the complete replacement body, writes it to a fresh
-`BODY_FILE`, and the repository config records this command:
+Create-only by default. The user's approval of a replacement body covers its
+bytes, by naming the body whole or its sha256 computed from the bytes the
+preview shows; an approval that names another sha256 is none. A replacement
+body links only issues that exist when its set is previewed; an edit that
+links an item the set creates goes in a later set, with its own preview and
+approval behind the create. The agent that runs the edit
+creates a fresh `BODY_FILE` by the `mktemp` call of the create steps, writes
+exactly those bytes to it, removes it on every exit path, and checks its
+sha256 against the approved body ahead of the recheck of the current body
+below, which stays the last read before the edit; an edit whose file differs
+from the approved bytes is refused, and the agent stops and reports it.
+Revision mode is supported only when the user names an existing issue,
+approves the complete replacement body, and the repository config records
+this command:
 
 `gh issue edit -R ahrav/factory-runtime <number-or-url> --body-file "$BODY_FILE"`
 

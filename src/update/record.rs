@@ -37,6 +37,11 @@
 //! next version with no holder, its install, then a read, each in one attempt, and the close's
 //! read fixes the result. A result that failed at the application or the verification states
 //! the effect the read gave, or `unread` (D6).
+//!
+//! A request that names no pair is unassigned (D8): one activity resolves its address, no answer
+//! or transfer counts until it returns, and its return takes the first version at that moment.
+//! A resolution that finds no holder fails the assignment at once, and one that returns at or
+//! behind the duty's deadline hands the duty to the successor in the same task.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -47,7 +52,7 @@ use serde_json::value::RawValue;
 
 use super::format::{check_id, rfc3339, VERSION};
 use super::request::{APPLY, INSTALL, MAX_NAME_BYTES, VERIFY};
-use super::{Effect, Request, RequestFile, Stage, UpdateResult};
+use super::{Effect, Holding, Request, RequestFile, Stage, UpdateResult};
 
 /// How an update ended: the evidence of the verifier's read that completed it, or the failed
 /// stage with what the result states of the target, which a failed assignment leaves out.
@@ -88,7 +93,7 @@ impl Stated {
 #[serde(rename_all = "lowercase")]
 pub enum Acted {
     Completed(PathBuf),
-    Refused(PathBuf),
+    Refused(Option<PathBuf>),
     Failed(Option<PathBuf>),
     Unknown(String),
 }
@@ -98,7 +103,7 @@ impl Acted {
     fn entry(&self) -> (&'static str, Option<PathBuf>, Option<String>) {
         match self {
             Acted::Completed(evidence) => ("completed", Some(evidence.clone()), None),
-            Acted::Refused(evidence) => ("refused", Some(evidence.clone()), None),
+            Acted::Refused(evidence) => ("refused", evidence.clone(), None),
             Acted::Failed(evidence) => ("failed", evidence.clone(), None),
             Acted::Unknown(reason) => ("unknown", None, Some(reason.clone())),
         }
@@ -177,6 +182,9 @@ pub enum Event {
     /// The timer of this deadline fired. It wakes the workflow and decides nothing: a deadline
     /// counts by the task's time.
     Due(Deadline),
+    /// The resolution of the request's address ended: the holding it found, or none where the
+    /// file names none or the resolution's attempts are spent.
+    Resolved(Option<Holding>),
 }
 
 impl Event {
@@ -226,6 +234,8 @@ pub enum Open {
     Lay { name: String, version: u64 },
     /// An answer is awaited: the one in the holder's name. It starts nothing.
     Answer,
+    /// Resolve the request's address to its holder and successor.
+    Resolve,
     /// Install this version at the target; a close's install runs inside the close's bound.
     Install {
         number: usize,
@@ -353,20 +363,22 @@ const ENDED: &str = "the duty ended while it was open";
 
 /// The record of one update: the whole state of its control. It changes by [`transition`]
 /// alone. Each moment in it other than `accepted_at` is the workflow's time at the task that
-/// made the transition; the acceptance's version takes `accepted_at`.
+/// made the transition; the version of a request's pair takes `accepted_at`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
     /// The accepted request, which carries its file as the workflow's input held it.
     request: Request,
     /// The workflow's start time as the engine recorded it; both deadlines count from it.
     accepted_at: SystemTime,
-    /// The duty's holder: the holder of the version that stands; none under the close's.
+    /// The duty's holder: the holder of the version that stands; none under the close's, and
+    /// none while the duty is unassigned.
     holder: Option<String>,
     /// Each authority version in the order the record took them; the last one stands.
     versions: Vec<Version>,
-    /// Whom the duty's deadline hands the duty to.
-    successor: String,
-    /// Whether the first task at or behind the duty's deadline over an open stage has read it.
+    /// Whom the duty's deadline hands the duty to; none while the duty is unassigned.
+    successor: Option<String>,
+    /// Whether the first task at or behind the duty's deadline over an open stage of an assigned
+    /// duty has read it.
     duty_read: bool,
     /// The name whose answer counted last, once one did.
     answered_by: Option<String>,
@@ -396,20 +408,15 @@ pub struct Record {
 }
 
 impl Record {
-    /// The record of `request` as the acceptance leaves it at `accepted_at`: the owner holds
-    /// the duty under the first version, with nothing laid.
+    /// The record of `request` as the acceptance leaves it at `accepted_at`: the owner of the
+    /// request's pair holds the duty under the first version, with nothing laid; a request that
+    /// names no pair is unassigned until its address resolves.
     pub fn accept(request: Request, accepted_at: SystemTime) -> Record {
-        let owner = request.owner().to_owned();
-        Record {
-            holder: Some(owner.clone()),
-            versions: vec![Version {
-                version: FIRST,
-                holder: Some(owner),
-                cause: "accepted",
-                at: Moment(accepted_at),
-                installed_at: None,
-            }],
-            successor: request.successor().to_owned(),
+        let pair = request.pair().cloned();
+        let mut record = Record {
+            holder: None,
+            versions: Vec::new(),
+            successor: None,
             duty_read: false,
             opened: Some(Opened::Assignment { laid: false }),
             request,
@@ -423,7 +430,25 @@ impl Record {
             actions: Vec::new(),
             result: None,
             replied: None,
+        };
+        if let Some(pair) = pair {
+            record.hold(pair, accepted_at);
         }
+        record
+    }
+
+    /// Takes `holding` at `at` as the first version's holder and the successor: the request's
+    /// pair at the acceptance, or the resolution's return.
+    fn hold(&mut self, holding: Holding, at: SystemTime) {
+        self.versions.push(Version {
+            version: FIRST,
+            holder: Some(holding.owner.clone()),
+            cause: "accepted",
+            at: Moment(at),
+            installed_at: None,
+        });
+        self.holder = Some(holding.owner);
+        self.successor = Some(holding.successor);
     }
 
     pub fn request(&self) -> &Request {
@@ -439,7 +464,7 @@ impl Record {
         self.answered_by.as_deref()
     }
 
-    /// Who holds the duty; nobody under the close's version.
+    /// Who holds the duty; nobody under the close's version, and none while it is unassigned.
     pub fn holder(&self) -> Option<&str> {
         self.holder.as_deref()
     }
@@ -473,16 +498,17 @@ impl Record {
             version: VERSION,
             request: self.request.file(),
             accepted_at: Moment(self.accepted_at),
-            state: match self.opened {
-                None => "closed",
-                Some(Opened::Closing(_)) => "closing",
-                Some(_) if self.moving() => "moving",
-                Some(_) => "held",
+            state: match (&self.opened, &self.holder) {
+                (None, _) => "closed",
+                (Some(Opened::Closing(_)), _) => "closing",
+                (Some(_), None) => "unassigned",
+                (Some(_), Some(_)) if self.moving() => "moving",
+                (Some(_), Some(_)) => "held",
             },
             holder: self.holder.as_deref(),
             authority_version: self.version(),
             versions: &self.versions,
-            successor: &self.successor,
+            successor: self.successor.as_deref(),
             target_revision: verified.and_then(|action| action.revision.as_deref()),
             open: open(self).iter().map(|a| self.opening(a)).collect(),
             instructions: &self.instructions,
@@ -527,6 +553,7 @@ impl Record {
                 named("lay", Some(name), Some(self.request.instruction(name)))
             }
             Open::Answer => named("answer", self.holder.as_deref(), None),
+            Open::Resolve => named("resolve", None, None),
             Open::Install { .. } => named("install", None, runs(INSTALL)),
             Open::Apply { .. } => named("apply", None, runs(APPLY)),
             Open::Verify { .. } => named("verify", None, runs(VERIFY)),
@@ -615,19 +642,22 @@ impl Record {
     }
 
     /// Reads the deadlines that the task's time `at` reaches, in D2's order: the request's
-    /// deadline ends the duty, and the duty's, read once by the first task at or behind it,
-    /// hands the duty to the successor where that task finds the assignment open and another
-    /// holder than the successor. So an application that a transfer behind the duty's deadline
-    /// gives way to meets no handoff. A second reading at the same time changes nothing.
+    /// deadline ends the duty, and the duty's, read once by the first task at or behind it
+    /// that finds the duty assigned, hands the duty to the successor where that task finds the
+    /// assignment open and another holder than the successor. So an application that a transfer
+    /// behind the duty's deadline gives way to meets no handoff. A second reading at the same time
+    /// changes nothing.
     fn reckon(&mut self, at: SystemTime) {
         if self.running() && at >= self.due(Deadline::Request) {
             self.fail(at);
         }
-        if self.running() && !self.duty_read && at >= self.due(Deadline::Duty) {
-            self.duty_read = true;
-            let assigning = matches!(self.opened, Some(Opened::Assignment { .. }));
-            if assigning && self.holder.as_deref() != Some(&self.successor) {
-                self.raise(self.successor.clone(), "deadline", at);
+        if let (Some(holder), Some(successor)) = (&self.holder, &self.successor) {
+            if self.opened.is_some() && !self.duty_read && at >= self.due(Deadline::Duty) {
+                self.duty_read = true;
+                let assigning = matches!(self.opened, Some(Opened::Assignment { .. }));
+                if assigning && holder != successor {
+                    self.raise(successor.clone(), "deadline", at);
+                }
             }
         }
     }
@@ -691,6 +721,8 @@ impl Record {
         let version = self.version();
         if !self.running() {
             Some("the duty is closed".to_owned())
+        } else if self.holder.is_none() {
+            Some("the duty is unassigned".to_owned())
         } else if expect != version {
             Some(format!(
                 "expected version {expect}, the duty stands at version {version}"
@@ -709,33 +741,37 @@ impl Record {
     }
 
     /// Reads an answer in `name` that names `authority` at `at`, and keeps it with its verdict.
-    /// It counts where D3 lets it, and then makes the application due, which [`task`] opens in
-    /// the driver's step behind the task's messages; any other answer is refused with its reason
-    /// and changes nothing else.
+    /// It counts where D3 and D8 let it, and then makes the application due, which [`task`]
+    /// opens in the driver's step behind the task's messages; any other answer is refused with
+    /// its reason and changes nothing else.
     fn judge(&mut self, name: Option<&str>, authority: Option<u64>, at: SystemTime) {
         let version = self.version();
-        let holder = self.holder.as_deref().unwrap_or_default();
         let first = |name: &str| {
             self.versions
                 .iter()
                 .find(|v| v.holder.as_deref() == Some(name))
         };
-        let reason = match (&self.opened, name, authority) {
+        let reason = match (&self.opened, self.holder.as_deref(), name, authority) {
             (None | Some(Opened::Closing(_)), ..) => Some("the duty is closed".to_owned()),
-            (_, None, _) => Some(
+            (_, _, None, _) => Some(
                 "the answer is no object with a string name and an optional whole-number authority"
                     .to_owned(),
             ),
-            (Some(Opened::Assignment { .. }), Some(_), _) if self.moving() => Some(format!(
+            (Some(Opened::Assignment { .. }), None, ..) => {
+                Some("the duty is unassigned".to_owned())
+            }
+            (Some(Opened::Assignment { .. }), _, Some(_), _) if self.moving() => Some(format!(
                 "the duty moves to version {version}, whose install has not returned"
             )),
-            (Some(Opened::Assignment { .. }), Some(name), _) if name != holder => {
+            (Some(Opened::Assignment { .. }), Some(holder), Some(name), _) if name != holder => {
                 Some(format!("the duty is {holder}'s"))
             }
-            (Some(Opened::Assignment { .. }), _, Some(named)) if named != version => Some(format!(
-                "the answer names version {named}, and the duty stands at version {version}"
-            )),
-            (Some(Opened::Assignment { .. }), Some(name), None)
+            (Some(Opened::Assignment { .. }), _, _, Some(named)) if named != version => {
+                Some(format!(
+                    "the answer names version {named}, and the duty stands at version {version}"
+                ))
+            }
+            (Some(Opened::Assignment { .. }), _, Some(name), None)
                 if first(name).is_some_and(|v| v.version != version) =>
             {
                 Some(format!(
@@ -792,7 +828,7 @@ impl Record {
     pub fn handoff_due(&self) -> bool {
         matches!(self.opened, Some(Opened::Assignment { .. }))
             && !self.duty_read
-            && self.holder.as_deref() != Some(&self.successor)
+            && self.holder != self.successor
     }
 
     /// Opens an entry of `kind` at `at` under the holder and the present version.
@@ -1016,8 +1052,10 @@ struct ReadOut<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     holder: Option<&'a str>,
     authority_version: u64,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
     versions: &'a [Version],
-    successor: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    successor: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     target_revision: Option<&'a str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1050,10 +1088,11 @@ struct Opening {
 /// the deadlines that `at` reaches; the end of a laying that stands is read ahead of them, which
 /// lists its instruction and changes no control. An answer is kept with its verdict; a refused
 /// one changes nothing else. A transfer that [`Record::refusal`] takes raises the version for its
-/// holder, and a refused one changes nothing. Any other event the record does not wait for
-/// leaves it equal: the end of a laying of another name or version than the one to lay, or one
-/// laid while the duty moves, the end of an entry that is not open, a timer, a second reply's
-/// end.
+/// holder, and a refused one changes nothing. The resolution's return takes its holding under
+/// the first version, or fails the assignment where it found none. Any other event the record
+/// does not wait for leaves it equal: the end of a laying of another name or version than the
+/// one to lay, or one laid while the duty moves, the end of an entry that is not open, a timer,
+/// a second reply's end.
 pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
     if !matches!(event, Event::Laid { ok: true, .. }) {
         record.reckon(at);
@@ -1086,6 +1125,16 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
         ) if record.unnamed == Some((name.clone(), *version, at)) => {
             record.list(name, *version, at);
         }
+        (Some(Opened::Assignment { .. }), Event::Resolved(resolved)) if record.holder.is_none() => {
+            match resolved {
+                Some(holding) => {
+                    record.hold(holding.clone(), at);
+                    // The duty's deadline, which an unassigned duty leaves unread, is read now.
+                    record.reckon(at);
+                }
+                None => record.fail(at),
+            }
+        }
         (_, Event::Installed { number, ended }) => record.installed(*number, ended, at),
         (_, Event::Applied { number, ended }) => record.applied(*number, ended, at),
         (_, Event::Verified { number, ended }) => record.verified(*number, ended, at),
@@ -1106,7 +1155,8 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
 }
 
 /// What `record` keeps open, in the order a driver starts it: while a stage is open and the
-/// duty does not close, the request's timer, and in the assignment the duty's timer until a
+/// duty does not close, the request's timer; in the assignment of an unassigned duty, the
+/// resolution alone; in any other assignment, the duty's timer until a
 /// task reads the duty's deadline; the open install, application or read; in the assignment of
 /// a duty that is held, the holder's laying under the present version while its instruction
 /// does not stand, and the awaited answer. A closing duty keeps its install or its read open
@@ -1147,8 +1197,11 @@ pub fn open(record: &Record) -> Vec<Open> {
         due: record.due(deadline),
     };
     let mut open = vec![timer(Deadline::Request)];
-    if matches!(opened, Opened::Assignment { .. }) && !record.duty_read {
+    if matches!(opened, Opened::Assignment { .. }) && record.holder.is_some() && !record.duty_read {
         open.push(timer(Deadline::Duty));
+    }
+    if matches!(opened, Opened::Assignment { .. }) && record.holder.is_none() {
+        open.push(Open::Resolve);
     }
     open.extend(action);
     if let (Opened::Assignment { laid }, false, Some(name)) =

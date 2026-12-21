@@ -94,6 +94,12 @@ case "$name $*" in
         { mkdir -p "$target/deps" && ls "$tree" >"$target/deps/factory-runtime"; }
     cp "$target/deps/factory-runtime" "$target/factory-runtime"
     ;;
+"cargo "*--exact*)
+    # The outage's case stops and starts the cluster by what its stage hands it.
+    pg_ctl -D "$STACK_CLUSTER" -m fast -w stop &&
+        pg_ctl -D "$STACK_CLUSTER" -l "$STACK_CLUSTER_LOG" -w -t 60 start
+    [ "$STAND_IN_CASE" != outage ] || exit 101
+    ;;
 "cargo "*--ignored*)
     echo "on $TEMPORAL_ADDRESS $TEMPORAL_NAMESPACE" >>"$STAND_IN_WORLD/calls"
     # The program that the command hands the tests: its path, and the words it holds.
@@ -629,6 +635,36 @@ fn a_passing_run_ends_at_0_with_the_ignored_tests_run_and_leaves_nothing() {
     left_nothing("pass", &run, 1);
 }
 
+/// The outage's stage on a passing run: behind the ignored tests the command starts one case by
+/// its exact name, which a test of `tests/stack/outage.rs` bears, and hands it the cluster's
+/// directory and the log of its start. The case's stand-in stops the cluster and starts it by
+/// them, in the words of the command's own start, and the cleanup stops the cluster that the
+/// case started. Rejects a stage that names no case of the tree, which passes with no test run,
+/// and one that hands on nothing or another cluster.
+#[test]
+fn the_outage_stage_runs_its_one_case_behind_the_ignored_tests_on_the_commands_cluster() {
+    let run = run("stage", false);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    let case = "an_outage_of_the_database_over_an_ending_applier_is_read_and_completes_once";
+    let cases = include_str!("stack/outage.rs");
+    assert!(cases.contains(&format!("async fn {case}(")), "no {case}");
+    let stage = format!(
+        "on 127.0.0.1:{} factory-runtime-check\n\
+         cargo test --workspace --all-features --locked --test stack_update -- --ignored --exact \
+         --show-output outage::{case}\n",
+        run.base + 1
+    );
+    assert!(run.calls.contains(&stage), "{}", run.calls);
+    let ending = |end: &'static str| {
+        let ends = move |line: &&str| line.starts_with("pg_ctl -D ") && line.ends_with(end);
+        run.calls.lines().filter(ends).collect::<Vec<_>>()
+    };
+    let (starts, stops) = (ending(" start"), ending(" stop"));
+    assert_eq!((starts.len(), stops.len()), (2, 2), "{}", run.calls);
+    assert_eq!(starts[0], starts[1], "the case starts another cluster");
+    left_nothing("stage", &run, 1);
+}
+
 #[test]
 fn a_run_on_an_empty_cache_fetches_the_archive_from_its_release_and_caches_it() {
     let run = run("fetch", false);
@@ -878,6 +914,7 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("check", 101, "the three checks", false, 1),
         ("test", 101, "the ignored tests failed", true, 1),
         ("server", 1, "the server ended during the tests", true, 1),
+        ("outage", 101, "the outage's case failed", true, 1),
         ("major", 1, "initdb is of PostgreSQL 16, where the pin is 17", false, 1),
         ("extension", 1, "btree_gin is not installed under SHARE", false, 1),
         ("port", 1, "the port PORT is taken", false, 1),

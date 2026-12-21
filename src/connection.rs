@@ -10,8 +10,8 @@ use temporalio_client::{
     errors::ClientConnectError, Client, ClientOptions, ConnectionOptions, Url,
 };
 
-const ADDRESS_VAR: &str = "TEMPORAL_ADDRESS";
-const NAMESPACE_VAR: &str = "TEMPORAL_NAMESPACE";
+pub(crate) const ADDRESS_VAR: &str = "TEMPORAL_ADDRESS";
+pub(crate) const NAMESPACE_VAR: &str = "TEMPORAL_NAMESPACE";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A server's address and a namespace on it.
