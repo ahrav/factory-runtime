@@ -323,6 +323,8 @@ enum Way {
     Duty,
     /// The transfer alone; both timers fired.
     Both,
+    /// The transfer alone, expecting the version the duty's deadline takes; its timer fired.
+    Behind,
 }
 
 /// Group 5's made delay: the transfer reaches the server this long ahead of the answer sent
@@ -370,6 +372,7 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<(
             transfer
         }
         Way::Duty | Way::Both => case.transfer(id, "kai", 1),
+        Way::Behind => case.transfer(id, "kai", 2),
     };
     let due = if way == Way::Both { deadline } else { duty };
     case.sleep_behind_start(id, due, far).await;
@@ -484,6 +487,32 @@ async fn one_task_with_a_transfer_and_both_timers() {
     assert!(!status.success(), "request ended with {status}");
     assert_eq!(case.result(id).outcome, Outcome::Failed(Stage::Assignment));
     assert_eq!(case.assignments(), ["ada/task-both-timers.md"]);
+}
+
+/// Group 5 beside (c): the transfer of the one task expects version 2, which the duty's
+/// deadline takes ahead of it in D2's order, though the record of the last task stands at 1.
+/// The transfer ends at 0 with version 3 held by `kai`. Rejects a validator that refuses at the
+/// door, by the record of the last task, a transfer that the task's own order takes (a finding of
+/// a second reviewer, W2).
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn one_task_with_a_transfer_that_expects_the_handoffs_version() {
+    let id = "task-behind-handoff";
+    let mut case = Case::new(Some(&request(id, 4, 40)), None).await;
+    let (_, deadline) = case.deadlines();
+    let (_request, started, _) = case.request();
+    let far = started + deadline;
+    let Some((status, out)) = one_task(&mut case, id, Way::Behind, far).await else {
+        return;
+    };
+    assert_eq!(status, 0, "{}", case.said("kai"));
+    assert!(case.said("kai").contains("version 3, held by kai"));
+    let moved = [
+        (1, "ada", "accepted"),
+        (2, "lin", "deadline"),
+        (3, "kai", "transfer"),
+    ];
+    assert_eq!(versions(&out), owned(&moved));
 }
 
 /// Group 6, a transfer behind the handoff, then no answer: the transfer that expects version 2
@@ -794,4 +823,170 @@ async fn a_failed_laying_in_one_task_with_the_duty_timer_hands_the_duty_on() {
     assert_eq!(result.outcome, Outcome::Completed);
     assert_eq!(result.answered_by.as_deref(), Some("lin"));
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+}
+
+/// A made applier: two seconds behind its start, the made delay that lets a transfer reach the
+/// update ahead of the application's end, it applies as the shipped applier does.
+const SLOW_APPLIER: &str = "#!/bin/sh
+sleep 2
+exec sh \"$(dirname \"$0\")/apply.sh\" \"$@\"
+";
+
+/// A transfer in one task with the end of the open application: the owner's answer opened the
+/// application, no worker takes workflow tasks while it runs, and a transfer to `kai` that
+/// expects version 1 reaches the update ahead of its end. The next workflow worker takes both in
+/// one task: the transfer ends at 0 with version 2, the application's end still counts, since
+/// the record still names it, no second application starts, the change stands once at the
+/// target and the update completes in the owner's name. Rejects a transfer that opens the
+/// assignment again over an open application.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_transfer_in_one_task_with_the_applications_end_applies_once() {
+    let id = "transfer-over-application";
+    let case = Case::without_worker(Some(&request(id, 20, 40)), Some(SLOW_APPLIER)).await;
+    let (_, deadline) = case.deadlines();
+    let script = |name: &str| format!("sh {}", case.path(name).display());
+    let (apply, verify) = (script(case.applier), script("verify.sh"));
+    let workflows = Part::start(&case.namespace, None);
+    let _activities = Part::start(&case.namespace, Some((&apply, &verify)));
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.instruction(id, "ada", until).await;
+    case.answer_as(id, "ada", 1, until).await;
+    case.reached(id, EventType::ActivityTaskScheduled, 2, until)
+        .await;
+    drop(workflows);
+    let mut transfer = case.transfer(id, "kai", 1);
+    case.reached(id, EventType::ActivityTaskCompleted, 2, until)
+        .await;
+    let _workflows = Part::start(&case.namespace, None);
+    let status = transfer.wait(until).await;
+    assert!(
+        status.success(),
+        "transfer ended with {status}: {}",
+        case.said("kai")
+    );
+    assert!(case.said("kai").contains("version 2, held by kai"));
+    let status = request.wait(until).await;
+
+    assert!(status.success(), "request ended with {status}");
+    let events = case.history(id).await;
+    let nth = |kind, n: usize| {
+        let mut of = (0..events.len()).filter(|&i| events[i].event_type() == kind);
+        of.nth(n).expect("the event stands in the history")
+    };
+    let (apply_end, accepted) = (
+        nth(EventType::ActivityTaskCompleted, 1),
+        nth(EventType::WorkflowExecutionUpdateAccepted, 0),
+    );
+    // The task that took the application's end is the one whose completion the transfer's
+    // acceptance follows.
+    let took = (apply_end..events.len()).find(|&i| completed(&events[i]));
+    let behind = (0..accepted).rev().find(|&i| completed(&events[i]));
+    assert_eq!(
+        took, behind,
+        "the transfer and the application's end took two tasks"
+    );
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    let result = case.result(id);
+    assert_eq!(result.answered_by.as_deref(), Some("ada"));
+    let out = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let taken = owned(&[(1, "ada", "accepted"), (2, "kai", "transfer")]);
+    assert_eq!(versions(&out), taken);
+    let kinds: Vec<&Value> = (out["actions"].as_array().expect("the actions").iter())
+        .map(|action| &action["kind"])
+        .collect();
+    assert_eq!(kinds, ["apply", "verify"], "{out}");
+}
+
+/// The message a case sends in the task of the owner's laying's end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    Answer,
+    Transfer,
+}
+
+/// The owner's laying ends while no worker takes workflow tasks, and `beside` reaches the update
+/// behind it: the owner's answer under version 1, or a transfer to `kai` that expects 1. The next
+/// workflow worker takes both in one task, and its handler moves the record on ahead of the
+/// laying's end. Returns the case with the record's read-out, and the transfer where one ran.
+async fn laying_in_one_task_with(id: &str, beside: Beside) -> (Case, Value, Option<Process>) {
+    let case = Case::without_worker(Some(&request(id, 20, 40)), None).await;
+    let (_, deadline) = case.deadlines();
+    let script = |name: &str| format!("sh {}", case.path(name).display());
+    let (apply, verify) = (script(case.applier), script("verify.sh"));
+    let workflows = Part::start(&case.namespace, None);
+    let (request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.accepted(id, until).await;
+    case.reached(id, EventType::WorkflowTaskCompleted, 1, until)
+        .await;
+    drop(workflows);
+    let activities = Part::start(&case.namespace, Some((&apply, &verify)));
+    case.reached(id, EventType::ActivityTaskCompleted, 1, until)
+        .await;
+    let transfer = match beside {
+        Beside::Answer => {
+            case.answer_as(id, "ada", 1, until).await;
+            None
+        }
+        Beside::Transfer => Some(case.transfer(id, "kai", 1)),
+    };
+    let workflows = Part::start(&case.namespace, None);
+    case.reached(id, EventType::WorkflowTaskCompleted, 2, until)
+        .await;
+    let events = case.history(id).await;
+    let ends: Vec<usize> = (0..events.len())
+        .filter(|&i| completed(&events[i]))
+        .collect();
+    let task = &events[ends[0]..ends[1]];
+    let laid = task
+        .iter()
+        .any(|e| e.event_type() == EventType::ActivityTaskCompleted);
+    let signalled = task
+        .iter()
+        .any(|e| e.event_type() == EventType::WorkflowExecutionSignaled);
+    let accepted = events[ends[1]..]
+        .iter()
+        .take_while(|e| e.event_type() != EventType::WorkflowTaskScheduled)
+        .any(|e| e.event_type() == EventType::WorkflowExecutionUpdateAccepted);
+    let message = match beside {
+        Beside::Answer => signalled,
+        Beside::Transfer => accepted,
+    };
+    assert!(
+        laid && message,
+        "the laying's end and the message took two tasks"
+    );
+    let out = read_out(&case, id, |out| out["versions"].is_array(), until).await;
+    drop((request, workflows, activities));
+    (case, out, transfer)
+}
+
+/// The owner's laying ends in one task with the owner's answer, which counts in its handler
+/// ahead of the laying's end, and with a transfer that is taken in its handler: the record lists
+/// the owner's instruction under version 1 in both, as `record::task` lists a laying that stands
+/// read first. Rejects a driver whose record drops a laying that stands where a message of its
+/// task moved the record on (the second reviewer's W1, the panel's C56).
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_laying_that_stands_is_listed_behind_an_answer_or_a_transfer_of_its_task() {
+    for (id, beside) in [
+        ("laying-beside-answer", Beside::Answer),
+        ("laying-beside-transfer", Beside::Transfer),
+    ] {
+        let (case, out, transfer) = laying_in_one_task_with(id, beside).await;
+        if let Some(mut transfer) = transfer {
+            let status = transfer.wait(Instant::now() + STICKY).await;
+            assert!(status.success(), "{}", case.said("kai"));
+        }
+        let laid = &out["instructions"][0];
+        assert_eq!(
+            (&laid["to"], &laid["version"]),
+            (&"ada".into(), &1.into()),
+            "{out}"
+        );
+    }
 }

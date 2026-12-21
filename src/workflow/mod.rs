@@ -23,11 +23,14 @@
 //! compares again behind its own task's deadlines, and raises the version in the same step or
 //! refuses it by value.
 //!
-//! The application has one attempt: an attempt that timed out can still be running, so a timeout
-//! or an applier failure fails the application. Resolving an address, laying an instruction,
-//! verifying and replying have three attempts each; a resolution that finds no holder takes no
-//! second attempt. An action that the record no longer names is left to run, and its
-//! end counts for nothing.
+//! The application has one attempt: an applier that failed, or that the worker stopped at its
+//! attempt's timeout, can have changed the target in part, so a timeout or an applier failure
+//! fails the application. Resolving an address, laying an instruction, verifying and replying
+//! have three attempts each; a resolution that finds no holder takes no second attempt. An
+//! action that the record no longer names is left to run, and its end counts for nothing.
+//!
+//! The worker kills the process group of an applier or a verifier that runs to its attempt's
+//! timeout, so a command that hangs holds its activity slot no longer than that.
 
 mod activities;
 
@@ -59,7 +62,8 @@ use activities::{Assignment, Reply};
 /// The task queue on which the worker polls and the command starts the workflow.
 pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
 
-/// A working value: how long one attempt of an activity may run.
+/// A working value: how long one attempt of an activity may run. `Activities::apply` and
+/// `Activities::verify` stop their command at it, counted from the command's start.
 const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 /// `resolve`, `assign`, `verify`, and `reply` share this attempt limit.
@@ -71,6 +75,10 @@ const APPLY_ATTEMPTS: u32 = 1;
 pub struct DashboardUpdate {
     /// The update's record, or the reader's refusal of the workflow's input.
     record: Result<Record, String>,
+    /// The record as the acceptance left it, until the first task's driver starts what it
+    /// names at that task's time: the actions the acceptance opens start in the first task also
+    /// where a message of that task moves the record on.
+    accepted: Option<Record>,
 }
 
 /// The input of `transfer`: the name to hand the duty to and the version the caller expects. A
@@ -107,10 +115,12 @@ impl DashboardUpdate {
             Some(at) => Ok(Record::accept(request, at)),
             None => Err("the engine recorded no start time for the update".to_owned()),
         };
+        let record = Request::parse(file)
+            .map_err(|e| e.to_string())
+            .and_then(accepted);
         DashboardUpdate {
-            record: Request::parse(file)
-                .map_err(|e| e.to_string())
-                .and_then(accepted),
+            accepted: record.as_ref().ok().cloned(),
+            record,
         }
     }
 
@@ -125,6 +135,16 @@ impl DashboardUpdate {
         }
         let mut started = Vec::new();
         let mut waiting = Vec::new();
+        let at = now(ctx)?;
+        if let Some(accepted) = ctx.state_mut(|s| s.accepted.take()) {
+            let file = accepted.request().file().clone();
+            for action in record::open(&record::task(accepted, Vec::new(), at)) {
+                if action != Open::Answer {
+                    waiting.push((action.clone(), begin(ctx, &file, &action, at)));
+                }
+                started.push(action);
+            }
+        }
         let mut events = Vec::new();
         let mut unreplied = None;
         loop {
@@ -150,26 +170,26 @@ impl DashboardUpdate {
 
     /// Takes an answer in any form of payload and judges it at once: one JSON payload of an
     /// object with a string `name` and, where given, a whole number `authority` answers in that
-    /// name, and any other input is an answer in nobody's name, which the record refuses.
+    /// name, and any other input is an answer in nobody's name, which the record refuses. A
+    /// payload the SDK takes as a reference to external storage fails ahead of this handler.
     #[signal]
     pub fn answer(&mut self, ctx: &mut SyncWorkflowContext<Self>, input: RawValue) {
         let json = |payload: &Payload| {
             let encoding = payload.metadata.get("encoding").map(Vec::as_slice);
-            let data = (encoding == Some(b"json/plain".as_slice())).then_some(&payload.data);
-            data.and_then(|data| serde_json::from_slice(data).ok())
+            (encoding == Some(b"json/plain".as_slice())).then(|| payload.data.clone())
         };
-        let value = match input.payloads.as_slice() {
-            [payload] => json(payload).unwrap_or_default(),
-            _ => serde_json::Value::Null,
+        let data = match input.payloads.as_slice() {
+            [payload] => json(payload),
+            _ => None,
         };
         if let (Ok(record), Some(at)) = (&self.record, ctx.workflow_time()) {
-            let event = Event::answer_of(&value);
+            let event = Event::answer_of(&data.unwrap_or_default());
             self.record = Ok(record::transition(record.clone(), &event, at));
         }
     }
 
     /// Refuses at the door a transfer that the record refuses as the earlier messages of its
-    /// task left it.
+    /// task left it, except one that expects the version a due handoff would take.
     #[update_validator(transfer)]
     pub fn admit(
         &self,
@@ -177,9 +197,12 @@ impl DashboardUpdate {
         input: &Transfer,
     ) -> Result<(), Box<dyn Error + Send + Sync>> {
         let record = self.record.as_ref().map_err(|refused| refused.clone())?;
+        // A handoff that may be due at this task's time, which the validator cannot read, can
+        // still make the expected version stand; the handler judges such a transfer.
+        let behind_handoff = record.handoff_due() && input.expect == record.version() + 1;
         match record.refusal(&input.to, input.expect) {
-            Some(refused) => Err(refused.into()),
-            None => Ok(()),
+            Some(refused) if !behind_handoff => Err(refused.into()),
+            _ => Ok(()),
         }
     }
 
@@ -264,13 +287,21 @@ fn start<'a>(
 }
 
 /// Waits for the next task's ends: every end that is ready, or none where a handler changed what
-/// the record names from `named`. The wait on the record takes a token of its own, so a cancel
-/// request reaches the record as the cancelled activities' ends alone.
+/// the record names from `named`, or where the task's time reached a timer's due moment that
+/// `named` holds, so a task that holds only an end the record no longer names still reads its
+/// deadlines. The wait on the record takes a token of its own, so a cancel request reaches the
+/// record as the cancelled activities' ends alone.
 async fn next_task(
     ctx: &WorkflowContext<DashboardUpdate>,
     waiting: &mut Vec<(Open, Pending<'_>)>,
     named: Vec<Open>,
 ) -> Vec<WorkflowResult<Event>> {
+    let due = (named.iter())
+        .filter_map(|action| match action {
+            Open::Timer { due, .. } => Some(*due),
+            _ => None,
+        })
+        .min();
     let detached = WorkflowCancellationToken::new();
     let options = WaitConditionOptions::builder()
         .cancellation_token(detached)
@@ -289,7 +320,10 @@ async fn next_task(
             }
             Poll::Pending => true,
         });
-        if ends.is_empty() && renamed.as_mut().poll(cx).is_pending() {
+        let reached = due
+            .zip(ctx.workflow_time())
+            .is_some_and(|(due, at)| at >= due);
+        if ends.is_empty() && !reached && renamed.as_mut().poll(cx).is_pending() {
             Poll::Pending
         } else {
             Poll::Ready(ends)
