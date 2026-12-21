@@ -27,14 +27,14 @@ shell ends, by any signal, since `setpriv --pdeathsig KILL` starts it. Behind th
 command's shell copies the program from `debug/factory-runtime` to its own copy, under a
 temporary name and a rename, and writes the record last. The target directory is a build cache
 alone: what a compiler that cargo started, or a caller's build, lays at cargo's output path
-reaches no test. A `replay/tree` that an earlier revision of the stage laid is left as
+behind the copy reaches no test. A `replay/tree` that an earlier revision of the stage laid is left as
 it stands. Where the record is the build's and the copy stands and can be started, the build is
 kept. Either way the stage copies its copy into the command's scratch directory and hands that
 copy to the tests in `FACTORY_RUNTIME_REPLAY_PROGRAM`, so no test holds a path that a later stage
 for another commit writes again. The stage prints the commit, a line where the two builds' `src`,
 `Cargo.toml` and `Cargo.lock` are equal, and the build's time or that the build is kept.
-Its git calls run with replacement refs off (`GIT_NO_REPLACE_OBJECTS`), so the tree it lays is
-the named commit's.
+Its git calls run with replacement refs off (`GIT_NO_REPLACE_OBJECTS`), so no replacement ref
+lays another tree under the named commit; the attributes of the caller's clone still apply.
 
 Plain `cargo test` holds the stage on stand-ins of `git` and `cargo`
 (`tests/one_command.rs`): in a world that is a repository the tests get a copy, in the scratch

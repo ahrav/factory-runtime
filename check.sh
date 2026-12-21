@@ -431,7 +431,7 @@ if [ -n "$earlier" ]; then
         # {lock}>&- closes the lock's descriptor for each child, so the command's shell alone holds
         # the lock and no process the build leaves behind holds it on. Under tied the kernel kills each
         # child when that shell ends, by any signal; a compiler that cargo started is not tied, and
-        # what it writes under the target reaches no test, which gets a copy of the stage's own copy.
+        # what it writes there behind the stage's copy reaches no test, which gets a copy of that copy.
         CARGO_BUILD_BUILD_DIR=$replay/target run "${tied[@]}" cargo clean --locked --manifest-path \
             "$repo/Cargo.toml" --target-dir "$replay/target" --package factory-runtime {lock}>&-
         # The tree and its archive stand in the scratch directory, which the teardown removes, so
