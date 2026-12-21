@@ -10,8 +10,10 @@ each record that `docs/ADOPTION.md` names to a row, and ask no cut for records.
 four uses with the kinds each rests on, who supplies each of the ten kinds and
 its record, and the steps a factory can remove. From the cut after v0.1.0 the
 records are the cut's last commit, at a head the tag's tree shares but for
-them; v0.1.0's records are written on `main` behind its tag, from a run at the
-tag's commit, and until that tag stands no record of it does.
+them; v0.1.0's records are written on `main` behind its tag: those of local
+checks and of recovery name the tag's commit, and a later kind's record names
+the commit of `main` it ran at and says so. Until that tag stands no record of
+it does.
 
 **Reason:** a reader with the tree alone finds which commit ran, on which
 platform, with which statuses and counts, and runs the same command again; a
