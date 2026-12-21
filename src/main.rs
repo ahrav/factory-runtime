@@ -207,7 +207,8 @@ async fn answer(id: &str, name: &str) -> Result<ExitCode, String> {
 }
 
 /// Writes the record of the request `id`, as a query of its workflow returns it, whole at `out`:
-/// to a new file beside `out`, which a rename puts in the place of any file standing there.
+/// to a new file beside `out`, which is linked at `out` where nothing stood there, and renamed
+/// over the file that stood there otherwise.
 /// Where the server knows no such id, where no worker answers within `RECORD_TIMEOUT`, or where
 /// the update refused its request, it ends above status 0 and writes nothing.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
@@ -222,14 +223,32 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     replace(out, name, &text).map(|()| ExitCode::SUCCESS)
 }
 
+/// How many lookups [`replace`] makes of `out`, where an entry comes to stand behind each.
+const TRIES: usize = 3;
+
 /// Writes `text` to a file it creates beside `out`, under the first free name
-/// `<name>.<pid>-<n>.tmp`, and renames that file over `out`. An entry that stands at a staging
-/// name stays as it is, and a failed write or rename removes only the file this call created.
+/// `<name>.<pid>-<n>.tmp`, and renames that file over `out`, or links it at `out` where nothing
+/// stood there at the lookup; where an entry stands there by then, the staged file goes and the
+/// lookup runs again, `TRIES` times at most, with nothing replaced. An entry at a staging name
+/// stays as it is, and a failed write or rename removes only the file this call created.
 /// Where a file stands at `out`, or a link to one, the new file is created owner-only and given
 /// that file's access bits ahead of the write, by [`carry`], and a link is itself replaced; where
 /// nothing stands there, the caller's umask decides. An entry that is no regular file, such as a
 /// directory or a socket, is refused.
 fn replace(out: &Path, name: &OsStr, text: &str) -> Result<(), String> {
+    for _ in 0..TRIES {
+        if publish(out, name, text)? {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "{}: an entry came to stand there behind each of {TRIES} lookups; nothing was replaced",
+        out.display()
+    ))
+}
+
+/// One try of [`replace`]: `false` where an entry came to stand at `out` behind its lookup.
+fn publish(out: &Path, name: &OsStr, text: &str) -> Result<bool, String> {
     let kept = match fs::metadata(out) {
         Ok(meta) if meta.is_file() => Some(meta),
         Ok(_) => return Err(format!("{}: no regular file", out.display())),
@@ -257,12 +276,26 @@ fn replace(out: &Path, name: &OsStr, text: &str) -> Result<(), String> {
         })
         .expect("some staging name is free")
         .map_err(|(staged, e)| format!("{}: {e}", staged.display()))?;
+    #[cfg(test)]
+    tests::rival(out);
+    let renamed = kept.is_some();
     let written = kept
         .map_or(Ok(()), |kept| carry(&file, &kept))
         .and_then(|()| file.write_all(text.as_bytes()))
         .map_err(|e| format!("{}: {e}", staged.display()))
-        .and_then(|()| fs::rename(&staged, out).map_err(|e| format!("{}: {e}", out.display())));
-    if written.is_err() {
+        .and_then(|()| {
+            let published = if renamed {
+                fs::rename(&staged, out)
+            } else {
+                fs::hard_link(&staged, out)
+            };
+            match published {
+                Err(e) if !renamed && e.kind() == ErrorKind::AlreadyExists => Ok(false),
+                published => published.map(|()| true),
+            }
+            .map_err(|e| format!("{}: {e}", out.display()))
+        });
+    if !renamed || written.is_err() {
         let _ = fs::remove_file(&staged);
     }
     written
@@ -328,6 +361,47 @@ fn words(flag: &str, command: &str) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    thread_local!(static RIVAL: Cell<Option<u32>> = const { Cell::new(None) });
+
+    /// Lays another call's record at `out`, at the mode a test set for it, once.
+    pub(super) fn rival(out: &Path) {
+        if let Some(mode) = RIVAL.take() {
+            fs::write(out, "another record\n").unwrap();
+            fs::set_permissions(out, fs::Permissions::from_mode(mode)).unwrap();
+        }
+    }
+
+    /// Where another call's record comes to stand at `out` between this call's lookup, which saw
+    /// none, and its publication, the output keeps that first record's mode and holds one whole
+    /// record: for a first record of mode 400, owner-only and narrower than any usual umask gives,
+    /// and for one of mode 666, wider than any umask but 000 gives; with no such record, the mode
+    /// is a new file's at the umask. Rejects a rename over the record that came to stand, at this
+    /// call's umask (round 2's panel finding C6).
+    #[test]
+    fn replace_keeps_the_mode_of_a_record_that_came_to_stand_after_the_lookup() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-race-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let out = dir.join("record.json");
+        fs::write(&out, "").unwrap();
+        let umask = fs::metadata(&out).unwrap().mode() & 0o7777;
+        fs::remove_file(&out).unwrap();
+        let found = [Some(0o400), Some(0o666), None].map(|mode| {
+            RIVAL.set(mode);
+            replace(&out, OsStr::new("record.json"), "{}\n").unwrap();
+            let (meta, written) = (fs::metadata(&out).unwrap(), fs::read_to_string(&out));
+            let count = fs::read_dir(&dir).unwrap().count();
+            fs::remove_file(&out).unwrap();
+            (meta.mode() & 0o7777, written.unwrap(), count)
+        });
+        fs::remove_dir_all(&dir).unwrap();
+        for ((mode, written, count), first) in found.into_iter().zip([0o400, 0o666, umask]) {
+            assert_eq!(mode, first);
+            assert!(["{}\n", "another record\n"].contains(&written.as_str()));
+            assert_eq!(count, 1, "no staging file stays");
+        }
+    }
 
     /// Files that stand at the first two staging names, the process's own, stay as they were, and
     /// the record replaces the file at `out`. Rejects a staging write that truncates or renames
