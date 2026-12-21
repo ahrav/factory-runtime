@@ -178,3 +178,5 @@ Where `replay` is a symbolic link, or `replay.lock`, `mark` or `id` is a link or
 the stage names that entry, removes nothing and fails, ahead of any open that could wait.
 An earlier commit whose tree tracks a symbolic link, which can lead the build out of the commit,
 fails the command with the link named.
+Where `refs/remotes/origin/main` resolves and git fails to compute its merge base with HEAD for
+another reason than no common commit, the command ends with git's own line.

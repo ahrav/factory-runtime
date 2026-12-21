@@ -355,10 +355,15 @@ elif ! top=$(git rev-parse --show-toplevel 2>/dev/null) || [ ! "$top" -ef "$repo
     [ ! -e "$repo/.git" ] || fail "the tree holds .git, and git reads it as the top level of no" \
         "repository (git: $(git rev-parse --show-toplevel 2>&1 | head -n 1))"
     step "the two-build runs did not run: the tree is the top level of no repository"
-elif ! { earlier=$(git merge-base HEAD refs/remotes/origin/main 2>/dev/null) &&
-    [ "$earlier" != "$(git rev-parse --verify -q 'HEAD^{commit}')" ]; } &&
-    ! earlier=$(git rev-parse --verify -q 'HEAD^1^{commit}'); then
-    step "the two-build runs did not run: HEAD has no first parent in this clone"
+else
+    # git merge-base ends at 1 alone where the two commits have no common commit; on any other
+    # failure the command ends with git's own line.
+    ! git rev-parse --verify -q 'refs/remotes/origin/main^{commit}' >/dev/null ||
+        earlier=$(git merge-base HEAD refs/remotes/origin/main 2>"$scratch/merge-base") ||
+        [ $? -eq 1 ] || fail "git merge-base failed: $(head -n 1 "$scratch/merge-base")"
+    [ -n "$earlier" ] && [ "$earlier" != "$(git rev-parse --verify -q 'HEAD^{commit}')" ] ||
+        earlier=$(git rev-parse --verify -q 'HEAD^1^{commit}') ||
+        step "the two-build runs did not run: HEAD has no first parent in this clone"
 fi
 if [ -n "$earlier" ]; then
     command -v flock >/dev/null || fail "the program flock is not on the PATH"

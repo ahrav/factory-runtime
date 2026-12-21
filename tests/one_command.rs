@@ -144,7 +144,8 @@ case "$name $*" in
     # each revision of the file as the commit beside it, and archives a commit as a tree of two
     # files, of which one is named for the commit, with a time of the year 2000, as a commit's
     # time lies ahead of a build's. Its line merge-base names HEAD's merge base with the ref
-    # refs/remotes/origin/main, asked for by that word, and a line equal names a commit whose
+    # refs/remotes/origin/main, asked for by that word, a line merge-fails makes git fail to find it
+    # with a line of its own, and a line equal names a commit whose
     # source diff finds equal to HEAD's. A line whose third
     # word is tree names a tree, also behind ^{commit}, as git reads it behind a colon as the
     # path's; git peels an id of a commit's line, and of no tree's, to a commit. A line link names
@@ -153,8 +154,10 @@ case "$name $*" in
     case "$1 $2" in
     "ls-tree -r") awk -v c="$3" '$1 == "link" && $2 == c { print "120000 blob 0\t" $3 }' "$STAND_IN_WORLD/commits" ;;
     "rev-parse --show-toplevel") pwd ;;
-    "merge-base HEAD") [ "$3" = refs/remotes/origin/main ] &&
-        awk '$1 == "merge-base" { print $2; f = 1 } END { exit !f }' "$STAND_IN_WORLD/commits" ;;
+    "merge-base HEAD") [ "$3" = refs/remotes/origin/main ] && awk 'BEGIN { s = 1 }
+        $1 == "merge-base" { print $2; s = 0 }
+        $1 == "merge-fails" { print "fatal: a bad object" >"/dev/stderr"; s = 128 }
+        END { exit s }' "$STAND_IN_WORLD/commits" ;;
     "diff --quiet") grep -qx "equal $3" "$STAND_IN_WORLD/commits" ;;
     "rev-parse --verify")
         revision=${4%"^{commit}"} awk '
@@ -795,6 +798,7 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     // Where refs/remotes/origin/main resolves, the default is HEAD's merge base with it, unless
     // that is HEAD; the stage names a pair of equal source.
     let commits = format!("HEAD^1 {FIRST_PARENT}\nmerge-base {OTHER}\nequal {OTHER}\n");
+    let commits = format!("{commits}refs/remotes/origin/main {OTHER}\n");
     for (head, built) in [(FIRST_PARENT, OTHER), (OTHER, FIRST_PARENT)] {
         fs::write(world.dir.join("commits"), format!("{commits}HEAD {head}\n")).expect("commits");
         let (status, output, calls) = world.next("built");
@@ -802,6 +806,14 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         assert_eq!((status, handed(&calls)), (Some(0), Some(words)), "{output}");
         assert_eq!(output.contains("are equal"), built == OTHER, "{output}");
     }
+    // Where git fails to compute the merge base for another reason than no common commit, the
+    // command ends with git's own line.
+    let commits = format!("{commits}merge-fails\nHEAD {FIRST_PARENT}\n");
+    fs::write(world.dir.join("commits"), commits).expect("commits");
+    let (status, output, _) = world.next("built");
+    let failed = line(&output).is_some_and(|l| l.ends_with("failed: fatal: a bad object"));
+    assert!(status == Some(1) && failed, "{output}");
+    fs::remove_file(world.dir.join("commits")).expect("no repository");
     let last = world.start("pass", false);
     let run = world.end(last);
     assert_eq!(run.status.code(), Some(0), "{}", run.output);
