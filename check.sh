@@ -417,7 +417,8 @@ if [ -n "$earlier" ]; then
     kept=$replay/factory-runtime
     recorded=$(head -c "$((${#record} + 2))" -- "$replay/id" 2>/dev/null; echo .)
     built_at=$(now)
-    if [ "$recorded" = "$record"$'\n.' ] && [ -f "$kept" ] && [ ! -L "$kept" ]; then
+    if [ "$recorded" = "$record"$'\n.' ] && [ -f "$kept" ] && [ ! -L "$kept" ] &&
+        [ -x "$kept" ]; then
         step "the earlier build of $earlier is kept"
     else
         # The list of mounts is read for the whole of $replay ahead of any removal, so a file

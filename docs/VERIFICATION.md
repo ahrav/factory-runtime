@@ -28,7 +28,7 @@ command's shell copies the program from `debug/factory-runtime` to its own copy,
 temporary name and a rename, and writes the record last. The target directory is a build cache
 alone: what a compiler that cargo started, or a caller's build, lays at cargo's output path
 reaches no test. A `replay/tree` that an earlier revision of the stage laid is left as
-it stands. Where the record is the build's and the copy stands, the build is
+it stands. Where the record is the build's and the copy stands and can be started, the build is
 kept. Either way the stage copies its copy into the command's scratch directory and hands that
 copy to the tests in `FACTORY_RUNTIME_REPLAY_PROGRAM`, so no test holds a path that a later stage
 for another commit writes again. The stage prints the commit, a line where the two builds' `src`,

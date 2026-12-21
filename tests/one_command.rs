@@ -789,6 +789,12 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     let rebuilt = line(&output).is_some_and(|l| l.starts_with(&took));
     assert!(rebuilt, "{output}");
     assert_eq!(handed(&calls), Some(ours), "{output}");
+    // A copy that cannot be started is no kept build.
+    let mode = fs::Permissions::from_mode(0o644);
+    fs::set_permissions(replay.join("factory-runtime"), mode).expect("the copy's mode");
+    let (_, output, _) = world.next("built");
+    let rebuilt = line(&output).is_some_and(|l| l.starts_with(&took));
+    assert!(rebuilt, "{output}");
     // The record is compared whole, and names the compiler: a record with one more line's end,
     // and a build by another compiler, are built anew.
     fs::write(replay.join("id"), record(&world, FIRST_PARENT) + "\n").expect("a padded record");
