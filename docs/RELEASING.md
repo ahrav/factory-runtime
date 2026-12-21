@@ -108,11 +108,14 @@ tag and no release.
 
        git tag -a v<version> <commit> -m "factory-runtime v<version>" &&
            test "$(git rev-parse 'v<version>^{commit}')" = <commit> &&
-           git push origin refs/tags/v<version>
+           git push --no-follow-tags origin 'refs/tags/v<version>:refs/tags/v<version>'
 
    where `<commit>` is the full commit id that the passed record names, copied from it. The push
    runs only where the tag was made and names that id; where `git tag -a` refuses, as it does where
-   a tag of that name stands already, or the tag names another id, nothing is pushed.
+   a tag of that name stands already, or the tag names another id, nothing is pushed. The push is
+   the chain's last step, with no `+` and no `--force`: it names its destination, so no push
+   setting of the maintainer's supplies one with a force mark, and `--no-follow-tags` keeps
+   `push.followTags` from adding other tags.
 3. **The clone of the tag.** One anonymous clone of the tag shows the commit the tag names, which
    is the record's, and the manifest is checked there by `cargo test --locked --test release`; a
    maintainer may hold the same rules by a check of its own as well. Where the clone shows another
