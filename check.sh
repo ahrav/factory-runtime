@@ -16,11 +16,12 @@ TEMPORAL_SHA256_LINUX_AMD64=ea538f63d02a457e00780411768fd0eedaef4077b8c232db2293
 POSTGRES_MAJOR=17
 
 # Working values: how long the server's frontend may take to serve; how long a job, what is left
-# of its process group, or the server may take to stop once signalled; how many bytes of a log a
-# failure prints; and the largest download the fetch takes, about three times the size of the
-# arm64 archive.
+# of its process group, or the server may take to stop once signalled, and then to end once
+# killed; how many bytes of a log a failure prints; and the largest download the fetch takes,
+# about three times the size of the arm64 archive.
 FRONTEND_WAIT_SECONDS=120
 STOP_WAIT_SECONDS=30
+KILL_WAIT_SECONDS=5
 LOG_BYTES=16384
 FETCH_BYTES=268435456
 
@@ -169,8 +170,8 @@ members_of() {
 }
 
 # stop signals $2, the job $1's process id or process group, while it stands: TERM, then KILL
-# once STOP_WAIT_SECONDS have passed, and then up to 5 s for the KILL to take. Where the job runs
-# and no group of its id stands yet, as ahead of its setsid, the signal goes to its process id.
+# once STOP_WAIT_SECONDS have passed, then KILL_WAIT_SECONDS for the KILL to take. Where the job
+# runs and no group of its id stands yet, as ahead of its setsid, the signal goes to its process id.
 # $3 is the job's start, which holds every signal to the job's own process. Once a probe finds the
 # job ended, the stop sends nothing more, so a group that takes the id later goes unsignalled;
 # the gap of one half second between two probes stays, in which the id would have to come back
@@ -190,7 +191,7 @@ stop() {
         [ "$2" = session ] || kill -"$name" -- "$2" 2>/dev/null ||
             ! running "$1" "$3" || kill -"$name" -- "$1" 2>/dev/null || true
         grace=$STOP_WAIT_SECONDS
-        [ "$name" = TERM ] || grace=5
+        [ "$name" = TERM ] || grace=$KILL_WAIT_SECONDS
         deadline=$(($(now) + grace))
         while [ "$(now)" -lt "$deadline" ]; do
             stands "$1" "$2" "$3" || break 2

@@ -31,14 +31,18 @@ const FILES: [&str; 5] = [
 const PORTS: u16 = 10;
 
 /// A working value: how long a run of the command on the stand-ins may take, where it takes
-/// about a second on a quiet host, and the cases of a child that ignores TERM take the command's
-/// 10 s of waiting ahead of its KILL. One that holds past this is killed and fails its test.
+/// about a second on a quiet host, and the cases of `QUICK` take about 2 s more of the stop's
+/// waits. One that holds past this is killed and fails its test.
 const RUN_WAIT: Duration = Duration::from_secs(120);
 
 /// The worlds' copies of check.sh wait this long for a stopped job ahead of its KILL, under the
 /// 30 s of the command itself, so that a `./check.sh` that runs these tests and is interrupted
 /// sees each world's cleanup end ahead of its own KILL.
 const STOP_WAIT: &str = "STOP_WAIT_SECONDS=10";
+
+/// The cases whose job leaves what outwaits a TERM or a KILL; their copies wait 1 s ahead of the
+/// KILL and 1 s behind it, where the cases of setsid and pidlate rest on the 10 s.
+const QUICK: [&str; 4] = ["stands", "ended", "orphan-term", "orphan-101"];
 
 /// One script stands in for each program that check.sh starts, under that program's name, and
 /// for `curl` where it fetches. It records each call, and `STAND_IN_CASE` names the one thing
@@ -415,6 +419,11 @@ fn world(case: &str) -> World {
         other => panic!("check.sh pins no archive for {other}"),
     };
     let version = pin("TEMPORAL_VERSION=");
+    let (stop, kill) = if QUICK.contains(&case) {
+        ("STOP_WAIT_SECONDS=1", "KILL_WAIT_SECONDS=1")
+    } else {
+        (STOP_WAIT, "KILL_WAIT_SECONDS=5")
+    };
     let name = format!("temporal_{version}_linux_{arch}.tar.gz");
     let url = format!("https://github.com/temporalio/temporal/releases/download/v{version}/{name}");
     let archive = dir.join("cache").join(name);
@@ -430,7 +439,8 @@ fn world(case: &str) -> World {
         fs::write(
             dir.join("tree").join(file),
             text.replace(sum, &stand_in_sum[..64])
-                .replace("STOP_WAIT_SECONDS=30", STOP_WAIT),
+                .replace("STOP_WAIT_SECONDS=30", stop)
+                .replace("KILL_WAIT_SECONDS=5", kill),
         )
         .expect("the copy of a file");
     }
