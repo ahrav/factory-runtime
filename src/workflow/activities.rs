@@ -146,6 +146,11 @@ fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatEr
 /// limit, `ACTIVITY_TIMEOUT`, bounds the command alone: the runner stops it there. The syncs
 /// behind the command have no bound of their own.
 ///
+/// The engine keeps a failure's message in the update's history, which every client of the
+/// namespace can read. So the message of a run that failed holds the run's end, as
+/// [`crate::update::Failure`] displays it, and the path of the attempt's `output.log`, and no
+/// line of the command's output.
+///
 /// When the evidence path is a symbolic link, `sync_evidence` returns a `FormatError::io` that
 /// names the evidence path.
 fn run_stage<T: Serialize + Send + Sync + 'static>(
@@ -179,17 +184,17 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
             Ok(read(evidence))
         }
         Err(RunError::Failed(failure)) => {
+            let message = format!("{failure}; its output stands in {}", failure.log.display());
             if failure.evidence_written {
                 if let Err(error) = sync_evidence(&failure.evidence) {
                     // The message keeps the run's own failure behind the sync's.
-                    let message = format!("{error}; the run: {}", RunError::Failed(failure));
+                    let message = format!("{error}; the run: {message}");
                     return Err(ActivityError::application(ApplicationFailure::new(message)));
                 }
             }
             let details = failure
                 .evidence_written
                 .then(|| read(failure.evidence.clone()));
-            let message = RunError::Failed(failure).to_string();
             Err(ActivityError::application(
                 ApplicationFailure::builder(message)
                     .maybe_details(details)
@@ -389,6 +394,46 @@ mod tests {
         let refused = stage_directory(&request, APPLY).expect_err("a link at runs");
         assert!(format!("{refused:?}").contains("is a link"), "{refused:?}");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The message of a failed run, which the engine keeps in the update's history, holds the
+    /// run's end and the path of the attempt's `output.log`, and no line of the command's output,
+    /// which stands in that log; behind an evidence sync that failed it holds the same, with the
+    /// sync's error and its path first. Each expected text is written by hand (issue #81).
+    /// Rejects a message that carries the runner's display with its last lines at either place,
+    /// and one that names no log.
+    #[test]
+    fn a_failed_runs_message_names_its_end_and_its_log_and_no_line_of_its_output() {
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-message-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, "result.json");
+        // The second command leaves a link to its instruction as its evidence: that evidence
+        // holds text, and its sync is refused.
+        let scripts = [
+            "echo a-line; exit 3",
+            r#"echo a-line; ln -s "$0" "$1"; exit 3"#,
+        ];
+        let messages = scripts.map(|script| {
+            let command = ["sh", "-c", script].map(String::from);
+            match run_stage(&command, &request, APPLY, "# Stage\n", identity) {
+                Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
+                other => panic!("expected an application failure, found {other:?}"),
+            }
+        });
+        let attempts = [1, 2].map(|n| dir.join(format!("runs/update-7/apply/attempt-{n}")));
+        let logs = attempts.clone().map(|attempt| attempt.join("output.log"));
+        let printed = logs.clone().map(|log| fs::read_to_string(log).unwrap());
+        fs::remove_dir_all(&dir).unwrap();
+        let [first, second] = logs.map(|log| format!("; its output stands in {}", log.display()));
+        let end = "the process ended with exit status: 3";
+        assert_eq!(messages[0], format!("{end} and wrote no evidence{first}"));
+        let evidence = attempts[1].join("evidence.md");
+        let sync = format!("{}: expected a regular file", evidence.display());
+        assert!(messages[1].starts_with(&sync), "{}", messages[1]);
+        let run = format!("; the run: {end}{second}");
+        assert!(messages[1].ends_with(&run), "{}", messages[1]);
+        assert_eq!(printed, ["a-line\n", "a-line\n"]);
     }
 
     /// The instruction's path read as `<dir>/sub/../assignments` names nothing while `sub` does

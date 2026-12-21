@@ -605,6 +605,58 @@ async fn a_failed_application_fails_the_update_with_one_application_started() {
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
 }
 
+const TALKING_APPLIER: &str = "#!/bin/sh
+echo a-marker-of-the-appliers-output >&2
+exit 3
+";
+
+/// What a failing applier prints stays in its attempt's directory (issue #81): the marker stands
+/// in the attempt's `output.log`, the applier's failure in the update's history is the exit
+/// status with that log's path, written out by hand here, and no event of the history holds the
+/// marker. The history is read as its events' debug text, which shows each string of an event
+/// whole and a payload's bytes in base64. Rejects an activity whose message carries the last
+/// lines of its command's output.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
+    let id = "talking-applier";
+    let case = Case::new(Some(&request(id, 20, 120)), Some(TALKING_APPLIER)).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.wait_for("assignments/ada/talking-applier.md", until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    assert!(!request.wait(until).await.success());
+
+    let log = case.path("runs/talking-applier/apply/attempt-1/output.log");
+    let printed = fs::read_to_string(&log).expect("read the attempt's log");
+    assert_eq!(printed, "a-marker-of-the-appliers-output\n");
+    let events = case
+        .client
+        .get_workflow_handle::<DashboardUpdate>(id)
+        .fetch_history(WorkflowFetchHistoryOptions::default())
+        .into_events()
+        .await
+        .expect("read the workflow's history");
+    let failed = |event: &HistoryEvent| match &event.attributes {
+        Some(Attributes::ActivityTaskFailedEventAttributes(failed)) => {
+            Some(failed.failure.as_ref()?.message.clone())
+        }
+        _ => None,
+    };
+    let failures: Vec<String> = events.iter().filter_map(failed).collect();
+    let end = "the process ended with exit status: 3 and wrote no evidence";
+    let expected = format!("{end}; its output stands in {}", log.display());
+    assert_eq!(failures, [expected]);
+    let history = format!("{events:?}");
+    assert!(
+        !history.contains("a-marker"),
+        "the history holds the marker"
+    );
+}
+
 /// Case 4, neither the owner nor the successor answers: the update fails at its assignment,
 /// with its result written no earlier than the request's deadline and earlier than the duty's
 /// deadline added to it. Rejects a handoff that sets the request's deadline again.
