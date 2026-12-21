@@ -36,7 +36,9 @@
 //! and an end read ahead of a transfer. Beside them, the ends of the effect that no stack case
 //! forces, each as a course of its own.
 
-use std::collections::HashSet;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -44,7 +46,7 @@ use factory_runtime::update::record::{
     self, Acted, Deadline, Ended, Event, Open, Read, Reading, Record, Stated, ATTEMPTS,
 };
 use factory_runtime::update::{rfc3339, Request, RequestFile, Stage};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 const OWNER: &str = "ada";
 const SUCCESSOR: &str = "lin";
@@ -135,21 +137,51 @@ fn acting(out: &Value) -> Vec<(&String, &Value)> {
         .collect()
 }
 
-/// Takes out of `out` every moment of a past event: each field `at`, `started_at` and
-/// `ended_at`.
-fn untimed(out: &mut Value) {
-    match out {
-        Value::Object(fields) => {
-            fields.retain(|name, _| !["at", "started_at", "ended_at"].contains(&name.as_str()));
-            fields.values_mut().for_each(untimed);
+/// The fields of `fields` that a node's key holds: each but `answers` at the top and every moment
+/// of a past event, the fields `at`, `started_at` and `ended_at`.
+fn kept(fields: &Map<String, Value>, top: bool) -> impl Iterator<Item = (&String, &Value)> {
+    let past = ["at", "started_at", "ended_at"];
+    let kept = move |name: &str| !(top && name == "answers" || past.contains(&name));
+    fields.iter().filter(move |(name, _)| kept(name))
+}
+
+/// Whether the read-outs `a` and `b`, at the top where `top` holds, are equal in the fields that
+/// [`kept`] keeps, at every depth, as values.
+fn same(a: &Value, b: &Value, top: bool) -> bool {
+    match (a, b) {
+        (Value::Object(a), Value::Object(b)) => {
+            let (mut a, mut b) = (kept(a, top), kept(b, top));
+            loop {
+                match (a.next(), b.next()) {
+                    (None, None) => return true,
+                    (Some((n, v)), Some((m, w))) if n == m && same(v, w, false) => {}
+                    _ => return false,
+                }
+            }
         }
-        Value::Array(entries) => entries.iter_mut().for_each(untimed),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(v, w)| same(v, w, false))
+        }
+        _ => a == b,
+    }
+}
+
+/// Feeds to `state` the names and the text of the fields of `out` that [`same`] compares, so two
+/// read-outs it finds equal feed the same.
+fn digest(out: &Value, top: bool, state: &mut DefaultHasher) {
+    match out {
+        Value::Object(fields) => kept(fields, top).for_each(|(name, value)| {
+            name.hash(state);
+            digest(value, false, state);
+        }),
+        Value::Array(entries) => entries.iter().for_each(|entry| digest(entry, false, state)),
+        Value::String(text) => text.hash(state),
         _ => {}
     }
 }
 
-fn answers_of(out: &Value) -> Vec<Value> {
-    out["answers"].as_array().cloned().unwrap_or_default()
+fn answers_of(out: &Value) -> &[Value] {
+    out["answers"].as_array().map_or(&[], Vec::as_slice)
 }
 
 /// The walk's request, read by the one reader from a made-up file.
@@ -1140,7 +1172,7 @@ fn hold(
         let (kept, read) = (answers_of(out_due), answers_of(out_after));
         let last = read
             .last()
-            .filter(|_| read.len() == kept.len() + 1 && read.starts_with(&kept));
+            .filter(|_| read.len() == kept.len() + 1 && read.starts_with(kept));
         let verdict = if counts { "counted" } else { "refused" };
         let named = |field: &str, value: Value| last.is_some_and(|last| last[field] == value);
         if !(named("name", name.clone().into())
@@ -1396,6 +1428,43 @@ type Node = (
     Option<(usize, Event, SystemTime)>,
 );
 
+/// The keys of the walk's nodes, in the order of the nodes: each node's read-out, the moment of
+/// its last event and its rules with no moment of a stage's end and, of the layings, what a rule
+/// reads, found by a digest of each.
+#[derive(Default)]
+struct Seen {
+    keys: Vec<(Value, SystemTime, Rules)>,
+    digests: HashMap<u64, Vec<usize>>,
+}
+
+impl Seen {
+    /// Keeps the key of a record with the read-out `out`, reached at `t` under `rules`, where no
+    /// node holds it: the read-out as [`same`] compares it, `t` and the rules.
+    fn insert(&mut self, out: &Value, t: SystemTime, rules: &Rules) -> bool {
+        let mut rules = rules.clone();
+        rules.ends.iter_mut().for_each(|(_, t)| *t = at(0));
+        // Of the laying named and the one last unnamed, a rule reads whether a task ahead of
+        // `t` named the first, and the second only where `t` unnamed it.
+        rules.since = if rules.since < t { at(0) } else { t };
+        rules.unnamed = rules.unnamed.filter(|(.., at)| *at == t);
+        let mut state = DefaultHasher::new();
+        digest(out, true, &mut state);
+        (t, &rules.versions).hash(&mut state);
+        let found = self.digests.entry(state.finish()).or_default();
+        let keys = &self.keys;
+        let held = |&node: &usize| keys[node].1 == t && keys[node].2 == rules;
+        if found
+            .iter()
+            .any(|node| held(node) && same(&keys[*node].0, out, true))
+        {
+            return false;
+        }
+        found.push(keys.len());
+        self.keys.push((out.clone(), t, rules));
+        true
+    }
+}
+
 /// What a walk that held every rule covered: its nodes, its deliveries, each result it fixed,
 /// and the most applications one record holds.
 struct Report {
@@ -1431,23 +1500,12 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
     // Each node's key: its read-out with no answers, the moment of its last event and its rules,
     // all with no moment of a past event, which no rule reads ahead: two nodes that differ in
     // those moments alone take the same deliveries to the same ends.
-    let key = |out: &Value, t: SystemTime, rules: &Rules| {
-        let mut out = out.clone();
-        out.as_object_mut().expect("an object").remove("answers");
-        untimed(&mut out);
-        let mut rules = rules.clone();
-        rules.ends.iter_mut().for_each(|(_, t)| *t = at(0));
-        // Of the laying named and the one last unnamed, a rule reads whether a task ahead of
-        // `t` named the first, and the second only where `t` unnamed it.
-        rules.since = if rules.since < t { at(0) } else { t };
-        rules.unnamed = rules.unnamed.filter(|(.., at)| *at == t);
-        format!("{out} {t:?} {rules:?}")
-    };
-    let mut seen = HashSet::from([key(&read_out(&nodes[0].0), now, &nodes[0].2)]);
+    let mut seen = Seen::default();
+    seen.insert(&read_out(&nodes[0].0), now, &nodes[0].2);
     let (mut deliveries, mut next) = (0, 0);
     while next < nodes.len() {
         let (record, now, was, _) = nodes[next].clone();
-        let out = read_out(&record);
+        let out = seen.keys[next].0.clone();
         // One taken transfer a walk; behind it, the transfers that expect a former version.
         let stale = |expect: u64| was.transfers() < 1 || expect < was.version();
         let delivered = deliveries_of(walk, &record, now, &stale, &was.unnamed);
@@ -1470,11 +1528,23 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
             let after = record::transition(record.clone(), &event, t);
             let mut rules = was.clone();
             rules.read(&event, t);
-            let out_after = read_out(&after);
+            // The read-out is a function of the record alone.
+            let read;
+            let out_after = if after == record {
+                &out
+            } else {
+                read = read_out(&after);
+                &read
+            };
             if !ahead.iter().any(|(at, ..)| *at == t) {
                 let mut due = was.clone();
                 due.reckon(t);
-                let out_due = read_out(&record::task(record.clone(), Vec::new(), t));
+                let reckoned = record::task(record.clone(), Vec::new(), t);
+                let out_due = if reckoned == record {
+                    out.clone()
+                } else {
+                    read_out(&reckoned)
+                };
                 ahead.push((t, due, out_due));
             }
             let (_, due, out_due) = ahead.iter().find(|(at, ..)| *at == t).expect("kept");
@@ -1483,7 +1553,7 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
                 (&record, &out),
                 &was,
                 delivery,
-                (&after, &out_after),
+                (&after, out_after),
                 &rules,
                 (due, out_due),
             ) {
@@ -1491,7 +1561,7 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
                 let last = format!("{event:?} at {behind:?}: {rule}");
                 return Err(trace(&nodes, next, last));
             }
-            if seen.insert(key(&out_after, t, &rules)) {
+            if seen.insert(out_after, t, &rules) {
                 nodes.push((after, t, rules, Some((next, event, t))));
             }
         }

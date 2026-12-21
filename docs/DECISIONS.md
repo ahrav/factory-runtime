@@ -266,8 +266,8 @@ at each step.
 **Reason:** what an update keeps open has one owner, a function of its
 record, so the checkpoint (M3) is a reading of the record, and the model of
 the transitions (M5) and the walk read the same two functions the workflow
-runs. The price: 659 changed production lines under `src/` and 745 test
-lines (510 of the walk, 235 of the driver's own stack cases), against the
+runs. The price: 659 changed production lines under `src/` and 746 test
+lines (510 of the walk, 236 of the driver's own stack cases), against the
 milestone's bound of 650 and 500.
 
 **What would change it:** an engine whose histories, read as the kinds of
@@ -400,9 +400,10 @@ in one task with the application's end starts no second application, and the
 application's end still counts.
 An instruction is laid for the holder the record names, also a name the
 request does not hold, with `- authority: <n>` and an answer line with
-`--authority <n>`; a laying leaves a standing instruction of a higher version
-and replaces one of a lower version, the layings of one name taking turns
-under a lock of its directory.
+`--authority <n>`; a laying replaces a standing file only where its bytes are
+exactly this request's own instruction for that holder at a lower version,
+and is refused by any other, one of a higher version among them, the layings
+of one name taking turns under a lock of its directory.
 
 The accepted cost (D3): an answer sent in time is refused where no worker ran
 across the duty's deadline, since the first task behind it hands the duty on
