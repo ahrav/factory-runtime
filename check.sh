@@ -326,7 +326,7 @@ else
     mv -T -- "$partial" "$archive"
     partial=
 fi
-run tar -xzf "$copy" -C "$scratch" temporal-server temporal-sql-tool
+run tar --no-same-owner -xzf "$copy" -C "$scratch" temporal-server temporal-sql-tool
 rm -f -- "$copy"
 
 # 6. A scratch directory, and in it a cluster with a user and a password made for the run.
