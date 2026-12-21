@@ -301,10 +301,17 @@ fn op(call: &Call, root: &str) -> Result<Option<Op>, String> {
         _ => unreachable!("the call {name} has paths and no op"),
     }))
 }
+
 /// A copy between two fds, which changes its destination `to` alone: refused where that lies in
-/// the update's directory, passed where only its source does.
+/// the update's directory or cannot be placed, passed where only its source lies there.
 fn copy(call: &Call, to: &str, root: &str) -> Result<Option<Op>, String> {
-    match fd_path(to).and_then(|to| inside(root, &to)) {
+    let Some(to) = fd_path(to) else {
+        return Err(format!(
+            "a call {} on a path the replay cannot place",
+            call.name
+        ));
+    };
+    match inside(root, &to) {
         Some(to) => Err(format!(
             "a call {} into {} that the replay does not know",
             call.name,
@@ -956,7 +963,8 @@ mod tests {
         assert_eq!(replayed.steps, ["make f", "make g", "link g k", "write f"]);
     }
 
-    /// Unknown calls on the directory (a rename, a cut by a relative path, a copy into it), two
+    /// Unknown calls on the directory (a rename, a cut by a relative path, a copy into it), a
+    /// copy whose destination cannot be placed, two
     /// calls that overlap on one entry or on a directory and a name in it, and a record that
     /// does not replay to the directory behind it are refused; a rename outside is dropped.
     /// Rejects a parser that drops what it does not know.
@@ -981,6 +989,8 @@ mod tests {
         assert!(refusal(cut, &f, &f).contains("does not know"));
         let copy = "1 copy_file_range(5</v/x>, NULL, 6</u/f>, NULL, 0, 0) = 0\n";
         assert!(refusal(copy, &f, &f).contains("does not know"));
+        let unplaced = "1 copy_file_range(5</v/x>, NULL, 6, NULL, 0, 0) = 0\n";
+        assert!(refusal(unplaced, &[], &[]).contains("cannot place"));
         let sent = "1 sendfile(6</u/f>, 5</v/x>, NULL, 0) = 0\n";
         assert!(refusal(sent, &f, &f).contains("does not know"));
         let spliced = "1 splice(5</v/x>, NULL, 6</u/f>, NULL, 0, 0) = 0\n";
