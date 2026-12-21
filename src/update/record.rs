@@ -621,16 +621,21 @@ impl Record {
         // request's deadline, naming that version, or none where it is the first its name holds;
         // and the duty's deadline hands the duty over ahead of it.
         let first_held = |name: &str| record.versions.iter().find(|v| v.holder == name);
+        // The version an answer counts under: the one it names, or the first its name held.
+        let effective = |answer: &Answer| {
+            let first = answer.name.as_deref().and_then(first_held);
+            answer.version.or(first.map(|v| v.version))
+        };
         let counts = |answer: &Answer| {
-            let named = |v: &Version| match answer.version {
-                Some(number) => number == v.version,
-                None => first_held(&v.holder) == Some(v),
+            let by = |v: &Version| {
+                answer.name.as_ref() == Some(&v.holder) && effective(answer) == Some(v.version)
             };
-            let by = |v: &&Version| answer.name.as_ref() == Some(&v.holder) && named(v);
-            answer.at.0 <= close && stood(&record.versions, answer.at.0).any(|v| by(&v))
+            answer.at.0 <= close && stood(&record.versions, answer.at.0).any(by)
         };
         let handed_at = record.versions.iter().find(|v| v.cause == "deadline");
-        let late = handed_at.zip(counted).is_some_and(|(v, a)| a.at.0 < v.at.0);
+        let late = handed_at
+            .zip(counted)
+            .is_some_and(|(v, a)| a.at.0 < v.at.0 || effective(a) < Some(v.version));
         let many = answers.iter().filter(|a| a.verdict == "counted").count() > 1;
         if many || late || counted.is_some_and(|answer| !counts(answer)) {
             let problem = "expected one counted answer at most, in the name of a version that \
@@ -718,10 +723,15 @@ impl Record {
         let follows = |(n, action): (usize, &Action)| {
             let start = action.started_at.0;
             let placed = match (n, action.kind, counted) {
-                (0, "apply", Some(answer)) => start == answer.at.0 && action.holder == answer.name,
+                (0, "apply", Some(answer)) => {
+                    start == answer.at.0
+                        && action.holder == answer.name
+                        && Some(action.version) == effective(answer)
+                }
                 (1, "verify", _) => {
                     actions[0].outcome == "completed"
                         && actions[0].ended_at == Some(action.started_at)
+                        && actions[0].version <= action.version
                 }
                 _ => false,
             };

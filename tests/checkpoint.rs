@@ -1826,6 +1826,78 @@ fn a_records_actions_are_held_to_the_counted_answer_and_to_each_other() {
     }
 }
 
+/// Group 1: where two versions stand at one moment, the counted answer, its application and the
+/// verification hold one line of versions (the panel round's C6). Two transfers at 2 s, to `kai`
+/// and back to the owner, beside the owner's answer that names version 1: an application under
+/// version 3 is refused at `actions`, as is a verification under version 1 behind an application
+/// under version 3 that the answer names; the application under version 1 and the verification
+/// under version 3, which a transfer during the application gives, read in. The owner's answer
+/// counted under version 1 at the moment of the deadline's handoff to version 2 is refused at
+/// `answers`. Rejects a read-in that takes each entry's version from the versions standing at
+/// its moment alone.
+#[test]
+fn an_answer_and_its_actions_hold_one_line_of_versions_where_two_stand_at_a_moment() {
+    let three = [
+        ("ada", "accepted", "00:00:00"),
+        ("kai", "transfer", "00:00:02"),
+        ("ada", "transfer", "00:00:02"),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(n, (holder, cause, at))| {
+        format!(
+            "    {{\n      \"version\": {},\n      \"holder\": \"{holder}\",\n      \
+             \"cause\": \"{cause}\",\n      \"at\": \"2026-01-01T{at}.000Z\"\n    }}",
+            n + 1
+        )
+    })
+    .collect::<Vec<_>>();
+    let three = format!("  \"versions\": [\n{}\n  ]", three.join(",\n"));
+    let acting =
+        |n: u64| format!("\"holder\": \"ada\",\n      \"version\": {n},\n      \"started_at\"");
+    // The verified duty under the three versions, its answer naming `answer`, its application
+    // under `apply` and its verification under `verify`.
+    let with = |apply: u64, verify: u64, answer: u64| {
+        let text = verified()
+            .replace(VERSIONS, &three)
+            .replace("\"authority_version\": 1", "\"authority_version\": 3");
+        let named = format!("\"name\": \"ada\",\n      \"version\": {answer},\n      \"at\"");
+        let text = edited(&text, "\"name\": \"ada\",\n      \"at\"", &named);
+        let text = edited(&text, &acting(1), "APPLY");
+        let text = edited(&text, &acting(1), "VERIFY");
+        text.replace("APPLY", &acting(apply))
+            .replace("VERIFY", &acting(verify))
+    };
+    let genuine = with(1, 3, 1);
+    let read = Record::read_in(&genuine).unwrap_or_else(|e| panic!("{e}\n{genuine}"));
+    assert_eq!(read.read_out(), genuine);
+    // The application's end and the verification's start moved into the transfers' moment, so
+    // that version 1 stands at the verification's start as well.
+    let early = with(3, 1, 3).replace("T00:00:03.000Z", "T00:00:02.000Z");
+    for text in [with(3, 3, 1), early] {
+        let refusal = Record::read_in(&text).expect_err(&text);
+        assert_eq!(refusal.field(), Some("actions"), "{refusal}\n{text}");
+    }
+    let answer = ADA_COUNTED
+        .replace("T00:00:02.000Z", "T00:00:20.000Z")
+        .replace("\"at\"", "\"version\": 1,\n      \"at\"");
+    let held = text(
+        "held",
+        "lin",
+        &[
+            list("open", &[REQUEST_TIMER, APPLY]),
+            list("instructions", &[ADA_LAID]),
+            answer,
+            list(
+                "actions",
+                &[&APPLY_OPEN.replace("T00:00:02.000Z", "T00:00:20.000Z")],
+            ),
+        ],
+    );
+    let refusal = Record::read_in(&held).expect_err(&held);
+    assert_eq!(refusal.field(), Some("answers"), "{refusal}\n{held}");
+}
+
 /// Group 1, the limit of the read-in: two kinds of text that no history of the transition
 /// function writes are read in today, since the read-out writes each back as read and the one
 /// comparison holds it to nothing; what holds a record against such an edit is the manifest's
