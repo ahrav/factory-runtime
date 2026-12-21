@@ -352,12 +352,21 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// `first_version` treats the first word of `text` starting with an ASCII digit, after one
-/// optional leading `v`, as the version, reading a word from behind its last `/`.
+/// optional leading `v`, as the version. It reads a word from behind its last `/` or `@`, and from
+/// behind its last `-` where what follows, a leading `v` aside, begins with a digit and holds a `.`.
 fn first_version(text: &str) -> Option<&str> {
+    fn unv(word: &str) -> &str {
+        word.strip_prefix('v').unwrap_or(word)
+    }
+    let digit = |word: &str| unv(word).starts_with(|c: char| c.is_ascii_digit());
     words(text)
-        .map(|word| word.rsplit('/').next().unwrap_or(word))
-        .map(|word| word.strip_prefix('v').unwrap_or(word))
-        .find(|word| word.starts_with(|c: char| c.is_ascii_digit()))
+        .map(|word| word.rsplit(['/', '@']).next().unwrap_or(word))
+        .map(|word| match word.rsplit_once('-') {
+            Some((_, tail)) if digit(tail) && tail.contains('.') => tail,
+            _ => word,
+        })
+        .map(unv)
+        .find(|word| digit(word))
 }
 
 /// `first_commit` reads the first run of 40 hex digits, in either case, between characters that
@@ -645,6 +654,7 @@ fn a_records_readers_find_its_private_paths_and_its_first_version_and_commit() {
         Some("0.2.0")
     );
     assert_eq!(first_version("v, the version"), None);
+    assert_eq!(first_version("Built for x86-64, v0.1.0"), Some("0.1.0"));
     // A record of the five headings, whose row names version 0.1.0 and the commit `row`.
     let row = "c".repeat(40);
     let record = |release: &str, run: &str, commands: &str| {
@@ -660,6 +670,15 @@ fn a_records_readers_find_its_private_paths_and_its_first_version_and_commit() {
     let upper = format!("{}, then {row}", "D".repeat(40));
     let faults = |text: &str| text_faults(text, "checks.md", "0.1.0", &row);
     assert_eq!(faults(&record("v0.1.0", &row, "")), Vec::<String>::new());
+    for line in [
+        "factory-runtime@0.2.0, after v0.1.0",
+        "factory-runtime-0.2.0, after v0.1.0",
+    ] {
+        let text = record(line, &row, "");
+        let later = text_faults(&text, "checks.md", "0.2.0", &row);
+        assert_eq!(later, Vec::<String>::new(), "{line:?} names 0.2.0 first");
+        assert_eq!(faults(&text).len(), 1, "{line:?} fails a record of 0.1.0");
+    }
     for text in [
         record("__v0.2.0__, after v0.1.0", &row, ""),
         record("v0.1.0", &format!("__{release}__, then {row}"), ""),
