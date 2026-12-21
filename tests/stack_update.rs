@@ -15,6 +15,9 @@
 mod common;
 mod support;
 
+#[path = "stack/driver.rs"]
+mod driver;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
