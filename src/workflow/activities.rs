@@ -114,7 +114,7 @@ impl Activities {
     ) -> Result<Reading, ActivityError> {
         let request = admit(file)?;
         let dir = stage_directory(&request, VERIFY)?;
-        run_verifier(&self.verify, &verifier_instruction(&request), &dir)
+        run_stage(&self.verify, &verifier_instruction(&request), &dir, reading)
     }
 
     /// Retries with the same `Reply` write the same result to the same path.
@@ -161,19 +161,20 @@ fn run_applier(
     }
 }
 
-/// `run_verifier` returns what the verifier's evidence states, and includes it in the
-/// application failure's details only when `failure.evidence_written` is true.
-fn run_verifier(
+/// `run_stage` returns what `read` makes of the evidence, and includes it in the application
+/// failure's details only when `failure.evidence_written` is true.
+fn run_stage<T: Serialize + Send + Sync + 'static>(
     command: &[String],
     instruction: &str,
     dir: &Path,
-) -> Result<Reading, ActivityError> {
+    read: impl Fn(PathBuf) -> T,
+) -> Result<T, ActivityError> {
     match run(command, instruction, dir) {
-        Ok(evidence) => Ok(reading(evidence)),
+        Ok(evidence) => Ok(read(evidence)),
         Err(RunError::Failed(failure)) => {
             let details = failure
                 .evidence_written
-                .then(|| reading(failure.evidence.clone()));
+                .then(|| read(failure.evidence.clone()));
             let message = RunError::Failed(failure).to_string();
             Err(ActivityError::application(
                 ApplicationFailure::builder(message)
