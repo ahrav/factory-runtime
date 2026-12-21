@@ -426,7 +426,9 @@ attempt that found none is tried no further, and the update fails at `assignment
 that takes its end. The resolution is tried in attempts of 5 seconds, 1 second apart, a working
 value: one that a lost worker held ends at its 5 seconds, and the engine's next attempt, 1 second
 behind it, goes to the next worker that polls. The tries end within one interval of the
-request's deadline: where the next attempt would start behind it, the engine tries no more.
+request's deadline: where the next attempt would start behind it, the engine tries no more, and
+inside that last interval the read-out can name `resolve` open while no attempt runs; the
+assignment then ends by the request's deadline at its moment.
 
 The holders file is one JSON object of `version` 0, read by the request's rules: the version
 first, and a missing, unknown or repeated field, or a value outside the rules, refused by the
