@@ -516,12 +516,14 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
             ),
             e => format!("no answer was delivered to request {id}: {e}"),
         })?;
+    let first = "the first version that it held";
+    let at = authority.map_or(first.into(), |n| format!("version {n}"));
     say(
         io::stdout(),
         &format!(
             "request {id}: the server took the answer of {name}; it counts where {name} is the \
-             duty's present holder and its assignment is open when a worker's task reads it, \
-             and the result's answered_by names whose answer counted"
+             duty's present holder at {at} and its assignment is open when a worker's task \
+             reads it, and the result's answered_by names whose answer counted"
         ),
     );
     Ok(ExitCode::SUCCESS)

@@ -598,8 +598,9 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     // names the namespace and how the update stands, where the library names its type for an
     // update.
     let took = "request dashboard-update-1: the server took the answer of ada; it counts where \
-                ada is the duty's present holder and its assignment is open when a worker's task \
-                reads it, and the result's answered_by names whose answer counted\n";
+                ada is the duty's present holder at the first version that it held and its \
+                assignment is open when a worker's task reads it, and the result's answered_by \
+                names whose answer counted\n";
     assert_eq!(case.out("answer-ada"), took);
     let ended = format!(
         "factory-runtime: no answer was delivered to request {id}: the namespace {} holds no \
