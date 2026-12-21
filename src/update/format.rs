@@ -7,7 +7,8 @@ use std::collections::btree_map::{BTreeMap, Entry};
 use std::path::{Path, PathBuf};
 use std::{error, fmt, io};
 
-/// The one version of both formats. The value 0 marks them as unstable until the first release.
+/// The one version of both formats. The value 0 names what a release states in
+/// `docs/contract/v0.md`, and it promises nothing from one release to the next.
 pub(crate) const VERSION: u64 = 0;
 
 /// Why a request or result file was refused, or could not be read or written.

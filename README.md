@@ -1,8 +1,9 @@
 # factory-runtime
 
 factory-runtime is a portable runtime for a software factory. It provides the orchestration, scaling
-and durability that the factory's work runs on. The project is under construction: it has published 0
-releases, and its crate holds the parts of the runtime built so far.
+and durability that the factory's work runs on. The project is under construction: its crate holds
+the parts of the runtime built so far, and each release is recorded in
+[docs/RELEASING.md](docs/RELEASING.md) and under [release/notes/](release/notes/).
 
 ## First outcome
 
@@ -155,6 +156,17 @@ characters `A-Z a-z 0-9 / . _ + -`. Two variables move what it uses:
   own outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
 
 The platforms: Linux on arm64 or amd64.
+
+## Releases
+
+The package's version, `0.1.0`, names the release `v0.1.0`, whose tag a maintainer makes behind
+its landing and whose notes stand in [release/notes/v0.1.0.md](release/notes/v0.1.0.md);
+[docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked. The request and
+result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
+promises nothing from one release to the next, so a party pins a release. The pinned stack and
+its licenses stand in [docs/VERSIONS.md](docs/VERSIONS.md); the code is under the MIT License, in
+[LICENSE](LICENSE). "First outcome", "Checks" and "Public text" state what the tree holds today;
+"What the runtime owns", "What the factory owns" and "Design" state an aim the tree holds in part.
 
 ## Public text
 
