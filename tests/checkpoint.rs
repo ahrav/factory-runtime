@@ -1266,20 +1266,21 @@ async fn a_staging_directory_that_does_not_go_is_named_in_the_line() {
     assert_eq!(refusal, Err(line));
 }
 
-/// The source file's 0o600 mode keeps the checkpoint copy private to its owner.
+/// A copy takes its file's 0740, which no umask gives a new file of 0666: rejects a copy created
+/// at the umask, under any umask (second round, C3).
 #[tokio::test]
-async fn a_copy_of_an_owner_only_file_is_owner_only() {
+async fn a_copy_takes_its_file_s_access_bits() {
     use std::os::unix::fs::PermissionsExt;
     let work = TempDir::new();
     let text = lay(&work, &awaiting(), &[ADA_MD]);
     let file = work.path().join("assignments/ada/form-1.md");
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("narrow the file");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o740)).expect("set the bits");
     let to = work.path().join("checkpoint");
     let staging = checkpoint::staging(&to).expect("a name");
     let exported = run_export(&work, &staging, vec![text.clone(), text], None).await;
     assert_eq!(exported, Ok(()));
     let copy = fs::metadata(to.join("files/1-form-1.md")).expect("the copy");
-    assert_eq!(copy.permissions().mode() & 0o777, 0o600);
+    assert_eq!(copy.permissions().mode() & 0o777, 0o740);
 }
 /// `text` with its first `from` made `to`; the text holds `from`, so the edit is no empty one.
 fn edited(text: &str, from: &str, to: &str) -> String {

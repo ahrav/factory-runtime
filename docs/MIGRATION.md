@@ -217,8 +217,8 @@ export with `<dir>` named, and the entry stays as it was (in `src/checkpoint.rs`
 `the_rename_replaces_no_empty_directory`); where the file system refuses the rename's flag, the
 export ends with that error named and renames nothing (no case shows it). Each copy takes its file's
 access bits and, where the caller may give it, its group, by the function `record --out` gives its
-file by; a group it cannot give has no more access than others, so the copy of an owner-only file
-stays owner-only (`a_copy_of_an_owner_only_file_is_owner_only`; in `src/checkpoint.rs`,
+file by; a group it cannot give has no more access than others, so a copy is open to no more
+than its file is (`a_copy_takes_its_file_s_access_bits`; in `src/checkpoint.rs`,
 `a_copy_gives_another_group_no_more_than_others`, by hand, since no run here makes a directory of a
 second group); `record.json`
 and the manifest take the caller's umask, as a new file of `record --out` does (no case shows
