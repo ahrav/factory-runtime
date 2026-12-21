@@ -224,8 +224,8 @@ export ends with that error named and renames nothing (no case shows it). The ca
 export, need a file system that takes a rename which replaces nothing; on one that does not, the
 export ends at status 1 with its error, as `Invalid argument (os error 22)`. Each copy takes its file's
 access bits and, where the caller may give it, its group, by the function `record --out` gives its
-file by; a group it cannot give has no more access than others, so a copy is open to no more
-than its file is (`a_copy_takes_its_file_s_access_bits`; in `src/checkpoint.rs`,
+file by; a group it cannot give has no more access than others, and the users of the file's own
+group are others to the copy then; no ACL is carried (`a_copy_takes_its_file_s_access_bits`; in `src/checkpoint.rs`,
 `a_copy_gives_another_group_no_more_than_others`, by hand, since no run here makes a directory of a
 second group). On a file system that keeps no access bits, the mount's mask decides a copy's bits
 where it takes the change, and the export reads no bits back; where it refuses the change, the
