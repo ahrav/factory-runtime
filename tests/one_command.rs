@@ -80,6 +80,9 @@ case "$name $*" in
     echo "handed $FACTORY_RUNTIME_SERVER_PID $FACTORY_RUNTIME_CLUSTER $TMPDIR, where the server" \
         "is $(cat "$STAND_IN_WORLD/server.pid")" >>"$STAND_IN_WORLD/calls"
     : >"$TMPDIR/a-file-of-the-command"
+    # In the case mount it leaves a file system mounted below that directory, with a file in it.
+    [ "$STAND_IN_CASE" != mount ] ||
+        { mkdir "$TMPDIR/m" && mount -t tmpfs t "$TMPDIR/m" && : >"$TMPDIR/m/f"; }
     on_the_stack
     ;;
 "temporal-server "*)
@@ -294,7 +297,8 @@ impl World {
     fn start(&self, case: &str, trace: bool, given: &[&str]) -> Child {
         let output = File::create(self.dir.join("output")).expect("the output's file");
         let path = std::env::var("PATH").expect("a PATH");
-        let mut command = Command::new("bash");
+        let mut command = Command::new(if case == "mount" { "unshare" } else { "bash" });
+        command.args(IN_A_NAMESPACE.iter().filter(|_| case == "mount"));
         if trace {
             command.arg("-x");
         }
@@ -683,4 +687,29 @@ fn behind_a_command_given_the_script_ends_with_the_first_failure_of_command_serv
             left_nothing(case, &run, 1);
         }
     }
+}
+
+/// The script in a user namespace with a mount namespace of its own, where a shell behind it says
+/// whether the file under the case's mount stands, and unmounts it ahead of the namespace's end.
+#[rustfmt::skip]
+const IN_A_NAMESPACE: [&str; 7] = ["--user", "--map-root-user", "--mount", "bash", "-c", r#"
+bash "$@"; status=$? mount=$(echo "$TMPDIR"/*/m)
+[ ! -f "$mount/f" ] || echo "the file under the mount stands"
+umount "$mount"; exit $status"#, "bash"];
+
+/// Where the command given leaves a file system mounted below the scratch directory, the
+/// teardown removes nothing of the directory, names it, and ends the script at 1, and the file
+/// under the mount stands behind it; passed over where the host refuses the namespace. Rejects a
+/// teardown that removes the directory across the mount, deleting the file.
+#[test]
+fn a_scratch_directory_with_a_mount_below_it_is_left_and_named() {
+    let run = run_given("mount");
+    if run.output.starts_with("unshare: ") {
+        return eprintln!("passed over, the host refuses it: {}", run.output);
+    }
+    assert_eq!(run.status.code(), Some(1), "{}", run.output);
+    let named = "was not removed, since a file system is mounted at it or below it";
+    assert!(last_line(&run).ends_with(named), "{}", run.output);
+    let stands = run.output.contains("the file under the mount stands");
+    assert!(stands, "{}", run.output);
 }

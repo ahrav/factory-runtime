@@ -38,18 +38,18 @@ const POLL: Duration = Duration::from_millis(10);
 /// How long a script that outlived its worker has to end behind its kill.
 const STOP: Duration = Duration::from_secs(5);
 
-/// Why a script of the run outlived it and was not stopped, where one was: a fault of the run.
+/// Why a script of the run outlived it unstopped, or its work directory stays: a fault of it.
 static SURVIVOR: OnceLock<String> = OnceLock::new();
 
 pub fn survivor() -> Option<String> {
     SURVIVOR.get().cloned()
 }
 
-/// A directory of the run's own, removed with what it holds when dropped.
-struct Workdir(PathBuf);
+/// A directory of the run's own, removed with what it holds when dropped, unless a mount is in it.
+pub struct Workdir(pub PathBuf);
 
 impl Workdir {
-    fn new(name: &str) -> Result<Workdir, Fault> {
+    pub fn new(name: &str) -> Result<Workdir, Fault> {
         let fault = |e: std::io::Error| Fault(format!("no work directory {name}: {e}"));
         let path = std::path::absolute(std::env::temp_dir())
             .map_err(fault)?
@@ -61,8 +61,31 @@ impl Workdir {
 
 impl Drop for Workdir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let why = match mounted(&self.0) {
+            Ok(false) => return drop(fs::remove_dir_all(&self.0)),
+            Ok(true) => "a file system is mounted at it or below it".to_owned(),
+            Err(e) => format!("its mounts do not read: {e}"),
+        };
+        let why = format!("the work directory {} stays, since {why}", self.0.display());
+        let held = SURVIVOR.set(why);
+        held.unwrap_or_else(|why| eprintln!("workload: {why}"));
     }
+}
+
+/// Whether the kernel's list of this process's mounts, as it stands when read, names a mount
+/// point at `path` or below it. The list writes a blank, a tab, a line's end and a backslash as
+/// a backslash and three octal digits, and other bytes as they are, so one not UTF-8 errs.
+fn mounted(path: &Path) -> std::io::Result<bool> {
+    let mut root = String::new();
+    for c in fs::canonicalize(path)?.to_string_lossy().chars() {
+        match c {
+            ' ' | '\t' | '\n' | '\\' => root += &format!("\\{:03o}", c as u32),
+            c => root.push(c),
+        }
+    }
+    let list = fs::read_to_string("/proc/self/mountinfo")?;
+    let mut points = list.lines().filter_map(|line| line.split(' ').nth(4));
+    Ok(points.any(|point| point == root || point.starts_with(&format!("{root}/"))))
 }
 
 /// A worker process and the scripts it had started when it was killed. Dropping it ends the

@@ -87,6 +87,15 @@ postmaster_running() {
         [ "$(readlink "/proc/$pid/cwd" 2>/dev/null)" = "$cluster" ]
 }
 
+# unmounted holds where the kernel's list of this process's mounts reads and names no mount point
+# at the directory $1 or below it. It reads the mounts once, so it covers those that stand.
+unmounted() {
+    local root
+    root=$(cd -P -- "$1" && pwd) || return 1
+    awk -v root="$root" '$5 == root || index($5, root "/") == 1 { found = 1 } END { exit found }' \
+        /proc/self/mountinfo
+}
+
 cleanup() {
     [ -z "$job" ] || stop "$job" "-$job"
     [ -z "$server_pid" ] || stop "$server_pid" "$server_pid"
@@ -105,7 +114,12 @@ cleanup() {
         fi
     fi
     rm -f -- "$partial" || removed=$partial
-    rm -rf -- "$scratch" || removed="${removed:+$removed and }$scratch"
+    if [ -n "$scratch" ] && ! unmounted "$scratch"; then
+        echo "check.sh: $scratch was not removed, since a file system is mounted at it or below it" >&2
+        [ "$status" -ne 0 ] || status=1
+    else
+        rm -rf --one-file-system -- "$scratch" || removed="${removed:+$removed and }$scratch"
+    fi
     if [ -n "$removed" ]; then
         echo "check.sh: $removed was not removed" >&2
         [ "$status" -ne 0 ] || status=1

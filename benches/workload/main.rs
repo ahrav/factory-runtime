@@ -216,6 +216,9 @@ fn run(options: &Options) -> ExitCode {
         }
         Err(fault) => {
             eprintln!("workload: {fault}");
+            if let Some(why) = drive::survivor().filter(|why| *why != fault.0) {
+                eprintln!("workload: {why}");
+            }
             ExitCode::FAILURE
         }
     }

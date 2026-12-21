@@ -1209,3 +1209,39 @@ async fn five_updates_at_once_complete_with_their_lines_once() {
     assert_eq!(left, [0u32; 0], "processes of the run run on");
     assert!(!dir.exists(), "the run's directory stands");
 }
+
+/// Where a file system stands mounted below the run's work directory, its drop leaves the file
+/// under the mount and names a fault of the run. It runs in a user namespace with a mount
+/// namespace of its own, passed over where the host refuses one. Rejects a removal across it.
+#[test]
+fn a_work_directory_with_a_mount_below_it_stays_and_is_a_fault_of_the_run() {
+    use std::process::Command;
+    let Ok(name) = std::env::var("FACTORY_RUNTIME_MOUNTED_WORKDIR") else {
+        let name = format!("factory-runtime-mount-{}", std::process::id());
+        let exe = std::env::current_exe().expect("this binary");
+        let test = "a_work_directory_with_a_mount_below_it_stays_and_is_a_fault_of_the_run";
+        let mut itself = Command::new("unshare");
+        itself.args(["--user", "--map-root-user", "--mount"]);
+        itself.arg(exe).args(["--exact", test]);
+        itself.env("FACTORY_RUNTIME_MOUNTED_WORKDIR", &name);
+        let ran = itself.output().expect("unshare");
+        let _ = fs::remove_dir_all(std::env::temp_dir().join(name));
+        let said = String::from_utf8_lossy(&ran.stderr);
+        if said.starts_with("unshare: ") {
+            return eprintln!("passed over, the host refuses it: {said}");
+        }
+        let out = String::from_utf8_lossy(&ran.stdout);
+        return assert!(ran.status.success(), "{out}{said}");
+    };
+    let work = drive::Workdir::new(&name).expect("a work directory");
+    let mounted = work.0.join("mounted");
+    fs::create_dir(&mounted).expect("the mount point");
+    let mut mount = Command::new("mount");
+    let mount = mount.args(["-t", "tmpfs", "t"]).arg(&mounted).status();
+    assert!(mount.expect("mount runs").success(), "the mount");
+    fs::write(mounted.join("a-file"), "").expect("a file under the mount");
+    drop(work);
+    assert!(mounted.join("a-file").exists(), "it was removed");
+    let fault = drive::survivor().unwrap_or_default();
+    assert!(fault.contains("stays, since a file system"), "{fault:?}");
+}
