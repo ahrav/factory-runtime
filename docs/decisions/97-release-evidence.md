@@ -15,9 +15,11 @@ tag's commit, and until that tag stands no record of it does.
 
 **Reason:** a reader with the tree alone finds which commit ran, on which
 platform, with which statuses and counts, and runs the same command again; a
-file can state a run at the commit below its own and never at its own; a check
-of the paths and of the table keeps a record from naming another tree or a
-private path, and keeps the document from naming a record that left.
+file can state a run at the commit below its own and never at its own; the
+check holds each row's version and commit under its record's headings, each
+file of a directory of records to a row, the private paths, and the records
+that the document names to the rows. The tie of a record's commit to the tag
+is the reader's `rev-parse` line and the second party's run.
 
 **What would change it:** a factory's check that reads the records from the
 runtime's table, which would ask the table for a time of a check or a pass or

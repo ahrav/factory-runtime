@@ -163,8 +163,8 @@ tag and no release.
 
    It ends at status 0 and prints paths under `release/evidence/v<version>/` alone; where it does
    not, no tag stands, and the records are written again by step 6 of the cut.
-2. **The tag.** The annotated tag at the commit that the passed record names, made only where the
-   id names that commit, and pushed only where it was made:
+2. **The tag.** The annotated tag at the commit that the clean checkout's record that passed
+   names, made only where the id names that commit, and pushed only where it was made:
 
        test "$(git remote get-url origin)" = https://github.com/ahrav/factory-runtime &&
            test "$(git rev-parse --verify '<commit>^{commit}')" = <record> &&
@@ -172,8 +172,8 @@ tag and no release.
            git push origin refs/tags/v<version>
 
    where `<commit>` is the commit the maintainer types and `<record>` the full commit id that the
-   passed record names, copied from it. The comparison comes first, so a run whose `<commit>`
-   names no commit or another than the record's leaves no local tag;
+   clean checkout's record that passed names, copied from it. The comparison comes first, so a
+   run whose `<commit>` names no commit or another than the record's leaves no local tag;
    where `git tag -a` refuses, as it does where a tag of that name stands already, nothing is
    pushed. A local tag that was never pushed is removed with `git tag -d v<version>` ahead of a
    retry, and "never moved" binds the pushed tag. The first `test` holds `origin` to the release's
@@ -228,8 +228,11 @@ tag and no release.
 
       git diff --name-only <the commit the records name> 'v<version>^{commit}'
 
-  The tag of v0.1.0 holds no records: its records are written behind the tag, on `main`, and
-  name the tag's commit; `docs/ADOPTION.md` gives each kind's record or says that none stands yet.
+  The tag of v0.1.0 holds no records: its records are written behind the tag, on `main`. The
+  records of local checks and of recovery name the tag's commit; a record whose command the
+  release's tree does not hold names the later commit of `main` it ran at and says that this is
+  not the release's commit. `docs/ADOPTION.md` gives each kind's record or says that none stands
+  yet.
 
 - A tag is made once and never moved. A release that needs a change is a new release, with its
   own number, notes and tag.
