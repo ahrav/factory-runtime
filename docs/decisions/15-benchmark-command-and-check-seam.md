@@ -2,8 +2,9 @@
 
 **Decision:** the one benchmark of the project is `./bench.sh`, defined in
 `docs/PERFORMANCE.md`. It hands `cargo bench --locked --bench workload` with
-its arguments to `./check.sh`, which, given arguments, runs them as one
-command on the stack it started, in place of the ignored tests, with
+its arguments to `./check.sh`, which, given arguments whose first word is not
+`stack`, runs them as one command on the stack it started, in place of the
+ignored tests, with
 `TEMPORAL_ADDRESS`, `FACTORY_RUNTIME_SERVER_PID` (the server's process id) and
 `FACTORY_RUNTIME_CLUSTER` (the cluster's directory), and with the scratch
 directory as its `TMPDIR`, so the teardown removes the command's files also
