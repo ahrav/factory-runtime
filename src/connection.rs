@@ -110,10 +110,11 @@ impl Target {
     /// Connects a client to the address, bound to the namespace. The connection is plain, with no
     /// TLS, and to the one address given, with no balancing over the addresses its host resolves
     /// to. The 10 seconds of `CONNECT_TIMEOUT` bound the TCP connection alone, behind the name's
-    /// resolution; the SDK's default deadline of 30 seconds bounds the client's first call, so a
-    /// server that takes the connection and does not answer ends the future with
-    /// [`Error::Connect`]. The caller polls the future under a Tokio runtime, as the SDK's client
-    /// requires.
+    /// resolution; the SDK's default deadline of 30 seconds bounds the client's first call until
+    /// the server's answer begins, so a server that takes the connection and does not answer ends
+    /// the future with [`Error::Connect`], and one that begins its answer and stalls its body
+    /// holds the future. The caller polls the future under a Tokio runtime with its I/O and time
+    /// drivers enabled, as the SDK's client requires.
     pub async fn connect(&self) -> Result<Client, Error> {
         let options = ClientOptions::new(self.namespace.clone()).build();
         Client::connect(self.connection_options()?, options)
