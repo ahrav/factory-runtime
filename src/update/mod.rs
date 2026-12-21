@@ -25,6 +25,6 @@ pub use instruction::{
 pub use request::{Request, RequestFile};
 pub(crate) use request::{APPLY, INSTALL, VERIFY};
 pub(crate) use result::{publish_once, replace};
-pub use result::{Outcome, Stage, UpdateResult};
+pub use result::{Effect, Outcome, Stage, UpdateResult};
 pub(crate) use runner::{attempts, Attempt};
 pub use runner::{run, Failure, RunError};

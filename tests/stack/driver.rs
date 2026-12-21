@@ -7,6 +7,21 @@
 
 use super::*;
 
+/// The update's history as the server holds it.
+pub(super) async fn history(case: &Case, id: &str) -> Vec<HistoryEvent> {
+    case.client
+        .get_workflow_handle::<DashboardUpdate>(id)
+        .fetch_history(WorkflowFetchHistoryOptions::default())
+        .into_events()
+        .await
+        .expect("read the workflow's history")
+}
+
+pub(super) fn count(events: &[HistoryEvent], kind: EventType) -> usize {
+    let of_kind = |event: &&HistoryEvent| event.event_type() == kind;
+    events.iter().filter(of_kind).count()
+}
+
 /// The options of each start of `activity` in the history, as the engine recorded them.
 #[derive(Debug)]
 pub(super) struct Start {
@@ -111,17 +126,16 @@ fn answer_and_timer_in_one_task(events: &[HistoryEvent]) -> bool {
 /// the update completes in the owner's name, with the owner's instruction laid in that first
 /// task; the record names two timers and four activities on the way, and the history starts each
 /// once, under deadlines that leave each attempt its time, the duty's of 70 seconds and the
-/// request's of 120: 70 seconds an attempt of the application and of the verification, 60 of
-/// the laying and of the reply; no count of attempts and one spacing, 1 second doubling to 30,
-/// for every one; the laying's tries bound to the duty's deadline, the application's and the
-/// verification's to the request's, counted from the task that starts each, and none for the
-/// reply. Rejects a driver that keeps the first or the last answer of a task, one whose signal
-/// hands its answer to the record ahead of the record's first actions, which lays no
-/// instruction, one that starts a named action again in a later step, one that cancels the
-/// duty's timer in the task that started it, which leaves one timer in the history, an activity
-/// started under a count of attempts, a bound counted from another moment than the record's,
-/// and a laying whose attempt asks for another time than 60 seconds, which a duty's deadline of
-/// 20 seconds cut to itself and hid.
+/// request's of 120: 60 seconds an attempt; one engine attempt of the application and of the
+/// read, whose attempts the record counts; no count of attempts and one spacing, 1 second
+/// doubling to 30, for the laying and the reply, the laying's tries bound to the duty's deadline,
+/// counted from the task that starts it, and none for the reply. Rejects a driver that keeps the
+/// first or the last answer of a task, one whose signal hands its answer to the record ahead of
+/// the record's first actions, which lays no instruction, one that starts a named action again in
+/// a later step, one that cancels the duty's timer in the task that started it, which leaves one
+/// timer in the history, an activity started under another bound or count of attempts, a bound
+/// counted from another moment than the record's, and a laying whose attempt asks for another
+/// time than 60 seconds, which a duty's deadline of 20 seconds cut to itself and hid.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn the_owners_answer_among_three_in_the_first_task_counts_and_each_action_starts_once() {
@@ -161,41 +175,42 @@ async fn the_owners_answer_among_three_in_the_first_task_counts_and_each_action_
     );
     let accepted = case.accepted(id, until).await;
     let since = |at: SystemTime| at.duration_since(SystemTime::UNIX_EPOCH).expect("a time");
-    let (duty_due, request_due) = (since(accepted + duty), since(accepted + deadline));
+    let duty_due = since(accepted + duty);
     let spacing = (
         Some(Duration::from_secs(1)),
         2.0,
         Some(Duration::from_secs(30)),
     );
-    let once = [
+    let attempt = Some(Duration::from_secs(60));
+    let writes = [
         (
             ActivityDefinition::name(&Activities::assign),
-            60,
             Some(duty_due),
         ),
-        (
-            ActivityDefinition::name(&Activities::apply),
-            70,
-            Some(request_due),
-        ),
-        (
-            ActivityDefinition::name(&Activities::verify),
-            70,
-            Some(request_due),
-        ),
-        (ActivityDefinition::name(&Activities::reply), 60, None),
+        (ActivityDefinition::name(&Activities::reply), None),
     ];
-    for (activity, attempt, due) in once {
+    for (activity, due) in writes {
         let started = starts(&events, activity);
         let [start] = started.as_slice() else {
             panic!("{activity} did not start once: {started:?}");
         };
         let options = (start.attempt, start.attempts, start.spacing);
         // Each bound is longer than its attempt, so the engine cuts no attempt's timeout to it.
-        let attempt = Some(Duration::from_secs(attempt));
         assert_eq!(options, (attempt, 0, spacing), "{activity}: {start:?}");
         let ends = start.bound.map(|bound| start.task_at + bound);
         assert_eq!(ends, due, "{activity}: {start:?}");
+    }
+    for activity in [
+        ActivityDefinition::name(&Activities::apply),
+        ActivityDefinition::name(&Activities::verify),
+    ] {
+        let started = starts(&events, activity);
+        let options: Vec<_> = started.iter().map(|s| (s.attempt, s.attempts)).collect();
+        assert_eq!(
+            options,
+            [(attempt, 1)],
+            "{activity} did not start once under its options"
+        );
     }
 }
 

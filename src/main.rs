@@ -12,7 +12,9 @@ use std::time::Duration;
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::update::{FormatError, Holders, Outcome, Request, UpdateResult};
-use factory_runtime::workflow::{Activities, DashboardUpdate, Transfer, Transferred, TASK_QUEUE};
+use factory_runtime::workflow::{
+    Activities, DashboardUpdate, Transfer, Transferred, HEARTBEAT_INTERVAL, TASK_QUEUE,
+};
 use temporalio_client::errors::{
     WorkflowGetResultError, WorkflowQueryError, WorkflowStartError, WorkflowUpdateError,
 };
@@ -42,21 +44,25 @@ const USAGE: &str = "usage:
   factory-runtime transfer --request <id> --to <name> --expect <n>
   factory-runtime record --request <id> --out <file>
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names. Each
-command of the worker is split into words at blank space and started with no shell. The applier
-starts at most once for each application, and is run again for an install of a version until
-the target stores or refuses it; the verifier is run again where it wrote no evidence, and
-up to 3 times where it judged no. Each run takes up to 60 seconds: the worker kills the process
-group of a run that reaches them. A write that the file system refuses is tried again until the
-deadline that bounds it, the reply's with no bound. On SIGTERM or SIGINT the worker takes no new
-task, waits for its running activities and ends at status 0. `request` waits for the update's
-end up to the request's deadline and 12 seconds more: it ends at 0 where the result reads
-completed, at 1 where it reads failed or no result of the request stands, and at 3 where the
-end was not seen inside its wait or the server gave no word of it to the wait; the update goes on behind it. A
-later `request` of the same file starts nothing and says how the update stands. `transfer`
-ends at 0 where the record took the next version and its holder, at 1 where the update refused
-it, and at 3 with no connection or no outcome in 15 seconds. `record` writes the update's record as a
-worker returns it, and waits up to 15 seconds for one. The worker reads the holders file once,
-at its start, and resolves from it the address of a request that names no owner and successor.";
+command of the worker is split into words at blank space and started with no shell. Each run of
+the applier or the verifier is one attempt of up to 60 seconds with a heartbeat each second and
+a heartbeat timeout of 3 seconds, and the update counts up to 3 runs of each under an authority
+version; the worker kills the process group of a run that reaches its 60 seconds. Behind an
+application that failed or whose end the update did not see, the verifier reads the target once
+any install that is due has run and ahead of any further application, which runs only behind a
+read that found the change absent, and not at all behind an application of unknown end that no
+install fenced. A laying of an instruction, a resolution of an address or a reply that fails for
+a while, as where the file system refuses its write, is tried again until the deadline that
+bounds it, the reply's with no bound. On SIGTERM or SIGINT the worker takes no new task, waits for its
+running activities and ends at status 0. `request` waits for the update's end up to the request's
+deadline and 12 seconds more: it ends at 0 where the result reads completed, at 1 where it reads
+failed or no result of the request stands, and at 3 where the end was not seen inside its wait or
+the server gave no word of it to the wait; the update goes on behind it. A later `request` of the
+same file starts nothing and says how the update stands. `transfer` ends at 0 where the record
+took the next version and its holder, at 1 where the update refused it, and at 3 with no
+connection or no outcome in 15 seconds. `record` writes the update's record as a worker returns
+it, and waits up to 15 seconds for one. The worker reads the holders file once, at its start, and
+resolves from it the address of a request that names no owner and successor.";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -128,6 +134,8 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         .register_workflow::<DashboardUpdate>()
         .map_err(|e| format!("the workflow did not register: {e}"))?
         .register_activities(Activities::new(apply, verify, holders))
+        // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
+        .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
         // A named build id: without one the SDK checksums the whole executable at each start.
         .deployment_options(WorkerDeploymentOptions::from_build_id(
             env!("CARGO_PKG_VERSION").to_owned(),
@@ -331,7 +339,11 @@ impl Standing {
         match self {
             Standing::Own(result) => match result.outcome {
                 Outcome::Completed => format!("completed; result {path}"),
-                Outcome::Failed(stage) => format!("failed at {}; result {path}", stage.name()),
+                Outcome::Failed(stage) => {
+                    let effect = result.effect.map(|e| format!(", effect {}", e.name()));
+                    let effect = effect.unwrap_or_default();
+                    format!("failed at {}{effect}; result {path}", stage.name())
+                }
             },
             Standing::Other(other) => {
                 format!("ended with no result of its own: {path} is the result of request {other}")

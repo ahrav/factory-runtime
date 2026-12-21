@@ -947,11 +947,11 @@ exec sh \"$(dirname \"$0\")/apply.sh\" \"$@\"
 /// application, no worker takes workflow tasks while it runs, and a transfer to `kai` that
 /// expects version 1 reaches the update ahead of its end. The next workflow worker takes both in
 /// one task: the transfer ends at 0 with version 2 and reads ahead of the end (the parent's D4
-/// and D5, as issue #29 has them), so the application's entry stays `unknown` and its end counts
-/// for nothing; `kai`'s instruction stands behind the install, `kai`'s answer under version 2
-/// opens the second application, which finds the change at the target, and the update completes
-/// in `kai`'s name with the change once. Rejects a late completion that is counted, and a second
-/// application that changes the target again.
+/// and D5), so the application's entry stays `unknown` and its end counts for nothing; behind
+/// the install's return the target is read ahead of any application under version 2 (E1), the
+/// read finds the change, and the update completes in the owner's name with the change once and
+/// no second application. Rejects a late completion that is counted, and a second application
+/// behind one of unknown end with no read.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_transfer_in_one_task_with_the_applications_end_applies_once() {
@@ -981,9 +981,6 @@ async fn a_transfer_in_one_task_with_the_applications_end_applies_once() {
         case.said("kai")
     );
     assert!(case.said("kai").contains("version 2, held by kai"));
-    let instruction = case.instruction(id, "kai", until).await;
-    assert!(instruction.contains("- authority: 2\n"), "{instruction}");
-    case.answer_as(id, "kai", 2, until).await;
     let status = request.wait(until).await;
 
     assert!(status.success(), "request ended with {status}");
@@ -1006,7 +1003,7 @@ async fn a_transfer_in_one_task_with_the_applications_end_applies_once() {
     );
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
     let result = case.result(id);
-    assert_eq!(result.answered_by.as_deref(), Some("kai"));
+    assert_eq!(result.answered_by.as_deref(), Some("ada"));
     let out = read_out(&case, id, |out| out["state"] == "closed", until).await;
     let taken = owned(&[(1, "ada", "accepted"), (2, "kai", "transfer")]);
     assert_eq!(versions(&out), taken);
@@ -1014,15 +1011,9 @@ async fn a_transfer_in_one_task_with_the_applications_end_applies_once() {
         let actions = out["actions"].as_array().expect("the actions");
         actions.iter().map(|action| action[key].clone()).collect()
     };
-    assert_eq!(
-        field("kind"),
-        ["apply", "install", "apply", "verify"],
-        "{out}"
-    );
-    assert_eq!(
-        field("outcome"),
-        ["unknown", "completed", "completed", "completed"]
-    );
+    assert_eq!(field("kind"), ["apply", "install", "verify"], "{out}");
+    assert_eq!(field("outcome"), ["unknown", "completed", "completed"]);
+    assert_eq!(field("found")[2], "present", "{out}");
 }
 
 /// The message a case sends in the task of the owner's laying's end.

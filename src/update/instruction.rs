@@ -55,7 +55,20 @@ pub fn verifier_instruction(request: &Request) -> String {
         request,
         "# Verify the change\n\nRead the dashboard target yourself and check that it holds the \
          change once. Write as evidence the line you read, and end above status 0 where the \
-         check fails.",
+         check fails. State in the evidence the target's revision as a list item that begins \
+         `- revision: `, only where your read gave one, and whether the target holds the change \
+         as a list item: `- found: present` where the check passes, or `- found: absent` only \
+         where a complete read of the target finds no line that ends with `(request <id>)`, the \
+         request's id in it; for every other reading state no finding, and end above status 0. \
+         Behind an application that ended `failed` or `unknown`, and in the update's close, a \
+         read states the change present only where it passes with `present`, and \
+         absent only where it fails with `absent`; any other such read is inconclusive, and a \
+         read behind a completed application passes on its status alone. Write each line you \
+         copy from the target behind `> `: a line of the evidence that begins `- revision: ` or \
+         `- found: ` is read as that item, and the \
+         first line that begins with each item's name counts, up to 256 bytes with the name and \
+         the line's end; a first line longer than that states nothing, and no later line takes \
+         its place.",
     )
 }
 

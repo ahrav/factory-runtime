@@ -10,6 +10,7 @@
 //!
 //! A case whose mode binds nothing, as for root, is passed over.
 
+use super::driver::{count, history};
 use super::record::read_out;
 use super::*;
 

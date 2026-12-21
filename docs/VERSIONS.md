@@ -18,6 +18,11 @@ The sums are those that the release's `checksums.txt` names. `./check.sh` ran on
 archive, and holds it to its sum on every run; the Linux amd64 archive rests on its sum alone,
 with no run on that platform.
 
+The build also takes the host's C compiler, assembler and linker, for the crate `aws-lc-sys`
+that the SDK's client brings; no pin holds them. An outside reader measured on Linux arm64 that
+GCC 11.5.0 and GCC 14.2.1 gave one build two sums, so a stated sum of the binary holds for the
+record's Rust toolchain and C compiler together.
+
 ## The PostgreSQL major
 
 The major is 17. Temporal's self-hosted guide, on the page of the PostgreSQL visibility store

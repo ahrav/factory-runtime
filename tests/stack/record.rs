@@ -349,18 +349,19 @@ printf '# Application\\n\\nLeft the target.\\n' >\"$2\"
 ! grep -q '^- request: failed-apply$' \"$1\"
 ";
 
-/// Two failed ends and two reads with no record, on one worker. A verification that fails at its
-/// third judged no: the record behind the result holds the result as the file holds it, and on the
-/// verification's entry the last judged run's evidence, which stands, and the revision that
-/// evidence states, the dashboard's SHA-256, which is `target_revision`; the failure carries
-/// that revision with `absent`. An application that fails behind its evidence: its one entry
-/// holds that evidence, and the result names none; `record` at that result ends at status 1
-/// with its bytes left, where the request's file on disk names another result. Then `record` for
-/// an id the server does not know, and for an update that refused its request's file, ends
-/// above status 0 and leaves the directory as it stood. Rejects a failure that travels with no
-/// evidence, no revision or no finding, a record's result that is not the file's, a guard that
-/// reads the request's file again, and a read with no record that ends at status 0 or lays a
-/// file.
+/// Two failed ends and two reads with no record, on one worker. A verification that fails to its
+/// attempts' end: the record behind the result holds the result as the file holds it, and on the
+/// last of the verification's entries that attempt's evidence, which stands and which the result
+/// names with `effect` `absent`, and the revision that evidence states, the dashboard's SHA-256,
+/// which is `target_revision`; the failure carries that revision with `absent`. An application
+/// that fails behind its evidence: its first entry holds that evidence, a read follows it, and
+/// the result names the evidence of the last read, which found the change absent; `record` at
+/// that result ends at status 1 with its bytes left, where the request's file on disk names
+/// another result. Then `record` for an id the server does not know, and for an update that
+/// refused its request's file, ends above status 0 and leaves the directory as it stood. Rejects
+/// a failure that travels with no evidence, no revision or no finding, a record's result that is
+/// not the file's, a guard that reads the request's file again, and a read with no record that
+/// ends at status 0 or lays a file.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn failed_ends_read_out_with_what_they_brought_and_no_record_writes_nothing() {
@@ -383,12 +384,17 @@ async fn failed_ends_read_out_with_what_they_brought_and_no_record_writes_nothin
     let written = result("result.json");
     assert_eq!(written["failed_stage"], "verification");
     assert_eq!(closed["result"], written);
-    let verification = &closed["actions"][1];
+    let verification = closed["actions"].as_array().and_then(|a| a.last());
+    let verification = verification.expect("the actions");
     assert_eq!(verification["kind"], "verify");
     assert_eq!(verification["outcome"], "failed");
-    let evidence = case.path("runs/failed-read-out/verify/attempt-3/evidence.md");
-    let path = evidence.to_str().expect("a UTF-8 path");
-    assert_eq!(verification["evidence"], path);
+    let path = verification["evidence"]
+        .as_str()
+        .expect("the read's evidence");
+    assert_eq!(written["evidence"], path);
+    assert_eq!(written["effect"], "absent");
+    let evidence = PathBuf::from(path);
+    assert!(evidence.starts_with(case.path("runs/failed-read-out/verify")));
     let revision = sha256(&case.path("dashboard/dashboard.md"));
     assert_eq!(verification["revision"], revision);
     assert_eq!(closed["target_revision"], revision);
@@ -418,13 +424,25 @@ async fn failed_ends_read_out_with_what_they_brought_and_no_record_writes_nothin
     assert_eq!(closed["result"], written);
     let evidence = case.path("runs/failed-apply/apply/attempt-1/evidence.md");
     let actions = closed["actions"].as_array().expect("the actions");
-    assert_eq!(actions.len(), 1, "{closed}");
+    assert_eq!(
+        (&actions[0]["kind"], &actions[1]["kind"]),
+        (&json!("apply"), &json!("verify"))
+    );
     assert_eq!(actions[0]["outcome"], "failed");
     assert_eq!(
         actions[0]["evidence"],
         evidence.to_str().expect("a UTF-8 path")
     );
     assert!(evidence.is_file(), "{} does not stand", evidence.display());
+    let last = actions.last().expect("an entry");
+    assert_eq!(
+        (&last["kind"], &last["found"]),
+        (&json!("verify"), &json!("absent"))
+    );
+    assert_eq!(
+        (&written["effect"], &written["evidence"]),
+        (&json!("absent"), &last["evidence"])
+    );
     // The request's file on disk names `result.json`; the read-out's request names this result.
     let before = fs::read(case.path("failed-apply.json")).expect("read the result");
     let (read, after) = case.record(id, "failed-apply.json", until).await;
