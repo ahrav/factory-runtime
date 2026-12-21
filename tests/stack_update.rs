@@ -21,6 +21,8 @@ mod address;
 mod driver;
 #[path = "stack/record.rs"]
 mod record;
+#[path = "stack/signals.rs"]
+mod signals;
 #[path = "stack/transfer.rs"]
 mod transfer;
 

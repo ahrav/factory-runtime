@@ -41,8 +41,8 @@ const USAGE: &str = "usage:
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names. Each
 command of the worker is split into words at blank space and started with no shell. The applier
 runs once for a request and the verifier up to 3 times, each run for up to 60 seconds; the
-worker kills the process group of a run that reaches its 60 seconds. On SIGTERM or SIGINT the
-worker takes no new task, waits for its running activities and ends at status 0. `transfer`
+worker kills the process group of a run that reaches its 60 seconds. On SIGTERM, SIGINT or SIGHUP
+the worker takes no new task, waits for its running activities and ends at status 0. `transfer`
 ends at 0 where the record took the next version and its holder, at 1 where the update refused
 it, and at 3 with no connection or no outcome in 15 seconds. `record` writes the update's record as a
 worker returns it, and waits up to 15 seconds for one. The worker reads the holders file once,
@@ -88,9 +88,9 @@ async fn main() -> ExitCode {
     }
 }
 
-/// Registers the workflow and its activities on the task queue and runs until SIGTERM or SIGINT
-/// reaches it. It then polls for no new task, waits for the activities it runs, each of which
-/// ends inside its attempt's timeout, reports them and ends at status 0, so a stopped worker
+/// Registers the workflow and its activities on the task queue and runs until SIGTERM, SIGINT or
+/// SIGHUP reaches it. It then polls for no new task, waits for the activities it runs, each of
+/// which ends inside its attempt's timeout, reports them and ends at status 0, so a stopped worker
 /// loses the outcome of no command it started. It reads the holders file at `holders` once,
 /// ahead of its connection, and ends above status 0 where the file cannot be read by its rules.
 /// Where the namespace is missing it ends with the worker's message: the runtime creates no
@@ -105,10 +105,12 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let client = connect().await?;
     let mut terminate = stop_signal(SignalKind::terminate())?;
     let mut interrupt = stop_signal(SignalKind::interrupt())?;
+    let mut hangup = stop_signal(SignalKind::hangup())?;
     let stop = async move {
         tokio::select! {
             _ = terminate.recv() => {}
             _ = interrupt.recv() => {}
+            _ = hangup.recv() => {}
         }
     };
     let runtime = Runtime::from_current_tokio(Default::default())
