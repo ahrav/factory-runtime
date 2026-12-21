@@ -18,6 +18,7 @@ use serde::de::{self, DeserializeOwned};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
+pub(crate) use super::format::shown;
 use super::format::{parse_rfc3339, refuse, rfc3339, Fields, FormatError, MOMENT_FORM, VERSION};
 use super::request::{APPLY, VERIFY};
 use super::{Request, RequestFile, Stage, UpdateResult};
@@ -388,6 +389,7 @@ impl Record {
     /// request its reader refuses, a `holder` that is neither the request's owner nor its
     /// successor, `versions` other than the one entry that the acceptance makes, and an action
     /// that states an end moment while it reads `open`, or none while it reads an end.
+    /// It refuses as well the owner as holder of an assignment beside the successor's instruction.
     /// The result of a reply not yet written is rebuilt and never read out, so the comparison
     /// does not hold it.
     ///
@@ -431,6 +433,7 @@ impl Record {
             .filter_map(|item| item["kind"].as_str())
             .collect();
         let counted = answers.iter().find(|a| a.verdict == "counted");
+        let handed = instructions.iter().any(|i| i.to == request.successor());
         // The stage's rebuild reads the entries, and the comparison below holds `open` to it: an
         // instruction stands for the holder once laid, and an action is its stage's, as a
         // counted answer's is the application.
@@ -438,6 +441,11 @@ impl Record {
             ("closed", ..) => None,
             (_, Some(action), _) if action.kind == "verify" => Some(Opened::Verification),
             (_, Some(_), _) | (_, None, Some(_)) => Some(Opened::Application),
+            // The successor's instruction is laid behind the handoff alone, which nothing undoes.
+            (_, None, None) if holder == request.owner() && handed => {
+                let problem = "expected the successor, whose instruction stands";
+                return Err(refuse("holder", problem));
+            }
             (_, None, None) => Some(Opened::Assignment {
                 laid: instructions.iter().any(|laid| laid.to == holder),
                 to: holder.clone(),

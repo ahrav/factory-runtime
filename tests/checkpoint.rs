@@ -436,6 +436,7 @@ fn an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due
 /// the revision its verification read, a passed one and a failed one alike; one that the
 /// request's deadline closed ahead of any verification prints that no revision was read; and one
 /// whose reply spent its attempts says that the record holds no result, and nothing of the disk.
+/// A revision that holds a line feed and an escape prints both escaped: rejects a raw print.
 #[test]
 fn a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision() {
     let copies = [ADA_MD, APPLIED_MD, VERIFIED_MD];
@@ -444,6 +445,10 @@ fn a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision(
         &next(dir.path(), &[]),
         "next: none /updates/result.json\nrevision: 4f2c\n",
     );
+    // A revision that holds a line feed and an escape prints on its one line with both escaped.
+    let forged = verified().replace("\"4f2c\"", "\"4f2c\\nopen: x\\u001b[31m\"");
+    let lines = "next: none /updates/result.json\nrevision: 4f2c\\nopen: x\\u{1b}[31m\n";
+    printed(&next(checkpoint(&forged, &copies).path(), &[]), lines);
     // A verification that failed with evidence: the revision is the one it read, and its
     // evidence is a file the record names. Rejects a revision of a passed verification alone.
     let dir = checkpoint(&failed_verification(), &copies);
@@ -558,8 +563,9 @@ fn the_documents_hand_check_passes_a_whole_set_and_fails_a_changed_copy() {
     let dir = checkpoint(&verified(), &[ADA_MD, APPLIED_MD, VERIFIED_MD]);
     let by_hand = || {
         let mut command = Command::new("sh");
-        command.args(["-c", BY_HAND]).current_dir(dir.path());
-        command.output().expect("run sh")
+        // `sha256sum -c` translates its `OK`, so the child runs in the C locale on every host.
+        let command = command.args(["-c", BY_HAND]).current_dir(dir.path());
+        command.env("LC_ALL", "C").output().expect("run sh")
     };
     let whole = by_hand();
     assert_eq!(whole.status.code(), Some(0));
@@ -625,7 +631,8 @@ fn contents(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
 /// Group 2: a whole set passes, and each damaged one is refused with the file named. The copy
 /// of another revision at an equal length and the record changed in one byte pass every check
 /// of names and lengths. A set with its record and a copy damaged names the record, which D2's
-/// order reads first, by its digest and ahead of its read-in.
+/// order reads first, by its digest and ahead of its read-in. An unknown key that holds an escape
+/// and a line feed is refused in one line, both escaped.
 #[test]
 fn a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named() {
     let whole = checkpoint(&verified(), &[ADA_MD, APPLIED_MD, VERIFIED_MD]);
@@ -704,6 +711,10 @@ fn a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named() {
     misread(
         |m| m["record"]["signed"] = true.into(),
         "field `record`: unknown field `signed`",
+    );
+    misread(
+        |m| m["record"]["\u{1b}[2J\nfactory-runtime: ok"] = 1.into(),
+        "field `record`: unknown field `\\u{1b}[2J\\nfactory-runtime: ok`",
     );
     misread(
         |m| m["files"][0]["signed"] = true.into(),
@@ -786,7 +797,9 @@ fn a_pending_reply_and_a_spent_one_are_each_read_in_as_what_they_are() {
 /// order than the table's, and a member with other blank space, are refused though the text is
 /// the same JSON value: rejects a comparison that is not byte for byte. A `successor` other than
 /// the request's is refused: rejects a read-in that takes it from the text. An action that reads
-/// `unknown`, which no end reads at this base, is refused.
+/// `unknown`, which no end reads at this base, is refused. The handed duty's text with the owner
+/// made holder and the owner's open list is refused at `holder`, by `next` at status 1: rejects a
+/// read-in that gives the duty back, behind which `next` would print `lay` for the successor.
 #[test]
 fn a_text_that_no_record_reads_out_as_is_refused() {
     let (state, holder) = ("  \"state\": \"held\"", "  \"holder\": \"ada\"");
@@ -806,7 +819,11 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
     let counted_awaited = awaiting().replace("\n}\n", &format!(",\n{ADA_COUNTED}\n}}\n"));
     let applied = format!(",\n{}\n}}\n", list("actions", &[APPLIED]));
     let applied_awaited = awaiting().replace("\n}\n", &applied);
+    let owners = list("open", &[REQUEST_TIMER, DUTY_TIMER, AWAITED]);
+    let both = list("instructions", &[ADA_LAID, LIN_LAID]);
+    let returned = text("held", "ada", &[owners, both]);
     let cases = [
+        (returned.clone(), "holder"),
         (
             awaiting().replace(&format!("{state},\n{holder}"), &swapped),
             "holder",
@@ -853,9 +870,15 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
         let refusal = Record::read_in(&text).expect_err(&text);
         assert_eq!(refusal.field(), Some(field), "{refusal}");
     }
+    let dir = checkpoint(&returned, &[ADA_MD, LIN_MD]);
+    let line = "record.json: field `holder`: expected the successor, whose instruction stands";
+    let at = ["--at", "2026-01-01T00:00:30.000Z"];
+    let line = format!("{}/{line}", dir.path().display());
+    refused(&next(dir.path(), &at), &line);
     for text in [
         awaiting(),
         unlaid(),
+        handed(),
         applying(),
         verified(),
         closed_over_the_application(),
@@ -1264,13 +1287,13 @@ fn edited(text: &str, from: &str, to: &str) -> String {
     text.replacen(from, to, 1)
 }
 
-/// Group 1, the limit of the read-in: thirteen kinds of text that no history of the transition
+/// Group 1, the limit of the read-in: sixteen kinds of text that no history of the transition
 /// function writes are read in today, since the read-out writes each back as read and the one
 /// comparison holds it to nothing; what holds a record against such an edit is the manifest's
 /// digest. The three that keep the application open are outside a safe pause, and `next`
 /// refuses them. A change that refuses one of these kinds takes it out of this list on purpose.
 #[test]
-fn the_read_in_takes_thirteen_kinds_of_text_that_no_history_writes() {
+fn the_read_in_takes_sixteen_kinds_of_text_that_no_history_writes() {
     let open = list("open", &[REQUEST_TIMER, APPLY]);
     let laid = list("instructions", &[ADA_LAID]);
     let actions = |entries: &[&str]| list("actions", entries);
@@ -1364,12 +1387,28 @@ fn the_read_in_takes_thirteen_kinds_of_text_that_no_history_writes() {
             true,
         ),
         (
-            "an answer ahead of the acceptance",
+            "a counted answer at another moment than its application's start",
             edited(
                 &verified,
                 answered,
                 &answered.replace("2026-01-01T00:00:02", "2025-12-31T23:59:59"),
             ),
+            true,
+        ),
+        (
+            "an instruction to the holder of another file, which counts as the laying",
+            edited(&handed(), "/updates/assignments/lin/", "/elsewhere/lin/"),
+            true,
+        ),
+        (
+            "a closed duty with a counted answer, an ended application and no verification",
+            closed_over_the_application().replace(APPLY_OPEN, APPLIED),
+            true,
+        ),
+        (
+            "a duty closed at assignment with an ended verification, which prints its revision",
+            edited(&verified, &format!(",\n{ADA_COUNTED}"), "")
+                .replace(COMPLETED, FAILED_ASSIGNMENT),
             true,
         ),
     ];

@@ -10,7 +10,8 @@ function stands in `tests/checkpoint.rs` unless another file is named.
 
 ### The layout
 
-A checkpoint is one directory with three entries
+A checkpoint is one directory that holds two entries, `record.json` and `manifest.json`, and
+`files/` as a third where its record names a file
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`):
 
 - `record.json`: the duty's record as `record` writes it, byte for byte, one JSON object of
@@ -31,13 +32,15 @@ manifest's paths, once each and in the record's order, and each copy has its ent
 digest; else it is refused in one line that names the first file that fails
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). A text reads in as a
 record only where the record it builds reads out equal to that text byte for byte, its holder
-is the request's owner or its successor, its `versions` are the acceptance's one entry, and
+is the request's owner or its successor, and the successor in an assignment beside the
+successor's instruction, its `versions` are the acceptance's one entry, and
 each action states an end moment exactly where its outcome is an end
 (`a_text_that_no_record_reads_out_as_is_refused`; in `tests/transitions.rs`,
 `every_order_of_events_holds_the_rules`). Beyond that the read-in holds no entry to the history
-that wrote it: thirteen kinds of text that no history of the record writes read in, such as an
+that wrote it: sixteen kinds of text that no history of the record writes read in, such as an
 action's `number` other than its place or an instruction's `file` other than the request's
-(`the_read_in_takes_thirteen_kinds_of_text_that_no_history_writes`), and what holds a record
+(`the_read_in_takes_sixteen_kinds_of_text_that_no_history_writes`). Each makes `next` print
+lines that some record the transitions build also prints, and what holds a record
 against such an edit is the manifest's digest
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). The digest is SHA-256
 (`the_digest_is_nists_for_abc_and_sha256sums_for_a_long_file`).

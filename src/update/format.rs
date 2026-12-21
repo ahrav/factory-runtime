@@ -100,6 +100,20 @@ pub(crate) fn refuse(field: &str, problem: impl Into<String>) -> FormatError {
     }
 }
 
+/// `text` with each control character escaped, so that a text from a file opens no line in what
+/// prints it and reaches no terminal as a control; any other character stands as it is.
+pub(crate) fn shown(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// The fields of one file, each held as its JSON text until a rule takes it by name. Fields
 /// remaining after validation are unknown.
 pub(crate) struct Fields(BTreeMap<String, Box<RawValue>>);
@@ -165,7 +179,8 @@ impl Fields {
         })
     }
 
-    /// Takes a field and reads its value as a `T`, where the field stands.
+    /// Takes a field and reads its value as a `T`, where the field stands. The reader's message
+    /// can quote a key of the file, so its control characters are escaped: a refusal is one line.
     pub(crate) fn take<T: DeserializeOwned>(
         &mut self,
         name: &str,
@@ -175,7 +190,7 @@ impl Fields {
         };
         serde_json::from_str(found.get())
             .map(Some)
-            .map_err(|e| refuse(name, e.to_string()))
+            .map_err(|e| refuse(name, shown(&e.to_string())))
     }
 
     /// Takes a field that must stand and reads its value as a `T`.

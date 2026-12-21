@@ -19,7 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::update::record::{self, Event, Open, Record};
+use crate::update::record::{self, shown, Event, Open, Record};
 use crate::update::{refuse, Fields, FormatError, VERSION};
 
 /// The size of the pieces in which [`sha256`] reads.
@@ -173,7 +173,8 @@ pub fn check(dir: &Path) -> Result<Record, String> {
 /// where nothing stays open. `none` speaks of the read-out: where the reply spent its attempts,
 /// the read-out holds no result, and the line says so and nothing of the disk. The line
 /// `revision:` gives the target's revision, or that none was read, and one line `open:` follows
-/// for each item the record keeps open, in the order of [`record::open`].
+/// for each item the record keeps open, in the order of [`record::open`]. The record's texts in
+/// these lines show each control character escaped, so a revision or a path opens no line.
 pub fn next(dir: &Path, at: SystemTime) -> Result<String, String> {
     let refused = |problem: String| fault(&dir.join("record.json"), problem);
     let mut record = check(dir)?;
@@ -214,10 +215,10 @@ pub fn next(dir: &Path, at: SystemTime) -> Result<String, String> {
             format!("none {result}; the reply spent its attempts, and the record holds no result")
         }
     };
-    let revision = record.target_revision().unwrap_or("none read");
-    let mut lines = format!("next: {action}\nrevision: {revision}\n");
+    let revision = shown(record.target_revision().unwrap_or("none read"));
+    let mut lines = format!("next: {}\nrevision: {revision}\n", shown(&action));
     for item in &open {
-        lines.push_str(&format!("open: {}\n", record.describe(item)));
+        lines.push_str(&format!("open: {}\n", shown(&record.describe(item))));
     }
     Ok(lines)
 }

@@ -324,9 +324,10 @@ or a record whose read-out outgrows a query's payload.
 ## 2026-12-21: A checkpoint is a directory read with no engine, and its digest is SHA-256 by `aws-lc-rs`
 
 **Decision:** a checkpoint is a directory of plain files (M3's D1):
-`record.json`, the record's read-out byte for byte; `files/`, a copy of each
-file the record names; and `manifest.json`, one JSON object of `version` 0
-whose `record` and `files` give each file's length and SHA-256. A set is
+`record.json`, the record's read-out byte for byte; `manifest.json`, one JSON
+object of `version` 0 whose `record` and `files` give each file's length and
+SHA-256; and `files/`, a copy of each file the record names, where it names
+one. A set is
 whole by one ordered check that refuses in one line with the first file that
 fails (D2). The record gains a read-in, `Record::read_in`, with one rule: the
 record it builds reads out equal to the text byte for byte, else the text is
