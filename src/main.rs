@@ -29,16 +29,20 @@ use tokio::signal::unix::{signal, Signal, SignalKind};
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 /// A working value: how long `transfer` waits for its outcome. Behind a killed worker, the engine
 /// gives a workflow task that waited on that worker's own queue to the task queue at most
-/// [`STICKY_TIMEOUT`] behind the kill, and another worker takes it up a poll behind that: no
-/// lower bound on every call.
+/// [`STICKY_TIMEOUT`] behind the kill, or behind the task's own scheduling where it was scheduled
+/// behind the kill, and another worker takes it up a poll behind that: no lower bound on every
+/// call.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// A working value: how long a workflow task waits on the worker's own queue, from its
 /// scheduling, before the engine gives it to the task queue, where any worker's poll takes it.
 /// Behind a killed worker, the engine gives an update's next task to the task queue at most this
-/// long behind the kill, and another worker takes it up about this long behind it; the SDK's
-/// default is 10 seconds. The engine's timer does not ask whether the worker lives, so a task
-/// that waits this long on a busy worker's own queue moves as well.
+/// long behind the kill, and another worker takes it up about this long behind it; a task
+/// scheduled behind the kill, which the server still routes to the killed worker's own queue for
+/// a while behind its last poll, moves this long behind its own scheduling. The SDK's default is
+/// 10 seconds. The engine's timer does not ask whether the worker lives, so a task that waits this
+/// long on a busy worker's own queue moves as well. The server also gives a query that it sends
+/// to the worker's own queue, as `record`'s, this long there before it asks the task queue.
 const STICKY_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// A working value: how many polls for workflow tasks the worker holds open at most. The SDK's
@@ -46,7 +50,8 @@ const STICKY_TIMEOUT: Duration = Duration::from_secs(1);
 /// worker in poller autoscaling where the namespace offers it; a set value takes the worker out of
 /// that enrollment. Where thousands of deadlines fall due together, a task that waits
 /// [`STICKY_TIMEOUT`] on the worker's own queue moves to the task queue, which 1 poll would serve
-/// alone; with 20, 4 serve it.
+/// alone; with 20, 4 serve it. The worker holds its 20 at rest as well, each against the server's
+/// limit of a namespace's concurrent polls.
 const WORKFLOW_TASK_POLLS: usize = 20;
 
 const USAGE: &str = "usage:

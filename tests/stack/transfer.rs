@@ -11,8 +11,9 @@ use serde_json::Value;
 use std::time::UNIX_EPOCH;
 
 /// The bound of each wait behind a killed worker: the engine gives a workflow task that waited on
-/// the killed worker's own queue to the task queue at most the worker's own wait, 1 second,
-/// behind the kill, and another worker takes it up a poll behind that; 15 seconds keep a margin.
+/// the killed worker's own queue to the task queue the worker's own wait, 1 second, behind the
+/// task's scheduling, at most that long behind the kill for a task that stood there at the kill,
+/// and another worker takes it up a poll behind that; 15 seconds keep a margin.
 const STICKY: Duration = Duration::from_secs(15);
 
 impl Case {
@@ -386,8 +387,8 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<V
     case.sleep_behind_start(id, due, far).await;
     case.start_worker();
     let (status, answered_at) = ended(&mut transfer, far).await;
-    // No outcome in the call timeout is no arrangement: the engine gives the task out at most the
-    // worker's own wait of 1 second behind the kill, inside that timeout's 15.
+    // No outcome in the call timeout is no arrangement: the engine gives the task out 1 second,
+    // the worker's own wait, behind its scheduling behind the kill, inside that timeout's 15.
     let refused = i32::from(way != Way::Behind);
     assert_eq!(status.code(), Some(refused), "{}", case.said("kai"));
 

@@ -82,14 +82,18 @@ by itself: until a worker of the namespace runs, the update stays open.
 Behind a worker's end, by a stop
 or a kill, the engine gives an update's next workflow task to the shared task queue at most 1
 second behind the worker's end where the task stood on the ended worker's own queue, counted from
-the task's scheduling, where that worker was of this build; and at most 2 seconds behind it where
-the ended worker had taken the task, counted from its start, where this build started the
-update. A worker that runs takes the task up a poll behind that, about 1 or 2 seconds behind the
-end: the worker's options set the first bound and the update's start the second. A worker that
+the task's scheduling, where that worker was of this build; a task scheduled behind a kill, which
+the server still routes to the killed worker's own queue for a while behind its last poll, moves
+1 second behind its own scheduling. The engine gives the task out at most 2 seconds behind the
+end where the ended worker had taken the task, counted from its start, where this build started
+the update. A worker that runs takes the task up a poll behind that, about 1 or 2 seconds behind
+the end: the worker's options set the first bound and the update's start the second. A worker that
 holds a task longer than 2 seconds sees the task timed out and given out again, and the replay of
-a long history behind a restart can take that long: the update goes on where a replay fits
-inside the 2 seconds, and where every replay outlasts them, every attempt times out and the
-update stands. The engine takes at most 10,000 answers for one update.
+a long history behind a restart can take that long. The engine keeps the 2 seconds for a task's
+first three attempts in a row and lengthens the later ones, so a longer replay can still go on
+behind discarded attempts; an answer that reaches the engine during an attempt starts that count
+again, so where every replay outlasts the 2 seconds and answers keep arriving, every attempt
+times out and the update stands. The engine takes at most 10,000 answers for one update.
 
 The stop relies on the server's dynamic configuration key
 `frontend.enableCancelWorkerPollsOnShutdown`, which the local stack sets. A worker reads it once,

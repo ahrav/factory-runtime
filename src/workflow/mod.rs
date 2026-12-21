@@ -84,7 +84,9 @@ pub type Started = WorkflowHandle<Client, <DashboardUpdate as HasWorkflowDefinit
 /// worker stopped or killed over a task it took, the engine gives the task out again at most this
 /// long behind the worker's end, and another worker takes it up about this long behind it; the
 /// engine's default is 10 seconds. A task that a worker takes longer over, as the replay of a
-/// long history can, times out as well and is tried again.
+/// long history can, times out as well and is tried again; the engine keeps this value for a
+/// task's first three attempts in a row and lengthens the later ones, and an event that reaches
+/// it during an attempt, as an answer, starts that count again.
 const TASK_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Starts the update of `request` on [`TASK_QUEUE`], under the request's id, refusing an id that
