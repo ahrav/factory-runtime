@@ -7,16 +7,15 @@ replays them on the update's directory, builds the states that the least
 judges each distinct state by the runtime's own readers on four rules:
 `whole`, `evidence`, `target` and `published`. The model is the one the
 ordered syncs hold to, stated in [VERIFICATION.md](VERIFICATION.md). The
-recorder is `strace`, a tool of the check alone: where it is absent, older
-than 6.6 or cannot trace a child, the case says so in one line and is passed
-over; where it traces a child and refuses the recorder's filter of calls
+recorder is `strace`, a tool of the check and a prerequisite of `./check.sh`,
+as the design note's D11 asks: where it is absent, older than 6.6 or cannot
+trace a child, the command fails at its step "the tracer", ahead of the three
+checks, and the case run alone fails, each with one line that names it;
+where it traces a child and refuses the recorder's filter of calls
 alone, the case fails, since that filter is the case's own. The plain tests,
 which hold the model, the replay and the rules on records written by hand,
-need no tracer. This departs from the design note's
-D11, which made the recorder a prerequisite of `./check.sh` that fails the
-command where it is missing: the tests that run `check.sh` itself on
-stand-ins would then need a tracer on the host as well, so the recorder is
-the case's alone.
+need no tracer, and the tests that run `check.sh` itself lay a stand-in of
+`strace` beside those of the other programs.
 
 **Reason:** no test can cut power on a host that gives no root, and a check of
 the order of the calls alone says nothing of which states that order leaves.

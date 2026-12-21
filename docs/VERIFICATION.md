@@ -21,10 +21,10 @@ the logs and the judge's own runs stand beside the update's directory, outside i
 temporary directory, and reach no log or output: the case prints counts, and for a broken rule
 the call behind its first broken state, by paths relative to the update's directory, with the
 process id in a staging file's name replaced. Where `strace` is absent, cannot trace a child or
-refuses the recorder's options (`--kill-on-exit` asks for strace 6.6 or later), the case says so
-in one line and is passed over. Where it takes those options, traces a child and refuses the
-recorder's filter of calls alone, the case fails: that is a fault of the filter, which would
-pass the case over on every host with that tracer.
+refuses the recorder's options (`--kill-on-exit` asks for strace 6.6 or later), `./check.sh`
+fails at its step "the tracer" and the case alone fails, each with one line that names it. Where
+it takes those options, traces a child and refuses the recorder's filter of calls alone, the
+case fails by another line: that is a fault of the filter, on every host with that tracer.
 
 Test code replays the record on the update's directory, in the record's order: a directory
 made, a file made or cut, a write taken as an append, a link, a removal, a file's sync and a
