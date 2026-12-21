@@ -25,19 +25,21 @@
 //!
 //! Every activity is tried by the engine with no count of attempts, within the deadline that
 //! bounds it ([`Record::bound`]): a laying to the duty's deadline while that deadline would hand
-//! the duty to the successor, any other laying, the resolution of an address, the application
-//! and the verification to the request's; the reply, whose equal retry counts as written, has no
-//! bound. A failure that every attempt would meet ends an activity at once:
+//! the duty to the successor, any other laying, the resolution of an address, an install, the
+//! application and the verification to the request's; the reply, whose equal retry counts as
+//! written, has no bound. A failure that every attempt would meet ends an activity at once:
 //! a refusal of the request's rules, a holders file that names no holder of the address, an
 //! entry that stands at a publication's name, a link where
-//! the runtime expects its directory, a command that cannot start, and an applier that started,
-//! so that one update starts its applier at most once; and another's hold on the result's path,
+//! the runtime expects its directory, a command that cannot start, a refusal at the target, and
+//! an applier that started for an application, so that one application, which its version names,
+//! starts its applier at most once; and another's hold on the result's path,
 //! or an entry at that path behind the take of a laying or an application, so that at one result
 //! path at most one update lays, applies and writes. A system error on the runtime's own
-//! files, a start refused for want of a resource, and a verifier that did not judge no (it wrote
-//! no evidence, was stopped at its limit, or passed and its end did not reach the engine) are
-//! tried again; a verifier whose run's mark reads an exit above 0 beside its evidence judged no,
-//! and is run up to three times. Where the
+//! files, a start refused for want of a resource, an install that failed short of a refusal,
+//! since an install that runs twice stores one version, and a verifier that did not judge no (it
+//! wrote no evidence, was stopped at its limit, or passed and its end did not reach the engine)
+//! are tried again; a verifier whose run's mark reads an exit above 0 beside its evidence judged
+//! no, and is run up to three times. Where the
 //! engine ends an activity's tries at its bound, the driver hands the record no end: the timer
 //! of that bound ends the stage or the holder's turn. An action that the record no longer names
 //! is left to run to its bound, and its end counts for nothing.
@@ -53,6 +55,7 @@ pub use activities::Activities;
 
 use std::error::Error;
 use std::future::{poll_fn, Future};
+use std::path::PathBuf;
 use std::pin::{pin, Pin};
 use std::task::Poll;
 use std::time::{Duration, SystemTime};
@@ -70,9 +73,9 @@ use temporalio_sdk::{
     WorkflowContext, WorkflowContextView, WorkflowResult,
 };
 
-use crate::update::record::{self, Event, Open, Record};
+use crate::update::record::{self, Acted, Event, Open, Record};
 use crate::update::{Request, RequestFile};
-use activities::{Assignment, Reply};
+use activities::{Act, Assignment, Reply};
 
 /// The task queue on which the worker polls and the command starts the workflow.
 pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
@@ -83,8 +86,8 @@ const COMMAND_LIMIT: Duration = Duration::from_secs(60);
 /// A working value: how long one attempt of an activity may run, counted by the engine from the
 /// attempt's dispatch.
 const ATTEMPT: Duration = Duration::from_secs(60);
-/// A working value: an attempt of the application or the verification, its command's limit and
-/// 10 seconds for the steps ahead of the start and behind the end.
+/// A working value: an attempt of an install, the application or the verification, its command's
+/// limit and 10 seconds for the steps ahead of the start and behind the end.
 const COMMAND_ATTEMPT: Duration = COMMAND_LIMIT.saturating_add(Duration::from_secs(10));
 /// Working values: the engine's wait ahead of the first retry of an activity, which doubles at
 /// each further retry up to `RETRY_CAP`.
@@ -181,8 +184,14 @@ impl DashboardUpdate {
         let at = now(ctx)?;
         if let Some(accepted) = ctx.state_mut(|s| s.accepted.take()) {
             let file = accepted.request().file().clone();
+            // An install comes from the live record alone: where a message of this task moved
+            // the version on, the snapshot's install is one the record no longer names (panel
+            // finding C4).
             let named = record::task(accepted, Vec::new(), at);
-            for action in record::open(&named) {
+            for action in record::open(&named)
+                .into_iter()
+                .filter(|a| !matches!(a, Open::Install { .. }))
+            {
                 if action != Open::Answer {
                     let bound = named.bound(&action);
                     waiting.push((action.clone(), begin(ctx, &file, &action, bound, at)));
@@ -429,20 +438,30 @@ fn begin<'a>(
             let resolved = ctx.execute_activity(Activities::resolve, file, options);
             Box::pin(async move { Ok(Event::Resolved(handed(resolved.await).await.ok())) })
         }
-        Open::Apply => {
+        Open::Install { version } => {
+            let input = Act { file, version };
             let options = options_at(COMMAND_ATTEMPT);
-            let applied = ctx.execute_activity(Activities::apply, file, options);
+            let installed = ctx.execute_activity(Activities::install, input, options);
             Box::pin(async move {
-                let ended = handed(applied.await).await.map_err(|e| reported(&e));
-                Ok(Event::Applied(ended))
+                let ended = acted(handed(installed.await).await);
+                Ok(Event::Installed { version, ended })
             })
         }
-        Open::Verify => {
+        Open::Apply { version } => {
+            let input = Act { file, version };
+            let options = options_at(COMMAND_ATTEMPT);
+            let applied = ctx.execute_activity(Activities::apply, input, options);
+            Box::pin(async move {
+                let ended = acted(handed(applied.await).await);
+                Ok(Event::Applied { version, ended })
+            })
+        }
+        Open::Verify { version } => {
             let options = options_at(COMMAND_ATTEMPT);
             let verified = ctx.execute_activity(Activities::verify, file, options);
             Box::pin(async move {
                 let ended = handed(verified.await).await.map_err(|e| reported(&e));
-                Ok(Event::Verified(ended))
+                Ok(Event::Verified { version, ended })
             })
         }
         Open::Reply { answered_by, ended } => {
@@ -479,8 +498,22 @@ async fn handed<T>(
     }
 }
 
-/// `reported` reads what the final attempt's application failure details carry: the evidence
-/// path, or what the verifier's evidence states.
+/// `acted` reads how an install or an application ended: its evidence where the activity
+/// returned, else what the failure details of the attempt that ended it carry, a refusal or a
+/// failure; a failure whose details carry nothing, or carry a completion, is a failure, with the
+/// evidence it names.
+fn acted(ended: Result<PathBuf, Box<ActivityExecutionError>>) -> Acted {
+    match ended {
+        Ok(evidence) => Acted::Completed(evidence),
+        Err(error) => match reported(&error) {
+            Some(Acted::Completed(evidence)) => Acted::Failed(Some(evidence)),
+            reported => reported.unwrap_or(Acted::Failed(None)),
+        },
+    }
+}
+
+/// `reported` reads what the final attempt's application failure details carry: how an install
+/// or an application ended, or what the verifier's evidence states.
 fn reported<T: DeserializeOwned + 'static>(error: &ActivityExecutionError) -> Option<T> {
     match error.cause()? {
         IncomingError::Application(failure) => failure.details::<T>().ok().flatten(),

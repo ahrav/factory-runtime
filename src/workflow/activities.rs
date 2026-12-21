@@ -14,13 +14,16 @@ use temporalio_sdk::ApplicationFailure;
 
 use super::COMMAND_LIMIT;
 use crate::update::hold::{self, Hold};
-use crate::update::record::Reading;
+use crate::update::record::{Acted, Reading};
 use crate::update::{
-    applier_instruction, assignment_instruction, attempts, deepest_standing, publish_once, replace,
-    run, stated_authority, sync, sync_directory, verifier_instruction, Attempt, Durable,
-    FormatError, Holders, Holding, Request, RequestFile, RunError, Stage, UpdateResult, APPLY,
-    STATUS, VERIFY,
+    applier_instruction, assignment_instruction, attempts, deepest_standing, install_instruction,
+    publish_once, replace, run, stated_authority, sync, sync_directory, verifier_instruction,
+    Attempt, Durable, FormatError, Holders, Holding, Request, RequestFile, RunError, Stage,
+    UpdateResult, APPLY, INSTALL, STATUS, VERIFY,
 };
+
+/// The applier's status for a refusal at the target (the parent's D4).
+const REFUSED: i32 = 3;
 
 /// The activities, with the two commands the worker runs them on and the holders file it read
 /// at its start, the default where it was given none.
@@ -36,6 +39,14 @@ pub struct Activities {
 pub struct Assignment {
     pub(super) file: RequestFile,
     pub(super) name: String,
+    pub(super) version: u64,
+}
+
+/// The input of [`Activities::install`] and [`Activities::apply`]: the request's file and the
+/// authority version the applier's instruction states.
+#[derive(Serialize, Deserialize)]
+pub struct Act {
+    pub(super) file: RequestFile,
     pub(super) version: u64,
 }
 
@@ -93,20 +104,36 @@ impl Activities {
         tries.carry(&ctx, assigned(request, &input.name, input.version, &tries))
     }
 
-    /// Starts the applier at most once across the attempts of one update: an attempt that finds
-    /// a log in a directory of the application, behind an applier that started, also one whose
-    /// worker died behind its start, starts nothing and ends at once. Ahead of it the attempt
-    /// takes the hold and looks at the result's path by [`take_path`], as the laying does.
+    /// Installs the version at the target by the applier's command, on an instruction with no
+    /// change. An install that failed short of a refusal is tried again while its bound stands:
+    /// one that runs twice stores one version.
+    #[activity]
+    pub fn install(
+        self: Arc<Self>,
+        _ctx: ActivityContext,
+        input: Act,
+    ) -> Result<PathBuf, ActivityError> {
+        let request = admit(input.file).map_err(classified)?;
+        let dir = stage_directory(&request, INSTALL)?;
+        let instruction = install_instruction(&request, input.version);
+        run_applier(&self.apply, &request, &dir, &instruction, true)
+    }
+
+    /// Starts the applier at most once across the attempts of one application, which its version
+    /// names: an attempt that finds a log in a directory of the application under its version,
+    /// behind an applier that started, also one whose worker died behind its start, starts
+    /// nothing and ends at once. Ahead of it the attempt takes the hold and looks at the result's
+    /// path by [`take_path`], as the laying does.
     #[activity]
     pub fn apply(
         self: Arc<Self>,
         ctx: ActivityContext,
-        file: RequestFile,
+        input: Act,
     ) -> Result<PathBuf, ActivityError> {
-        let request = admit(file).map_err(classified)?;
+        let request = admit(input.file).map_err(classified)?;
         let tries = Tries::of(&ctx);
         tries.carry(&ctx, take_path(&request, &tries))?;
-        application(&self.apply, &request)
+        application(&self.apply, &request, input.version)
     }
 
     /// Returns what the verifier's evidence states, which a failure carries as well where the
@@ -280,24 +307,37 @@ fn left(dir: &Path) -> Result<Vec<Attempt>, ActivityError> {
     attempts(dir).map_err(|e| classified(FormatError::io(dir, e)))
 }
 
-/// The application of `request` by `command`, once.
-fn application(command: &[String], request: &Request) -> Result<PathBuf, ActivityError> {
+/// The application of `request` under `version` by `command`, once: a log that an attempt whose
+/// instruction states `version`, or states none, left stands for a start of this application,
+/// and one under another version for a start of that version's, which the duty moved behind.
+fn application(
+    command: &[String],
+    request: &Request,
+    version: u64,
+) -> Result<PathBuf, ActivityError> {
     let dir = stage_directory(request, APPLY)?;
-    if let Some(log) = left(&dir)?.into_iter().find_map(|attempt| attempt.log) {
-        let started = format!(
-            "{}: an applier started for this update already, so no second one starts",
-            log.display()
-        );
-        return Err(failed::<()>(started, false, None));
+    for attempt in left(&dir)? {
+        let Some(log) = &attempt.log else { continue };
+        let stated = attempt.authority();
+        let stated = stated.map_err(|e| classified(FormatError::io(&dir, e)))?;
+        if stated.is_none_or(|n| n == version) {
+            let started = format!(
+                "{}: an applier started for this application already, so no second one starts",
+                log.display()
+            );
+            return Err(failed::<()>(started, false, None));
+        }
     }
-    let instruction = applier_instruction(request);
-    run_stage(command, request, &dir, &instruction, identity).map_err(|run| run.failure(|_| false))
+    let instruction = applier_instruction(request, version);
+    run_applier(command, request, &dir, &instruction, false)
 }
 
 /// The verification of `request` by `command`: a run that judged no, whose mark reads an exit
 /// above 0 beside its evidence, counts, and the `JUDGED`th ends it, also where an earlier
 /// attempt's worker died behind it. A run the runner stopped, and one that passed, count for
-/// nothing, also where their evidence stands. No attempt directory of an earlier build, which
+/// nothing, also where their evidence stands. The verifier's instruction states no version, so
+/// the judged runs of a verification that the duty moved over count on in the next holder's.
+/// No attempt directory of an earlier build, which
 /// would hold evidence with no mark, can stand: within this milestone no update outlives the
 /// build that started it, as the specification (issue 13) has it.
 fn verification(command: &[String], request: &Request) -> Result<Reading, ActivityError> {
@@ -365,18 +405,20 @@ enum Unpassed<T> {
     Unstartable(String),
     /// The command started and did not pass: it ran to its limit, it ended with a failure, or a
     /// sync behind it failed. `read` holds what its evidence states where it failed with
-    /// evidence whose syncs passed, and `judged` tells whether it so failed at an exit above 0.
+    /// evidence whose syncs passed, and `code` its exit code where it failed with evidence, also
+    /// where a sync of that evidence failed.
     Started {
         message: String,
         read: Option<T>,
-        judged: bool,
+        code: Option<i32>,
     },
 }
 
 impl<T: Serialize + Send + Sync + 'static> Unpassed<T> {
     /// The activity's failure for this run: tried again where no command started for a system
     /// error or for want of a resource, ended at once where the command cannot start, and where
-    /// it started and did not pass, tried again where `again` holds of whether the run judged no.
+    /// it started and did not pass, tried again where `again` holds of whether the run judged
+    /// no: it failed at an exit above 0 with evidence whose syncs passed.
     fn failure(self, again: impl FnOnce(bool) -> bool) -> ActivityError {
         match self {
             Unpassed::Again(message) => failed::<()>(message, true, None),
@@ -384,9 +426,9 @@ impl<T: Serialize + Send + Sync + 'static> Unpassed<T> {
             Unpassed::Started {
                 message,
                 read,
-                judged,
+                code,
             } => {
-                let again = again(judged);
+                let again = again(read.is_some() && code > Some(0));
                 failed(message, again, read)
             }
         }
@@ -442,7 +484,7 @@ fn run_stage<T>(
     let unsynced = |message| Unpassed::Started {
         message,
         read: None,
-        judged: false,
+        code: None,
     };
     match run(command, instruction, dir, COMMAND_LIMIT) {
         Ok(evidence) => match sync_evidence(&evidence, &stood) {
@@ -451,21 +493,25 @@ fn run_stage<T>(
         },
         Err(RunError::Failed(failure)) => {
             let message = format!("{failure}; its output stands in {}", failure.log.display());
+            let code = failure.status.code().filter(|_| failure.evidence_written);
             if failure.evidence_written {
                 if let Err(error) = sync_evidence(&failure.evidence, &stood) {
                     // The message keeps the run's own failure behind the sync's.
                     let message = format!("{error}; the run: {message}");
-                    return Err(unsynced(message));
+                    return Err(Unpassed::Started {
+                        message,
+                        read: None,
+                        code,
+                    });
                 }
             }
             let read = failure
                 .evidence_written
                 .then(|| read(failure.evidence.clone()));
-            let judged = read.is_some() && failure.status.code() > Some(0);
             Err(Unpassed::Started {
                 message,
                 read,
-                judged,
+                code,
             })
         }
         Err(error) => Err(unpassed(error)),
@@ -480,11 +526,44 @@ fn unpassed<T>(error: RunError) -> Unpassed<T> {
         RunError::Stopped { .. } => Unpassed::Started {
             message,
             read: None,
-            judged: false,
+            code: None,
         },
         RunError::Unstartable(_) => Unpassed::Unstartable(message),
         _ => Unpassed::Again(message),
     }
+}
+
+/// `run_applier` runs the applier's `command` in `dir` as [`run_stage`] does, with the same syncs
+/// of its evidence, and returns its evidence where it passed. Where the command started and did
+/// not pass, the failure's details are the run's [`Acted`], unless it is a failure with no
+/// evidence, which no details read the same: a refusal at the target, status 3 with evidence,
+/// also where a sync of that evidence failed, which ends the activity at once; or another
+/// failure with the evidence it wrote, which is tried again where `again` holds, as an
+/// install's is.
+fn run_applier(
+    command: &[String],
+    request: &Request,
+    dir: &Path,
+    instruction: &str,
+    again: bool,
+) -> Result<PathBuf, ActivityError> {
+    run_stage(command, request, dir, instruction, identity).map_err(|run| match run {
+        Unpassed::Started {
+            message,
+            read,
+            code,
+        } => {
+            let refused = code == Some(REFUSED);
+            let ended = if refused {
+                Acted::Refused(read)
+            } else {
+                Acted::Failed(read)
+            };
+            let details = Some(ended).filter(|ended| *ended != Acted::Failed(None));
+            failed(message, again && !refused, details)
+        }
+        unstarted => unstarted.failure(|_| false),
+    })
 }
 
 /// The most bytes of one line of the evidence that [`reading`] holds at a time: a line longer
@@ -720,27 +799,38 @@ mod tests {
         fs::read_to_string(dir.join("starts")).map_or(0, |s| s.lines().count())
     }
 
-    /// One start of an applier: over a directory of the application that holds an attempt's
-    /// log, an attempt starts no command and ends at once, also where that attempt wrote no
-    /// evidence, as behind a worker that died behind the start; an applier that started and
-    /// failed ends at once. Rejects an application that runs again with no look at the log, which
-    /// can apply the change twice, and one whose failure is tried again.
+    /// One start of an applier for an application: over a directory of the application that
+    /// holds an attempt's log, an attempt starts no command and ends at once, also where that
+    /// attempt wrote no evidence, as behind a worker that died behind the start; an applier that
+    /// started and failed ends at once; and behind a log whose instruction states a former
+    /// version, the application under the next version starts, once (the refusal at the target,
+    /// issue 29). Rejects an application that runs again with no look at the log, which
+    /// can apply the change twice, one whose failure is tried again, one start for a whole
+    /// update, which starts no applier for the duty's next holder, and a look that passes every
+    /// log whose instruction states a version.
     #[test]
     fn an_application_whose_directory_holds_a_log_starts_no_applier() {
         let dir = std::env::temp_dir().join(format!("factory-runtime-once-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let request = request_in(&dir, "result.json");
-        let failed = application(&noted(&dir, 1), &request).expect_err("an applier at 1");
+        let failed = application(&noted(&dir, 1), &request, 1).expect_err("an applier at 1");
         let (again, _) = handed(failed);
         let first = starts(&dir);
         let stage = request.runs().join(APPLY);
         fs::remove_dir_all(stage.join("attempt-1")).unwrap();
         fs::create_dir_all(stage.join("attempt-2")).unwrap();
         fs::write(stage.join("attempt-2/output.log"), "").unwrap();
-        let refused = application(&noted(&dir, 0), &request).expect_err("a log stands");
+        let refused = application(&noted(&dir, 0), &request, 1).expect_err("a log stands");
         let message = format!("{refused:?}");
         let (refused_again, _) = handed(refused);
         let later = starts(&dir);
+        // The duty moved: the log is a start of the application under version 1, and the next
+        // holder's application under version 2 starts once.
+        let former = "# Apply the change\n\n- authority: 1\n";
+        fs::write(stage.join("attempt-2/instruction.md"), former).unwrap();
+        let moved = application(&noted(&dir, 0), &request, 2);
+        let second = application(&noted(&dir, 0), &request, 2).expect_err("a log under 2");
+        let (moved_starts, second_again) = (starts(&dir), handed(second).0);
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(
             (first, again),
@@ -750,6 +840,13 @@ mod tests {
         assert!(!refused_again, "an attempt behind a log is tried again");
         assert!(message.contains("attempt-2/output.log"), "{message}");
         assert_eq!(later, 1, "a second applier started");
+        let evidence = moved.expect("the application under the next version");
+        assert!(evidence.ends_with("apply/attempt-3/evidence.md"));
+        assert_eq!(
+            (moved_starts, second_again),
+            (2, false),
+            "an application starts once under each version"
+        );
     }
 
     /// The verification's counts: a verifier that ended with no evidence did not judge and is
@@ -858,9 +955,9 @@ mod tests {
         let applied = dir.join("apply");
         fs::create_dir(&applied).unwrap();
         let request = request_in(&applied, "result.json");
-        application(&noted(&applied, 1), &request).expect_err("a failed applier");
+        application(&noted(&applied, 1), &request, 1).expect_err("a failed applier");
         closed(&request.runs().join("apply/attempt-1/evidence.md"));
-        let ended = application(&noted(&applied, 0), &request).expect_err("a log stands");
+        let ended = application(&noted(&applied, 0), &request, 1).expect_err("a log stands");
         ends.push((handed(ended), starts(&applied)));
         fs::remove_dir_all(&dir).unwrap();
         let expected = [((true, false), 1), ((true, false), 1), ((false, false), 1)];
@@ -910,7 +1007,7 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let request = request_in(&dir, "result.json");
         let missing = vec![dir.join("no-such-program").to_str().unwrap().to_owned()];
-        let applied = handed(application(&missing, &request).expect_err("no program"));
+        let applied = handed(application(&missing, &request, 1).expect_err("no program"));
         let verified = handed(verification(&missing, &request).expect_err("no program"));
         let log = fs::read_to_string(request.runs().join("verify/attempt-1/output.log"));
         fs::remove_dir_all(&dir).unwrap();

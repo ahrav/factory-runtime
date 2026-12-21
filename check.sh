@@ -330,7 +330,7 @@ fail_log() {
 # 1. Each pin of the tree stands in docs/VERSIONS.md, between backquotes. This step comes first,
 # since the three checks run on the toolchain and the lock file that two of the pins name.
 step "the pins against docs/VERSIONS.md"
-for program in sed awk grep setsid; do
+for program in sed awk grep setsid flock; do
     command -v "$program" >/dev/null || fail "the program $program is not on the PATH"
 done
 # grep would wait on a FIFO there for a writer, and read a device to its end.

@@ -141,8 +141,10 @@ async fn a_read_out_on_the_first_task_beside_a_waiting_answer_leaves_the_update_
 /// 106,000 quote characters wait ahead of the owner's: that task's completion holds an answer
 /// some 9,000 bytes under the cap, two commands of the request's size and the transfer's
 /// messages. The read is given with the transfer's version 2, the transfer ends at 0,
-/// and the update completes. Rejects a read refused, or an update ended, by the transfer in its
-/// task, and a read answered ahead of that transfer.
+/// and the update completes behind `kai`'s answer under version 2: the owner's application, open
+/// at the transfer, ends `unknown`, and the new holder is assigned anew (the parent's D4). Rejects
+/// a read refused, or an update ended, by the transfer in its task, and a read answered ahead of
+/// that transfer.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_read_out_on_the_first_task_beside_a_waiting_transfer_is_given() {
@@ -167,12 +169,14 @@ async fn a_read_out_on_the_first_task_beside_a_waiting_transfer_is_given() {
     let out = serde_json::from_str(&read).expect("the record is one JSON object");
     let taken = owned(&[(1, "ada", "accepted"), (2, "kai", "transfer")]);
     assert_eq!(versions(&out), taken);
+    case.instruction(id, "kai", until).await;
+    case.answer_as(id, "kai", 2, until).await;
     let status = request.wait(until).await;
     assert!(status.success(), "request ended with {status}");
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
     let result = case.result(id);
     let ended = (result.outcome, result.answered_by.as_deref());
-    assert_eq!(ended, (Outcome::Completed, Some("ada")));
+    assert_eq!(ended, (Outcome::Completed, Some("kai")));
     let history = case.history(id).await;
     let at = |kind| history.iter().position(|e| e.event_type() == kind);
     let first = at(EventType::WorkflowTaskCompleted).expect("a task completed");
