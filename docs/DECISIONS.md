@@ -245,6 +245,25 @@ The price: the file's text stands in each payload of the workflow's history.
 **What would change it:** a request whose text is too large to stand in each
 payload of the history.
 
+## 2026-12-20: The benchmark's command and the seam of `./check.sh`
+
+**Decision:** the one benchmark of the project is `./bench.sh`, defined in
+`docs/PERFORMANCE.md`. It hands `cargo bench --locked --bench workload` with
+its arguments to `./check.sh`, which, given arguments, runs them as one
+command on the stack it started, in place of the ignored tests, with
+`TEMPORAL_ADDRESS`, `FACTORY_RUNTIME_SERVER_PID` (the server's process id) and
+`FACTORY_RUNTIME_CLUSTER` (the cluster's directory), and with the scratch
+directory as its `TMPDIR`, so the teardown removes the command's files also
+behind an interrupt. The script's status is
+the command's, then the check that the server still runs behind it, then the
+teardown's. With no argument `./check.sh` is the gate as before, and the gate
+never runs the workload.
+
+**Reason:** one definition of the stack serves the gate and the measurement,
+and a figure measured on another stack would describe another system.
+
+**What would change it:** a change whose subject is the stack's own steps.
+
 ## 2026-12-21: The update's control is a transition function, and the workflow its driver
 
 **Decision:** the dashboard update's control is one record and two pure
@@ -273,25 +292,6 @@ milestone's bound of 650 and 500.
 **What would change it:** an engine whose histories, read as the kinds of
 their events and what names each command, a driver of the two functions
 cannot keep equal to those of the workflow it replaces.
-
-## 2026-12-20: The benchmark's command and the seam of `./check.sh`
-
-**Decision:** the one benchmark of the project is `./bench.sh`, defined in
-`docs/PERFORMANCE.md`. It hands `cargo bench --locked --bench workload` with
-its arguments to `./check.sh`, which, given arguments, runs them as one
-command on the stack it started, in place of the ignored tests, with
-`TEMPORAL_ADDRESS`, `FACTORY_RUNTIME_SERVER_PID` (the server's process id) and
-`FACTORY_RUNTIME_CLUSTER` (the cluster's directory), and with the scratch
-directory as its `TMPDIR`, so the teardown removes the command's files also
-behind an interrupt. The script's status is
-the command's, then the check that the server still runs behind it, then the
-teardown's. With no argument `./check.sh` is the gate as before, and the gate
-never runs the workload.
-
-**Reason:** one definition of the stack serves the gate and the measurement,
-and a figure measured on another stack would describe another system.
-
-**What would change it:** a change whose subject is the stack's own steps.
 
 ## 2026-12-21: A comparison keeps the trees of three base arms
 
