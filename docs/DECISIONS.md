@@ -336,9 +336,12 @@ expected. The merge names that commit id as the head it lands
 and is refused where the pull request's head has moved from that commit id;
 where the merge cannot carry that condition, the agent does not merge.
 
-A failure of the README's checks recorded on the pull request at a head
+A failure of the README's checks recorded on the pull request at a head by
+the pull request's author, or by a party whose pass counts under this entry,
 blocks the merge of that head for good; a pass recorded later counts at a new
-head alone. Editing, hiding or removing a recorded failure does not clear it,
+head alone. A failure that any other account claims at a head holds that head
+only until a party whose pass counts runs the checks at that head and records
+the result there. Editing, hiding or removing a recorded failure does not clear it,
 and where the merger cannot establish whether a failure was recorded at the
 head, the head is not green.
 
@@ -371,7 +374,7 @@ pass counts only from a party that the merger can verify on the host as one
 of the people who hold the repository: the repository's owner that the host
 shows does; which other fact of the host shows a person as one of them is
 the owner's to name, and until an entry names it, a pass from any other
-account counts for nothing. A recorded failure blocks, whoever recorded it.
+account counts for nothing.
 The owner's word on each rule will stand where an entry names the place, as
 the entry "What an entry of this file may hold over in `AGENTS.md`" and
 every later entry that changes it, itself or through another entry that
