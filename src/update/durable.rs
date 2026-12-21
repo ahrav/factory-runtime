@@ -28,10 +28,7 @@ pub(crate) fn sync(what: Durable<'_>) -> Result<(), FormatError> {
     match what {
         Durable::File { path, handle } => one(path, handle),
         Durable::Directories { from, upto } => {
-            debug_assert!(
-                from.starts_with(upto),
-                "expected {from:?} at or below {upto:?}"
-            );
+            debug_assert!(from.starts_with(upto), "{from:?} outside {upto:?}");
             for dir in from.ancestors().take_while(|dir| dir.starts_with(upto)) {
                 one(dir, None)?;
             }

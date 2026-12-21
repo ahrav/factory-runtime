@@ -8,10 +8,10 @@
 # no evidence or a short one (`set -e`). It calls no model and reaches no network.
 #
 # It reads the dashboard once, into a copy of its own, behind a sync of the dashboard's content
-# by the `sync FILE` of GNU coreutils, so that what it reads is what the disk holds; where that
-# sync fails it ends above status 0 with no evidence. Every evidence written behind that read ends
-# with the list item "- revision: <SHA-256 of the bytes read>", followed by
-# "- found: present" where it passes and "- found: absent" where no line ends with
+# by the `sync FILE` of GNU coreutils, so that the bytes it reads are durable under the model the
+# README states; where that sync fails it ends above status 0 with no evidence. Every evidence
+# written behind that read ends with the list item "- revision: <SHA-256 of the bytes read>",
+# followed by "- found: present" where it passes and "- found: absent" where no line ends with
 # "(request <id>)"; it states no finding for any other reading.
 #
 # A marker immediately before a trailing carriage return matches the "(request <id>)" suffix.

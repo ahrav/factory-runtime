@@ -190,10 +190,9 @@ fn a_stage_syncs_its_evidence_and_each_level_up_to_the_results_directory_ahead_o
     let request = fixture.request("result.json");
     let script = "exit 1".to_owned();
     let end = stage(&request, &["sh".into(), "-c".into(), script], None);
-    assert_eq!(
-        end.calls,
-        [],
-        "a failure with no evidence certifies nothing"
+    assert!(
+        end.calls.is_empty(),
+        "a failure with no evidence syncs nothing"
     );
     assert!(matches!(end.ended, Err((_, false))), "{:?}", end.ended);
 }
