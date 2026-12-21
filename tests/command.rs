@@ -132,12 +132,25 @@ fn a_missing_request_file_is_named_once() {
     assert_eq!(stderr.matches(file).count(), 1, "{stderr}");
 }
 
+/// An unknown word prints the usage at status 2, and the usage names every command the binary
+/// takes, once each, in this order: the commands of issue 22, the transfer of issue 28, the export
+/// of issue 51 and the reader of issue 40. Rejects a usage that leaves out a command a merge
+/// brought.
 #[test]
 fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
     let output = run(&["deliver"]);
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.starts_with("usage:"), "{stderr}");
+    let commands: Vec<&str> = stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("  factory-runtime "))
+        .filter_map(|line| line.split(' ').next())
+        .collect();
+    let all = [
+        "worker", "request", "answer", "transfer", "record", "export", "next",
+    ];
+    assert_eq!(commands, all, "{stderr}");
     // An export with no `--to` is no command, and the usage names the export.
     let output = run(&["export", "--request", "dashboard-update-1"]);
     assert_eq!(output.status.code(), Some(2));

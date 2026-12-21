@@ -1,0 +1,11 @@
+{
+  "contract_version": "0",
+  "contract": "docs/contract/v0.md",
+  "fixtures": "docs/contract/v0",
+  "reference_client": "examples/dashboard-update",
+  "conformance_tests": "tests/formats.rs",
+  "build": {
+    "path": "Cargo.lock",
+    "sha256": "00432c6e07bf60b669709dd12e81519f0fdb2f1f7729e8a98bfdb0d43e5ca437"
+  }
+}

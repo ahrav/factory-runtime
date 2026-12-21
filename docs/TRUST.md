@@ -15,6 +15,13 @@ writable by that user and by parties it trusts with its own rights, and by nobod
 sees to that, as it sees to it that no untrusted local user reaches the local stack's server,
 which authenticates no client.
 
+A command that the worker starts, an applier or a verifier, runs as the worker's user with the
+worker's environment but for the two connection settings, `TEMPORAL_ADDRESS` and
+`TEMPORAL_NAMESPACE`. Neither stage inherits them, and this is not client authentication or
+isolation from other processes of the same user. An operator who wants a command to hold less
+starts the worker with its required connection settings plus only the variables its commands
+need. What a command prints stays in the attempt's directory.
+
 Inside that boundary the runtime keeps its own names apart from the caller's, refuses a request
 that is spelled wrongly, compares paths as they resolve, and writes each file so that its own
 crash, retry, second process or second request leaves no half state and loses no data of the

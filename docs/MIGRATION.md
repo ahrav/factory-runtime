@@ -37,27 +37,75 @@ link, a named pipe, a device, a socket or a directory is refused by name ahead o
 (`an_entry_that_is_no_plain_file_is_refused_by_name_ahead_of_its_open`), and the length of
 `record.json` and of each copy is compared with the manifest's ahead of its read
 (`a_record_longer_than_the_manifest_states_is_refused_by_its_length_ahead_of_its_read`);
-`manifest.json` states no length of its own and is read whole. A text reads in as a
-record only where the record it builds reads out equal to that text byte for byte, its
-first version is the one of the request's pair at the acceptance or, for a request that names
-no pair, the one its address resolved to, with a `successor` beside it under the pair's rules,
-each later version takes the next number by a
-transfer or by the duty's deadline, its holder is the last version's, each instruction stands
-under a version that its name holds, an open assignment keeps the duty's timer exactly until a
-task has read the duty's deadline, which leaves the duty with the successor or a later holder,
-and each action states an end moment exactly where its outcome is an end
-(`a_text_that_no_record_reads_out_as_is_refused`; in `tests/transitions.rs`,
-`every_order_of_events_holds_the_rules`). Beyond that the read-in holds no entry to the history
-that wrote it: it refuses a text by the rules this paragraph names and by no other. A
-`record.json` that no history of the record writes, such as one with an action's `number` other
-than its place or an instruction's `file` other than the request's, laid in the checkpoint
-directory with a manifest made to match it, reads in where none of those rules names it, and
-`next` prints what the text states. The case holds nineteen such kinds
-(`the_read_in_takes_nineteen_kinds_of_text_that_no_history_writes`), and the list is not whole;
-what holds a record against such an edit is the manifest's digest
-(`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`) and the trust in the
-directory that [TRUST.md](TRUST.md) states. The digest is SHA-256
-(`the_digest_is_nists_for_abc_and_sha256sums_for_a_long_file`).
+`manifest.json` states no length of its own and is read whole. The record names each file once
+by its path as text, and a record that names one file under two spellings, such as `a//b` and
+`a/b`, is refused with both named: spellings that compare equal as paths, component by
+component; it resolves no `..` and no link, since the reader does not see the host that wrote the
+record
+(`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).
+
+A text reads in as a record only where the record it builds reads out equal to that text byte
+for byte (`a_text_that_no_record_reads_out_as_is_refused`). Beside that comparison the read-in
+holds each entry to the others, and refuses a text by the field where one does not hold:
+
+- `versions`: the first is the one of the request's pair at the acceptance or, for a request
+  that names no pair, the one its address resolved to, at or behind the acceptance, with a
+  `successor` beside it under the pair's rules; each later one takes the next number, by a
+  transfer to another name than the holder before, one that a transfer takes (an id of at most
+  200 bytes), or by the duty's deadline to the successor,
+  once and at or behind that deadline, each at no moment ahead of the one before and none behind
+  the request's deadline. The holder is the last version's
+  (`a_text_that_no_record_reads_out_as_is_refused`,
+  `a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`).
+- `instructions`: each stands under a version that its name held at the instruction's moment,
+  at or behind the step that took that version and at or ahead of the next one's, so a
+  successor's instruction ahead of the transfer or the deadline that gave it the duty is
+  refused; and its `file` is the request's instruction for its name
+  (`a_text_that_no_record_reads_out_as_is_refused`,
+  `a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`).
+- `answers`: one answer counts at most, in the name of a version that stood at its moment,
+  naming that version or none where it is the first its name holds, behind any version by the
+  duty's deadline and none behind the request's deadline
+  (`a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`).
+- `actions`: an application stands where an answer counted, at that answer's moment and in its
+  name, and a counted answer has one, so a duty closed over an application names it; a
+  verification stands behind a passed application alone, at its end, and a passed application
+  has one; each action stands under a version that stood at its start, in that version's
+  holder's name, the application under the version the answer counted under and a verification
+  under that one or a later one, and a counted answer stands under no version below a version by
+  the deadline
+  (`an_answer_and_its_actions_hold_one_line_of_versions_where_two_stand_at_a_moment`); an open
+  action names no evidence and no revision, a completed one names its evidence, and a held
+  duty's last action is open; a revision stands on a verification beside its evidence alone;
+  and each action states an end moment exactly where its outcome is an end, at or behind its
+  start and none behind the request's deadline. A moment of that deadline's own millisecond
+  reads in, since the form cannot tell it from one just ahead of a deadline inside that
+  millisecond (`a_history_inside_the_deadlines_millisecond_reads_back_in`). A duty that the
+  request's deadline closed over an open application or an open verification reads in
+  (`a_records_actions_are_held_to_the_counted_answer_and_to_each_other`).
+- `open`: an open assignment keeps the duty's timer exactly until a task has read the duty's
+  deadline, which leaves the duty with the successor or a later holder: the timer stands beside
+  no version by the deadline and no entry behind the deadline, and it is gone only beside a
+  version by the deadline or where the successor held the duty at the deadline
+  (`a_text_that_no_record_reads_out_as_is_refused`,
+  `a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`).
+
+The walk holds the comparison at every record the transitions reach, a duty that a transfer
+gave to another name among them (in `tests/transitions.rs`,
+`every_order_of_events_holds_the_rules`). Beyond these rules the read-in holds no entry to the
+history that wrote it: five known kinds of text that no history of the record writes read in,
+an action's `number` other than its place, a counted answer that states a `reason`, a refused
+answer that the record would have counted at its moment, an instruction listed twice under one
+version, and an instruction whose laying ended behind the counted answer
+(`the_read_in_takes_five_kinds_of_text_that_no_history_writes`). Each stands at a safe pause
+and makes `next` print the lines it prints for the text it was edited from, and what holds a
+record against such an edit is the manifest's digest
+(`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). Every moment reads
+back to the millisecond, the one form the record writes, so a moment that the workflow held
+finer reads in up to one millisecond earlier, and so does each deadline counted from
+`accepted_at`; this is not repaired, since the form states no finer moment (in
+`tests/read_out.rs`, `a_moment_reads_as_rfc_3339_in_utc_to_the_millisecond`). The digest is
+SHA-256 (`the_digest_is_nists_for_abc_and_sha256sums_for_a_long_file`).
 
 A checkpoint directory is the one its caller names, trusted as [TRUST.md](TRUST.md) states.
 Its digests catch an accident, and no party that can write the directory; a checkpoint is not
@@ -68,8 +116,11 @@ signed (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).
 Each item that a checkpoint carries stands in `record.json`, in the fields below:
 
 - The request: `request`, the request file's path and its whole text, which names the target by
-  its path, the change, the owner, the successor, both deadlines and the result's path
-  (`a_text_that_no_record_reads_out_as_is_refused`).
+  its path, the change, the address (`scope` and `responsibility`), the owner and the successor
+  together where it names its pair, both deadlines and the result's path; the holder and the
+  successor that an address resolved to stand in `versions` and `successor`
+  (`a_text_that_no_record_reads_out_as_is_refused`,
+  `an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`).
 - The target's revision: `target_revision`, the one the latest verification read; a duty that no
   verification has read holds none
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`,
@@ -129,16 +180,32 @@ It checks the digests alone; `next` checks the set whole
 open item named: a record that keeps open anything but its timers and the awaited answer, the
 resolution of an unassigned duty's address among them, or
 holds an action that reads `open`
-(`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`). It holds no timer: it
+(`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`). Of what the transfer
+brings, the laying of the new holder's instruction under the raised version is such an item,
+from the transfer or the handoff until that instruction stands: `next` refuses it with `lay`,
+the name and the file named. A transfer opens nothing else, and a refused one adds no version and
+no entry of its own, though the deadlines its task reaches still change the record ahead of it;
+behind the laying a duty that changed hands is at a safe pause, and `next` prints the
+awaited answer in the name of the holder that stands under the version that stands, with both
+deadlines as the record reckons them, the duty's deadline handing it to the successor from
+whoever holds it under the next version
+(`a_duty_behind_a_transfer_prints_the_answer_under_the_holder_and_version_that_stand`). It
+holds no timer: it
 takes each deadline that is due at `--at` as the workflow takes a timer whose due moment its
 task's time has reached. `--at` is a time of the record's form, `YYYY-MM-DDTHH:MM:SS.mmmZ`, and
-the present moment where none is given
-(`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`). The record
-states each moment to the millisecond, so a deadline that `next` reckons from a checkpoint stands
-less than one millisecond ahead of the live record's where the acceptance held a fraction of a
-millisecond. A moment ahead of one the record itself states is answered from the record as it
-stands, with its stored holder, and not as the record stood at that moment (no case shows
-either). It prints:
+the present moment where none is given, read behind the check of the set, so a deadline that
+falls due during the check counts (`the_present_moment_is_read_behind_the_check_of_the_set`).
+A moment ahead of the last one the record shows it reached is refused in one line that names
+both, since `next` answers from the record as it stands and not as it stood earlier
+(`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`). That moment
+is the latest of `accepted_at`, each version's, instruction's and answer's `at`, and each
+action's `started_at` and `ended_at`, and the duty's deadline where a held assignment's `open`
+holds no duty's timer: a task read that deadline, which raises no version where the successor
+holds the duty, and `next` then prints the successor's answer under the version that stands. A
+timer that stands counts for nothing, and a moment the record does not state, such as a
+reply's end, bounds nothing
+(`a_duty_behind_a_transfer_prints_the_answer_under_the_holder_and_version_that_stand`). It
+prints:
 
 - one line `next: ` with the next safe action: `answer` with the holder's name and the
   authority version; `lay` with the successor's name, the instruction's file and the authority
@@ -164,7 +231,9 @@ nothing on the output where it refuses, and at status 2 with the usage
 (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`,
 `a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). It calls no
 connection and changes no file
-(`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).
+(`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`), and starts no
+runtime: its usage error keeps status 2 under any setting of the runtime's threads
+(`next_starts_no_runtime`).
 
 ## A safe pause
 

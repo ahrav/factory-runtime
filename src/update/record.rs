@@ -431,14 +431,37 @@ impl Record {
         verification(&self.actions).and_then(|action| action.revision.as_deref())
     }
 
-    /// The files the record names, each path once, in the read-out's order: the file of each
-    /// entry of `instructions`, then the evidence of each entry of `actions` that states one.
+    /// The last moment the record shows it reached: the acceptance's, the latest of its entries',
+    /// and the duty's deadline where an open, held assignment has read it, which raises no version
+    /// where the successor holds the duty. A timer's due moment counts for nothing while the timer
+    /// stands, and the moments the record does not state, such as a reply's end, are not shown.
+    pub fn last_moment(&self) -> SystemTime {
+        let versions = self.versions.iter().map(|v| v.at);
+        let instructions = self.instructions.iter().map(|i| i.at);
+        let answers = self.answers.iter().map(|a| a.at);
+        let actions = (self.actions.iter()).flat_map(|a| [Some(a.started_at), a.ended_at]);
+        let assigning = matches!(self.opened, Some(Opened::Assignment { .. }));
+        let read = (assigning && self.holder.is_some() && self.duty_read)
+            .then(|| Moment(self.due(Deadline::Duty)));
+        let entries = versions
+            .chain(instructions)
+            .chain(answers)
+            .chain(actions.flatten())
+            .chain(read);
+        entries.fold(self.accepted_at, |last, Moment(at)| last.max(at))
+    }
+
+    /// The files the record names, each path once as text, in the read-out's order: the file of
+    /// each entry of `instructions`, then the evidence of each entry of `actions` that states one.
     pub fn files(&self) -> Vec<&Path> {
         let instructions = self.instructions.iter().map(|i| i.file.as_path());
         let evidence = self.actions.iter().filter_map(|a| a.evidence.as_deref());
         let mut files: Vec<&Path> = Vec::new();
         for path in instructions.chain(evidence) {
-            if !files.contains(&path) {
+            if !files
+                .iter()
+                .any(|named| named.as_os_str() == path.as_os_str())
+            {
                 files.push(path);
             }
         }
@@ -468,15 +491,17 @@ impl Record {
     /// It checks no derived field by itself: the record it builds must read out equal to `text`
     /// byte for byte, else `text` is refused with the line and the member where the two first
     /// differ. Beside that comparison it refuses a text that is not one JSON object of `version`
-    /// 0, a member or an entry's field of another name, a word or a moment of another form, a
-    /// request its reader refuses, `versions` whose first entry is neither the one the request's
-    /// pair takes at the acceptance nor, for a request that names no pair, a holding by the
-    /// pair's rules with the `successor` beside it, or whose later entry is not the next number
-    /// by a transfer or the deadline, an
-    /// instruction under a version that its name does not hold, a held assignment whose duty's
-    /// timer stands beside a version by the deadline or is gone though the successor never held
-    /// the duty, and an action that states an end
-    /// moment while it reads `open`, or none while it reads an end.
+    /// 0, a member or an entry's field of another name, a word or a moment of another form, or a
+    /// request its reader refuses, and it holds the entries to one another, each refusal by its
+    /// field, as `docs/MIGRATION.md` states them one by one: `versions` to the first holding and
+    /// then the next number by a transfer to a name that a transfer takes or by the duty's
+    /// deadline to the successor, at moments that follow one another; each instruction to a
+    /// version its name held at its moment and to the request's file for that name, as text; one
+    /// counted answer to a version that stood at its moment, under the version it counts under; the
+    /// actions to that answer, to each other, to that line of versions and to what each wrote; and
+    /// a held assignment's duty's timer to the versions and to the moments of its entries. A moment
+    /// of the request's deadline's own millisecond reads in, since the form cannot tell it from one
+    /// just ahead of a deadline that falls inside that millisecond.
     /// The result of a reply not yet written is rebuilt and never read out, so the comparison
     /// does not hold it.
     ///
@@ -512,14 +537,32 @@ impl Record {
             })?;
             record.hold(holding, at);
         }
+        let (duty, close) = (record.due(Deadline::Duty), record.due(Deadline::Request));
+        // Each later version is another name's, at no moment ahead of the one before and none behind
+        // the request's deadline, which closes the duty; the deadline's is the successor's, at or
+        // behind the duty's deadline, and once; a transfer's is a name that a transfer takes.
         let raised = |(entry, before): (&Version, &Version)| {
-            entry.cause != "accepted" && before.version.checked_add(1) == Some(entry.version)
+            let moment = before.at.0 <= entry.at.0 && entry.at.0 <= close;
+            let handed = entry.cause != "deadline"
+                || record.successor.as_ref() == Some(&entry.holder) && duty <= entry.at.0;
+            let named = entry.cause != "transfer" || unnameable(&entry.holder).is_none();
+            entry.cause != "accepted"
+                && named
+                && before.version.checked_add(1) == Some(entry.version)
+                && entry.holder != before.holder
+                && moment
+                && handed
         };
         let mut later = versions.iter().skip(1).zip(&versions);
-        if versions.first() != record.versions.first() || !later.all(raised) {
+        let first = versions.first();
+        let taken = first.is_none_or(|first| accepted_at <= first.at.0 && first.at.0 <= close);
+        let handoffs = versions.iter().filter(|v| v.cause == "deadline").count();
+        if first != record.versions.first() || !taken || handoffs > 1 || !later.all(raised) {
             let problem = "expected the first version of the request's pair at the acceptance, or \
                 of its address's resolution beside the successor, then each next one by a \
-                transfer or the deadline";
+                transfer to another name that a transfer takes or by the duty's deadline to the \
+                successor, once and at or behind that deadline, each at no moment ahead of the one \
+                before and none behind the request's deadline";
             return Err(refuse("versions", problem));
         }
         record.named_since = versions.last().map_or(accepted_at, |last| last.at.0);
@@ -536,16 +579,32 @@ impl Record {
             fields.take::<Value>(derived)?;
         }
         fields.finish()?;
-        // An instruction is laid for the holder of the version it states, so none stands for a
-        // name ahead of the step that hands it the duty.
+        // An instruction is laid for the holder of the version it states while that version
+        // stands, so none stands for a name ahead of the step that hands it the duty, and a laying
+        // that ends behind the next version's step is listed nowhere.
         let unheld = |laid: &&Instruction| {
-            let holds = |entry: &Version| entry.version == laid.version && entry.holder == laid.to;
-            !record.versions.iter().any(holds)
+            let held = |v: &Version| v.version == laid.version && v.holder == laid.to;
+            !stood(&record.versions, laid.at.0).any(held)
         };
         if let Some(laid) = instructions.iter().find(unheld) {
             let problem = format!(
-                "an instruction to {:?} under version {}, which that name does not hold",
+                "an instruction to {:?} under version {}, which that name did not hold at its \
+                 moment",
                 laid.to, laid.version
+            );
+            return Err(refuse("instructions", problem));
+        }
+        // An instruction's file is the request's for its name, which the laying writes, compared as
+        // text, as the checkpoint's paths are.
+        let misfiled = |laid: &&Instruction| {
+            laid.file.as_os_str() != record.request.instruction(&laid.to).as_os_str()
+        };
+        if let Some(laid) = instructions.iter().find(misfiled) {
+            let problem = format!(
+                "an instruction to {:?} of the file {}, where the request's for that name is {}",
+                laid.to,
+                laid.file.display(),
+                record.request.instruction(&laid.to).display()
             );
             return Err(refuse("instructions", problem));
         }
@@ -554,6 +613,32 @@ impl Record {
             .filter_map(|item| item["kind"].as_str())
             .collect();
         let counted = answers.iter().find(|a| a.verdict == "counted");
+        // One answer counts: in the name of a version that stood at its moment, none behind the
+        // request's deadline, naming that version, or none where it is the first its name holds;
+        // and the duty's deadline hands the duty over ahead of it.
+        let first_held = |name: &str| record.versions.iter().find(|v| v.holder == name);
+        // The version an answer counts under: the one it names, or the first its name held.
+        let effective = |answer: &Answer| {
+            let first = answer.name.as_deref().and_then(first_held);
+            answer.version.or(first.map(|v| v.version))
+        };
+        let counts = |answer: &Answer| {
+            let by = |v: &Version| {
+                answer.name.as_ref() == Some(&v.holder) && effective(answer) == Some(v.version)
+            };
+            answer.at.0 <= close && stood(&record.versions, answer.at.0).any(by)
+        };
+        let handed_at = record.versions.iter().find(|v| v.cause == "deadline");
+        let late = handed_at
+            .zip(counted)
+            .is_some_and(|(v, a)| a.at.0 < v.at.0 || effective(a) < Some(v.version));
+        let many = answers.iter().filter(|a| a.verdict == "counted").count() > 1;
+        if many || late || counted.is_some_and(|answer| !counts(answer)) {
+            let problem = "expected one counted answer at most, in the name of a version that \
+                stood at its moment, naming that version or none where it is the first its name \
+                holds, behind any version by the duty's deadline and none behind the request's";
+            return Err(refuse("answers", problem));
+        }
         // The stage's rebuild reads the entries, and the comparison below holds `open` to it: an
         // instruction stands for the holder under the present version once laid, and an action is
         // its stage's, as a counted answer's is the application.
@@ -571,16 +656,24 @@ impl Record {
         // In a held assignment the duty's timer stays open until a task reads the duty's
         // deadline, which leaves the duty with the successor or with a later holder; an
         // unassigned duty leaves that deadline unread; behind the assignment nothing reads it
-        // again, and the handoff's version tells.
+        // again, and the handoff's version tells. A task that states an entry behind the deadline
+        // has read it, and a duty that no version by the deadline handed over was the
+        // successor's at the deadline where that deadline was read.
         let handed = record
             .versions
             .iter()
             .any(|entry| entry.cause == "deadline");
         let timed = open.iter().any(|item| item["deadline"] == "duty");
         let succeeds = |entry: &Version| Some(&entry.holder) == record.successor.as_ref();
-        let passed = record.versions.iter().any(succeeds);
+        let passed = stood(&record.versions, duty).any(succeeds);
+        let late = (record.versions.iter().map(|v| v.at))
+            .chain(instructions.iter().map(|i| i.at))
+            .chain(answers.iter().map(|a| a.at))
+            .any(|Moment(at)| duty < at);
         let duty_read = match (&opened, &record.holder) {
-            (Some(Opened::Assignment { .. }), Some(_)) if timed && handed || !timed && !passed => {
+            (Some(Opened::Assignment { .. }), Some(_))
+                if timed && (handed || late) || !timed && !handed && !passed =>
+            {
                 let problem = "expected the duty's timer exactly until a task reads the duty's \
                     deadline, which leaves the duty with the successor or a later holder";
                 return Err(refuse("open", problem));
@@ -603,15 +696,68 @@ impl Record {
                     ))
                 }
             };
-            // An action's end and its moment are written together, and an open one states none.
-            if (action.outcome == "open") == action.ended_at.is_some() {
+            // An action's end and its moment are written together, and an open one states none;
+            // it ends at no moment ahead of its start, and none behind the request's deadline.
+            let ends_late = action
+                .ended_at
+                .is_some_and(|Moment(at)| at < action.started_at.0 || close < at);
+            if (action.outcome == "open") == action.ended_at.is_some() || ends_late {
                 let problem = format!(
-                    "action {}: expected an end moment with an ended outcome alone",
+                    "action {}: expected an end moment with an ended outcome alone, at or \
+                     behind its start and none behind the request's deadline",
                     action.number
                 );
                 return Err(refuse("actions", problem));
             }
             ends.extend(action.ended_at.map(|Moment(at)| (stage, at)));
+        }
+        // The actions follow the counted answer and each other (the second round's C9 and C10):
+        // the application opens at the counted answer's moment in its name, a verification at
+        // the passed application's end, each under a version that stood at its start, and a
+        // revision stands on a verification beside the evidence that gives it. A deadline closes a
+        // duty over an open action and ends none.
+        let follows = |(n, action): (usize, &Action)| {
+            let start = action.started_at.0;
+            let placed = match (n, action.kind, counted) {
+                (0, "apply", Some(answer)) => {
+                    start == answer.at.0
+                        && action.holder == answer.name
+                        && Some(action.version) == effective(answer)
+                }
+                (1, "verify", _) => {
+                    actions[0].outcome == "completed"
+                        && actions[0].ended_at == Some(action.started_at)
+                        && actions[0].version <= action.version
+                }
+                _ => false,
+            };
+            let under = |v: &Version| {
+                action.holder.as_ref() == Some(&v.holder) && action.version == v.version
+            };
+            let read =
+                action.revision.is_none() || action.kind == "verify" && action.evidence.is_some();
+            // An open action has written nothing yet, and a completed one names its evidence.
+            let ended = match action.outcome {
+                "open" => action.evidence.is_none() && action.revision.is_none(),
+                "completed" => action.evidence.is_some(),
+                _ => true,
+            };
+            placed && read && ended && stood(&record.versions, start).any(under)
+        };
+        // A stage that stands open runs its last action.
+        let running = state == "closed" || actions.last().is_none_or(|a| a.outcome == "open");
+        let verified = actions
+            .first()
+            .is_none_or(|a| (a.outcome == "completed") == (actions.len() == 2));
+        if counted.is_some() == actions.is_empty()
+            || !verified
+            || !running
+            || !actions.iter().enumerate().all(follows)
+        {
+            let problem = "expected an application in the counted answer's name at its moment, \
+                and behind its passed end alone a verification, each under a version that stood \
+                at its start, with a revision on a verification's evidence alone";
+            return Err(refuse("actions", problem));
         }
         let ended = match (counted, verification(&actions)) {
             (None, _) => Err((Stage::Assignment, None)),
@@ -791,14 +937,8 @@ impl Record {
             ))
         } else if Some(to) == self.holder.as_deref() {
             Some(format!("{to} holds the duty at version {version}"))
-        } else if to.len() > MAX_NAME_BYTES {
-            // The name becomes a directory of its instruction's path.
-            Some(format!(
-                "a name of {} bytes: expected at most {MAX_NAME_BYTES}",
-                to.len()
-            ))
         } else {
-            check_id("to", to).err().map(|refused| refused.to_string())
+            unnameable(to)
         }
     }
 
@@ -968,6 +1108,28 @@ fn differ(out: &str, text: &str) -> FormatError {
 /// The last verification among `actions`: the one whose reading the record states.
 fn verification(actions: &[Action]) -> Option<&Action> {
     actions.iter().rev().find(|action| action.kind == "verify")
+}
+
+/// Why a transfer cannot give the duty to `to`, or none where it can: a name of more than
+/// `MAX_NAME_BYTES` bytes, which becomes a directory of its instruction's path, or no id.
+fn unnameable(to: &str) -> Option<String> {
+    if to.len() > MAX_NAME_BYTES {
+        let bytes = to.len();
+        Some(format!(
+            "a name of {bytes} bytes: expected at most {MAX_NAME_BYTES}"
+        ))
+    } else {
+        check_id("to", to).err().map(|refused| refused.to_string())
+    }
+}
+
+/// The versions that stood at `at`: each one taken at or ahead of it whose next one, where it has
+/// one, was taken at or behind it. Two stand at the moment of a step that took the second.
+fn stood(versions: &[Version], at: SystemTime) -> impl Iterator<Item = &Version> {
+    let standing = move |(n, v): &(usize, &Version)| {
+        v.at.0 <= at && versions.get(n + 1).is_none_or(|next| at <= next.at.0)
+    };
+    versions.iter().enumerate().filter(standing).map(|(_, v)| v)
 }
 
 /// The read-out's object, in the order of D1's table.

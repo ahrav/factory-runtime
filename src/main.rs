@@ -16,7 +16,7 @@ use factory_runtime::update::{
     parse_rfc3339, FormatError, Holders, Outcome, Request, UpdateResult, MOMENT_FORM,
 };
 use factory_runtime::workflow::{Activities, DashboardUpdate, Transfer, Transferred, TASK_QUEUE};
-use temporalio_client::errors::WorkflowUpdateError;
+use temporalio_client::errors::{WorkflowQueryError, WorkflowUpdateError};
 use temporalio_client::tonic::Code;
 use temporalio_client::{
     Client, WorkflowExecuteUpdateOptions, WorkflowGetResultOptions, WorkflowIdReusePolicy,
@@ -57,8 +57,7 @@ the update, and refuses outside one. `next` reads the checkpoint directory --fro
 server and prints the next safe action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ,
 the present moment by default.";
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let Some(args) = std::env::args_os()
         .skip(1)
         .map(|arg| arg.into_string().ok())
@@ -68,8 +67,32 @@ async fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // `next` reads a directory alone, so it is dispatched ahead of the runtime's start: no
+    // setting of the runtime bears on it, and its usage error keeps status 2.
+    let ran = match args.as_slice() {
+        ["next", "--from", dir] => next(Path::new(dir), None).map_err(Some),
+        ["next", "--from", dir, "--at", at] => next(Path::new(dir), Some(at)).map_err(Some),
+        ["next", ..] => Err(None),
+        _ => serve(&args),
+    };
+    match ran {
+        Ok(code) => code,
+        Err(Some(message)) => {
+            eprintln!("factory-runtime: {message}");
+            ExitCode::FAILURE
+        }
+        Err(None) => {
+            eprintln!("{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Runs every command but `next` on the runtime: its error is a message, or none with the usage.
+#[tokio::main]
+async fn serve(args: &[&str]) -> Result<ExitCode, Option<String>> {
     let version = |n: &str| n.parse::<u64>().ok();
-    let ran = match (args.as_slice(), args.last().and_then(|n| version(n))) {
+    let ran = match (args, args.last().and_then(|n| version(n))) {
         (["worker", "--apply", apply, "--verify", verify], _) => worker(apply, verify, None).await,
         (["worker", "--apply", apply, "--verify", verify, "--holders", holders], _) => {
             worker(apply, verify, Some(Path::new(holders))).await
@@ -84,20 +107,9 @@ async fn main() -> ExitCode {
         }
         (["record", "--request", id, "--out", out], _) => record(id, Path::new(out)).await,
         (["export", "--request", id, "--to", to], _) => export(id, Path::new(to)).await,
-        (["next", "--from", dir], _) => next(Path::new(dir), None),
-        (["next", "--from", dir, "--at", at], _) => next(Path::new(dir), Some(at)),
-        _ => {
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
-        }
+        _ => return Err(None),
     };
-    match ran {
-        Ok(code) => code,
-        Err(message) => {
-            eprintln!("factory-runtime: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    ran.map_err(Some)
 }
 
 /// Registers the workflow and its activities on the task queue and runs until SIGTERM or SIGINT
@@ -299,7 +311,9 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
 /// to a new file beside `out`, which is linked at `out` where nothing stood there, and renamed
 /// over the file that stood there otherwise.
 /// Where the server knows no such id, where no worker answers within `RECORD_TIMEOUT`, or where
-/// the update refused its request, it ends above status 0 and writes nothing.
+/// the update refused its request or its record's answer is above the workflow's `READ_OUT_CAP`,
+/// it ends above status 0 and writes nothing. The server's message of an invalid argument, the
+/// handler's refusal where the query failed, is printed as it stands.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let name = out.file_name().ok_or("the --out path names no file")?;
     let client = connect().await?;
@@ -315,7 +329,14 @@ async fn record_text(client: &Client, id: &str) -> Result<String, String> {
     tokio::time::timeout(RECORD_TIMEOUT, query)
         .await
         .map_err(|_| format!("no worker gave the record of request {id} in {RECORD_TIMEOUT:?}"))?
-        .map_err(|e| format!("no record of request {id}: {e}"))
+        .map_err(|e| match &e {
+            // A failed query reaches the client as an invalid argument with the handler's
+            // message; the server's own refusal of a query's arguments is printed bare as well.
+            WorkflowQueryError::Rpc(failed) if failed.code() == Code::InvalidArgument => {
+                format!("no record of request {id}: {}", failed.message())
+            }
+            _ => format!("no record of request {id}: {e}"),
+        })
 }
 
 /// Writes the checkpoint of the request `id` at `to` by [`checkpoint::export`], which takes the
@@ -425,16 +446,19 @@ fn publish(out: &Path, name: &OsStr, text: &str) -> Result<bool, String> {
 }
 
 /// Prints the next safe action of the checkpoint at `dir` at the moment `at`, the present moment
-/// where none is given. It reads the directory alone: it calls no connection, starts nothing and
-/// changes no file.
+/// where none is given, read behind the check of the set. It reads the directory alone: it calls
+/// no connection, starts nothing and changes no file.
 fn next(dir: &Path, at: Option<&str>) -> Result<ExitCode, String> {
-    let at = match at {
-        Some(text) => parse_rfc3339(text).ok_or_else(|| {
+    let parsed = |text: &str| {
+        parse_rfc3339(text).ok_or_else(|| {
             format!("--at: expected a time of the form {MOMENT_FORM}, found {text:?}")
-        })?,
-        None => SystemTime::now(),
+        })
     };
-    print!("{}", checkpoint::next(dir, at)?);
+    let at = at.map(parsed).transpose()?;
+    print!(
+        "{}",
+        checkpoint::next(dir, || at.unwrap_or_else(SystemTime::now))?
+    );
     Ok(ExitCode::SUCCESS)
 }
 
