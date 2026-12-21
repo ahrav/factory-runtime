@@ -1735,8 +1735,9 @@ fn a_holders_file_with_two_addresses_reads_to_each_holding() {
 
 /// Group 2: a holders file is read by the request's rules, each refusal by the field's name, an
 /// entry's field by its place: another version, an unknown field, an address that stands
-/// twice, a name that is no id and a successor equal to its owner among them. Rejects a file
-/// read by looser rules than a request.
+/// twice, a name that is no id, an owner or a successor of over 200 bytes and a successor
+/// equal to its owner among them; a name of 200 bytes reads. Rejects a file read by looser
+/// rules than a request, and a holder's name of any length (issue 49's review, at high).
 #[test]
 fn a_holders_file_outside_the_rules_is_refused_by_the_field_name() {
     let cases = [
@@ -1846,10 +1847,24 @@ fn a_holders_file_outside_the_rules_is_refused_by_the_field_name() {
             edited(HOLDERS, r#""successor": "sol""#, r#""successor": "noor""#),
             "holders[0].successor",
         ),
+        (
+            "an owner of 201 bytes",
+            edited(HOLDERS, r#""noor""#, &format!("\"{}\"", "u".repeat(201))),
+            "holders[0].owner",
+        ),
+        (
+            "a successor of 201 bytes",
+            edited(HOLDERS, r#""sol""#, &format!("\"{}\"", "u".repeat(201))),
+            "holders[0].successor",
+        ),
     ];
     let dir = TempDir::new();
     for (case, text, field) in cases {
         let error = Holders::read(&dir.write("holders.json", &text)).expect_err(case);
         assert_refused(error, field, case);
     }
+    // The bound: a name of 200 bytes reads, as the request's reader has it.
+    let names = edited(HOLDERS, r#""noor""#, &format!("\"{}\"", "u".repeat(200)));
+    let names = edited(&names, r#""sol""#, &format!("\"{}\"", "v".repeat(200)));
+    Holders::read(&dir.write("holders.json", &names)).expect("names of 200 bytes");
 }
