@@ -332,8 +332,14 @@ the commit hook on a scratch repository, so it needs `git`. Enable the commit ho
     git config core.hooksPath hooks
 
 Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of the PostgreSQL
-programs and of the server. For these it needs the programs of the last line of the prerequisites
-below and `mkfifo`, and neither PostgreSQL nor Temporal.
+programs, of `strace` and of the server. For these it needs the programs of the last line of the
+prerequisites below and `mkfifo`, and neither PostgreSQL, Temporal nor `strace`.
+
+One stack case checks what a loss of power leaves of an update: it records the file system calls
+of one dashboard update under `strace`, builds the states that the least `fsync(2)` promises
+allow behind each op on the update's directory, and judges each by the runtime's own readers.
+[docs/VERIFICATION.md](docs/VERIFICATION.md) states its model, its rules, its bounds and what it
+does not establish.
 
 The prerequisites of `./check.sh`:
 
@@ -342,6 +348,10 @@ The prerequisites of `./check.sh`:
 - The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql17-server` and `postgresql17-contrib`).
+- `strace` 6.6 or later (LGPL-2.1-or-later) on the `PATH`, with a kernel that lets a process
+  trace its children, for the stack case of a loss of power: where it is absent, older or cannot
+  trace a child, `./check.sh` fails at its step "the tracer", naming it; where it traces a
+  child and refuses the case's filter of calls alone, the case fails.
 - `git`, for the test that the tree holds no Python and the test of the commit hook.
 - `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `sync` (GNU coreutils 8.24 or later, the first
   release whose `sync FILE` syncs the named file and reports its failure; the example's verifier
