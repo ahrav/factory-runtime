@@ -231,7 +231,11 @@ address. Where the engine ends the tries at the deadline, the deadline's timer e
 so no refused write ends a stage early, and a holder's instruction refused to the duty's deadline
 hands the duty to the successor.
 
-The limits of the retries. A refusal that names the path itself, as a directory that takes no
+The limits of the retries. An activity that the record bounds is tried at a spacing of 1 second
+that doubles up to 30 seconds, so the engine ends its tries where the next would fall behind the
+bound, up to 30 seconds ahead of it, and the record's timer ends the stage at the bound; the
+resolution of an address, spaced 1 second with no growth since the repair of issue 120, is
+tried to within one second of it. A refusal that names the path itself, as a directory that takes no
 name, is tried until its holder's deadline and no further. A reply's system error that time does
 not cure keeps the update open until it is ended from outside. While a result waits for its
 disk the duty is outside a safe pause. Read in the engine's source and not run: an update that
