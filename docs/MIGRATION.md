@@ -48,7 +48,8 @@ holds each entry to the others, and refuses a text by the field where one does n
 - `versions`: the first is the one of the request's pair at the acceptance or, for a request
   that names no pair, the one its address resolved to, at or behind the acceptance, with a
   `successor` beside it under the pair's rules; each later one takes the next number, by a
-  transfer to another name than the holder before or by the duty's deadline to the successor,
+  transfer to another name than the holder before, one that a transfer takes (an id of at most
+  200 bytes), or by the duty's deadline to the successor,
   once and at or behind that deadline, each at no moment ahead of the one before and none behind
   the request's deadline. The holder is the last version's
   (`a_text_that_no_record_reads_out_as_is_refused`,

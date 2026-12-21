@@ -488,7 +488,7 @@ impl Record {
     /// request its reader refuses, `versions` whose first entry is neither the one the request's
     /// pair takes at the acceptance nor, for a request that names no pair, a holding by the
     /// pair's rules with the `successor` beside it, or whose later entry is not the next number
-    /// by a transfer to another name or by the duty's deadline to the successor, once and at or
+    /// by a transfer to another name that a transfer takes or by the duty's deadline to the successor, once and at or
     /// behind that deadline, each at no moment ahead of the one before and none behind the
     /// request's deadline, an instruction under a version that its name did not hold at its
     /// moment, a counted answer that is not one alone, in the name of a version that stood at its
@@ -537,12 +537,14 @@ impl Record {
         let (duty, close) = (record.due(Deadline::Duty), record.due(Deadline::Request));
         // Each later version is another name's, at no moment ahead of the one before and none behind
         // the request's deadline, which closes the duty; the deadline's is the successor's, at or
-        // behind the duty's deadline, and once.
+        // behind the duty's deadline, and once; a transfer's is a name that a transfer takes.
         let raised = |(entry, before): (&Version, &Version)| {
             let moment = before.at.0 <= entry.at.0 && entry.at.0 <= close;
             let handed = entry.cause != "deadline"
                 || record.successor.as_ref() == Some(&entry.holder) && duty <= entry.at.0;
+            let named = entry.cause != "transfer" || unnameable(&entry.holder).is_none();
             entry.cause != "accepted"
+                && named
                 && before.version.checked_add(1) == Some(entry.version)
                 && entry.holder != before.holder
                 && moment
@@ -555,9 +557,9 @@ impl Record {
         if first != record.versions.first() || !taken || handoffs > 1 || !later.all(raised) {
             let problem = "expected the first version of the request's pair at the acceptance, or \
                 of its address's resolution beside the successor, then each next one by a \
-                transfer to another name or by the duty's deadline to the successor, once and at \
-                or behind that deadline, each at no moment ahead of the one before and none behind \
-                the request's deadline";
+                transfer to another name that a transfer takes or by the duty's deadline to the \
+                successor, once and at or behind that deadline, each at no moment ahead of the one \
+                before and none behind the request's deadline";
             return Err(refuse("versions", problem));
         }
         record.named_since = versions.last().map_or(accepted_at, |last| last.at.0);
@@ -905,14 +907,8 @@ impl Record {
             ))
         } else if Some(to) == self.holder.as_deref() {
             Some(format!("{to} holds the duty at version {version}"))
-        } else if to.len() > MAX_NAME_BYTES {
-            // The name becomes a directory of its instruction's path.
-            Some(format!(
-                "a name of {} bytes: expected at most {MAX_NAME_BYTES}",
-                to.len()
-            ))
         } else {
-            check_id("to", to).err().map(|refused| refused.to_string())
+            unnameable(to)
         }
     }
 
@@ -1082,6 +1078,19 @@ fn differ(out: &str, text: &str) -> FormatError {
 /// The last verification among `actions`: the one whose reading the record states.
 fn verification(actions: &[Action]) -> Option<&Action> {
     actions.iter().rev().find(|action| action.kind == "verify")
+}
+
+/// Why a transfer cannot give the duty to `to`, or none where it can: a name of more than
+/// `MAX_NAME_BYTES` bytes, which becomes a directory of its instruction's path, or no id.
+fn unnameable(to: &str) -> Option<String> {
+    if to.len() > MAX_NAME_BYTES {
+        let bytes = to.len();
+        Some(format!(
+            "a name of {bytes} bytes: expected at most {MAX_NAME_BYTES}"
+        ))
+    } else {
+        check_id("to", to).err().map(|refused| refused.to_string())
+    }
 }
 
 /// The versions that stood at `at`: each one taken at or ahead of it whose next one, where it has

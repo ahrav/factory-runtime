@@ -1658,6 +1658,17 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
         let refusal = Record::read_in(&text).expect_err(&text);
         assert_eq!(refusal.field(), Some(field), "{refusal}\n{text}");
     }
+    // A transfer's holder is a name that the live transfer takes (the panel round's C2): the
+    // duty given to a name with a space, a path, the empty name or one of 201 bytes, each
+    // written through the whole text, is refused at `versions`; one of 200 bytes reads in.
+    let renamed = |name: &str| transferred().replace("kai", name);
+    for name in ["k ai", "../kai", "", &"k".repeat(201)] {
+        let refusal = Record::read_in(&renamed(name)).expect_err(name);
+        assert_eq!(refusal.field(), Some("versions"), "{refusal}");
+    }
+    let long = renamed(&"k".repeat(200));
+    let read = Record::read_in(&long).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(read.read_out(), long);
 }
 
 /// Group 1: a record's actions are held to the counted answer and to each other (the second
