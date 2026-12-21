@@ -909,6 +909,8 @@ async fn a_request_one_byte_above_the_texts_bound_is_refused_ahead_of_any_start(
     let fill = TEXT_BOUND + 1 - short.replace(CHANGE, "").len();
     let text = short.replace(CHANGE, &"x".repeat(fill));
     assert_eq!(text.len(), TEXT_BOUND + 1);
+    // `Case::new` and `deadlines` read the case's file by the reader, so the longer text is laid
+    // behind both.
     let file = case.dir.write("request.json", &text);
     let (mut request, started, _) = case.request();
     let status = request.wait(started + deadline).await;

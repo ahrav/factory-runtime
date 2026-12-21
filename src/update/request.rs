@@ -3,6 +3,7 @@
 use super::format::{check_id, holds_string, refuse, Fields, FormatError};
 use super::result::holds_result;
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::{fs, io};
 
@@ -18,12 +19,11 @@ pub(crate) const VERIFY: &str = "verify";
 /// The reader refuses `deadline_seconds` values above 100 years of 365 days each.
 const MAX_DEADLINE_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
 const MAX_NAME_BYTES: usize = 200;
-/// The reader refuses a request whose text holds more than 192 KiB, counted in UTF-8 bytes. The
-/// engine refuses a payload above its limit, and each carried form escapes the text again, up
-/// to twice its bytes in an input and four times in the record's read-out as a query's encoded
-/// answer. Measured on a quote-dense request: at 256 KiB the encoded answer already exceeded
-/// 1 MiB at acceptance; at 192 KiB it was 786,877 bytes, leaving 261,699 bytes for other record
-/// data.
+/// The reader refuses a request whose text holds more than 192 KiB, counted in UTF-8 bytes: the
+/// engine refuses a payload above its limit, and each carried form escapes the text again.
+/// Measured on a quote-dense request, the record's read-out as a query's encoded answer already
+/// exceeded 1 MiB, the cap proposed for that answer, at 256 KiB at acceptance; at 192 KiB it
+/// was 786,877 bytes, leaving 261,699 bytes of that 1 MiB for other record data.
 const MAX_TEXT_BYTES: usize = 192 * 1024;
 
 /// The rule of the request's `result` field, which a refusal states.
@@ -65,9 +65,10 @@ impl Request {
     /// made absolute, is not UTF-8 text, a failed read and bytes that are not UTF-8 text are
     /// refused with [`FormatError::Io`], which names the path.
     ///
-    /// It opens `path` as the caller names it and reads it whole, with no bound on its size and
-    /// no check of its type: a FIFO there blocks the read until a writer opens it, and a
-    /// symbolic link is followed. The file is the caller's to name.
+    /// It opens `path` as the caller names it, with no check of its type, and reads no further
+    /// than one byte above the text's bound: a longer file is refused as its text is, with its
+    /// whole size where a regular file states one. A FIFO there blocks the read until a writer
+    /// opens it, and a symbolic link is followed. The file is the caller's to name.
     pub fn read(path: &Path) -> Result<Self, FormatError> {
         let path = std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
         let Some(name) = path.to_str() else {
@@ -75,7 +76,18 @@ impl Request {
             let source = io::Error::new(io::ErrorKind::InvalidData, problem);
             return Err(FormatError::io(&path, source));
         };
-        let text = fs::read_to_string(&path).map_err(|source| FormatError::io(&path, source))?;
+        let fail = |source| FormatError::io(&path, source);
+        let mut file = fs::File::open(&path).map_err(fail)?;
+        let (mut bytes, limit) = (Vec::new(), MAX_TEXT_BYTES as u64 + 1);
+        let mut head = file.by_ref().take(limit);
+        head.read_to_end(&mut bytes).map_err(fail)?;
+        if bytes.len() > MAX_TEXT_BYTES {
+            let size = file.metadata().map_err(fail)?;
+            let whole = (size.is_file() && size.len() >= limit).then(|| size.len().to_string());
+            return Err(too_long(whole.unwrap_or("more".to_owned())));
+        }
+        let invalid = |e| fail(io::Error::new(io::ErrorKind::InvalidData, e));
+        let text = String::from_utf8(bytes).map_err(invalid)?;
         Request::parse(RequestFile {
             path: name.to_owned(),
             text,
@@ -83,11 +95,10 @@ impl Request {
     }
 
     /// The one reader of a request. It refuses a path of `file` that is not absolute or holds a
-    /// NUL, as a value of `path`; a text of more than 196,608 bytes of UTF-8, as a value of
-    /// `text`, with its size and the bound; a text that is not one JSON object, as such, with no
-    /// field named; and, each by the field's name, another version, a repeated field, a missing
-    /// field, a value of another type, an empty string, a string with a NUL in it and an unknown
-    /// field.
+    /// NUL, as a value of `path`; a text that is not one JSON object, as such, with no field
+    /// named; and, each by the field's name, another version, a repeated field, a missing field,
+    /// a value of another type, an empty string, a string with a NUL in it and an unknown field.
+    /// Ahead of the text's reading it refuses a text of more than 196,608 bytes, by `text`.
     ///
     /// The text's relative paths are read against the directory of the file's path and come out
     /// absolute. The values are then held to the rules in this order: `id` is an id; the
@@ -110,9 +121,7 @@ impl Request {
             ));
         }
         if file.text.len() > MAX_TEXT_BYTES {
-            let found = file.text.len();
-            let problem = format!("expected at most {MAX_TEXT_BYTES} bytes, found {found}");
-            return Err(refuse("text", problem));
+            return Err(too_long(file.text.len()));
         }
         let mut fields = Fields::parse(file.text.as_bytes())?;
         let mut base = path.to_path_buf();
@@ -300,6 +309,12 @@ impl Request {
             .join(name)
             .join(format!("{}.md", self.id))
     }
+}
+
+/// The refusal of a text above [`MAX_TEXT_BYTES`], by the field `text`, with the size `found`.
+fn too_long(found: impl std::fmt::Display) -> FormatError {
+    let problem = format!("expected at most {MAX_TEXT_BYTES} bytes, found {found}");
+    refuse("text", problem)
 }
 
 /// `resolved` canonicalizes the longest prefix for which `canonicalize` succeeds, then appends

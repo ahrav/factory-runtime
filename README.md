@@ -38,9 +38,9 @@ waits for the scripts it runs, reports them and ends at status 0. `request` star
 waits for its reply. It refuses, ahead of any start, a request file whose text is larger than
 196,608 bytes (192 KiB) of UTF-8, since each carried form escapes the text again and the engine
 refuses a payload above its limit: measured on a quote-dense request, at 256 KiB the record's
-encoded read-out already exceeded 1 MiB at acceptance, and at 192 KiB it was 786,877 bytes,
-leaving 261,699 bytes for other record data. The owner `ada` finds an instruction in
-`assignments/ada/dashboard-update-1.md` and answers
+encoded read-out at acceptance already exceeded 1 MiB, the cap proposed for it, and at 192 KiB it
+was 786,877 bytes, leaving 261,699 bytes of that 1 MiB for other record data. The owner `ada`
+finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
 with the third command once it stands; the wait ends the script where the worker or `request`
 ends first. Where no answer in the owner's name comes by the duty's deadline, the instruction goes
 to the successor `lin`. Both deadlines count from the moment the server accepts the request. One

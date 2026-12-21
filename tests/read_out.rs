@@ -260,8 +260,8 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
 /// in the file, is a text of 196,608 bytes, the reader's bound. Each form that carries the text
 /// escapes it again: the serialized `RequestFile` spells each of those quotes in four bytes, and
 /// the read-out as a query's answer, a string as JSON, in eight. The ceilings are the sizes
-/// measured where the bound was set, 393,110 and 786,877 bytes; the second leaves 261,699 bytes
-/// of 1 MiB for other record data. They are this fixture's sizes and no maxima over all requests.
+/// measured where the bound was set, 393,110 and 786,877 bytes; the second is 261,699 bytes under
+/// 1 MiB, the cap proposed for that answer. They are this fixture's sizes, no maxima of requests.
 #[test]
 fn a_quote_dense_request_at_the_bound_stays_inside_its_measured_ceilings() {
     let text = TEXT.replace("Add a row", &r#"\""#.repeat(98_215));
