@@ -6,7 +6,7 @@ mod common;
 use common::{example, TempDir};
 use factory_runtime::update::{
     self, applier_instruction, assignment_instruction, verifier_instruction, Failure, Request,
-    RunError,
+    RunError, UpdateResult,
 };
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -151,6 +151,51 @@ fn a_verification_behind_a_passed_one_reads_the_target_again() {
     let failure = failure(verify(&dir, &request));
     assert_eq!(failure.status.code(), Some(1));
     assert_eq!(dashboard(&dir), DASHBOARD);
+}
+
+/// A request whose file its owner keeps at mode 600 leaves its text in no file or directory that
+/// another user of the host reads: the application's attempt directory, its instruction and its
+/// output, and the result, each of which holds the request's id and the first two its change.
+/// The expected bits are the request file's own, set by hand here. Rejects files and directories
+/// made at the caller's umask, which the usual umask 022 makes 644 and 755, as `main` at 090f5b6
+/// makes them; under a umask of 077 that implementation passes as well.
+#[test]
+fn an_owner_only_request_leaves_its_text_in_no_file_another_user_reads() {
+    let (dir, _) = shipped_request();
+    let file = dir.path().join("request.json");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("keep the request");
+    let request = Request::read(&file).expect("the request reads");
+    let stage = request.runs().join("apply");
+    let evidence = run(
+        &script(&example("apply.sh")),
+        &applier_instruction(&request),
+        &stage,
+    )
+    .expect("the applier passes");
+    UpdateResult::of(request.id(), Some("ada".into()), Ok(evidence.clone()))
+        .write(request.result())
+        .expect("the result is written");
+    let attempt = evidence.parent().expect("the attempt's directory");
+    let others = 0o077;
+    let wider: Vec<String> = [
+        dir.path().join("runs"),
+        request.runs(),
+        stage.clone(),
+        attempt.to_path_buf(),
+        attempt.join("instruction.md"),
+        attempt.join("output.log"),
+        request.result().to_path_buf(),
+    ]
+    .iter()
+    .map(|path| (path, fs::metadata(path).expect("the runtime made it")))
+    .filter(|(_, meta)| meta.permissions().mode() & others != 0)
+    .map(|(path, meta)| format!("{:o} {}", meta.permissions().mode() & 0o777, path.display()))
+    .collect();
+    assert!(
+        wider.is_empty(),
+        "the request is 600, and these are wider:\n{}",
+        wider.join("\n")
+    );
 }
 
 #[test]
