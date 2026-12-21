@@ -69,7 +69,8 @@ space, so a script is named by a path free of blanks. On SIGTERM or SIGINT it ta
 waits for the scripts it runs, reports them and ends at status 0. A worker that ends by another
 cause than SIGTERM or SIGINT starts nothing again by itself: until a worker of the namespace runs,
 the update stays open. `request` starts the update and
-waits for its reply. It refuses, ahead of any start, a request file whose text is larger than
+waits for its reply; an update whose history the engine's limit ended has no reply (issue 127).
+It refuses, ahead of any start, a request file whose text is larger than
 196,608 bytes (192 KiB) of UTF-8, since each carried form escapes the text again and the engine
 refuses a payload above its limit: measured on a quote-dense request, at 256 KiB the record's
 encoded read-out at acceptance already exceeded 1 MiB, the cap on it, and at 192 KiB it
@@ -221,7 +222,9 @@ another version stands, the duty is closed, the duty is unassigned, `--to` holds
 request's form; and at status 3 where no outcome came: no connection to the server was made, its
 call timeout of 15 seconds, a working value, passed, or the call ended with another error. A sent
 update is then taken when a worker returns, unless the server lost it, and the same command
-again or `record` settles it. A read of the record of an open update that is under way while no
+again or `record` settles it; behind 2,000 transfers of one duty the server refuses each further
+one, and the command still ends at status 3 (issue 127). A read of the record of an open update
+that is under way while no
 worker serves the update can make the next worker judge an answer or a deadline that arrived
 meanwhile at an earlier task's time (issue 122), so a reader starts a worker and lets it take its
 first task before it reads the record of an open update. Status 0
