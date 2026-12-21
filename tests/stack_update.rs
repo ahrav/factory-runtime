@@ -9,9 +9,10 @@
 //! itself, so a case is alone on the one task queue and the cases run
 //! side by side. Each wait of a case ends at the latest moment its expectation allows, counted
 //! from the request's start by the request's own deadlines; the cases set no time bound of their
-//! own, save the 30 seconds of a command in a namespace that the server does not hold, which no
-//! request bounds, and the made delays are case 5's, ahead of its worker's start, and the second
-//! that case 9's applier takes, in which the signal reaches its worker.
+//! own, save the 30 seconds of a command in a namespace that the server does not hold and of a
+//! worker stopped with no update, which no request bounds, and the made delays are case 5's,
+//! ahead of its worker's start, and the second that case 9's applier takes, in which the signal
+//! reaches its worker.
 
 mod common;
 mod support;
@@ -68,13 +69,38 @@ impl Process {
                 .open(dir.join(file))
                 .expect("open a log")
         };
+        let streams = [format!("{name}.out.log"), format!("{name}.log")].map(open);
+        Process::spawn(name, dir, namespace, args, streams)
+    }
+
+    /// Starts the command with both of its streams on the full device, where no line of it can
+    /// be written.
+    fn unwritable(name: &str, dir: &Path, namespace: &str, args: &[&str]) -> Process {
+        let full = || {
+            fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .expect("the full device")
+        };
+        Process::spawn(name, dir, namespace, args, [full(), full()])
+    }
+
+    /// Starts the command in `dir` and the case's namespace, with its standard output and its
+    /// standard error on `streams`, in that order.
+    fn spawn(
+        name: &str,
+        dir: &Path,
+        namespace: &str,
+        args: &[&str],
+        [stdout, stderr]: [fs::File; 2],
+    ) -> Process {
         let child = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
             .current_dir(dir)
             .env("TEMPORAL_NAMESPACE", namespace)
             .args(args)
             .stdin(Stdio::null())
-            .stdout(open(format!("{name}.out.log")))
-            .stderr(open(format!("{name}.log")))
+            .stdout(stdout)
+            .stderr(stderr)
             .spawn()
             .unwrap_or_else(|e| panic!("start {name}: {e}"));
         Process {
@@ -403,6 +429,31 @@ fn line(id: &str) -> String {
     format!("- {CHANGE} (request {id})")
 }
 
+/// The line of the case's `request` of `id` behind its start, on its standard error; the owner
+/// of every case's request is `ada`.
+fn waits(case: &Case, id: &str) -> String {
+    format!(
+        "factory-runtime: request {id} started; it waits for its reply from a worker of the \
+         namespace {}, and where the owner's instruction is laid, it stands at {}\n",
+        case.namespace,
+        case.path(&format!("assignments/ada/{id}.md")).display()
+    )
+}
+
+/// The worker's line at its start, on its standard error, in the case's namespace.
+fn serves(case: &Case) -> String {
+    format!(
+        "factory-runtime: the worker serves the namespace {} of the server at {}; SIGTERM or \
+         SIGINT stops it\n",
+        case.namespace,
+        address()
+    )
+}
+
+/// The worker's line at the signal that stops it, on its standard error.
+const STOPS: &str = "factory-runtime: the worker stops: it takes no new task and waits for the \
+                     commands it runs, each of which it stops at its 60 seconds\n";
+
 /// The log `name` of a process that ran in `dir`: its standard error, or with the name
 /// `<process>.out` its standard output.
 fn log(dir: &Path, name: &str) -> String {
@@ -484,13 +535,7 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
         "the target changed ahead of the answer"
     );
     // The worker said that it serves ahead of its first poll, on its standard error alone.
-    let serves = format!(
-        "factory-runtime: the worker serves the namespace {} of the server at {}; SIGTERM or \
-         SIGINT stops it\n",
-        case.namespace,
-        address()
-    );
-    assert_eq!(case.log("worker"), serves);
+    assert_eq!(case.log("worker"), serves(&case));
     assert_eq!(case.out("worker"), "");
     // A second request of the id from another directory, while the update is open, starts
     // nothing and names where the open update's result will stand: at the path its own request
@@ -520,13 +565,7 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     assert!(status.success(), "request ended with {status}");
     // `request` said on its standard error that it started and where the owner's instruction
     // stands where it is laid, and its standard output holds the one outcome line.
-    let waits = format!(
-        "factory-runtime: request {id} started; it waits for its reply from a worker of the \
-         namespace {}, and where the owner's instruction is laid, it stands at {}\n",
-        case.namespace,
-        case.path("assignments/ada/dashboard-update-1.md").display()
-    );
-    assert_eq!(case.log("request"), waits);
+    assert_eq!(case.log("request"), waits(&case, id));
     let completed = format!(
         "request {id}: completed; result {}\n",
         case.path("result.json").display()
@@ -575,6 +614,23 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
         case.namespace
     );
     assert_eq!(said, closed);
+    // A second request of the file itself, from its own directory, the rerun of the example:
+    // the result and the runs of the id stand there, and the refusal says by the result that the
+    // update of this id completed. Rejects a look at the runs ahead of the result, which tells
+    // the caller of a completed update that it may be open.
+    let file = case.path("request.json");
+    let again = case
+        .start("rerun", &["request", file.to_str().expect("a UTF-8 path")])
+        .wait(until)
+        .await;
+    assert_eq!(again.code(), Some(1));
+    let stands = format!(
+        "factory-runtime: {}: a file stands at the result's path: the result of request {id}, \
+         which completed\n",
+        case.path("result.json").display()
+    );
+    assert_eq!(case.log("rerun"), stands);
+    assert_eq!(case.out("rerun"), "");
 }
 
 /// Each command in a namespace that the server does not hold ends at status 1 with the address
@@ -751,7 +807,7 @@ async fn a_reported_success_over_an_unchanged_target_fails_the_verification() {
     assert_eq!(result.evidence.as_deref(), Some(evidence.as_path()));
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
     // When verification fails, `request` reports on stderr the runs directory of the applier
-    // and the verifier.
+    // and the verifier, behind the line of its start and with no other line.
     let outcome = format!(
         "request {id}: failed at verification; result {}\n",
         case.path("result.json").display()
@@ -762,11 +818,8 @@ async fn a_reported_success_over_an_unchanged_target_fails_the_verification() {
          their instructions, their output and any evidence, stand under {}\n",
         case.path("runs/unchanged-target").display()
     );
-    assert!(
-        case.log("request").ends_with(&failed),
-        "{}",
-        case.log("request")
-    );
+    let said = format!("{}{failed}", waits(&case, id));
+    assert_eq!(case.log("request"), said);
 }
 
 const FAILING_APPLIER: &str = "#!/bin/sh
@@ -803,7 +856,8 @@ async fn a_failed_application_fails_the_update_with_one_application_started() {
     assert_eq!(result.evidence, None);
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
     // The result names the failed stage alone, so `request` names on its standard error where
-    // the stage's files stand; its standard output holds the one outcome line.
+    // the stage's files stand, behind the line of its start and with no other line; its
+    // standard output holds the one outcome line.
     let outcome = format!(
         "request {id}: failed at application; result {}\n",
         case.path("result.json").display()
@@ -814,11 +868,8 @@ async fn a_failed_application_fails_the_update_with_one_application_started() {
          their output and any evidence, stand under {}\n",
         case.path("runs/failed-application").display()
     );
-    assert!(
-        case.log("request").ends_with(&failed),
-        "{}",
-        case.log("request")
-    );
+    let said = format!("{}{failed}", waits(&case, id));
+    assert_eq!(case.log("request"), said);
 }
 
 /// Case 4, neither the owner nor the successor answers: the update fails at its assignment,
@@ -873,11 +924,8 @@ async fn no_answer_fails_the_assignment_at_the_original_deadline() {
          {}\n",
         case.path("assignments").display()
     );
-    assert!(
-        case.log("request").ends_with(&failed),
-        "{}",
-        case.log("request")
-    );
+    let said = format!("{}{failed}", waits(&case, id));
+    assert_eq!(case.log("request"), said);
 }
 
 /// Case 5's one made delay: its worker starts this long behind its request, behind the duty's
@@ -1024,9 +1072,7 @@ async fn a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update
     // The worker says at the signal that it waits for its commands, while the applier's second
     // runs: an operator who sent the signal over an open application otherwise reads nothing
     // for up to 60 seconds. Rejects a worker that says it behind its wait.
-    let stops = "factory-runtime: the worker stops: it takes no new task and waits for the \
-                 commands it runs, each of which it stops at its 60 seconds\n";
-    while !case.log("worker").ends_with(stops) {
+    while !case.log("worker").ends_with(STOPS) {
         assert!(Instant::now() < until, "{}", case.log("worker"));
         tokio::time::sleep(POLL).await;
     }
@@ -1056,6 +1102,8 @@ async fn a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update
         format!("{DASHBOARD}{}\n", line(id)),
         "the worker ended ahead of its application"
     );
+    // The stopped worker said its two lines and no other.
+    assert_eq!(case.log("worker"), format!("{}{STOPS}", serves(&case)));
     drop(worker);
     case.start_worker();
     let status = request.wait(until).await;
@@ -1072,6 +1120,70 @@ async fn a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update
     assert_eq!(result.outcome, Outcome::Completed);
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+}
+
+/// A worker stopped by SIGINT, with no update open: it says at the signal that it stops, ends
+/// at status 0 and says no other line. Rejects a worker that leaves SIGINT at its default,
+/// which ends it by the signal with no line and loses the outcome of a command it runs, and one
+/// that takes SIGINT and runs on, which fails this case at its 30 seconds, a working value.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_stopped_by_sigint_says_that_it_stops_and_ends_at_status_0() {
+    let mut case = Case::new(Some(&request("interrupted-worker", 20, 120)), None).await;
+    let until = Instant::now() + Duration::from_secs(30);
+    // The worker takes the signal from its default ahead of its line at its start.
+    while case.log("worker") != serves(&case) {
+        assert!(Instant::now() < until, "{}", case.log("worker"));
+        tokio::time::sleep(POLL).await;
+    }
+    let mut worker = case.worker.take().expect("the case's worker");
+    kill_process(Pid::from_child(&worker.child), Signal::INT).expect("signal the worker");
+    let ended = worker.wait(until).await;
+
+    assert_eq!(ended.code(), Some(0), "the worker ended with {ended}");
+    assert_eq!(case.log("worker"), format!("{}{STOPS}", serves(&case)));
+    assert_eq!(case.out("worker"), "");
+}
+
+/// A whole run whose every line goes to the full device, where none can be written, ends at the
+/// statuses its work gives: the worker's two lines, the line of `request` behind its start, its
+/// outcome line and the line behind its failed application, and the line of `answer`. The
+/// update fails at its application, so `request` ends at status 1, and `answer` and the stopped
+/// worker at 0. Rejects a line printed by a macro that panics on a failed write, which ends
+/// its command at 101.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_run_whose_lines_cannot_be_written_ends_at_the_statuses_of_its_work() {
+    let id = "unwritable-lines";
+    let case = Case::without_worker(Some(&request(id, 20, 120)), Some(FAILING_APPLIER)).await;
+    let (_, deadline) = case.deadlines();
+    let unwritable =
+        |name, args: &[&str]| Process::unwritable(name, case.dir.path(), &case.namespace, args);
+    let apply = format!("sh {}", case.applier);
+    let mut worker = unwritable(
+        "worker",
+        &["worker", "--apply", &apply, "--verify", "sh verify.sh"],
+    );
+    let file = case.path("request.json");
+    let until = Instant::now() + deadline;
+    let mut request = unwritable(
+        "request",
+        &["request", file.to_str().expect("a UTF-8 path")],
+    );
+
+    case.wait_for("assignments/ada/unwritable-lines.md", until)
+        .await;
+    let answered = unwritable("answer", &["answer", "--request", id, "--as", "ada"])
+        .wait(until)
+        .await;
+    let status = request.wait(until).await;
+    worker.terminate();
+    let ended = worker.wait(until).await;
+
+    assert_eq!(answered.code(), Some(0), "answer ended with {answered}");
+    assert_eq!(status.code(), Some(1), "request ended with {status}");
+    assert_eq!(ended.code(), Some(0), "the worker ended with {ended}");
+    assert_eq!(case.result(id).outcome, Outcome::Failed(Stage::Application));
 }
 
 /// A refused request file fails the update ahead of every activity: a client of the case's own
