@@ -113,3 +113,26 @@ fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
         "{stderr}"
     );
 }
+
+/// An export to a directory that stands ends at status 1 with one line on the error stream, with
+/// no server named, and leaves the directory as it was. Rejects an export that connects ahead of
+/// its first step, which names the missing server instead.
+#[test]
+fn an_export_to_a_directory_that_stands_is_refused_ahead_of_any_connection() {
+    let dir = TempDir::new();
+    dir.write("kept.md", "An earlier set.\n");
+    let to = dir.path().to_str().expect("a UTF-8 path");
+    let output = run(&["export", "--request", "dashboard-update-1", "--to", to]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let line = format!(
+        "factory-runtime: {to}: an entry stands there, and the export writes none over it\n"
+    );
+    assert_eq!(stderr, line);
+    let names: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["kept.md"]);
+}

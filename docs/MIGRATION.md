@@ -145,7 +145,8 @@ nothing else, no laying, application, verification or reply, and no entry of `ac
 `next` judge a record by this one predicate, `record::safe_pause`, and never by `state` alone: a
 duty that the request's deadline closed over its application reads `closed` and keeps that
 entry `open`, and both refuse it with the entry named
-(`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`). At this
+(`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`;
+`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`, by `next`). At this
 base two states pass it:
 
 - an instruction stands and its answer is awaited, with the duty's deadline due or not
@@ -157,9 +158,12 @@ base two states pass it:
 
 An export in the middle of an action is refused: the set would name the action as open with its
 effect unread, and no reader could state a safe next action from it, since the record cannot
-tell an action still to start from one that runs. While the application runs, `export` ends at
-status 1, names the application and leaves nothing at its directory
-(`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`). It
+tell an action still to start from one that runs (no case shows the reason; the refusal
+follows). While the application runs, `export` ends at status 1, names the application and
+leaves nothing at its directory
+(`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`;
+`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`, by the
+export's function). It
 neither waits for a pause nor holds the duty at one: the caller's second call is the retry, and
 the duty goes on as it would with no export (none of the cases shows the retry).
 
@@ -169,44 +173,48 @@ the duty goes on as it would with no export (none of the cases shows the retry).
 
 `export` writes the checkpoint of the duty of the request `<id>` at `<dir>`, in the layout that
 `next` checks, and refuses a `<dir>` that stands, whatever it is, and leaves it as it is
-(`an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was`). It takes the record by
-the query that `record` uses, within the same call timeout of 15 seconds, and `record.json` is
-that read-out byte for byte
+(`an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was`; in `tests/command.rs`,
+`an_export_to_a_directory_that_stands_is_refused_ahead_of_any_connection`, with no server). It
+takes the record by the query that `record` uses, within the same call timeout of 15 seconds
+(no case shows the timeout), and `record.json` is that read-out byte for byte
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`). In a
 staging directory beside `<dir>`, `.<name>.export-<pid>-<nanoseconds>-<n>`, which it creates and
 which it refuses where that name stands
 (`an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was`), it writes `record.json`,
 then under `files/` a copy of each file the record names, named by its place in the manifest's
 list from 1, a hyphen and the path's file name, and then the manifest; it checks the set as
-`next` does, takes the record a second time, and renames the staging directory to `<dir>`
+`next` does, and refuses a copy that does not hold
+(`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`), takes
+the record a second time, and renames the staging directory to `<dir>`
 (`an_export_stopped_at_each_point_leaves_no_set_or_a_whole_one`).
 
-The export syncs each file as it writes it, `files/` ahead of the manifest, the staging
-directory ahead of the rename and the directory of `<dir>` behind it; no case observes a sync,
-and the cases show the order of the writes alone: an export stopped behind its copies has
-written `record.json` and every copy and no manifest
-(`an_export_stopped_at_each_point_leaves_no_set_or_a_whole_one`).
+The export syncs each file as it writes it, `files/` and the staging directory ahead of the
+manifest, the staging directory again ahead of the rename, and the directory of `<dir>`, which
+it opens ahead of the rename, behind it; no case observes a sync, and the cases show the order
+of the writes alone: an export stopped behind its copies has written `record.json` and every
+copy and no manifest (`an_export_stopped_at_each_point_leaves_no_set_or_a_whole_one`).
 
 `export` ends at status 0 with one line that names `<dir>`
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`). It
-ends at status 1 with one line on the error stream where `<dir>` or the staging name stands
-(`an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was`), where the record is
-outside a safe pause, where a file the record names is missing or does not read, or where the
-two read-outs differ
-(`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`); and, as
-`record` does, where the server knows no update of that id
-(`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`) or no
-worker answers within the call timeout (none of the cases shows it). It ends at status 2 with the
-usage for other
-arguments (in `tests/command.rs`, `an_unknown_subcommand_prints_the_usage_and_ends_at_status_2`).
+ends at status 1 with one line on the error stream where `<dir>` stands (in `tests/command.rs`,
+`an_export_to_a_directory_that_stands_is_refused_ahead_of_any_connection`), where the record
+is outside a safe pause, and where the server knows no update of that id, as `record` does
+(`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`). The
+export's function refuses, with the line the command prints, a staging name that stands
+(`an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was`), a file the record names
+that is missing or does not read, and two read-outs that differ
+(`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`); the
+command ends at status 1 on each, as on a worker that answers no query within the call timeout
+(no case runs the command on these). It ends at status 2 with the usage for other arguments (in
+`tests/command.rs`, `an_unknown_subcommand_prints_the_usage_and_ends_at_status_2`).
 
 ### One moment, whole or absent
 
 A set is the record at one moment, the moment of its read-out, and no promise about the next:
 the duty goes on behind the export, and a later export of it holds a later moment
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`). The
-export reads the record twice, ahead of its copies and behind its check, and refuses the set
-where the two read-outs differ byte for byte, so its record is one read-out
+export reads the record twice, ahead of its copies and behind its manifest and its check, and
+refuses the set where the two read-outs differ byte for byte, so its record is one read-out
 (`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`). The
 second read locks nothing: nothing holds the duty or a file between the two reads, and a file
 that changes between them while the record does not is copied as the export read it (none of
@@ -217,18 +225,19 @@ length and digest in the manifest, and each equals its file where nothing change
 
 Behind every refusal and every failed step nothing new stands at `<dir>`, and the staging
 directory the export created is removed
-(`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`). An
+(`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`); where
+the removal fails, the line names the staging directory as well (no case shows it). One step
+fails behind the rename: the sync of `<dir>`'s directory, where the line says that the set
+stands whole at `<dir>` and its name is not shown durable (no case shows it). An
 export stopped ahead of the creation of its staging directory leaves nothing (none of the cases
 stops one there; the refusals show the steps ahead of it leave nothing). One stopped behind it
 and ahead of its rename leaves no `<dir>` and its staging directory, which no command reads
 unless a caller names it, and which holds up no later export: a second export passes beside it
 (`an_export_stopped_at_each_point_leaves_no_set_or_a_whole_one`). One stopped behind its rename
 leaves a whole set (`an_export_stopped_at_each_point_leaves_no_set_or_a_whole_one`). The
-operator removes a staging directory left by a stopped export.
+operator removes a staging directory left by a stopped export (no case shows it).
 
 The export reads a record and copies files: it changes nothing in the duty it read, sends no
 signal and no update, and grants no use of the runtime
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`, where
-the duty completes behind two exports and a refused one). The directory that `--to` names is
-the caller's, trusted as [TRUST.md](TRUST.md) states, and the checkpoint is not signed (none of
-the cases shows it).
+the duty completes behind two exports and a refused one).

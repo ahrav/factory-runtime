@@ -232,9 +232,11 @@ pub enum Point {
     Renamed,
 }
 
-/// How a step of [`export`] behind the staging directory's creation ended short of the set.
+/// How a step of [`export`] behind the staging directory's creation ended other than with the
+/// set durable at its place.
 enum Halt {
-    /// A refusal or a failed step: the staging directory is removed.
+    /// A refusal or a failed step: the staging directory is removed where it stands. Behind the
+    /// rename it stands no more, and the line says that the set stands.
     Failed(String),
     /// A stop at a point: what stands stays as it is.
     Stopped(Point),
@@ -254,7 +256,7 @@ static EXPORTS: AtomicU64 = AtomicU64::new(0);
 pub fn staging(to: &Path) -> Result<PathBuf, String> {
     let name = to
         .file_name()
-        .ok_or_else(|| fault(to, "the path names no directory"))?;
+        .ok_or_else(|| fault(to, "the path ends in no name the export can create"))?;
     let moment = SystemTime::now().duration_since(UNIX_EPOCH);
     let nanoseconds = moment.map_or(0, |since| since.as_nanos());
     let count = EXPORTS.fetch_add(1, Ordering::Relaxed);
@@ -277,11 +279,13 @@ pub fn staging(to: &Path) -> Result<PathBuf, String> {
 /// record a second time, and refuses where the two read-outs differ byte for byte. Then it
 /// renames `staging` to `to`.
 ///
-/// Each file is synced as it is written, `files/` ahead of the manifest, `staging` ahead of the
-/// rename, and the directory of `to` behind it. A refusal or a failed step removes the staging
-/// directory it created; `stop` returns true at a [`Point`] to end the export there and leave
-/// what stands, as a kill would. The export reads a record and copies files: it changes nothing
-/// in the duty it read, and nothing locks a file between the two reads.
+/// Each file is synced as it is written, `files/` and `staging` ahead of the manifest, `staging`
+/// again ahead of the rename, and the directory of `to`, opened ahead of the rename, behind it.
+/// A refusal or a failed step removes the staging directory it created, and names it where it
+/// does not go; a failed sync behind the rename leaves the set at `to` and says so. `stop`
+/// returns true at a [`Point`] to end the export there and leave what stands, as a kill would.
+/// The export reads a record and copies files: it changes nothing in the duty it read, and
+/// nothing locks a file between the two reads.
 pub async fn export(
     to: &Path,
     staging: &Path,
@@ -299,22 +303,26 @@ pub async fn export(
         Err(_) => {}
     }
     let text = read().await?;
-    let record = Record::read_in(&text).map_err(|e| format!("the record read in: {e}"))?;
+    let record =
+        Record::read_in(&text).map_err(|e| format!("the record as read does not read in: {e}"))?;
     record::safe_pause(&record).map_err(|problem| format!("no safe pause: {problem}"))?;
     fs::create_dir(staging).map_err(|e| fault(staging, e))?;
-    match fill(to, staging, &text, &record, &mut read, &mut stop).await {
+    match stage_and_rename(to, staging, &text, &record, &mut read, &mut stop).await {
         Ok(()) => Ok(()),
         Err(Halt::Stopped(point)) => Err(format!("stopped at {point:?}")),
-        Err(Halt::Failed(problem)) => {
-            // Behind the rename the staging name stands no more, and nothing is removed.
-            let _ = fs::remove_dir_all(staging);
-            Err(problem)
-        }
+        Err(Halt::Failed(problem)) => match fs::remove_dir_all(staging) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!(
+                "{problem}; {}: not removed: {e}",
+                staging.display()
+            )),
+            _ => Err(problem),
+        },
     }
 }
 
-/// The steps of [`export`] in the staging directory it created, up to the rename and behind it.
-async fn fill(
+/// The steps of [`export`] in the staging directory it created: the copies, the manifest, the
+/// check and the second read, the rename and the sync behind it.
+async fn stage_and_rename(
     to: &Path,
     staging: &Path,
     text: &str,
@@ -322,41 +330,55 @@ async fn fill(
     read: &mut impl AsyncFnMut() -> Result<String, String>,
     stop: &mut impl FnMut(Point) -> bool,
 ) -> Result<(), Halt> {
-    let mut halt = |point| match stop(point) {
-        true => Err(Halt::Stopped(point)),
-        false => Ok(()),
+    let mut stop_at = |point| {
+        if stop(point) {
+            return Err(Halt::Stopped(point));
+        }
+        Ok(())
     };
     durable(&staging.join("record.json"), text.as_bytes())?;
     let files = staging.join("files");
     fs::create_dir(&files).map_err(|e| fault(&files, e))?;
     let mut entries = Vec::new();
     for (place, path) in record.files().into_iter().enumerate() {
+        let name = path.file_name().map(OsStr::to_string_lossy);
+        let name = name.ok_or_else(|| fault(path, "the record names no file there"))?;
+        let copy = format!("{}-{name}", place + 1);
         let unread = |e| {
             fault(
                 path,
                 format!("the record names it, and it does not read: {e}"),
             )
         };
-        let bytes = fs::read(path).map_err(unread)?;
-        let name = path.file_name().map(OsStr::to_string_lossy);
-        let name = name.ok_or_else(|| fault(path, "the record names no file there"))?;
-        let copy = format!("{}-{name}", place + 1);
-        durable(&files.join(&copy), &bytes)?;
-        let (bytes, sha256) = sha256(&bytes[..]).map_err(|e| fault(path, e))?;
-        let path = path.to_string_lossy().into_owned();
+        let source = File::open(path).map_err(unread)?;
+        let target = files.join(&copy);
+        let mut file = created(&target)?;
+        let copying = Copying {
+            source,
+            copy: &mut file,
+        };
+        let (length, digest) = sha256(copying).map_err(|e| {
+            let problem = format!("it does not copy to {}: {e}", target.display());
+            fault(path, problem)
+        })?;
+        file.sync_all().map_err(|e| fault(&target, e))?;
         entries.push(Entry {
-            path,
+            path: path.to_string_lossy().into_owned(),
             copy,
-            bytes,
-            sha256,
+            bytes: length,
+            sha256: digest,
         });
     }
     synced(&files)?;
-    halt(Point::Copied)?;
-    let (bytes, sha256) = sha256(text.as_bytes()).map_err(|e| fault(staging, e))?;
+    synced(staging)?;
+    stop_at(Point::Copied)?;
+    let (length, digest) = sha256(text.as_bytes()).expect("a text reads");
     let manifest = Manifest {
         version: VERSION,
-        record: Stated { bytes, sha256 },
+        record: Stated {
+            bytes: length,
+            sha256: digest,
+        },
         files: entries,
     };
     let written = serde_json::to_string_pretty(&manifest).expect("a manifest serializes") + "\n";
@@ -367,21 +389,44 @@ async fn fill(
         return Err(Halt::Failed(problem.to_owned()));
     }
     synced(staging)?;
-    halt(Point::Renaming)?;
-    fs::rename(staging, to).map_err(|e| fault(to, e))?;
-    halt(Point::Renamed)?;
     let parent = to.parent().filter(|parent| !parent.as_os_str().is_empty());
-    synced(parent.unwrap_or(Path::new(".")))?;
-    Ok(())
+    let parent = parent.unwrap_or(Path::new("."));
+    let parent = File::open(parent).map_err(|e| fault(parent, e))?;
+    stop_at(Point::Renaming)?;
+    fs::rename(staging, to).map_err(|e| fault(to, e))?;
+    stop_at(Point::Renamed)?;
+    parent.sync_all().map_err(|e| {
+        let problem = format!("the set stands whole, and the sync of its name failed: {e}");
+        Halt::Failed(fault(to, problem))
+    })
+}
+
+/// A reader of `source` that writes each piece it gives to `copy` as well.
+struct Copying<'a> {
+    source: File,
+    copy: &'a mut File,
+}
+
+impl Read for Copying<'_> {
+    fn read(&mut self, piece: &mut [u8]) -> io::Result<usize> {
+        let length = self.source.read(piece)?;
+        self.copy.write_all(&piece[..length])?;
+        Ok(length)
+    }
+}
+
+/// Creates the file `path` for writing, refusing a name that stands.
+fn created(path: &Path) -> Result<File, String> {
+    File::options()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| fault(path, e))
 }
 
 /// Creates the file `path` with `bytes` and syncs it, refusing a name that stands.
 fn durable(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let mut file = File::options()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|e| fault(path, e))?;
+    let mut file = created(path)?;
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(|e| fault(path, e))

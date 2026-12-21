@@ -373,11 +373,12 @@ call timeout of 15 seconds, a working value; once ahead of its copies and
 once behind its check of the set, and refuses where the two read-outs differ
 byte for byte. It writes in a staging directory beside `<dir>`, new for each
 export and refused where its name stands: `record.json`, then the copies,
-each synced, then `files/`, then the manifest, and the staging directory is
-synced ahead of the one rename that puts it at `<dir>`, with `<dir>`'s
-directory synced behind it. A refusal or a failed step removes the staging
-directory it made; a stopped export leaves it, and a later export takes
-another name.
+each copied in pieces and synced, then `files/` and the staging directory,
+then the manifest, and the staging directory is synced again ahead of the
+one rename that puts it at `<dir>`, with `<dir>`'s directory, opened ahead
+of the rename, synced behind it. A refusal or a failed step removes the
+staging directory it made; a stopped export leaves it, and a later export
+takes another name.
 
 **Reason:** a second form of `record --out` would change a contract that
 issue 22 published for every state, and a directory is no file. A refusal
@@ -387,9 +388,10 @@ second read is what makes a set of one moment: a set whose record changed
 while its copies were made is refused, where one read alone would pass it.
 The durable order keeps a manifest from naming a copy that a crash lost, and
 the rename keeps `<dir>` whole or absent. The price: two queries an export,
-the copies held in memory one at a time, and a staging directory that a
-stopped export leaves for its operator to remove.
+a staging directory that a stopped export leaves for its operator to remove,
+and one failure, of the sync behind the rename, that ends at status 1 with
+the set standing whole at `<dir>`, which its line says.
 
 **What would change it:** a target whose actions outlast the time an
 operator can wait, which asks for an export that holds a duty at a safe
-pause; or files too large to hold in memory one at a time.
+pause.

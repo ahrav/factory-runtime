@@ -233,8 +233,10 @@ async fn record_text(client: &Client, id: &str) -> Result<String, String> {
 }
 
 /// Writes the checkpoint of the request `id` at `to` by [`checkpoint::export`], which takes the
-/// record twice by [`record_text`] on one connection, made at the first read. It ends at status 0
-/// with one line that names `to`, and above it with nothing new at `to`.
+/// record twice by [`record_text`] on one connection, made at the first read, so that a `to`
+/// that stands is refused ahead of any call of the server. It ends at status 0 with one line that
+/// names `to`, and above it with one line, where nothing new stands at `to` unless the line says
+/// that the set stands there.
 async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
     let staging = checkpoint::staging(to)?;
     let mut client = None;

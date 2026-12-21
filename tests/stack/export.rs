@@ -73,14 +73,29 @@ fn exported(case: &Case, dir: &str, paths: &[PathBuf]) -> (Vec<u8>, Value) {
     (bytes, out)
 }
 
-/// Nothing stands at the case's `name`, and no staging directory of an export to it.
-fn nothing_at(case: &Case, name: &str) {
-    assert!(!case.path(name).exists(), "{name} stands");
-    let staged = format!(".{name}.export-");
-    for entry in fs::read_dir(case.dir.path()).expect("list the case's directory") {
-        let entry = entry.expect("an entry").file_name();
-        assert!(!entry.to_string_lossy().starts_with(&staged), "{entry:?}");
-    }
+/// The names that stand in the case's directory, in order.
+fn names(case: &Case) -> Vec<String> {
+    let entries = fs::read_dir(case.dir.path()).expect("list the case's directory");
+    let mut names: Vec<String> = entries
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// The case's directory holds the names of `before` and the log of the export to `to`, and so
+/// nothing at `to` and nothing of that export beside it.
+#[track_caller]
+fn nothing_new(case: &Case, before: &[String], to: &str) {
+    let mut after = names(case);
+    after.retain(|name| *name != format!("export-{to}.log"));
+    assert_eq!(after, before, "the export to {to} left an entry");
 }
 
 /// The owner answers once, and the applier waits for the case's word.
@@ -141,6 +156,7 @@ async fn an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an
     // Behind the answer, while the application runs.
     assert!(case.answer(id, "ada", until).await.success());
     case.wait_for("applications.log", until).await;
+    let before = names(&case);
     let (status, printed) = export(&case, id, "applying", until).await;
     assert_eq!(
         status.code(),
@@ -152,7 +168,7 @@ async fn an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an
         "{printed}"
     );
     assert_eq!(printed.lines().count(), 1, "{printed}");
-    nothing_at(&case, "applying");
+    nothing_new(&case, &before, "applying");
 
     // Behind the duty's end.
     fs::write(case.path("go"), "").expect("let the applier go");
@@ -200,6 +216,7 @@ async fn an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an
     }
 
     // An update the server does not know.
+    let before = names(&case);
     let (status, printed) = export(&case, "no-such-update", "unknown", until).await;
     assert_eq!(
         status.code(),
@@ -207,5 +224,5 @@ async fn an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an
         "export ended with {status}: {printed}"
     );
     assert_eq!(printed.lines().count(), 1, "{printed}");
-    nothing_at(&case, "unknown");
+    nothing_new(&case, &before, "unknown");
 }

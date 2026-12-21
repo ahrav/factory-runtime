@@ -132,8 +132,8 @@ uses, twice, and writes `record.json`, a copy of each instruction and evidence f
 names and the manifest in a new directory beside `--to`, which one rename puts in place. It
 ends at status 0 with one line that names `--to`. Outside a safe pause, where `--to` stands,
 where a file the record names does not read, or where the record changed between its two reads,
-it ends at status 1 with one line and leaves nothing at `--to`. It changes nothing in the update
-and neither waits for a pause nor holds the update at one.
+it ends at status 1 with one line and leaves nothing new at `--to`. It changes nothing in the
+update and neither waits for a pause nor holds the update at one.
 
 ## The next safe action of a checkpoint
 
