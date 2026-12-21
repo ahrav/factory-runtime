@@ -23,8 +23,10 @@
 //! so that one update starts its applier at most once; and another's hold on the result's path,
 //! or an entry at that path behind the take of a laying or an application, so that at one result
 //! path at most one update lays, applies and writes. A system error on the runtime's own
-//! files, a start refused for want of a resource, and a verifier that wrote no evidence, which
-//! did not judge, are tried again; a verifier that judged no is run up to three times. Where the
+//! files, a start refused for want of a resource, and a verifier that did not judge no (it wrote
+//! no evidence, was stopped at its limit, or passed and its end did not reach the engine) are
+//! tried again; a verifier whose run's mark reads an exit above 0 beside its evidence judged no,
+//! and is run up to three times. Where the
 //! engine ends an activity's tries at its bound, the driver hands the record no end: the timer
 //! of that bound ends the stage or the owner's turn. An action that the record no longer names
 //! is left to run to its bound, and its end counts for nothing.
