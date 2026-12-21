@@ -45,7 +45,7 @@ pub struct Reading {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Deadline {
-    /// The duty's: the owner's turn ends there.
+    /// The duty's: where the assignment is open there, the duty goes to the successor.
     Duty,
     /// The request's: every stage ends there.
     Request,
@@ -83,9 +83,23 @@ pub enum Event {
 }
 
 impl Event {
+    /// The answer that the JSON value `input` carries: an object with a string `name` and,
+    /// where it holds one, a whole-number `authority` answers in that name; any other value,
+    /// an unknown field aside, is an answer in nobody's name.
+    pub fn answer_of(input: &serde_json::Value) -> Event {
+        let authority = input.get("authority").map(serde_json::Value::as_u64);
+        let name = input.get("name").and_then(|name| name.as_str());
+        let name = name.filter(|_| authority != Some(None)).map(str::to_owned);
+        let authority = authority.flatten().filter(|_| name.is_some());
+        Event::Answer { name, authority }
+    }
+
     /// The place of an event among the events of one workflow task, which [`task`] applies in
     /// this order, behind the deadlines that the task's time reaches: the answers, the transfers,
-    /// each in the order of its arrival, then the ends of what the record keeps open.
+    /// each in the order of its arrival, then the ends of what the record keeps open. The
+    /// workflow judges each answer and transfer in its handler, in the order the engine hands
+    /// them over, and the ends behind them, which is this order where the engine hands a task's
+    /// answers over ahead of its transfers.
     fn place(&self) -> u8 {
         match self {
             Event::Answer { .. } => 0,
@@ -122,9 +136,9 @@ pub enum Open {
 /// The stage that is open, with what its state holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Opened {
-    /// The instruction of `to` is the one to lay, and `laid` tells whether it stands.
+    /// The holder's instruction under the present version is the one to lay, and `laid` tells
+    /// whether it stands.
     Assignment {
-        to: String,
         laid: bool,
     },
     Application,
@@ -217,7 +231,8 @@ pub struct Record {
     versions: Vec<Version>,
     /// Whom the duty's deadline hands the duty to.
     successor: String,
-    /// Whether a task at or behind the duty's deadline has read it, which it does once.
+    /// Whether the first task at or behind the duty's deadline that found the assignment open
+    /// has read it.
     duty_read: bool,
     /// The name whose answer counted, once one did.
     answered_by: Option<String>,
@@ -252,10 +267,7 @@ impl Record {
             }],
             successor: request.successor().to_owned(),
             duty_read: false,
-            opened: Some(Opened::Assignment {
-                to: owner,
-                laid: false,
-            }),
+            opened: Some(Opened::Assignment { laid: false }),
             request,
             accepted_at,
             answered_by: None,
@@ -382,8 +394,9 @@ impl Record {
     }
 
     /// Reads the deadlines that the task's time `at` reaches, in D2's order: the request's
-    /// deadline ends the open stage, and the duty's, read once, hands the duty to the successor
-    /// where the assignment is open and the holder is another.
+    /// deadline ends the open stage, and the duty's, read once by the first task at or behind it
+    /// that finds the assignment open, hands the duty to the successor where another holds it.
+    /// A second reading at the same time changes nothing.
     fn reckon(&mut self, at: SystemTime) {
         if self.opened.is_some() && at >= self.due(Deadline::Request) {
             self.close(Err(None), at);
@@ -397,7 +410,8 @@ impl Record {
         }
     }
 
-    /// Takes the next version at `at` for `to` by `cause`; an open assignment goes to `to`.
+    /// Takes the next version at `at` for `to` by `cause`; an open assignment waits for the
+    /// instruction of `to`.
     fn raise(&mut self, to: String, cause: &'static str, at: SystemTime) {
         self.versions.push(Version {
             version: self.version() + 1,
@@ -406,17 +420,29 @@ impl Record {
             at: Moment(at),
         });
         if let Some(Opened::Assignment { .. }) = self.opened {
-            self.opened = Some(Opened::Assignment {
-                to: to.clone(),
-                laid: false,
-            });
+            self.opened = Some(Opened::Assignment { laid: false });
         }
         self.holder = to;
     }
 
+    /// Judges a transfer to `to` that expects `expect` in a task at `at`, behind the deadlines
+    /// `at` reaches: it raises the version for `to` in the same step, or refuses with the reason
+    /// [`Record::refusal`] gives and changes nothing.
+    pub fn transfer(&mut self, to: &str, expect: u64, at: SystemTime) -> Result<(), String> {
+        self.reckon(at);
+        match self.refusal(to, expect) {
+            Some(refused) => Err(refused),
+            None => {
+                self.raise(to.to_owned(), "transfer", at);
+                Ok(())
+            }
+        }
+    }
+
     /// Why the record as it stands refuses a transfer to `to` that expects `expect`, in one
-    /// line, or none where it takes it. A transfer's validator reads the record as of the last
-    /// task, and its handler again behind the deadlines of its own task.
+    /// line, or none where it takes it. A transfer's validator reads the record as the earlier
+    /// messages of its task left it, ahead of that task's deadlines; [`Record::transfer`] reads
+    /// it again behind them.
     pub fn refusal(&self, to: &str, expect: u64) -> Option<String> {
         let version = self.version();
         if self.opened.is_none() {
@@ -427,12 +453,8 @@ impl Record {
             ))
         } else if to == self.holder {
             Some(format!("{to} holds the duty at version {version}"))
-        } else if check_id("to", to).is_err() {
-            Some(format!(
-                "{to:?} is no name: a name is ASCII letters, digits, - and _"
-            ))
         } else {
-            None
+            check_id("to", to).err().map(|refused| refused.to_string())
         }
     }
 
@@ -444,7 +466,10 @@ impl Record {
         let first = |name: &str| self.versions.iter().find(|v| v.holder == name);
         let reason = match (&self.opened, name, authority) {
             (None, ..) => Some("the duty is closed".to_owned()),
-            (_, None, _) => Some("the answer is no message of the present form".to_owned()),
+            (_, None, _) => Some(
+                "the answer is no object with a string name and an optional whole-number authority"
+                    .to_owned(),
+            ),
             (Some(Opened::Assignment { .. }), Some(name), _) if name != self.holder => {
                 Some(format!("the duty is {}'s", self.holder))
             }
@@ -577,21 +602,19 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
     match (opened, event) {
         (_, Event::Answer { name, authority }) => record.judge(name.as_deref(), *authority, at),
         (_, Event::Transfer { to, expect }) => {
-            if record.refusal(to, *expect).is_none() {
-                record.raise(to.clone(), "transfer", at);
-            }
+            let _ = record.transfer(to, *expect, at);
         }
-        (Some(Opened::Assignment { to, laid: false }), Event::Laid { name, version, ok })
-            if *name == to && *version == record.version() =>
+        (Some(Opened::Assignment { laid: false }), Event::Laid { name, version, ok })
+            if *name == record.holder && *version == record.version() =>
         {
             if *ok {
                 record.instructions.push(Instruction {
-                    file: record.request.instruction(&to),
-                    to: to.clone(),
+                    file: record.request.instruction(name),
+                    to: name.clone(),
                     version: *version,
                     at: Moment(at),
                 });
-                record.opened = Some(Opened::Assignment { to, laid: true });
+                record.opened = Some(Opened::Assignment { laid: true });
             } else {
                 record.close(Err(None), at);
             }
@@ -648,12 +671,12 @@ pub fn open(record: &Record) -> Vec<Open> {
     };
     let mut open = vec![timer(Deadline::Request)];
     match opened {
-        Opened::Assignment { to, laid } => {
+        Opened::Assignment { laid } => {
             if !record.duty_read {
                 open.push(timer(Deadline::Duty));
             }
             if !laid {
-                let (name, version) = (to.clone(), record.version());
+                let (name, version) = (record.holder.clone(), record.version());
                 open.push(Open::Lay { name, version });
             }
             open.push(Open::Answer);

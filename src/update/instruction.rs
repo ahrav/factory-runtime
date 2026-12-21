@@ -1,8 +1,16 @@
-//! The instructions rendered from a request: the present owner's assignment, and the applier's
-//! and the verifier's, Markdown with one list whose items give the request, the target and the
-//! change.
+//! The instructions rendered from a request: the holder's assignment, and the applier's and the
+//! verifier's, Markdown with one list whose items give the request, the target and the change.
 
 use super::request::Request;
+
+/// The version an instruction's text states in its first list item `- authority: <n>`, where it
+/// states a whole number there.
+pub(crate) fn stated_authority(text: &str) -> Option<u64> {
+    let item = text
+        .lines()
+        .find_map(|line| line.strip_prefix("- authority: "));
+    item.and_then(|n| n.parse().ok())
+}
 
 /// The instruction of `name`, the duty's holder under the authority version `version`: the
 /// request, the change, the version in the list item `- authority: <n>`, and the command that

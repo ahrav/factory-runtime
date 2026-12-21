@@ -13,8 +13,9 @@ use temporalio_sdk::ApplicationFailure;
 
 use crate::update::record::Reading;
 use crate::update::{
-    applier_instruction, assignment_instruction, publish_once, replace, run, verifier_instruction,
-    FormatError, Request, RequestFile, RunError, Stage, UpdateResult, APPLY, VERIFY,
+    applier_instruction, assignment_instruction, publish_once, replace, run, stated_authority,
+    verifier_instruction, FormatError, Request, RequestFile, RunError, Stage, UpdateResult, APPLY,
+    VERIFY,
 };
 
 /// The activities, with the two commands the worker runs them on.
@@ -56,7 +57,7 @@ impl Activities {
     pub fn assign(_ctx: ActivityContext, input: Assignment) -> Result<(), ActivityError> {
         let request = &admit(input.file)?;
         let path = request.instruction(&input.name);
-        owner_directory(&path)?;
+        holder_directory(&path)?;
         let text = assignment_instruction(request, &input.name, input.version);
         Ok(lay(&path, &text, input.version)?)
     }
@@ -150,7 +151,7 @@ fn admit(file: RequestFile) -> Result<Request, FormatError> {
 
 /// The activity reports a non-retryable failure if the directory of the instruction file
 /// `instruction`, `assignments/<name>`, or the `assignments` directory above it is a link.
-fn owner_directory(instruction: &Path) -> Result<(), ActivityError> {
+fn holder_directory(instruction: &Path) -> Result<(), ActivityError> {
     let owner = instruction.parent().unwrap_or(Path::new("/"));
     for dir in [owner.parent().unwrap_or(owner), owner] {
         refuse_link(dir)?;
@@ -181,19 +182,17 @@ fn stage_directory(request: &Request, stage: &str) -> Result<PathBuf, ActivityEr
 /// existing file at `path` whose bytes match `text.as_bytes()`, or that states a higher version,
 /// counts as laid and stays; a regular file that states a lower version is replaced; another
 /// entry stays and is refused; a failed read of a file that stands there is reported by the
-/// read's error, and the file and its directory are synced before `Ok(())`.
+/// read's error, and the file and its directory are synced before `Ok(())`. The layings of one
+/// name take turns under a lock of its directory, so a late laying of a lower version that read
+/// a lower one cannot rename its file over a later version's.
 fn lay(path: &Path, text: &str, version: u64) -> Result<(), FormatError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| FormatError::io(parent, e))?;
-    }
-    let stated = |bytes: &[u8]| {
-        let text = String::from_utf8_lossy(bytes);
-        let item = text
-            .lines()
-            .find_map(|line| line.strip_prefix("- authority: "));
-        item.and_then(|n| n.parse::<u64>().ok())
-    };
-    let same = |bytes: &[u8]| bytes == text.as_bytes() || stated(bytes) > Some(version);
+    let parent = path.parent().unwrap_or(Path::new("/"));
+    fs::create_dir_all(parent).map_err(|e| FormatError::io(parent, e))?;
+    let turn = fs::File::open(parent).and_then(|dir| dir.lock().map(|()| dir));
+    let _turn = turn.map_err(|e| FormatError::io(parent, e))?;
+    let stated = |bytes: &[u8]| stated_authority(&String::from_utf8_lossy(bytes));
+    let same =
+        |bytes: &[u8]| bytes == text.as_bytes() || stated(bytes).is_some_and(|n| n > version);
     match publish_once(path, text, &same) {
         Err(FormatError::Stands { .. })
             if fs::symlink_metadata(path).is_ok_and(|entry| entry.is_file())
@@ -217,9 +216,9 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         fs::create_dir(dir.join("elsewhere")).unwrap();
         let instruction = dir.join("assignments").join("ada").join("update-7.md");
-        owner_directory(&instruction).unwrap();
+        holder_directory(&instruction).unwrap();
         std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("assignments")).unwrap();
-        let refused = owner_directory(&instruction).expect_err("a link at assignments");
+        let refused = holder_directory(&instruction).expect_err("a link at assignments");
         assert!(format!("{refused:?}").contains("is a link"), "{refused:?}");
         fs::remove_dir_all(&dir).unwrap();
     }

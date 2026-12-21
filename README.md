@@ -49,6 +49,7 @@ refuses, which fails the update ahead of every activity, and of the record read 
 moments, and beside the cases of the authority version: two competing transfers, one answer
 delivered twice, a worker killed and started again behind the duty's deadline, one workflow task
 that holds a transfer with an answer and timers in four ways, a transfer behind the handoff, a
+transfer that no worker takes within its call timeout, a
 message that is no answer of the present form, and a failed laying in the task of the duty's
 timer; each case runs in a namespace of its own, and the cases run side by side.
 
@@ -90,9 +91,10 @@ and names the holder in one step, so of two transfers that expect the same versi
 taken. It ends at status 0 once the record took the version and its holder, and the same command
 again returns that outcome; at status 1 with the reason in one line where the update refused it:
 another version stands, the duty is closed, `--to` holds the duty already or is no name of a
-request's form; and at status 3 where no outcome came within its call timeout of 15 seconds, a
-working value: the update is then taken when a worker returns, unless the server lost it, and
-the same command again or `record` settles it. Status 0 says nothing of the target. The duty's
+request's form; and at status 3 where no outcome came: its call timeout of 15 seconds, a working
+value, passed, or the call ended with another error. The update is then taken when a worker
+returns, unless the server lost it, and the same command again or `record` settles it. Status 0
+says nothing of the target. The duty's
 deadline hands the duty to the successor by the same step, once, at the first workflow task at or
 behind that deadline, where no answer has counted and the successor does not hold it already;
 both deadlines stay as the acceptance set them through every transfer. `transfer` checks the

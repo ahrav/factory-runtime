@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use factory_runtime::update::record::{self, Deadline, Ended, Event, Open, Reading, Record};
-use factory_runtime::update::{Request, RequestFile, Stage};
+use factory_runtime::update::{rfc3339, Request, RequestFile, Stage};
 use serde_json::Value;
 
 const OWNER: &str = "ada";
@@ -215,16 +215,25 @@ fn alphabet() -> Vec<Event> {
 }
 
 /// Each event that `record` lets an engine deliver at the walk's moment `now` or behind it, with
-/// the moment of its task: an answer at any moment, a transfer at any moment while `transfers`
-/// holds, either end of each open activity, and each open timer at its due moment or behind it.
-/// An answer and a transfer pass over the last second ahead of the request's deadline, which
-/// stands on the same side of both due moments as the duty's due moment does.
-fn deliveries_of(record: &Record, now: SystemTime, transfers: bool) -> Vec<(Event, SystemTime)> {
+/// the moment of its task: an answer at any moment, a transfer at any moment where `expected`
+/// holds of the version it expects, either end of each open activity, and each open timer at its
+/// due moment or behind it. An answer and a transfer pass over the last second ahead of the
+/// request's deadline, which stands on the same side of both due moments as the duty's due
+/// moment does.
+fn deliveries_of(
+    record: &Record,
+    now: SystemTime,
+    expected: &dyn Fn(u64) -> bool,
+) -> Vec<(Event, SystemTime)> {
     let from = |start: SystemTime| moments().into_iter().filter(move |t| *t >= start);
     let mut delivered: Vec<(Event, SystemTime)> = Vec::new();
+    let transfer = |event: &Event| match event {
+        Event::Transfer { expect, .. } => expected(*expect),
+        _ => true,
+    };
     let messages = answers()
         .into_iter()
-        .chain(self::transfers().into_iter().filter(|_| transfers));
+        .chain(transfers().into_iter().filter(transfer));
     let spans = from(now).filter(|t| *t != at(DEADLINE_SECONDS - 1));
     for event in messages {
         delivered.extend(spans.clone().map(|t| (event.clone(), t)));
@@ -486,6 +495,10 @@ fn hold(
     if versions != expected || list("versions", "version") != numbers {
         return Err("A1, A2: the versions are not the ones the transfers and the handoff give");
     }
+    let taken = list("versions", "at");
+    if rules.versions.len() > was.versions.len() && taken.last() != Some(&rfc3339(t).into()) {
+        return Err("a version taken in this task stands at another moment than the task's");
+    }
     if out_after["holder"] != rules.holds() || out_after["authority_version"] != rules.version() {
         return Err("the record's holder or version is not the one the rules give");
     }
@@ -634,28 +647,25 @@ fn trace(nodes: &[Node], mut node: usize, last: String) -> String {
 /// end the walk.
 fn walk() -> Result<Report, String> {
     let mut nodes: Vec<Node> = vec![(accepted(), at(0), Rules::new(), None)];
-    // Each node's key: its read-out with no answers, the span of moments its last event stands
-    // in and its rules, all with no moment of a past event, which no rule reads ahead: two nodes
-    // that differ in those moments alone take the same deliveries to the same ends.
+    // Each node's key: its read-out with no answers, the moment of its last event and its rules,
+    // all with no moment of a past event, which no rule reads ahead: two nodes that differ in
+    // those moments alone take the same deliveries to the same ends.
     let key = |out: &Value, t: SystemTime, rules: &Rules| {
-        let span = [DUTY_SECONDS, DEADLINE_SECONDS]
-            .map(at)
-            .iter()
-            .filter(|due| t >= **due)
-            .count();
         let mut out = out.clone();
         out.as_object_mut().expect("an object").remove("answers");
         untimed(&mut out);
         let mut rules = rules.clone();
         rules.ends.iter_mut().for_each(|(_, t)| *t = at(0));
-        format!("{out} {span} {rules:?}")
+        format!("{out} {t:?} {rules:?}")
     };
     let mut seen = HashSet::from([key(&read_out(&nodes[0].0), at(0), &nodes[0].2)]);
     let (mut deliveries, mut next) = (0, 0);
     while next < nodes.len() {
         let (record, now, was, _) = nodes[next].clone();
         let out = read_out(&record);
-        let delivered = deliveries_of(&record, now, was.transfers() < 1);
+        // One taken transfer a walk; behind it, the transfers that expect a former version.
+        let stale = |expect: u64| was.transfers() < 1 || expect < was.version();
+        let delivered = deliveries_of(&record, now, &stale);
         for event in alphabet() {
             let after = record::transition(record.clone(), &event, now);
             let message = matches!(event, Event::Transfer { .. });
@@ -827,4 +837,48 @@ fn a_task_reads_its_answers_then_its_transfers_then_its_ends() {
         two.refusal(SUCCESSOR, 1).as_deref(),
         Some("expected version 1, the duty stands at version 2")
     );
+}
+
+/// Group 2: a transfer to a name that is no id of a request's form, such as one that leaves its
+/// directory, is refused and leaves the record equal, since the name becomes the path of its
+/// instruction. Rejects a transfer that admits any name.
+#[test]
+fn a_transfer_to_no_name_is_refused_and_changes_nothing() {
+    for name in ["../lin", "", "lin kai"] {
+        let refused = accepted().refusal(name, 1).expect("no name is refused");
+        assert!(refused.contains("field `to`"), "{refused}");
+        assert_eq!(
+            record::task(accepted(), vec![transfer(name, 1)], at(0)),
+            accepted()
+        );
+    }
+}
+
+/// Group 2: the answer's input in each form: an object with a string `name` and a whole-number
+/// `authority`, or no `authority`, answers in that name, an unknown field aside; any other value
+/// answers in nobody's name. Rejects an answer read by a name alone, and one whose version does
+/// not read as a whole number.
+#[test]
+fn an_answer_is_an_object_with_a_name_and_an_optional_whole_number_version() {
+    let read = |text: &str| Event::answer_of(&serde_json::from_str(text).expect("JSON"));
+    let nobody = Event::Answer {
+        name: None,
+        authority: None,
+    };
+    let cases = [
+        (
+            r#"{"name": "ada", "authority": 2}"#,
+            answer_as(OWNER, Some(2)),
+        ),
+        (r#"{"name": "ada", "spare": true}"#, answer(OWNER)),
+        (r#""ada""#, nobody.clone()),
+        (r#"{"name": "ada", "authority": "2"}"#, nobody.clone()),
+        (r#"{"name": "ada", "authority": -1}"#, nobody.clone()),
+        (r#"{"name": "ada", "authority": null}"#, nobody.clone()),
+        (r#"{"authority": 1}"#, nobody.clone()),
+        ("null", nobody),
+    ];
+    for (text, event) in cases {
+        assert_eq!(read(text), event, "{text}");
+    }
 }

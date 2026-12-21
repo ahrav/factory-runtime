@@ -253,7 +253,7 @@ fn kept(earlier: &Value, later: &Value) {
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_restart_behind_the_duty_deadline_keeps_the_record_and_hands_the_duty_on() {
     let id = "worker-restart";
-    let mut case = Case::new(Some(&request(id, 4, 40)), None).await;
+    let mut case = Case::new(Some(&request(id, 6, 40)), None).await;
     let (duty, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;
@@ -349,7 +349,8 @@ fn time_of(event: &HistoryEvent) -> SystemTime {
 async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<(i32, Value)> {
     let (duty, deadline) = case.deadlines();
     case.instruction(id, "ada", far).await;
-    read_out(case, id, |out| out.get("instructions").is_some(), far).await;
+    case.reached(id, EventType::WorkflowTaskCompleted, 2, far)
+        .await;
     case.kill_worker();
     let tasks = case
         .history(id)
@@ -417,7 +418,7 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<(
 /// and the transfer that expects 1 ends at 1 with the standing version; where the owner's answer
 /// stands in the task, it is `refused`, whichever message was sent first.
 async fn one_task_hands_the_duty_on(id: &str, way: Way) {
-    let mut case = Case::new(Some(&request(id, 2, 40)), None).await;
+    let mut case = Case::new(Some(&request(id, 4, 40)), None).await;
     let (_, deadline) = case.deadlines();
     let (_request, started, _) = case.request();
     let far = started + deadline;
@@ -436,14 +437,16 @@ async fn one_task_hands_the_duty_on(id: &str, way: Way) {
     }
 }
 
-/// Group 5 (a). Rejects a handler that compares no version: the duty then moves twice.
+/// Group 5 (a). Rejects an answer taken ahead of a due handoff: the owner's answer then counts
+/// and the duty stays at version 1.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn one_task_with_the_answer_sent_first_the_transfer_and_the_duty_timer() {
     one_task_hands_the_duty_on("task-answer-first", Way::AnswerFirst).await;
 }
 
-/// Group 5 (b).
+/// Group 5 (b), the same with the transfer sent first. Rejects an answer taken ahead of a due
+/// handoff.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn one_task_with_the_transfer_sent_first_the_answer_and_the_duty_timer() {
@@ -464,7 +467,7 @@ async fn one_task_with_a_transfer_and_the_duty_timer() {
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn one_task_with_a_transfer_and_both_timers() {
     let id = "task-both-timers";
-    let mut case = Case::new(Some(&request(id, 2, 4)), None).await;
+    let mut case = Case::new(Some(&request(id, 4, 6)), None).await;
     let (mut request, started, _) = case.request();
     let far = started + 2 * STICKY;
     let Some((status, out)) = one_task(&mut case, id, Way::Both, far).await else {
@@ -491,7 +494,7 @@ async fn one_task_with_a_transfer_and_both_timers() {
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_transfer_behind_the_handoff_keeps_the_requests_deadline() {
     let id = "transfer-behind-handoff";
-    let case = Case::new(Some(&request(id, 2, 8)), None).await;
+    let case = Case::new(Some(&request(id, 4, 8)), None).await;
     let (duty, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let accepted = case.accepted(id, started + deadline).await;
@@ -534,6 +537,30 @@ async fn a_transfer_behind_the_handoff_keeps_the_requests_deadline() {
     assert_eq!(versions(&out), owned(&moved));
 }
 
+/// A transfer while no worker runs ends at 3 once its call timeout of 15 seconds passes with no
+/// outcome. Behind a worker's start the same command again ends at 0, and the record holds the
+/// version it raised, once. Rejects a transfer that reports an outcome it did not have, and an
+/// update id that the same command does not repeat.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_transfer_with_no_outcome_ends_at_3_and_the_same_command_settles_it() {
+    let id = "transfer-no-worker";
+    let mut case = Case::without_worker(Some(&request(id, 30, 60)), None).await;
+    let (_, deadline) = case.deadlines();
+    let (_request, started, _) = case.request();
+    let until = started + deadline;
+    case.accepted(id, until).await;
+
+    let status = case.transfer(id, "kai", 1).wait(until).await;
+    assert_eq!(status.code(), Some(3), "{}", case.said("kai"));
+    case.start_worker();
+    let again = case.transfer(id, "kai", 1).wait(until).await;
+    assert!(again.success(), "{}", case.said("kai"));
+    let out = read_out(&case, id, |out| out["holder"] == "kai", until).await;
+    let taken = owned(&[(1, "ada", "accepted"), (2, "kai", "transfer")]);
+    assert_eq!(versions(&out), taken);
+}
+
 /// How many workflow tasks failed, which a replay that departs from the history, a panic in the
 /// workflow's code and a message it cannot read leave.
 fn failed_tasks(events: &[HistoryEvent]) -> usize {
@@ -542,9 +569,9 @@ fn failed_tasks(events: &[HistoryEvent]) -> usize {
 }
 
 impl Case {
-    /// Sends the update `id` one signal of the name `answer` whose input is the JSON text
-    /// `input`, as a client other than the `answer` command sends it.
-    async fn signal_answer_with(&self, id: &str, input: &str) {
+    /// Sends the update `id` one signal of the name `answer` whose input is the text `input` in
+    /// the payload encoding `encoding`, as a client other than the `answer` command sends it.
+    async fn signal_answer_with(&self, id: &str, encoding: &str, input: &str) {
         use temporalio_client::grpc::WorkflowService;
         use temporalio_client::tonic;
         use temporalio_common::protos::temporal::api::common::v1::{
@@ -553,7 +580,7 @@ impl Case {
         use temporalio_common::protos::temporal::api::workflowservice::v1::SignalWorkflowExecutionRequest;
 
         let payload = Payload {
-            metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
+            metadata: [("encoding".to_owned(), encoding.as_bytes().to_vec())].into(),
             data: input.as_bytes().to_vec(),
             ..Default::default()
         };
@@ -579,12 +606,12 @@ impl Case {
     }
 }
 
-/// A message of the earlier form, an answer that is a name alone, reaches the update from a
-/// client other than the `answer` command. It is no answer of the present form: the record
-/// keeps one entry in nobody's name, `refused` with its reason, and no workflow task fails; as
-/// nobody answers again, the update fails at its assignment at the request's deadline. Rejects
-/// an answer's input that fails to decode, which fails the task that takes it and every task
-/// behind it, so the update writes no result.
+/// A message of the earlier form, an answer that is a name alone, and a payload that is no JSON,
+/// reach the update from a client other than the `answer` command. Neither is an answer of the
+/// present form: the record keeps an entry in nobody's name for each, `refused` with its reason,
+/// and no workflow task fails; as nobody answers again, the update fails at its assignment at the
+/// request's deadline. Rejects an answer's input that fails to decode, which fails the task that
+/// takes it and every task behind it, so the update writes no result.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_message_of_the_earlier_form_is_refused_and_fails_no_task() {
@@ -595,12 +622,16 @@ async fn a_message_of_the_earlier_form_is_refused_and_fails_no_task() {
     let until = started + deadline;
 
     case.instruction(id, "ada", until).await;
-    case.signal_answer_with(id, "\"ada\"").await;
-    let read = |out: &Value| answers(out).len() == 1;
+    case.signal_answer_with(id, "json/plain", "\"ada\"").await;
+    case.signal_answer_with(id, "binary/plain", "ada").await;
+    let read = |out: &Value| answers(out).len() == 2;
     let out = read_out(&case, id, read, until).await;
-    assert_eq!(answers(&out), [("-".to_owned(), "refused".to_owned())]);
-    let reason = "the answer is no message of the present form";
+    let nobody = ("-".to_owned(), "refused".to_owned());
+    assert_eq!(answers(&out), [nobody.clone(), nobody]);
+    let reason =
+        "the answer is no object with a string name and an optional whole-number authority";
     assert_eq!(out["answers"][0]["reason"], reason);
+    assert_eq!(out["answers"][1]["reason"], reason);
     let status = request.wait(until + duty).await;
 
     assert!(!status.success(), "request ended with {status}");

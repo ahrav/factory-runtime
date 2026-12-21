@@ -1,5 +1,5 @@
-//! The binary `factory-runtime`: the worker, the request, the answer and the record of one
-//! dashboard update.
+//! The binary `factory-runtime`: the worker, the request, the answer, the transfer and the record
+//! of one dashboard update.
 
 use std::fs;
 use std::path::Path;
@@ -14,14 +14,16 @@ use temporalio_client::{
     Client, WorkflowExecuteUpdateOptions, WorkflowGetResultOptions, WorkflowIdReusePolicy,
     WorkflowQueryOptions, WorkflowSignalOptions, WorkflowStartOptions,
 };
+use temporalio_common::data_converters::RawValue;
+use temporalio_common::protos::temporal::api::common::v1::Payload;
 use temporalio_common::worker::WorkerDeploymentOptions;
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 
 /// A working value: how long `record` waits for a worker to answer its query.
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 /// A working value: how long `transfer` waits for its outcome. A workflow task can wait 10
-/// seconds on the sticky queue of a killed worker, the SDK's default, before another worker
-/// takes it; that default bounds no other call.
+/// seconds on the sticky queue of a killed worker before another worker takes it: the SDK's
+/// default, and no lower bound on every call.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
 
 const USAGE: &str = "usage:
@@ -50,17 +52,17 @@ async fn main() -> ExitCode {
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let version = |n: &str| n.parse::<u64>().ok();
-    let ran = match args.as_slice() {
-        ["worker", "--apply", apply, "--verify", verify] => worker(apply, verify).await,
-        ["request", file] => request(Path::new(file)).await,
-        ["answer", "--request", id, "--as", name] => answer(id, name, None).await,
-        ["answer", "--request", id, "--as", name, "--authority", n] if version(n).is_some() => {
-            answer(id, name, version(n)).await
+    let ran = match (args.as_slice(), args.last().and_then(|n| version(n))) {
+        (["worker", "--apply", apply, "--verify", verify], _) => worker(apply, verify).await,
+        (["request", file], _) => request(Path::new(file)).await,
+        (["answer", "--request", id, "--as", name], _) => answer(id, name, None).await,
+        (["answer", "--request", id, "--as", name, "--authority", _], Some(n)) => {
+            answer(id, name, Some(n)).await
         }
-        ["transfer", "--request", id, "--to", name, "--expect", n] if version(n).is_some() => {
-            transfer(id, name, version(n).unwrap_or_default()).await
+        (["transfer", "--request", id, "--to", name, "--expect", _], Some(n)) => {
+            transfer(id, name, n).await
         }
-        ["record", "--request", id, "--out", out] => record(id, Path::new(out)).await,
+        (["record", "--request", id, "--out", out], _) => record(id, Path::new(out)).await,
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -186,12 +188,17 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
     if let Some(n) = authority {
         input["authority"] = n.into();
     }
+    let payload = Payload {
+        metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
+        data: input.to_string().into_bytes(),
+        ..Default::default()
+    };
     let client = connect().await?;
     client
         .get_workflow_handle::<DashboardUpdate>(id)
         .signal(
             DashboardUpdate::answer,
-            input,
+            RawValue::new(vec![payload]),
             WorkflowSignalOptions::default(),
         )
         .await
@@ -201,8 +208,9 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
 
 /// Hands the duty of the request `id` to `to` where it stands at the version `expect`, by one
 /// update whose id is made of the two, so the same command again returns the first outcome. It
-/// ends at 0 where the record took the next version and its holder, at 1 with the one-line
-/// reason where the update refused it, and at 3 where no outcome came in `TRANSFER_TIMEOUT`.
+/// ends at 0 where the record took the next version and its holder; at 1 with the one-line
+/// reason where the update refused it, or where the server holds no open update of that id;
+/// and at 3 where no outcome came, in `TRANSFER_TIMEOUT` or by any other error of the call.
 /// Status 0 says nothing of the target.
 async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
     let client = connect().await?;
@@ -215,18 +223,22 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
         .update_id(format!("transfer-{expect}-{to}"))
         .build();
     let sent = handle.execute_update(DashboardUpdate::transfer, input, options);
-    let Ok(outcome) = tokio::time::timeout(TRANSFER_TIMEOUT, sent).await else {
-        eprintln!("factory-runtime: no outcome of the transfer of request {id} in {TRANSFER_TIMEOUT:?}; the same command again or record settles it");
-        return Ok(ExitCode::from(3));
+    let unknown = |why: String| {
+        eprintln!(
+            "factory-runtime: request {id}: {why}; the same command again or record settles it"
+        );
+        Ok(ExitCode::from(3))
     };
-    let reason = match outcome {
-        Ok(Transferred::Accepted { version, holder }) => {
+    let reason = match tokio::time::timeout(TRANSFER_TIMEOUT, sent).await {
+        Ok(Ok(Transferred::Accepted { version, holder })) => {
             println!("request {id}: version {version}, held by {holder}");
             return Ok(ExitCode::SUCCESS);
         }
-        Ok(Transferred::Refused { reason }) => reason,
-        Err(WorkflowUpdateError::Failed(failure)) => failure.message,
-        Err(e) => format!("no transfer was delivered to request {id}: {e}"),
+        Ok(Ok(Transferred::Refused { reason })) => reason,
+        Ok(Err(WorkflowUpdateError::Failed(failure))) => failure.message,
+        Ok(Err(WorkflowUpdateError::NotFound(status))) => status.message().to_owned(),
+        Ok(Err(e)) => return unknown(format!("the transfer has no outcome: {e}")),
+        Err(_) => return unknown(format!("no outcome in {TRANSFER_TIMEOUT:?}")),
     };
     eprintln!("factory-runtime: request {id}: {reason}");
     Ok(ExitCode::FAILURE)
