@@ -49,7 +49,7 @@ holds each entry to the others, and refuses a text by the field where one does n
   that names no pair, the one its address resolved to, at or behind the acceptance, with a
   `successor` beside it under the pair's rules; each later one takes the next number, by a
   transfer to another name than the holder before or by the duty's deadline to the successor,
-  once and at or behind that deadline, each at no moment ahead of the one before and ahead of
+  once and at or behind that deadline, each at no moment ahead of the one before and none behind
   the request's deadline. The holder is the last version's
   (`a_text_that_no_record_reads_out_as_is_refused`,
   `a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`).
@@ -61,16 +61,18 @@ holds each entry to the others, and refuses a text by the field where one does n
   `a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`).
 - `answers`: one answer counts at most, in the name of a version that stood at its moment,
   naming that version or none where it is the first its name holds, behind any version by the
-  duty's deadline and ahead of the request's deadline
+  duty's deadline and none behind the request's deadline
   (`a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`).
 - `actions`: an application stands where an answer counted, at that answer's moment and in its
   name, and a counted answer has one, so a duty closed over an application names it; a
   verification stands behind a passed application alone, at its end, and a passed application
   has one; each action stands under a version that stood at its start, in that version's
   holder's name; a revision stands on a verification beside its evidence alone; and each action
-  states an end moment exactly where its outcome is an end, at or behind its start and ahead of
-  the request's deadline. A duty that the request's deadline closed over an open application or
-  an open verification reads in
+  states an end moment exactly where its outcome is an end, at or behind its start and none behind
+  the request's deadline. A moment of that deadline's own millisecond reads in, since the form
+  cannot tell it from one just ahead of a deadline inside that millisecond
+  (`a_history_inside_the_deadlines_millisecond_reads_back_in`). A duty that the request's
+  deadline closed over an open application or an open verification reads in
   (`a_records_actions_are_held_to_the_counted_answer_and_to_each_other`).
 - `open`: an open assignment keeps the duty's timer exactly until a task has read the duty's
   deadline, which leaves the duty with the successor or a later holder

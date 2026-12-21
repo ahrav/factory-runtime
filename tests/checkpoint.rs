@@ -1392,6 +1392,55 @@ fn a_text_that_no_record_reads_out_as_is_refused() {
     }
 }
 
+/// Group 1: a history whose acceptance falls inside a millisecond reads back in, also where its
+/// entries fall in the request's deadline's own millisecond ahead of that deadline: accepted at
+/// 0.5 ms past the whole second, a task at 120.000 s and some microseconds hands the duty to the
+/// successor by the duty's deadline and refuses a transfer to `kai`, and the successor's laying,
+/// its answer and the application's end follow in that millisecond, ahead of the request's
+/// deadline, which then closes the verification. Rejects a read-in that refuses every moment at
+/// the deadline's millisecond.
+#[test]
+fn a_history_inside_the_deadlines_millisecond_reads_back_in() {
+    let request = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let base = moment("2026-01-01T00:00:00.000Z");
+    let micros = |n: u64| base + std::time::Duration::from_micros(n);
+    let start = Record::accept(request.request().clone(), micros(500));
+    let history = [
+        (
+            Event::Transfer {
+                to: "kai".to_owned(),
+                expect: 1,
+            },
+            micros(120_000_100),
+        ),
+        (
+            Event::Laid {
+                name: "lin".to_owned(),
+                version: 2,
+                ok: true,
+            },
+            micros(120_000_200),
+        ),
+        (Event::answer_of(br#"{"name": "lin"}"#), micros(120_000_300)),
+        (
+            Event::Applied(Ok("/updates/runs/form-1/apply/attempt-1/evidence.md".into())),
+            micros(120_000_400),
+        ),
+        (Event::Due(record::Deadline::Request), micros(120_000_600)),
+    ];
+    let closed = (history.iter()).fold(start, |r, (event, at)| record::transition(r, event, *at));
+    assert_eq!(closed.stage(), None, "the deadline closed the duty");
+    assert_eq!(closed.version(), 2);
+    assert_eq!(closed.answered_by(), Some("lin"));
+    let text = closed.read_out();
+    assert!(
+        text.contains("\"started_at\": \"2026-01-01T00:02:00.000Z\""),
+        "{text}"
+    );
+    let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    assert_eq!(read.read_out(), text);
+}
+
 /// `text` with its first `from` made `to`; the text holds `from`, so the edit is no empty one.
 fn edited(text: &str, from: &str, to: &str) -> String {
     assert!(text.contains(from), "the text holds {from:?}");
@@ -1488,7 +1537,7 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
             edited(
                 &transferred(),
                 taken,
-                &taken.replace("00:00:05", "00:02:00"),
+                &taken.replace("00:00:05.000Z", "00:02:00.001Z"),
             ),
             "versions",
         ),
