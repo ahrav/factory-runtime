@@ -403,6 +403,17 @@ case $TMPDIR in
         "syntax; the path takes A-Z a-z 0-9 / . _ + - alone: $TMPDIR"
     ;;
 esac
+# Ahead of the three checks and of every build, the tracer, a prerequisite of the stack case of a
+# loss of power. The probe traces true with the recorder's options short of its filter: -f follows
+# a child, --kill-on-exit asks for strace 6.6 or later, and -qq, --seccomp-bpf, -y and -xx stand
+# as the case gives them.
+step "the tracer"
+command -v strace >/dev/null || fail "the program strace is absent from the PATH"
+tracer=$(strace -V 2>/dev/null | sed -n '1s/^strace -- version \([0-9][0-9.]*\).*$/\1/p') || true
+printf '%s\n' 6.6 "$tracer" | sort -C -V ||
+    fail "strace is of version ${tracer:-unknown}, older than 6.6"
+strace -f -qq --kill-on-exit --seccomp-bpf -y -xx -o /dev/null true >/dev/null 2>&1 ||
+    fail "strace refused the trace of a child with the recorder's options"
 
 # 3. The ports: the base plus a fixed offset for each listener, each free ahead of the three
 # checks and once more behind them, since a port can be taken during the builds. The names are
