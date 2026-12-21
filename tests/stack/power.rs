@@ -112,21 +112,55 @@ fn recorded_worker(root: &Path, out: &Path, namespace: &str) -> Process {
     }
 }
 
-/// Sends the recorder's one child, the worker, SIGTERM, and waits for both to end.
-async fn end(mut recorder: Process) {
+/// The recorder's one child, the worker, by its process id and its start time.
+fn worker(recorder: &Process) -> (i32, u64) {
+    let id = recorder.child.id();
+    let children = fs::read_to_string(format!("/proc/{id}/task/{id}/children"));
+    let children = children.expect("read the recorder's children");
+    let pid = children.split_whitespace().next().map(str::parse);
+    let pid = pid.and_then(Result::ok).expect("the worker's process id");
+    (pid, start_of(pid).expect("the worker's start time"))
+}
+
+/// The start time of the process `pid`, in clock ticks since boot: `None` where it is gone.
+fn start_of(pid: i32) -> Option<u64> {
+    start_time(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// The 22nd field of a line of `/proc/<pid>/stat`, read behind the name's last `)`, since the
+/// name may hold spaces and `)`.
+fn start_time(stat: &str) -> Option<u64> {
+    let (_, fields) = stat.rsplit_once(')')?;
+    fields.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// The start time is read behind the name, and a process that ended and was waited for has
+/// none. Rejects a reading that splits the line from its start, which such a name shifts.
+#[test]
+fn a_processs_start_time_is_read_behind_its_name() {
+    let stat = "7 (a) b c) S 1 7 7 0 -1 4194560 1 2 3 4 5 6 7 8 20 0 1 0 4242 8 9\n";
+    assert_eq!(start_time(stat), Some(4242));
+    let mut child = Command::new("true").spawn().expect("start true");
+    let pid = child.id().try_into().expect("a pid");
+    child.wait().expect("wait for true");
+    assert_eq!(start_of(pid), None);
+}
+
+/// Sends the worker `(pid, start)` SIGTERM where that process id still names the process that
+/// started then, and waits for the recorder and the worker to end.
+async fn end(mut recorder: Process, (pid, start): (i32, u64)) {
     let ended = recorder.child.try_wait().expect("look at the recorder");
     assert!(
         ended.is_none(),
         "the recorder ended ahead of its signal: {ended:?}"
     );
-    let id = recorder.child.id();
-    let children = fs::read_to_string(format!("/proc/{id}/task/{id}/children"));
-    let children = children.expect("read the recorder's children");
-    let worker = children
-        .split_whitespace()
-        .next()
-        .and_then(|pid| pid.parse().ok());
-    let worker = Pid::from_raw(worker.expect("the worker's process id")).expect("a pid");
+    let now = start_of(pid);
+    assert_eq!(
+        now,
+        Some(start),
+        "process {pid} is gone or is no longer the worker: no signal is sent"
+    );
+    let worker = Pid::from_raw(pid).expect("a pid");
     kill_process(worker, Signal::TERM).expect("signal the worker");
     let status = recorder.wait(Instant::now() + WAIT).await;
     assert!(status.success(), "the recorder ended with {status}");
@@ -231,13 +265,14 @@ async fn no_crash_state_of_a_recorded_update_breaks_a_rule() {
         assert!(started.elapsed() < WAIT, "no instruction in time");
         tokio::time::sleep(POLL).await;
     }
+    let worker = worker(&recorder);
     let args = ["answer", "--request", id, "--as", "ada"];
     let mut answer = Process::start("answer", &out, &namespace, &args);
     let answered = answer.wait(started + WAIT).await;
     assert!(answered.success(), "answer ended with {answered}");
     let status = request.wait(started + WAIT).await;
     assert!(status.success(), "request ended with {status}");
-    end(recorder).await;
+    end(recorder, worker).await;
     let after = read_tree(&root);
 
     let judging = Instant::now();
