@@ -414,10 +414,14 @@ async fn stage_and_rename(
     stop_at(Point::Renaming)?;
     publish(staging, to)?;
     stop_at(Point::Renamed)?;
-    parent.sync_all().map_err(|e| {
-        let problem = format!("the set stands whole, and the sync of its name failed: {e}");
-        Halt::Published(fault(to, problem))
-    })
+    parent.sync_all().map_err(|e| unsynced(to, e))
+}
+
+/// The halt behind a failed sync `e` of the directory of `to`, behind the rename: the set stands
+/// at `to`, and the line says so.
+fn unsynced(to: &Path, e: io::Error) -> Halt {
+    let problem = format!("the set stands whole, and the sync of its name failed: {e}");
+    Halt::Published(fault(to, problem))
 }
 
 /// A reader of `source` that writes each piece it gives to `copy`, the file `target`, as well.
@@ -485,13 +489,14 @@ fn synced(dir: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// A failure behind the rename asks no removal of the staging name the rename gave up, a stop
-    /// asks none, and each failure ahead of the rename asks one (round 1's C5, with W4). Rejects
-    /// a cleanup by the staging name behind a published set. No run fails a directory's sync.
+    /// The halt of a failed sync behind the rename asks no removal of the staging name the rename
+    /// gave up, a stop asks none, and each failure ahead of the rename asks one (round 1's C5,
+    /// with W4). Rejects a cleanup by the staging name behind a published set, and a sync's
+    /// failure mapped to a failure ahead of the rename. No run fails a directory's sync.
     #[test]
     fn only_a_failure_ahead_of_the_rename_removes_the_staging_directory() {
         let ahead = Halt::from("a file the record names does not read".to_owned());
-        let behind = Halt::Published("the sync of its name failed".to_owned());
+        let behind = unsynced(Path::new("set"), io::Error::from(io::ErrorKind::Other));
         assert!(ahead.removes_staging());
         assert!(!behind.removes_staging());
         assert!(!Halt::Stopped(Point::Renamed).removes_staging());
