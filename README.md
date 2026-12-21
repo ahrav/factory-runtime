@@ -141,7 +141,11 @@ again or `record` settles it. Status 0
 says nothing of the target. The duty's
 deadline hands the duty to the successor by the same step, once, at the first workflow task at or
 behind that deadline, where no answer has counted and the successor does not hold it already;
-both deadlines stay as the acceptance set them through every transfer. `transfer` checks the
+both deadlines stay as the acceptance set them through every transfer. A transfer that expects
+the version the handoff would take, in a task ahead of the duty's deadline, is refused, and that
+refusal stays its outcome: once the handoff made that version stand, the same command returns it
+again, so the way round is a transfer to another name under the standing version, then one from
+that name. `transfer` checks the
 expected version and the name alone and grants no use of the runtime: who may call it is the
 adopting factory's to decide.
 
