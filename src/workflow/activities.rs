@@ -465,7 +465,8 @@ fn ridden(
             return ended;
         }
         std::thread::sleep(MAKING_AGAIN);
-        if bound.is_some_and(|bound| (bound.gone)()) {
+        let woke = SystemTime::now();
+        if bound.is_some_and(|bound| woke + MAKING_AGAIN >= bound.until || (bound.gone)()) {
             return ended;
         }
     }
@@ -886,7 +887,10 @@ mod tests {
     /// where the update ended, is made no more: the attempt ends with that refusal at once though
     /// its bound stands 10 seconds on, so no command starts behind an attempt that the record no
     /// longer names. Rejects a riding that reads the bound alone, which makes the files again until
-    /// the bound and can start the command behind the update's end.
+    /// the bound and can start the command behind the update's end. Nor is one made behind a sleep
+    /// that its worker, held 2 seconds where it first asks the engine, overran past a bound 2.5
+    /// seconds on while no word of the engine came; rejects a riding that asks the engine alone
+    /// behind its sleep (the hosted reviewer's thread on the riding-out's sleep).
     #[test]
     fn a_making_is_made_no_more_once_the_engine_lets_its_attempt_go() {
         let gone = std::cell::Cell::new(false);
@@ -904,6 +908,22 @@ mod tests {
         });
         assert!(matches!(ended, Err(RunError::Unavailable(_))), "{ended:?}");
         assert_eq!(tries, 1, "the makings behind the attempt's end");
+        let asked = std::cell::Cell::new(false);
+        let word = || {
+            if !asked.replace(true) {
+                std::thread::sleep(2 * MAKING_AGAIN);
+            }
+            false
+        };
+        let until = SystemTime::now() + Duration::from_millis(2500);
+        let bound = Some(Bound { until, gone: &word });
+        let mut tries = 0;
+        let ended = ridden(bound, ACTIVITY_TIMEOUT, |_| {
+            tries += 1;
+            Err(RunError::Unavailable(std::io::Error::from_raw_os_error(11)))
+        });
+        assert!(matches!(ended, Err(RunError::Unavailable(_))), "{ended:?}");
+        assert_eq!(tries, 1, "the makings behind the bound in the sleep");
     }
 
     #[test]
