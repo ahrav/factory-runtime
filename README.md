@@ -153,7 +153,9 @@ start, ahead of its first task. The resolution runs on whichever worker of the n
 it, so every worker of a namespace is started with the same file. The file is the caller's; the
 runtime reads it and grants no use by it.
 
-The request's id stands, equal, in the request, the record, each instruction and the result
+The request's id is the workflow's: an update started under another id fails with the field `id`
+ahead of its first activity. The request's id stands, equal, in the request, the record, each
+instruction and the result
 through every transfer, and the runtime writes no namespace, task queue's name or run id into a
 file an update lays or reads out; text that a request itself carries is the requester's. The
 instruction with its `answer` command and the process runner with its two commands stay the two

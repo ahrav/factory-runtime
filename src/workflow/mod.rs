@@ -100,7 +100,10 @@ impl DashboardUpdate {
     /// accepts the request at the workflow's start time.
     #[init]
     pub fn new(ctx: &WorkflowContextView, file: RequestFile) -> Self {
-        let accepted = |request| match ctx.start_time() {
+        let accepted = |request: Request| match ctx.start_time() {
+            _ if request.id() != ctx.workflow_id() => {
+                Err("field `id`: expected the id the update was started under".to_owned())
+            }
             Some(at) => Ok(Record::accept(request, at)),
             None => Err("the engine recorded no start time for the update".to_owned()),
         };

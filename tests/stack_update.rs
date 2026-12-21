@@ -732,12 +732,21 @@ async fn a_linked_assignments_directory_fails_the_assignment_with_nothing_laid_t
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_refused_request_file_fails_the_update_ahead_of_every_activity() {
-    let id = "refused-file";
-    let staging = ".result-staging-1-0";
-    let valid = request(id, 5, 30);
-    let mut case = Case::without_worker(Some(&valid), None).await;
+    let valid = request("refused-file", 5, 30);
+    let text = valid.replace("\"result.json\"", "\".result-staging-1-0\"");
+    refused_ahead_of_every_activity(&valid, "refused-file", &text, "result").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_request_started_under_another_id_fails_the_update_ahead_of_every_activity() {
+    let valid = request("own-id", 5, 30);
+    refused_ahead_of_every_activity(&valid, "other-id", &valid, "id").await;
+}
+
+async fn refused_ahead_of_every_activity(valid: &str, id: &str, text: &str, field: &str) {
+    let mut case = Case::without_worker(Some(valid), None).await;
     let (_, deadline) = case.deadlines();
-    let text = valid.replace("\"result.json\"", &format!("\"{staging}\""));
     let file: RequestFile = serde_json::from_value(serde_json::json!({
         "path": case.path("request.json").to_str().expect("a UTF-8 path"),
         "text": text,
@@ -775,13 +784,13 @@ async fn a_refused_request_file_fails_the_update_ahead_of_every_activity() {
             _ => None,
         })
         .expect("the history holds the failure");
-    assert!(failure.contains("field `result`"), "{failure}");
+    assert!(failure.contains(&format!("field `{field}`")), "{failure}");
     let scheduled = events
         .iter()
         .filter(|event| event.event_type() == EventType::ActivityTaskScheduled)
         .count();
     assert_eq!(scheduled, 0, "activities were scheduled for a refused file");
-    for name in ["assignments", "runs", "result.json", staging] {
+    for name in ["assignments", "runs", "result.json", ".result-staging-1-0"] {
         assert!(!case.path(name).exists(), "{name} stands");
     }
     assert_eq!(case.dashboard(), DASHBOARD);
