@@ -616,13 +616,14 @@ fn synced(dir: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::update::record::Deadline;
+    use crate::update::record::{Acted, Deadline};
     use crate::update::{recorder, Request};
     use std::time::Duration;
 
     const EIO: &str = ": the sync failed: Input/output error (os error 5)";
-    /// The read-out of a record at a safe pause that names two files, laid in `work`: `ada`'s
-    /// instruction, and `lin`'s behind the duty's deadline.
+    /// The read-out of a record at a safe pause that names three files, laid in `work`: `ada`'s
+    /// instruction, `lin`'s behind the duty's deadline, and the evidence of the install of the
+    /// version the handoff took.
     fn laid(work: &Path) -> String {
         let text = r#"{"version": 0, "id": "form-1", "scope": "reports", "responsibility": "board",
             "target": "board", "change": "Add a row",
@@ -637,8 +638,18 @@ mod tests {
             ok: true,
         };
         let duty = Event::Due(Deadline::Duty);
-        // The handoff at the duty's deadline takes version 2, under which `lin`'s is laid.
-        let course = [(laid("ada", 1), 1), (duty, 20), (laid("lin", 2), 21)];
+        // The handoff at the duty's deadline takes version 2, whose install, the record's first
+        // entry, ends ahead of the laying of `lin`'s instruction under it.
+        let installed = Event::Installed {
+            number: 1,
+            ended: Acted::Completed(work.join("runs/form-1/install/attempt-1/evidence.md")),
+        };
+        let course = [
+            (laid("ada", 1), 1),
+            (duty, 20),
+            (installed, 20),
+            (laid("lin", 2), 21),
+        ];
         let step = |record, (event, s): &(Event, u64)| record::transition(record, event, at(*s));
         let record = course.iter().fold(Record::accept(request, at(0)), step);
         for file in record.files() {
@@ -679,7 +690,7 @@ mod tests {
         (work.clone(), ended, held.collect(), stood.collect())
     }
 
-    /// For a record that names two files the export syncs `record.json` and each copy through the
+    /// For a record that names three files the export syncs `record.json` and each copy through the
     /// handle that wrote it, `files/` and the staging directory, each with no manifest standing;
     /// the manifest and the staging directory again, with it standing; and the directory of
     /// `<dir>` last, through the handle opened ahead of the rename, with `<dir>` standing at that
@@ -697,6 +708,7 @@ mod tests {
             "held .set.export/record.json",
             "held .set.export/files/1-form-1.md",
             "held .set.export/files/2-form-1.md",
+            "held .set.export/files/3-evidence.md",
             ".set.export/files",
             ".set.export",
             "held .set.export/manifest.json",
@@ -704,7 +716,7 @@ mod tests {
             "held ",
         ];
         assert_eq!([manifest, named], [order, order]);
-        assert_eq!([before, behind], ["00000110", "00000001"]);
+        assert_eq!([before, behind], ["000000110", "000000001"]);
     }
 
     /// A failed sync of the staging directory ahead of the rename ends the export with its line
@@ -712,12 +724,12 @@ mod tests {
     /// that goes on behind the failure or leaves its staging directory.
     #[test]
     fn a_sync_that_fails_ahead_of_the_rename_leaves_nothing() {
-        let (work, ended, calls, _) = recorded("ahead", Some(6), "set", |_, _| false);
+        let (work, ended, calls, _) = recorded("ahead", Some(7), "set", |_, _| false);
         let staging = work.join(".set.export");
         let left = [work.join("set").exists(), staging.exists()];
         fs::remove_dir_all(&work).unwrap();
         assert_eq!(ended, Err(format!("{}{EIO}", staging.display())));
-        assert_eq!((calls.len(), left), (7, [false, false]));
+        assert_eq!((calls.len(), left), (8, [false, false]));
     }
 
     /// A failed sync of the directory of `<dir>` behind the rename ends the export with the line
@@ -728,14 +740,14 @@ mod tests {
     fn a_sync_that_fails_behind_the_rename_leaves_the_set_whole() {
         let lay =
             |point, staging: &Path| point == Point::Renamed && fs::create_dir(staging).is_err();
-        let (work, ended, calls, _) = recorded("behind", Some(7), "set", lay);
+        let (work, ended, calls, _) = recorded("behind", Some(8), "set", lay);
         let (to, staging) = (work.join("set"), work.join(".set.export"));
         let (whole, laid) = (check(&to).map(|_| ()), staging.is_dir());
         fs::remove_dir_all(&work).unwrap();
         let failed = format!("{}{EIO}", work.display());
         let line = format!("the set stands whole, and the sync of its name failed: {failed}");
         assert_eq!(ended, Err(fault(&to, line)));
-        assert_eq!((calls.len(), whole, laid), (8, Ok(()), true));
+        assert_eq!((calls.len(), whole, laid), (9, Ok(()), true));
     }
 
     /// A copy of a file of 0640 gets 0600 where its group stays another, and 0640 carried, by hand
