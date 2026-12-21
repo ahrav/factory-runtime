@@ -105,8 +105,9 @@ A result's path is held by one update at a time. An update takes the path's hold
 its laying, its application and its reply, each by the writer's once-only publication, so that of
 two takers one links and the other reads the line that stands; an equal line counts as taken.
 A laying or an application that reads another's line, or that finds an entry at the result's path
-behind its take, ends at once; one that finds such an entry first removes the hold where the line
-is its own. A laying that ends so fails the
+behind its take, ends at once; one that finds such an entry first removes the hold where its own
+take linked it, and leaves an equal hold that stood to the activity that linked it. A laying that
+ends so fails the
 update at `assignment` with nothing laid, or at `application` where an answer counted ahead of its
 end, and an application that ends so fails it at `application` with no command started. A reply
 under another's hold writes nothing and ends at once, unless its own equal result stands at the
@@ -122,14 +123,16 @@ Its own id's hold refuses it as a
 later `request` of the file. It also refuses an id whose instruction stands under `assignments/`
 beside the result, under any name, as one whose runs stand, since an earlier update's instruction
 of that id would else have an owner answer for another change, and, as for `assignments` and
-`runs`, a result named `holds` or a target under `holds/`. Of two requests that pass these
+`runs`, a result named `holds` or a target under `holds/`, and a result in a directory named
+`holds`, whose path is the hold of a result in the directory above. Of two requests that pass these
 looks at one moment the link decides: the other's activities end at once, its update fails, and
 its `request` says that the update ended with no result and who holds the path, read from the
 hold's file where it still stands.
 
 What frees a path is its own update: a reply, behind its result's publication and behind an end
 at once at another entry at the result's path, and a laying or an application that ends at an
-entry at that path, each removes the hold where the line is its own. An update that
+entry at that path behind a take that linked the hold, each removes the hold where the line is its
+own. An update that
 was ended from outside, or that failed ahead of its reply, leaves the hold it took; that file is
 the operator's to remove once no update writes at the path, and `request` names it. One result
 directory is served by one namespace: a hold of another namespace is read by what this one knows
@@ -153,15 +156,19 @@ applier that passed and whose completion did not reach the engine, as where a sy
 evidence failed or its worker died behind its exit, fails the update at `application` over a
 target it changed, since the next attempt starts nothing over its log; reading the target ahead
 of a further application or a reply is issue #30's, and this limit stands until it lands. At a
-second place the same limit of a write that hangs, read and not run: an attempt of a reply, a
-laying or an application that hangs past its attempt's timeout, between its read of the hold and
-its removal, can remove the hold of a later request once its own result, or the entry it found
-at the result's path, was moved away, and an
-attempt of a reply that hangs between its take
-and its result's link can link its result at the path of a later holder; an attempt of a laying or
-an application that hangs past its timeout ahead of its take can, once the path is free again,
+second place the same limit of a write that hangs, read and not run: an attempt of a reply that
+hangs past its attempt's timeout, between its read of the hold and its removal, can remove the
+hold of a later request once its own result was moved away, and so can an attempt of a laying or
+an application that hangs between those two steps for a hold that it linked, behind a reply of
+its update that ran again; an attempt of a reply that hangs between its take and its result's
+link can link its result at the path of a later holder; an attempt of a laying or an application
+that hangs ahead of its take until behind its update's reply can, once the path is free again,
 take the hold, lay its instruction or start its applier behind an update that ended, and leave
-that hold. An update that this build did not
+that hold. A reply whose completion did not reach the engine, as where its worker died behind its
+release, runs again behind that release: once its result was moved away, it can publish that
+result again at a path where `request` has since admitted another id, whose laying then ends at
+that entry, or end at once under that id's hold and fail its update behind the result it
+delivered. An update that this build did not
 start, open across the change of build, and a duty resumed past its application hold nothing
 until their next laying, application or reply, so a second request can be admitted beside them.
 

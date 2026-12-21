@@ -657,6 +657,11 @@ fn a_request_that_meets_the_runtimes_directories_is_refused_by_check_paths() {
         (r#""out/result.json""#, r#""out/runs""#, "result"),
         (r#""out/result.json""#, r#""out/assignments""#, "result"),
         (r#""out/result.json""#, r#""out/holds""#, "result"),
+        (
+            r#""out/result.json""#,
+            r#""out/holds/result.json""#,
+            "result",
+        ),
         (r#""board""#, r#""out/assignments/mira""#, "target"),
         (r#""board""#, r#""out/runs/update-7/apply""#, "target"),
         (r#""board""#, r#""out/holds/board""#, "target"),

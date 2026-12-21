@@ -122,7 +122,7 @@ fn assigned(request: &Request, name: &str) -> Result<(), ActivityError> {
 fn replied(request: &Request, result: &UpdateResult) -> Result<(), ActivityError> {
     holds_directory(request)?;
     match hold::take(request) {
-        Ok(()) => {}
+        Ok(_) => {}
         Err(FormatError::Stands { .. }) => {
             return match result.settle_standing(request.result()) {
                 Ok(true) => Ok(()),
@@ -143,12 +143,10 @@ fn replied(request: &Request, result: &UpdateResult) -> Result<(), ActivityError
 /// linked or equal: another's hold ends the activity at once with the holder named, and an entry
 /// at the path ends it at once as well, since a holder that replied and released has left its
 /// result there. Behind that entry it first syncs the result's directory, so that the entry's
-/// name is durable, and then removes the hold where the line is its own, which it may have linked
-/// behind its own update's reply, so that no hold stays behind an update that replied; a system
-/// error is tried again.
+/// name is durable, then releases only the hold it created.
 fn take_path(request: &Request) -> Result<(), ActivityError> {
     holds_directory(request)?;
-    hold::take(request).map_err(|error| match error {
+    let linked = hold::take(request).map_err(|error| match error {
         FormatError::Stands { .. } => held_by(request),
         error => classified(error),
     })?;
@@ -158,7 +156,9 @@ fn take_path(request: &Request) -> Result<(), ActivityError> {
         Err(error) => Err(classified(FormatError::io(path, error))),
         Ok(_) => {
             sync_directory(path).map_err(classified)?;
-            hold::release(request).map_err(classified)?;
+            if linked {
+                hold::release(request).map_err(classified)?;
+            }
             let ended = format!(
                 "{}: an entry stands at the result's path, so this update lays, applies and \
                  writes nothing there",
@@ -518,7 +518,7 @@ fn holds_directory(request: &Request) -> Result<(), ActivityError> {
 /// a failed read of a file that stands there is reported by the read's error, and the file and
 /// its directory are synced before `Ok(())`. The directory of `path` must stand.
 fn lay(path: &Path, text: &str) -> Result<(), FormatError> {
-    publish_once(path, text, &|bytes| bytes == text.as_bytes())
+    publish_once(path, text, &|bytes| bytes == text.as_bytes()).map(drop)
 }
 
 #[cfg(test)]
@@ -1056,6 +1056,7 @@ mod tests {
     /// a laying with no take, one with no look at the result's path, under which a request whose
     /// holder replied lays its instruction, and one that keeps a hold it linked behind its own
     /// update's reply, which no later reply removes.
+    /// When the result path exists, `take_path` releases only the hold it created.
     #[test]
     fn a_laying_under_another_hold_or_behind_a_result_lays_nothing() {
         let dir = hold_dir("laying-held");
@@ -1069,15 +1070,23 @@ mod tests {
         let behind_again = handed(assigned(&request, "ada").expect_err("a result stands")).0;
         let laid_behind = dir.join("assignments").exists();
         let left = request.hold().exists();
+        fs::write(request.hold(), "update-7\n").unwrap();
+        let found_again = handed(assigned(&request, "ada").expect_err("a result stands")).0;
+        let found = Hold::read(&request.hold());
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(
-            (held_again, behind_again),
-            (false, false),
+            (held_again, behind_again, found_again),
+            (false, false, false),
             "a laying is tried again"
         );
         assert!(!laid_held, "an instruction was laid under another's hold");
         assert!(!laid_behind, "an instruction was laid behind a result");
         assert!(!left, "the laying left the hold it took behind a result");
+        assert_eq!(
+            found,
+            Hold::Of("update-7".into()),
+            "the laying released a hold that its take found"
+        );
     }
 
     /// A laying that finds an entry at the result's path syncs the result's directory ahead of

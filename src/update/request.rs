@@ -221,6 +221,12 @@ impl Request {
             }
         }
         let beside = resolved(self.beside());
+        if beside.file_name() == Some(HOLDS.as_ref()) {
+            return Err(refuse(
+                "result",
+                format!("expected a directory other than {HOLDS}, where the runtime lays holds"),
+            ));
+        }
         let result = beside.join(self.result.file_name().unwrap_or_default());
         let target = resolved(&self.target);
         for name in [ASSIGNMENTS, RUNS, HOLDS] {

@@ -1,10 +1,9 @@
 //! The hold of a result's path: one file, `holds/<the result's file name>` beside the result,
 //! whose one line is the id of the request whose update holds the path, and no name of the
 //! engine's. An update takes it ahead of its laying, its application and its reply, by the
-//! writer's once-only publication, so that of two takers one links. Its own update removes it: the
-//! reply behind its result, and a laying or an application that finds an entry at the result's
-//! path behind its take. It is no store of the workflow's state: `request` reads it and asks the
-//! engine whether the update of its id is open.
+//! writer's once-only publication, so that of two takers one links. The update that owns the
+//! hold removes it with [`release`]. The workflow's state stays the engine's: `request` reads the
+//! hold and asks the engine whether the update that the hold names is open.
 
 use super::durable::{deepest_standing, sync, Durable};
 use super::format::{check_id, FormatError};
@@ -57,10 +56,10 @@ impl Hold {
 /// directory from the result's up to the deepest that stood at the start, whether or not this
 /// call made `holds`, so that behind every link of a hold the name `holds` is durable; it then
 /// publishes the line by the writer's once-only publication: of two takers one links, and the
-/// other reads what stands. `Ok` where the hold is the request's own, linked by this call or
-/// standing with an equal line, as for a retry and for the successor's laying;
+/// other reads what stands. `Ok(true)` where this call's link made the hold, and `Ok(false)`
+/// where the hold already held a line equal to the request's line;
 /// [`FormatError::Stands`] where another entry stands there, which stays.
-pub(crate) fn take(request: &Request) -> Result<(), FormatError> {
+pub(crate) fn take(request: &Request) -> Result<bool, FormatError> {
     let path = request.hold();
     let line = format!("{}\n", request.id());
     if Hold::read(&path) != Hold::Of(request.id().to_owned()) {
@@ -149,7 +148,7 @@ mod tests {
         for ((taken, refused, again, stands, freed), first) in
             ends.into_iter().zip(["update-north", "update-south"])
         {
-            assert_eq!((taken, again), (Ok(()), Ok(())));
+            assert_eq!((taken, again), (Ok(true), Ok(false)));
             assert!(
                 matches!(refused, Err(FormatError::Stands { .. })),
                 "{refused:?}"
@@ -171,14 +170,15 @@ mod tests {
                 let (barrier, request) = (barrier.clone(), request(&dir, &format!("taker-{n}")));
                 std::thread::spawn(move || {
                     barrier.wait();
-                    take(&request).map(|()| request.id().to_owned())
+                    take(&request).map(|linked| (linked, request.id().to_owned()))
                 })
             })
             .collect();
         let (mut linked, mut refused) = (Vec::new(), 0);
         for taker in takers {
             match taker.join().unwrap() {
-                Ok(id) => linked.push(id),
+                Ok((true, id)) => linked.push(id),
+                Ok((false, id)) => panic!("{id} passed with no link of its own"),
                 Err(FormatError::Stands { .. }) => refused += 1,
                 Err(other) => panic!("a taker failed for another cause: {other}"),
             }
