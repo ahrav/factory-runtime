@@ -68,7 +68,9 @@ for and in the `answer` command: `request` refuses an id whose `runs/<id>` stand
 result. A second `request` of the file starts nothing and says how the update of its id stands,
 while the server's namespace still holds that update or its result or its `runs/<id>` still
 stands; an update goes on where its `request` ends ahead of the reply, and writes its result at
-the result's path when it ends.
+the result's path when it ends, save where the reply's own writing failed in each of its 3
+attempts: a `request` that waited ends then at status 1 with a line that begins
+`factory-runtime: request <id> ended with no reply`, and a result need not stand at the path.
 
 The worker runs every update that a client of its namespace starts, with the worker's own
 permissions and at the paths the request names, so its Temporal server admits trusted clients
