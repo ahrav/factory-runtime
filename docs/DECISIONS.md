@@ -342,8 +342,8 @@ that promise, beyond the one the tests run on, where a stronger reading of
 one file system would not.
 The cost, one update of the shipped example from the start of `request` to
 its end with the owner answering at once, 5 runs of each by turns on one
-local stack (debug builds, XFS): a median of 132 ms (126 to 135) with the
-syncs and 128 ms (118 to 133) with this change's syncs taken out, the
+local stack (debug builds, XFS): a median of 131 ms (127 to 138) with the
+syncs and 119 ms (118 to 127) with this change's syncs taken out, the
 verifier's among them; an outside read had put the ordered syncs at 7 to 8
 ms on an update of 117 ms.
 
