@@ -205,6 +205,13 @@ or no deadlines in its request, fails the check by the map.
    laying's end, the instruction stands to the holder of its version at the step's moment, and
    the laying was named by `open` ahead of the step, or a step of its task stopped naming it by
    taking the next version, counting its holder's answer or fixing the result.
+   The read-out's `open` states a laying by its name and an install, an application or a read
+   by its kind, with no version and no entry number. So the model takes a laying that `open`
+   names as the holder's by that name, and an install, an application or a read as the open
+   entry of that kind under the record's version; it cannot tell an activity opened under
+   another version or for another entry where the read-out reads the same. The walk's own rules
+   compare what the two functions keep open as typed values, each with its version and its
+   entry number, with what the rules give (`hold` in `tests/transitions.rs`).
 2. *The guards.* Each version a step adds rises by one, at the step's moment: by a transfer that
    expected the standing version, to the name it names; by the handoff, once, at the first task
    at or behind the duty's deadline (the read-out ahead of it names the duty's timer), where no
