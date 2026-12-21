@@ -376,6 +376,29 @@ mod tests {
         assert!(broken(written(true)).is_empty());
     }
 
+    /// The evidence's content is synced and its name is not, so the result's link, op 7, leaves
+    /// a state with the result and without the evidence, which is laid behind a state that holds
+    /// both. Rejects an `evidence` that asks for no file, and a judge that lays a state over the
+    /// files of the state before it.
+    #[test]
+    fn evidence_breaks_where_the_evidence_a_result_names_does_not_stand() {
+        let unnamed = |root: &str| {
+            let result = failed_verification(&format!("{root}/evidence.md"));
+            let hand = Hand::new(root)
+                .make("evidence.md")
+                .write("evidence.md", "# Evidence\n");
+            let hand = hand.sync("evidence.md");
+            let hand = hand.publish(STAGING, "result.json", &result, true);
+            let files = [
+                ("evidence.md", Some("# Evidence\n")),
+                ("result.json", Some(&*result)),
+            ];
+            (hand.sync(""), tree_of(&files))
+        };
+        // make, write, sync, make, write, sync, link.
+        assert_eq!(broken(unnamed), BTreeMap::from([("evidence", 7)]));
+    }
+
     /// A result that names its evidence through a `..` out of the update's directory breaks
     /// `evidence` behind its link, op 4, though a file with text stands at that path: the judge
     /// reads the laid state alone. Rejects a judge that takes a path's spelling for its place.
@@ -448,7 +471,8 @@ mod tests {
     /// end, behind op 10; each record ends with one op more. An instruction that holds behind its
     /// directory's sync and at the record's end, and whose name is removed and linked again
     /// between them, breaks it behind the removal, op 12. Rejects a judge that reads a
-    /// publication at its first crash point and at the record's end alone.
+    /// publication at its first crash point and at the record's end alone, and one that takes a
+    /// publication's bytes as they were last synced at its link.
     #[test]
     fn published_breaks_where_a_published_name_or_its_bytes_can_be_lost() {
         let laid = |synced: bool, dir_synced: bool| {
@@ -498,5 +522,23 @@ mod tests {
         };
         // mkdir, mkdir, sync, sync, make, write, sync, link, remove, sync, link, remove.
         assert_eq!(broken(withdrawn), BTreeMap::from([("published", 12)]));
+        // The bytes of a publication are its file's at the link, synced or not: synced behind
+        // the link, through the published name, they stand in every state behind the
+        // directory's sync.
+        let late = |root: &str| {
+            let name = "assignments/ada/rules.md";
+            let hand = Hand::new(root)
+                .mkdir("assignments")
+                .mkdir("assignments/ada");
+            let hand = hand.sync("assignments").sync("");
+            let hand = hand.publish("assignments/ada/.s", name, "# Assignment\n", false);
+            let dirs = [("assignments", None), ("assignments/ada", None)];
+            let files = [(name, Some("# Assignment\n"))];
+            (
+                hand.sync(name).sync("assignments/ada"),
+                tree_of(&[&dirs[..], &files[..]].concat()),
+            )
+        };
+        assert!(broken(late).is_empty());
     }
 }
