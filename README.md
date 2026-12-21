@@ -36,7 +36,12 @@ repository's root, the commands stop at the first one that fails and stop the wo
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
 it starts the scripts in its own working directory. On SIGTERM or SIGINT it takes no new task,
 waits for the scripts it runs, reports them and ends at status 0. `request` starts the update and
-waits for its reply. The owner `ada` finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
+waits for its reply. It refuses, ahead of any start, a request file whose text is larger than
+196,608 bytes (192 KiB) of UTF-8, since each carried form escapes the text again and the engine
+refuses a payload above its limit: measured on a quote-dense request, at 256 KiB the record's
+encoded read-out at acceptance already exceeded 1 MiB, the cap on it, and at 192 KiB it
+was 786,757 bytes, leaving 261,819 bytes of that 1 MiB for other record data. The owner `ada`
+finds an instruction in `assignments/ada/dashboard-update-1.md` and answers
 with the third command once it stands; the wait ends the script where the worker or `request`
 ends first. Where the assignment is still open when the duty's deadline takes effect in a
 worker's task, the deadline hands the duty to the successor `lin` under the next authority
