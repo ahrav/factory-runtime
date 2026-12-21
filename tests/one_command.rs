@@ -144,6 +144,7 @@ case "$name $*" in
     "rev-parse --verify")
         revision=${4%"^{commit}"} awk '
             $1 == ENVIRON["revision"] { print $2; found = 1 } END { exit !found }
+            "^" $1 == ENVIRON["revision"] { print "^" $2; found = 1 }
         ' "$STAND_IN_WORLD/commits"
         ;;
     "archive "*)
@@ -682,6 +683,7 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         ("base-no-worker", 1, format!("the earlier build of {NO_WORKER} failed: its program factory-runtime was not built"), None, None),
         ("built", 0, format!("the earlier build of {FIRST_PARENT} took "), Some(FIRST_PARENT), Some(FIRST_PARENT)),
         ("base-missing", 1, "FACTORY_RUNTIME_REPLAY_BASE names no commit: missing".to_owned(), None, Some(FIRST_PARENT)),
+        ("base-^other", 1, "FACTORY_RUNTIME_REPLAY_BASE names no commit: ^other".to_owned(), None, Some(FIRST_PARENT)),
     ];
     for (case, code, start, program, kept) in steps {
         let (status, output, calls) = world.next(case);

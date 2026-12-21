@@ -337,7 +337,8 @@ if [ -n "${FACTORY_RUNTIME_REPLAY_BASE:-}" ]; then
     command -v git >/dev/null || fail "FACTORY_RUNTIME_REPLAY_BASE is set, and git is not on the PATH"
     top=$(git rev-parse --show-toplevel 2>/dev/null) && [ "$top" -ef "$repo" ] ||
         fail "FACTORY_RUNTIME_REPLAY_BASE is set, and the tree is the top level of no repository"
-    earlier=$(git rev-parse --verify -q "$FACTORY_RUNTIME_REPLAY_BASE^{commit}") ||
+    earlier=$(git rev-parse --verify -q "$FACTORY_RUNTIME_REPLAY_BASE^{commit}") &&
+        [[ $earlier =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] ||
         fail "FACTORY_RUNTIME_REPLAY_BASE names no commit: $FACTORY_RUNTIME_REPLAY_BASE"
 elif ! command -v git >/dev/null; then
     step "the two-build runs did not run: git is not on the PATH"
