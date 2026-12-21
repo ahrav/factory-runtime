@@ -10,7 +10,7 @@ with no growth, so they are tried to within one interval of the request's deadli
 an activity's schedule-to-close timeout ends the
 tries; where it ends them at the bound, the driver hands the record no end, and the deadline's
 timer ends the stage or the holder's turn. An attempt asks for 60 seconds, and one of an
-install, of the application and of the verification for 70, since the engine counts from the dispatch and the
+install, of the application and of the verification for 70, and one of the resolution for 5, since the engine counts from the dispatch and the
 runner, which still stops a command at 60, from the start. Three kinds of end: tried again (a
 system error on the runtime's own files ahead of a command's start or inside a publication, a
 file that stands with its sync unconfirmed, a start refused for want of a resource, an install

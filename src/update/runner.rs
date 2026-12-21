@@ -24,8 +24,7 @@ const ATTEMPT: &str = "attempt-";
 const INSTRUCTION: &str = "instruction.md";
 const EVIDENCE: &str = "evidence.md";
 const OUTPUT: &str = "output.log";
-/// The mark of a run: created empty ahead of the command's start, and filled behind its wait with
-/// its exit code, or `signal`, and whether the runner took its evidence.
+/// The mark of a run: created empty ahead of the start, filled behind its wait with its exit code and whether the runner took its evidence.
 const STATUS: &str = "status";
 
 /// How many of the process's last lines of output a failure carries.
@@ -81,13 +80,11 @@ pub struct Failure {
     pub output: String,
     /// The absolute path of `output.log` in the attempt's directory, which keeps the whole output.
     pub log: PathBuf,
-    /// The failed write or sync of the run's mark, which leaves the mark empty; `None` where both
-    /// passed.
+    /// The failed write or sync of the run's mark, which leaves the mark empty; `None` where both passed.
     pub unmarked: Option<String>,
 }
 
-/// The run's end and no line of its output: the status, evidence that was not written, and a mark
-/// that was not filled.
+/// The run's end and no line of its output: the status, evidence that was not written, and an unfilled mark.
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "the process ended with {}", self.status)?;

@@ -15,7 +15,7 @@
 //!
 //! Both deadlines run from the workflow's start as the engine recorded it, so they include the
 //! wait for a worker to take the first task. A deadline counts by the task's time: a timer wakes
-//! the workflow at its due moment and decides nothing by itself. A timer takes no cancellation,
+//! the workflow where its duration ends as the server counts it, from the completion of the task that starts it, behind its due moment, and decides nothing by itself. A timer takes no cancellation,
 //! so a cancel request leaves both deadlines standing.
 //!
 //! A transfer is one update with no wait inside it. Its validator refuses at the door what the
@@ -36,7 +36,7 @@
 //! files, a start refused for want of a resource, an install that failed short of a refusal,
 //! since an install that runs twice stores one version, and a verifier that did not judge no (it
 //! wrote no evidence, was stopped at its limit, or passed and its end did not reach the engine)
-//! are tried again; a verifier whose run's mark reads an exit above 0 beside its evidence judged
+//! are tried again; a verifier whose run's mark is filled with an exit above 0 and the runner's word that it took the evidence judged
 //! no, and is run up to three times. Where the
 //! engine ends an activity's tries at its bound, the driver hands the record no end: the timer
 //! of that bound ends the stage or the holder's turn. An action that the record no longer names

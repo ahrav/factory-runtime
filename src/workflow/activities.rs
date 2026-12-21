@@ -156,7 +156,7 @@ impl Activities {
     }
 }
 
-/// How many runs of the verifier whose directory holds evidence end the verification.
+/// How many judged noes of the verifier end the verification.
 const JUDGED: usize = 3;
 
 /// The failure of an activity with `message`, carrying `details` where given. With `again` the
@@ -220,8 +220,8 @@ fn application(
     run_applier(command, request, &dir, &instruction, false)
 }
 
-/// The verification of `request` by `command`: a run that judged no, whose mark reads an exit
-/// above 0 beside its evidence, counts, and the `JUDGED`th ends it, also where an earlier
+/// The verification of `request` by `command`: a run that judged no, whose mark, a regular file, is filled with an exit
+/// above 0 and the runner's word that it took the evidence, read again by the stage's rule, counts, and the `JUDGED`th ends it, also where an earlier
 /// attempt's worker died behind it. A run the runner stopped, and one that passed, count for
 /// nothing, also where their evidence stands. The verifier's instruction states no version, so
 /// the judged runs of a verification that the duty moved over count on in the next holder's.
