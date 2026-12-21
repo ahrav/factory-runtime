@@ -4,7 +4,8 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -50,35 +51,78 @@ impl Stack {
     }
 }
 
-/// Each process of the host, by its id: its parent's id and its user and system time, that of
-/// its ended children included, in ticks.
-fn processes() -> HashMap<u32, (u32, u64)> {
+/// A process's record as its `stat` file in `/proc` states it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stat {
+    /// The parent's process id.
+    pub parent: u32,
+    /// The process's own user and system time, in ticks.
+    pub ticks: u64,
+    /// The user and system time of its ended children that it reaped, in ticks.
+    pub children_ticks: u64,
+    /// The start time, in ticks behind the host's boot.
+    pub started: u64,
+}
+
+/// Reads a `stat` record. The command's name, the second field, stands in parentheses and holds
+/// any bytes the process set, a closing parenthesis and bytes that are no UTF-8 among them (the
+/// kernel cuts a name at 15 bytes, inside a character as well), so the fields are read behind
+/// its last closing parenthesis; none where a field is missing or no number.
+pub fn parse_stat(record: &[u8]) -> Option<Stat> {
+    let close = record.iter().rposition(|byte| *byte == b')')?;
+    let rest = std::str::from_utf8(&record[close + 1..]).ok()?;
+    // The fields from the state on: the parent's id is the second, utime, stime, cutime and
+    // cstime the twelfth to the fifteenth, the start time the twentieth.
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    let number = |at: usize| fields.get(at)?.parse::<u64>().ok();
+    Some(Stat {
+        parent: fields.get(1)?.parse().ok()?,
+        ticks: number(11)? + number(12)?,
+        children_ticks: number(13)? + number(14)?,
+        started: number(19)?,
+    })
+}
+
+/// Whether a read of a process's record failed because the process is gone.
+fn gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
+        || error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error())
+}
+
+/// Each process of the host, by its id, from the process directory `root`, as `/proc` is. A
+/// process that ends while it is read is left out; a record that does not read for another
+/// cause, or does not parse, is a fault, since the process it leaves out can be one of the run.
+pub fn processes_at(root: &Path) -> Result<HashMap<u32, Stat>, Fault> {
+    let unlisted = |e: io::Error| Fault(format!("{} does not list: {e}", root.display()));
     let mut table = HashMap::new();
-    for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
+    for entry in fs::read_dir(root).map_err(unlisted)? {
+        let entry = entry.map_err(unlisted)?;
         let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
             continue;
         };
-        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
-            continue;
-        };
-        // The fields behind the command's closing parenthesis, from the state on: the parent's
-        // id is the second, utime, stime, cutime and cstime the twelfth to the fifteenth.
-        let Some((_, rest)) = stat.rsplit_once(')') else {
-            continue;
-        };
-        let fields: Vec<&str> = rest.split_whitespace().collect();
-        let number = |at: usize| fields.get(at).and_then(|f| f.parse::<u64>().ok());
-        let ticks = number(11).unwrap_or(0)
-            + number(12).unwrap_or(0)
-            + number(13).unwrap_or(0)
-            + number(14).unwrap_or(0);
-        table.insert(pid, (number(1).unwrap_or(0) as u32, ticks));
+        match fs::read(entry.path().join("stat")) {
+            Ok(record) => {
+                let stat = parse_stat(&record);
+                let malformed = || Fault(format!("the record of process {pid} does not parse"));
+                table.insert(pid, stat.ok_or_else(malformed)?);
+            }
+            Err(e) if gone(&e) => {}
+            Err(e) => {
+                return Err(Fault(format!(
+                    "the record of process {pid} does not read: {e}"
+                )))
+            }
+        }
     }
-    table
+    Ok(table)
+}
+
+fn processes() -> Result<HashMap<u32, Stat>, Fault> {
+    processes_at(Path::new("/proc"))
 }
 
 /// The group of `root`: the process and its descendants, none where `root` is gone.
-fn members(table: &HashMap<u32, (u32, u64)>, root: u32) -> Vec<u32> {
+fn members(table: &HashMap<u32, Stat>, root: u32) -> Vec<u32> {
     if !table.contains_key(&root) {
         return Vec::new();
     }
@@ -86,7 +130,7 @@ fn members(table: &HashMap<u32, (u32, u64)>, root: u32) -> Vec<u32> {
     let mut at = 0;
     while at < group.len() {
         let parent = group[at];
-        let children = table.iter().filter(|(_, (ppid, _))| *ppid == parent);
+        let children = table.iter().filter(|(_, stat)| stat.parent == parent);
         group.extend(children.map(|(pid, _)| *pid));
         at += 1;
     }
@@ -94,30 +138,45 @@ fn members(table: &HashMap<u32, (u32, u64)>, root: u32) -> Vec<u32> {
 }
 
 /// The descendants of `root`, the process itself left out.
-pub fn descendants(root: u32) -> Vec<u32> {
-    let mut group = members(&processes(), root);
+pub fn descendants(root: u32) -> Result<Vec<u32>, Fault> {
+    let mut group = members(&processes()?, root);
     group.retain(|pid| *pid != root);
-    group
+    Ok(group)
 }
 
-/// The parent's id and the start time, in ticks behind the host's boot, of the process `pid`,
-/// as `/proc` states them; none where it is gone.
-pub fn stat(pid: u32) -> Option<(u32, u64)> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
-    Some((fields.get(1)?.parse().ok()?, fields.get(19)?.parse().ok()?))
+/// The children of `parent` with their start times.
+pub fn children(parent: u32) -> Result<Vec<(u32, u64)>, Fault> {
+    let table = processes()?;
+    let of = table.into_iter().filter(|(_, stat)| stat.parent == parent);
+    Ok(of.map(|(pid, stat)| (pid, stat.started)).collect())
+}
+
+/// The record of the process `pid`; none where it is gone, and a fault where it does not read
+/// for another cause or does not parse.
+pub fn stat(pid: u32) -> Result<Option<Stat>, Fault> {
+    match fs::read(format!("/proc/{pid}/stat")) {
+        Ok(record) => parse_stat(&record)
+            .map(Some)
+            .ok_or_else(|| Fault(format!("the record of process {pid} does not parse"))),
+        Err(e) if gone(&e) => Ok(None),
+        Err(e) => Err(Fault(format!(
+            "the record of process {pid} does not read: {e}"
+        ))),
+    }
 }
 
 /// The CPU time of each group, in milliseconds; a fault where a group's root is gone.
 fn cpu_ms(roots: [u32; 3]) -> Result<[f64; 3], Fault> {
-    let table = processes();
+    let table = processes()?;
     let mut cpu = [0.0; 3];
     for (at, root) in roots.into_iter().enumerate() {
         let group = members(&table, root);
         if group.is_empty() {
             return Err(Fault(format!("the {} process is gone", GROUPS[at])));
         }
-        let ticks: u64 = group.iter().map(|pid| table[pid].1).sum();
+        let ticks: u64 = (group.iter())
+            .map(|pid| table[pid].ticks + table[pid].children_ticks)
+            .sum();
         cpu[at] = ticks as f64 * TICK_MS;
     }
     Ok(cpu)
@@ -125,7 +184,7 @@ fn cpu_ms(roots: [u32; 3]) -> Result<[f64; 3], Fault> {
 
 /// The summed proportional set size of each group in KiB, none where no member's reads.
 fn pss_kib(roots: [u32; 3]) -> [Option<u64>; 3] {
-    let table = processes();
+    let table = processes().unwrap_or_default();
     roots.map(|root| {
         let read: Vec<u64> = members(&table, root)
             .iter()

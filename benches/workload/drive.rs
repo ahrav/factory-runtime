@@ -9,7 +9,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -25,7 +25,7 @@ use temporalio_common::protos::temporal::api::history::v1::history_event::Attrib
 use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
 use temporalio_common::ActivityDefinition;
 
-use crate::meter::{descendants, stat, Meter, Stack};
+use crate::meter::{children, stat, Meter, Stack};
 use crate::record::{line, oracle, Fault, Kind, Run, Times, Update, Window};
 use crate::rules::{first_late, send_at, GRACE_SECONDS, GROUPS, LATE_MS, LOAD_ANSWER_MS};
 
@@ -91,36 +91,94 @@ pub fn names_a_mount(path: &Path, list: &str) -> bool {
     points.any(|point| point == root || point.starts_with(&format!("{root}/")))
 }
 
-/// A worker process and the scripts it had started when it was killed. Dropping it ends the
-/// process by its id where nothing did, reaps it, then stops those scripts, so that no process
-/// of the run outlives the run and none writes into its directory behind the removal.
-struct Worker {
+/// A worker process of the run. Dropping it ends the process by its id where nothing did, reaps
+/// it, then stops every process of the run that outlived its worker, by [`sweep`], so that no
+/// process of the run outlives the run and none writes into its directory behind the removal.
+pub struct Worker {
     child: Child,
-    scripts: Option<Vec<(u32, u64)>>,
+    status: Option<ExitStatus>,
 }
 
+/// The ids of the run's workers that run and are not reaped, which a sweep leaves alone. A
+/// worker is spawned and noted under its lock, and a sweep reads the processes under it.
+static RUNNING: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
 impl Worker {
-    /// Ends the process by its id. Its scripts are noted first, since its end hands them to
-    /// another parent.
-    fn kill(&mut self) {
-        let noted = descendants(self.child.id()).into_iter();
-        self.scripts = Some(noted.filter_map(|pid| Some((pid, stat(pid)?.1))).collect());
+    /// Spawns the worker `command` and notes it running.
+    pub fn spawn(command: &mut Command) -> std::io::Result<Worker> {
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        let child = command.spawn()?;
+        running.push(child.id());
+        Ok(Worker {
+            child,
+            status: None,
+        })
+    }
+
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Ends the process by its id, where it runs, and gives the moment the signal went.
+    pub fn kill(&mut self) -> SystemTime {
         let _ = self.child.kill();
+        SystemTime::now()
+    }
+
+    /// Waits for the process's end, once, and gives its status.
+    pub fn reap(&mut self) -> std::io::Result<ExitStatus> {
+        if let Some(status) = self.status {
+            return Ok(status);
+        }
+        let waited = self.child.wait();
+        let id = self.child.id();
+        RUNNING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|pid| *pid != id);
+        let status = waited?;
+        self.status = Some(status);
+        Ok(status)
     }
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        if self.scripts.is_none() {
-            self.kill();
+        self.kill();
+        if let Err(e) = self.reap() {
+            let _ = SURVIVOR.set(format!("the worker {} was not reaped: {e}", self.id()));
         }
-        let _ = self.child.wait();
-        // The killed worker's timer no longer bounds its scripts, and each leads a group of its
-        // own; the run reaps its orphans, so each that outlived the worker is its child now.
-        for (pid, started) in self.scripts.take().unwrap_or_default() {
-            if let Err(why) = stop(pid, started) {
-                let _ = SURVIVOR.set(why);
-            }
+        if let Err(why) = sweep() {
+            let _ = SURVIVOR.set(why);
+        }
+    }
+}
+
+/// Stops each process of the run that outlived its worker. The run reaps the orphans of its
+/// processes, so each script that a worker started, once the worker ends, and each process that
+/// a script left behind, once the script ends, is a child of the run's process; the run starts
+/// no other child than its workers. Each child but a running worker goes, with the group it
+/// leads, by [`stop`], until none is left; one that does not end by the bound is a fault.
+fn sweep() -> Result<(), String> {
+    let until = Instant::now() + STOP;
+    loop {
+        let left: Vec<(u32, u64)> = {
+            let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+            let children = children(std::process::id()).map_err(|fault| {
+                format!("the processes of the run do not read, so none is known stopped: {fault}")
+            })?;
+            (children.into_iter())
+                .filter(|(pid, _)| !running.contains(pid))
+                .collect()
+        };
+        if left.is_empty() {
+            return Ok(());
+        }
+        for (pid, started) in left {
+            stop(pid, started)?;
+        }
+        if Instant::now() >= until {
+            return Err("the processes of the run did not end behind their kill".into());
         }
     }
 }
@@ -130,11 +188,13 @@ impl Drop for Worker {
 /// when the signal goes; nothing where the id is gone or names a process of another start.
 pub fn stop(pid: u32, started: u64) -> Result<(), String> {
     use rustix::process::{kill_process, kill_process_group, waitpid, Pid, Signal, WaitOptions};
-    let held = stat(pid).filter(|(_, at)| *at == started);
-    let (Some(id), Some((parent, _))) = (Pid::from_raw(pid as i32), held) else {
+    let held = stat(pid)
+        .map_err(|fault| fault.0)?
+        .filter(|stat| stat.started == started);
+    let (Some(id), Some(held)) = (Pid::from_raw(pid as i32), held) else {
         return Ok(());
     };
-    if parent != std::process::id() {
+    if held.parent != std::process::id() {
         return Err(format!("the script {pid} is out of the run's hold"));
     }
     let _ = kill_process_group(id, Signal::KILL);
@@ -321,14 +381,13 @@ impl Driver {
         Ok(driver)
     }
 
-    /// Starts a worker of the run's namespace in the run's directory. Its errors reach the
-    /// command's error stream; its output goes nowhere, since the run's line is the run's output.
     /// Starts a worker of the run's namespace in the run's directory, on the copies of the
     /// example's scripts there, so no path with a blank reaches its commands, which it splits at
     /// blank space. Its errors reach the command's error stream; its output goes nowhere, since
     /// the run's line is the run's output.
     fn start_worker(&mut self) -> Result<(), Fault> {
-        let child = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_factory-runtime"));
+        command
             .args([
                 "worker",
                 "--apply",
@@ -340,18 +399,15 @@ impl Driver {
             .env("TEMPORAL_NAMESPACE", &self.namespace)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .spawn()
+            .stderr(Stdio::inherit());
+        let worker = Worker::spawn(&mut command)
             .map_err(|e| Fault(format!("the worker did not start: {e}")))?;
-        self.worker = Some(Worker {
-            child,
-            scripts: None,
-        });
+        self.worker = Some(worker);
         Ok(())
     }
 
     fn worker_pid(&self) -> u32 {
-        self.worker.as_ref().expect("the run's worker").child.id()
+        self.worker.as_ref().expect("the run's worker").id()
     }
 
     /// Lays the update `id`: a directory of its own with the example's request, with the id and
@@ -816,8 +872,7 @@ pub async fn recovery(
         tokio::time::sleep(POLL).await;
     }
     let mut old = driver.worker.take().expect("the run's worker");
-    old.kill();
-    let kill = SystemTime::now();
+    let kill = old.kill();
     let open: Vec<usize> = (0..prepared.len())
         .filter(|&at| !prepared[at].update.result.exists())
         .collect();

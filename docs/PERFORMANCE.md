@@ -34,7 +34,11 @@ sends, a stated time behind its instruction file's appearance, read as the momen
 linked it into place (the file's change time), in the owner's name and, behind
 a handoff, in the successor's. Requests and answers go by the library calls behind `request`
 and `answer` on one client. No agent and no model is called. A run works in a directory of its
-own under the scratch directory of `./check.sh`, which the teardown removes.
+own under the scratch directory of `./check.sh`, which the teardown removes. Behind each worker's
+end the teardown stops every process of the run that outlived it, with the group each leads:
+the run reaps the orphans of its processes, so each script of an ended worker, and each process
+a script left behind, is its child, and a process that does not end, or a record in `/proc` that
+does not read, leaves the run with no figure.
 
 One update ahead of the arrivals warms each run, must complete, and stands outside the figures.
 

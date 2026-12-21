@@ -533,14 +533,18 @@ fn a_script_is_stopped_only_where_its_id_still_names_it() {
     let mut group = std::process::Command::new("sh");
     let group = group.args(["-c", "sleep 30 & wait"]).process_group(0);
     let pid = group.spawn().expect("a group").id();
-    let started = meter::stat(pid).expect("its stat").1;
+    let started = meter::stat(pid).ok().flatten().expect("its stat").started;
     let member = loop {
-        if let Some(&member) = meter::descendants(pid).first() {
+        if let Some(&member) = meter::descendants(pid).expect("the processes").first() {
             break member;
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    let member_started = meter::stat(member).expect("the member's stat").1;
+    let member_started = meter::stat(member)
+        .ok()
+        .flatten()
+        .expect("the member stat")
+        .started;
     // The state behind the command's closing parenthesis: `Z` once it has ended.
     let ended = |p: u32| {
         let stat = fs::read_to_string(format!("/proc/{p}/stat"));
@@ -562,9 +566,120 @@ fn a_script_is_stopped_only_where_its_id_still_names_it() {
         })
     };
     assert!(
-        meter::stat(pid).is_none() && waited(member),
+        meter::stat(pid).is_ok_and(|stat| stat.is_none()) && waited(member),
         "its member runs on"
     );
+}
+
+/// A worker's teardown stops every process of the run that outlived the worker, whatever the
+/// worker did. A stand-in of a worker starts two scripts, each in a session of its own, and ends
+/// on its own; one script runs on, the other ends and leaves its child behind. The scripts are
+/// a shell named by 16 bytes, so the kernel cuts the name inside its last character and their
+/// records in `/proc` hold a name that is no UTF-8. Behind the worker's drop no child of the
+/// run's process stands, no sleep of theirs runs, and no fault is named. The test runs in a
+/// process of its own that reaps its orphans, so no other test's process stands among its
+/// children. Rejects a teardown that stops the descendants the worker had at its end, of which a
+/// worker that ended has none, and a reading of `/proc` that passes a record by.
+#[test]
+fn a_workers_teardown_stops_every_process_of_the_run_that_outlived_it() {
+    use std::process::Command;
+    let test = "a_workers_teardown_stops_every_process_of_the_run_that_outlived_it";
+    if std::env::var_os("FACTORY_RUNTIME_TEARDOWN_ALONE").is_none() {
+        let exe = std::env::current_exe().expect("this binary");
+        let mut alone = Command::new(exe);
+        alone.args(["--exact", test]);
+        let ran = alone.env("FACTORY_RUNTIME_TEARDOWN_ALONE", "1").output();
+        let ran = ran.expect("the test alone");
+        let said = String::from_utf8_lossy(&ran.stderr);
+        let out = String::from_utf8_lossy(&ran.stdout);
+        return assert!(ran.status.success(), "{out}{said}");
+    }
+    let me = rustix::process::getpid();
+    rustix::process::set_child_subreaper(Some(me)).expect("the test reaps its orphans");
+    let dir = TempDir::new();
+    let found = Command::new("sh").args(["-c", "command -v sh"]).output();
+    let shell = String::from_utf8(found.expect("the shell's path").stdout).expect("a path");
+    let named = dir.path().join("aaaaaaaaaaaaaa\u{e9}");
+    std::os::unix::fs::symlink(shell.trim(), &named).expect("the scripts' program");
+    let worker = "setsid \"$S\" -c '\"$S\" -c \"sleep 31; :\" & exit 0' &\n\
+                  setsid \"$S\" -c 'sleep 31; :' &\nexit 0";
+    let mut command = Command::new("sh");
+    command.args(["-c", worker]).env("S", &named);
+    // The scripts hold no pipe of the test's, so a test that fails ends.
+    let null = std::process::Stdio::null;
+    command.stdin(null()).stdout(null()).stderr(null());
+    let mut worker = drive::Worker::spawn(&mut command).expect("a stand-in of a worker");
+    assert!(
+        worker.reap().expect("its end").success(),
+        "the worker's end"
+    );
+    let comm = |pid: u32| fs::read(format!("/proc/{pid}/comm")).unwrap_or_default();
+    // A script that ended stands as a zombie until it is reaped: `Z` behind its name.
+    let runs = |pid: u32| {
+        let record = fs::read(format!("/proc/{pid}/stat")).unwrap_or_default();
+        let close = record.iter().rposition(|byte| *byte == b')');
+        close.is_some_and(|at| record.get(at + 2) != Some(&b'Z'))
+    };
+    let scripts = || {
+        let children = meter::children(std::process::id()).expect("the run's children");
+        let named =
+            (children.into_iter()).filter(|(pid, _)| comm(*pid).starts_with(b"aaaa") && runs(*pid));
+        named.map(|(pid, _)| pid).collect::<Vec<u32>>()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while scripts().len() != 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the scripts: {:?}",
+            scripts()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let script = scripts()[0];
+    assert!(String::from_utf8(comm(script)).is_err(), "a name of UTF-8");
+    drop(worker);
+    let sleeps = fs::read_dir("/proc")
+        .expect("/proc")
+        .flatten()
+        .filter(|entry| {
+            let cmdline = fs::read(entry.path().join("cmdline")).unwrap_or_default();
+            cmdline == b"sleep\x0031\x00"
+        });
+    assert_eq!(sleeps.count(), 0, "a sleep of the scripts runs on");
+    let children = meter::children(std::process::id()).expect("the run's children");
+    assert_eq!(children, [], "processes of the run stand");
+    assert_eq!(drive::survivor(), None);
+}
+
+/// A process's record is read behind the last closing parenthesis of its name, whose bytes need
+/// be no UTF-8, and a table of the processes holds such a process: from a made process directory,
+/// the process 42, named `a) b` and a byte that starts a character it does not end, has the
+/// parent 7, 11 ticks of its own, 15 of its ended children and the start 999. A record that does
+/// not parse leaves no table, where a process gone between the listing and its read is left
+/// out. Rejects a reading of the record as text, which passes the process by and leaves its
+/// children out of every group, and a name read to its first closing parenthesis.
+#[test]
+fn a_processs_record_is_read_whatever_bytes_its_name_holds() {
+    let dir = TempDir::new();
+    let record = |pid: &str, bytes: &[u8]| {
+        fs::create_dir(dir.path().join(pid)).expect("a process's directory");
+        fs::write(dir.path().join(pid).join("stat"), bytes).expect("its record");
+    };
+    let fields = b" S 7 42 42 0 -1 4194560 100 0 0 0 5 6 7 8 20 0 1 0 999 12345 67 \n";
+    record("42", &[b"42 (a) b\xc3)".as_slice(), fields].concat());
+    fs::create_dir(dir.path().join("44")).expect("a process gone, its record with it");
+    let table = meter::processes_at(dir.path()).expect("a table");
+    let expected = meter::Stat {
+        parent: 7,
+        ticks: 11,
+        children_ticks: 15,
+        started: 999,
+    };
+    assert_eq!(table.get(&42), Some(&expected));
+    assert_eq!(table.len(), 1);
+    record("43", b"43 (cut");
+    let fault = meter::processes_at(dir.path()).expect_err("a record that does not parse");
+    assert_eq!(fault.0, "the record of process 43 does not parse");
 }
 
 /// A group's CPU time over a window holds that of its ended children and of the descendants of
@@ -1449,7 +1564,7 @@ async fn five_updates_at_once_complete_with_their_lines_once() {
         let cwd = fs::read_link(format!("/proc/{pid}/cwd"));
         cwd.is_ok_and(|cwd| cwd.to_string_lossy().starts_with(&*dir.to_string_lossy()))
     };
-    let mut left = meter::descendants(std::process::id());
+    let mut left = meter::descendants(std::process::id()).expect("the processes");
     left.retain(works_in_it);
     assert_eq!(left, [0u32; 0], "processes of the run run on");
     assert!(!dir.exists(), "the run's directory stands");
