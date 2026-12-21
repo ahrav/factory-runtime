@@ -19,10 +19,11 @@ const PARTS: [&str; 4] = [
 /// The file whose sum pins the build.
 const LOCK: &str = "Cargo.lock";
 
-/// The tree's root, the package's directory, made whole by `canonicalize` so that a part's path
-/// can be held inside it as the path resolves.
+/// The tree under test. The runtime `CARGO_MANIFEST_DIR` can select a test tree different from
+/// the build tree. When the runtime variable is unset, `tree` uses the build-time value.
 fn tree() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from)
         .canonicalize()
         .expect("the package's directory resolves")
 }
