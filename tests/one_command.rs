@@ -4,7 +4,7 @@
 //!
 //! A case's world holds a copy of the tree's files; stand-ins of `cargo`, of `git`, which names
 //! no repository unless the world holds a file of commits, of `flock`, of the PostgreSQL programs
-//! and, for a case each, of `curl` and `uname`, ahead on the `PATH`; and a cache whose
+//! and of `rustc`, and, for a case each, of `curl` and `uname`, ahead on the `PATH`; and a cache whose
 //! archive holds stand-ins of the server's two programs, with the archive's sum in the place of
 //! the platform's pinned sum in the copy.
 
