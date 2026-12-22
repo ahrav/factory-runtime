@@ -18,6 +18,7 @@ use std::time::Duration;
 use rustix::io::Errno;
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 
+use super::usable;
 use crate::connection::{ADDRESS_VAR, NAMESPACE_VAR};
 
 const ATTEMPT: &str = "attempt-";
@@ -38,7 +39,10 @@ const EVIDENCE_BYTES: usize = 64 * 1024;
 pub enum RunError {
     /// The runner returns `Io` if `dir` is empty, or any of these steps fails: making `dir`
     /// absolute, creating `dir`, reading it, creating the attempt directory, writing the
-    /// instruction, or creating the output file. Each comes ahead of the start, so no command
+    /// instruction, or creating the output file; and as `PermissionDenied` where a handed mode
+    /// lacks an owner bit the runner needs, behind the check of the command's words and the
+    /// making of `dir`'s absolute path, ahead of the first directory, file and process.
+    /// Each comes ahead of the start, so no command
     /// started, and the runner removed the files it had made and the attempt's directory where it
     /// had made one and nothing else stands in it: an entry that stood at the instruction's or the
     /// output's name ahead of the runner's creation of it stays, and the directory with it.
@@ -164,7 +168,8 @@ impl std::error::Error for RunError {}
 /// `output.log` the mode `files`, in the create call and as the caller hands them: the kernel
 /// masks them by the umask, but not under a default ACL of the parent, so a caller hands modes
 /// with no bit it masks, as [`modes`](super::modes) gives a request's. The runner creates in
-/// its directories and reads its files back, so `dirs` keeps owner `rwx` and `files` owner read.
+/// its directories and reads its files back, so `dirs` keeps owner `rwx` and `files` owner read:
+/// a mode that lacks one is refused ahead of the first directory.
 ///
 /// The command starts with the caller's environment but for `TEMPORAL_ADDRESS` and
 /// `TEMPORAL_NAMESPACE`, the caller's connection to the engine, which no command receives.
@@ -216,6 +221,8 @@ pub fn run<S: AsRef<OsStr>>(
         ))
     })?;
     let dir = std::path::absolute(dir).map_err(RunError::Io)?;
+    let checked = usable(&dir, dirs, 0o700).and_then(|()| usable(&dir, files, 0o400));
+    checked.map_err(|e| RunError::Io(io::Error::new(ErrorKind::PermissionDenied, e)))?;
     let made = DirBuilder::new().mode(dirs).recursive(true).create(&dir);
     made.map_err(RunError::Io)?;
     let attempt = create_attempt(&dir, dirs).map_err(RunError::Io)?;

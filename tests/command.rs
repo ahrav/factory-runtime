@@ -53,15 +53,18 @@ that fails for a while, as where the file system refuses its write, is tried aga
 deadline that bounds it, the reply's with no bound. On SIGTERM, SIGINT or SIGHUP the worker
 takes no new task, waits for the commands it runs and ends at status 0. The worker reads the
 holders file once, at its start, and resolves from it the address of a request that names no
-owner and successor.
+owner and successor. A mode handed to a create call short of an owner bit the worker needs, by
+the umask its thread reports, fails the operation ahead of the entry.
 request: waits for the update's end up to the request's deadline and 12 seconds more and prints
 its outcome with the result's path: it ends at 0 where the result reads completed, at 1 where it
 reads failed, and at 3, no outcome of this run, where it started nothing, its start got no
 answer, its end was not seen inside its wait or the server gave no word of it to the wait, or
 the update ended with no result of its own; the update goes on behind it. A later request of the
-same file starts nothing and says how the update stands. Beside the result, the files of a
-failed application or verification stand under runs/<id>/, and any instruction that a failed
-assignment laid under assignments/.
+same file starts nothing and says how the update stands. A request on a result's path that
+another update holds, or under a hold that an ended update left, starts nothing and names the
+holder or the hold's file to remove, and one whose id's instruction stands beside the result
+starts nothing. Beside the result, the files of a failed application or verification stand
+under runs/<id>/, and any instruction that a failed assignment laid under assignments/.
 answer: prints that the server took the answer; the result's answered_by names whose answer
 counted.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
@@ -290,6 +293,104 @@ fn request_refuses_a_runs_directory_that_is_a_link() {
     let runs = dir.path().join("runs");
     let named = format!("{}: the runs directory is a link", runs.display());
     assert!(stderr.contains(&named), "{stderr}");
+}
+
+/// An instruction of the request's id that stands under `assignments/` beside the result, under
+/// another name than the request's owner, with no runs, is refused with the file named and
+/// nothing started. Rejects a `request` with no look at the instructions, which goes on to its
+/// connection, where an earlier update's instruction would have an owner answer for this change.
+#[test]
+fn request_refuses_an_id_whose_instruction_stands_beside_the_result() {
+    let (dir, file) = request(r#""ada""#, r#""ada""#);
+    fs::create_dir_all(dir.path().join("assignments/noor")).expect("lay an owner's directory");
+    let laid = dir.write("assignments/noor/dashboard-update-1.md", "# Assignment\n");
+    let output = run(&["request", &file]);
+    assert_eq!(output.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let named = format!(
+        "{}: an instruction of this id stands beside the result, so this request starts nothing",
+        laid.display()
+    );
+    assert!(stderr.contains(&named), "{stderr}");
+}
+
+/// An entry at the hold's path that reads as no hold is named, with what it is not, ahead of any
+/// connection: a file of other bytes, and another request's result under `holds/result.json/`,
+/// which stays. Rejects advice to remove the entry whatever it is.
+#[test]
+fn request_names_a_hold_that_reads_as_no_hold() {
+    let (dir, file) = request(r#""ada""#, r#""ada""#);
+    fs::create_dir(dir.path().join("holds")).expect("lay the holds directory");
+    let hold = dir.write("holds/result.json", "no hold");
+    let output = run(&["request", &file]);
+    assert_eq!(output.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let named = format!(
+        "{} stands at the hold's path of {path} and reads as no hold: remove it only where you \
+         know it as the hold of an update that ended, once no update writes at {path}",
+        hold.display(),
+        path = dir.path().join("result.json").display()
+    );
+    assert!(stderr.contains(&named), "{stderr}");
+    fs::remove_file(&hold).expect("remove the file");
+    fs::create_dir(&hold).expect("lay another request's result directory");
+    let result = dir.write("holds/result.json/deep.json", "another request's result\n");
+    let under = run(&["request", &file]);
+    assert!(String::from_utf8_lossy(&under.stderr).contains(&named));
+    assert!(result.is_file(), "the other request's result went");
+    assert!(!dir.path().join("assignments").exists());
+}
+
+/// The hold of the request's own id on its result's path refuses it as a later `request` of the
+/// file, with the hold named and nothing started. Rejects a `request` that reads its own hold as
+/// a free path, which would start an update over a hold it reads.
+#[test]
+fn request_refuses_a_path_its_own_id_holds() {
+    let (dir, file) = request(r#""ada""#, r#""ada""#);
+    fs::create_dir(dir.path().join("holds")).expect("lay the holds directory");
+    let hold = dir.write("holds/result.json", "dashboard-update-1\n");
+    let output = run(&["request", &file]);
+    assert_eq!(output.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let named = format!(
+        "{}: the hold of this id stands on the result's path, so this request starts nothing",
+        hold.display()
+    );
+    assert!(stderr.contains(&named), "{stderr}");
+}
+
+/// The hold of another request with no word from the server of its update: with no server
+/// named, `request` ends at status 3, names the holder, says that the server gave no word, and
+/// names no file to remove. With a result standing at the path as well, it names the result,
+/// which it looks at ahead of the hold. Rejects a `request` that reads no answer as an update
+/// that ended or as an id the server does not know, under which an operator is told to remove
+/// the hold of an update that may be open, and one that reads the hold ahead of the result's
+/// path.
+#[test]
+fn request_names_a_holder_of_whose_update_the_server_gave_no_word() {
+    let (dir, file) = request(r#""ada""#, r#""ada""#);
+    fs::create_dir(dir.path().join("holds")).expect("lay the holds directory");
+    dir.write("holds/result.json", "another-update\n");
+    let output = run(&["request", &file]);
+    assert_eq!(output.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let named = format!(
+        "request dashboard-update-1: request another-update holds the result's path {}, and the \
+         server gave no word of its update, so this request starts nothing",
+        dir.path().join("result.json").display()
+    );
+    assert!(stderr.contains(&named), "{stderr}");
+    assert!(!stderr.contains("remove"), "{stderr}");
+
+    dir.write("result.json", "an earlier result\n");
+    let output = run(&["request", &file]);
+    assert_eq!(output.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("a file stands at the result's path"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("another-update"), "{stderr}");
 }
 
 /// A `runs` the caller cannot search hides whether the runs of the id stand beside the result, so

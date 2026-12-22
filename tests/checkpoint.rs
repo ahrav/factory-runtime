@@ -2088,22 +2088,29 @@ async fn a_copy_under_a_default_acl_holds_no_entry_of_it() {
 }
 
 /// Group 4: the refusal outside a safe pause is one line where the result's directory, and so the
-/// open item's path, holds an escape and a line feed, as JSON writes them in the record: each
-/// shows escaped, as `next` shows it. Rejects an export that returns the record's path as it
-/// stands.
+/// open item's path, holds an escape and a vertical tab, as JSON writes them in the record: each
+/// shows escaped, as `next` shows it. The input held a line feed where the vertical tab stands
+/// until the request's reader refused a result's path that holds one (issue 77); over such a
+/// record the export ends with that refusal of the field `result`, one line as well. Rejects an
+/// export that returns the record's path as it stands.
 #[tokio::test]
 async fn an_export_s_refusal_outside_a_safe_pause_is_one_line() {
     let work = TempDir::new();
-    let result = (r#"\"result.json\""#, r#"\"\\u001b[2J\\nset/result.json\""#);
-    let set = r"/updates/\u001b[2J\nset";
-    let text = edited(&applying(), result.0, result.1)
-        .replace("/updates/runs", &format!("{set}/runs"))
-        .replace("/updates/assignments", &format!("{set}/assignments"));
     let staging = checkpoint::staging(&work.path().join("checkpoint")).expect("a name");
-    let refusal = run_export(&work, &staging, vec![text], None).await;
-    let line =
-        r"no safe pause: the record keeps open: apply /updates/\u{1b}[2J\nset/runs/form-1/apply";
-    assert_eq!(refusal, Err(line.to_owned()));
+    let open =
+        r"no safe pause: the record keeps open: apply /updates/\u{1b}[2J\u{b}set/runs/form-1/apply";
+    let unread =
+        "the record as read does not read in: field `request`: field `result`: expected a \
+                  path that, read against the request's directory, is one line";
+    for (control, line) in [(r"\u000b", open), (r"\n", unread)] {
+        let result = format!(r#"\"\\u001b[2J\{control}set/result.json\""#);
+        let set = format!(r"/updates/\u001b[2J{control}set");
+        let text = edited(&applying(), r#"\"result.json\""#, &result)
+            .replace("/updates/runs", &format!("{set}/runs"))
+            .replace("/updates/assignments", &format!("{set}/assignments"));
+        let refusal = run_export(&work, &staging, vec![text], None).await;
+        assert_eq!(refusal, Err(line.to_owned()), "{control}");
+    }
 }
 
 /// A destination whose name is 255 bytes exports, its staging name cut to fit beside it (second
