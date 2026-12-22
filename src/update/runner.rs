@@ -295,7 +295,7 @@ fn wait_within(
         };
         let stopped = timer.join().expect("the timer does not panic");
         exited?;
-        Ok(killed.and(Ok(stopped?)))
+        Ok(stopped?.then_some(true).ok_or(()).or(killed.and(Ok(false))))
     });
     let status = child.wait();
     waited.and_then(|stopped| Ok((status?, stopped)))

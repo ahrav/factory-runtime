@@ -163,7 +163,7 @@ fn a_run_the_runner_stops_at_its_bound_ends_unknown() {
     );
 }
 
-/// The numbers of the system calls that the cases of a refusing host refuse, and the
+/// The numbers of the system calls that the cases of a refusing host refuse or make, and the
 /// architecture the kernel's filter checks them under.
 #[cfg(target_arch = "aarch64")]
 mod calls {
@@ -173,6 +173,7 @@ mod calls {
     pub const KILL: u32 = 129;
     pub const CLONE: u32 = 220;
     pub const CLONE3: u32 = 435;
+    pub const SECCOMP: i64 = 277;
 }
 #[cfg(target_arch = "x86_64")]
 mod calls {
@@ -182,6 +183,7 @@ mod calls {
     pub const KILL: u32 = 62;
     pub const CLONE: u32 = 56;
     pub const CLONE3: u32 = 435;
+    pub const SECCOMP: i64 = 317;
 }
 
 /// The errors the filter returns: a refusal, no child, no resource, a bad argument, no call.
@@ -256,6 +258,126 @@ fn refusing<T: Send>(refused: &[(u32, u32)], threads: bool, work: impl FnOnce() 
             work()
         });
         refusing.join().expect("the refusing thread ends")
+    })
+}
+
+/// The kernel's answer to a call that the filter hands to a supervisor (`SECCOMP_RET_USER_NOTIF`),
+/// the call that sets that filter and returns the supervisor's descriptor, and the two requests
+/// of that descriptor: the next call held, and the answer to it.
+const NOTIFY: u32 = 0x7fc0_0000;
+const NEW_LISTENER: u64 = 1 << 3;
+const RECEIVE: u64 = 0xC050_2100;
+const ANSWER: u64 = 0xC018_2101;
+/// The answer that lets the held call go on to the kernel.
+const GO_ON: u32 = 1;
+
+/// A held call as the kernel hands it to the supervisor, and the supervisor's answer to it.
+#[repr(C)]
+#[derive(Default)]
+struct Held {
+    id: u64,
+    pid: u32,
+    flags: u32,
+    data: [u64; 8],
+}
+#[repr(C)]
+struct Answer {
+    id: u64,
+    value: i64,
+    error: i32,
+    flags: u32,
+}
+#[repr(C)]
+struct Polled {
+    fd: i32,
+    events: i16,
+    returned: i16,
+}
+
+extern "C" {
+    fn syscall(number: i64, ...) -> i64;
+    fn ioctl(fd: i32, request: u64, ...) -> i32;
+    fn poll(fds: *mut Polled, count: u64, timeout: i32) -> i32;
+    fn close(fd: i32) -> i32;
+}
+
+/// Runs `work` in a thread of its own under a filter of the kernel's that hands each `kill` to a
+/// supervisor thread outside the filter, which lets the first `taken` of them go on and refuses
+/// each later one with EPERM: a host that takes one signal to a group and refuses the next, as a
+/// policy on the signal's target can. The filter holds for that thread and each thread and
+/// process it starts.
+fn refusing_after<T: Send>(taken: usize, work: impl FnOnce() -> T + Send) -> T {
+    let op = |code, jt, jf, k| Instruction { code, jt, jf, k };
+    let (load, equal, ret, allow) = (0x20, 0x15, 0x06, 0x7fff_0000);
+    let filter = [
+        op(load, 0, 0, 4),
+        op(equal, 1, 0, calls::ARCH),
+        op(ret, 0, 0, allow),
+        op(load, 0, 0, 0),
+        op(equal, 0, 1, calls::KILL),
+        op(ret, 0, 0, NOTIFY),
+        op(ret, 0, 0, allow),
+    ];
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let (send, listener) = std::sync::mpsc::channel::<i32>();
+    std::thread::scope(|scope| {
+        let done = &done;
+        scope.spawn(move || {
+            let fd = listener.recv().expect("the filter's descriptor");
+            let mut answered = 0;
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                let mut polled = Polled {
+                    fd,
+                    events: 1,
+                    returned: 0,
+                };
+                // SAFETY: `poll` reads and writes the one entry at the pointer.
+                if unsafe { poll(&mut polled, 1, 100) } < 1 || polled.returned & 1 == 0 {
+                    continue;
+                }
+                let mut held = Held::default();
+                // SAFETY: the kernel writes a held call into `held`, of the size the request names.
+                if unsafe { ioctl(fd, RECEIVE, &mut held as *mut Held) } != 0 {
+                    continue;
+                }
+                let refused = answered >= taken;
+                let answer = Answer {
+                    id: held.id,
+                    value: 0,
+                    error: if refused { -(EPERM as i32) } else { 0 },
+                    flags: if refused { 0 } else { GO_ON },
+                };
+                answered += 1;
+                // SAFETY: the kernel reads `answer`, of the size the request names.
+                unsafe { ioctl(fd, ANSWER, &answer as *const Answer) };
+            }
+            // SAFETY: the descriptor is this thread's alone, and nothing reads it behind this.
+            unsafe { close(fd) };
+        });
+        let refusing = scope.spawn(move || {
+            let program = Program {
+                len: u16::try_from(filter.len()).expect("a short program"),
+                filter: filter.as_ptr(),
+            };
+            // SAFETY: the first call takes plain words; the second reads `program` and the
+            // instructions it points at, which stand until the thread's end.
+            let fd = unsafe {
+                assert_eq!(prctl(38, 1u64, 0u64, 0u64, 0u64), 0, "no new privileges");
+                syscall(
+                    calls::SECCOMP,
+                    1u64,
+                    NEW_LISTENER,
+                    &program as *const Program,
+                )
+            };
+            let fd = i32::try_from(fd).expect("a descriptor");
+            assert!(fd >= 0, "no filter: {}", std::io::Error::last_os_error());
+            send.send(fd).expect("the supervisor waits");
+            work()
+        });
+        let worked = refusing.join().expect("the refusing thread ends");
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        worked
     })
 }
 
@@ -511,6 +633,26 @@ fn a_refused_signal_at_the_limit_is_no_stop() {
         error.kind(),
         std::io::ErrorKind::PermissionDenied,
         "{error}"
+    );
+}
+
+/// The round's finding C3: where the host takes the timer's signal at the limit (the first `kill`
+/// let through) and refuses the signal at the leader's end behind it (the second refused with
+/// EPERM), the run is the one stopped at its limit, and the runner judges none of its files: the
+/// command wrote evidence of a read of absent ahead of its sleep of 30 seconds under a limit of 1.
+/// Rejects a runner whose refusal at the leader's end hides the stop that the host took, which
+/// then fails the run and names that evidence.
+#[test]
+fn a_stop_that_the_host_took_stays_the_stop_behind_a_refused_signal_at_the_end() {
+    let (dir, _) = request_in_a_directory("stop-then-refused");
+    let script = "printf -- '- found: absent\\n' > \"$2\"; sleep 30";
+    let ran = refusing_after(1, || {
+        run_in(&dir, "stop-refused", script, Duration::from_secs(1))
+    });
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(
+        matches!(ran, Err(RunError::Stopped { .. })),
+        "the run returned {ran:?}, not the stop at its limit"
     );
 }
 
