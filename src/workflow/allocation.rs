@@ -54,6 +54,7 @@ const CARRY_CAP: usize = 2_000_000;
 
 /// The allocation of one namespace.
 #[workflow]
+#[derive(Default)]
 pub struct Allocation {
     /// The allocation's record.
     record: Record,
@@ -76,29 +77,23 @@ impl Allocation {
     /// Reads the run's input: none, a first run's, is the empty record, and any other is the
     /// record that the turn ahead of this run carried. One that does not read, as of a form that
     /// a later build writes, panics, which fails the task and leaves the run open with its input
-    /// whole, for a worker whose build reads it.
-    #[init]
-    pub fn new(_ctx: &WorkflowContextView, input: RawValue) -> Self {
-        let record = if input.payloads.is_empty() {
-            Record::default()
-        } else {
-            let carried = json_data(&input).ok_or("it is not one JSON payload".to_owned());
-            carried
-                .and_then(|data| Record::carried(&data))
-                .unwrap_or_else(|e| panic!("the carried record does not read: {e}"))
-        };
-        let events = Vec::new();
-        Allocation { record, events }
-    }
-
-    /// Applies each task's changes and tells, once its signals are in, by `task` at the task's
-    /// time, and then turns the history where the engine suggests it and [`carried`] gives the
-    /// record. The wait takes a token of its own, so a cancel request ends no allocation. A task
-    /// with no time panics, which fails the task and leaves the run open; core stamps each task's
-    /// time from its history.
+    /// whole, for a worker whose build reads it; it is read here and in no `init`, a panic of
+    /// which the library leaves uncaught, so that it ends the worker.
+    ///
+    /// Then applies each task's changes and tells, once its signals are in, by `task` at the task's
+    /// time, and turns the history where the engine suggests it and [`carried`] gives the record.
+    /// The wait takes a token of its own, so a cancel request ends no allocation. A task with no
+    /// time panics, which fails the task and leaves the run open; core stamps each task's time from
+    /// its history.
     #[run]
-    pub async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<()> {
+    pub async fn run(ctx: &mut WorkflowContext<Self>, input: RawValue) -> WorkflowResult<()> {
         let ctx = &*ctx;
+        if !input.payloads.is_empty() {
+            let data = json_data(&input).ok_or("it is not one JSON payload".to_owned());
+            let record = data.and_then(|data| Record::carried(&data));
+            let record = record.unwrap_or_else(|e| panic!("the carried record does not read: {e}"));
+            ctx.state_mut(|s| s.record = record);
+        }
         loop {
             let changed = |s: &Self| !s.events.is_empty();
             let _ = ctx.wait_condition_with_options(changed, detached()).await;

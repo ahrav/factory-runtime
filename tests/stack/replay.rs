@@ -15,7 +15,7 @@ use temporalio_common::protos::temporal::api::enums::v1::TaskQueueKind;
 use temporalio_common::protos::temporal::api::workflowservice::v1::ResetStickyTaskQueueRequest;
 
 /// The variable that names the earlier build's program.
-const EARLIER: &str = "FACTORY_RUNTIME_REPLAY_PROGRAM";
+pub(super) const EARLIER: &str = "FACTORY_RUNTIME_REPLAY_PROGRAM";
 
 /// The name of the first answer, neither the owner's nor the successor's.
 const STRANGER: &str = "noor";

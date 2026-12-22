@@ -100,7 +100,7 @@ fn started(event: &HistoryEvent) -> bool {
 impl Case {
     /// A case of the allocation: a directory and a namespace of its own, no request and no
     /// worker. Its worker's applier, `true`, runs for no duty.
-    async fn allocating(name: &str) -> Case {
+    pub(super) async fn allocating(name: &str) -> Case {
         let namespace = support::namespace(name);
         let client = support::client(&namespace).await;
         Case {

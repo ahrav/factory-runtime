@@ -53,11 +53,11 @@ fn word(record: &Value) -> Option<&'static str> {
 }
 
 /// Open duties counted by their holder and their word.
-type Counts = BTreeMap<(String, &'static str), u64>;
+pub(super) type Counts = BTreeMap<(String, &'static str), u64>;
 
 /// The counts that an allocation's read-out states of the key `reports`, `board`, its zeros left
 /// out; the read-out names no other key.
-fn counted(read_out: &str) -> Counts {
+pub(super) fn counted(read_out: &str) -> Counts {
     let out: Value = serde_json::from_str(read_out).expect("the read-out is one JSON object");
     let actual = out["actual"].as_array().expect("the actual counts");
     let [key] = actual.as_slice() else {
@@ -80,7 +80,7 @@ fn counted(read_out: &str) -> Counts {
     counts
 }
 
-fn counts(entries: &[(&str, &'static str, u64)]) -> Counts {
+pub(super) fn counts(entries: &[(&str, &'static str, u64)]) -> Counts {
     let entry = |&(holder, word, count): &(&str, _, _)| ((holder.to_owned(), word), count);
     entries.iter().map(entry).collect()
 }
