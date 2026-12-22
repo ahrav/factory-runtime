@@ -13,6 +13,7 @@ use factory_runtime::workflow::{Allocation, ALLOCATION_ID};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use temporalio_client::{WorkflowCancelOptions, WorkflowExecutionInfo, WorkflowHandle};
+use temporalio_common::protos::temporal::api::enums::v1::WorkflowTaskFailedCause;
 
 /// The bound of the case, the ticket's.
 const BOUND: Duration = Duration::from_secs(30);
@@ -152,6 +153,15 @@ impl Case {
         counts
     }
 
+    /// Waits until the duty's own record awaits the holder's answer: the instruction's file stands
+    /// ahead of the task that reads the end of its laying.
+    async fn idle(&self, id: &str, until: Instant) {
+        while word(&self.own(id, until).await) != Some("idle") {
+            assert!(Instant::now() < until, "{id} is not idle in time");
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
     /// Waits until the last tell of the duty `id` is one of which `done` holds and the engine has
     /// delivered each of its tells: a read-out waits for no tell on its way.
     async fn told(&self, id: &str, until: Instant, done: impl Fn(&Summary) -> bool) {
@@ -234,8 +244,9 @@ fn course(own: &Value) -> Value {
 /// The stopped holder. No allocation stands: a duty that tells and one whose request lacks the
 /// field complete by one answer each, and their own records give one course; the first sent its
 /// four summaries, by hand `queued`, `idle`, `active` and closed, to no target and with no failed
-/// task, and the second sent nothing. The first change then starts the allocation, and three
-/// duties follow that tell: two of `ada`, in whose name nothing is ever sent, and one of `kai`,
+/// task but one that the engine runs again, where a tell's outcome arrives inside the task that
+/// ends the duty; and the second sent nothing. The first change then starts the allocation, and
+/// three duties follow that tell: two of `ada`, in whose name nothing is ever sent, and one of `kai`,
 /// whose answer opens an application that the made applier holds.
 ///
 /// Two read-outs then end at 0 with equal texts, and no history gained an event by them; they
@@ -265,6 +276,7 @@ async fn the_counts_are_read_out_while_a_holder_is_stopped() {
         [(ids[0], true), (ids[1], false)].map(|(id, tells)| case.duty(id, "noor", tells));
     for id in ids {
         case.instruction(id, "noor", until).await;
+        case.idle(id, until).await;
         case.answer_as(id, "noor", 1, until).await;
     }
     for request in &mut alone {
@@ -284,7 +296,12 @@ async fn the_counts_are_read_out_while_a_holder_is_stopped() {
     assert_eq!(told, by_hand);
     let delivered = EventType::ExternalWorkflowExecutionSignaled;
     assert_eq!(count(&events, delivered), 0);
-    assert_eq!(count(&events, EventType::WorkflowTaskFailed), 0);
+    let mut failed = events.iter().filter_map(|event| match &event.attributes {
+        Some(Attributes::WorkflowTaskFailedEventAttributes(failed)) => Some(failed.cause()),
+        _ => None,
+    });
+    let again = WorkflowTaskFailedCause::UnhandledCommand;
+    assert!(failed.all(|cause| cause == again), "{events:?}");
     let sent = EventType::SignalExternalWorkflowExecutionInitiated;
     let events = within(until, case.history(ids[1])).await;
     assert_eq!(count(&events, sent), 0);
@@ -300,6 +317,7 @@ async fn the_counts_are_read_out_while_a_holder_is_stopped() {
     let _open = [(ids[0], "ada"), (ids[1], "ada"), (HELD, "kai")]
         .map(|(id, owner)| case.duty(id, owner, true));
     case.instruction(HELD, "kai", until).await;
+    case.idle(HELD, until).await;
     case.answer_as(HELD, "kai", 1, until).await;
     for (id, state) in [(ids[0], idle), (ids[1], idle), (HELD, active)] {
         case.told(id, until, |s| s.work_state == state).await;
