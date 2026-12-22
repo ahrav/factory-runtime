@@ -19,6 +19,7 @@ use super::{ACTIVITY_TIMEOUT, HEARTBEAT_INTERVAL};
 use crate::lines;
 use crate::update::hold::{self, Hold};
 use crate::update::record::{Acted, Ended, Reading};
+use crate::update::standing;
 use crate::update::{
     applier_instruction, assignment_instruction, deepest_standing, install_instruction,
     publish_once, replace, run_numbered, stated_authority, sync, sync_directory,
@@ -205,7 +206,7 @@ impl Activities {
     }
 
     /// Applies the change by the applier's command. Ahead of it the attempt takes the hold and
-    /// looks at the result's path by [`take_path`], as the laying does.
+    /// looks at the result's path by [`taken`], which leaves the command its limit.
     #[activity]
     pub fn apply(
         self: Arc<Self>,
@@ -217,16 +218,9 @@ impl Activities {
         let gone = || ctx.is_cancelled();
         let bound = deadline(&ctx).map(|until| Bound { until, gone: &gone });
         heartbeating(&ctx, || {
-            let taken = take_path(&request);
-            told(request.id(), APPLY, Attempt::Directory(None), taken)?;
-            run_applier(
-                &self.apply,
-                &request,
-                APPLY,
-                bound,
-                &instruction,
-                ACTIVITY_TIMEOUT,
-            )
+            let taken = taken(&request, bound);
+            let left = told(request.id(), APPLY, Attempt::Directory(None), taken)?;
+            run_applier(&self.apply, &request, APPLY, bound, &instruction, left)
         })
     }
 
@@ -393,29 +387,65 @@ fn replied(request: &Request, result: &UpdateResult) -> Result<(), ActivityError
 /// attempt; an equal hold beside another entry stays for the update's reply, which frees it.
 fn take_path(request: &Request) -> Result<(), ActivityError> {
     holds_directory(request)?;
-    let linked = hold::take(request).map_err(|error| match error {
+    match take_and_look(request, None)? {
+        Some(linked) => {
+            clear(request, linked).map_err(classified)?;
+            Err(occupied(request, ""))
+        }
+        None => Ok(()),
+    }
+}
+
+/// The take of [`take_path`], by [`hold::take_again`] with `owed`, and its look at the result's
+/// path: none where nothing stands there, else whether this take linked the hold.
+fn take_and_look(request: &Request, owed: Option<&Path>) -> Result<Option<bool>, ActivityError> {
+    let linked = hold::take_again(request, owed).map_err(|error| match error {
         FormatError::Stands { .. } => held_by(request),
         error => classified(error),
     })?;
     let path = request.result();
     match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(classified(FormatError::io(path, error))),
-        Ok(_) => {
-            sync_directory(path).map_err(classified)?;
-            if linked || UpdateResult::read(path).is_ok_and(|result| result.id == request.id()) {
-                hold::release(request).map_err(classified)?;
-            }
-            let ended = format!(
-                "{}: an entry stands at the result's path, so this update lays, applies and \
-                 writes nothing there",
-                path.display()
-            );
-            Err(ActivityError::application(
-                ApplicationFailure::non_retryable(ended),
-            ))
-        }
+        Ok(_) => Ok(Some(linked)),
     }
+}
+
+/// Working values: how many further times [`clear`] makes a release that the lock of `holds`
+/// refused, and how long it waits ahead of each: a second in all.
+const RELEASES_AGAIN: usize = 20;
+const RELEASE_AGAIN: Duration = Duration::from_millis(50);
+
+/// The steps of [`take_path`] behind an entry that stands at the result's path. A release that
+/// finds the lock of `holds` held is made again, that release alone, up to `RELEASES_AGAIN`
+/// times: where the update's reply has ended, no later try frees the hold. Another error of the
+/// release ends it, since a second look behind a removal whose sync failed would find the path
+/// free.
+fn clear(request: &Request, linked: bool) -> Result<(), FormatError> {
+    let path = request.result();
+    sync_directory(path)?;
+    if linked || UpdateResult::read(path).is_ok_and(|result| result.id == request.id()) {
+        let mut released = hold::release(request);
+        for _ in 0..RELEASES_AGAIN {
+            if !released.as_ref().is_err_and(hold::turn_is_held) {
+                break;
+            }
+            std::thread::sleep(RELEASE_AGAIN);
+            released = hold::release(request);
+        }
+        return released;
+    }
+    Ok(())
+}
+
+/// The end at once of an activity behind an entry at the result's path, with `more` behind it.
+fn occupied(request: &Request, more: &str) -> ActivityError {
+    let ended = format!(
+        "{}: an entry stands at the result's path, so this update lays, applies and writes \
+         nothing there{more}",
+        request.result().display()
+    );
+    ActivityError::application(ApplicationFailure::non_retryable(ended))
 }
 
 /// The end at once of an activity under a hold that is not its request's, with its holder named.
@@ -483,9 +513,15 @@ fn curable(error: &std::io::Error) -> bool {
 /// directories it creates take the request's directory mode as one lookup ahead of their create
 /// call reads it, and the instruction its file mode as a lookup behind the syncs and the wait
 /// for the laying's turn, ahead of the publication, reads it.
+/// An entry at the instruction's name that [`lay`] would refuse ends it ahead of every sync.
 fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), FormatError> {
     let stood = deepest_standing(request.beside());
     let path = request.instruction(name);
+    let own = |version| assignment_instruction(request, name, version);
+    standing(&path, &|bytes| {
+        let stated = stated_authority(&String::from_utf8_lossy(bytes));
+        stated.is_some_and(|n| n <= version && bytes == own(n).as_bytes())
+    })?;
     let owner = path.parent().unwrap_or(Path::new("/"));
     request.make(owner)?;
     let assignments = owner.parent().unwrap_or(owner);
@@ -493,7 +529,6 @@ fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), Fo
         from: assignments,
         upto: &stood,
     })?;
-    let own = |version| assignment_instruction(request, name, version);
     lay(&path, &own, version, &|| request.modes().0)
 }
 
@@ -501,7 +536,8 @@ fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), Fo
 /// syncs each level above it up to the deepest directory that did, then publishes; the
 /// publication syncs the result's content and its directory. `Ok` means that the result was
 /// visible and that each of those syncs returned 0 in this call. The modes are looked up as
-/// [`lay_instruction`] looks them up.
+/// [`lay_instruction`] looks them up. These writers retain standalone directory setup; in an
+/// activity the hold take has already established the result directory.
 fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatError> {
     let beside = request.beside();
     let stood = deepest_standing(beside);
@@ -710,8 +746,13 @@ fn staged(
     limit: Duration,
     stands: &mut Option<u64>,
 ) -> Result<Result<PathBuf, RunError>, ActivityError> {
-    if bound.is_some_and(|bound| bound.until <= Instant::now()) {
-        let late = format!("the attempt's deadline passed ahead of the {stage} command's start");
+    let ended = match bound {
+        Some(bound) if bound.until <= Instant::now() => Some("the attempt's deadline passed"),
+        Some(bound) if (bound.gone)() => Some("the engine let the attempt go"),
+        _ => None,
+    };
+    if let Some(ended) = ended {
+        let late = format!("{ended} ahead of the {stage} command's start");
         return Err(ActivityError::application(ApplicationFailure::new(late)));
     }
     let dir = stage_directory(request, stage)?;
@@ -770,26 +811,23 @@ struct Bound<'a> {
 /// the attempt, asked ahead of each further making and behind each sleep, so the last refusal
 /// reaches the engine a second ahead of the allowance's end: no command
 /// started, so nothing is repeated, the attempt's heartbeat goes on meanwhile, and no making
-/// begins behind a check that finds the attempt let go. Any other end, and the last such refusal,
+/// begins behind a check that finds the attempt let go. The engine's hold is the word that the last
+/// heartbeat's answer brought, one heartbeat a second, so a command can start about a second, and
+/// more where that answer is late, behind its update's end. Any other end, and the last refusal,
 /// are the stage's: an error that no further try changes, as a name too long for the file system or
 /// a command that cannot start, ends the attempt at once with the runner's report. `run` takes
 /// the command's limit, `limit` less the time ridden out: what is left of the attempt's 60 seconds
-/// when this making starts, with the time of an application's take of its hold, ahead of this
-/// call, not taken off. The runner counts it on its own timer from behind the command's start
+/// when this making starts. The runner counts it on its own timer from behind the command's start
 /// and, where it ends, sends SIGKILL to the command's group.
-fn ridden(
+fn ridden<T, E: Curable>(
     bound: Option<Bound<'_>>,
     limit: Duration,
-    mut run: impl FnMut(Duration) -> Result<PathBuf, RunError>,
-) -> Result<PathBuf, RunError> {
+    mut run: impl FnMut(Duration) -> Result<T, E>,
+) -> Result<T, E> {
     let begun = std::time::Instant::now();
     loop {
         let ended = run(limit.saturating_sub(begun.elapsed()));
-        let unstarted = match &ended {
-            Err(RunError::Io(error)) => curable(error),
-            Err(RunError::Unavailable(_)) => true,
-            _ => false,
-        };
+        let unstarted = ended.as_ref().is_err_and(E::curable);
         let next = Instant::now() + MAKING_AGAIN;
         let held = |bound: Bound| next + MAKING_AGAIN < bound.until && !(bound.gone)();
         if !unstarted || !bound.is_some_and(held) {
@@ -800,6 +838,46 @@ fn ridden(
         if bound.is_some_and(|bound| woke + MAKING_AGAIN >= bound.until || (bound.gone)()) {
             return ended;
         }
+    }
+}
+
+/// An application's take of its hold, as [`take_path`] makes it, within `bound`, ridden out by
+/// [`ridden`]: what it leaves of the attempt's 60 seconds to the command. A further try writes the
+/// request's own line again by [`hold::renew`], so none counts the hold as made by a later sync
+/// alone, and syncs each directory up to the deepest that stood ahead of the first. An entry seen
+/// at the result's path ends the application, whatever meets the steps behind it.
+fn taken(request: &Request, bound: Option<Bound<'_>>) -> Result<Duration, ActivityError> {
+    let (begun, mut again) = (Instant::now(), false);
+    let stood = deepest_standing(request.beside());
+    let seen = ridden(bound, ACTIVITY_TIMEOUT, |_| {
+        holds_directory(request)?;
+        let further = std::mem::replace(&mut again, true);
+        if further {
+            hold::renew(request).map_err(classified)?;
+        }
+        take_and_look(request, further.then_some(&*stood))
+    })?;
+    if let Some(linked) = seen {
+        let failed = clear(request, linked).err().map(|e| format!("; {e}"));
+        return Err(occupied(request, &failed.unwrap_or_default()));
+    }
+    Ok(ACTIVITY_TIMEOUT.saturating_sub(begun.elapsed()))
+}
+
+/// An error of a step ahead of a command's start, and whether time can cure it.
+trait Curable {
+    fn curable(&self) -> bool;
+}
+
+impl Curable for RunError {
+    fn curable(&self) -> bool {
+        matches!(self, RunError::Io(e) if curable(e)) || matches!(self, RunError::Unavailable(_))
+    }
+}
+
+impl Curable for ActivityError {
+    fn curable(&self) -> bool {
+        matches!(self, ActivityError::Application(failure) if !failure.is_non_retryable())
     }
 }
 
@@ -1215,7 +1293,7 @@ mod tests {
         let started = starts(&dir);
         let mut tries = 0;
         let bound = held(2500);
-        let spent = ridden(bound, ACTIVITY_TIMEOUT, |_| {
+        let spent: Result<(), _> = ridden(bound, ACTIVITY_TIMEOUT, |_| {
             tries += 1;
             Err(wanting())
         });
@@ -1262,7 +1340,7 @@ mod tests {
             gone: &let_go,
         });
         let mut tries = 0;
-        let ended = ridden(bound, ACTIVITY_TIMEOUT, |_| {
+        let ended: Result<(), _> = ridden(bound, ACTIVITY_TIMEOUT, |_| {
             tries += 1;
             gone.set(true);
             Err(RunError::Unavailable(std::io::Error::from_raw_os_error(11)))
@@ -1279,7 +1357,7 @@ mod tests {
         let until = Instant::now() + Duration::from_millis(2500);
         let bound = Some(Bound { until, gone: &word });
         let mut tries = 0;
-        let ended = ridden(bound, ACTIVITY_TIMEOUT, |_| {
+        let ended: Result<(), _> = ridden(bound, ACTIVITY_TIMEOUT, |_| {
             tries += 1;
             Err(RunError::Unavailable(std::io::Error::from_raw_os_error(11)))
         });
@@ -1294,7 +1372,8 @@ mod tests {
     /// no applier starts. Rejects a riding that reads another clock than the allowance that the
     /// stage's entry checks, as the engine's deadline of the attempt on the wall clock, 10 seconds
     /// on, which makes the files again behind the allowance and starts the command there (the
-    /// window's ruling C).
+    /// window's ruling C). Under the same allowance, not overrun, a making refused once is made a
+    /// second time; rejects a riding-out that makes no run again (pull request 132's C2).
     #[test]
     fn a_making_refused_until_the_allowance_passes_in_a_sleep_starts_no_command() {
         use std::os::unix::fs::PermissionsExt;
@@ -1336,6 +1415,13 @@ mod tests {
             (0, 0),
             "the starts and the attempts' directories"
         );
+        let mut makings = 0;
+        let ridden = ridden(held(2500), ACTIVITY_TIMEOUT, |_| {
+            makings += 1;
+            let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+            (makings > 1).then_some(()).ok_or(RunError::Io(denied))
+        });
+        assert_eq!((ridden.is_ok(), makings), (true, 2), "{ridden:?}");
     }
 
     #[test]
@@ -2052,6 +2138,37 @@ mod tests {
         assert_eq!(stands, laid, "the second's instruction went");
     }
 
+    /// A conflicting instruction ends its laying at once also where the sync of `assignments`,
+    /// ahead of the publication, fails: another change's instruction of this id stands at the
+    /// name, the recorder fails that directory's sync, and the laying ends with the file named,
+    /// not tried again, with that sync not called and the file as it was. A lower version of the
+    /// request's own is no conflict: over it the same failed sync is the end, tried again.
+    /// Rejects a laying that syncs first, which tries the sync again inside the holder's window
+    /// and reads the conflict at the handoff alone (issue 144, round 1's C36), and a look that
+    /// takes the request's own earlier instruction for a conflict.
+    #[test]
+    fn a_conflicting_instruction_ends_the_laying_ahead_of_a_directorys_failed_sync() {
+        let dir = hold_dir("conflict-first");
+        let request = request_in(&dir, "result.json");
+        let (path, assignments) = (request.instruction("ada"), request.assignments());
+        assigned(&request, "ada", 1).unwrap();
+        let other = assignment_instruction(&request, "ada", 1).replace("Add a row", "Remove it");
+        let lower = assignment_instruction(&request, "ada", 1);
+        let ends = [(&other, 1), (&lower, 2)].map(|(standing, version)| {
+            fs::write(&path, standing).unwrap();
+            // Behind the two syncs of the take, which finds its hold standing.
+            recorder::start(Some(2), None);
+            let end = assigned(&request, "ada", version).expect_err("no laying");
+            let synced = recorder::take().iter().any(|c| c.path == assignments);
+            let said = format!("{end:?}").contains("another file stands there already");
+            let kept = fs::read_to_string(&path).unwrap() == *standing;
+            (said, handed(end), synced, kept)
+        });
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(ends[0], (true, false, false, true), "the conflict");
+        assert_eq!(ends[1], (false, true, true, true), "the earlier version");
+    }
+
     /// The output of this test binary run again for the case `name` alone, in a child at
     /// `umask`, with `dir` in the variable `FACTORY_RUNTIME_CHILD`: a case that sets a umask sets
     /// it there, never in the process the other cases share.
@@ -2480,6 +2597,82 @@ mod tests {
         );
     }
 
+    /// A reply whose release cannot read its own hold: the process may open no file, its soft
+    /// `RLIMIT_NOFILE` at 0, from the sync of the result's directory behind the result's link on,
+    /// so the read of the hold fails with `EMFILE`. Such a reply is tried again, with its hold
+    /// standing, and the try behind it, with the limit given back, ends `Ok` with the hold gone.
+    /// The limit is the process's, so the reply runs in a child. Rejects a release that takes a
+    /// failed read of the hold for another's entry and ends `Ok`, behind which `request` starts no
+    /// update at that path until an operator removes the file (an outside reader's case).
+    #[test]
+    fn a_reply_that_cannot_read_its_hold_at_the_release_is_tried_again_and_frees_it() {
+        use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+        if let Some(dir) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
+            let dir = Path::new(&dir);
+            let request = request_in(dir, "result.json");
+            hold::take(&request).unwrap();
+            let held = getrlimit(Resource::Nofile);
+            recorder::start(None, None);
+            // Behind the two syncs of the equal take and the one of the staged result.
+            recorder::on(3, move || {
+                let (current, maximum) = (Some(0), held.maximum);
+                setrlimit(Resource::Nofile, Rlimit { current, maximum }).unwrap();
+            });
+            let ended = replied(&request, &completed());
+            setrlimit(Resource::Nofile, held).unwrap();
+            assert_eq!(recorder::take()[3].path, request.beside());
+            let first = match ended {
+                Ok(()) => "ended".to_owned(),
+                Err(error) => format!("failed, tried again: {}", handed(error)),
+            };
+            let (written, standing) = (request.result().is_file(), Hold::read(&request.hold()));
+            let again = replied(&request, &completed()).map_err(|e| format!("{e:?}"));
+            let freed = Hold::read(&request.hold());
+            let found = format!(
+                "{first}; result: {written}; hold: {standing:?}\n{again:?}; hold: {freed:?}"
+            );
+            fs::write(dir.join("found"), found).unwrap();
+            return;
+        }
+        let dir = hold_dir("reply-unread");
+        let name = "a_reply_that_cannot_read_its_hold_at_the_release_is_tried_again_and_frees_it";
+        let child = in_child(name, "022", &dir);
+        let found = fs::read_to_string(dir.join("found"));
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(ran_once(&child), "{child:?}");
+        assert_eq!(
+            found.unwrap(),
+            "failed, tried again: true; result: true; hold: Of(\"update-7\")\nOk(()); hold: Free"
+        );
+    }
+
+    /// A take that reads another request's id ends as held by that id ahead of any sync: the
+    /// recorder fails the first sync, the laying's, the application's and the reply's takes each
+    /// end at once with the holder named, and no sync was called. Rejects a take that makes and
+    /// syncs its directories first, under which a directory's fault wins over the conflict that
+    /// the take has read, and the activity is tried again (issue 147, C1).
+    #[test]
+    fn a_take_that_reads_another_requests_id_ends_as_held_ahead_of_any_sync() {
+        let dir = hold_dir("held-first");
+        let request = request_in(&dir, "result.json");
+        fs::create_dir(dir.join("holds")).unwrap();
+        fs::write(request.hold(), "update-9\n").unwrap();
+        let takes: [&dyn Fn() -> Result<(), ActivityError>; 3] = [
+            &|| assigned(&request, "ada", 1),
+            &|| take_path(&request),
+            &|| replied(&request, &completed()),
+        ];
+        let ends = takes.map(|take| {
+            recorder::start(Some(0), None);
+            let end = take().expect_err("another's hold");
+            let syncs = recorder::take().len();
+            let named = format!("{end:?}").contains("request update-9 holds the result's path");
+            (named, handed(end), syncs)
+        });
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(ends, [(true, false, 0); 3]);
+    }
+
     /// A laying under another's hold, and one that finds an entry at the result's path behind
     /// its take, end at once and lay nothing, and the second leaves no hold that it took. Rejects
     /// a laying with no take, one with no look at the result's path, under which a request whose
@@ -2586,19 +2779,198 @@ mod tests {
         assert_eq!(freed, Hold::Free, "the next attempt kept the hold");
     }
 
+    /// A laying's and an application's cleanup behind the request's own result, as where its update
+    /// ended, over a lock of `holds` that another thread holds for 100 milliseconds: each ends at
+    /// once at the entry, with its hold removed. A release that removed the hold and whose sync
+    /// then failed is not made again there: that error ends the laying's attempt. Rejects a cleanup
+    /// with one try, which leaves a hold that nothing frees, and one that makes any failed release
+    /// again, whose second look finds the path free and passes the failed sync for done.
+    #[test]
+    fn a_cleanup_tries_its_release_again_where_the_lock_was_held_and_for_no_other_error() {
+        let dir = hold_dir("cleanup");
+        let request = request_in(&dir, "result.json");
+        completed().write(request.result()).unwrap();
+        fs::create_dir(dir.join("holds")).unwrap();
+        let late: [&dyn Fn() -> Result<(), ActivityError>; 2] =
+            [&|| take_path(&request), &|| taken(&request, None).map(drop)];
+        let ends = late.map(|act| {
+            let turn = fs::File::open(dir.join("holds")).unwrap();
+            turn.lock().unwrap();
+            let freeing = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                turn.unlock().unwrap();
+            });
+            let end = act().map_err(handed);
+            freeing.join().unwrap();
+            (end, Hold::read(&request.hold()))
+        });
+        let _ = fs::remove_file(request.hold());
+        recorder::start(None, None);
+        take_path(&request).expect_err("a result stands");
+        let last = recorder::take().len() - 1;
+        recorder::start(Some(last), None);
+        let unsynced = take_path(&request).map_err(handed);
+        let synced = recorder::take().len() - 1;
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(ends, [(Err(false), Hold::Free), (Err(false), Hold::Free)]);
+        assert_eq!((unsynced, synced), (Err(true), last), "a failed sync");
+    }
+
     /// The steps of an application's attempt, as [`Activities::apply`] runs them: the take and
-    /// the look at the result's path, then the applier, with no bound of the engine's.
+    /// the look at the result's path, then the applier, inside `bound`.
+    fn application_in(
+        command: &[String],
+        request: &Request,
+        bound: Option<Bound<'_>>,
+    ) -> Result<PathBuf, ActivityError> {
+        let left = taken(request, bound)?;
+        run_applier(command, request, APPLY, bound, "", left)
+    }
+
+    /// [`application_in`] with no bound of the engine's, under which no take is made again.
     fn application(command: &[String], request: &Request) -> Result<PathBuf, ActivityError> {
-        take_path(request)?;
-        let instruction = applier_instruction(request, 1);
-        run_applier(
-            command,
-            request,
-            APPLY,
-            None,
-            &instruction,
-            ACTIVITY_TIMEOUT,
-        )
+        application_in(command, request, None)
+    }
+
+    /// An application whose take fails at a sync rides that failure out inside its one attempt,
+    /// under an allowance that stands 10 seconds on: the applier starts once, in the attempt's
+    /// first directory, and behind the failed sync the take writes its line again, in a staged
+    /// file whose content it syncs, both where its own link stood unsynced and where the laying's
+    /// equal hold stood. Rejects an application that ends its attempt at the failed take (issue
+    /// 147's landing, an outside reader's case), and one that takes the line that stands for made
+    /// by a later sync that returns 0, which says nothing of what the failed one lost.
+    #[test]
+    fn an_application_rides_out_a_failed_sync_of_its_take_and_writes_its_line_again() {
+        for standing in [false, true] {
+            let dir = hold_dir(&format!("take-ridden-{standing}"));
+            let request = request_in(&dir, "result.json");
+            let holds = dir.join("holds");
+            // The take's last sync, of `holds`: behind the standing file's, or behind those of
+            // the result's directory and of the staged line.
+            let at = if standing { 1 } else { 2 };
+            if standing {
+                hold::take(&request).unwrap();
+            }
+            let command = noted(&dir, 0);
+            recorder::start(Some(at), None);
+            let applied = application_in(&command, &request, held(10_000));
+            let mut calls = recorder::take();
+            let again = calls.split_off(at + 1);
+            assert_eq!(calls[at].path, holds);
+            let staged = |call: &recorder::Call| {
+                let name = call.path.file_name().unwrap_or_default().to_string_lossy();
+                call.path.parent() == Some(&holds) && name.starts_with(".result-staging-")
+            };
+            let written = again.iter().filter(|call| staged(call)).count();
+            let (stands, started) = (Hold::read(&request.hold()), starts(&dir));
+            fs::remove_dir_all(&dir).unwrap();
+            let evidence = applied.expect("the application behind its ridden take");
+            assert!(
+                evidence.ends_with("apply/attempt-1/evidence.md"),
+                "{evidence:?}"
+            );
+            assert_eq!((started, written), (1, 1), "the starts and the lines again");
+            assert_eq!(stands, Hold::Of("update-7".into()));
+        }
+    }
+
+    /// What a take cannot cure by a further try ends the application at once, with no applier
+    /// started, though its allowance stands 10 seconds on: another request's hold, and an entry
+    /// at the result's path. Rejects a riding-out of every failed take, which holds such an end
+    /// back until the allowance passes.
+    #[test]
+    fn an_application_ends_at_once_at_what_no_further_take_changes() {
+        let dir = hold_dir("take-ended");
+        let request = request_in(&dir, "result.json");
+        let command = noted(&dir, 0);
+        fs::create_dir(dir.join("holds")).unwrap();
+        let begun = Instant::now();
+        let ends = [request.hold(), request.result().to_path_buf()].map(|path| {
+            fs::write(&path, "update-9\n").unwrap();
+            let end = application_in(&command, &request, held(10_000));
+            fs::remove_file(&path).unwrap();
+            end.map_err(handed)
+        });
+        let quick = begun.elapsed() < MAKING_AGAIN;
+        let started = starts(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(ends, [Err(false), Err(false)]);
+        assert_eq!((quick, started), (true, 0));
+    }
+
+    /// Four ends of an application's take behind a fault at its sync of index `at`, each with what
+    /// the case does at that sync. An entry seen at the result's path ends the application though
+    /// its sync failed and the entry went meanwhile; an attempt that the engine lets
+    /// go inside its take starts nothing behind it; a link that came to stand at `holds` ends the
+    /// further try with nothing written behind it; and where the take made `x/y`, a further try
+    /// behind the failed sync of `x` syncs `x` again ahead of its link and the applier. Rejects one
+    /// that forgets what its earlier try saw or made, and one that asks the engine at waits alone.
+    #[test]
+    fn a_further_take_keeps_what_the_first_one_saw_and_made() {
+        let cases = [
+            ("occupied", "result.json", Some(2), 0),
+            ("let-go", "result.json", None, 0),
+            ("linked", "result.json", Some(1), 0),
+            ("above", "x/y/result.json", Some(1), 1),
+        ];
+        for (case, result, at, due) in cases {
+            let dir = hold_dir(&format!("take-{case}"));
+            let request = request_in(&dir, result);
+            let command = noted(&dir, 0);
+            if case != "above" {
+                hold::take(&request).unwrap();
+            }
+            if case == "occupied" {
+                fs::write(request.result(), "another entry\n").unwrap();
+            }
+            let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (root, letting) = (dir.clone(), gone.clone());
+            recorder::start(at, None);
+            recorder::on(at.unwrap_or(0), move || match case {
+                "occupied" => fs::remove_file(root.join("result.json")).unwrap(),
+                "let-go" => letting.store(true, std::sync::atomic::Ordering::SeqCst),
+                "linked" => {
+                    fs::rename(root.join("holds"), root.join("elsewhere")).unwrap();
+                    std::os::unix::fs::symlink("elsewhere", root.join("holds")).unwrap();
+                }
+                _ => {}
+            });
+            let let_go = || gone.load(std::sync::atomic::Ordering::SeqCst);
+            let until = Instant::now() + Duration::from_secs(10);
+            let bound = Some(Bound {
+                until,
+                gone: &let_go,
+            });
+            let ended = application_in(&command, &request, bound);
+            let calls = recorder::take();
+            let started = starts(&dir);
+            fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(started, due, "{case}: {ended:?}");
+            let staged = |c: &recorder::Call| c.path.starts_with(dir.join("holds")) && c.held;
+            let written = calls.iter().skip(2).filter(|c| staged(c)).count();
+            assert!(case != "linked" || written == 0, "a line behind the link");
+            // The further try syncs `x/y`, `x` and the directory that stood ahead of its link.
+            let at = |name: &str| calls.iter().skip(2).position(|c| c.path == dir.join(name));
+            let line = calls.iter().skip(2).position(|c| c.held);
+            let walk = ["x/y", "x", ""].map(at);
+            let ahead = walk.iter().all(|at| at.is_some() && *at < line);
+            assert!(case != "above" || ahead, "{walk:?} ahead of {line:?}");
+        }
+    }
+
+    /// A take ridden out for a second leaves the command that second less of its attempt's 60:
+    /// the first sync fails once, and the take is made again 1 second later. Rejects a take that
+    /// leaves the whole limit, by which the applier runs on past its attempt's bound.
+    #[test]
+    fn a_ridden_take_leaves_the_command_what_it_left_of_the_limit() {
+        let dir = hold_dir("take-limit");
+        let request = request_in(&dir, "result.json");
+        recorder::start(Some(0), None);
+        let left = taken(&request, held(10_000));
+        recorder::take();
+        fs::remove_dir_all(&dir).unwrap();
+        let left = left.expect("the take made again");
+        assert!(left <= ACTIVITY_TIMEOUT - MAKING_AGAIN, "{left:?}");
     }
 
     /// An application whose take linked the hold and failed at the sync of `holds` behind it

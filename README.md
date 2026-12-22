@@ -76,7 +76,10 @@ them:
 ### The worker and its stop
 
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
-it starts the scripts in its own working directory. It splits each command into words at blank
+it starts the scripts in its own working directory. It reads its umask at its start, ahead of its
+connection, and leaves it as it is: where that takes off the owner's read, write or search bit,
+which the worker needs on the files and directories it creates, it ends at status 1 with one line
+that names the umask and the bits. It splits each command into words at blank
 space, so a script is named by a path free of blanks. It keeps no run of a workflow between tasks:
 each workflow task replays the update's history whole, at the tasks' own times, so an answer, a
 timer's end or an activity's end is judged in the task that reads it also where a read of the
@@ -297,9 +300,13 @@ resource, is made again 1 second later, a working value, while the attempt's all
 the time the engine allowed it on the worker's monotonic clock from the hand-over of its work to
 a thread, which the stage's entry checks, and the engine, by its last word, holds the attempt: no
 command started, so nothing is repeated, and where the allowance ends first the attempt fails as
-one whose command did not start. Ahead of each further
-making, and behind each wait, the worker reads its own allowance and the word of the engine that
-its last heartbeat's answer brought, one heartbeat a second; so a command can start about a
+one whose command did not start. An application's take of its hold (below), ahead of its first
+making, is ridden out as a making is where a system error meets it that time can cure, a sync that
+fails among them; a further try of it writes the hold's own line again and syncs that, and counts
+no line that stood behind a failed sync as made. A fault beside an entry that stands at the
+result's path is not ridden out. Ahead of each further
+making or take, and behind each wait, the worker reads its own allowance and the word of the engine
+that its last heartbeat's answer brought, one heartbeat a second; so a command can start about a
 second, and more where that answer is late, behind its update's end, and a result that reads
 `unread` covers it. The last of
 these checks stands ahead of the making of the attempt's files, so a making that takes long can
@@ -309,7 +316,7 @@ the file system, a link where the runtime expects its directory, and a program t
 stand or may not be run, with its reason in the attempt's `output.log`. An attempt that ends with
 no report of its run, past its bound, stopped at its script's limit (below), lost by the runner
 behind its start, behind a missed heartbeat, never started, or left open at a transfer or the
-update's end, ends
+update's end, or with a report that the workflow cannot read, ends
 `unknown`, and its later report counts for
 nothing. A start of an attempt that the host refuses, for want of a thread, is a failed attempt
 and runs nothing later, and an attempt whose work begins once the time the engine allowed it
@@ -322,9 +329,9 @@ and the worker's line on its standard error hold the command's end and that file
 line of the output ("Operating a worker").
 When a script has run to its limit, the worker sends SIGKILL to the process group of the applier or
 the verifier. The limit is what is left of the attempt's 60 seconds when the making that starts the
-script begins, the time that earlier makings of the same attempt rode out taken off, and the worker
-counts it on a timer of its own from behind the script's start. The time of an application's take
-of its hold (below), ahead of its first making, is not taken off. A process ends once the kernel
+script begins, the time that earlier makings of the same attempt rode out and that an
+application's take of its hold (below) took taken off, and the worker
+counts it on a timer of its own from behind the script's start. A process ends once the kernel
 delivers that signal, and a leader inside a kernel
 wait that takes no kill, an unanswered NFS or FUSE request, a stalled sync or a frozen file
 system, does not end at it: neither the leader's end, the release of the activity's slot nor a
@@ -401,7 +408,8 @@ namespace keeps the closed update, and `request` refuses a result that stands at
 `result` path, an id whose `runs/<id>` its lookup finds beside the result and an id whose
 instruction stands under `assignments/` beside the result, and ends at
 status 3 where that lookup fails other than on a missing entry, so `runs` must be searchable by
-the user that runs `request`. So a rerun in the directory of an earlier run takes, beside the
+the user that runs `request`, and `assignments` listed and each holder's directory in it
+searchable. So a rerun in the directory of an earlier run takes, beside the
 new id, another `result`, or, once the earlier update has ended, its result moved away. A second
 `request` of the file starts
 nothing and says how the update of its id stands, while the server's namespace still holds that
@@ -437,22 +445,26 @@ beside the result, under any name, as one whose runs stand, since an earlier upd
 of that id would else have an owner answer for another change, and, as for `assignments` and
 `runs`, a result named `holds` or a target under `holds/`, and a result in a directory named
 `holds`, whose path is the hold of a result in the directory above, each name in any ASCII letter
-case; the contract's part 2 says which spellings that check does not tell.
-Of two requests that pass these
+case; the contract's part 2 says which spellings that check does not tell. A more distant directory
+named `holds` does not itself cause refusal; if it is a runtime hold tree, a deeper result's
+directory can block another result's hold. Of two requests that pass these
 looks at one moment the link decides: the other's activities end at once, its update fails, and
 its `request` says that the update ended with no result and who holds the path, read from the
-hold's file where it still stands.
+hold's file where it still stands. Losing a take does not bar a later activity of the same request
+from taking the path once the winner has replied and its result has been moved.
 
 What frees a path is its own update, by what stands on disk and with no memory across attempts:
 a reply, behind its result's publication and behind an end at once at another entry at the
 result's path, and a laying or an application that ends at an entry at that path, behind the
-sync of the result's directory, where its own take linked the hold in that attempt or where that
+sync of the result's directory, where that try of its take linked the hold or where that
 entry is its request's own result, each removes the hold where the line is its own. An equal
 hold beside another entry, as one that an attempt linked ahead of a failed sync, stays for the
 update's reply, which frees it. An update that
 was ended from outside, that failed ahead of its reply or whose reply was refused leaves the hold
 it took; that file is
-the operator's to remove once no update writes at the path, and `request` names it. One result
+the operator's to remove once no update writes at the path, and `request` names it. A reply that
+cannot read its hold there is tried again and frees it once the read passes, and stays open while
+it fails, as over a take that fails. One result
 directory is served by one namespace: a hold of another namespace is read by what this one knows
 of its id. Read from the design and not run, one window stays open: a request file started in a
 second namespace that serves the same result directory, ahead of the first start's laying, is not
@@ -521,21 +533,31 @@ that the record no longer names is left to run: while the update waits for its r
 such an attempt can still make its files and start its command once a refused directory opens,
 inside its bound. A write that hangs has these limits at the hold, read and not run, and so has
 one whose worker is stopped, or cut from the engine, past the heartbeat timeout: an attempt
-of a reply that hangs past its attempt's timeout, between its read of the hold and its removal,
-can remove the hold of a later request once its own result was moved away, and so can an
-attempt of a laying or an application that hangs between those two steps, behind its update's
-reply; an attempt of a reply that hangs between
+that hangs while it removes its hold, or while an application puts its hold's line written again in
+its place, keeps the lock of `holds` under which it looked at that hold, so it acts on no later
+request's hold where every worker that uses the directory runs a build with this lock, and can
+remove one, or write its own line over it, where a worker of an earlier build shares the directory,
+and while it hangs each other removal and each other writing of a line again in that directory fails
+and none waits: a writing again and a reply's removal are tried again by their own attempts, and
+the removal of a laying or an application is tried again for a second and falls then to its
+update's reply where no further try of its own makes it; an attempt of a reply that hangs between
 its take and its result's link can link its result at the path of a later holder; an attempt of
 a laying or an application that hangs ahead of its take until behind its update's reply can,
 once the path is free again, take the hold, lay its instruction or start its applier behind an
-update that ended, and leave that hold. A reply whose completion did not reach the engine, as
+update that ended, and leave that hold. The lock of `holds` keeps a removal off a later request's
+hold on a file system where it excludes every other worker that uses the directory; where the lock
+call fails, a removal and a writing again both fail with its error and change nothing. A reply
+whose completion did not reach the engine, as
 where its worker died behind its release, runs again behind that release: once its result was
 moved away, it can publish that result again at a path where `request` has since admitted
 another id, whose laying then ends at that entry, or end at once under that id's hold and fail
 its update behind the result it delivered. A laying whose end the engine did not record runs
 again behind that end: ahead of its update's reply it takes its equal hold and goes on as
 before; behind that reply, while the result stands, it ends at once at it and frees a hold of
-its own id, and once the result was moved away it takes the freed hold, lays its instruction
+its own id, as a late application does; either leaves that hold where another removal or writing
+again in that directory holds the lock for longer than a second, and a later `request` on that
+path then names the file to remove. Once the result was moved away the laying takes the freed
+hold, lays its instruction
 and leaves that hold, or ends at once under the hold of an id that `request` has
 since admitted. An update that this build did not start, open across the change of build, and a
 duty resumed past its application hold nothing until their next laying, application or reply,
@@ -582,16 +604,16 @@ directory the worker creates in, or owner read for a file it reads back, as the 
 or 0400 of its thread leaves it, fails the operation ahead of that entry, with the path, the mode
 and the mask in the failure that the worker reports to the engine at the end of each attempt. An
 attempt of a stage, which the engine runs once, meets the refusal again each second while its
-allowance stands, as above, and the engine's history holds its failure, but an application so
-refused at its take of the hold, as where `holds` went missing behind the laying, ends its attempt
-at once; a laying so refused is
+allowance stands, as above, and so does an application at its take of the hold, as where `holds`
+went missing behind the laying, and the engine's history holds its failure; a laying so refused is
 tried again until the deadline that bounds it, and the history holds its failure where that
 deadline ended the tries; a reply so refused is tried again with no bound, so the history holds
 no end of it while it is tried. An equal file that stands still
 counts as written, but a reply takes its hold first: where `holds`, or the hold in it, would be
 made at such a mode, the reply is refused at its take, writes nothing and is tried again with no
 bound, so the first attempt of a worker whose umask leaves the owner's bits writes the result, or
-settles the equal one.
+settles the equal one. A worker of this release ends at its start under a umask that takes off an
+owner bit ("The worker and its stop"), where its host reports the umask.
 
 ### What a killed process and a loss of power leave
 
@@ -615,10 +637,12 @@ starts is removed when the command ends.
 What is not held: no test cuts power, so the tests show the order of the calls, and the model is
 taken on trust for the host's file system and disk. A write that a loss of power cuts inside one
 call can leave part of its bytes; no end names such a file, since each end comes behind the sync
-that follows the write. A sync that fails fails its attempt with an error that names the path,
-and that failure names no file as its end; it can leave its file visible, with its durability
-unconfirmed, and a later sync of the same file or directory that returns 0, by an equal retry or
-a stage's next attempt, is taken as kept by the model, though Linux does not promise it. A
+that follows the write. A sync that fails fails its attempt with an error that names the path, but
+for one in an application's take, which is ridden out as above while the attempt allows it; that
+failure names no file as its end; it can leave its file visible, with its durability
+unconfirmed, and a later sync of the same file or directory that returns 0, by an equal retry, a
+stage's next attempt or, for a directory, a further try of that take, is taken as kept by the
+model, though Linux does not promise it; that further try relies on it for no line of its own. A
 further attempt comes by the rules above: a stage's is a new entry of the record in a new
 attempt's directory, and an instruction's or the result's is the equal retry. A reply is tried
 again while a sync of its result fails, so a result that stands with its sync unconfirmed leaves
@@ -797,10 +821,12 @@ the file names no holder of the address, or the worker was given no file, the re
 attempt that found none is tried no further, and the update fails at `assignment` in the task
 that takes its end. The resolution is tried in attempts of 5 seconds, 1 second apart, a working
 value: one that a lost worker held ends at its 5 seconds, and the engine's next attempt, 1 second
-behind it, goes to the next worker that polls. The tries end within one interval of the
-request's deadline: where the next attempt would start behind it, the engine tries no more, and
-inside that last interval the read-out can name `resolve` open while no attempt runs; the
-assignment then ends by the request's deadline at its moment.
+behind it, goes to the next worker that polls. The engine tries no more where the next try would
+fall past the activity's own bound, which it counts from its record of the scheduling and which can
+so lie behind the request's deadline; that bound can cut a lost attempt short of its 5 seconds,
+and inside the last interval the read-out can name `resolve` open while no attempt runs. The
+first workflow task at or behind the request's deadline ends a request that is still unassigned,
+and that task can come late, as part 2 of the contract says.
 
 The holders file is one JSON object of `version` 0, read by the request's rules: the version
 first, and a missing, unknown or repeated field, or a value outside the rules, refused by the
@@ -972,7 +998,8 @@ but `open` the order of its table in part 11:
 - `actions`: each install, application and read of the verifier the workflow starts, each one
   attempt: its number, `install`, `apply` or `verify`, its holder and version, its start and
   end, `open`, `completed`, `failed`, `refused`, or `unknown` with the `reason` no report of its
-  run came, its evidence, `found` with what a read found of the change and, on an application,
+  run came or could be read, its evidence,
+  `found` with what a read found of the change and, on an application,
   what a read behind it found, and, on a read, the revision.
 - `result`: the result as the reply wrote it.
 
@@ -1215,6 +1242,7 @@ states no value.
 
 - The bytes of a request file and of a request's `id`: part 2 of
   [docs/contract/v0.md](docs/contract/v0.md), its first paragraph and its table.
+- The bytes of a request's `owner` and `successor`: part 2, the same table.
 - The seconds of the two deadlines: part 2, the table's `duty_deadline_seconds` and
   `deadline_seconds`.
 - The bytes of a verifier's item `- revision: ` or `- found: `: part 4, the verifier's
@@ -1229,6 +1257,7 @@ states no value.
 - A workflow task's timeout behind a worker's stop: part 6, "`worker`", and "The worker and its
   stop" above.
 - The bytes of a result that `request` reads at the result's path: part 6, "`request`".
+- The seconds that `request` waits for its update: part 6, "`request`".
 - A limits' file's `spare_seconds`: part 10.
 - The call timeout of `transfer` and the count of transfers of one duty: part 6, "`transfer`",
   and "The authority version and the transfer" above.
@@ -1237,6 +1266,9 @@ states no value.
 - The platforms: "Checks" below and [docs/VERSIONS.md](docs/VERSIONS.md).
 - The ports of the local stack and the characters of its scratch directory's path: "Checks"
   below.
+
+On a server older than the pinned one, the end of a laying or of a resolution at its bound can
+reach the record as a failure and not as the bound's timer.
 
 ## Checks
 
