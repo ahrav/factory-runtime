@@ -551,11 +551,15 @@ fn refuse_link(dir: &Path) -> Result<(), ActivityError> {
     Ok(())
 }
 
-/// The activity reports a non-retryable failure if `runs` beside the result is a link.
+/// The activity reports a non-retryable failure if `runs` beside the result, `runs/<id>` or the
+/// stage's directory `runs/<id>/<stage>` is a link.
 fn stage_directory(request: &Request, stage: &str) -> Result<PathBuf, ActivityError> {
     let runs = request.runs();
-    refuse_link(runs.parent().unwrap_or(&runs))?;
-    Ok(runs.join(stage))
+    let dir = runs.join(stage);
+    for each in [runs.parent().unwrap_or(&runs), &runs, &dir] {
+        refuse_link(each)?;
+    }
+    Ok(dir)
 }
 
 /// `lay` publishes `own(version)`, this request's instruction for this holder, once, by the
@@ -695,6 +699,39 @@ mod tests {
         let refused = stage_directory(&request, APPLY).expect_err("a link at runs");
         assert!(format!("{refused:?}").contains("is a link"), "{refused:?}");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A link at `runs/<id>`, and again one at the stage's directory `runs/<id>/apply`, each to
+    /// an empty directory, fails the stage with the one line that names the link, written by
+    /// hand, and the run's recursive create makes nothing behind it: no attempt, instruction or
+    /// log stands there (the later round's C16). Rejects a refusal of the link at `runs` alone,
+    /// whose run lays its attempt through either link.
+    #[test]
+    fn a_link_at_the_runs_of_the_request_or_of_the_stage_fails_the_stage_with_nothing_behind_it() {
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-stage-link-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, "result.json");
+        let command = ["sh", "-c", "echo evidence >\"$1\""].map(String::from);
+        let places = ["runs/update-7", "runs/update-7/apply"];
+        let ends = places.map(|place| {
+            let (link, elsewhere) = (dir.join(place), dir.join("elsewhere"));
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            fs::create_dir(&elsewhere).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+            let (text, limit) = ("# Stage\n", ACTIVITY_TIMEOUT);
+            let end = match run_stage(&command, &request, APPLY, None, text, limit, identity) {
+                Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
+                other => format!("{other:?}"),
+            };
+            let behind = fs::read_dir(&elsewhere).unwrap().count();
+            fs::remove_dir_all(dir.join("runs")).unwrap();
+            fs::remove_dir_all(&elsewhere).unwrap();
+            (end, behind)
+        });
+        fs::remove_dir_all(&dir).unwrap();
+        let expected = places.map(|place| (format!("{} is a link", dir.join(place).display()), 0));
+        assert_eq!(ends, expected);
     }
 
     /// The message of a failed run, which the engine keeps in the update's history, holds the
