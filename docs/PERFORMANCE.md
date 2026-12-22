@@ -99,9 +99,15 @@ or sets another.
   the same of the base, each over its arm's runs that hold the count, so that a latest result
   among more updates open at the kill, which comes later by a recovery no slower, is not judged.
   The owner's first pass behind the kill goes as the hold ends, which wakes it with no wait for
-  its next look each 10 ms, so the time to the first task holds the next worker's time from its
-  start to its first task. Where that time is about 0.006 s, as with a worker that keeps no run
-  between tasks, it is judged at a threshold of a tenth of it, under the 0.001 s that the
+  its next look each 10 ms. The worker keeps no run of a workflow between tasks, so a killed
+  worker leaves no queue of its own for a task to wait on: the first task behind the kill comes
+  with the next worker's start and its first poll, and the time to it holds that worker's time
+  from its start to its first task. This host's reading, on aarch64 with 16 cores, at the merge
+  of `main` at 0867b40: 0.008 s to the first task and 0.209 s to the last result, the medians of
+  5 runs, and 0.008 s and 0.603 s with an applier that sleeps 0.4 s ahead of each application.
+  Ahead of that worker, the first task waited the 10 seconds that a task sent to the killed
+  worker's own queue waits, and the reports read about 10 s to both times. A time to the first
+  task near 0.008 s is judged at a threshold of a tenth of it, under the 0.001 s that the
   report prints. A run with none open is
   invalid. So is a run whose worker had ended
   ahead of its kill, or ended by another cause than the kill, and one in which the history of
