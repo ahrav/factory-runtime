@@ -533,20 +533,20 @@ fn sum(path: &Path) -> String {
     String::from_utf8(sum.stdout).expect("a checksum in UTF-8")[..64].to_owned()
 }
 
-/// The verifier's revision and finding are of the one copy it takes: a stand-in for `sha256sum`,
-/// which the verifier runs behind that copy, takes the request's line out of the dashboard ahead
-/// of the sum, and the verifier passes with the sum of the bytes that held the line. Rejects a
-/// verifier that sums or scans the dashboard again, whose two items speak of two readings.
+/// The verifier's revision and finding are of the one copy it takes: a stand-in for `cat`, by
+/// which the verifier takes that copy, takes the request's line out of the dashboard behind it,
+/// and the verifier passes with the sum of the bytes that held the line. Rejects a verifier that
+/// sums or scans the dashboard again, whose two items speak of two readings.
 #[test]
 fn a_dashboard_changed_behind_the_verifiers_copy_leaves_both_items_on_the_copy() {
     let (dir, request) = shipped_request();
     let path = dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{LINE}\n"));
     let copied = sum(&path);
-    let changes = "#!/bin/sh\nsed -i '/(request dashboard-update-1)$/d' \"$TARGET\"\n\
-                   exec \"$REAL_SUM\" \"$@\"\n";
-    let bin = stub(&dir, "sha256sum", changes);
-    let real_sum = on_path("sha256sum");
-    let vars = [("TARGET", path.as_path()), ("REAL_SUM", &real_sum)];
+    let changes = "#!/bin/sh\n\"$REAL_CAT\" \"$@\" || exit 1\n\
+                   exec sed -i '/(request dashboard-update-1)$/d' \"$TARGET\"\n";
+    let bin = stub(&dir, "cat", changes);
+    let real_cat = on_path("cat");
+    let vars = [("TARGET", path.as_path()), ("REAL_CAT", &real_cat)];
     let evidence = run(
         &script_with(&bin, &vars, &example("verify.sh")),
         &verifier_instruction(&request),
