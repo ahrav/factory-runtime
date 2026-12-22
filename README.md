@@ -385,7 +385,9 @@ entry is its request's own result, each removes the hold where the line is its o
 hold beside another entry, as one that an attempt linked ahead of a failed sync, stays for the
 update's reply, which frees it. An update that
 was ended from outside, or that failed ahead of its reply, leaves the hold it took; that file is
-the operator's to remove once no update writes at the path, and `request` names it. One result
+the operator's to remove once no update writes at the path, and `request` names it. A reply that
+cannot read its hold there is tried again and frees it once the read passes, and stays open while
+it fails, as over a take that fails. One result
 directory is served by one namespace: a hold of another namespace is read by what this one knows
 of its id. Read from the design and not run, one window stays open: a request file started in a
 second namespace that serves the same result directory, ahead of the first start's laying, is not

@@ -32,22 +32,29 @@ const LINE_BYTES: u64 = MAX_NAME_BYTES as u64 + 1;
 impl Hold {
     /// Reads the hold at `path`, with no link followed at the look and a bound on the read.
     pub fn read(path: &Path) -> Hold {
+        Hold::look(path).unwrap_or(Hold::Unread)
+    }
+
+    /// [`Hold::read`], with a look or a read that the system fails handed on as the error it is.
+    fn look(path: &Path) -> std::io::Result<Hold> {
         match fs::symlink_metadata(path) {
-            Err(error) if error.kind() == ErrorKind::NotFound => return Hold::Free,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Hold::Free),
             Ok(entry) if entry.is_file() => {}
-            _ => return Hold::Unread,
+            entry => return entry.map(|_| Hold::Unread),
         }
         let mut line = String::new();
         let read =
             File::open(path).and_then(|file| file.take(LINE_BYTES + 1).read_to_string(&mut line));
-        match read {
+        Ok(match read {
             Err(error) if error.kind() == ErrorKind::NotFound => Hold::Free,
+            // Bytes that are no text are no hold, and no failure of the system.
+            Err(error) if error.kind() != ErrorKind::InvalidData => return Err(error),
             Ok(bytes) if bytes as u64 <= LINE_BYTES => match line.strip_suffix('\n') {
                 Some(id) if check_id("id", id).is_ok() => Hold::Of(id.to_owned()),
                 _ => Hold::Unread,
             },
             _ => Hold::Unread,
-        }
+        })
     }
 }
 
@@ -85,10 +92,12 @@ pub(crate) fn take(request: &Request) -> Result<bool, FormatError> {
 }
 
 /// Removes the hold of `request`'s result path where its line is the request's own, then syncs
-/// the directory that held it; another entry, and a path that is free, stay as they are.
+/// the directory that held it; another entry, and a path that is free, stay as they are. A look
+/// at the hold that the system fails is the release's error, so no reply ends over its own hold.
 pub(crate) fn release(request: &Request) -> Result<(), FormatError> {
     let path = request.hold();
-    if Hold::read(&path) != Hold::Of(request.id().to_owned()) {
+    let held = Hold::look(&path).map_err(|error| FormatError::io(&path, error))?;
+    if held != Hold::Of(request.id().to_owned()) {
         return Ok(());
     }
     match fs::remove_file(&path) {
