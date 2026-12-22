@@ -163,12 +163,22 @@ struct Stalled(Vec<Pid>);
 
 impl Stalled {
     /// Stops the postmaster of the cluster `cluster`, named by the first line of its
-    /// `postmaster.pid`, and each process whose parent the kernel's record names it.
+    /// `postmaster.pid`, and each process whose parent the kernel's record names it. Ahead of any
+    /// signal the number must name a process that works in the cluster's directory, as a
+    /// postmaster does and as `check.sh` holds it, so a stale or wrong file stops nothing.
     fn hold(cluster: &str) -> Stalled {
         let file = Path::new(cluster).join("postmaster.pid");
         let text = fs::read_to_string(&file).expect("the postmaster's process id");
         let first = text.lines().next().unwrap_or_default().trim();
         let postmaster: i32 = first.parse().expect("a process id");
+        assert!(postmaster > 0, "postmaster.pid names no process: {first}");
+        let at = fs::read_link(format!("/proc/{postmaster}/cwd")).ok();
+        let own = fs::canonicalize(cluster).expect("the cluster's directory");
+        assert_eq!(
+            at,
+            Some(own),
+            "process {postmaster} is no postmaster of {cluster}"
+        );
         let mut ids = vec![postmaster];
         for entry in fs::read_dir("/proc").expect("list /proc").flatten() {
             let name = entry.file_name();
