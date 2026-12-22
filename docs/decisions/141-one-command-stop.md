@@ -37,7 +37,7 @@ make of `sync` stands on the hosts the gate runs on, and no case holds another. 
 it refuses a `sync` that passes a file that does not stand, and a make that refuses such a file
 but syncs every file system in place of the named one passes it. The ownership
 check keeps its limit, as issue #112 allows: no signal goes to a process the command cannot
-identify, and `kill -0` also ends above 0 for a process that the caller may not signal. The two
+identify, and `kill -0` also ends above 0 for a process that the caller may not signal. The three
 `OTHER_LEADER` cases signal a saved PID or group number; if the helper ends early and the number is
 reused, that signal can reach an unrelated process. A success
 behind the deadline is a failure: the other rule, that a probe in flight at the deadline counts
