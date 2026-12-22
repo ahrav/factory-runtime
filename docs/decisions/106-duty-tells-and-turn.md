@@ -11,7 +11,8 @@ The signal takes a token of its own, so a cancel request drops no later tell. A 
 the field sends no command it did not send before.
 
 The allocation's workflow takes a tell as it takes a change: one JSON payload that reads as a
-summary goes to the record's `task`, and any other changes nothing. It checks no field of a
+summary, with no member that a summary does not hold, goes to the record's `task`, and any other
+changes nothing. It checks no field of a
 summary against another, since a duty's own workflow is the one sender in the runtime; the server
 takes no signal whose input holds more than 2 MiB.
 
@@ -19,7 +20,9 @@ The allocation's history turns, by the engine's own continue-as-new, at a task t
 change or a tell and at which the engine suggests a new history: at 4,096 events or 4 MiB by the
 pinned server's figures. The runtime adds no threshold of its own. The new run's one input is the
 record in its carried form, the record's own encoding under a `version` of that form, 0, held by
-the file `tests/allocation/carried-v0.json`. The engine refuses a turn while a signal waits that
+the file `tests/allocation/carried-v0.json`. A change of that form takes its next `version`, so a
+build of another form refuses the record by its version, and a member that a build's form does not
+hold is refused as well. The engine refuses a turn while a signal waits that
 the task did not read; the task fails, and the next one reads that signal as well and turns. A
 carried record that does not read, as of a later version, fails the task and leaves the run open
 with its input; it is read in the run and not at the workflow's construction, where a panic ends
@@ -41,8 +44,9 @@ allocation: the server resolves the id to its current run ahead of its look at t
 and a turn can come between the two.
 
 **A break of replay across builds:** the rollback over a run that a turn carried. A build without
-the turn fails that run's tasks at the creation of the workflow, and `allocate` and `allocation`
-give no value until a build with the turn serves it again, with nothing lost. The same build
+the turn that serves the allocation's queue fails that run's tasks at the creation of the workflow,
+and an earlier one takes none of them; either way its duties go on, and `allocate` and
+`allocation` give no value until a build with the turn serves the run again, with nothing lost. The same build
 refuses a request that carries the field, and fails the tasks of an open duty of such a request
 until a build that knows the field serves it. A request without the field replays both ways.
 

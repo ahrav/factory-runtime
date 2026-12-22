@@ -109,6 +109,7 @@ pub enum Open {
 /// alone. Each moment in
 /// it is the time of the task that took it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Record {
     /// Each version the record took, with the moment of its task, in order; the last one
     /// stands. It keeps no earlier limits.
@@ -138,6 +139,7 @@ struct Requested {
 
 /// A limits' file as a change carries it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct File {
     path: String,
     text: String,
@@ -163,6 +165,7 @@ impl TryFrom<File> for Requested {
 /// the directory of its instructions, its ask's laying, its counted answer's moment, its latest
 /// refused answer with the reason, and the task that retired it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Lead {
     scope: String,
     responsibility: String,
@@ -187,6 +190,7 @@ enum Laying {
 
 /// The carried form: the record under the form's version, which is read ahead of the record.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Carried {
     version: u64,
     record: serde_json::Value,
@@ -194,6 +198,7 @@ struct Carried {
 
 /// An unsettled move of a key, and how its transfer last ended: `open` while no end is read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Moving {
     scope: String,
     responsibility: String,
@@ -214,6 +219,7 @@ enum Outcome {
 /// `waiting` for the read-out, and the end of the spare span that stands where it is later than
 /// the evaluation's task.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Ruled {
     kept: Kept,
     leaving: Vec<u64>,
@@ -299,9 +305,10 @@ impl Record {
     }
 
     /// Reads the text of a carried form back into the record it carries, or says why it does not
-    /// read: a text of another shape, a form of another version, or limits that the limits'
-    /// reader refuses. It holds no rule that one of the record's parts keeps with another: a
-    /// run's record is the one the run ahead of it wrote.
+    /// read: a text of another shape or with a member that the form does not hold, a form of
+    /// another version, or limits that the limits' reader refuses. It holds no rule that one of
+    /// the record's parts keeps with another: a run's record is the one the run ahead of it wrote.
+    /// A change of the form takes its next version.
     pub fn carried(text: &[u8]) -> Result<Record, String> {
         let carried: Carried = serde_json::from_slice(text).map_err(|e| e.to_string())?;
         if carried.version != CARRIED_VERSION {
