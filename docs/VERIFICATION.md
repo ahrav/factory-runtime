@@ -351,7 +351,10 @@ and 30 for the request, which bound each wait. Each step's message names its num
 5. Behind a made delay of 2 seconds `second`'s worker starts; the transfer ends at status 0 with
    version 2, held by the successor.
 6. `request` ends at status 0, with no failed or timed-out workflow task in the history, and the
-   transfer's acceptance stands in the first workflow task that the second worker completed.
+   transfer's acceptance stands in the first workflow task that the second worker completed. The
+   made delay of step 5 orders the two process starts alone: a failure at step 6 with the message
+   that the transfer was not accepted in the second worker's first task, on a loaded host, is
+   the delay's, and names no fault of the pair.
 7. The target stores version 2.
 8. `first`'s application instruction, which the applier kept, runs once more through the case's
    applier: status 3, an evidence that states version 1 and the stored 2, and the target and its
