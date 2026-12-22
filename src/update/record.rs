@@ -2564,8 +2564,8 @@ struct Opening {
 /// holder, and a refused one changes nothing. The resolution's return takes its holding under
 /// the first version, or fails the assignment where it found none. Any other event the record
 /// does not wait for leaves it equal: the end of a laying of another name or version than the
-/// one to lay, or one laid while the duty moves, the end of an entry that is not open, a timer,
-/// a second reply's end.
+/// one to lay, or one laid while the duty moves or owes a resume's settling read, the end of an
+/// entry that is not open, a timer, a second reply's end.
 pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
     if !matches!(
         event,
@@ -2591,7 +2591,8 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
             },
         ) if record.holder.as_deref() == Some(name)
             && *version == record.version()
-            && !record.moving() =>
+            && !record.moving()
+            && !record.settling() =>
         {
             match ended {
                 Laying::Laid => {
