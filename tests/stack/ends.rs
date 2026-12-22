@@ -524,6 +524,49 @@ async fn a_refusal_ahead_of_its_version_is_sent_again_beside_a_record_above_the_
     assert_eq!(again, (Some(0), own, notice));
 }
 
+/// A second sending that the update refuses at its door (issue 153, unit (b)). A transfer to kai
+/// that expects version 2 is refused by value at version 1, ahead of the duty's deadline; a
+/// transfer to kai that expects version 1 is taken, so version 2 stands with kai. The first
+/// command again meets its refusal replayed, judged at version 1 below its 2, reads version 2
+/// standing, says that it sends again, and sends under the further id, which the update refuses
+/// at its door, since kai holds the duty at that version: the call ends at 1 with that reason
+/// behind its notice, and the history holds the two transfers that passed the door and no
+/// third. Rejects a refused second sending that ends with the first refusal's line, which names
+/// a version that no longer stands, and a second sending that the record takes for the holder.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_second_sending_that_the_door_refuses_ends_with_its_own_reason() {
+    let id = "transfer-again-refused";
+    let case = Case::new(Some(&request(id, 60, 120)), None).await;
+    let (duty, deadline) = case.deadlines();
+    let (_request, started, _) = case.request();
+    let until = started + deadline;
+    case.instruction(id, "ada", until).await;
+
+    let early = format!(
+        "factory-runtime: request {id}: refused at version 1: expected version 2, the duty \
+         stands at version 1\n"
+    );
+    let first = moved(&case, "kai-1", (id, "kai", 2), until).await;
+    assert_eq!(first, (Some(1), String::new(), early));
+    let taken = moved(&case, "kai-2", (id, "kai", 1), until).await;
+    assert_eq!(taken.0, Some(0), "{taken:?}");
+    case.instruction(id, "kai", until).await;
+    let again = moved(&case, "kai-3", (id, "kai", 2), until).await;
+    assert!(
+        started.elapsed() < duty,
+        "the transfers went out behind the duty's deadline"
+    );
+    let refused = format!(
+        "factory-runtime: request {id}: the first refusal of this transfer was judged at version \
+         1, while the version 2 it expects stands; it is sent again, once, under its further id\n\
+         factory-runtime: request {id}: kai holds the duty at version 2\n"
+    );
+    assert_eq!(again, (Some(1), String::new(), refused));
+    let ids = ["transfer-2-kai", "transfer-1-kai"].map(String::from);
+    assert_eq!(taken_ids(&case, id).await, ids);
+}
+
 /// The failing case of a refusal that stays, brought in as an outside seat wrote it at commit
 /// 76653cb7e7224355882a0caf5fe875ec0de555ce, its words unchanged; the case above carries it on.
 /// A transfer to `kai` that expects version 2 is sent while version 1 stands, ahead of the
