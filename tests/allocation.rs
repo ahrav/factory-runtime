@@ -477,11 +477,22 @@ fn group_3() -> Vec<(Summary, Reads)> {
         to: "lin".to_owned(),
         expect: 1,
     };
-    // The transfer's install, failed until its attempts under the version are spent.
-    let spent = (1..=duty::ATTEMPTS).map(|number| duty::Event::Installed {
+    // The transfer's install, failed until its attempts under the version are spent. Each next
+    // attempt opens in the task of its wait's timer, a second behind the first failure and two
+    // behind the second (issue 135), so the timer's task at 5 opens nothing.
+    let failed = |number| duty::Event::Installed {
         number,
         ended: Acted::Failed(None),
-    });
+    };
+    let timer = duty::Event::Due(duty::Deadline::Attempt);
+    let spent = [
+        failed(1),
+        timer.clone(),
+        failed(2),
+        timer.clone(),
+        timer,
+        failed(duty::ATTEMPTS),
+    ];
     let moved_and_spent: Vec<_> = std::iter::once(transfer).chain(spent).collect();
     let ledger = |summary: Summary| Summary {
         scope: "billing".to_owned(),

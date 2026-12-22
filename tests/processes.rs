@@ -287,6 +287,8 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
         "passes with `present`",
         "fails with `absent`",
         "a complete read of the target finds no line",
+        "a read that would show a change which an applier of this request handed to the target",
+        "a side of the target that can lag behind an applier's write",
         "for every other reading state no finding",
         "no later line takes its place",
         "behind `> `",

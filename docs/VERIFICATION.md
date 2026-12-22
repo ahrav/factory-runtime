@@ -551,7 +551,9 @@ applier's wait, by a wait whose condition never holds
   failure with no finding, or a pass with none behind an application that did not return). One
   course written by hand takes the two functions there
   (`a_reads_reported_failure_that_closes_the_duty_stands_as_reported` in
-  `tests/transitions.rs`): three such reads behind an application of unknown end, the third
+  `tests/transitions.rs`): three such reads behind an application of unknown end, each behind
+  a failed one opened by its wait's timer (issue 135), whose step the model holds as any
+  other, the third
   closing the duty ahead of the request's deadline, each stored as reported and each step held
   by the model; no other order of such ends is run. And
   a refusal of the model shows a wrong step only where a record takes one: the walk of the
