@@ -2286,8 +2286,7 @@ pub fn open(record: &Record) -> Vec<Open> {
 /// a next attempt on the target is no deadline's: a record that keeps it open stands at no safe
 /// pause, and the refusal names that timer, the attempt's kind and its due moment (issue 135).
 /// An install that spent its attempts waits for nothing. The refusal names the close, the first
-/// other item the record keeps open, or the first action that reads `open` or owes, with the
-/// fence it owes, which comes ahead of the read, or the read.
+/// other item the record keeps open, or the first action that reads `open` or owes.
 pub fn safe_pause(record: &Record) -> Result<(), String> {
     if let Some(Opened::Closing(stage)) = &record.opened {
         let stage = stage.name();

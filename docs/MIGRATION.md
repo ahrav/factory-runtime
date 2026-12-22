@@ -429,12 +429,10 @@ reads `install`, `apply` or
 `next`;
 `an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`, by the
 export's function; `a_wait_for_the_next_attempt_is_no_safe_pause_and_a_spent_install_is_one` in
-`tests/transitions.rs`, for each kind). A duty whose installs are spent and each ended
-`failed` waits for nothing and stays at a safe pause, as the last case holds, but at none where one
-ended `unknown` or an earlier entry of unknown end still owes; the refusal says what is owed, an
-application's fence ahead of a read
-(`a_spent_install_is_no_safe_pause_over_an_unknown_end_and_the_line_says_what_it_owes`).
-Beside it, at this
+`tests/transitions.rs`, for each kind). A duty whose installs are spent, each `failed`, waits for
+nothing and stays at a safe pause, as the last case holds. One of them that ended `unknown`, or an
+earlier entry that did, keeps the duty off one while it owes a fence, which is named first, or a read
+(`a_spent_install_is_no_safe_pause_over_an_unknown_end_and_the_line_says_what_it_owes`). Beside it, at this
 base two states pass it:
 
 - an instruction stands and its answer is awaited, with the duty's deadline due or not

@@ -3438,29 +3438,23 @@ async fn a_duty_whose_installs_are_spent_is_exported_and_next_says_what_moves_it
     printed(&next(dir.path(), &at("2026-01-01T00:00:20.000Z")), lin);
 }
 
-/// Group 3, three duties whose three installs under the present version are spent, by the driver's
-/// steps 2 s apart, each refused with the action of unknown end and what it owes. In the first
-/// each install of `kai`'s version 2 ended `unknown`, with no read behind them. In the second they
-/// failed, so none fences `ada`'s application, which the transfer left `unknown`. In the third
-/// version 2's install returned and fences it, and a transfer to `lin` cut its read off. Rejects a
-/// line that names the entry alone, and one that tells the debt by the action's kind.
+/// Group 3, spent installs by the driver's steps, 2 s apart, each duty refused with what action 1
+/// owes: `kai`'s installs of unknown end a read; `ada`'s application that the transfer left
+/// `unknown` a fence where `kai`'s failed, and a read where one returned and a transfer to `lin`
+/// cut that read off. Rejects a line with no debt, and one that tells it by the action's kind.
 #[test]
 fn a_spent_install_is_no_safe_pause_over_an_unknown_end_and_the_line_says_what_it_owes() {
-    let to = |name: &str, expect| Event::Transfer {
-        to: name.to_owned(),
-        expect,
-    };
+    let to = |to, expect| Event::Transfer { to, expect };
+    let (kai, lin) = (|| to("kai".to_owned(), 1), || to("lin".to_owned(), 2));
     let ended = |number, ended| Event::Installed { number, ended };
     let lost = |number| ended(number, Acted::Unknown("it passed its bound".to_owned()));
-    let failed = |number| ended(number, Acted::Failed(None));
-    let returned = |number| ended(number, Acted::Completed(INSTALLED_MD.0.into()));
+    let fail = |number| ended(number, Acted::Failed(None));
+    let back = |number| ended(number, Acted::Completed(INSTALLED_MD.0.into()));
     let answer = || Event::answer_of(br#"{"name": "ada"}"#);
-    let timer = || Event::Due(record::Deadline::Attempt);
-    let unknown = vec![to("kai", 1), lost(1), lost(2), lost(3)];
-    let mut unfenced = vec![answer(), to("kai", 1), failed(2), timer(), failed(3)];
-    unfenced.extend([timer(), failed(4)]);
-    let mut unread = vec![answer(), to("kai", 1), returned(2), to("lin", 2)];
-    unread.extend([lost(4), lost(5), lost(6)]);
+    let due = || Event::Due(record::Deadline::Attempt);
+    let unknown = vec![kai(), lost(1), lost(2), lost(3)];
+    let unfenced = vec![answer(), kai(), fail(2), due(), fail(3), due(), fail(4)];
+    let unread = vec![answer(), kai(), back(2), lin(), lost(4), lost(5), lost(6)];
     let read = "reads unknown: no read behind it stated the change present or absent";
     let fence = "reads unknown: no later version's install fences it";
     for (history, kind, owes, copies) in [
@@ -3475,14 +3469,10 @@ fn a_spent_install_is_no_safe_pause_over_an_unknown_end_and_the_line_says_what_i
             record::task(record, vec![event], at)
         });
         let dir = checkpoint(&built.read_out(), &[ADA_MD, INSTALLED_MD][..copies]);
-        let line = format!(
-            "{}/record.json: action 1 ({kind}) {owes}",
-            dir.path().display()
-        );
-        outside(
-            &next(dir.path(), &["--at", "2026-01-01T00:00:19.000Z"]),
-            &line,
-        );
+        let set = dir.path().display();
+        let line = format!("{set}/record.json: action 1 ({kind}) {owes}");
+        let at = ["--at", "2026-01-01T00:00:19.000Z"];
+        outside(&next(dir.path(), &at), &line);
     }
 }
 
