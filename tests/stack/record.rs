@@ -163,11 +163,15 @@ async fn carried(case: &Case, id: &str) -> Vec<Value> {
 /// Holds that the last line of `record` names its conflict with the result of `id` and the next
 /// step, a separate output.
 fn names_the_result(case: &Case, id: &str) {
+    refused(case, &format!("--out names the result of request {id}"));
+}
+
+/// Holds that the last line of `record` names `conflict` and the next step, a separate output.
+fn refused(case: &Case, conflict: &str) {
     let log = fs::read_to_string(case.path("record.log")).expect("read the record's log");
     let said = log.lines().last().unwrap_or_default();
-    let conflict = format!("--out names the result of request {id}");
     assert!(
-        said.contains(&conflict) && said.ends_with("choose a separate output file"),
+        said.contains(conflict) && said.ends_with("choose a separate output file"),
         "{log}"
     );
 }
@@ -339,6 +343,82 @@ async fn reading_a_duty_does_not_displace_its_pending_result() {
             .unwrap()
             .outcome,
         Outcome::Completed
+    );
+}
+
+/// `record` writes in neither tree that the runtime lays beside the result. With the owner's
+/// instruction standing for the open duty, `record` at its path, at that path through a link to
+/// `assignments`, and at a new name in `runs/<id>/` through a `..` while `runs` does not stand,
+/// ends at status 1 with the line that names the directory, and the instruction stands byte for
+/// byte with its mode; behind the reply, `record` at a new name in the standing `runs/<id>/`
+/// ends so as well and creates nothing there. Rejects a `record` that replaces the instruction or
+/// lays a file in `runs`, and a refusal that compares the names alone, which the link passes.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn record_writes_nothing_in_the_trees_beside_the_result() {
+    use std::os::unix::fs::PermissionsExt;
+    let id = "record-in-trees";
+    let case = Case::new(Some(&request(id, 30, 120)), None).await;
+    let (_, deadline) = case.deadlines();
+    let (mut requester, started, _) = case.request();
+    let until = started + deadline;
+    let laid = format!("assignments/ada/{id}.md");
+    case.wait_for(&laid, until).await;
+    let file = case.path(&laid);
+    let held = |file: &Path| {
+        (
+            fs::read(file).unwrap(),
+            fs::metadata(file).unwrap().permissions().mode(),
+        )
+    };
+    let standing = held(&file);
+    std::os::unix::fs::symlink("assignments", case.path("trees")).expect("link the trees");
+    let conflict =
+        format!("--out lies in a directory the runtime writes beside the result of request {id}");
+    let run = format!("runs/{id}/record.json");
+    assert!(
+        !case.path("runs").exists(),
+        "runs stands ahead of the answer"
+    );
+    for out in [
+        &laid,
+        &format!("trees/ada/{id}.md"),
+        &format!("dashboard/../{run}"),
+    ] {
+        let (read, _) = case.record(id, out, until).await;
+        assert_eq!(read.code(), Some(1), "record at {out}");
+        refused(&case, &format!("{out}: {conflict}"));
+        assert_eq!(
+            held(&file),
+            standing,
+            "the instruction changed behind record at {out}"
+        );
+        assert!(
+            !case.path("runs").exists(),
+            "runs came to stand behind record at {out}"
+        );
+    }
+    assert!(case.answer(id, "ada", until).await.success());
+    let reply = requester.wait(until).await;
+    assert!(reply.success(), "request ended with {reply}");
+    let names = |dir: &str| {
+        let listed = fs::read_dir(case.path(dir)).expect("list the directory");
+        let mut names: Vec<_> = listed.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let before = names(&format!("runs/{id}"));
+    let (read, laid) = case.record(id, &run, until).await;
+    assert_eq!(
+        (read.code(), laid),
+        (Some(1), None),
+        "status; a record in runs"
+    );
+    refused(&case, &format!("{run}: {conflict}"));
+    assert_eq!(
+        names(&format!("runs/{id}")),
+        before,
+        "an entry came to stand in runs/{id}"
     );
 }
 

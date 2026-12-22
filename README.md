@@ -494,8 +494,12 @@ reaches `record`, it ends at status 1 with that size and the cap and writes noth
 meets an open task travels, answer or refusal, in that task's message, and the update goes on where
 its own commands and the transfers that task takes leave that room in the pinned stack's 4 MiB a
 message, with one query buffered for an update; `docs/DECISIONS.md` gives the measured sizes. If
-`--out` names this request's result entry, `record` exits with status 1 without writing a
-snapshot; choose a separate output file. Where `--out` ends in the result's name, or in one equal
+`--out` names this request's result entry, or lies at any depth in `assignments/` or `runs/`
+beside that result, the directories the runtime writes there, `record` exits with status 1
+without writing a snapshot; choose a separate output file. Those directories are told as
+`request` tells them: `--out`'s directory resolved, so that neither a link in it nor a `..`
+passes, its last name as given, and the names alone where the directories do not stand yet.
+Where `--out` ends in the result's name, or in one equal
 to it without regard to case, and it cannot compare the two, as where a parent of either path is
 no directory or its lookup fails, it ends at status 1 with `<out>: not compared with the result:
 <error>` and writes nothing, but for a result's directory that plainly does not stand yet: its

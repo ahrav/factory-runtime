@@ -273,7 +273,7 @@ impl Request {
                     format!("expected a name other than {name}, a directory of the runtime"),
                 ));
             }
-            if target.starts_with(&tree) {
+            if self.tree_of(&target) == Some(name) {
                 return Err(refuse(
                     "target",
                     format!("expected a path outside {}", tree.display()),
@@ -369,6 +369,19 @@ impl Request {
     /// The result's directory, in which the runtime lays its two trees.
     pub(crate) fn beside(&self) -> &Path {
         self.result.parent().unwrap_or(Path::new("/"))
+    }
+
+    /// The tree beside the result, `ASSIGNMENTS` or `RUNS`, in which the resolved `at` lies.
+    fn tree_of(&self, at: &Path) -> Option<&'static str> {
+        let tree = |name: &&str| at.starts_with(resolved(self.beside()).join(name));
+        [ASSIGNMENTS, RUNS].into_iter().find(tree)
+    }
+
+    /// Whether `out`, its directory resolved and its last name as given, lies in such a tree.
+    pub fn in_trees(&self, out: &Path) -> bool {
+        let dir = out.parent().filter(|dir| !dir.as_os_str().is_empty());
+        let at = resolved(dir.unwrap_or(Path::new("."))).join(out.file_name().unwrap_or_default());
+        self.tree_of(&at).is_some()
     }
 
     /// `runs/<id>` beside the result file groups attempts by stage.
