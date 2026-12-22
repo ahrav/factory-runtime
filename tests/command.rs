@@ -329,3 +329,17 @@ fn a_request_of_the_allocation_s_id_is_refused_by_id() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("field `id`"), "{stderr}");
 }
+
+/// `answer --request` with the allocation's id ends at 1 in the request reader's words on the rule
+/// of an `id`, ahead of any connection. Rejects an `answer` that hands the id to the engine, which
+/// writes its signal to the allocation's history and ends at 0, and one that ends above 0 for want
+/// of a server alone.
+#[test]
+fn an_answer_to_the_allocation_s_id_is_refused_by_id() {
+    let id = factory_runtime::workflow::ALLOCATION_ID;
+    let output = run(&["answer", "--request", id, "--as", "ada"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let words = r#"field `id`: expected ASCII letters, digits, - and _ alone, found "factory-runtime.allocation""#;
+    assert!(stderr.contains(words), "{stderr}");
+}

@@ -248,7 +248,8 @@ pub fn rfc3339(at: SystemTime) -> String {
     )
 }
 
-pub(crate) fn check_id(field: &str, value: &str) -> Result<(), FormatError> {
+/// The rule of an `id`: ASCII letters, digits, `-` and `_`, one at least; refused by `field`.
+pub fn check_id(field: &str, value: &str) -> Result<(), FormatError> {
     if !value.is_empty()
         && value
             .chars()

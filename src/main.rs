@@ -14,7 +14,7 @@ use factory_runtime::allocation::Limits;
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::update::{
-    modes, read_text, FormatError, Holders, Outcome, Request, UpdateResult,
+    check_id, modes, read_text, FormatError, Holders, Outcome, Request, UpdateResult,
 };
 use factory_runtime::workflow::{
     self, Activities, Allocation, Change, DashboardUpdate, Standing, Transfer, Transferred,
@@ -262,6 +262,7 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
 /// the update of the request `id`. The server's taking it completes nothing: the record judges
 /// it, and the result's `answered_by` names whose answer counted.
 async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode, String> {
+    check_id("id", id).map_err(|e| format!("--request: {e}"))?;
     let client = connect().await?;
     workflow::answer(&client, id, name.to_owned(), authority)
         .await
@@ -277,6 +278,7 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
 /// and at 3 where no outcome came: no connection, none in `TRANSFER_TIMEOUT`, or another error.
 /// Status 0 says nothing of the target.
 async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
+    check_id("id", id).map_err(|e| format!("--request: {e}"))?;
     let target = Target::from_env().map_err(|e| e.to_string())?;
     let input = Transfer {
         to: to.to_owned(),
@@ -325,6 +327,7 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
 /// Where the record carries no request that reads, or `Request::is_result` tells `out` as that
 /// request's result, which the reply lays once, it ends at status 1 ahead of any staging.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
+    check_id("id", id).map_err(|e| format!("--request: {e}"))?;
     let name = out.file_name().ok_or("the --out path names no file")?;
     let client = connect().await?;
     let handle = client.get_workflow_handle::<DashboardUpdate>(id);
