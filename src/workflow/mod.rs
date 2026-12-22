@@ -262,12 +262,7 @@ pub async fn answer(
 
 /// `value` as one JSON payload, the form in which the commands send a signal.
 fn json(value: &serde_json::Value) -> RawValue {
-    let payload = Payload {
-        metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
-        data: value.to_string().into_bytes(),
-        ..Default::default()
-    };
-    RawValue::new(vec![payload])
+    RawValue::new(vec![json_payload(value.to_string().into_bytes())])
 }
 
 /// The data of `input` where it is one JSON payload; a handler of a signal reads no other form.
@@ -275,8 +270,7 @@ fn json_data(input: &RawValue) -> Option<Vec<u8>> {
     let [payload] = input.payloads.as_slice() else {
         return None;
     };
-    let encoding = payload.metadata.get("encoding").map(Vec::as_slice);
-    (encoding == Some(b"json/plain".as_slice())).then(|| payload.data.clone())
+    json_of(payload).map(<[u8]>::to_vec)
 }
 
 /// A working value: how long one attempt of an activity may run. `Activities::install`,
