@@ -42,10 +42,12 @@ use temporalio_client::{
 use temporalio_common::error::IncomingError;
 use temporalio_common::protos::temporal::api::common::v1::WorkflowExecution;
 use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
+use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
 use temporalio_common::protos::temporal::api::workflowservice::v1::{
     DescribeNamespaceRequest, DescribeWorkflowExecutionResponse, GetWorkflowExecutionHistoryRequest,
 };
 use temporalio_common::worker::WorkerDeploymentOptions;
+use temporalio_common::ActivityDefinition;
 use temporalio_sdk::runtime::worker_tuner::{FixedSizeSlotSupplier, TunerHolder};
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 use tokio::signal::unix::{signal, Signal, SignalKind};
@@ -126,8 +128,9 @@ umask its thread reports, fails the operation ahead of the entry.
 request: waits for the update's end up to the request's deadline and 12 seconds more and prints
 its outcome with the result's path: it ends at 0 where the result reads completed, at 1 where it
 reads failed, and at 3, no outcome of this run, where it started nothing, its start got no
-answer, its end was not seen inside its wait or the server gave no word of it to the wait, or
-the update ended with no result of its own; the update goes on behind it. A later request of the
+answer, its end was not seen inside its wait or the server gave no word of it to the wait, save
+beside its own result once the engine holds its reply as completed, or the update ended with no
+result of its own or with no reply; the update goes on behind it. A later request of the
 same file starts nothing and says how the update stands. A request on a result's path that
 another update holds, or under a hold that an ended update left, starts nothing and names the
 holder or the hold's file to remove, and one whose id's instruction stands beside the result
@@ -566,10 +569,13 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
     );
     let end = handle.get_result(WorkflowGetResultOptions::default());
     let end = tokio::time::timeout_at(limit, end).await.ok();
-    report(&request, end.map(|end| end.map(|_| ())), wait)
+    let history = handle.fetch_history(Default::default());
+    let replied = replied(REPLY_MARGIN, history.into_events());
+    report(&request, end.map(|end| end.map(|_| ())), wait, replied).await
 }
 
-/// A working value: how long `request` waits for the update's end behind the request's deadline.
+/// A working value: how long `request` waits for the update's end behind the request's deadline,
+/// and at the most for its one read of the update's history behind that wait.
 const REPLY_MARGIN: Duration = Duration::from_secs(12);
 
 /// RPC codes outside `refused` leave the start outcome unknown: a transport or server fault can
@@ -605,54 +611,80 @@ const NO_OUTCOME: u8 = 3;
 /// What `request` says of the update of `request` at the end of its wait of `wait`, from what
 /// stands at the result's path and the server's word, with none of the server's words: `end` is
 /// `None` where the wait reached its limit, and an error that is no end of the update is a
-/// failure to observe it. Behind an end, the result of the request's own id gives the line and
-/// the status, 0 where it reads `completed` and 1 where it reads `failed`, behind which it names
-/// on its standard error where the failed stage's files stand; with no such result it says what
-/// stands there as its error, which ends it at `NO_OUTCOME`, and behind an end with no reply how
-/// the update ended, by [`unreplied`]. Where the wait saw no end by its
-/// limit, or the server gave no answer to the wait, it ends at `NO_OUTCOME`, says where the
-/// result stands or will stand, and starts nothing again.
-fn report(
+/// failure to observe it. Behind the update's reply, the result of the request's own id gives the
+/// line and the status, 0 where it reads `completed` and 1 where it reads `failed`, behind which
+/// it names on its standard error where the failed stage's files stand; with no such result it
+/// says what stands there as its error, which ends it at `NO_OUTCOME`. Behind an end with no reply
+/// it takes no result, and says how the update ended, by [`unreplied`]. Where the wait saw no end
+/// by its limit, or the server gave no answer to the wait, a result of the id can be that of
+/// another namespace's update of the same file, so where one stands it asks `replied` once: a
+/// reply completes only where the path holds its own result, which then gives the lines, one more
+/// on the unseen end, and the status. Else it ends at `NO_OUTCOME` and starts nothing again.
+async fn report(
     request: &Request,
     end: Option<Result<(), WorkflowGetResultError>>,
     wait: Duration,
+    replied: impl Future<Output = bool>,
 ) -> Result<ExitCode, String> {
-    let id = request.id();
+    let (id, path, seconds) = (request.id(), request.result().display(), wait.as_secs());
+    let record =
+        format!("`factory-runtime record --request {id} --out <file>` shows how it stands");
+    let standing = standing_of(request);
+    let own = matches!(standing, Standing::Own(_));
+    let unseen = end
+        .as_ref()
+        .is_none_or(|end| matches!(end, Err(e) if !e.is_workflow_outcome()));
+    let replied = own && unseen && replied.await;
+    let stands = match own {
+        true => format!(
+            "a result of this id stands at {path}, and no completed reply of this update was read \
+             at the engine, so it is not taken as this run's"
+        ),
+        false => standing.open(request),
+    };
     match end {
-        None => {
-            let seconds = wait.as_secs();
-            let stands = standing_of(request).open(request);
+        None if !replied => {
+            let next = if own {
+                format!("; {record}")
+            } else {
+                String::new()
+            };
             say(
                 io::stdout(),
                 &format!(
                     "request {id}: started, and it may still be running: its end was not seen \
-                     inside its wait of {seconds} seconds; {stands}"
+                     inside its wait of {seconds} seconds; {stands}{next}"
                 ),
             );
             Ok(ExitCode::from(NO_OUTCOME))
         }
-        Some(Err(e)) if !e.is_workflow_outcome() => {
+        Some(Err(_)) if unseen && !replied => {
             say(
                 io::stdout(),
                 &format!(
                     "request {id}: started, and it may still be running: the wait for its end got \
-                     no word of it from the server; `factory-runtime record --request {id} --out \
-                     <file>` shows how it stands, and {}",
-                    standing_of(request).open(request)
+                     no word of it from the server; {record}, and {stands}"
                 ),
             );
             Ok(ExitCode::from(NO_OUTCOME))
         }
-        Some(ended) => {
-            let standing = standing_of(request);
-            let line = format!("request {id}: {}", standing.ended(request));
+        ended => {
+            let taken = replied || matches!(ended, Some(Ok(())));
+            let line = match own && !taken {
+                true => {
+                    format!("ended, and the result of this id at {path} is not taken as this run's")
+                }
+                false => standing.ended(request),
+            };
+            let line = format!("request {id}: {line}");
             let (code, failed) = match standing {
-                Standing::Own(result) => match result.outcome {
+                Standing::Own(result) if taken => match result.outcome {
                     Outcome::Completed => (ExitCode::SUCCESS, None),
                     Outcome::Failed(stage) => (ExitCode::FAILURE, Some((stage, result.effect))),
                 },
                 _ => {
-                    let unreplied = ended.err().and_then(|end| unreplied(id, &end));
+                    let end = ended.and_then(Result::err);
+                    let unreplied = end.and_then(|end| unreplied(id, &end));
                     return Err(line + &unreplied.unwrap_or_default());
                 }
             };
@@ -663,9 +695,45 @@ fn report(
                     &format!("factory-runtime: {}", reasons(request, stage, effect)),
                 );
             }
+            if replied {
+                let unseen = match ended {
+                    None => {
+                        format!("had not closed the update inside the wait of {seconds} seconds")
+                    }
+                    _ => "gave the wait for the update's end no word of it".to_owned(),
+                };
+                let why = "its reply has completed there, so the status is its result's";
+                let line = format!("request {id}: the engine {unseen}; {why}, and {record}");
+                say(io::stderr(), &format!("factory-runtime: {line}"));
+            }
             Ok(code)
         }
     }
+}
+
+/// Whether the history that `read` gives inside `bound` holds the update's reply as completed. A
+/// read that fails, or gives no word by then, tells of none.
+async fn replied(
+    bound: Duration,
+    read: impl Future<Output = Result<Vec<HistoryEvent>, WorkflowInteractionError>>,
+) -> bool {
+    let read = tokio::time::timeout(bound, read).await;
+    matches!(read, Ok(Ok(events)) if reply_completed(&events))
+}
+
+/// Whether `events`, a history, hold an end as completed whose schedule names the reply's activity.
+fn reply_completed(events: &[HistoryEvent]) -> bool {
+    let reply = ActivityDefinition::name(&Activities::reply);
+    let named = |event: &&HistoryEvent| {
+        matches!(&event.attributes, Some(Attributes::ActivityTaskScheduledEventAttributes(of))
+            if of.activity_type.as_ref().is_some_and(|kind| kind.name == reply))
+    };
+    events.iter().filter(named).any(|scheduled| {
+        events.iter().any(|event| {
+            matches!(&event.attributes, Some(Attributes::ActivityTaskCompletedEventAttributes(of))
+                if of.scheduled_event_id == scheduled.event_id)
+        })
+    })
 }
 
 /// What the line of `request` says behind an update that the engine ended with no reply, by
@@ -2314,12 +2382,25 @@ mod tests {
         }
     }
 
+    /// [`super::report`] where the engine gives no completed reply.
+    fn report(
+        request: &Request,
+        end: Option<Result<(), WorkflowGetResultError>>,
+        wait: Duration,
+    ) -> Result<ExitCode, String> {
+        futures::executor::block_on(super::report(request, end, wait, async { false }))
+    }
+
     /// `request` tells an end of the update from a failure to observe it. Behind an end it reads
     /// the result's path: no result there, or another request's result with its id, ends it at 3
-    /// by `failed`, its own result at 0 or 1 by the outcome. Behind a transport error of the wait,
-    /// and at the wait's limit, it ends at 3, the outcome not known, whatever stands at the path.
+    /// by `failed`, its own result behind its reply at 0 or 1 by the outcome, and any result
+    /// behind a failed end at 3. Behind a transport error of the wait, and at the wait's limit, it
+    /// ends at 3, the outcome not known, whatever stands at the path, but for its own result once
+    /// the engine gives its reply as completed (issue 219), which it asks for beside such a
+    /// result alone.
     /// Rejects a `request` that reads the server's silence as an end with no reply, which an
-    /// outside reader's run showed while the update went on to complete (issue 33's row C31).
+    /// outside reader's run showed while the update went on to complete (issue 33's row C31), one
+    /// that takes another update's result of its id, and a read where no result stands.
     #[test]
     fn request_tells_an_end_of_the_update_from_no_answer_to_its_wait() {
         let dir =
@@ -2348,9 +2429,13 @@ mod tests {
             let reset = tonic::Status::unavailable("the connection was reset");
             Some(Err(WorkflowGetResultError::Rpc(reset)))
         };
+        let asked = |end, replied: Option<bool>| {
+            let replied = async move { replied.expect("the history is not read here") };
+            futures::executor::block_on(super::report(&request, end, wait, replied))
+        };
         let nothing = report(&request, ended(), wait).expect_err("no result");
-        let unobserved = report(&request, silent(), wait);
-        let limit = report(&request, None, wait);
+        let unobserved = asked(silent(), None);
+        let limit = asked(None, None);
         let result = |id: &str, outcome: &str| {
             let failed = match outcome {
                 "failed" => r#", "failed_stage": "assignment""#,
@@ -2365,12 +2450,15 @@ mod tests {
         let other = report(&request, ended(), wait).expect_err("another's result");
         let other_unobserved = report(&request, silent(), wait);
         result("update-7", "completed");
-        let completed = report(&request, Some(Ok(())), wait);
-        // An update whose workflow failed behind a completed result of its own id, as where the
-        // reply ended at once at such a result that stood there, ends at 0 by the result.
-        let failed_workflow = report(&request, ended(), wait);
+        let completed = asked(Some(Ok(())), None);
+        // An update whose workflow failed beside a completed result of its own id, as where the
+        // reply ended at once at another update's result there, takes none.
+        let failed_workflow = asked(ended(), None).expect_err("a failed end");
+        let untaken = [asked(silent(), Some(false)), asked(None, Some(false))];
+        let replied = [asked(silent(), Some(true)), asked(None, Some(true))];
         result("update-7", "failed");
-        let failed = report(&request, ended(), wait);
+        let failed = asked(Some(Ok(())), None);
+        let replied_failed = asked(None, Some(true));
         // `report` classifies `result.json` by its directory entry type even when the symlink
         // points to the request's own completed result.
         result("update-7", "completed");
@@ -2409,6 +2497,12 @@ mod tests {
              result need not stand there, and `factory-runtime record --request update-7 --out \
              <file>` shows what the update did";
         assert!(nothing.ends_with(told), "{nothing}");
+        let ended = format!(
+            "request update-7: ended, and the result of this id at {} is not taken as this run's\
+             {told}",
+            dir.join("result.json").display()
+        );
+        assert_eq!(failed_workflow, ended);
         assert!(
             other.contains("is the result of request update-8"),
             "{other}"
@@ -2418,19 +2512,63 @@ mod tests {
             limit,
             other_unobserved,
             completed,
-            failed_workflow,
             failed,
+            replied_failed,
         ];
-        let three = ExitCode::from(3);
-        let expected = [
-            three,
-            three,
-            three,
-            ExitCode::SUCCESS,
-            ExitCode::SUCCESS,
-            ExitCode::FAILURE,
-        ];
+        let (zero, one, three) = (ExitCode::SUCCESS, ExitCode::FAILURE, ExitCode::from(3));
+        let expected = [three, three, three, zero, one, one];
         assert_eq!(codes.map(Result::unwrap), expected);
+        assert_eq!(untaken.map(Result::unwrap), [three, three]);
+        assert_eq!(replied.map(Result::unwrap), [zero, zero]);
+    }
+
+    /// The one read of the update's history, over events written by hand: the reply's activity
+    /// counts as completed by its own name, at the schedule that the end names. Behind a history
+    /// whose last completed activity is another, a reply scheduled and not completed, a read that
+    /// fails and one with no word inside its bound, a made 50 milliseconds, it does not count.
+    /// Rejects a reply found by its place in the list, a completed activity of any name, a schedule
+    /// read as an end, and a read that holds `request` past its bound or fails it.
+    #[tokio::test]
+    async fn a_reply_counts_as_completed_by_its_own_end_in_the_history_alone() {
+        use temporalio_common::protos::temporal::api::common::v1::ActivityType;
+        use temporalio_common::protos::temporal::api::history::v1::{
+            ActivityTaskCompletedEventAttributes, ActivityTaskScheduledEventAttributes,
+        };
+        let event = |event_id, attributes| HistoryEvent {
+            event_id,
+            attributes: Some(attributes),
+            ..Default::default()
+        };
+        let scheduled = |id, name: &str| {
+            let of = ActivityTaskScheduledEventAttributes {
+                activity_type: Some(ActivityType { name: name.into() }),
+                ..Default::default()
+            };
+            event(id, Attributes::ActivityTaskScheduledEventAttributes(of))
+        };
+        let completed = |id, scheduled_event_id| {
+            let of = ActivityTaskCompletedEventAttributes {
+                scheduled_event_id,
+                ..Default::default()
+            };
+            event(id, Attributes::ActivityTaskCompletedEventAttributes(of))
+        };
+        let reply = ActivityDefinition::name(&Activities::reply);
+        let verify = ActivityDefinition::name(&Activities::verify);
+        let both = [scheduled(5, verify), scheduled(6, reply)];
+        let read = |end: Option<HistoryEvent>| {
+            let events = both.iter().cloned().chain(end).collect::<Vec<_>>();
+            replied(Duration::from_secs(5), async { Ok(events) })
+        };
+        assert!(read(Some(completed(9, 6))).await);
+        assert!(!read(Some(completed(9, 5))).await, "another's end");
+        assert!(!read(None).await, "a reply that is still tried");
+        let refused = tonic::Status::unavailable("the connection was reset");
+        let fails = async { Err(WorkflowInteractionError::Rpc(refused)) };
+        assert!(!replied(Duration::from_secs(5), fails).await, "no read");
+        let silent = replied(Duration::from_millis(50), std::future::pending());
+        let silent = tokio::time::timeout(Duration::from_secs(5), silent).await;
+        assert_eq!(silent.ok(), Some(false), "no word");
     }
 
     /// Behind an update that ended with no result, `request` names the request whose hold stands

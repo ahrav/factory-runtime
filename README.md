@@ -226,9 +226,17 @@ another reads the target and verifies it, and
 at status 1 where it reads `failed` with the failed stage; a failed result says what
 the target holds in its `effect` alone, which a failed application or verification states,
 below. It ends at status 3, no outcome of its run, where the update ended with no result of its
-own at that path, and then it says what stands there, where it saw no end of it inside its wait
-or the server gave no answer to the wait, and then it says where the result stands or will
-stand, and where it started no update or its start got no answer. The same
+own at that path or the engine ended it with no reply, whatever result stands there, and then it
+says what stands there; where it saw no end of it inside its wait or the server gave no answer to
+the wait, and then it says where the result will stand; and where it started no update or its
+start got no answer. Where a result of its `id` stands at the path
+when that wait ends with no end seen, `request` reads its own update's history at the engine once,
+for 12 seconds at the most: once the reply has completed there, the result is this run's, and
+`request` ends at its status, 0 or 1, and says on standard error that the engine had not closed
+the update inside the wait; else it ends at status 3 and does not take the result as this run's,
+since the same file started in another namespace writes at the same path. An update that is
+terminated behind its result and behind that wait was reported by its result's status, so a script
+that must know the engine's own end reads it at the engine. The same
 file asks again: a later `request` of it starts nothing, ends at status 3, and says whether the
 update of its id is open or how it ended, behind a failed assignment or an `effect` of `absent`
 also what a further update of the change takes once this one has ended, a new `id` among it,

@@ -67,8 +67,9 @@ umask its thread reports, fails the operation ahead of the entry.
 request: waits for the update's end up to the request's deadline and 12 seconds more and prints
 its outcome with the result's path: it ends at 0 where the result reads completed, at 1 where it
 reads failed, and at 3, no outcome of this run, where it started nothing, its start got no
-answer, its end was not seen inside its wait or the server gave no word of it to the wait, or
-the update ended with no result of its own; the update goes on behind it. A later request of the
+answer, its end was not seen inside its wait or the server gave no word of it to the wait, save
+beside its own result once the engine holds its reply as completed, or the update ended with no
+result of its own or with no reply; the update goes on behind it. A later request of the
 same file starts nothing and says how the update stands. A request on a result's path that
 another update holds, or under a hold that an ended update left, starts nothing and names the
 holder or the hold's file to remove, and one whose id's instruction stands beside the result

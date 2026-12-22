@@ -113,7 +113,7 @@ fn recorded_worker(root: &Path, out: &Path, namespace: &str) -> Process {
 }
 
 /// The recorder's one child, the worker, by its process id and its start time.
-fn worker(recorder: &Process) -> (i32, u64) {
+pub(super) fn worker(recorder: &Process) -> (i32, u64) {
     let id = recorder.child.id();
     let children = fs::read_to_string(format!("/proc/{id}/task/{id}/children"));
     let children = children.expect("read the recorder's children");
