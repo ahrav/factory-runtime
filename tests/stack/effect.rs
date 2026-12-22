@@ -388,64 +388,57 @@ async fn an_application_past_the_heartbeat_timeout_completes_while_it_heartbeats
     assert_eq!(entries(&closed), ran, "{closed}");
 }
 
-/// A made applier for a target that marks no line: where the file `lands` stands it appends the
-/// change with no request's id, and it ends each application at status 1 with no evidence.
-const UNMARKED_APPLIER: &str = "#!/bin/sh
-set -eu
-field() { sed -n \"s/^- $1: //p\" \"$2\"; }
-[ ! -e lands ] || printf -- '- %s\\n' \"$(field change \"$1\")\" \\
-    >>\"$(field target \"$1\")/dashboard.md\"
-exit 1
-";
+/// A made applier that marks nothing: each application appends `line` to the dashboard, where it
+/// holds one, with no request's id, and ends at status 1 with no evidence.
+fn unmarked_applier(line: &str) -> String {
+    let write = match line {
+        "" => String::new(),
+        line => format!("echo '{line}' >>dashboard/dashboard.md\n"),
+    };
+    format!("#!/bin/sh\n{write}exit 1\n")
+}
 
-/// A verifier made for that target, which keeps its instruction: it passes with
-/// `- found: present` where one line is the change, and for every other reading, one that finds
-/// the change nowhere among them, it states no finding and ends at status 1.
+/// A verifier made for that applier's target, which keeps its instruction: it passes with
+/// `- found: present` where one line is the change as it knows it, and for every other count it
+/// states no finding and ends at status 1. A failed look ends it with no evidence.
 const UNMARKED_VERIFIER: &str = "#!/bin/sh
 set -eu
 field() { sed -n \"s/^- $1: //p\" \"$2\"; }
-count=$(grep -cxF -- \"- $(field change \"$1\")\" \"$(field target \"$1\")/dashboard.md\" || :)
-printf '# Verification\\n\\n%s lines are the change; none names its request.\\n' \"$count\" >\"$2\"
+dashboard=$(field target \"$1\")/dashboard.md
+count=$(grep -cxF -- \"- $(field change \"$1\")\" \"$dashboard\" || [ $? = 1 ])
+printf '# Verification\\n\\nLines that are the change: %s\\n' \"$count\" >\"$2\"
 [ \"$count\" = 1 ] || exit 1
 printf '\\n- found: present\\n' >>\"$2\"
 ";
 
-/// A target whose lines name no request (issue 133), behind an application that failed. Where
-/// its verifier cannot find the change, three reads state no finding, no second application
-/// starts on their word, and the update fails at `application` with `effect` `unread` and no
-/// evidence. Where the failed application's change landed, the first read finds it and the
-/// update completes on that one application. Rejects a verifier that takes the lack of a line
-/// with the example's mark for `absent`, as the instruction once asked: a second application
-/// starts, over a target that can hold the change.
+/// A target whose applier marks no line (issue 133), behind an application that failed. Where
+/// the change landed in a form that the verifier does not know, three reads state no finding, no
+/// second application starts on their word, and the update fails at `application` with `effect`
+/// `unread` and no evidence. Where it landed as the verifier knows it, or an equal line stood
+/// ahead of the request, the first read finds it once and completes the update on that one
+/// application. Each read is handed the words on a target that marks nothing. Rejects the
+/// instruction without them, and a verifier that takes the lack of a line that it knows for
+/// `absent`: a second application starts, and the target holds the change again.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
-async fn a_target_that_marks_no_line_is_never_stated_absent_and_starts_no_second_application() {
-    let unread = entry("verify", "failed", "");
-    for (id, lands, actions) in [
-        (
-            "unmarked-unread",
-            false,
-            vec![
-                entry("apply", "failed", ""),
-                unread.clone(),
-                unread.clone(),
-                unread,
-            ],
-        ),
-        (
-            "unmarked-present",
-            true,
-            vec![
-                entry("apply", "failed", "present"),
-                entry("verify", "completed", "present"),
-            ],
-        ),
+async fn reads_with_no_finding_over_a_target_that_marks_no_line_start_no_second_application() {
+    let (known, other) = (format!("- {CHANGE}"), format!("* {CHANGE}"));
+    for (id, stood, lands, found) in [
+        ("unmarked-unread", "", other.as_str(), false),
+        ("unmarked-present", "", known.as_str(), true),
+        ("unmarked-stood", known.as_str(), "", true),
     ] {
-        let case = Case::new(Some(&request(id, 20, 60)), Some(UNMARKED_APPLIER)).await;
+        let case = Case::new(Some(&request(id, 20, 60)), Some(&unmarked_applier(lands))).await;
         case.dir.write("verify.sh", UNMARKED_VERIFIER);
-        if lands {
-            case.dir.write("lands", "");
-        }
+        let line = |text: &str| {
+            if text.is_empty() {
+                String::new()
+            } else {
+                format!("{text}\n")
+            }
+        };
+        let laid = format!("{DASHBOARD}{}", line(stood));
+        case.dir.write("dashboard/dashboard.md", &laid);
         let (_, deadline) = case.deadlines();
         let (mut request, started, _) = case.request();
         let until = started + deadline;
@@ -454,19 +447,39 @@ async fn a_target_that_marks_no_line_is_never_stated_absent_and_starts_no_second
         assert!(case.answer(id, "ada", until).await.success());
         let status = request.wait(until).await;
 
-        let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
-        assert_eq!(entries(&closed), actions, "{closed}");
-        assert_eq!(status.success(), lands, "request ended with {status}");
-        let result = case.result(id);
-        let (outcome, effect, line) = if lands {
-            (Outcome::Completed, None, format!("- {CHANGE}\n"))
+        let evidence = |n: usize| case.path(&format!("runs/{id}/verify/attempt-{n}/evidence.md"));
+        let (reads, stated, outcome, effect, named) = if found {
+            let read = entry("verify", "completed", "present");
+            (
+                vec![read],
+                "present",
+                Outcome::Completed,
+                None,
+                Some(evidence(1)),
+            )
         } else {
             let failed = Outcome::Failed(Stage::Application);
-            (failed, Some(Effect::Unread), String::new())
+            let reads = vec![entry("verify", "failed", ""); 3];
+            (reads, "", failed, Some(Effect::Unread), None)
         };
+        let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
+        let actions = [vec![entry("apply", "failed", stated)], reads.clone()].concat();
+        assert_eq!(entries(&closed), actions, "{closed}");
+        assert_eq!(status.success(), found, "request ended with {status}");
+        let result = case.result(id);
         assert_eq!((result.outcome, result.effect), (outcome, effect));
-        assert_eq!(result.evidence.is_some(), lands, "{:?}", result.evidence);
-        assert_eq!(case.dashboard(), format!("{DASHBOARD}{line}"));
+        assert_eq!(result.evidence, named);
+        assert_eq!(case.dashboard(), format!("{laid}{}", line(lands)));
+        for n in 1..=reads.len() {
+            let read = fs::read_to_string(evidence(n)).expect("the read's evidence");
+            let count = format!("the change: {}\n", u8::from(found));
+            assert!(read.contains(&count), "{read}");
+            assert_eq!(read.contains("- found: "), found, "{read}");
+            let handed = evidence(n).with_file_name("instruction.md");
+            let handed = fs::read_to_string(handed).expect("the read's instruction");
+            let words = "marks nothing that your read can find, state no finding and end above";
+            assert!(handed.contains(words), "{handed}");
+        }
     }
 }
 

@@ -1219,7 +1219,7 @@ The cases of the uncertain effect:
 - the request's deadline over an applier that writes behind it;
 - an application that runs past the heartbeat timeout;
 - a failed application over a target that marks no line, whose reads state no finding or find the
-  change;
+  change once;
 - a transfer taken while the verifier runs.
 
 The cases of the address:

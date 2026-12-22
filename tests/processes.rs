@@ -283,11 +283,8 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
     for item in [
         "`- revision: `",
         "`- found: present`",
-        "`- found: absent`",
         "passes with `present`",
         "fails with `absent`",
-        "a complete read of the target finds the change of this request nowhere",
-        "a read that would show a change which an applier of this request handed to the target",
         "a side of the target that can lag behind an applier's write",
         "for every other reading state no finding",
         "no later line takes its place",
@@ -300,8 +297,8 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
 /// The verifier's instruction asks for no kind of target and no mark that every target leaves
 /// (issue 133): it holds the two ruled sentences whole and ends with its list, and it says
 /// "dashboard" nowhere. The other three instructions are, byte for byte, what `c50101ca`
-/// rendered for the same request, copied from its output: a duty is resumed from the files an
-/// earlier run left, counted by their exact bytes. Rejects the text at that commit, under which
+/// rendered for the same request, copied from its output, since this change is the verifier's
+/// alone. Rejects the text at that commit, under which
 /// a complete read of a target that marks no line states the change absent, an item added to the
 /// verifier's list, and the word "dashboard" taken out of the assignment or the applier's
 /// instruction with the verifier's.
