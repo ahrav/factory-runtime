@@ -2102,10 +2102,12 @@ fn a_proc_of_another_namespace_or_with_no_nspid_row_ends_the_command_ahead_of_it
 }
 
 /// The head of the next two cases: a stop's wait of 1 s, and a process that leads a group of its
-/// own with a second member and is no child of the shell, whose id stands in `other`.
+/// own with a second member and is no child of the shell, whose id stands in `other`. Its parent
+/// is a child of the shell that waits for it, so an ended leader leaves its id on every host, also
+/// on one whose first process reaps no adopted child.
 const OTHER: &str = r#"
 STOP_WAIT_SECONDS=1
-(setsid sh -c 'echo $$ >other; sleep 600 & exec sleep 600' >/dev/null 2>&1 &)
+(setsid sh -c 'echo $$ >other; sleep 600 & exec sleep 600' & wait) >/dev/null 2>&1 &
 until [ -s other ] && read -r other <other && kill -0 -- "-$other" 2>/dev/null; do sleep 0.05; done
 "#;
 
