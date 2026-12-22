@@ -105,8 +105,7 @@ Its first `test` is the tag's, of "Behind the landing", step 2, which says how a
 otherwise is set. It prints each row that `main` as fetched reads `withdrawn` and that the head's
 table does not hold byte for byte, as where a merge brought the row back to `current`, and ends at
 status 0 only where it compared the two and there is none. Where it prints one, the change takes
-`main` in with that row as `main` holds it and the command runs again, as it does where `main` moved
-ahead of the landing.
+`main` in with that row as `main` holds it and the command runs again, as where `main` moved since.
 
 **A withdrawal's day.** The table types no day. The check prints the table's landing, the commit
 on `main`'s first-parent line that last changed the table, with its committer's date: a row that
@@ -165,7 +164,10 @@ is no word of the project.
 
 - The package's version, in `Cargo.toml`, names a release: `<version>`, such as `0.1.0`, the tag
   `v<version>` and the notes `release/notes/v<version>.md`. It is also the build id that a worker
-  registers, so each release changes that id.
+  registers, so each release changes that id: the version alone, or `<version>+<commit>` where the
+  build's environment held the commit in `FACTORY_RUNTIME_COMMIT`. The program reads that variable
+  at compile time, and no build calls Git: whoever builds sets it. `factory-runtime --version` and
+  the worker's line at its start name the same.
 - The contract's version names what the request and result files hold: their `version`, 0,
   which `docs/contract/v0.md` states.
 
@@ -279,6 +281,7 @@ tag and no release.
 
        git clone https://github.com/ahrav/factory-runtime <dir> && cd <dir> &&
            git checkout --detach <commit> && export CARGO_TARGET_DIR="$(mktemp -d)" &&
+           export FACTORY_RUNTIME_COMMIT="$(git rev-parse --verify HEAD)" &&
            export RUSTFLAGS="--remap-path-prefix=$PWD=/factory-runtime --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$CARGO_TARGET_DIR=/factory-runtime/target" &&
            export CFLAGS="-ffile-prefix-map=$PWD=/factory-runtime -ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}=/cargo -ffile-prefix-map=$CARGO_TARGET_DIR=/factory-runtime/target" &&
            cargo build --locked && ./check.sh &&
@@ -288,6 +291,11 @@ tag and no release.
    The line needs `objcopy` of GNU binutils, and a path of the clone, of the cargo home and of the
    target directory with no white space, since Cargo splits `RUSTFLAGS` and the C build splits
    `CFLAGS` at it.
+
+   The variable `FACTORY_RUNTIME_COMMIT` gives the build the release's commit, by its full id, so
+   the release's sum is of a build that names it: `cargo build` and the builds of `./check.sh` in
+   the same target directory read the one value, and a build with another value or with none has
+   another sum.
 
    The binary holds the paths of its tree, of the cargo home and of the target directory, and
    `mktemp -d` names the third anew at every run: `RUSTFLAGS` maps the three to fixed names for
