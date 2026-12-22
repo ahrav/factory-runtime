@@ -58,7 +58,7 @@ impl World {
         world.pin = world.land(("Ada Author", "2026-12-01T23:30:05-05:00"));
         world.git(ANYONE, &["tag", "-a", "v0.1.0", "-m", "v0.1.0"]);
         world.git(ANYONE, &["checkout", "-q", "-b", "record"]);
-        world.record(&world.pin);
+        world.record("local checks", &world.pin);
         world.write("release/evidence/v0.1.0/checks.md", "A record.\n");
         world.land(("Bea Branch", "2026-12-02T08:00:00Z"));
         world.git(ANYONE, &["checkout", "-q", "main"]);
@@ -113,9 +113,9 @@ impl World {
         self.land(by)
     }
 
-    /// Writes the table of records, whose one row names a run of local checks at `commit`.
-    fn record(&self, commit: &str) {
-        let row = format!("local checks\t0.1.0\t{commit}\tLinux aarch64\tchecks.md");
+    /// Each new world creates `checks.md` as the record for `local checks`.
+    fn record(&self, kind: &str, commit: &str) {
+        let row = format!("{kind}\t0.1.0\t{commit}\tLinux aarch64\tchecks.md");
         let text = format!("{RECORDS}\n{row}\n");
         self.write("release/evidence/v0.1.0/records.tsv", &text);
     }
@@ -243,7 +243,7 @@ fn a_withdrawn_release_or_record_reads_withdrawn() {
 #[test]
 fn what_does_not_stand_reads_missing() {
     type Plant = fn(&World);
-    let cases: [(&str, &[&str], Plant); 12] = [
+    let cases: [(&str, &[&str], Plant); 13] = [
         ("no table", &[], |world| {
             let table = world.dir.path().join("release/status.tsv");
             fs::remove_file(table).expect("the table is removed");
@@ -277,13 +277,17 @@ fn what_does_not_stand_reads_missing() {
             world.table(&[world.release("current", "-"), row], ANYONE);
         }),
         ("a kind with no record", &["rollback"], |_| {}),
+        ("another kind's record", &["recovery"], |world| {
+            world.record("recovery", &world.pin);
+            world.land(ANYONE);
+        }),
         ("a record's file", &["local checks"], |world| {
             let record = world.dir.path().join("release/evidence/v0.1.0/checks.md");
             fs::remove_file(record).expect("the record is removed");
             world.land(ANYONE);
         }),
         ("a commit the clone lacks", &["local checks"], |world| {
-            world.record(&"c".repeat(40));
+            world.record("local checks", &"c".repeat(40));
             world.land(ANYONE);
         }),
         ("a tag that is not annotated", &[], |world| {
@@ -325,7 +329,7 @@ fn what_differs_from_the_readers_pin_reads_mismatched() {
             &[],
             &["local checks"],
             |world, view| {
-                world.record(view);
+                world.record("local checks", view);
                 world.land(ANYONE);
             },
         ),

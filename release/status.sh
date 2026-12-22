@@ -48,6 +48,14 @@ NAMES='version	commit	subject	state	issues'
 TAB='	'
 NEWLINE='
 '
+# A row can establish evidence for its kind only if it names that kind's record.
+KINDS='
+local checks=checks.md
+recovery=recovery.md
+rollback=rollback.md
+budgets=budgets.md
+rollback rehearsal=rehearsal.md
+'
 faults=''
 fault() { # <word> <what was read>
     printf '%s\n' "fault: $1: $2"
@@ -147,6 +155,13 @@ for kind in "$@"; do
     IFS=$TAB read -r skip skip made_at made_on file <<ROW
 $found
 ROW
+    case $KINDS in
+    *"$NEWLINE$kind=$file$NEWLINE"*) ;;
+    *)
+        fault missing "the row of $kind of v$version names $file, which is not that kind's record"
+        continue
+        ;;
+    esac
     file=release/evidence/v$version/$file
     if [ "$(git cat-file -t "$view:$file" 2>/dev/null)" != blob ]; then
         fault missing "the record of $kind, $file, does not stand at the view"
