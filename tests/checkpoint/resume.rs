@@ -497,6 +497,8 @@ fn a_refusal_ahead_of_any_return_ends_a_resumed_duty_whichever_version_it_carrie
         assert_eq!(ended.ended().as_deref(), Some(line), "{name}");
         record::safe_pause(&ended).expect(name);
         holds(&ended, &ended.read_out());
+        let seen = record::raised(&ended.read_out(), 2);
+        assert_eq!(seen, Some(Err(line.to_owned())), "{name}");
     }
 
     let ordinary = [
@@ -512,6 +514,20 @@ fn a_refusal_ahead_of_any_return_ends_a_resumed_duty_whichever_version_it_carrie
         closing: true,
     };
     assert_eq!(record::open(&closing), [close]);
+}
+
+#[test]
+fn a_read_out_with_no_outcome_of_the_raise_is_no_refusal() {
+    let first = (None, "10.500");
+    let open = resumed(&awaiting(), "10", std::slice::from_ref(&first)).read_out();
+    let later = open.replace("\"cause\": \"resume\"", "\"cause\": \"a later build's\"");
+    assert!(Record::read_in(&later).is_err());
+    for text in [&open, &later] {
+        assert_eq!(record::raised(text, 2), None, "{text}");
+    }
+    let back = (Some(installed(2, returned())), "10.750");
+    let done = resumed(&awaiting(), "10", &[first, back]).read_out();
+    assert_eq!(record::raised(&done, 2), Some(Ok(moment(&t("10")))));
 }
 
 /// What the read-in holds of the three things a resume writes, each on the text of the refused

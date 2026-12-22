@@ -132,14 +132,8 @@ pub async fn raised(
         let options = WorkflowQueryOptions::default();
         match handle.query(DashboardUpdate::record, (), options).await {
             Ok(text) => {
-                let read = Record::read_in(&text).map_err(|e| e.to_string())?;
-                let resumed = read.resumed().filter(|resumed| resumed.version == version);
-                match resumed {
-                    Some(resumed) if resumed.installed => return Ok(resumed.started_at),
-                    Some(resumed) if resumed.refused.is_some() => {
-                        return Err(read.ended().unwrap_or_default());
-                    }
-                    _ => {}
+                if let Some(outcome) = record::raised(&text, version) {
+                    return outcome;
                 }
             }
             // The update's own refusal of its start fails the query and ends the update; a query

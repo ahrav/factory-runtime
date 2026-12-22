@@ -2161,6 +2161,16 @@ pub fn request_of(text: &str) -> Result<Request, super::FormatError> {
     Request::parse(carried.request)
 }
 
+/// Returns the installation outcome for the resume that raised `version`.
+pub fn raised(text: &str, version: u64) -> Option<Result<SystemTime, String>> {
+    let read = Record::read_in(text).ok()?;
+    let resumed = read.resumed().filter(|r| r.version == version)?;
+    match resumed.refused {
+        Some(_) => read.ended().map(Err),
+        None => resumed.installed.then_some(Ok(resumed.started_at)),
+    }
+}
+
 /// An open action as the read-out states it.
 #[derive(Serialize)]
 struct Opening {
