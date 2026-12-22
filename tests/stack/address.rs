@@ -289,8 +289,9 @@ async fn an_address_the_file_lacks_fails_the_assignment_at_once() {
          namespace {}, and where the owner's instruction is laid, it stands under {}, in the \
          directory of the owner that a worker resolves for the request's address; the owner \
          answers {}\
-         factory-runtime: no answer of a holder that a worker resolved for the request's address \
-         counted inside the request's deadlines, no holder was resolved for it, or an \
+         factory-runtime: no application started under a counted answer of a holder that a worker \
+         resolved for the request's address inside the request's deadlines, no holder was \
+         resolved for it, or an \
          instruction was not laid; an instruction that was laid stands under {}\n",
         case.namespace,
         assignments.display(),

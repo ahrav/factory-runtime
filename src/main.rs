@@ -867,7 +867,9 @@ fn stands(result: &Path) -> String {
 }
 
 /// Where the files of an update that failed at `stage` stand, since the result names the stage
-/// alone. A failed assignment can leave no instruction, and a failed application or
+/// alone. A failed assignment can leave no instruction, and its line does not say that no answer
+/// counted: a transfer behind a counted answer in one task leaves that answer `counted` in the
+/// record with no application started. A failed application or
 /// verification no evidence, and no file of a run that a deadline or a transfer left open says
 /// so, so the line behind those two names the record, whose actions say how each run ended.
 fn reasons(request: &Request, stage: Stage) -> String {
@@ -885,11 +887,13 @@ fn reasons(request: &Request, stage: Stage) -> String {
         Stage::Assignment => {
             let cause = match request.pair() {
                 Some(pair) => format!(
-                    "no answer in the name of {} or of {} counted inside the request's deadlines",
+                    "no application started under a counted answer in the name of {} or of {} \
+                     inside the request's deadlines",
                     pair.owner, pair.successor
                 ),
-                None => "no answer of a holder that a worker resolved for the request's address \
-                          counted inside the request's deadlines, no holder was resolved for it"
+                None => "no application started under a counted answer of a holder that a worker \
+                         resolved for the request's address inside the request's deadlines, no \
+                         holder was resolved for it"
                     .to_owned(),
             };
             format!(
@@ -1536,6 +1540,41 @@ mod tests {
             format!(
                 "{begins} an update of this id, open or ended, and an id serves one update; where \
                  it is open, {stands}"
+            )
+        );
+    }
+
+    /// The line behind a failed assignment, by hand, for a request that names its pair and for one
+    /// that names none. A task that reads the holder's answer and then a transfer leaves that
+    /// answer counted with no application started, so the line speaks of the application. Rejects
+    /// the earlier words, that no answer counted, which the record of such an update contradicts.
+    #[test]
+    fn the_line_behind_a_failed_assignment_says_that_no_application_started() {
+        let request = |pair: &str| {
+            let text = format!(
+                r#"{{"version": 0, "id": "update-7", "scope": "reports", "responsibility": "board",
+                "target": "board", "change": "Add a row", {pair}"duty_deadline_seconds": 5,
+                "deadline_seconds": 30, "result": "result.json"}}"#
+            );
+            let carried = serde_json::json!({ "path": "/r/request.json", "text": text });
+            Request::parse(serde_json::from_value(carried).unwrap()).unwrap()
+        };
+        let said = |pair| reasons(&request(pair), Stage::Assignment);
+        let laid = "or an instruction was not laid; an instruction that was laid stands under \
+                    /r/assignments";
+        assert_eq!(
+            said(r#""owner": "ada", "successor": "lin", "#),
+            format!(
+                "no application started under a counted answer in the name of ada or of lin inside \
+                 the request's deadlines, {laid}"
+            )
+        );
+        assert_eq!(
+            said(""),
+            format!(
+                "no application started under a counted answer of a holder that a worker resolved \
+                 for the request's address inside the request's deadlines, no holder was resolved \
+                 for it, {laid}"
             )
         );
     }

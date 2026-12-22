@@ -1228,9 +1228,9 @@ async fn no_answer_fails_the_assignment_at_the_original_deadline() {
     );
     assert_eq!(case.out("request"), outcome);
     let failed = format!(
-        "factory-runtime: no answer in the name of ada or of lin counted inside the request's \
-         deadlines, or an instruction was not laid; an instruction that was laid stands under \
-         {}\n",
+        "factory-runtime: no application started under a counted answer in the name of ada or of \
+         lin inside the request's deadlines, or an instruction was not laid; an instruction that \
+         was laid stands under {}\n",
         case.path("assignments").display()
     );
     let said = format!("{}{failed}", waits(&case, id));
