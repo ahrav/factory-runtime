@@ -186,7 +186,8 @@ that path, and that `record` shows what the update did to the target, which can 
 The owner `ada` finds an
 instruction in `assignments/ada/dashboard-update-1.md` and answers with the third command once it
 stands. By hand, the owner answers inside the request's `duty_deadline_seconds`, 20 in the
-shipped request, or answers as the successor from `assignments/lin/<id>.md` with its
+shipped request, behind which an answer in `ada`'s name counts for nothing though `answer` ends
+at status 0, or answers as the successor from `assignments/lin/<id>.md` with its
 `--authority 2`. While it waits for the instruction and while it waits for the reply, the script
 ends where
 the worker or `request` ends first: it asks for each of the two by a `kill -0` of its own, since a
@@ -196,11 +197,7 @@ trap, and `request`, started in the background, takes no INT. Where the assignme
 when the duty's deadline takes effect in a worker's task, the deadline hands the duty to the
 successor `lin` under the next authority version, with an instruction of its own. Both deadlines
 count from the moment the server accepts the request, and the line of `request` behind its start
-names both. Where the commands are typed by hand, the owner's answer comes inside the request's
-`duty_deadline_seconds`, 20 in the shipped request: behind them an answer in `ada`'s name counts
-for nothing, though `answer` ends at status 0, and the one that counts is the command of
-`assignments/lin/<id>.md`, with its `--authority 2`. The deadlines count by the engine's
-time, which the host that
+names both. The deadlines count by the engine's time, which the host that
 serves the engine keeps: that host's clock is slewed and never stepped while an update is open,
 since a step of it moves both deadlines and the heartbeat's timeout of an action on the target.
 A step moves neither an attempt's latest start, counted on the worker's monotonic clock from the
