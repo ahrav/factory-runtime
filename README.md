@@ -679,7 +679,9 @@ what a checkpoint carries, each line, and what a safe pause is.
 4. **Several workers of one namespace.** Any of them takes any task of any update, so each is
    started with the same two commands and the same holders file, and reaches the requests'
    directories at the same paths. An update's lines spread over the workers that ran its attempts,
-   and the first line of an attempt's `output.log` names the worker's process.
+   and the first line of an attempt's `output.log` names the worker's process. The worker's line at
+   its start shows both commands whole, so a credential belongs in the worker's environment or in a
+   file that a command reads, not among a command's arguments.
 5. **Another build.** `factory-runtime --version`, the worker's line at its start and the build id
    at the engine name the build: the version, and behind a `+` the commit where the build was
    given one. The runtime promises to replay an update's history only on the build that wrote it,
