@@ -2,6 +2,7 @@
 //! reads it and grants no use by it; who may write it is the caller's to decide.
 
 use super::format::{check_id, refuse, Fields, FormatError};
+use super::request::MAX_NAME_BYTES;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,10 +17,17 @@ pub struct Holding {
 }
 
 impl Holding {
-    /// Holds the pair to the request's rules for a name, each refusal by the field's name.
+    /// Holds the pair to the request's rules for a name, each refusal by the field's name: each
+    /// is an id of at most [`MAX_NAME_BYTES`] bytes, since each names a directory, and they
+    /// differ. The request's reader and the holders file's reader both call it.
     pub(crate) fn check(&self) -> Result<(), FormatError> {
-        check_id("owner", &self.owner)?;
-        check_id("successor", &self.successor)?;
+        for (field, name) in [("owner", &self.owner), ("successor", &self.successor)] {
+            check_id(field, name)?;
+            if name.len() > MAX_NAME_BYTES {
+                let problem = format!("expected at most {MAX_NAME_BYTES} bytes");
+                return Err(refuse(field, problem));
+            }
+        }
         if self.successor == self.owner {
             return Err(refuse(
                 "successor",
