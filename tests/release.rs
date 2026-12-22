@@ -460,11 +460,13 @@ fn url_rest(text: &str, word: &str) -> bool {
         && !scheme.eq_ignore_ascii_case("file")
 }
 
-/// `record_faults` validates the record named by a table row in `at`, against the row's version
-/// and commit. Its faults: a name that holds a `/` or does not end in `.md`; a record that is no
-/// regular file, a link among them; one that does not read as text; and those of `text_faults`:
+/// `record_faults` validates the record named by a table row in `at`, against the row's version,
+/// commit and platform. Its faults: a name that holds a `/` or does not end in `.md`; a record
+/// that is no regular file, a link among them; one that does not read as text; those of
+/// `text_faults`:
 /// each heading it lacks, a first version under `Release` or a first commit under `Run` other
-/// than the row's, each other full commit id under `Run it again`, and each private path.
+/// than the row's, each other full commit id under `Run it again`, and each private path; and
+/// those of `form_faults`: a platform or a table under `Commands` that is not in its form.
 fn record_faults(
     tree: &Path,
     at: &str,
@@ -790,13 +792,14 @@ fn kinds_table(text: &str) -> (Option<String>, Vec<Vec<String>>) {
 }
 
 /// `use_faults` holds each kind that a use of `text` names, between `, ` and ` and ` behind the
-/// use's `: `, to the first cell of exactly one row of the table of kinds.
+/// use's `: `, to the first cell of exactly one row of the table of kinds. A use stands on one
+/// line: a line right behind it that is neither blank nor a use is a fault, since a kind on it
+/// would join no row.
 fn use_faults(text: &str) -> Vec<String> {
     let (_, rows) = kinds_table(text);
     let uses = section(text, "The uses").unwrap_or_default();
-    let items = uses
-        .lines()
-        .filter(|line| line.starts_with(|c: char| c.is_ascii_digit()));
+    let is_use = |line: &str| line.starts_with(|c: char| c.is_ascii_digit());
+    let items = uses.lines().filter(|line| is_use(line));
     let kinds: Vec<(&str, &str)> = items
         .flat_map(|item| {
             let list = item.split_once(": ").map_or("", |(_, list)| list);
@@ -816,6 +819,11 @@ fn use_faults(text: &str) -> Vec<String> {
         .collect();
     if kinds.is_empty() {
         faults.push("the uses name no kind".to_owned());
+    }
+    for (item, next) in uses.lines().zip(uses.lines().skip(1)) {
+        if is_use(item) && !is_use(next) && !next.trim().is_empty() {
+            faults.push(format!("the use {item:?} goes on in the line {next:?}"));
+        }
     }
     faults
 }
@@ -867,6 +875,11 @@ fn each_kind_a_use_names_is_the_first_cell_of_one_row_of_the_kinds() {
         uses("1. The existing factory alone: none.", ""),
         ["the uses name no kind"]
     );
+    let first = "2. Observe: local checks";
+    for next in ["   and rollback drill.", "and rollback drill."] {
+        let due = format!("the use {first:?} goes on in the line {next:?}");
+        assert_eq!(uses(&format!("{first}\n{next}"), ""), [due]);
+    }
 }
 
 /// Each row of the table of records of the version that the table of kinds of `docs/ADOPTION.md`
