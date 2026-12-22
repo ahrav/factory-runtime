@@ -24,7 +24,9 @@ modes up at each making of its directory and files, also behind a refused
 making. One making shares one lookup over its directory, its instruction
 and its log, as one recursive creation and the retry of a staging name
 do: a request file narrowed between that lookup and its creation is not
-followed. The mask is the creating thread's own umask, read in one place,
+followed. Each making also looks at the stage's three directories for a link
+of its own, and a look that the system refuses is ridden out as a refused
+making is. The mask is the creating thread's own umask, read in one place,
 which the refusal of a mode short of an owner bit names as well, and 077
 where the thread's status states none. `record --out` syncs nothing.
 
@@ -39,7 +41,9 @@ let read it. The links are told by the file system that holds them and not
 by `openat2` with `RESOLVE_NO_MAGICLINKS`: that call needs Linux 5.6 and a
 sandbox that admits it, a host without it would give every request 600 and
 700, and it passes `/proc/self`. The modes of an attempt were looked up once
-ahead of all its makings, up to 60 seconds ahead of the last.
+ahead of all its makings, up to 60 seconds ahead of the last. So was the look
+for a link, which took a refused look for no link, and a later making then
+started the command behind one.
 
 **What would change it:** a call that tells whether a directory joins two
 names; a request that states who may read its files; or a request whose file
