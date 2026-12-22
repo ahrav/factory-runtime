@@ -57,9 +57,9 @@ and second `|---|---|---|`, then a row a command of three cells: the command; it
 bare number; and its counts, summed over cargo's lines `test result:` of each step, on one line
 in one order, groups `<what>: <n> passed, <n> failed`, with `, <n> ignored` where the step counts
 ignored tests, between `; `, or empty for a command that counts none. A status that is not of
-this run, as of a restated record or of a case's subject, stands outside that table, and no other
-line of the section begins with `|`. A record of a run that failed is a true record, and a
-reader takes it as the kind's failure.
+this run, as of a restated record or of a case's subject, stands outside that table, which ends
+at a blank line or the section's end, and no other line of the section begins with `|`. A record
+of a run that failed is a true record, and a reader takes it as the kind's failure.
 
 ## Two numbers
 
@@ -278,16 +278,17 @@ tag and no release.
   files, each a regular file and no link, the manifest's six members and the two of `build`, the
   lock file's sum, and `contract_version` against the `version` of each accepted request:
 
-      m=release/contract-release.json &&
+      m=release/contract-release.json && s=$(sha256sum <Cargo.lock) &&
           for p in README.md docs/contract/v0.md docs/RELEASING.md docs/VERSIONS.md check.sh "$m" LICENSE release/notes/v<version>.md; do
               test -f "$p" && test ! -h "$p" || echo "$p"; done | awk '{ print } END { exit NR > 0 }' &&
-          jq -e 'keys == ["build", "conformance_tests", "contract", "contract_version", "fixtures", "reference_client"] and (.build | keys) == ["path", "sha256"] and .build.path == "Cargo.lock" and (.contract_version | type) == "string"' "$m" &&
-          test "$(jq -r .build.sha256 "$m")" = "$(sha256sum <Cargo.lock | cut -d ' ' -f 1)" &&
-          jq -n -e --arg v "$(jq -r .contract_version "$m")" '[inputs.version | tojson] | length > 0 and all(. == $v)' "$(jq -r .fixtures "$m")"/request/accepted/*
+          jq -s -e --arg s "${s%% *}" 'length == 1 and (.[0] | keys == ["build", "conformance_tests", "contract", "contract_version", "fixtures", "reference_client"] and .build == {path: "Cargo.lock", sha256: $s} and (.contract_version | type) == "string")' "$m" &&
+          for r in "$(jq -r .fixtures "$m")"/request/accepted/*; do
+              jq -s -e --arg v "$(jq -r .contract_version "$m")" 'length == 1 and (.[0].version | tojson) == $v' "$r" >/dev/null || echo "$r"; done | awk '{ print } END { exit NR > 0 }'
 
   They leave to the test the rule of the four paths (relative, of plain parts, inside the tree,
-  each a regular file or a directory that holds one), an entry of `request/accepted` that is no
-  regular file, and the rules of the records.
+  each a regular file or a directory that holds one), a hidden entry of `request/accepted`, which
+  the glob does not reach, and the rules of the records; an entry there that is no regular file
+  fails them, where the test passes over it.
 - A reader's build by the line of step 1 of "Behind the landing", on the record's platform and
   with its two compilers, the `rustc` and the `cc` that the record names, has the record's sum.
 - From the cut after v0.1.0, `release/evidence/v<version>/records.tsv` stands at the tag's

@@ -515,10 +515,8 @@ fn form_faults(text: &str, name: &str, platform: &str) -> Vec<String> {
     let commands = section(text, "Commands").unwrap_or_default();
     let mut lines = commands.lines().skip_while(|line| !line.starts_with('|'));
     let head = [lines.next(), lines.next()];
-    let rows: Vec<&str> = lines
-        .by_ref()
-        .take_while(|line| line.starts_with('|'))
-        .collect();
+    let rest: Vec<&str> = lines.collect();
+    let (rows, after) = rest.split_at(rest.iter().take_while(|l| l.starts_with('|')).count());
     if head != [Some("| Command | Status | Counts |"), Some("|---|---|---|")] || rows.is_empty() {
         faults.push(format!("{name}: Commands holds no table of its commands"));
     }
@@ -532,8 +530,12 @@ fn form_faults(text: &str, name: &str, platform: &str) -> Vec<String> {
             Some((n, label)) if digits(n) => label,
             _ => "",
         });
-        let labels = labels.collect::<Vec<_>>().join(",");
-        !what.is_empty() && ["passed,failed", "passed,failed,ignored"].contains(&&*labels)
+        let labels = labels.collect::<Vec<_>>();
+        !what.trim().is_empty()
+            && matches!(
+                labels[..],
+                ["passed", "failed"] | ["passed", "failed", "ignored"]
+            )
     };
     for row in rows {
         match row.split('|').map(str::trim).collect::<Vec<_>>()[..] {
@@ -546,8 +548,12 @@ fn form_faults(text: &str, name: &str, platform: &str) -> Vec<String> {
             )),
         }
     }
-    if lines.any(|line| line.starts_with('|')) {
-        faults.push(format!("{name}: Commands holds a second table"));
+    // The table ends at a blank line or at the section's end, and no other line begins with `|`.
+    let ended = after.first().is_none_or(|line| line.trim().is_empty());
+    if !ended || after.iter().any(|line| line.starts_with('|')) {
+        faults.push(format!(
+            "{name}: Commands holds a second table or no blank line behind it"
+        ));
     }
     faults
 }
@@ -932,7 +938,8 @@ fn a_records_platform_and_commands_read_in_one_form() {
             "| `./check.sh` | 0, with the last line `check.sh: passed` | |",
             "| `./check.sh` | 0 | 247 passed, 0 failed |",
             "| `./check.sh` | 0 | plain: 0 failed, 247 passed |",
-            "| `./check.sh` | 0 | plain: 247 passed failed |",
+            "| `./check.sh` | 0 | plain: 247 passed,failed |",
+            "| `./check.sh` | 0 | |\n`sha256sum` | 1 | |",
             "| `./check.sh` | 0 |",
         ]
         .map(|rows| record("Linux, aarch64", rows)),
