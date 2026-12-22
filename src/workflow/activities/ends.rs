@@ -191,6 +191,42 @@ fn a_run_the_runner_lost_ends_unknown() {
     );
 }
 
+/// An attempt whose failure carries a report that does not decode ends not known, an install's
+/// or an application's and a read's alike, with the reason that the report could not be read:
+/// here a number, and for a read also a report of another kind, an application's failure. A
+/// failure with no details stays a failed end, and a verifier's reading that states `absent`
+/// stays that reading. Rejects a report that was not read taken for none, behind which the
+/// record counts the attempt `failed` and lets a further application start beside the first
+/// (issue 144, pull request 140's C35).
+#[test]
+fn a_report_that_does_not_decode_ends_unknown_and_no_report_stays_a_failure() {
+    let details = |details: Option<Acted>, number: Option<u32>| {
+        let failure = ApplicationFailure::builder("the attempt failed");
+        let failure = match number {
+            Some(number) => failure.details(number).build(),
+            None => failure.maybe_details(details).build(),
+        };
+        reported_by(ActivityError::application(failure))
+    };
+    let unread = "its report could not be read".to_owned();
+    let number = || details(None, Some(7));
+    assert_eq!(acted(Err(number())), Acted::Unknown(unread.clone()));
+    let other = details(Some(Acted::Failed(None)), None);
+    for ended in [number(), other] {
+        assert_eq!(read(Err(ended)), Read::Unknown(unread.clone()));
+    }
+    assert_eq!(acted(Err(details(None, None))), Acted::Failed(None));
+    assert_eq!(read(Err(details(None, None))), Read::Failed(None));
+    let absent = Reading {
+        revision: None,
+        found: Some("absent".to_owned()),
+        evidence: PathBuf::from("/evidence.md"),
+    };
+    let failure = ApplicationFailure::builder("the read failed").details(absent.clone());
+    let stated = reported_by(ActivityError::application(failure.build()));
+    assert_eq!(read(Err(stated)), Read::Failed(Some(absent)));
+}
+
 /// The numbers of the system calls that the cases of a refusing host refuse or make, and the
 /// architecture the kernel's filter checks them under.
 #[cfg(target_arch = "aarch64")]
