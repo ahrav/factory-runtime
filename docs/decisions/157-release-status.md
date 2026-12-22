@@ -17,8 +17,7 @@ and no cut does. Two cases of `tests/release.rs` hold the table's form, and
 a tag of the name would give another view. The check words each bound on a run
 or a withdrawal as one by the dates that the commits state. Each change of the
 table runs `release/withdrawals.sh` at its head ahead of its landing, which
-ends above 0 where a row that `main` reads `withdrawn` is not held there byte
-for byte.
+ends above 0 where the head lacks a row that `main` reads `withdrawn`.
 
 The column is `issues` and not `cause`, under which the issues of a current row
 would read as the cause of its being current. The table types no day: the bound

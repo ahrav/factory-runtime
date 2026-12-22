@@ -361,7 +361,9 @@ fn a_short_ref_is_read_as_the_remote_tracking_branch_alone() {
 /// `main` as fetched reads the release and one record `withdrawn`, and the table at the change's
 /// head is each of these: those rows in another order beside a current row that changed; the
 /// release's row `current` again; that row with one digit more at its end; the record's row taken
-/// out; and no table. Each withdrawn row that the head does not hold is printed as `main` holds it.
+/// out; and no table. Each withdrawn row that the head does not hold is printed as `main` holds it,
+/// though the clone replaces that table by the head's. Where `main` as fetched does not stand, no
+/// check runs, though a tag of its full name stands at a table that withdraws nothing.
 #[test]
 fn a_change_that_drops_a_withdrawn_row_prints_it_and_ends_above_0() {
     let world = World::new();
@@ -372,6 +374,8 @@ fn a_change_that_drops_a_withdrawn_row_prints_it_and_ends_above_0() {
     let holds = |rows: &[String], status: i32, due: &[&String]| {
         world.table(rows, ANYONE);
         world.git(ANYONE, &["update-ref", "refs/remotes/origin/main", &main]);
+        let table = |at: &str| format!("{at}:release/status.tsv");
+        world.git(ANYONE, &["replace", "-f", &table(&main), &table("HEAD")]);
         let due: String = due.iter().map(|row| format!("{row}\n")).collect();
         for printed in world.script("release/withdrawals.sh", "release", &[], status) {
             assert_eq!(printed, (due.clone(), String::new()), "{rows:?}");
@@ -382,11 +386,19 @@ fn a_change_that_drops_a_withdrawn_row_prints_it_and_ends_above_0() {
     holds(&[current, record.clone()], 1, &[&release]);
     holds(&[format!("{release}1"), record.clone()], 1, &[&release]);
     holds(std::slice::from_ref(&release), 1, &[&record]);
+    let silent = || {
+        for (output, _) in world.script("release/withdrawals.sh", "release", &[], 2) {
+            assert_eq!(output, "");
+        }
+    };
+    let fetched = "refs/remotes/origin/main";
+    world.git(ANYONE, &["tag", fetched, &format!("{main}~1")]);
+    world.git(ANYONE, &["update-ref", "-d", fetched]);
+    silent();
+    world.git(ANYONE, &["update-ref", fetched, &main]);
     world.git(ANYONE, &["rm", "-q", "release/status.tsv"]);
     world.git(ANYONE, &["commit", "-q", "-m", "No table"]);
-    for (output, _) in world.script("release/withdrawals.sh", "release", &[], 2) {
-        assert_eq!(output, "");
-    }
+    silent();
 }
 
 /// By hand: 23:59:59 on 6 December one hour behind UTC is 00:59:59 on 7 December. The view is a

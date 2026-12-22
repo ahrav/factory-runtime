@@ -98,17 +98,20 @@ stands, and how old a release's evidence may be is the reader's to judge.
 is, and the release's text on the review host names the issue. Ahead of the landing of each change
 of the table, this one or a release's row, this command runs at the change's head:
 
-    git fetch origin && sh release/withdrawals.sh
+    test "$(git remote get-url origin)" = https://github.com/ahrav/factory-runtime &&
+        git fetch origin +refs/heads/main:refs/remotes/origin/main && sh release/withdrawals.sh
 
-It prints each row that `main` as fetched reads `withdrawn` and that the head's table does not hold
-byte for byte, as where a merge brought the row back to `current`, and ends at status 0 only where
-there is none. Where it prints one, the change takes `main` in with that row as `main` holds it and
-the command runs again, as it does where `main` moved ahead of the landing.
+Its first `test` is the tag's, of "Behind the landing", step 2, which says how an `origin` spelled
+otherwise is set. It prints each row that `main` as fetched reads `withdrawn` and that the head's
+table does not hold byte for byte, as where a merge brought the row back to `current`, and ends at
+status 0 only where it compared the two and there is none. Where it prints one, the change takes
+`main` in with that row as `main` holds it and the command runs again, as it does where `main` moved
+ahead of the landing.
 
 **A withdrawal's day.** The table types no day. The check prints the table's landing, the commit
 on `main`'s first-parent line that last changed the table, with its committer's date: a row that
-reads `withdrawn` was withdrawn no later, where that date is right. A later change of another row
-moves that landing; a row's own day stands in the table's history and in its issue.
+reads `withdrawn` was withdrawn no later than that. A later change of another row moves that
+landing; a row's own day stands in the table's history and in its issue.
 
 **A reader's check**, in a full clone of the repository behind a fetch:
 
