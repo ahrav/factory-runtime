@@ -13,7 +13,7 @@ use std::fmt::Display;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -435,7 +435,9 @@ pub fn resolved(to: &Path) -> Result<PathBuf, String> {
 /// `files/`, a copy of each file of [`Record::files`], named by its place in that list from 1, a
 /// hyphen and the path's file name; then the manifest. It checks the set by [`check`], takes the
 /// record a second time, and refuses where the two read-outs differ byte for byte. Then it
-/// renames `staging` to `to`. Each copy takes its file's access bits and group by [`carry`].
+/// renames `staging` to `to`. The two directories, `record.json` and the manifest are created at
+/// the modes that [`Request::modes`](crate::update::Request::modes) gives for the record's request.
+/// Each copy takes its file's access bits and group by [`carry`].
 /// A copy whose bits, read back from it ahead of its first byte, are wider than those is refused.
 ///
 /// Each file is synced as it is written, `files/` and `staging` ahead of the manifest, `staging`
@@ -466,12 +468,14 @@ pub async fn export(
         Record::read_in(&text).map_err(|e| format!("the record as read does not read in: {e}"))?;
     // The open item's path is the request's text: its control characters show escaped.
     record::safe_pause(&record).map_err(|problem| shown(&format!("no safe pause: {problem}")))?;
+    let modes = record.request().modes();
     let none = "no directory stands there, and the export creates none";
-    fs::create_dir(staging).map_err(|e| match to.parent() {
+    let made = fs::DirBuilder::new().mode(modes.1).create(staging);
+    made.map_err(|e| match to.parent() {
         Some(above) if e.kind() == io::ErrorKind::NotFound && !above.exists() => fault(above, none),
         _ => fault(staging, e),
     })?;
-    match stage_and_rename(to, staging, &text, &record, &mut read, &mut stop).await {
+    match stage_and_rename(to, staging, &text, &record, modes, &mut read, &mut stop).await {
         Ok(()) => Ok(()),
         Err(halt) => {
             let removes = halt.removes_staging();
@@ -497,6 +501,7 @@ async fn stage_and_rename(
     staging: &Path,
     text: &str,
     record: &Record,
+    (mode, dirs): (u32, u32),
     read: &mut impl AsyncFnMut() -> Result<String, String>,
     stop: &mut impl FnMut(Point) -> bool,
 ) -> Result<(), Halt> {
@@ -506,9 +511,10 @@ async fn stage_and_rename(
         }
         Ok(())
     };
-    durable(&staging.join("record.json"), text.as_bytes())?;
+    durable(&staging.join("record.json"), text.as_bytes(), mode)?;
     let files = staging.join("files");
-    fs::create_dir(&files).map_err(|e| fault(&files, e))?;
+    let made = fs::DirBuilder::new().mode(dirs).create(&files);
+    made.map_err(|e| fault(&files, e))?;
     let mut entries = Vec::new();
     for (place, path) in record.files().into_iter().enumerate() {
         let name = path.file_name().map(OsStr::to_string_lossy);
@@ -551,7 +557,7 @@ async fn stage_and_rename(
         files: entries,
     };
     let written = serde_json::to_string_pretty(&manifest).expect("a manifest serializes") + "\n";
-    durable(&staging.join("manifest.json"), written.as_bytes())?;
+    durable(&staging.join("manifest.json"), written.as_bytes(), mode)?;
     check(staging)?;
     if read().await? != text {
         let problem = "the record changed between the export's two reads; the set is refused";
@@ -671,9 +677,9 @@ fn created(path: &Path, mode: u32) -> Result<File, String> {
         .map_err(|e| fault(path, e))
 }
 
-/// Creates the file `path` with `bytes` and syncs it, refusing a name that stands.
-fn durable(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let mut file = created(path, 0o666)?;
+/// Creates the file `path` at `mode` with `bytes` and syncs it, refusing a name that stands.
+fn durable(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
+    let mut file = created(path, mode)?;
     file.write_all(bytes).map_err(|e| fault(path, e))?;
     kept(path, &file)
 }
