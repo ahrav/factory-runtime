@@ -173,7 +173,9 @@ the reader's to read.
 The check grants no use and changes nothing, and nothing that builds the runtime runs it or reads
 the table. `cargo test --locked --test status_check` holds its status and its last line for each
 fault, on repositories that the test makes. A reader runs a copy of the script that it has read,
-since the copy at `main`'s head changes with a landing.
+since the copy at `main`'s head changes with a landing. The script stands in `main`'s tree: in a
+checkout of a pin whose tree holds none, as that of v0.1.0, a reader takes the copy with
+`git show origin/main:release/status.sh >status.sh` and runs `sh status.sh` in the clone.
 
 **What the check does not decide:** whether a record is true, whether the clone is fresh, whether
 a committer's name and date are honest, and any use. A reader trusts the review host's refs and
