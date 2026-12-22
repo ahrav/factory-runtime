@@ -73,7 +73,8 @@ error kept together, in the form of a row's cell, by:
             print "" }' <log>
 
 Its one line is the cell of a run that passed as the record's did: with that line in the place of
-`<line>`, `grep -c -F '| <line> |' <record>` ends at status 0 where the counts are the record's.
+`<line>`, `grep -F "| <line> |" <record>` prints each row of the record that states those counts,
+which the reader holds to the row of the command it ran, and ends above status 0 where none does.
 
 A reader's run again shows the kind where the lines of the cases that the record names end in
 `ok`. A run that ends above status 0 ahead of those lines, or by another case, shows nothing of
@@ -109,13 +110,17 @@ holds. No two releases have one commit, so two rows of `release` that name one b
 
 `current` says that the project has not withdrawn the release. It names no day until which that
 stands, and how old a release's evidence may be is the reader's to judge. A reader that holds
-evidence to an age takes the two instants of a kind's window in seconds, at the top of a full clone
-behind a fetch, with the commit and the record that the kind's row of `records.tsv` names:
+evidence to an age takes the two instants of a kind's window in seconds, at the top of a full clone,
+with the commit that the check printed as `view:`, and the commit and the record that the kind's
+row of `records.tsv` names:
 
-    git log -1 --format=%ct <commit>
-    git log -1 --first-parent --format=%ct origin/main -- release/evidence/v<version>/<record>
+    git --no-replace-objects log -1 --format=%ct <the row's commit>
+    git --no-replace-objects log -1 --first-parent --format=%ct <the view> -- \
+        release/evidence/v<version>/<record>
 
-The first is the instant its run is no older than, and the second the one it is no younger than.
+The first is the instant its run is no older than, and the second the one it is no younger than. A
+later change of the record's words moves the second and never the first, so an age is held to
+the first.
 
 **The withdrawal.** A change on `main` that does nothing else sets the release's row to
 `withdrawn`, or adds a kind's row, with the issue that holds the reason. The tag stays where it
@@ -134,9 +139,11 @@ where `<version>` and `<commit>` are the reader's pin and each `<kind>` is one o
 whose records this repository writes, of those its use rests on. The script stands in `main`'s
 tree: in a checkout of a pin whose tree holds none, as that of v0.1.0, a reader takes its copy with
 
-    git show origin/main:release/status.sh >status.sh
+    copy=$(mktemp) && git show refs/remotes/origin/main:release/status.sh >"$copy" &&
+        sh "$copy" <version> <commit> [<kind>]...
 
-and runs `sh status.sh` in its place. The check takes the five kinds alone: a factory holds the
+which writes over no file of the reader's and runs nothing where the copy fails, since `sh` ends
+an empty file at status 0. The check takes the five kinds alone: a factory holds the
 kinds that it supplies to its own records, a kind left out of the call is not met by that, and
 any other word, `target compatibility` among them, of which this repository writes no record yet,
 ends the call at status 2. It needs `sh`, `git`, `awk` and `sed`. It reads the clone's annotated
@@ -159,6 +166,7 @@ in UTC with the committer:
   table's landing;
 - a line for each kind asked for: its record's path and platform, and the window of the record's
   run, no older than the commit its row names and no younger than the record's landing;
+- `platform:`, where a target is given and no kind: that it is compared with no record;
 - `fault: <word>: <what was read>` for each fault, where the word is `missing`, `withdrawn`,
   `mismatched` or `failed`;
 - `result:` last: `current` at status 0, or each fault's word once at status 1. At status 2 no
