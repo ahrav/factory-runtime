@@ -49,7 +49,8 @@
 //! address, an entry that stands at a publication's name, a link where the runtime expects its
 //! directory, and another's hold on the result's path or an entry at that path behind a laying's
 //! take, so that at one result path at most one update lays, applies and writes; a system error
-//! on the runtime's own files is tried again. Where the engine ends
+//! on the runtime's own files is tried again. A laying and a reply heartbeat under
+//! the heartbeat timeout, so a worker's death ends the attempt in its hands. Where the engine ends
 //! the tries at their bound, the driver hands the record no end: the timer of that bound ends the
 //! stage or the holder's turn. An action that the record no longer names is left to run, and its
 //! end counts for nothing.
@@ -143,7 +144,8 @@ pub async fn answer(
 /// `Activities::apply` and `Activities::verify` stop their command at it, counted from the
 /// command's start; the command line names it to its caller.
 pub const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
-/// A working value: how long an install, an application or a read may go with no heartbeat.
+/// A working value: how long an install, an application or a read may go with no heartbeat, and
+/// a laying or a reply.
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
 /// A working value: how often an activity heartbeats while its process runs, and the longest
 /// the worker holds a heartbeat back; the worker takes it as its heartbeats' throttle.
@@ -484,7 +486,13 @@ fn begin<'a>(
     if bound.is_some_and(|due| due <= at) {
         return Box::pin(std::future::pending());
     }
-    let options_at = |attempt| options(attempt, DOUBLING, bound, at);
+    // The options of a laying and of a reply: a write whose worker died ends its attempt at the
+    // heartbeat timeout, and the engine's next goes to a worker that runs.
+    let options_at = |attempt| {
+        let mut options = options(attempt, DOUBLING, bound, at);
+        options.heartbeat_timeout = Some(HEARTBEAT_TIMEOUT);
+        options
+    };
     match action.clone() {
         Open::Timer { deadline, due } => {
             // A token of its own: a cancel request ends no deadline.

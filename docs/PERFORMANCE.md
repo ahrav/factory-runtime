@@ -111,7 +111,10 @@ or sets another.
   start, since the history records no earlier attempt and the worker stops each at that
   timeout. So is a run in which an answer owed to an update open at the kill came due behind
   the kill by the owner's rule, as an instruction a handoff lays behind the settle's reading
-  does.
+  does. So the two times hold no wait for an activity that the killed worker had in its hands: an
+  open laying, reply, install, application or read ends at its heartbeat timeout behind the kill,
+  an open resolution at its own timeout, and the next attempt or the update's next step comes
+  behind that end. No figure of this scenario shows that wait.
 
 ## What a run reads
 

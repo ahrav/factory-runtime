@@ -102,7 +102,12 @@ application loses its outcome. Under systemd that is `KillMode=mixed` with `Time
 60 seconds, since the default `KillMode=control-group` signals the scripts with the worker; a
 container runtime's default of 10 seconds ahead of its kill is too short. The tree ships no unit
 file. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts nothing again by
-itself: until a worker of the namespace runs, the update stays open. A worker that waits outlives
+itself: until a worker of the namespace runs, the update stays open. A worker killed over an open
+laying of an instruction or an open reply loses that attempt alone: the engine ends it once 3
+seconds have passed with no heartbeat, and its next attempt, 1 second behind a first one, goes to
+a worker that runs. So beside a second worker a caller sees the instruction, inside the deadline
+that bounds it, or the end of `request` some seconds late, and the result can stand ahead of that
+end. A worker that waits outlives
 a restart of the server and polls again by itself, but an application that ends while the server
 is away is lost to it; a `request` whose wait meets the server's absence ends at status 3, the
 outcome not known, with the line that names `record`.
@@ -316,8 +321,10 @@ next lays, applies or replies.
 
 Laying an instruction, resolving an address and replying are the runtime's own writes. Each runs
 in an activity that the engine tries again with no count of attempts, in attempts of 60 seconds,
-the resolution's of 5, 1 second behind the first try and twice as long behind each later one, up
-to 30 seconds, the resolution's 1 second behind each try, until the deadline that bounds it: an
+a laying's and a reply's with a heartbeat each second and a heartbeat timeout of 3 seconds, the
+resolution's of 5 with no heartbeat, 1 second behind the first try and twice as long behind each
+later one, up to 30 seconds, the resolution's 1 second behind each try, until the deadline that
+bounds it: an
 instruction until the duty's deadline while that deadline would hand the duty to the successor,
 and any other until the request's; the resolution until the request's; the reply, whose equal
 retry counts as written, with no bound. The engine counts a deadline's timeout from the worker's
@@ -356,7 +363,8 @@ name for longer than an action's attempts fails the update at its stage, with th
 the read states, and a command that cannot start is counted as an attempt. An install or a read
 that the record no longer names is left to run: while the update waits for its reply,
 such an attempt can still make its files and start its command once a refused directory opens,
-inside its bound. A write that hangs has these limits at the hold, read and not run: an attempt
+inside its bound. A write that hangs has these limits at the hold, read and not run, and so has
+one whose worker is stopped, or cut from the engine, past the heartbeat timeout: an attempt
 of a reply that hangs past its attempt's timeout, between its read of the hold and its removal,
 can remove the hold of a later request once its own result was moved away, and so can an
 attempt of a laying or an application that hangs between those two steps, behind its update's
@@ -901,6 +909,8 @@ needs the programs of the last two of the prerequisites below, `mkfifo` and `set
 - a worker that starts behind the request's deadline;
 - a linked `assignments` directory;
 - a worker stopped over an open application;
+- a worker killed over the owner's laying, the successor's and the reply, a second worker beside
+  it;
 - a request file that the reader refuses, which fails the update ahead of every activity;
 - a result named as the runtime's directory `runs`, which the activities refuse;
 - an answer that waits with the start;

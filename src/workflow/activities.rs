@@ -1,7 +1,8 @@
 //! The activities of the dashboard update: each touches files or runs a process, outside the
 //! replayed workflow code. An install, an application and a read heartbeat while their process
 //! runs, make their attempt's files again where a refusal that time can cure met them ahead of
-//! the start, and sync the data of the evidence file they name ahead of their end.
+//! the start, and sync the data of the evidence file they name ahead of their end. A laying and a
+//! reply heartbeat while they write.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
@@ -165,11 +166,11 @@ impl Activities {
     }
 
     /// Lays the instruction of the holder the record names: the owner, the successor, or another
-    /// name a transfer took.
+    /// name a transfer took. It heartbeats until its write ends.
     #[activity]
-    pub fn assign(_ctx: ActivityContext, input: Assignment) -> Result<(), ActivityError> {
+    pub fn assign(ctx: ActivityContext, input: Assignment) -> Result<(), ActivityError> {
         let request = &admit(input.file).map_err(classified)?;
-        assigned(request, &input.name, input.version)
+        heartbeating(&ctx, || assigned(request, &input.name, input.version))
     }
 
     /// Installs the version at the target by the applier's command, on an instruction with no
@@ -247,12 +248,13 @@ impl Activities {
         })
     }
 
-    /// Retries with the same `Reply` write the same result to the same path, by [`replied`].
+    /// Retries with the same `Reply` write the same result to the same path, by [`replied`]. It
+    /// heartbeats until its write ends.
     #[activity]
-    pub fn reply(_ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
+    pub fn reply(ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
         let request = &admit(reply.file).map_err(classified)?;
         let result = UpdateResult::of(request.id(), reply.answered_by, reply.ended);
-        replied(request, &result)
+        heartbeating(&ctx, || replied(request, &result))
     }
 }
 
@@ -344,7 +346,8 @@ fn held_by(request: &Request) -> ActivityError {
 
 /// `heartbeating` runs `work` while a thread of its own records a heartbeat of the activity
 /// every [`HEARTBEAT_INTERVAL`], from the start until `work` returns, so the engine sees the
-/// attempt alive while its process runs and ends it where the worker stops or dies.
+/// attempt alive while its process runs or its write is under way and ends it where the worker
+/// stops or dies.
 fn heartbeating<T>(ctx: &ActivityContext, work: impl FnOnce() -> T) -> T {
     let runtime = ::tokio::runtime::Handle::current();
     let (done, stop) = mpsc::channel::<()>();
