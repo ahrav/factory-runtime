@@ -436,7 +436,7 @@ pub fn resolved(to: &Path) -> Result<PathBuf, String> {
 /// hyphen and the path's file name; then the manifest. It checks the set by [`check`], takes the
 /// record a second time, and refuses where the two read-outs differ byte for byte. Then it
 /// renames `staging` to `to`. The two directories, `record.json` and the manifest are created at
-/// the modes that [`Request::modes`](crate::update::Request::modes) gives for the record's request.
+/// the modes that the request file lends in the directory above `to`, by `Request::modes_in`.
 /// Each copy takes its file's access bits and group by [`carry`].
 /// A copy whose bits, read back from it ahead of its first byte, are wider than those is refused.
 ///
@@ -468,7 +468,7 @@ pub async fn export(
         Record::read_in(&text).map_err(|e| format!("the record as read does not read in: {e}"))?;
     // The open item's path is the request's text: its control characters show escaped.
     record::safe_pause(&record).map_err(|problem| shown(&format!("no safe pause: {problem}")))?;
-    let modes = record.request().modes();
+    let modes = record.request().modes_in(&to.with_file_name("."));
     let none = "no directory stands there, and the export creates none";
     let made = fs::DirBuilder::new().mode(modes.1).create(staging);
     made.map_err(|e| match to.parent() {
@@ -640,7 +640,7 @@ fn within(target: &Path, asked: u32, read: u32) -> Result<(), String> {
 /// Whether the open `file` carries an extended access ACL; a file system that keeps none gives
 /// `false`. `/proc` answers for a handle opened with no right to read as well; where it does not
 /// stand no ACL can be asked for, and this gives `true`, since one can have denied a reader.
-pub(crate) fn extended(file: &File) -> io::Result<bool> {
+fn extended(file: &File) -> io::Result<bool> {
     #[cfg(not(test))]
     let proc = "/proc";
     #[cfg(test)]
@@ -651,6 +651,21 @@ pub(crate) fn extended(file: &File) -> io::Result<bool> {
         Err(rustix::io::Errno::NOENT) => Ok(true),
         held => held.map(|_| true).map_err(io::Error::from),
     }
+}
+
+/// The access bits that `file` lends an entry made in the directory `dir`: its mode's where `dir`
+/// holds a default ACL, whose mask the kernel makes of the bits a create call hands; elsewhere its
+/// owner's alone where [`extended`] tells an ACL or fails. A failed look at `dir` lends those as
+/// well; a file system that keeps no ACL is no failure.
+pub(crate) fn lent(file: &File, dir: &Path) -> io::Result<u32> {
+    let listed = match rustix::fs::getxattr_query(dir, "system.posix_acl_default") {
+        Ok(_) => false,
+        Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => {
+            extended(file).unwrap_or(true)
+        }
+        Err(_) => true,
+    };
+    Ok(access(file.metadata()?.mode(), true, listed))
 }
 
 /// The bits of `mode`: the owner's if `extended`, else the group held to others' unless `carried`.
@@ -980,7 +995,7 @@ mod tests {
             fs::write(&file, "{}\n").unwrap();
             fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
             PROC.set(proc);
-            let (files, dirs) = crate::update::modes(&file, Some("{}\n"));
+            let (files, dirs) = crate::update::modes(&file, Some("{}\n"), &work);
             crate::update::replace(&file, "new\n", 0o644).unwrap();
             PROC.set("/proc");
             let mode = fs::metadata(&file).unwrap().mode();

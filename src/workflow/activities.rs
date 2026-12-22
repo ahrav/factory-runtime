@@ -2176,6 +2176,75 @@ mod tests {
         assert_eq!(found, "640 under 640: 600, version 2: true");
     }
 
+    /// A directory whose default ACL is `user::rwx, user:<the caller>:r-x, group::r-x, mask::r-x,
+    /// other::---` gives each file made in it that list, so the request file and the instruction
+    /// laid there read 640 by the directory's rule. At umask 022 in a child, by hand: the request
+    /// lends 640 and 750 where its result's directory is to be made there, and the instruction is
+    /// replaced at 640. It lends 600 and 700 beside a result in a directory with no default ACL, and
+    /// in one that cannot be looked at. Once its own list, `group::---, mask::r--`, denies its
+    /// group, it lends that mask there all the same, 640 and 750: the widening that docs/TRUST.md
+    /// states. Rejects the owner's bits for each listed file, a look at the request file's own
+    /// directory, and a failed look taken for a default ACL. Skipped where no ACL is kept.
+    #[test]
+    fn a_listed_file_lends_its_mode_where_the_entry_s_directory_holds_a_default_acl() {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(dir) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
+            let (dir, user) = (Path::new(&dir), rustix::process::getuid().as_raw());
+            fs::create_dir(dir.join("plain")).unwrap();
+            // An ACL's attribute: its version, then each entry's bits and tag, and the id it names.
+            let list = |path: &Path, name: &str, [owner, named, group, mask]: [u32; 4]| {
+                let tagged = [
+                    (owner, 1, !0),
+                    (named, 2, user),
+                    (group, 4, !0),
+                    (mask, 16, !0),
+                ];
+                let entries = tagged.into_iter().chain([(0, 32, !0)]);
+                let words = entries.flat_map(|(bits, tag, id)| [bits * 0x1_0000 + tag, id]);
+                let acl: Vec<u8> = [2]
+                    .into_iter()
+                    .chain(words)
+                    .flat_map(u32::to_le_bytes)
+                    .collect();
+                rustix::fs::setxattr(path, name, &acl, rustix::fs::XattrFlags::empty())
+            };
+            let found = if let Err(e) = list(dir, "system.posix_acl_default", [7, 5, 5, 5]) {
+                format!("skipped: no ACL here: {e}")
+            } else {
+                let lent = |(files, dirs): (u32, u32)| format!("{files:o} {dirs:o}");
+                let at = |result: &str| lent(request_in(dir, result).modes());
+                let [made, plain] = ["made/result.json", "plain/result.json"].map(at);
+                let request = request_in(dir, "result.json");
+                let own = |version| assignment_instruction(&request, "ada", version);
+                let path = request.instruction("ada");
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                for version in [1, 2] {
+                    super::lay(&path, &own, version, &|| 0o640).unwrap();
+                }
+                let laid = fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+                let unasked = lent(request.modes_in(&dir.join("none")));
+                let file = dir.join("request.json");
+                list(&file, "system.posix_acl_access", [6, 4, 0, 4]).unwrap();
+                let denied = at("made/result.json");
+                format!("{made}, {plain}, {laid:o}, {unasked}, {denied}")
+            };
+            return fs::write(dir.join("found"), found).unwrap();
+        }
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-default-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let name = "a_listed_file_lends_its_mode_where_the_entry_s_directory_holds_a_default_acl";
+        let child = in_child(name, "022", &dir);
+        let found = fs::read_to_string(dir.join("found"));
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(ran_once(&child), "{child:?}");
+        let found = found.unwrap();
+        if found.starts_with("skipped") {
+            return eprintln!("acl: {found}");
+        }
+        assert_eq!(found, "640 750, 600 700, 640, 600 700, 640 750");
+    }
+
     /// Under umasks 0200, 0100 and 0400, each in a child, the reply, the laying and a stage each
     /// refuse the directory mode that the request at 600 gives, 500, 600 and 300, ahead of their
     /// first directory: the diagnostic names the directory, the mode, the owner bit it lacks and

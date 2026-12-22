@@ -581,9 +581,12 @@ neither the request file's group nor its ACL. A request file that carries an ACL
 cannot be asked for, lends its owner's bits alone, so a reader whom the owner named by an ACL on it
 does not read what the runtime creates, and on a host where no ACL can be asked for every entry of a
 request is its owner's alone; an instruction laid in the place of one with such an ACL takes only
-the bits that its mode as a new file and that one's owner bits both hold. To share the entries, the
-owner gives the request file the mode bits to lend and no ACL, or sets the entries' modes
-afterwards; a default ACL on the directories does not widen an entry created at its owner's bits. A
+the bits that its mode as a new file and that one's owner bits both hold. Where the directory in
+which the entry is made, the result's for the entries beside it, holds a default ACL, the file's mode
+is lent as it reads, and that ACL names who else reads the entry: so a request file whose own ACL
+denies its group, inside a directory whose default ACL admits that group, lends its mask. To share
+the entries, the owner sets a default ACL on the directory in which they are made, gives the request
+file the mode bits to lend and no ACL, or sets the entries' modes afterwards. A
 mode to be handed that lacks owner `rwx` for a
 directory the worker creates in, or owner read for a file it reads back, as the umask 0200, 0100
 or 0400 of its thread leaves it, fails the operation ahead of that entry, with the path, the mode
@@ -998,7 +1001,8 @@ that the request file named in the record has on the command's host when `record
 owner read, no execute bit and less the umask's bits, while that file holds the record's request
 text; where no regular file stands at that path, or `record` cannot read it or reads other bytes
 there, it takes 600 less them.
-An ACL on the request file leaves the read-out its owner's bits alone, as above.
+An ACL on the request file leaves the read-out its owner's bits alone, unless the directory of
+`--out` holds a default ACL, as above.
 
 ## The export of a checkpoint
 

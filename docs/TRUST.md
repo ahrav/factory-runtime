@@ -31,10 +31,12 @@ A request file that carries an access list, or whose list cannot be asked for, l
 bits alone, so a reader whom the owner named by a list on the request file does not read what the
 runtime creates, and on a host where the list cannot be asked for every entry of a request is its
 owner's alone; an instruction laid in the place of one whose list stands or cannot be asked for
-takes only the bits that its mode as a new file and that one's owner bits both hold. To share the
-entries, the owner gives the request file the mode bits to lend and no list, or sets the entries'
-modes afterwards; a default list on the directories does not widen an entry that is created at its
-owner's bits.
+takes only the bits that its mode as a new file and that one's owner bits both hold. Where the
+directory in which the entry is made, the result's for the entries beside it, holds a default list,
+the file's mode is lent as it reads, and that list names who else reads the entry: so a request file
+whose own list denies its group, inside a directory whose default list admits that group, lends its
+mask. To share the entries, the owner sets a default list on the directory in which they are made,
+gives the request file the mode bits to lend and no list, or sets the entries' modes afterwards.
 
 A command that the worker starts, an applier or a verifier, runs as the worker's user with the
 worker's environment but for the two connection settings, `TEMPORAL_ADDRESS` and

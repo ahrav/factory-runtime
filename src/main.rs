@@ -2209,10 +2209,10 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
             let staged = out.with_file_name(staged);
             let mut options = File::options();
             options.write(true).create_new(true);
-            options.mode(
-                kept.as_ref()
-                    .map_or_else(|| modes(request, said).0, |_| 0o600),
-            );
+            options.mode(kept.as_ref().map_or_else(
+                || modes(request, said, &out.with_file_name(".")).0,
+                |_| 0o600,
+            ));
             match options.open(&staged) {
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => None,
                 created => Some(

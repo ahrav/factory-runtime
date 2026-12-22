@@ -1,9 +1,10 @@
 //! The request file: one dashboard update, as the requester wrote it.
 
+use super::durable::deepest_standing;
 use super::format::{check_id, holds_string, refuse, Fields, FormatError};
 use super::holders::Holding;
 use super::result::{holds_result, names_a_file, STAGING};
-use crate::checkpoint::{access, extended};
+use crate::checkpoint::lent;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -438,9 +439,14 @@ impl Request {
     }
 
     /// The modes of a new file and of a new directory of this request: [`modes`] of its file and
-    /// its text.
+    /// its text in the result's directory, or in the deepest above it where that does not stand.
     pub fn modes(&self) -> (u32, u32) {
-        modes(Path::new(&self.file.path), Some(&self.file.text))
+        self.modes_in(&deepest_standing(self.beside()))
+    }
+
+    /// [`Request::modes`] of an entry made in the directory `dir`.
+    pub(crate) fn modes_in(&self, dir: &Path) -> (u32, u32) {
+        modes(Path::new(&self.file.path), Some(&self.file.text), dir)
     }
 
     /// Makes `dir` and each directory missing above it at this request's directory mode, as one
@@ -460,32 +466,33 @@ impl Request {
 /// Only an absolute path that resolves to a regular file, opened with no wait on a writer, whose
 /// handle is a regular file and gives the text's bytes and then its end, lends its bits: a file
 /// takes its read and write bits and owner read, and no execute bit; a directory takes owner `rwx`
-/// and its group and other bits, with search where read stands. A file that carries an extended
-/// ACL, or whose ACL cannot be asked for through that handle, lends its owner's bits alone. Any
-/// other path, file or text, a missing text and a failed open or read among them, gives 600 and 700. A link is followed, as
+/// and its group and other bits, with search where read stands. A file with an extended ACL, or
+/// whose ACL cannot be asked for through that handle, lends its owner's bits alone, unless `dir`,
+/// the directory in which the entry is made, holds a default ACL. Any other path, file or text, a
+/// missing text and a failed open or read among them, gives 600 and 700. A link is followed, as
 /// the reader follows it; one of a process's own, such as `/dev/stdin`, resolves in the calling
 /// process. Neither mode holds
 /// a bit that the calling thread's umask masks, as `/proc/thread-self/status` gives it (no group
 /// or other bit where that gives none): under a parent's default ACL the kernel applies no umask
 /// to a create call's mode.
-pub fn modes(request: &Path, text: Option<&str>) -> (u32, u32) {
+pub fn modes(request: &Path, text: Option<&str>, dir: &Path) -> (u32, u32) {
     use rustix::fs::{Mode, OFlags};
     let eligible = request.is_absolute() && fs::metadata(request).is_ok_and(|f| f.is_file());
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let file = eligible.then(|| rustix::fs::open(request, flags, Mode::empty()).ok());
-    handed(file.flatten().map(fs::File::from), text)
+    handed(file.flatten().map(fs::File::from), text, dir)
 }
 
 /// The modes that [`modes`] gives for `file`, opened at a request's path, and the request's `text`.
-pub(crate) fn handed(file: Option<fs::File>, text: Option<&str>) -> (u32, u32) {
+pub(crate) fn handed(file: Option<fs::File>, text: Option<&str>, dir: &Path) -> (u32, u32) {
     let lent = file.zip(text).and_then(|(file, text)| {
-        let list = extended(&file).unwrap_or(true);
-        let entry = file.metadata().ok().filter(fs::Metadata::is_file)?;
+        file.metadata().ok().filter(fs::Metadata::is_file)?;
+        let bits = lent(&file, dir).ok()?;
         let mut bytes = Vec::new();
         file.take(text.len() as u64 + 1)
             .read_to_end(&mut bytes)
             .ok()?;
-        (bytes == text.as_bytes()).then(|| access(entry.mode(), true, list))
+        (bytes == text.as_bytes()).then_some(bits)
     });
     let bits = lent.map_or(0o600, |bits| bits | 0o400);
     let status = fs::read("/proc/thread-self/status").unwrap_or_default();
@@ -626,7 +633,7 @@ mod tests {
             let (dir, request) = (Path::new(&dir), Path::new(&dir).join("request.json"));
             let file = fs::File::open(&request).unwrap();
             fs::set_permissions(&request, fs::Permissions::from_mode(0o266)).unwrap();
-            let (files, dirs) = handed(Some(file), Some("{}\n"));
+            let (files, dirs) = handed(Some(file), Some("{}\n"), dir);
             fs::write(dir.join("found"), format!("{files:o} {dirs:o}")).unwrap();
             return;
         }
@@ -660,7 +667,7 @@ mod tests {
         if let Some(dir) = std::env::var_os(CHILD) {
             let (dir, request) = (Path::new(&dir), Path::new(&dir).join("request.json"));
             let read = fs::metadata(&request).unwrap().permissions().mode() & 0o7777;
-            let (files, dirs) = modes(&request, Some("{}\n"));
+            let (files, dirs) = modes(&request, Some("{}\n"), dir);
             fs::write(
                 dir.join("found"),
                 format!("{read:o} lends {files:o} {dirs:o}"),
