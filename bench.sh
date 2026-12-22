@@ -9,6 +9,8 @@
 # and moved into place, and it goes by a move aside ahead of its removal; one with no mark, or one
 # that differs from its commit, is laid again.
 set -euo pipefail
+# A caller's options of tar would filter what is laid and what it is compared with alike.
+unset TAR_OPTIONS
 
 # A working value: how many trees of base arms stay in the cache, this run's among them.
 TREES_KEPT=3
@@ -66,15 +68,21 @@ keep_trees() {
 # have their content there, and the tree has the archive's names and no other, the mark and the
 # build directory apart. A mode, an owner and a time that differ are passed over: git archives
 # modes and an owner of its own. It runs in the C locale, since it reads tar's words. The
-# archive's names drop their leading ./, and its top's own entry goes.
+# archive's names drop their leading ./, and its top's own entry goes. A program of it that fails
+# or is ended leaves the tree unproved, which reads as a tree that differs; tar ends at 1 and grep
+# at 1 where all is well.
 as_committed() (
     export LC_ALL=C
     cd -- "$CACHE/bench/$1" 2>/dev/null && [ -f "$MARK" ] && [ ! -L "$MARK" ] &&
         [ "$(cat -- "$MARK")" = "$1" ] || exit 1
-    differs=$(tar --compare -f "$2" 2>&1 | grep -vE ': (Mode|Uid|Gid|Mod time) differs$')
-    [ -z "$differs" ] && cmp -s \
-        <(tar --quoting-style=literal -tf "$2" | sed '1{/^\.\/$/d}; s|^\./||; s|/$||' | sort) \
-        <(find . -mindepth 1 \( -path ./target -o -path "./$MARK" \) -prune -o -printf '%P\n' | sort)
+    told=$(tar --compare -f "$2" 2>&1) || [ $? -eq 1 ] || exit 1
+    differs=$(grep -vE ': (Mode|Uid|Gid|Mod time) differs$' <<<"$told") || [ $? -eq 1 ] || exit 1
+    [ -z "$differs" ] || exit 1
+    due=$(tar --quoting-style=literal -tf "$2" | sed '1{/^\.\/$/d}; s|^\./||; s|/$||' | sort) ||
+        exit 1
+    held=$(find . -mindepth 1 \( -path ./target -o -path "./$MARK" \) -prune -o -printf '%P\n' |
+        sort) || exit 1
+    [ "$due" = "$held" ]
 )
 
 # The caller's relative paths are read against the caller's directory, before the cd, and
@@ -130,9 +138,10 @@ if [ "${1:-}" = --against ]; then
     trap - EXIT
     keep_trees "$commit"
     # The base arm's harness, built in its own tree, where its build stays while the tree does; a
-    # target directory of the caller's would hold one binary for both arms. The diagnostics go
-    # to the error stream.
-    program=$(cd "$tree" && CARGO_TARGET_DIR=$tree/target cargo bench --locked --bench workload \
+    # target or a build directory of the caller's would hold one build for both arms, and keep the
+    # build of a tree that went. The diagnostics go to the error stream.
+    program=$(cd "$tree" && CARGO_TARGET_DIR=$tree/target CARGO_BUILD_BUILD_DIR=$tree/target \
+        cargo bench --locked --bench workload \
         --no-run --message-format=json-render-diagnostics |
         grep -F '"kind":["bench"]' | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -n 1) ||
         fail "the workload of $commit did not build"

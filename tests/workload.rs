@@ -2134,7 +2134,8 @@ fn a_comparison_holds_the_recovery_times_to_the_count_open_at_kill() {
 /// A copy of `bench.sh` in a directory of its own, beside a stand-in of `check.sh` that records
 /// its words in the file `calls`, with stand-ins on the `PATH` of `git`, which answers by the
 /// arms `git` of a shell's `case` on its first two words, and of `cargo`, which leaves a build
-/// in its target directory and names the workload's program there. The cache is the directory
+/// in its target directory with its units in its build directory and names the workload's program
+/// there. The cache is the directory
 /// `cache` beside them, and the script's temporary files go to the directory `scratch`.
 struct Bench {
     _dir: TempDir,
@@ -2162,6 +2163,8 @@ impl Bench {
         let git = format!("{record}case \"$1 $2\" in\n{git}\n*) exit 2 ;;\nesac\n");
         stand_in(&at.join("bin"), "git", &git);
         let built = r#"mkdir -p "$CARGO_TARGET_DIR" && : >"$CARGO_TARGET_DIR/workload" || exit 2
+units=${CARGO_BUILD_BUILD_DIR:-$CARGO_TARGET_DIR}
+mkdir -p "$units" && : >"$units/units" || exit 2
 printf '{"reason":"compiler-artifact","target":{"kind":["bench"]},"executable":"%s"}\n' \
     "$CARGO_TARGET_DIR/workload"
 "#;
@@ -2172,12 +2175,18 @@ printf '{"reason":"compiler-artifact","target":{"kind":["bench"]},"executable":"
     /// Runs the script with `args` in the directory's top: its status, its error stream and the
     /// calls of the stand-ins. A script that hangs is ended behind 30 seconds, at status 124.
     fn run(&self, args: &[&str]) -> (Option<i32>, String, String) {
+        self.run_with(args, &[])
+    }
+
+    /// [`Bench::run`] where the caller's environment holds the variables `set` as well.
+    fn run_with(&self, args: &[&str], set: &[(&str, &Path)]) -> (Option<i32>, String, String) {
         let at = &self.at;
         let path = std::env::var("PATH").expect("a PATH");
         let mut bench = std::process::Command::new("timeout");
         let bench = bench.args(["30", "bash"]);
         let bench = bench.arg(at.join("tree/bench.sh")).args(args);
         let bench = bench.env("TMPDIR", at.join("scratch"));
+        let bench = bench.envs(set.iter().copied());
         let bench = bench.current_dir(at).env("STAND_IN", at);
         let bench = bench.env("PATH", format!("{}:{path}", at.join("bin").display()));
         let output = bench
@@ -2407,6 +2416,56 @@ fn bench_sh_builds_no_cached_tree_that_differs_from_its_commit() {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
     let left = fs::read_dir(at.join("scratch")).expect("the scratch directory");
     assert_eq!(left.count(), 0, "a comparison left a file of its own");
+}
+
+/// `./bench.sh --against` takes no tree as its commit's by a comparison that did not end: with a
+/// cached file edited at its size, a stand-in of `tar` that dies with no word in each comparison
+/// leaves the command with a refusal and no build, where the tree behind the new laying cannot be
+/// proved either. Rejects a script that reads no output of `tar` as no difference.
+#[test]
+fn bench_sh_takes_no_tree_by_a_comparison_that_did_not_end() {
+    let bench = Bench::new(ARCHIVING);
+    let (at, commit) = (&bench.at, "1".repeat(40));
+    fs::create_dir(at.join("source")).expect("the commit's tree");
+    fs::write(at.join("source/Cargo.toml"), "as committed\n").expect("a file");
+    let against = || bench.run(&["--against", "v1", "--runs", "1"]);
+    assert_eq!(against().0, Some(0), "the first comparison");
+    let edited = at.join("cache/bench").join(&commit).join("Cargo.toml");
+    fs::write(edited, "as an edit !\n").expect("the edit");
+    let dying = "#!/bin/sh\ncase \" $* \" in *\" --compare \"*) kill -KILL $$ ;; esac\n\
+                 PATH=${PATH#*:} exec tar \"$@\"\n";
+    stand_in(&at.join("bin"), "tar", dying);
+    let (status, errors, calls) = against();
+    let refusal = format!("bench.sh: the tree of {commit} does not stand as its commit holds it\n");
+    assert_eq!(status, Some(1), "{calls}");
+    assert!(errors.ends_with(&refusal), "{errors}");
+    assert!(!calls.contains("cargo"), "the tree was built: {calls}");
+}
+
+/// `./bench.sh --against` lays and builds the base arm by its own options and none of the caller's
+/// environment: an option of `tar` there that leaves a file out leaves none out of the tree, and a
+/// build directory of cargo's there takes no part of the build, which stands in the tree and goes
+/// with it. Rejects a script that hands `tar` the caller's options, under which the tree and the
+/// archive's names lack the file alike, and one that pins the target directory alone.
+#[test]
+fn bench_sh_lays_and_builds_a_tree_by_no_option_of_the_callers_environment() {
+    let bench = Bench::new(ARCHIVING);
+    let at = &bench.at;
+    fs::create_dir(at.join("source")).expect("the commit's tree");
+    for file in ["Cargo.toml", "build.rs"] {
+        fs::write(at.join("source").join(file), "").expect("a file of the tree");
+    }
+    let elsewhere = at.join("elsewhere");
+    let set = [
+        ("TAR_OPTIONS", Path::new("--exclude=build.rs")),
+        ("CARGO_BUILD_BUILD_DIR", elsewhere.as_path()),
+    ];
+    let (status, errors, _) = bench.run_with(&["--against", "v1", "--runs", "1"], &set);
+    assert_eq!((status, errors.as_str()), (Some(0), ""));
+    let tree = at.join("cache/bench").join("1".repeat(40));
+    assert!(tree.join("build.rs").exists(), "the tree lacks a file");
+    assert!(tree.join("target/units").exists(), "the build's units");
+    assert!(!elsewhere.exists(), "the build left the tree");
 }
 
 /// `./bench.sh --against` asks what stands at the commit's name behind the laying its mark and its
