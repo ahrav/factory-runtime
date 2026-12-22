@@ -24,7 +24,7 @@ reader keeps one table of names for every scenario, in `rules.rs`, and a
 typed record would add a second. The names are the first line's, since a
 union of every line's names would print a row over fewer runs than it seems
 to stand on. No figure is negative, for each is a time, a rate or a size, and
-the parser refuses a number out of a float's range. The kill is read on the
+the parser refuses a number above a float's range. The kill is read on the
 clock itself and a file's change time on the kernel's coarse clock, which can
 stand a tick ahead of it, so a check with no allowance could refuse a result of
 the kill's own moment. A laid file takes its owner from the user who lays it

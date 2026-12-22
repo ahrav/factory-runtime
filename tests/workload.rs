@@ -2443,13 +2443,16 @@ fn bench_sh_takes_no_tree_by_a_comparison_that_did_not_end() {
 }
 
 /// `./bench.sh --against` lays and builds the base arm by its own options and none of the caller's
-/// environment: an option of `tar` there that leaves a file out leaves none out of the tree, and a
-/// build directory of cargo's there takes no part of the build, which stands in the tree and goes
-/// with it. Rejects a script that hands `tar` the caller's options, under which the tree and the
-/// archive's names lack the file alike, and one that pins the target directory alone.
+/// environment: an option of `tar` there that leaves a file out leaves none out of the tree, `git`
+/// is asked for the commit with its replacement refs off, and a build directory of cargo's there
+/// takes no part of the build, which stands in the tree and goes with it. Rejects a script that
+/// hands `tar` the caller's options, under which the tree and the archive's names lack the file
+/// alike, one that archives a commit's replacement under the commit's name, and one that pins the
+/// target directory alone.
 #[test]
 fn bench_sh_lays_and_builds_a_tree_by_no_option_of_the_callers_environment() {
-    let bench = Bench::new(ARCHIVING);
+    let off = "\"archive \"*) [ \"$GIT_NO_REPLACE_OBJECTS\" = 1 ] || exit 3; tar";
+    let bench = Bench::new(&ARCHIVING.replace("\"archive \"*) tar", off));
     let at = &bench.at;
     fs::create_dir(at.join("source")).expect("the commit's tree");
     for file in ["Cargo.toml", "build.rs"] {

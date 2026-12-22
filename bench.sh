@@ -11,6 +11,8 @@
 set -euo pipefail
 # A caller's options of tar would filter what is laid and what it is compared with alike.
 unset TAR_OPTIONS
+# Replacement refs are off, as in ./check.sh, so git archives the commit that the report names.
+export GIT_NO_REPLACE_OBJECTS=1
 
 # A working value: how many trees of base arms stay in the cache, this run's among them.
 TREES_KEPT=3
@@ -116,11 +118,9 @@ if [ "${1:-}" = --against ]; then
     trap 'rm -rf -- "$archive" ${partial:+"$partial"}' EXIT
     git archive "$commit" >"$archive"
     # A tree that does not stand as its commit holds it goes with its build, and is laid again.
-    if [ -e "$tree" ] && ! as_committed "$commit" "$archive"; then
+    if ! as_committed "$commit" "$archive"; then
         remove_tree "$commit" ||
             fail "the tree of $commit does not stand as its commit holds it and was not removed"
-    fi
-    if [ ! -d "$tree" ]; then
         mkdir -p -- "$CACHE/bench"
         partial=$(mktemp -d "$tree.XXXXXX")
         tar -x -f "$archive" -C "$partial"
