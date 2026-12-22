@@ -10,23 +10,39 @@ In order, each with the kinds of evidence it rests on:
 
 1. The existing factory alone: none.
 2. Observe: local checks, recovery, rollback and budgets.
-3. One live target: observation, the rollback rehearsal and target authorization.
+3. One live target: observation, rollback rehearsal and target authorization.
 4. Wider use: a live update, a steward's acceptance and target compatibility.
+
+What a factory does in each, what the runtime touches, and which kinds its acts yield:
+
+- The existing factory alone: the factory works its own path and runs no part of the runtime,
+  which touches nothing; its acts yield no kind, and the kinds of observe are this repository's
+  records.
+- Observe: the factory runs the runtime on a local stack, the stack that `./check.sh` starts,
+  beside its own path, which keeps each live target; the runtime touches that stack alone, and
+  the factory's acts yield observation and target authorization for one live target.
+- One live target: the runtime updates one live target that the factory authorized; its acts
+  yield a live update and a steward's acceptance for wider use.
+- Wider use: the runtime updates more than one target; its acts yield no kind, since no use
+  stands behind it.
+
+A use rests on every kind of the uses ahead of it as well, and a use whose kinds are not all
+recorded for a version is not reached for that version.
 
 ## The kinds of evidence
 
 | Kind | Who supplies it | Its record for v0.1.0 |
 |---|---|---|
-| local checks | this repository | `release/evidence/v0.1.0/checks.md`, from one run at 521b75be2114ac6b7b60acac5163492b9ddc075e, the release's commit, which the tag `v0.1.0` names: the clean checkout's line of `docs/RELEASING.md`, from an anonymous clone. A stranger runs that line again as the record's `Run it again` has it, and compares each status, the counts and, on the record's platform with its two compilers, the binary's sum. On the record alone rest the platform of its run, that its clone was anonymous, and the clean checkout's record that it restates from issue 45 |
-| recovery | this repository | `release/evidence/v0.1.0/recovery.md`, from the same run at 521b75be2114ac6b7b60acac5163492b9ddc075e, the release's commit: three of the stack's cases, by their tests' names, in which the owner does not answer, a worker starts late and a worker is stopped, each with its end. A stranger runs the same line again, and reads the three cases' lines in its output and their source at that commit. On the record alone rest the platform of its run and that its clone was anonymous |
-| rollback | this repository | no record yet (issue 38) |
-| budgets | this repository | no record yet (issue 15) |
-| rollback rehearsal | this repository | no record yet (issue 98) |
-| observation | the factory | `pending`: it needs a live target and the factory's own acts |
-| target authorization | the factory | `pending`: it needs a live target and the factory's own acts |
-| a live update | the factory | `pending`: it needs a live target and the factory's own acts |
-| a steward's acceptance | the factory | `pending`: it needs a live target and the factory's own acts |
-| target compatibility | this repository | `pending`: it needs the adapter, a later increment |
+| local checks | this repository | Its record shows the documented build and `./check.sh` at the release's commit, with their statuses and counts: `release/evidence/v0.1.0/checks.md`, from one run at 521b75be2114ac6b7b60acac5163492b9ddc075e, the release's commit, which the tag `v0.1.0` names: the clean checkout's line of `docs/RELEASING.md`, from an anonymous clone. A stranger runs that line again as the record's `Run it again` has it, and compares each status, the counts and, on the record's platform with its two compilers, the binary's sum. On the record alone rest the platform of its run, that its clone was anonymous, and the clean checkout's record that it restates from issue 45 |
+| recovery | this repository | Its record shows how an update ends behind a silent owner, a late worker and a stopped one: `release/evidence/v0.1.0/recovery.md`, from the same run at 521b75be2114ac6b7b60acac5163492b9ddc075e, the release's commit: three of the stack's cases, by their tests' names, in which the owner does not answer, a worker starts late and a worker is stopped, each with its end. A stranger runs the same line again, and reads the three cases' lines in its output and their source at that commit. On the record alone rest the platform of its run and that its clone was anonymous |
+| rollback | this repository | Its record shows the replay's stage carrying one update between the release's build and a later one, each way, with its history replayed. No record yet: issue 98 writes it, from the command of issue 38. Until it lands, `FACTORY_RUNTIME_REPLAY_BASE=<the release's commit> ./check.sh` runs at a commit of `main`, and the section "Replay across two builds" of `docs/VERIFICATION.md` says what a pass shows |
+| budgets | this repository | Its record shows the workload's figures against its budget. No record yet: issue 98 writes it, from the command of issue 15, `./bench.sh` |
+| rollback rehearsal | this repository | Its record shows one update moved between two builds' workers by a transfer, each way, with one change of the target and a former holder's late action refused there. No record yet: issue 98 writes it and runs its case |
+| observation | the factory | `pending`: it needs a live target and the factory's own acts, those of observe |
+| target authorization | the factory | `pending`: it needs a live target and the factory's own acts, those of observe |
+| a live update | the factory | `pending`: it needs a live target and the factory's own acts, those of one live target |
+| a steward's acceptance | the factory | `pending`: it needs a live target and the factory's own acts, those of one live target |
+| target compatibility | this repository | `pending`: it needs the adapter, a later increment; its record stands with the adapter's release, which this repository does not hold yet |
 
 A kind's record is a file under `release/evidence/v<version>/`, named by its row in that
 directory's table; the table above then gives its path, the commit of its runs and whether that
@@ -38,8 +54,14 @@ its clone was anonymous, and that run's statuses. The table, `records.tsv`, is t
 a first line of its column names, a row a record: `kind`, one of the five kinds whose records this
 repository writes (local checks, recovery, rollback, budgets and rollback rehearsal); `version`,
 the release's; `commit`, the 40 hex digits of the commit the commands ran at; `platform`, the
-kernel's name and the architecture; and `record`, the file's name. It holds no time of a check and
-no pass or fail: a status stands in its record.
+two words that `uname -s` and `uname -m` print on the run's host, one space between, as
+`Linux aarch64` for Linux on arm64 and `Linux x86_64` for Linux on amd64, the two platforms that
+the README, the notes and `docs/VERSIONS.md` name so (`linux_arm64` and `linux_amd64` in the
+server's archives); and `record`, the file's name. It holds no time of a check and
+no pass or fail: a status stands in its record, under `Commands` in the form `docs/RELEASING.md`
+states. A kind has a record only where the version's `records.tsv` holds its row and this
+document's row of that kind names that record's path; where one is missing or the two name
+different paths, a reader takes the kind as having no record.
 
 A record and its row state a run at a commit, and nothing of a later day. What the project states
 of a release today, `current` or `withdrawn`, stands on `main` in `release/status.tsv`, and is read
@@ -49,7 +71,8 @@ there behind a fetch by the check that `docs/RELEASING.md` gives under "The stat
 
 Each row is a step that a factory does by hand today, the capability of the runtime that takes
 it, and the kind of record that shows it. A factory's own check decides whether a step goes. A
-step goes at wider use; at one live target a factory keeps it for the rollback.
+step goes at wider use; at one live target a factory keeps it for its own rollback, the factory's
+move back to its existing path, which the kind rollback does not show.
 
 | Step | The capability that takes it | Use | Record |
 |---|---|---|---|
