@@ -333,18 +333,26 @@ fn table(tree: &Path, at: &str) -> Result<Vec<Vec<String>>, String> {
 }
 /// The text under the line `## <heading>`, up to the next heading of that level, where it stands.
 /// A line inside a fenced code block is no heading: a fence opens at a line that begins, behind
-/// its indent, with three or more backquotes or tildes, and closes at a line that begins with the
-/// same character at least as many times.
+/// its indent, with three or more backquotes or tildes, a run of backquotes with no backquote
+/// behind it, and closes at a line that holds, behind its indent, the same character at least as
+/// many times and nothing behind them but spaces or tabs.
 fn section(text: &str, heading: &str) -> Option<String> {
     let line = format!("## {heading}");
     let (mut fence, mut found) = (None::<(char, usize)>, None::<Vec<&str>>);
     for each in text.lines() {
         let is_heading = fence.is_none() && each.starts_with("## ");
         let mark = each.trim_start();
-        let length = |c: char| mark.len() - mark.trim_start_matches(c).len();
+        let rest = |c: char| mark.trim_start_matches(c);
+        let length = |c: char| mark.len() - rest(c).len();
         match fence {
-            Some((c, open)) if length(c) >= open => fence = None,
-            None if length('`') >= 3 => fence = Some(('`', length('`'))),
+            Some((c, open))
+                if length(c) >= open && rest(c).trim_matches([' ', '\t']).is_empty() =>
+            {
+                fence = None
+            }
+            None if length('`') >= 3 && !rest('`').contains('`') => {
+                fence = Some(('`', length('`')))
+            }
             None if length('~') >= 3 => fence = Some(('~', length('~'))),
             _ => {}
         }
@@ -809,8 +817,9 @@ fn a_records_readers_find_its_private_paths_and_its_first_version_and_commit() {
     ] {
         assert_eq!(faults(&text).len(), 1, "{text:?} fails the record once");
     }
-    // A fence closes only at its own character and length: its `## Run` is no heading.
-    for (fence, inner) in [("````", "```"), ("~~~", "```")] {
+    // A fence closes only at its own character and length, with nothing behind its run: its
+    // `## Run` is no heading.
+    for (fence, inner) in [("````", "```"), ("~~~", "```"), ("```", "```sh")] {
         let example = |run: &str| {
             format!(
                 "## Release\nv0.1.0\n## Commands\n{fence}\n{inner}\n## Run\n{release}\n{inner}\n\
@@ -821,6 +830,9 @@ fn a_records_readers_find_its_private_paths_and_its_first_version_and_commit() {
         let other = format!("checks.md: the first commit under Run is not {row}");
         assert_eq!(faults(&example(&release)), [other]);
     }
+    // A line that begins with a span of three backquotes, closed on it, opens no fence.
+    let span = format!("```cargo``` runs it.\n{}", record("v0.1.0", &row, ""));
+    assert_eq!(faults(&span), Vec::<String>::new());
     // Each full commit id under `Run it again` is the row's; a command with no id passes.
     let again = |line: &str| {
         let tag = "521b75be2114ac6b7b60acac5163492b9ddc075e";
