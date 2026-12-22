@@ -500,12 +500,17 @@ inside its bound. A write that hangs has these limits at the hold, read and not 
 that hangs while it removes its hold, or while an application puts its hold's line written again in
 its place, keeps the lock of `holds` under which it looked at that hold, so it acts on no later
 request's that a worker of this build took, and
-each other removal in that directory waits for it, a reply's among them; an attempt of a reply
-that hangs between
+while it hangs each other removal and each other writing of a line again in that directory fails
+and none waits: a writing again and a reply's removal are tried again by their own attempts, and
+the removal of a laying or an application falls to its update's reply where no try of its own
+makes it; an attempt of a reply that hangs between
 its take and its result's link can link its result at the path of a later holder; an attempt of
 a laying or an application that hangs ahead of its take until behind its update's reply can,
 once the path is free again, take the hold, lay its instruction or start its applier behind an
-update that ended, and leave that hold. A reply whose completion did not reach the engine, as
+update that ended, and leave that hold. The lock of `holds` keeps a removal off a later request's
+hold on a file system where it excludes every other worker that uses the directory; where the lock
+call fails, a removal and a writing again both fail with its error and change nothing. A reply
+whose completion did not reach the engine, as
 where its worker died behind its release, runs again behind that release: once its result was
 moved away, it can publish that result again at a path where `request` has since admitted
 another id, whose laying then ends at that entry, or end at once under that id's hold and fail

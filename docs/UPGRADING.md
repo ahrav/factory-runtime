@@ -55,7 +55,9 @@ evidence, decodes, and the result's writer refuses it at once for want of `effec
 
 An update that a later build started or moved holds its result's path by a file under `holds/`
 beside the result; where a worker of v0.1.0 ends that update, the file stays, and the later
-build's `request` on that path starts nothing until the file is removed, as its line says. An
+build's `request` on that path starts nothing until the file is removed, as its line says. A
+worker of an earlier build takes no lock of `holds`, so the fence that keeps a late removal off a
+later request's hold stands for a directory once every worker that uses it runs this build. An
 instruction that one of the two builds laid is another entry to the other, so a duty moved back to
 a name that held it under the other build fails at `assignment`.
 

@@ -9,8 +9,11 @@ rows stand on issues 144, 147 and 107. Four choices in them are this change's:
   place of the one that stands, by a staged file synced and renamed over it. It
   does not free the path first. Behind the staged file's sync it looks again and
   renames under a lock of `holds`, and a release looks and removes under the
-  same lock, so neither acts on a later request's hold. A release that hangs
-  there holds back the others of its directory. This changes the entry of
+  same lock, so neither acts on a later request's hold. The lock is taken by a
+  call that does not wait, so while a release hangs there the others of its
+  directory fail and are tried again: an activity's thread holds one of the
+  worker's slots until its work returns, and no timeout interrupts a lock call
+  that waits. This changes the entry of
   issue 77, "One update holds a result's path, from its take to its reply",
   whose release took no lock and could remove a later holder's hold where it hung.
 - An entry of `assignments` that is no directory does not refuse a `request`:
