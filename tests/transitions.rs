@@ -696,6 +696,8 @@ struct Rules {
     waits: Vec<(&'static str, SystemTime)>,
     /// A cancel request ended the duty.
     cancelled: bool,
+    /// The entries that a driver started: those that stood at the last task's end.
+    driven: usize,
 }
 
 impl Rules {
@@ -721,6 +723,7 @@ impl Rules {
             due: false,
             waits: Vec::new(),
             cancelled: false,
+            driven: 0,
         }
     }
 
@@ -989,6 +992,7 @@ impl Rules {
         }
         self.due = false;
         self.next(t);
+        self.driven = self.actions.len();
     }
 
     /// Enters at `t` the end of the stage `before`, where it no longer runs.
@@ -1207,6 +1211,8 @@ impl Rules {
         if *event == Event::Cancelled {
             let before = self.running();
             self.due = false;
+            // No driver started what the messages of this task opened.
+            self.actions.truncate(self.driven);
             self.cancelled = before.is_some();
             self.fail();
             self.ended_at(before, t);
@@ -2971,8 +2977,9 @@ fn an_answer_is_an_object_with_a_name_and_an_optional_whole_number_version() {
 /// at the moment it names.
 fn course(events: &[(Event, u64)]) -> Record {
     let applying = record::task(accepted(), vec![answer(OWNER)], at(0));
-    let step =
-        |record, (event, seconds): &(Event, u64)| record::transition(record, event, at(*seconds));
+    let step = |record, (event, seconds): &(Event, u64)| {
+        record::task(record, vec![event.clone()], at(*seconds))
+    };
     events.iter().fold(applying, step)
 }
 
@@ -3499,6 +3506,64 @@ fn a_cancel_request_in_a_task_of_an_answer_or_of_a_due_handoff_starts_nothing() 
         });
         assert_eq!(written, result);
     }
+}
+
+/// Group 2, a cancel request in the task that reads the end of a laying that stands, at the
+/// duty's deadline (issue 185): the instruction is listed under its holder's version, and the
+/// request ends the assignment ahead of the handoff, as it does alone. Rejects a handoff between
+/// the two, which takes a version with nobody to ask and opens an install.
+#[test]
+fn a_cancel_request_beside_a_laying_that_stands_comes_ahead_of_the_due_handoff() {
+    let named = record::task(accepted(), Vec::new(), at(0));
+    let events = vec![Event::Cancelled, laid(OWNER, 1, true)];
+    let ended = record::task(named, events, at(DUTY_SECONDS));
+    assert_eq!(ended.result(), Some(&Err((Stage::Assignment, None))));
+    let out = read_out(&ended);
+    assert_eq!(out["authority_version"], 1);
+    assert_eq!(out["instructions"][0]["outcome"], "laid");
+    assert_eq!(out.get("actions"), None, "{out}");
+    assert_eq!(out["open"].as_array().map(Vec::len), Some(1));
+    read_in_holds(&ended, &out).expect("the record reads in");
+}
+
+/// Group 2, a transfer and a cancel request in one task (issue 185): the transfer's version and
+/// holder stand, and the install that it made due, which no driver started, is no entry of the
+/// record. So a duty with no application closes at a safe pause, and one whose application failed
+/// with the change read absent states that at once, with no close. An install that an earlier
+/// task started stays, at the same moment too. Rejects an install of unknown end that never ran,
+/// and one that ran taken out.
+#[test]
+fn a_cancel_request_in_the_task_of_a_transfer_leaves_no_install_that_never_ran() {
+    let failed = Event::Applied {
+        number: 1,
+        ended: Acted::Failed(None),
+    };
+    let absent = verified(2, reads()[2].clone());
+    let waiting = course(&[(failed, 3), (absent, 3)]);
+    let stated = Stated::Absent(evidence("absent"));
+    let cases = [
+        (accepted(), 0, (Stage::Assignment, None)),
+        (waiting, 2, (Stage::Application, Some(stated))),
+    ];
+    for (record, entries, failed) in cases {
+        // The driver's way, whose handler reads the transfer ahead of the task's step, and one
+        // step with both.
+        let handled = record::transition(record.clone(), &transfer(STRANGER, 1), at(3));
+        let handled = record::task(handled, vec![Event::Cancelled], at(3));
+        let events = vec![Event::Cancelled, transfer(STRANGER, 1)];
+        assert_eq!(record::task(record, events, at(3)), handled);
+        assert_eq!(handled.result(), Some(&Err(failed)));
+        let replied = record::task(handled, vec![Event::Replied { ok: true }], at(4));
+        assert_eq!(record::safe_pause(&replied), Ok(()));
+        let out = read_out(&replied);
+        assert_eq!(out["authority_version"], 2);
+        assert_eq!(out["versions"][1]["holder"], STRANGER);
+        assert_eq!(out["actions"].as_array().map_or(0, Vec::len), entries);
+        read_in_holds(&replied, &out).expect("the record reads in");
+    }
+    let started = record::task(accepted(), vec![transfer(STRANGER, 1)], at(1));
+    let ended = record::task(started, vec![Event::Cancelled], at(1));
+    assert_eq!(read_out(&ended)["actions"][0]["outcome"], "unknown");
 }
 
 /// The walk's request with its address alone, accepted at the walk's acceptance.
