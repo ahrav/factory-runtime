@@ -213,10 +213,13 @@ attempt, a making of the attempt's directory or files that the file system refus
 as a directory under `runs` that takes no name, or a start that the system refuses for want of a
 resource, is made again 1 second later, a working value, while the attempt's allowance stands,
 the time the engine allowed it on the worker's monotonic clock from the hand-over of its work to
-a thread, which the stage's entry checks, and the engine holds the attempt, each asked ahead of
-each further making and behind each wait: no command started, so nothing is repeated, no command
-starts behind an update that ended or behind the allowance, and where the allowance ends first
-the attempt fails as one whose command did not start. Ended at once, with the runner's report: a
+a thread, which the stage's entry checks, and the engine, by its last word, holds the attempt: no
+command started, so nothing is repeated, no command starts behind the allowance, and where the
+allowance ends first the attempt fails as one whose command did not start. Ahead of each further
+making, and behind each wait, the worker reads its own allowance and the word of the engine that
+its last heartbeat's answer brought, one heartbeat a second; so a command can start about a
+second, and more where that answer is late, behind its update's end, and a result that reads
+`unread` covers it. Ended at once, with the runner's report: a
 name too long for
 the file system, a link where the runtime expects its directory, and a program that does not
 stand or may not be run, with its reason in the attempt's `output.log`. An attempt that ends with
