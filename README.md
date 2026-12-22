@@ -630,11 +630,12 @@ instruction and not the file's presence, since an instruction of an earlier vers
 that path: the instruction is laid behind the version's install at the target, and an answer
 ahead of it counts for nothing; a script bounds the wait by the request's deadline.
 
-A duty has an authority version, 1 at the acceptance, with one holder. `transfer` hands the duty
-to `--to` where it stands at the version `--expect` names: the record raises the version by one
-and names the holder in one step, so of two transfers that expect the same version exactly one is
-taken. It ends at status 0 once the record took the version and its holder, with a line that
-says that the record reads `moving` until that version's install has returned and whether an
+A duty has an authority version, 1 at the acceptance, and one holder once a name holds it.
+`transfer` hands the duty to `--to` where it stands at the version `--expect` names: the record
+raises the version by one and names the holder in one step, so of two transfers that expect the
+same version exactly one is taken. It ends at status 0 once the record took the version and its
+holder, with a line that says that the record reads `moving` until that version's install has
+returned and whether an
 instruction is then laid for the new holder, at `assignments/<holder>/<id>.md` beside the result,
 or the holder is asked nothing, as behind a transfer over an open verification. Each call sends a
 token of its own, which the outcome carries back, so the same command again returns the first
