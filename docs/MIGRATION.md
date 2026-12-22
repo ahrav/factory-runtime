@@ -84,7 +84,8 @@ holds each entry to the others, and refuses a text by the field where one does n
   `an_install_and_its_return_are_held_to_the_versions_and_to_what_they_admit`). An entry with
   neither `to` nor `file` is a resolution's: it reads `failed`, under version 1 of a request
   with no pair whose read-out holds no `versions`. A `failed` entry holds a `reason` of at most
-  1,024 bytes, and a `laid` one holds none.
+  1,024 bytes, and a `laid` one holds none
+  (`a_failed_entry_reads_in_as_a_history_writes_it_and_each_other_form_is_refused`).
 - `answers`: each counted answer is in the name of a version that stood at its moment, behind
   the return of that version's install where it is a later one, naming that version or none
   where it is the first its name holds, and none behind the request's deadline; a later counted

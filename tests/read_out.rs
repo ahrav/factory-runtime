@@ -879,10 +879,13 @@ fn entries(record: &Record) -> Vec<[Value; 4]> {
 /// against a first task behind that deadline. Ahead of the deadline that end fails nothing, its
 /// error stands as the laying's `reason` in `open`, and the record read in from that read-out
 /// lists the laying as the record it was read from does; a task that stops naming such a laying,
-/// by a transfer or an answer, lists it in that task or a later one. A reason is cut at its bound.
+/// by a transfer or an answer, lists it in that task or a later one. A reason is cut at its bound,
+/// in an entry of a laying or of the resolution and in `open`. The resolution's entry and the
+/// entry of a laying that failed for good are held whole, with the version and the moment of the
+/// task that took the end.
 /// Rejects a failed laying or resolution left out of the record, a reason left out, an end at the
 /// bound that fails the update ahead of the deadline, a kept error the read-out does not carry,
-/// and an uncut reason.
+/// an uncut reason, and an entry under another version or moment than its end's.
 #[test]
 fn a_closed_duty_says_why_it_failed_by_its_entries() {
     let resolution =
@@ -892,9 +895,12 @@ fn a_closed_duty_says_why_it_failed_by_its_entries() {
         &[(Event::Due(Deadline::Request), 120_000)],
     );
     let ended = Value::from("failed");
+    // The resolution's entry whole: version 1 and the moment of the task that took its end,
+    // with no holder and no file.
     assert_eq!(
-        entries(&unresolved()),
-        [[Value::Null, Value::Null, ended.clone(), resolution.into()]]
+        value(&unresolved())["instructions"],
+        serde_json::json!([{ "version": 1, "at": "2027-01-01T00:00:05.000Z",
+            "outcome": "failed", "reason": resolution }])
     );
     assert_eq!(entries(&unresolved_at_deadline), Vec::<[Value; 4]>::new());
     assert_eq!(value(&unresolved_at_deadline)["state"], "closed");
@@ -935,22 +941,37 @@ fn a_closed_duty_says_why_it_failed_by_its_entries() {
     // A later end of the overtaken laying counts for nothing.
     let again = run(first_behind, &[(outlasted(), 21_000)]);
     assert_eq!(entries(&again), [laying(came)]);
-    // The laying that failed for good fails the update at once, with its entry.
-    assert_eq!(entries(&failed()), [laying(REFUSED)]);
+    // The laying that failed for good fails the update at once, with its entry, whole: its
+    // version and the moment of the task that took its end.
+    assert_eq!(
+        value(&failed())["instructions"],
+        serde_json::json!([{ "to": "ada", "version": 1, "file": file,
+            "at": "2027-01-01T00:00:01.000Z", "outcome": "failed", "reason": REFUSED }])
+    );
     assert_eq!(value(&failed())["state"], "closed");
 
     // The reason's bound, 1,024 bytes, cut at a character's boundary: an `é` that would end at
-    // byte 1,025 is left out whole.
+    // byte 1,025 is left out whole. It holds of a laying's entry, of a resolution's and of the
+    // reason that `open` shows for a laying whose tries the engine ended.
     let long = "x".repeat(2000);
     let straddling = format!("{}é tail", "x".repeat(1023));
     for (reason, kept) in [(long.as_str(), 1024), (straddling.as_str(), 1023)] {
-        let out = entries(&run(accept(TEXT), &[(unlaid(reason), 1000)]));
-        assert_eq!(
-            out[0][3],
-            Value::from("x".repeat(kept)),
-            "a reason of {} bytes",
-            reason.len()
-        );
+        let kept = Value::from("x".repeat(kept));
+        let laying = run(accept(TEXT), &[(unlaid(reason), 1000)]);
+        let resolved = Event::Resolved(Err(reason.to_owned()));
+        let resolution = run(accept(UNPAIRED), &[(resolved, 1000)]);
+        let tried = Event::Laid {
+            name: "ada".to_owned(),
+            version: 1,
+            ended: Laying::Outlasted(reason.to_owned()),
+        };
+        let tried = value(&run(accept(TEXT), &[(tried, 1000)]));
+        let cut = [
+            &entries(&laying)[0][3],
+            &entries(&resolution)[0][3],
+            &tried["open"][2]["reason"],
+        ];
+        assert_eq!(cut, [&kept; 3], "a reason of {} bytes", reason.len());
     }
 }
 
