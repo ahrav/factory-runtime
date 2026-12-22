@@ -590,7 +590,8 @@ fn deadline(ctx: &ActivityContext) -> Option<Instant> {
 /// Runs `command` for the stage and syncs the evidence it wrote, as [`run_stage`] states: the
 /// evidence of a run that passed, or the failed run, whose evidence, where it wrote some, synced,
 /// or the run the runner stopped at its limit, `limit`, or lost; its run comes by [`ridden`] within
-/// `bound`, each making at the modes that the request's file gives then.
+/// `bound`, each making behind a look of its own at the stage's directories, a failed look being a
+/// refused making, and at the modes that the request's file gives then.
 /// A refusal of the applier whose syncs fail stays a refusal, not run again, with no evidence.
 fn staged(
     command: &[String],
@@ -604,12 +605,15 @@ fn staged(
         let late = format!("the attempt's deadline passed ahead of the {stage} command's start");
         return Err(ActivityError::application(ApplicationFailure::new(late)));
     }
-    let dir = stage_directory(request, stage)?;
     let stood = deepest_standing(request.beside());
     match ridden(bound, limit, |left| {
-        run(command, instruction, &dir, left, request.modes())
+        match stage_directory(request, stage).map_err(RunError::Io)? {
+            Ok(dir) => run(command, instruction, &dir, left, request.modes()).map(Ok),
+            Err(link) => Ok(Err(link)),
+        }
     }) {
-        Ok(evidence) => {
+        Ok(made) => {
+            let evidence = made?;
             sync_evidence(&evidence, &stood)?;
             Ok(Ok(evidence))
         }
@@ -666,11 +670,11 @@ struct Bound<'a> {
 /// when this making starts, with the time of an application's take of its hold, ahead of this
 /// call, not taken off. The runner counts it on its own timer from behind the command's start
 /// and, where it ends, sends SIGKILL to the command's group.
-fn ridden(
+fn ridden<T>(
     bound: Option<Bound<'_>>,
     limit: Duration,
-    mut run: impl FnMut(Duration) -> Result<PathBuf, RunError>,
-) -> Result<PathBuf, RunError> {
+    mut run: impl FnMut(Duration) -> Result<T, RunError>,
+) -> Result<T, RunError> {
     let begun = std::time::Instant::now();
     loop {
         let ended = run(limit.saturating_sub(begun.elapsed()));
@@ -767,26 +771,42 @@ fn holder_directory(instruction: &Path) -> Result<(), ActivityError> {
 }
 
 /// The activity reports a non-retryable failure if `dir`, read without following a link, is a
-/// link.
+/// link, and a retryable one where that look fails.
 fn refuse_link(dir: &Path) -> Result<(), ActivityError> {
-    if fs::symlink_metadata(dir).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-        let refused = format!("{} is a link", dir.display());
-        return Err(ActivityError::application(
-            ApplicationFailure::non_retryable(refused),
-        ));
-    }
-    Ok(())
+    link_at(dir)?.map_or(Ok(()), Err)
 }
 
-/// The activity reports a non-retryable failure if `runs` beside the result, `runs/<id>` or the
-/// stage's directory `runs/<id>/<stage>` is a link.
-fn stage_directory(request: &Request, stage: &str) -> Result<PathBuf, ActivityError> {
+/// The non-retryable failure of a `dir` that is a link, read without following it; `None` where
+/// another entry or none stands there. Any other failed look is the error, with the path: it does
+/// not tell that no link stands.
+fn link_at(dir: &Path) -> std::io::Result<Option<ActivityError>> {
+    match fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(std::io::Error::new(
+            e.kind(),
+            format!("{}: {e}", dir.display()),
+        )),
+        Ok(entry) => Ok(entry.file_type().is_symlink().then(|| {
+            let refused = format!("{} is a link", dir.display());
+            ActivityError::application(ApplicationFailure::non_retryable(refused))
+        })),
+    }
+}
+
+/// The stage's directory `runs/<id>/<stage>` beside the result, or the failure of [`link_at`]
+/// where it, `runs/<id>` or `runs` is a link.
+fn stage_directory(
+    request: &Request,
+    stage: &str,
+) -> std::io::Result<Result<PathBuf, ActivityError>> {
     let runs = request.runs();
     let dir = runs.join(stage);
     for each in [runs.parent().unwrap_or(&runs), &runs, &dir] {
-        refuse_link(each)?;
+        if let Some(link) = link_at(each)? {
+            return Ok(Err(link));
+        }
     }
-    Ok(dir)
+    Ok(Ok(dir))
 }
 
 /// The activity reports a non-retryable failure if `holds` beside the result is a link.
@@ -1112,7 +1132,7 @@ mod tests {
         let started = starts(&dir);
         let mut tries = 0;
         let bound = held(2500);
-        let spent = ridden(bound, ACTIVITY_TIMEOUT, |_| {
+        let spent = ridden::<PathBuf>(bound, ACTIVITY_TIMEOUT, |_| {
             tries += 1;
             Err(wanting())
         });
@@ -1159,7 +1179,7 @@ mod tests {
             gone: &let_go,
         });
         let mut tries = 0;
-        let ended = ridden(bound, ACTIVITY_TIMEOUT, |_| {
+        let ended = ridden::<PathBuf>(bound, ACTIVITY_TIMEOUT, |_| {
             tries += 1;
             gone.set(true);
             Err(RunError::Unavailable(std::io::Error::from_raw_os_error(11)))
@@ -1176,7 +1196,7 @@ mod tests {
         let until = Instant::now() + Duration::from_millis(2500);
         let bound = Some(Bound { until, gone: &word });
         let mut tries = 0;
-        let ended = ridden(bound, ACTIVITY_TIMEOUT, |_| {
+        let ended = ridden::<PathBuf>(bound, ACTIVITY_TIMEOUT, |_| {
             tries += 1;
             Err(RunError::Unavailable(std::io::Error::from_raw_os_error(11)))
         });
@@ -1242,11 +1262,12 @@ mod tests {
         fs::create_dir(dir.join("elsewhere")).unwrap();
         let request = request_in(&dir, "result.json");
         assert_eq!(
-            stage_directory(&request, APPLY).unwrap(),
+            stage_directory(&request, APPLY).unwrap().unwrap(),
             dir.join("runs").join("update-7").join(APPLY)
         );
         std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("runs")).unwrap();
-        let refused = stage_directory(&request, APPLY).expect_err("a link at runs");
+        let refused = stage_directory(&request, APPLY).unwrap();
+        let refused = refused.expect_err("a link at runs");
         assert!(format!("{refused:?}").contains("is a link"), "{refused:?}");
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -1300,6 +1321,51 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         let expected = places.map(|place| (format!("{} is a link", dir.join(place).display()), 0));
         assert_eq!(ends, expected);
+    }
+
+    /// A link at the stage's name in a `runs/<id>` closed to search at the first look, and open 1.5
+    /// seconds on, ends the stage with `<path> is a link`: the refused look is ridden out as a
+    /// refused making is, and nothing stands behind the link. Rejects one look ahead of the
+    /// riding-out that takes a failed look for no link, behind which the third making follows the
+    /// link and starts the command there (the review round's finding C10).
+    #[test]
+    fn a_link_behind_a_look_that_is_refused_at_first_fails_the_stage_with_nothing_behind_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-late-look-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, "result.json");
+        let (runs, elsewhere) = (request.runs(), dir.join("elsewhere"));
+        let link = runs.join(APPLY);
+        fs::create_dir_all(&runs).unwrap();
+        fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        fs::set_permissions(&runs, fs::Permissions::from_mode(0o600)).unwrap();
+        if fs::symlink_metadata(&link).is_ok() {
+            fs::remove_dir_all(&dir).unwrap();
+            eprintln!("mode 600 closes no directory to search here: case passed over");
+            return;
+        }
+        let opening = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            fs::set_permissions(&runs, fs::Permissions::from_mode(0o755)).unwrap();
+        });
+        let command = noted(&dir, 0);
+        let until = held(10_000);
+        let ended = run_applier(&command, &request, APPLY, until, "", ACTIVITY_TIMEOUT);
+        opening.join().unwrap();
+        let (started, behind) = (starts(&dir), fs::read_dir(&elsewhere).unwrap().count());
+        fs::remove_dir_all(&dir).unwrap();
+        let Err(ActivityError::Application(failure)) = ended else {
+            panic!("{ended:?}, {started} started, {behind} behind the link");
+        };
+        let expected = format!("{} is a link", link.display());
+        assert_eq!(failure.source_error().to_string(), expected);
+        assert_eq!(
+            (started, behind),
+            (0, 0),
+            "the starts and what stands there"
+        );
     }
 
     /// The message of a failed run, which the engine keeps in the update's history, holds the

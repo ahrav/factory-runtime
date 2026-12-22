@@ -13,9 +13,12 @@
 //! of them ends, a named timer is due, or a message's handler changes what the record
 //! names. Every wait, retry
 //! and timeout of the workflow is Temporal's, and each further attempt of an action on the target
-//! is an entry the record opens: only the methods of [`Activities`] touch files and processes; inside one attempt of an action
+//! is an entry the record opens. Only the methods of [`Activities`] touch files and processes;
+//! inside one attempt of an action
 //! on the target, the activity itself waits a second between two makings of the attempt's files.
-//! The query `record` gives read-only access to the record.
+//! The read-only query `record` returns the whole record up to [`READ_OUT_CAP`]. When the whole
+//! record exceeds the cap, the query omits the oldest list entries and reports each list's omitted
+//! count in `left_out`.
 //!
 //! Both deadlines run from the workflow's start as the engine recorded it, so they include the
 //! wait for a worker to take the first task. A deadline counts by the task's time: a timer wakes

@@ -542,7 +542,8 @@ the file there cannot be read or holds other bytes than the accepted text, the e
 alone: 600 or 700, less the umask's bits. So is each entry of a request whose path passes a link
 of a process's own, `/proc/self`, `/proc/thread-self` or any link below them, as `/dev/fd`,
 `/dev/stdin`, `/dev/stdout` and `/dev/stderr` do: in the process that creates the entry such a
-link can name another file than the submitter's, and a wider one, so it lends no bits. An
+link can name another file than the submitter's, and a wider one, so it lends no bits. A path with a
+link that cannot be read, or whose file system cannot be told, lends none either. An
 instruction that a laying puts in the place of a lower
 version's takes only the bits that both the mode it would take as a new file and the instruction
 that stood there hold, and the group that the file system gives it at its creation, a set-group-id
@@ -809,7 +810,8 @@ adapter boundaries.
 
     factory-runtime record --request dashboard-update-1 --out record.json
 
-`record` writes the update's record whole at the file `--out` names, as one JSON object of
+`record` writes the update's record at the file `--out` names, whole or, above the cap on its
+answer, with the oldest entries of its lists left out and counted, as one JSON object of
 `version` 0, while the update runs and after it ends. How long an ended update can be read is the
 namespace's retention, which the party that makes the namespace sets. The record is the
 workflow's own state in Temporal, which a query of the workflow returns as it stands: the command
@@ -894,9 +896,10 @@ to it without regard to case, and it cannot compare the two, as where a parent o
 no directory or its lookup fails, or, for a name that differs by case alone, where the file system
 does not tell whether the directory folds case, it ends at status 1 with `<out>: not compared with
 the result: <error>` and writes nothing, but for a result's directory that plainly does not stand
-yet: its first component that does not resolve is no entry at all, with no `..` behind it. So on a
-file system that does not support that question `record` writes at no name that differs from the
-result's by case alone, whether or not its directories fold case.
+yet: its first component that does not resolve is no entry at all, with no `..` behind it. A clear
+case-folding attribute tells that a directory does not fold case on ext4, F2FS, tmpfs and Btrfs
+alone. So on any other file system, XFS among them, `record` writes at no name in the result's
+directory that differs from the result's by case alone, whether or not that directory folds case.
 The entry is told by its directory, as the `record`
 process reads the result's path, and by its name: the same bytes; in a directory set to fold
 case, the result's name lowercased alike; or a name at which a result that stands is found, no
@@ -925,9 +928,9 @@ but `open` the order of its table in part 11:
   named, also in a duty closed with none.
 - `left_out`: where the whole record would pass the cap on its answer, how many of their oldest
   entries the lists `versions`, `instructions`, `answers` and `actions` left out, each by its name.
-- `versions`: each version with its holder, its cause (`accepted`, `transfer`, `deadline` or
-  `close`), when the record took it and, for each version but the first, when its install
-  returned.
+- `versions`: each version, less the oldest that `left_out` counts, with its holder, its cause
+  (`accepted`, `transfer`, `deadline` or `close`), when the record took it and, for each version
+  but the first, when its install returned.
 - `successor`: whom the duty's deadline hands the duty to.
 - `target_revision`: the target's revision as the latest read of the verifier that stated one read it.
 - `open`: what the update waits for: its timers with their due moments, `request`, `duty`, and
@@ -936,8 +939,9 @@ but `open` the order of its table in part 11:
   its tries ahead of their bound, the answer with the holder's name, the install, the
   application or the verification with the directory of its evidence, and the reply with the
   result's file.
-- `instructions`: each laying that ended, and a resolution that found no holder: to whom, its
-  version, its file, when it ended, `laid` or `failed`, and a failed one's `reason`, the last
+- `instructions`: each laying that ended, and a resolution that found no holder, less the oldest
+  entries that `left_out` counts: to whom, its version, its file, when it ended, `laid` or
+  `failed`, and a failed one's `reason`, the last
   error cut to 1,024 bytes, a working value; a resolution's entry names no holder and no file.
   Two entries of one name share its one file, which holds at least the name's last `laid`
   version. A `failed` entry says that the record saw no file laid by the task that listed it;
@@ -949,12 +953,14 @@ but `open` the order of its table in part 11:
   that bounds the laying's tries, it lists the laying as `failed`, as it does a laying whose
   tries the engine ended ahead of that task, with the last try's error. The record tells
   a task by its time, so it reads two tasks at one moment as one (part 11 of the contract).
-- `answers`: each answer the update read: the name and the version it named where it named
-  them, when, and `counted`, or `refused` with the reason.
-- `actions`: each install, application and read of the verifier that the record opened, each for one
+- `answers`: each answer the update read, less the oldest that `left_out` counts: the name and
+  the version it named where it named them, when, and `counted`, or `refused` with the reason.
+- `actions`: each install, application and read of the verifier that the record opened, less the
+  oldest that `left_out` counts, each for one
   attempt at most: none is scheduled where a later step of the same task ended the entry, as a
   further version does an install's, and a scheduled one can end ahead of its start by a worker.
-  An entry holds its number, `install`, `apply` or `verify`, its holder and version, its start and
+  An entry holds its number, its place in the whole list, `install`, `apply` or `verify`, its
+  holder and version, its start and
   end, `open`, `completed`, `failed`, `refused`, or `unknown` with the `reason` its end is not
   known, as where no report of its run came, its evidence, `found` with what a read found of the
   change and, on an application,

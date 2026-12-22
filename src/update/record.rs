@@ -1485,8 +1485,15 @@ impl Record {
     /// Where the other members alone hold more, every entry is left out and the text is above
     /// `cap`. The text is a function of the record and `cap`.
     pub fn read_out_within(&self, cap: usize) -> String {
-        /// The most bytes that `left_out` takes of an answer, each count at 20 digits.
-        const NAMED: usize = 190;
+        /// The lists in the order of [`LeftOut`].
+        const LISTS: [&str; 4] = ["versions", "instructions", "answers", "actions"];
+        /// `left_out` adds 24 bytes to an answer for its opening and closing lines combined. Each
+        /// positive count adds 13 bytes plus the length of the list's name and the count's digits.
+        fn named(left: [usize; 4]) -> usize {
+            let counts = LISTS.iter().zip(left).filter(|(_, count)| *count > 0);
+            let line = |(list, count): (&&str, usize)| list.len() + count.to_string().len() + 13;
+            24 + counts.map(line).sum::<usize>()
+        }
         /// The bytes each entry of a list takes of an answer: its lines, each four spaces in, and
         /// the comma and the escaped line's end behind them.
         fn sizes<T: Serialize>(entries: &[T]) -> Vec<usize> {
@@ -1497,7 +1504,7 @@ impl Record {
             entries.iter().map(size).collect()
         }
         let whole = self.read_out();
-        let bytes = encoded(&whole);
+        let mut bytes = encoded(&whole);
         if bytes <= cap {
             return whole;
         }
@@ -1508,8 +1515,8 @@ impl Record {
             sizes(&self.actions),
         ];
         let mut held = entries.each_ref().map(|list| list.iter().sum::<usize>());
-        let (mut bytes, mut left) = (bytes + NAMED, [0; 4]);
-        while bytes > cap {
+        let mut left = [0; 4];
+        while bytes + named(left) > cap {
             let heaviest = (0..4).max_by_key(|n| held[*n]).unwrap_or_default();
             let Some(oldest) = entries[heaviest].get(left[heaviest]) else {
                 break;
@@ -1517,6 +1524,11 @@ impl Record {
             left[heaviest] += 1;
             held[heaviest] -= oldest;
             bytes -= oldest;
+            if left[heaviest] == entries[heaviest].len() {
+                // An emptied list also loses its opening and closing lines: 17 bytes plus its
+                // name, less the comma that `sizes` counted for its last entry.
+                bytes -= LISTS[heaviest].len() + 16;
+            }
         }
         self.read_out_behind(left)
     }
