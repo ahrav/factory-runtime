@@ -91,8 +91,9 @@ next: reads the checkpoint directory --from names with no server and prints the 
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.
 allocate: sends the limits' file <f> as a change of the namespace's allocation that expects its
 version <n>, and ends at 0 where the allocation stands at n+1 with the file's limits, at 3
-where it still stands at n or no value came in 15 seconds, and at 1 where it stands at another
-version, at n+1 with other limits, or has ended.
+where it still stands at n, no connection came or no value came in 15 seconds, and at 1 where
+it stands at another version, at n+1 with other limits, or has ended, and where the server holds
+no such namespace.
 allocation: writes the allocation's read-out, and waits up to 15 seconds for one.
 ";
 
@@ -1035,10 +1036,12 @@ fn allocate_refuses_a_limits_file_by_the_field_name_with_no_connection() {
     }
 }
 
-/// `allocate` at a local port where nothing listens ends at 3 with the line of no outcome, for a
-/// change that expects version 0 and one that expects version 1, and `allocation` there ends at 1
+/// `allocate` at a local port where nothing listens ends at 3, for a change that expects version 0
+/// and one that expects version 1, with the line that the change has no outcome, the connection's
+/// own cause with the address and the server the commands need, and `allocation` there ends at 1
 /// with the connection's line and nothing written; at an address that is no `host:port`,
-/// `allocate` ends at 1 with the address's refusal. Rejects a failed connection read as the
+/// `allocate` ends at 1 with the address's refusal. Rejects a failed connection told as 15 seconds
+/// that no one spent, which sends the caller to a worker; a failed connection read as the
 /// allocation's refusal of a change, at 1, also one read as no allocation, which a change that
 /// expects 1 would take for version 0, and a malformed address read as no outcome, which the same
 /// command again never settles.
@@ -1054,12 +1057,15 @@ fn allocate_with_no_connection_ends_at_3_with_no_outcome() {
         dir.path().join("out.json"),
     );
     let address = nothing_listens().to_string();
-    let line =
-        "factory-runtime: no outcome in 15s; the same command again or allocation settles it\n";
+    let line = format!(
+        "factory-runtime: the change has no outcome: no connection to the Temporal server at \
+         {address}: Connection refused (os error 111); the commands need a server that listens at \
+         the address TEMPORAL_ADDRESS names; the same command again or allocation settles it\n"
+    );
     for expect in ["0", "1"] {
         let output = run_at(&address, &["allocate", "--file", file, "--expect", expect]);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!((output.status.code(), stderr.as_ref()), (Some(3), line));
+        assert_eq!((output.status.code(), stderr.as_ref()), (Some(3), &*line));
         assert!(output.stdout.is_empty());
     }
     let output = run_at(
