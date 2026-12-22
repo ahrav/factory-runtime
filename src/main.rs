@@ -499,6 +499,11 @@ fn unstarted(id: &str, error: Option<WorkflowStartError>) -> String {
         Some(WorkflowStartError::PayloadConversion(_)) => {
             format!("request {id} did not start: it could not be encoded for the server")
         }
+        Some(WorkflowStartError::Rpc(s)) if s.code() == Code::ResourceExhausted => format!(
+            "request {id}: the server answered its start with ResourceExhausted, that it lacks \
+             the resources for the start, and an earlier try may have started the update: a later \
+             request of this file says how it stands"
+        ),
         _ => format!(
             "request {id}: no answer from the server to its start, so it may have started: a \
              later request of this file says how it stands"
