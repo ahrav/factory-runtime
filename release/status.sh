@@ -160,20 +160,20 @@ formed() {
 }
 # What a record on the input states of its own run: a line for each row of the table under its
 # heading `Commands`, as docs/RELEASING.md gives it under "The records", whose status is not 0. A
-# line of a fenced block is no heading and no row, and only a line of the fence's own character, as
-# many or more with nothing behind them, closes the block, as in the test of the records. A table
-# with no column `Status` states nothing here.
+# line of a fenced block is no heading, and a row there is a row all the same: a table that is only
+# quoted would otherwise hide a failure. Only a line of the fence's own character, as many or more
+# with nothing behind them, closes the block, as in the test of the records. A table with no column
+# `Status` states nothing here.
 stated_failures() {
     awk -F '|' '
         { sub(/\r$/, ""); mark = $0; sub(/^[ \t]+/, "", mark) }
         match(mark, /^(`+|~+)/) && RLENGTH >= (fence ? fence : 3) {
             c = substr(mark, 1, 1)
             rest = substr(mark, RLENGTH + 1)
-            if (!fence && (c == "~" || rest !~ /`/)) { opened = c; fence = RLENGTH; next }
-            if (fence && c == opened && rest !~ /[^ \t]/) { fence = 0; next }
+            if (!fence && (c == "~" || rest !~ /`/)) { opened = c; fence = RLENGTH }
+            else if (fence && c == opened && rest !~ /[^ \t]/) fence = 0
         }
-        fence { next }
-        /^## / { commands = $0 == "## Commands" }
+        /^## / && !fence { commands = $0 == "## Commands" }
         !commands || !/^\|/ { rows = 0; next }
         {
             command = $2

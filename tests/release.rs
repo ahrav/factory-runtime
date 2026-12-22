@@ -335,16 +335,14 @@ fn table(tree: &Path, at: &str) -> Result<Vec<Vec<String>>, String> {
         .map(|line| line.split('\t').map(str::to_owned).collect())
         .collect())
 }
-/// The text under the line `## <heading>`, up to the next heading of that level, where it stands.
-/// A line inside a fenced code block is no heading: a fence opens at a line that begins, behind
-/// its indent, with three or more backquotes or tildes, a run of backquotes with no backquote
-/// behind it, and closes at a line that holds, behind its indent, the same character at least as
-/// many times and nothing behind them but spaces or tabs.
-fn section(text: &str, heading: &str) -> Option<String> {
-    let line = format!("## {heading}");
-    let (mut fence, mut found) = (None::<(char, usize)>, None::<Vec<&str>>);
-    for each in text.lines() {
-        let is_heading = fence.is_none() && each.starts_with("## ");
+/// Each line of `text`, with whether a fenced code block holds it: a fence opens at a line that
+/// begins, behind its indent, with three or more backquotes or tildes, a run of backquotes with no
+/// backquote behind it, and closes at a line that holds, behind its indent, the same character at
+/// least as many times and nothing behind them but spaces or tabs.
+fn fenced(text: &str) -> impl Iterator<Item = (&str, bool)> {
+    let mut fence = None::<(char, usize)>;
+    text.lines().map(move |each| {
+        let inside = fence.is_some();
         let mark = each.trim_start();
         let rest = |c: char| mark.trim_start_matches(c);
         let length = |c: char| mark.len() - rest(c).len();
@@ -360,6 +358,17 @@ fn section(text: &str, heading: &str) -> Option<String> {
             None if length('~') >= 3 => fence = Some(('~', length('~'))),
             _ => {}
         }
+        (each, inside)
+    })
+}
+
+/// The text under the line `## <heading>`, up to the next heading of that level, where it stands.
+/// A line inside a fenced code block is no heading.
+fn section(text: &str, heading: &str) -> Option<String> {
+    let line = format!("## {heading}");
+    let mut found = None::<Vec<&str>>;
+    for (each, inside) in fenced(text) {
+        let is_heading = !inside && each.starts_with("## ");
         match &mut found {
             Some(_) if is_heading => break,
             Some(lines) => lines.push(each),
@@ -499,7 +508,7 @@ const ARCHITECTURES: [&str; 2] = ["aarch64", "x86_64"];
 
 /// `form_faults` holds a record to its row's `platform`, two words with one space between, the
 /// second one of `ARCHITECTURES`, and the first two words behind `The platform:` under `Run`; and
-/// its `Commands` to one table of the form that `docs/RELEASING.md` states.
+/// its `Commands` to one table of the form that `docs/RELEASING.md` states, in no fenced block.
 fn form_faults(text: &str, name: &str, platform: &str) -> Vec<String> {
     let mut faults = Vec::new();
     let stated = section(text, "Run").and_then(|run| {
@@ -522,6 +531,12 @@ fn form_faults(text: &str, name: &str, platform: &str) -> Vec<String> {
     let mut lines = commands.lines().skip_while(|line| !line.starts_with('|'));
     let head = [lines.next(), lines.next()];
     let rest: Vec<&str> = lines.collect();
+    let first = fenced(&commands).find(|(line, _)| line.starts_with('|'));
+    if first.is_some_and(|(_, inside)| inside) {
+        faults.push(format!(
+            "{name}: the table of Commands stands in a fenced block"
+        ));
+    }
     let (rows, after) = rest.split_at(rest.iter().take_while(|l| l.starts_with('|')).count());
     if head != [Some("| Command | Status | Counts |"), Some("|---|---|---|")] || rows.is_empty() {
         faults.push(format!("{name}: Commands holds no table of its commands"));

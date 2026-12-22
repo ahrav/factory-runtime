@@ -52,10 +52,11 @@ author and the second party read each record for any other path of the run's hos
 A row's `platform` is the two words that `uname -s` and `uname -m` print on the run's host, one
 space between: `Linux aarch64` for Linux on arm64 and `Linux x86_64` for Linux on amd64, as the
 README, the notes and `docs/VERSIONS.md` name the two platforms. Under `Commands` every record
-gives the commands of its run in one table, whose first line is `| Command | Status | Counts |`
-and second `|---|---|---|`, then a row a command of three cells: the command; its status as a
-bare number; and its counts, summed over cargo's lines `test result:` of each step, on one line
-in one order, groups `<what>: <n> passed, <n> failed`, with `, <n> ignored` where the step counts
+gives the commands of its run in one table, in no fenced block, whose first line is
+`| Command | Status | Counts |` and second `|---|---|---|`, then a row a command of three cells:
+the command; its status as a bare number; and its counts, summed over cargo's lines
+`test result:` of each step, on one line in one order, groups `<what>: <n> passed, <n> failed`,
+with `, <n> ignored` where the step counts
 ignored tests, between `; `, or empty for a command that counts none. A status that is not of
 this run, as of a restated record or of a case's subject, stands outside that table, which ends
 at a blank line or the section's end, and no other line of the section begins with `|`. A record
@@ -181,7 +182,8 @@ cut by step 6 has each of its records at its commit in this sense.
 
 A record reads `failed` where a row of its table under `Commands` states a status other than a
 bare 0, with one fault for each such row that names the command and prints the status as it
-stands. A record with no such table states no status to the check.
+stands. A row inside a fenced block reads as any other. A record with no such table states no
+status to the check.
 
 The check grants no use and changes nothing, and nothing that builds the runtime runs it or reads
 the table. `cargo test --locked --test status_check` holds its status and its last line for each
