@@ -1275,18 +1275,28 @@ fn answers_in_long_names_leave_out_answers_alone() {
     assert_eq!(holds_the_newest(&read, &record.read_out()), [0, 0, 1, 0]);
 }
 
-/// At its own size a read-out is whole, byte for byte, and one byte under it leaves out an entry.
-/// Where the members beside the lists alone pass the cap, every entry is left out and the text
-/// stays above the cap, for the query to refuse. Rejects a cap taken on the text's own bytes and
-/// one that leaves an entry out at the cap.
+/// The cap measures the encoded answer. At `answered(&read)` bytes, `read_out_within` returns
+/// `read` unchanged, and at one byte less it leaves out one more entry, from the whole read-out
+/// down to one that keeps none. [`closed`] holds 6 entries. `moved(12)` holds 38: 13 versions, 13
+/// instructions and 12 installs, so each count passes from 9 to 10. At a cap of 100 bytes the
+/// request alone exceeds the cap: `read_out_within` leaves out every entry, and the query refuses
+/// the text.
 #[test]
 fn a_read_out_is_whole_up_to_its_cap_and_leaves_entries_out_above_it() {
+    for (record, entries) in [(moved(12), 38), (closed(), 6)] {
+        let whole = record.read_out();
+        let mut read = whole.clone();
+        for left in 0..entries {
+            let bytes = answered(&read);
+            assert_eq!(record.read_out_within(bytes), read, "{left} left out");
+            read = record.read_out_within(bytes - 1);
+            assert!(answered(&read) < bytes, "behind {left} left out");
+            let counts = holds_the_newest(&read, &whole);
+            assert_eq!(counts.iter().sum::<usize>(), left + 1, "{counts:?}");
+        }
+    }
     let record = closed();
     let whole = record.read_out();
-    assert_eq!(record.read_out_within(answered(&whole)), whole);
-    let under = record.read_out_within(answered(&whole) - 1);
-    assert!(answered(&under) < answered(&whole));
-    assert_ne!(holds_the_newest(&under, &whole), [0; 4]);
     // One version, one instruction, two answers, an application and a read.
     let least = record.read_out_within(100);
     assert_eq!(holds_the_newest(&least, &whole), [1, 1, 2, 2]);
