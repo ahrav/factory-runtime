@@ -232,11 +232,16 @@ fn acting(out: &Value) -> Vec<(&String, &Value)> {
         .collect()
 }
 
-/// The fields of `fields` that a node's key holds: each but `answers` at the top and every moment
-/// of a past event, the fields `at`, `started_at` and `ended_at`.
+/// The fields of `fields` that a node's key holds: each but `answers` at the top, every moment of
+/// a past event, the fields `at`, `started_at` and `ended_at`, and the `reason` of a failed entry
+/// of `instructions`, whose entries name no `kind` as those of `actions` and `open` do. No
+/// transition reads that text, and [`hold`] compares it at each delivery, ahead of the key.
 fn kept(fields: &Map<String, Value>, top: bool) -> impl Iterator<Item = (&String, &Value)> {
     let past = ["at", "started_at", "ended_at"];
-    let kept = move |name: &str| !(top && name == "answers" || past.contains(&name));
+    let listed = !fields.contains_key("kind");
+    let kept = move |name: &str| {
+        !(top && name == "answers" || listed && name == "reason" || past.contains(&name))
+    };
     fields.iter().filter(move |(name, _)| kept(name))
 }
 
@@ -1933,6 +1938,10 @@ impl Seen {
         // A wait whose due moment `t` reached opens its entry at once, as no wait does.
         rules.waits.retain(|(_, due)| *due > t);
         rules.fixed = rules.fixed.filter(|at| *at == t);
+        // The text of a listed laying's reason, as `kept` leaves it out of the read-out.
+        for (.., reason) in &mut rules.stood {
+            *reason = reason.as_ref().map(|_| String::new());
+        }
         let mut state = DefaultHasher::new();
         digest(out, true, &mut state);
         (t, &rules.versions).hash(&mut state);
@@ -1983,7 +1992,8 @@ fn trace(nodes: &[Node], mut node: usize, last: String) -> String {
 /// Walks by `walk` every order of deliveries from the accepted request brought through `course`,
 /// each event of it in a task of its own, and holds the rules at each one; the model judges
 /// each task of the course as it judges each delivery. Two records that
-/// differ in their answers alone are one node, so the answers of every order end the walk. The
+/// differ in their answers and in the reasons of failed layings alone are one node, so the
+/// answers of every order end the walk. The
 /// task of a message stays open while the rules hold an answer of it counted with what it made
 /// due unopened: a message at the same moment joins that task, and every other delivery stands
 /// behind the driver's step, which the walk takes as the workflow's driver does.
@@ -2006,7 +2016,8 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
     }
     let now = course.last().map_or(at(0), |(_, t)| *t);
     let mut nodes: Vec<Node> = vec![(first, now, rules, None)];
-    // Each node's key: its read-out with no answers, the moment of its last event and its rules,
+    // Each node's key: its read-out with no answers and no failed laying's reason, the moment
+    // of its last event and its rules,
     // all with no moment of a past event, which no rule reads ahead: two nodes that differ in
     // those moments alone take the same deliveries to the same ends.
     let mut seen = Seen::default();
