@@ -1,0 +1,1195 @@
+//! The replay walk: every course of one update's tasks inside stated bounds, as the commands and
+//! the record that this build gives for each task, with no stack.
+//!
+//! A history that a build wrote replays under another build where, task for task, the other
+//! build gives the same commands from the same inputs. The update's control is a pure function
+//! of a task's inputs (`record::transition`, `record::task`, `record::open`), so this file plays
+//! the engine: it holds what the driver started and waits on, and hands the record one task at
+//! a time. One task holds the fire of each timer whose due moment the task's time reaches,
+//! and at most one end of an activity and at most two messages: an answer or a transfer
+//! alone, one of the two with an end, or an answer with a transfer behind it, each message
+//! judged ahead of the task's ends as the workflow's handlers are, a task's answer ahead of
+//! its transfer. A message that changes nothing but its own entry or outcome stands in a task
+//! alone. A task's time is the time of the
+//! task before it or the next due moment of a timer the driver waits on. The walk goes breadth
+//! first from the acceptance of two requests, one that names its pair and one that names none,
+//! whose address resolves to the same pair or to nobody, and goes on from the first course
+//! that reaches each state in
+//! outline: what the read-out states but the moments and the paths of its entries, with the
+//! actions of an earlier version as a set and those of the present one by their counts, their
+//! last ends and the entries behind the latest application; what the driver waits on; the
+//! task's time; and the count of messages sent.
+//!
+//! Each task is one line of the walk's trace: the node it starts from, the node it reaches, its
+//! inputs, the commands the driver gives in their order (a timer with its deadline and
+//! duration, an activity with what the record names of it and the time to its bound, the
+//! workflow's end), what a transfer's handler returned, and a digest of the record's read-out.
+//! The digest of all lines is the build's replay digest.
+//!
+//! The trace is used three ways:
+//!
+//! - `the_walk_gives_the_kept_digest` holds this build's digest to the one line of
+//!   `tests/replay_walk/kept`: the digest and, behind it, the kinds of difference from the build
+//!   just ahead that the change declares, or the word `none`. A change of a command, of a
+//!   timer's length or of a text that the record keeps changes the digest, so such a change
+//!   changes that file in the same commit.
+//! - Built as a program, which `tests/replay_walk/two_builds.sh` does for two commits from a
+//!   copy of this file under `src/bin`, `write <path>` writes the trace: the corpus of every
+//!   history this build writes inside the bounds, with equal beginnings written once. With a
+//!   line's number behind the path it also writes the read-out behind that line's task.
+//! - `replay <path>` replays the trace of another build under this build, each task from the
+//!   state this build reached by the same inputs, and names each difference by its kind with
+//!   the shortest course to it; the script replays each build's trace under the other.
+//!
+//! The model of the driver below follows `start_named`, `begin` and the first task of `run` in
+//! `src/workflow/mod.rs`; one case holds it, on one course, to the commands of a history that
+//! a worker wrote on a stack. What the walk does not reach: the driver's own code and the
+//! client library's matching of a command to an event; the reader of a request, but for the
+//! walk's own two; the texts that the driver hands the record for an end with no report, a
+//! failed laying and a failed resolution; a laying that the engine ended at its bound; two ends
+//! of activities in one task, two answers in one task, a message that changes nothing beside
+//! another input; a message in the first task; a task at a time between two due moments; a
+//! second transfer taken on one course; courses that differ only in what the outline leaves
+//! out; a transfer that the validator refuses at the door.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use factory_runtime::update::record::{self, Acted, Event, Laying, Open, Read, Reading, Record};
+use factory_runtime::update::{Holding, Request, RequestFile};
+
+const OWNER: &str = "ada";
+const SUCCESSOR: &str = "lin";
+/// A name that is neither the owner's nor the successor's.
+const STRANGER: &str = "noor";
+/// The request's deadlines, in seconds from its acceptance: short, so that the waits between
+/// two attempts stand on both sides of each.
+const DUTY_SECONDS: u64 = 2;
+const DEADLINE_SECONDS: u64 = 4;
+/// The bounds of a course: its transfers that the record takes and its tasks; and of the
+/// walk, its states. A message that changes nothing but its own entry or outcome, an answer
+/// that does not count or a transfer its handler refuses, ends its course: the walk writes its
+/// task and goes no further from it.
+const TRANSFERS: u8 = 1;
+const TASKS: usize = 40;
+const STATES: usize = 400_000;
+/// Why the engine ended an attempt with no report, as the walk delivers it.
+const LOST: &str = "it missed its heartbeat";
+/// Why a laying and a resolution failed for good, as the walk delivers them.
+const UNLAID: &str = "another file stands at the instruction's name";
+const UNRESOLVED: &str = "the holders file names no holder";
+
+/// FNV-1a over 64 bits: the digest tells a changed trace from an equal one and guards nothing
+/// against a writer who looks for a collision.
+const FNV_START: u64 = 0xcbf2_9ce4_8422_2325;
+fn fnv(state: u64, bytes: &[u8]) -> u64 {
+    let step = |hash: u64, byte: &u8| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+    bytes.iter().fold(state, step)
+}
+
+fn accepted_at() -> SystemTime {
+    UNIX_EPOCH + Duration::new(1_000_000, 250_000_000)
+}
+
+/// The moment `ms` milliseconds behind the acceptance, and a moment as that count.
+fn moment(ms: u64) -> SystemTime {
+    accepted_at() + Duration::from_millis(ms)
+}
+fn ms_of(at: SystemTime) -> u64 {
+    let behind = at.duration_since(accepted_at()).unwrap_or_default();
+    u64::try_from(behind.as_millis()).expect("a moment of the walk")
+}
+
+/// The walk's request, read by the one reader from a made-up file: with its pair, or with its
+/// address alone.
+fn request(pair: bool) -> Request {
+    let pair = match pair {
+        true => format!(r#""owner": "{OWNER}", "successor": "{SUCCESSOR}", "#),
+        false => String::new(),
+    };
+    let text = format!(
+        r#"{{"version": 0, "id": "walk-1", "scope": "reports", "responsibility": "board",
+        "target": "dashboard", "change": "Add a row",
+        {pair}"duty_deadline_seconds": {DUTY_SECONDS},
+        "deadline_seconds": {DEADLINE_SECONDS}, "result": "result.json"}}"#
+    );
+    let carried = serde_json::json!({ "path": "/updates/request.json", "text": text });
+    let file: RequestFile = serde_json::from_value(carried).expect("the carried form decodes");
+    Request::parse(file).expect("the walk's request reads")
+}
+
+/// What the driver waits on: the item, and whether it started it; an item whose bound the task
+/// that named it had reached is waited on with nothing started, so no end of it comes.
+type Waited = (Open, bool);
+
+/// One state of the walk: the record between two tasks, with the driver's lists.
+#[derive(Clone)]
+struct Node {
+    record: Record,
+    /// What the driver waits on, in the order it started it.
+    waiting: Vec<Waited>,
+    /// What the driver started and does not start again.
+    started: Vec<Open>,
+    /// The time of the task that left this state, in milliseconds behind the acceptance; none
+    /// ahead of the first task.
+    now: Option<u64>,
+    transfers: u8,
+    /// The count of tasks behind the acceptance on the shortest course to this state.
+    tasks: usize,
+    /// Whether the workflow ended.
+    ended: bool,
+}
+
+/// A message of one task.
+#[derive(Clone)]
+enum Message {
+    Answer(Option<String>, Option<u64>),
+    Transfer(String, u64),
+}
+
+/// The inputs of one task: its time, its message, a second message behind the first, and the
+/// end of one item the driver waits on, by the item's text and the name of the end among
+/// those the walk delivers for its kind.
+#[derive(Clone)]
+struct Input {
+    at: u64,
+    message: Option<Message>,
+    then: Option<Message>,
+    end: Option<(String, String)>,
+}
+
+/// What one task gave: its commands, its transfer's outcome, the record's read-out behind it
+/// with its digest, and the state it leaves; `leaf` tells that its message changed nothing
+/// but its own entry or its own outcome, so the walk goes no further from it.
+struct Step {
+    commands: String,
+    outcome: String,
+    digest: u64,
+    read_out: String,
+    leaf: bool,
+    child: Node,
+}
+
+/// An item the record keeps open, as the trace names it: a timer by its deadline and its due
+/// moment behind the acceptance, any other item as the record's type prints it.
+fn item(action: &Open) -> String {
+    match action {
+        Open::Timer { deadline, due } => format!("Timer {deadline:?} +{}ms", ms_of(*due)),
+        other => format!("{other:?}"),
+    }
+}
+
+/// The command that the driver's `begin` gives for `action` in a task at `at`: a timer for the
+/// time to its due moment, an activity within the time to the bound the record names, or
+/// nothing where that bound has come.
+fn command(record: &Record, action: &Open, at: u64) -> (String, bool) {
+    let bound = record.bound(action).map(ms_of);
+    match (action, bound) {
+        (_, Some(due)) if due <= at => {
+            (format!("nothing at its bound for {}", item(action)), false)
+        }
+        (Open::Timer { deadline, due }, _) => {
+            let duration = ms_of(*due).saturating_sub(at);
+            (format!("timer {deadline:?} for {duration}ms"), true)
+        }
+        (_, Some(due)) => (format!("{} within {}ms", item(action), due - at), true),
+        (_, None) => (item(action), true),
+    }
+}
+
+fn evidence(stage: &str, number: usize) -> PathBuf {
+    PathBuf::from(format!(
+        "/updates/runs/walk-1/{stage}/attempt-{number}/evidence.md"
+    ))
+}
+
+/// The ends of an install or an application that the walk delivers: the runner's three reports
+/// and no report.
+fn acted(stage: &str, number: usize, end: &str) -> Option<Acted> {
+    let evidence = evidence(stage, number);
+    match end {
+        "completed" => Some(Acted::Completed(evidence)),
+        "refused" => Some(Acted::Refused(Some(evidence))),
+        "failed" => Some(Acted::Failed(Some(evidence))),
+        "unreported" => Some(Acted::Unknown(LOST.to_owned())),
+        _ => None,
+    }
+}
+
+/// The ends of a read that the walk delivers: passed with the change present, passed with no
+/// finding, failed with the change absent, failed with no evidence, and no report.
+fn read(number: usize, end: &str) -> Option<Read> {
+    let reading = |found: Option<&str>| Reading {
+        evidence: evidence("verify", number),
+        revision: Some(format!("revision-{number}")),
+        found: found.map(str::to_owned),
+    };
+    match end {
+        "present" => Some(Read::Passed(reading(Some("present")))),
+        "no-finding" => Some(Read::Passed(reading(None))),
+        "absent" => Some(Read::Failed(Some(reading(Some("absent"))))),
+        "failed" => Some(Read::Failed(None)),
+        "unreported" => Some(Read::Unknown(LOST.to_owned())),
+        _ => None,
+    }
+}
+
+/// The event that the end `end` of the waited item `action` brings, or none past the last end
+/// the walk delivers for its kind. A timer and the awaited answer have no end of this kind.
+fn end_of(action: &Open, end: &str) -> Option<Event> {
+    match action {
+        Open::Lay { name, version } => ends(action).contains(&end).then(|| Event::Laid {
+            name: name.clone(),
+            version: *version,
+            ended: match end {
+                "done" => Laying::Laid,
+                _ => Laying::Failed(UNLAID.to_owned()),
+            },
+        }),
+        Open::Resolve => {
+            let holding = Holding {
+                owner: OWNER.to_owned(),
+                successor: SUCCESSOR.to_owned(),
+            };
+            ends(action).contains(&end).then(|| {
+                Event::Resolved(match end {
+                    "found" => Ok(holding),
+                    _ => Err(UNRESOLVED.to_owned()),
+                })
+            })
+        }
+        Open::Install { number, .. } => acted("install", *number, end).map(|ended| {
+            let number = *number;
+            Event::Installed { number, ended }
+        }),
+        Open::Apply { number, .. } => acted("apply", *number, end).map(|ended| {
+            let number = *number;
+            Event::Applied { number, ended }
+        }),
+        Open::Verify { number, .. } => read(*number, end).map(|ended| {
+            let number = *number;
+            Event::Verified { number, ended }
+        }),
+        Open::Reply { .. } => ends(action)
+            .contains(&end)
+            .then_some(Event::Replied { ok: end == "done" }),
+        Open::Timer { .. } | Open::Answer => None,
+    }
+}
+
+/// The record in outline, by which the walk tells two states apart. Of a closed record: how
+/// it ended, the stage and the kind of what its result states, and what it keeps open. Of any
+/// other: its read-out's state, holder, version and open items; why it took its present
+/// version and whether that version's install returned; of the present version's actions, the
+/// count of each kind, a read's behind the latest application, the count of its failed ends
+/// and its last entry as its kind, its outcome and what it found; and the outcomes of the
+/// earlier versions' applications as a set.
+fn outline(record: &Record, read_out: &str) -> String {
+    let out: serde_json::Value = serde_json::from_str(read_out).expect("the read-out is JSON");
+    if let Some(ended) = record.result() {
+        let stated = |(stage, stated): &(_, Option<record::Stated>)| {
+            (*stage, stated.as_ref().map(std::mem::discriminant))
+        };
+        let ended = ended.as_ref().map(|_| ()).map_err(stated);
+        return format!("closed {ended:?} {:?}\n{}", record.replied(), out["open"]);
+    }
+    let list = |name: &str| out[name].as_array().cloned().unwrap_or_default();
+    let entry = |a: &serde_json::Value| format!("{} {} {}", a["kind"], a["outcome"], a["found"]);
+    let actions = list("actions");
+    let present = |a: &&serde_json::Value| a["version"] == out["authority_version"];
+    let (ours, earlier): (Vec<_>, Vec<_>) = actions.iter().partition(present);
+    let applied = ours.iter().rposition(|a| a["kind"] == "apply");
+    let behind = &ours[applied.unwrap_or(0)..];
+    let mut kinds = String::new();
+    for kind in ["install", "apply", "verify"] {
+        // A read counts behind the latest application.
+        let counted = if kind == "verify" { behind } else { &ours[..] };
+        let of: Vec<_> = counted.iter().filter(|a| a["kind"] == kind).collect();
+        let failed = of.iter().filter(|a| a["outcome"] == "failed").count();
+        let last = of.last().map(|a| entry(a)).unwrap_or_default();
+        let _ = write!(kinds, "{kind} {} {failed} {last}; ", of.len());
+    }
+    let earlier = earlier.iter().filter(|a| a["kind"] == "apply");
+    let mut before: Vec<String> = earlier.map(|a| a["outcome"].to_string()).collect();
+    before.sort();
+    before.dedup();
+    let versions = list("versions");
+    let version = versions.last().map(|v| {
+        let installed = v["installed_at"].is_string();
+        format!("{} {installed}", v["cause"])
+    });
+    format!(
+        "{} {} {} {version:?}\n{}\n{kinds}\n{before:?}",
+        out["state"], out["holder"], out["authority_version"], out["open"],
+    )
+}
+
+impl Node {
+    /// The state ahead of the first task: the record as the acceptance leaves it, of the
+    /// request with its pair or of the one with none.
+    fn accepted(pair: bool) -> Node {
+        Node {
+            record: Record::accept(request(pair), accepted_at()),
+            waiting: Vec::new(),
+            started: Vec::new(),
+            now: None,
+            transfers: 0,
+            tasks: 0,
+            ended: false,
+        }
+    }
+
+    /// The state as the walk tells states apart, which is not the state whole: the read-out
+    /// in outline (`outline`), what the driver waits on, the task's time and the counts of
+    /// messages. The walk goes on from the first course that reaches each outline.
+    fn key(&self, read_out: &str) -> String {
+        // An install, an application and a read are waited on under their entries' numbers,
+        // which the outline leaves out.
+        let unnumbered = |action: &Open| match action {
+            Open::Install {
+                version, closing, ..
+            } => format!("install {version} {closing}"),
+            Open::Apply { version, .. } => format!("apply {version}"),
+            Open::Verify {
+                version, closing, ..
+            } => format!("verify {version} {closing}"),
+            Open::Reply { .. } => "reply".to_owned(),
+            other => item(other),
+        };
+        let waiting: Vec<String> = (self.waiting.iter())
+            .map(|(action, live)| format!("{} {live}", unnumbered(action)))
+            .collect();
+        format!(
+            "{}\n{waiting:?}\n{:?} {} {}",
+            outline(&self.record, read_out),
+            self.now,
+            self.transfers,
+            self.ended
+        )
+    }
+
+    /// Starts what `record` names and the driver has not started, as `start_named` does, and
+    /// writes each command into `commands`; `install` tells whether an install is started,
+    /// which the first task's pass over the acceptance's record leaves out.
+    fn start(&mut self, record: &Record, at: u64, install: bool, commands: &mut Vec<String>) {
+        for action in record::open(record) {
+            let passed_over = !install && matches!(action, Open::Install { .. });
+            if passed_over || self.started.contains(&action) {
+                continue;
+            }
+            self.started.push(action.clone());
+            if action != Open::Answer {
+                let (command, live) = command(record, &action, at);
+                commands.push(command);
+                self.waiting.push((action, live));
+            }
+        }
+    }
+
+    /// One task of `input` from this state.
+    fn step(&self, input: &Input) -> Step {
+        let (at, time) = (input.at, moment(input.at));
+        let mut child = self.clone();
+        let mut record = child.record.clone();
+        let mut outcomes = Vec::new();
+        let mut leaves = Vec::new();
+        for message in input.message.iter().chain(&input.then) {
+            match message {
+                Message::Answer(name, authority) => {
+                    let (name, authority) = (name.clone(), *authority);
+                    let before = (record::open(&record), record.stage(), record.version());
+                    record = record::transition(record, &Event::Answer { name, authority }, time);
+                    // An answer that leaves what the record names, its stage and its version
+                    // equal changes nothing but its own entry.
+                    let after = (record::open(&record), record.stage(), record.version());
+                    leaves.push(before == after);
+                }
+                Message::Transfer(to, expect) => {
+                    let taken = record.transfer(to, *expect, time);
+                    let (version, stage) = (record.version(), record.stage());
+                    leaves.push(taken.is_err());
+                    child.transfers += u8::from(taken.is_ok());
+                    outcomes.push(match taken {
+                        Ok(()) => format!("accepted at version {version}, stage {stage:?}"),
+                        Err(reason) => format!("refused at version {version}: {reason}"),
+                    });
+                }
+            }
+        }
+        let leaf = !leaves.is_empty() && leaves.iter().all(|leaf| *leaf) && input.end.is_none();
+        let outcome = match outcomes.is_empty() {
+            true => String::from("-"),
+            false => outcomes.join(" & "),
+        };
+        // The ends in the order the driver polls what it waits on.
+        let mut events = Vec::new();
+        child.waiting.retain(|(action, live)| {
+            let end = match (action, &input.end) {
+                (Open::Timer { deadline, due }, _) if ms_of(*due) <= at => {
+                    Some(Event::Due(*deadline))
+                }
+                (action, Some((text, end))) if *live && item(action) == *text => {
+                    end_of(action, end)
+                }
+                _ => None,
+            };
+            events.extend(end.clone());
+            end.is_none()
+        });
+        let unreplied = events.contains(&Event::Replied { ok: false });
+        let mut commands = Vec::new();
+        if self.now.is_none() {
+            // The first task starts what the acceptance's record names, but an install.
+            let named = record::task(record.clone(), Vec::new(), time);
+            child.start(&named, at, false, &mut commands);
+        }
+        let record = record::task(record, events, time);
+        if unreplied {
+            commands.push("fail the workflow".to_owned());
+            child.ended = true;
+        } else {
+            let waited = |child: &Node, timer: &Open| child.waiting.iter().any(|(a, _)| a == timer);
+            let kept: Vec<Open> = (child.started.iter())
+                .filter(|a| !matches!(a, Open::Timer { .. }) || waited(&child, a))
+                .cloned()
+                .collect();
+            child.started = kept;
+            child.start(&record, at, true, &mut commands);
+            let named = record::open(&record);
+            child.waiting.retain(|(action, _)| named.contains(action));
+            if named.is_empty() {
+                commands.push("complete the workflow".to_owned());
+                child.ended = true;
+            }
+        }
+        let read_out = record.read_out();
+        let digest = fnv(FNV_START, read_out.as_bytes());
+        child.record = record;
+        child.now = Some(at);
+        child.tasks += 1;
+        let commands = match commands.is_empty() {
+            true => "-".to_owned(),
+            false => commands.join("; "),
+        };
+        Step {
+            commands,
+            outcome,
+            digest,
+            read_out,
+            leaf,
+            child,
+        }
+    }
+}
+
+/// The names of the ends the walk delivers for a waited item, in the order it delivers them.
+fn ends(action: &Open) -> &'static [&'static str] {
+    match action {
+        Open::Lay { .. } | Open::Reply { .. } => &["done", "failed"],
+        Open::Resolve => &["found", "none"],
+        Open::Install { .. } | Open::Apply { .. } => {
+            &["completed", "refused", "failed", "unreported"]
+        }
+        Open::Verify { .. } => &["present", "no-finding", "absent", "failed", "unreported"],
+        Open::Timer { .. } | Open::Answer => &[],
+    }
+}
+
+/// Whether the workflow's validator lets the transfer reach its handler.
+fn admitted(record: &Record, to: &str, expect: u64) -> bool {
+    let behind_handoff = record.handoff_due() && expect == record.version() + 1;
+    record.refusal(to, expect).is_none() || behind_handoff
+}
+
+impl Input {
+    fn timers(at: u64) -> Input {
+        Input {
+            at,
+            message: None,
+            then: None,
+            end: None,
+        }
+    }
+
+    /// The three fields of a trace's line that state the inputs.
+    fn text(&self) -> String {
+        let said = |message: &Message| match message {
+            Message::Answer(name, authority) => {
+                let name = name.as_deref().unwrap_or("-");
+                let authority = authority.map_or("-".to_owned(), |n| n.to_string());
+                format!("answer {name} {authority}")
+            }
+            Message::Transfer(to, expect) => format!("transfer {to} {expect}"),
+        };
+        let message = match (&self.message, &self.then) {
+            (Some(first), Some(then)) => format!("{} & {}", said(first), said(then)),
+            (Some(first), None) => said(first),
+            _ => "-".to_owned(),
+        };
+        let end = match &self.end {
+            Some((text, end)) => format!("{text} = {end}"),
+            None => "-".to_owned(),
+        };
+        format!("{}\t{message}\t{end}", self.at)
+    }
+
+    /// The inputs that the three fields state.
+    fn parse(at: &str, message: &str, end: &str) -> Option<Input> {
+        let named = |word: &str| (word != "-").then(|| word.to_owned());
+        let read = |message: &str| {
+            let words: Vec<&str> = message.split(' ').collect();
+            match words.as_slice() {
+                ["answer", name, "-"] => Some(Message::Answer(named(name), None)),
+                ["answer", name, authority] => {
+                    Some(Message::Answer(named(name), Some(authority.parse().ok()?)))
+                }
+                ["transfer", to, expect] => {
+                    Some(Message::Transfer((*to).to_owned(), expect.parse().ok()?))
+                }
+                _ => None,
+            }
+        };
+        let (message, then) = match message.split_once(" & ") {
+            _ if message == "-" => (None, None),
+            Some((first, then)) => (Some(read(first)?), Some(read(then)?)),
+            None => (Some(read(message)?), None),
+        };
+        let end = match end {
+            "-" => None,
+            end => {
+                let (text, end) = end.rsplit_once(" = ")?;
+                Some((text.to_owned(), end.to_owned()))
+            }
+        };
+        Some(Input {
+            at: at.parse().ok()?,
+            message,
+            then,
+            end,
+        })
+    }
+}
+
+/// The tasks the walk gives a state: the first task at the acceptance and at each deadline;
+/// then, at the time of the task before and at the due moment of each timer the driver waits
+/// on, the timers alone, each end of each activity it waits on, and, inside the bounds, each
+/// answer and each transfer the validator admits; and behind each message that changes more
+/// than its own entry or outcome, that message with each end, and such an answer with each
+/// transfer the validator admits behind it.
+fn inputs_of(node: &Node) -> Vec<Input> {
+    if node.ended || node.tasks >= TASKS {
+        return Vec::new();
+    }
+    let Some(now) = node.now else {
+        let firsts = [0, DUTY_SECONDS * 1000, DEADLINE_SECONDS * 1000];
+        return firsts.map(Input::timers).to_vec();
+    };
+    let dues = node.waiting.iter().filter_map(|(action, _)| match action {
+        Open::Timer { due, .. } => Some(ms_of(*due)),
+        _ => None,
+    });
+    let next = dues.filter(|due| *due > now).min();
+    let mut times: Vec<u64> = next.into_iter().chain([now]).collect();
+    times.sort_unstable();
+    let version = node.record.version();
+    let mut inputs = Vec::new();
+    for at in times {
+        let with = |message: Option<Message>, end: Option<(String, String)>| Input {
+            at,
+            message,
+            then: None,
+            end,
+        };
+        let before = inputs.len();
+        if at > now {
+            inputs.push(Input::timers(at));
+        }
+        for (action, _) in node.waiting.iter().filter(|(_, live)| *live) {
+            let named = ends(action).iter();
+            inputs.extend(named.map(|end| with(None, Some((item(action), (*end).to_owned())))));
+        }
+        // Each answer at the time of the task before; at a timer's due moment, the answer in
+        // the holder's name alone, which is the one that meets what that moment brings.
+        let holder = node.record.holder();
+        for name in [OWNER, SUCCESSOR, STRANGER] {
+            let authorities = match (at == now, holder == Some(name)) {
+                (true, _) => vec![None, Some(version)],
+                (false, true) => vec![None],
+                (false, false) => Vec::new(),
+            };
+            for authority in authorities {
+                let answer = Message::Answer(Some(name.to_owned()), authority);
+                inputs.push(with(Some(answer), None));
+            }
+        }
+        if at == now {
+            inputs.push(with(Some(Message::Answer(None, None)), None));
+        }
+        if node.transfers < TRANSFERS {
+            for to in [OWNER, SUCCESSOR, STRANGER] {
+                for expect in [version, version + 1] {
+                    if admitted(&node.record, to, expect) {
+                        let transfer = Message::Transfer(to.to_owned(), expect);
+                        inputs.push(with(Some(transfer), None));
+                    }
+                }
+            }
+        }
+        // Behind each message that changes more than its own entry or outcome: each end
+        // in the same task, and behind such an answer each transfer that the validator
+        // admits of the record as the answer left it.
+        let time = moment(at);
+        let settled = record::task(node.record.clone(), Vec::new(), time);
+        let stands = |r: &Record| (record::open(r), r.stage(), r.version());
+        let singles: Vec<Message> = (inputs[before..].iter())
+            .filter_map(|input| input.message.clone())
+            .collect();
+        for message in singles {
+            let judged = match &message {
+                Message::Answer(name, authority) => {
+                    let (name, authority) = (name.clone(), *authority);
+                    let answer = Event::Answer { name, authority };
+                    let judged = record::transition(settled.clone(), &answer, time);
+                    (stands(&judged) != stands(&settled)).then_some(judged)
+                }
+                Message::Transfer(to, expect) => {
+                    let mut judged = settled.clone();
+                    judged.transfer(to, *expect, time).is_ok().then_some(judged)
+                }
+            };
+            let Some(judged) = judged else { continue };
+            for (action, _) in node.waiting.iter().filter(|(_, live)| *live) {
+                for end in ends(action) {
+                    let end = Some((item(action), (*end).to_owned()));
+                    inputs.push(with(Some(message.clone()), end));
+                }
+            }
+            if matches!(message, Message::Answer(..)) && node.transfers < TRANSFERS {
+                for to in [OWNER, SUCCESSOR, STRANGER] {
+                    for expect in [judged.version(), judged.version() + 1] {
+                        if admitted(&judged, to, expect) {
+                            let mut both = with(Some(message.clone()), None);
+                            both.then = Some(Message::Transfer(to.to_owned(), expect));
+                            inputs.push(both);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    inputs
+}
+
+/// What a walk gave: its trace with the digest and the counts, and the read-out behind the task
+/// of the line asked for.
+struct Walked {
+    trace: String,
+    digest: u64,
+    nodes: usize,
+    tasks: usize,
+    shown: Option<String>,
+}
+
+/// Walks every course breadth first and writes each task as a line: the node it starts
+/// from, the node it reaches or `-` where its course ends, the inputs' three fields, the
+/// commands, the transfer's outcome and the digest of the record's read-out, with a tab between
+/// two fields. `show` names a line, counted from 1, whose task's read-out the walk keeps.
+fn walk(show: Option<usize>) -> Walked {
+    // Node 0 is the request that names its pair, node 1 the one that names none.
+    let mut nodes = vec![Node::accepted(true), Node::accepted(false)];
+    let keys = nodes.iter().map(|node| node.key(&node.record.read_out()));
+    let mut seen: HashMap<String, usize> = keys.zip(0..).collect();
+    let (mut trace, mut tasks, mut at) = (String::new(), 0, 0);
+    let mut shown = None;
+    while at < nodes.len() {
+        let node = nodes[at].clone();
+        for input in inputs_of(&node) {
+            let step = node.step(&input);
+            tasks += 1;
+            if show == Some(tasks) {
+                shown = Some(step.read_out.clone());
+            }
+            let child = match step.leaf {
+                true => "-".to_owned(),
+                false => {
+                    let next = nodes.len();
+                    let child = *seen.entry(step.child.key(&step.read_out)).or_insert(next);
+                    if child == next {
+                        assert!(
+                            next < STATES,
+                            "the walk passed its bound of {STATES} states"
+                        );
+                        nodes.push(step.child);
+                    }
+                    child.to_string()
+                }
+            };
+            let (inputs, commands, outcome) = (input.text(), step.commands, step.outcome);
+            let _ = writeln!(
+                trace,
+                "{at}\t{child}\t{inputs}\t{commands}\t{outcome}\t{:016x}",
+                step.digest
+            );
+        }
+        at += 1;
+    }
+    Walked {
+        digest: fnv(FNV_START, trace.as_bytes()),
+        trace,
+        nodes: nodes.len(),
+        tasks,
+        shown,
+    }
+}
+
+/// The kinds of difference between a trace and this build's replay of it: another command; a
+/// timer of the same deadline for another time, every other command equal; another outcome of
+/// a transfer's handler behind equal commands; another read-out of the record behind equal
+/// commands and an equal outcome; an end of something this build does not wait on.
+const KINDS: [&str; 5] = ["command", "timer", "handler", "record", "end"];
+
+/// The kept line's digest and the kinds it declares, as places in `KINDS`; none for a line of
+/// another form: the digest as 16 hexadecimal digits in lower case, a blank, and the word `none`
+/// or the kinds with a blank between two, each at most once and in the order of `KINDS`.
+#[cfg(test)]
+fn declared(line: &str) -> Option<(&str, Vec<usize>)> {
+    let (digest, words) = line.split_once(' ')?;
+    let digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    if digest.len() != 16 || !digest.bytes().all(digit) {
+        return None;
+    }
+    if words == "none" {
+        return Some((digest, Vec::new()));
+    }
+    let place = |word| KINDS.iter().position(|kind| *kind == word);
+    let kinds: Vec<usize> = words.split(' ').map(place).collect::<Option<_>>()?;
+    let ordered = kinds.windows(2).all(|pair| pair[0] < pair[1]);
+    ordered.then_some((digest, kinds))
+}
+
+/// One difference: its kind, the trace's line, the node its task starts from and the task's
+/// inputs, what the trace states and what this build gave, and this build's read-out behind
+/// the task where the difference is one of a text.
+struct Difference {
+    kind: usize,
+    line: usize,
+    parent: usize,
+    inputs: String,
+    wrote: String,
+    gave: String,
+    read_out: String,
+}
+
+/// What a replay gave: the first difference of each kind, the count of each kind's first
+/// differences on their courses, the tasks replayed, those behind a difference of commands,
+/// which no replay reaches, and for each node of the trace the first task that reached it.
+struct Replayed {
+    firsts: Vec<Difference>,
+    counts: [usize; 5],
+    tasks: usize,
+    unreached: usize,
+    reached_by: HashMap<usize, (usize, String)>,
+}
+
+/// Whether two lists of commands differ in the times of timers alone.
+fn timers_alone(wrote: &str, gave: &str) -> bool {
+    let (wrote, gave): (Vec<&str>, Vec<&str>) =
+        (wrote.split("; ").collect(), gave.split("; ").collect());
+    // The deadline of a command that starts a timer.
+    let timer = |command: &str| {
+        let mut words = command.split(' ');
+        (words.next() == Some("timer")).then(|| words.next().map(str::to_owned))
+    };
+    let alike = |(w, g): (&&str, &&str)| w == g || (timer(w).is_some() && timer(w) == timer(g));
+    wrote.len() == gave.len() && wrote.iter().zip(&gave).all(alike)
+}
+
+/// Replays `trace` under this build: each line's task from the state this build reached by
+/// the same inputs. Behind a difference of commands the node is not reached, as a worker fails
+/// the task there; behind a difference of a text the replay goes on, as a worker does, and a
+/// later difference of a text on the same course is not counted again.
+fn replay(trace: &str) -> Replayed {
+    let mut nodes = HashMap::from([(0, Node::accepted(true)), (1, Node::accepted(false))]);
+    let mut differing = std::collections::HashSet::new();
+    let mut replayed = Replayed {
+        firsts: Vec::new(),
+        counts: [0; 5],
+        tasks: 0,
+        unreached: 0,
+        reached_by: HashMap::new(),
+    };
+    for (number, line) in trace.lines().enumerate() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let [parent, child, at, message, end, commands, outcome, digest] = fields.as_slice() else {
+            panic!("a line of the trace holds {} fields: {line}", fields.len());
+        };
+        let parent: usize = parent.parse().expect("the line's first node");
+        let child: Option<usize> = child.parse().ok();
+        let inputs = format!("at +{at}ms, message {message}, end {end}");
+        // The first line that names a node is the task by which the walk reached it: the
+        // replay takes its own state of that node from that task alone, so that it stands
+        // behind the same course as the trace's.
+        let reaches = child.filter(|child| !replayed.reached_by.contains_key(child));
+        if let Some(child) = reaches {
+            replayed.reached_by.insert(child, (parent, inputs.clone()));
+        }
+        let Some(node) = nodes.get(&parent) else {
+            replayed.unreached += 1;
+            continue;
+        };
+        let input = Input::parse(at, message, end).expect("the line's inputs");
+        replayed.tasks += 1;
+        let waits = |text: &String| {
+            let named = |(action, live): &Waited| *live && item(action) == *text;
+            node.waiting.iter().any(named)
+        };
+        let unwaited = input.end.as_ref().is_some_and(|(text, _)| !waits(text));
+        let step = node.step(&input);
+        let gave_digest = format!("{:016x}", step.digest);
+        let (kind, wrote, gave) = if unwaited {
+            (4, (*end).to_owned(), "no such wait".to_owned())
+        } else if step.commands != *commands {
+            let kind = usize::from(timers_alone(commands, &step.commands));
+            (kind, (*commands).to_owned(), step.commands.clone())
+        } else if step.outcome != *outcome {
+            (2, (*outcome).to_owned(), step.outcome.clone())
+        } else if gave_digest != *digest {
+            (3, format!("the read-out's digest {digest}"), gave_digest)
+        } else {
+            if let Some(child) = reaches {
+                if differing.contains(&parent) {
+                    differing.insert(child);
+                }
+                nodes.insert(child, step.child);
+            }
+            continue;
+        };
+        let text = kind == 2 || kind == 3;
+        if !text || !differing.contains(&parent) {
+            replayed.counts[kind] += 1;
+            if !replayed.firsts.iter().any(|d| d.kind == kind) {
+                let read_out = match text {
+                    true => step.read_out.clone(),
+                    false => String::new(),
+                };
+                replayed.firsts.push(Difference {
+                    kind,
+                    line: number + 1,
+                    parent,
+                    inputs,
+                    wrote,
+                    gave,
+                    read_out,
+                });
+            }
+        }
+        if let Some(child) = reaches.filter(|_| text) {
+            differing.insert(child);
+            nodes.insert(child, step.child);
+        }
+    }
+    replayed
+}
+
+impl Replayed {
+    /// The course to `node` of the trace: whether it starts from the request that names no
+    /// pair, and each task's inputs from the acceptance on.
+    fn course(&self, mut node: usize) -> (bool, Vec<&str>) {
+        let mut tasks = Vec::new();
+        while let Some((parent, inputs)) = self.reached_by.get(&node).filter(|_| node > 1) {
+            tasks.push(inputs.as_str());
+            node = *parent;
+        }
+        tasks.reverse();
+        (node == 1, tasks)
+    }
+
+    /// The differences in words: the counts, and the first of each kind with its course.
+    fn report(&self) -> String {
+        let mut report = format!(
+            "{} tasks replayed, {} behind a difference of commands not reached;",
+            self.tasks, self.unreached
+        );
+        for (kind, count) in KINDS.iter().zip(self.counts) {
+            let _ = write!(report, " {kind}: {count}");
+        }
+        for first in &self.firsts {
+            let (kind, line) = (KINDS[first.kind], first.line);
+            let _ = write!(
+                report,
+                "\n\nthe first difference of the kind `{kind}`, at the trace's line {line}, in \
+                 the last task of this course:"
+            );
+            let (pairless, course) = self.course(first.parent);
+            if pairless {
+                report.push_str("\n    the request names no pair");
+            }
+            for (number, inputs) in course.iter().chain([&first.inputs.as_str()]).enumerate() {
+                let _ = write!(report, "\n    task {}: {inputs}", number + 1);
+            }
+            let (wrote, gave) = (&first.wrote, &first.gave);
+            let _ = write!(
+                report,
+                "\n  the trace states: {wrote}\n  this build gives: {gave}"
+            );
+        }
+        report
+    }
+}
+
+/// The walk as a program, for the copy of this file that the script lays under `src/bin`:
+/// `write <path> [line]` writes this build's trace to the path and, where a line is named, the
+/// read-out behind that line's task to `<path>.read-out`; `replay <path>` replays the trace at
+/// the path under this build, writes beside it the kind and the line of the first difference
+/// of each kind and this build's read-out behind the first difference of a text, and ends at 1
+/// where it found a difference.
+#[cfg(not(test))]
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let words: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
+    match words.as_slice() {
+        ["write", path, show @ ..] => {
+            let show = show.first().and_then(|line| line.parse().ok());
+            let walked = walk(show);
+            std::fs::write(path, walked.trace).expect("write the trace");
+            if let Some(shown) = walked.shown {
+                std::fs::write(format!("{path}.read-out"), shown).expect("write the read-out");
+            }
+            println!(
+                "the walk: {} states, {} tasks, digest {:016x}",
+                walked.nodes, walked.tasks, walked.digest
+            );
+        }
+        ["replay", path] => {
+            let trace = std::fs::read_to_string(path).expect("read the trace");
+            let replayed = replay(&trace);
+            let mut firsts = String::new();
+            for first in &replayed.firsts {
+                let kind = KINDS[first.kind];
+                let _ = writeln!(firsts, "{kind}\t{}", first.line);
+                if !first.read_out.is_empty() {
+                    let beside = format!("{path}.{kind}.read-out");
+                    std::fs::write(beside, &first.read_out).expect("write the read-out");
+                }
+            }
+            std::fs::write(format!("{path}.differences"), firsts).expect("write the firsts");
+            println!("{}", replayed.report());
+            let differences: usize = replayed.counts.iter().sum();
+            std::process::exit(i32::from(differences > 0));
+        }
+        _ => {
+            eprintln!("usage: replay_walk write <path> [line] | replay_walk replay <path>");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// The line of the trace whose read-out the tests' walk keeps, and how many lines of the trace
+/// the test of the replay replays.
+#[cfg(test)]
+const SHOWN: usize = 100;
+#[cfg(test)]
+const REPLAYED: usize = 2000;
+
+/// What the walk gave, made once for the tests that read it.
+#[cfg(test)]
+fn walked() -> &'static Walked {
+    static WALKED: std::sync::OnceLock<Walked> = std::sync::OnceLock::new();
+    WALKED.get_or_init(|| walk(Some(SHOWN)))
+}
+
+/// This build's walk meets the kept digest, and the kept line has its one form. Rejects a build
+/// that gives, for some course of the walk, another command, a timer of another length or
+/// another text in the record than the build whose digest the file holds, and a line that
+/// declares in another form.
+#[test]
+fn the_walk_gives_the_kept_digest() {
+    let walked = walked();
+    let digest = format!("{:016x}", walked.digest);
+    println!(
+        "the walk: {} states, {} tasks, digest {digest}",
+        walked.nodes, walked.tasks
+    );
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/replay_walk/kept");
+    let kept = std::fs::read_to_string(&path).expect("read tests/replay_walk/kept");
+    let line = kept.strip_suffix('\n').expect("the kept line's end");
+    let (held, _) = declared(line).unwrap_or_else(|| {
+        panic!("another form than the digest and `none` or kinds of {KINDS:?}: {line:?}")
+    });
+    assert_eq!(
+        digest, held,
+        "this build's walk gives another digest than tests/replay_walk/kept holds: for some \
+         course of the walk a command, a timer's length or a text that the record keeps \
+         changed, or the walk itself did. `tests/replay_walk/two_builds.sh <base> <head>` names \
+         the shortest such course; a change that is meant writes the new digest and the kinds \
+         it declares into the file"
+    );
+}
+
+/// The form of a kept line, by rows by hand. Rejects a reader that takes a kind it does not
+/// know, a kind twice, two kinds in the other order, `none` beside a kind, no word at all, a
+/// second line or a digest of another length or in upper case.
+#[test]
+fn a_kept_line_has_one_form() {
+    let read = |words: &str| declared(&format!("00c50101caf3847e {words}")).map(|(_, k)| k);
+    assert_eq!(read("none"), Some(vec![]));
+    assert_eq!(read("record"), Some(vec![3]));
+    let all = "command timer handler record end";
+    assert_eq!(read(all), Some(vec![0, 1, 2, 3, 4]));
+    let refused = "|none |none record|record none|record command|record record|text|none\n";
+    for words in refused.split('|') {
+        assert_eq!(read(words), None, "{words:?}");
+    }
+    for digest in ["00C50101CAF3847E", "0c50101caf3847e", "00c50101caf3847e0"] {
+        assert_eq!(declared(&format!("{digest} none")), None, "{digest}");
+    }
+    assert_eq!(declared("00c50101caf3847e"), None);
+}
+
+/// The replay of this build's own trace finds nothing, and a line changed by hand is named by
+/// its kind at its line: another command, a timer for another time, another outcome of a
+/// transfer, another digest of the read-out, and an end of something this build does not wait
+/// on. Rejects a replay that passes over one of the five, and one that reads a timer's other
+/// length as another command.
+#[test]
+fn a_replay_names_each_planted_difference_by_its_kind() {
+    let walked = walked();
+    let lines: Vec<&str> = walked.trace.lines().take(REPLAYED).collect();
+    let shown = walked
+        .shown
+        .as_deref()
+        .expect("the read-out behind the shown line");
+    let digest = format!("{:016x}", fnv(FNV_START, shown.as_bytes()));
+    assert!(lines[SHOWN - 1].ends_with(&digest), "{}", lines[SHOWN - 1]);
+    let equal = replay(&lines.join("\n"));
+    assert_eq!(equal.counts, [0; 5], "{}", equal.report());
+    assert_eq!((equal.tasks, equal.unreached), (lines.len(), 0));
+
+    // Each plant: the fields of the first line it fits, changed; the end is the fifth field, the
+    // commands the sixth, the outcome the seventh, the digest the eighth.
+    type Plant = (usize, fn(&[&str]) -> bool, fn(&mut Vec<String>));
+    let plants: [Plant; 5] = [
+        (
+            0,
+            |fields| fields[5].starts_with("Lay "),
+            |fields| fields[5] = "Resolve".to_owned(),
+        ),
+        (
+            1,
+            |fields| fields[5].starts_with("timer "),
+            |fields| fields[5] = fields[5].replacen("ms", "9ms", 1),
+        ),
+        (2, |fields| fields[6] != "-", |fields| fields[6].push('.')),
+        (3, |_| true, |fields| fields[7] = "0".repeat(16)),
+        (
+            4,
+            |fields| fields[4].starts_with("Lay "),
+            |fields| fields[4] = "Resolve = found".to_owned(),
+        ),
+    ];
+    for (kind, fits, change) in plants {
+        let fits = |line: &&str| fits(&line.split('\t').collect::<Vec<_>>());
+        let at = lines.iter().position(fits).expect("a line the plant fits");
+        let mut fields: Vec<String> = lines[at].split('\t').map(str::to_owned).collect();
+        change(&mut fields);
+        let mut planted: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
+        planted[at] = fields.join("\t");
+        let replayed = replay(&planted.join("\n"));
+        let first = replayed.firsts.first().expect("a difference");
+        assert_eq!(
+            (KINDS[first.kind], first.line),
+            (KINDS[kind], at + 1),
+            "{}",
+            replayed.report()
+        );
+        // Behind a difference of a text the replay keeps this build's read-out, whose digest
+        // is the one it gave.
+        if kind == 3 {
+            let kept = format!("{:016x}", fnv(FNV_START, first.read_out.as_bytes()));
+            assert_eq!(kept, first.gave);
+        }
+    }
+}
+
+/// The model of the driver gives, task for task, what a worker of this workflow commanded on
+/// a stack: the course of one recorded history, written here by hand from its events, in
+/// which a transfer moves the duty to a third name, the install of version 2 ends `failed`
+/// once and passes on its next attempt, and that name's answer carries the update to its
+/// result. What each task commanded is read from the events behind its completion:
+/// `TimerStarted` with the deadline its duration tells, the request's 120 seconds ahead of
+/// the duty's 20 and 1 second for the wait; `ActivityTaskScheduled` with its activity's name;
+/// `WorkflowExecutionCompleted`. Rejects a model that starts what the record names in another
+/// order than the driver does, one that starts the next install in the task of the failed
+/// end, and one that leaves out a task which commands nothing.
+#[test]
+fn the_model_gives_the_commands_of_a_recorded_history() {
+    type Waited = fn(&Open) -> bool;
+    type Task = (
+        u64,
+        Option<Message>,
+        Option<(Waited, &'static str)>,
+        &'static [&'static str],
+    );
+    let lay: Waited = |action| matches!(action, Open::Lay { .. });
+    let install: Waited = |action| matches!(action, Open::Install { .. });
+    let apply: Waited = |action| matches!(action, Open::Apply { .. });
+    let verify: Waited = |action| matches!(action, Open::Verify { .. });
+    let reply: Waited = |action| matches!(action, Open::Reply { .. });
+    let transfer = Message::Transfer(STRANGER.to_owned(), 1);
+    let answer = Message::Answer(Some(STRANGER.to_owned()), None);
+    let course: [Task; 11] = [
+        (0, None, None, &["timer Request", "timer Duty", "assign"]),
+        (0, None, Some((lay, "done")), &[]),
+        (0, Some(transfer), None, &["install"]),
+        (0, None, Some((install, "failed")), &["timer Attempt"]),
+        (1000, None, None, &["install"]),
+        (1000, None, Some((install, "completed")), &["assign"]),
+        (1000, None, Some((lay, "done")), &[]),
+        (1000, Some(answer), None, &["apply"]),
+        (1000, None, Some((apply, "completed")), &["verify"]),
+        (1000, None, Some((verify, "present")), &["reply"]),
+        (1000, None, Some((reply, "done")), &["complete"]),
+    ];
+    let mut node = Node::accepted(true);
+    for (number, (at, message, end, recorded)) in course.into_iter().enumerate() {
+        let end = end.map(|(waited, end)| {
+            let ended = node.waiting.iter().find(|(action, _)| waited(action));
+            let (action, _) = ended.expect("the driver waits on what the history ends");
+            (item(action), end.to_owned())
+        });
+        let step = node.step(&Input {
+            at,
+            message,
+            then: None,
+            end,
+        });
+        // A command as the history's events name it: a timer by its deadline, an activity by
+        // its name, the workflow's end.
+        let kind = |command: &str| {
+            let mut words = command.split(' ');
+            match (words.next(), words.next()) {
+                (Some("timer"), Some(deadline)) => format!("timer {deadline}"),
+                (Some("Lay"), _) => "assign".to_owned(),
+                (Some("complete"), _) => "complete".to_owned(),
+                (Some(activity), _) => activity.to_lowercase(),
+                (None, _) => String::new(),
+            }
+        };
+        let commands = step.commands.split("; ").filter(|command| *command != "-");
+        let commanded: Vec<String> = commands.map(kind).collect();
+        assert_eq!(
+            commanded,
+            recorded,
+            "task {}: {}",
+            number + 1,
+            step.commands
+        );
+        if recorded == ["timer Attempt"] {
+            assert_eq!(step.commands, "timer Attempt for 1000ms");
+        }
+        node = step.child;
+    }
+    assert!(node.ended, "the course ends the workflow");
+}
