@@ -7,7 +7,9 @@
 
 use super::*;
 use driver::history;
+use futures::FutureExt;
 use list::{Entry, Row};
+use std::panic::AssertUnwindSafe;
 use temporalio_client::grpc::WorkflowService;
 use temporalio_client::tonic;
 use temporalio_common::protos::temporal::api::common::v1::WorkflowExecution;
@@ -338,5 +340,148 @@ fn the_command_hands_the_program_on_in_the_variable_the_case_reads() {
     assert!(
         command.contains(&handed),
         "check.sh holds no line {handed:?}"
+    );
+}
+
+/// The worker of the case below: the applier in front of the example's, which ends its first run
+/// at status 1 with no evidence.
+const WORKER_ONCE: [&str; 5] = [
+    "worker",
+    "--apply",
+    "sh failed-once.sh",
+    "--verify",
+    "sh verify.sh",
+];
+
+/// The applier in front of the example's: its first run in the case's directory leaves a mark
+/// and ends at status 1 with no evidence, and each later run is the example's applier.
+const FAILED_ONCE: &str = "#!/bin/sh\n\
+    if mkdir failed-once 2>/dev/null; then\n    exit 1\nfi\n\
+    exec sh apply.sh \"$@\"\n";
+
+/// Whether the history holds a failed activity and three completed ones, the owner's laying, the
+/// install that passed and the third name's laying, and ends in a completed workflow task, so
+/// the worker holds no task.
+fn moved(events: &[HistoryEvent]) -> bool {
+    let count = |kind| events.iter().filter(|e| e.event_type() == kind).count();
+    let ends =
+        events.last().map(HistoryEvent::event_type) == Some(EventType::WorkflowTaskCompleted);
+    ends && count(EventType::ActivityTaskFailed) == 1
+        && count(EventType::ActivityTaskCompleted) == 3
+}
+
+/// One run of the schedule with a failed attempt ahead of the stop, for the update `id`: under
+/// `first` the duty moves to the third name by one transfer, whose install ends `failed` once
+/// and passes on its next attempt, and the third name's instruction is laid; `second` carries
+/// the update to its result behind that name's answer.
+async fn run_behind_a_failed_install(id: &'static str, first: &Path, second: &Path) {
+    let shipped = fs::read_to_string(example("request.json")).expect("read the shipped request");
+    let text = shipped.replace("\"dashboard-update-1\"", &format!("\"{id}\""));
+    assert_ne!(text, shipped, "the shipped request has another id");
+    let case = Case::without_worker(Some(&text), None).await;
+    case.dir.write("failed-once.sh", FAILED_ONCE);
+    let start = |program: &Path, name: &str, args: &[&str]| {
+        Process::start(program, name, case.dir.path(), &case.namespace, args)
+    };
+    let file = case.path("request.json");
+    let file = file.to_str().expect("a UTF-8 path");
+    let (duty, _) = case.deadlines();
+
+    let first_worker = start(first, "worker-1", &WORKER_ONCE);
+    let started = Instant::now();
+    let mut request = start(first, "request", &["request", file]);
+    let until = started + duty;
+    case.wait_for(&format!("assignments/{OWNER}/{id}.md"), until)
+        .await;
+    watch(&case, id, "the task behind the laying's end", until, laid).await;
+    let args = [
+        "transfer",
+        "--request",
+        id,
+        "--to",
+        STRANGER,
+        "--expect",
+        "1",
+    ];
+    let mut transfer = start(first, "transfer", &args);
+    let status = transfer.wait(until).await;
+    assert!(status.success(), "{id}: the transfer ended with {status}");
+    case.wait_for(&format!("assignments/{STRANGER}/{id}.md"), until)
+        .await;
+    let what = "a completed task behind the third name's laying, with one failed install";
+    let stopped = watch(&case, id, what, until, moved).await.len();
+    // The drop kills the worker by SIGKILL and reaps it.
+    drop(first_worker);
+    reset(&case, id).await;
+    let _second_worker = start(second, "worker-2", &WORKER_ONCE);
+    answer(&case, second, id, STRANGER, until).await;
+    let status = loop {
+        let events = checked(&case, id).await;
+        if let Some(status) = request.child.try_wait().expect("look at request") {
+            break status;
+        }
+        let rows = list::rows(&events);
+        assert!(
+            Instant::now() < until,
+            "{id}: request did not end in time; the rows:\n{rows:#?}"
+        );
+        tokio::time::sleep(POLL).await;
+    };
+    let events = checked(&case, id).await;
+    let rows = list::rows(&events);
+    assert!(
+        status.success(),
+        "{id}: request ended with {status}; the rows:\n{rows:#?}"
+    );
+    assert!(
+        events.len() > stopped,
+        "{id}: no event stands behind the stop"
+    );
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed, "{id}");
+    assert_eq!(result.answered_by.as_deref(), Some(STRANGER), "{id}");
+}
+
+/// V1 and V2 over a history that holds a failed attempt and the one behind it (issue 135): each
+/// build's worker carries to a completed result an update that the other build's worker moved
+/// to a third name, whose install ended `failed` once ahead of the stop, with 0 failed and 0
+/// timed-out workflow tasks. Rejects a pair of builds that give other commands behind a failed
+/// end, an activity's schedule in the one and a timer's start in the other, whose second worker
+/// fails its first task behind the stop: the update then stands with no task completed, also
+/// none of its deadlines', while that worker serves it.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_update_behind_a_failed_install_ends_under_the_other_build() {
+    let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+    let earlier = std::env::var_os(EARLIER).map(PathBuf::from);
+    let mut pairs = vec![("failed-head-alone", head, head)];
+    if let Some(earlier) = earlier.as_deref() {
+        pairs.extend([
+            ("failed-earlier-alone", earlier, earlier),
+            ("failed-earlier-to-head", earlier, head),
+            ("failed-head-to-earlier", head, earlier),
+        ]);
+    }
+    for (id, first, second) in &pairs {
+        let (first, second) = (first.display(), second.display());
+        println!(
+            "{id}: the first worker, request and transfer of {first}; the second worker and \
+             answer of {second}"
+        );
+    }
+    // Each run ends by itself, so a crossing that fails names itself beside the other's end.
+    let runs = pairs.iter().map(|(id, first, second)| {
+        AssertUnwindSafe(run_behind_a_failed_install(id, first, second)).catch_unwind()
+    });
+    let ended = futures::future::join_all(runs).await;
+    let failed: Vec<&str> = (pairs.iter().zip(&ended))
+        .filter(|(_, ended)| ended.is_err())
+        .map(|((id, ..), _)| *id)
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "the runs that did not end with a completed result and 0 failed workflow tasks: \
+         {failed:?}"
     );
 }
