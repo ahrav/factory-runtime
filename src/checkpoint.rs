@@ -822,6 +822,28 @@ mod tests {
         assert_eq!((calls.len(), left), (8, [false, false]));
     }
 
+    /// A failed sync of a file through its handle and one of a directory each end the export with
+    /// one line where the name of `<dir>`, and so the staging path, holds a line feed: it shows
+    /// escaped. Rejects a line that prints the staging path as it stands.
+    #[test]
+    fn a_failed_sync_s_line_shows_the_staging_path_escaped() {
+        let id = std::process::id();
+        let work = std::env::temp_dir().join(format!("factory-runtime-feed-{id}"));
+        fs::create_dir(&work).unwrap();
+        let (to, staging) = (work.join("a\nset"), work.join(".a\nset.export"));
+        let text = laid(&work);
+        let failed = [0, 4].map(|fail| {
+            recorder::start(Some(fail), None);
+            let read = async || Ok::<_, String>(text.clone());
+            let ended = futures::executor::block_on(export(&to, &staging, read, |_| false));
+            recorder::take();
+            ended
+        });
+        fs::remove_dir_all(&work).unwrap();
+        let line = |name| Err(format!("{}/.a\\nset.export/{name}{EIO}", work.display()));
+        assert_eq!(failed, [line("record.json"), line("files")]);
+    }
+
     /// A failed sync of the directory of `<dir>` behind the rename ends the export with the line
     /// that the set stands whole, the set at `<dir>` is whole, and a directory laid at the staging
     /// name behind the rename still stands at the end (round 1's C5; the second review's C4 and

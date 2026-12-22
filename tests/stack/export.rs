@@ -1,9 +1,10 @@
 //! The export on the stack (P4): one duty exported while its answer is awaited and again behind
-//! its end, and refused between, while its application runs, and at the end with its worker
-//! stopped. Every expected value comes from the
+//! its end, and refused at the path of its result ahead of its reply, while its application runs,
+//! and at the end with its worker stopped. Every expected value comes from the
 //! request's file, the files on the disk, the engine's start time, the result as its reader reads
 //! it and issue 13's table of the read-out; none is the export's output. Rejects an export that
-//! leaves an item of the list out, a set written over an open action, and an export that waits
+//! leaves an item of the list out, a set written over an open action or at the path the reply
+//! needs, and an export that waits
 //! for a worker past the call timeout, or that panics where its success line cannot be written.
 
 use super::record::{laid, read_out, sha256};
@@ -139,6 +140,18 @@ async fn an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an
     let (status, printed) = export(&case, id, "line\nfeed", started + duty).await;
     assert!(status.success(), "export ended with {status}: {printed}");
     assert_eq!(printed, format!("request {id}: checkpoint line\\nfeed\n"));
+    // At the path of the result, which does not stand yet: refused, with nothing laid there, and
+    // the duty's reply writes its result there below.
+    let before = names(&case);
+    let (status, printed) = export(&case, id, "result.json", started + duty).await;
+    assert_eq!(status.code(), Some(1), "{printed}");
+    let line = format!(
+        "/result.json: it is the result of request {id}; no set was written; choose another \
+         directory\n"
+    );
+    assert!(printed.ends_with(&line), "{printed}");
+    assert_eq!(printed.lines().count(), 1, "{printed}");
+    nothing_new(&case, &before, "result.json");
     let (_, bytes) = case.record(id, "at-awaited.json", started + duty).await;
     let (written, awaited) = exported(&case, "awaited", std::slice::from_ref(&file));
     assert_eq!(
