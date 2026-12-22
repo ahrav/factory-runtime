@@ -812,7 +812,9 @@ it, its group; a group it cannot give has no more access than others; where that
 extended ACL, the new file has its owner's bits alone, so a file of mode 644 comes back 600, and no
 one the ACL denied reads it as one of the others; neither set-ID bits, nor the sticky
 bit, nor an ACL are carried, and where the directory holds a default ACL, the new file holds none
-of its entries. It ends at status 0
+of its entries. The command sees an ACL only where the file system shows it as the attribute
+`system.posix_acl_access`: on a mount whose server keeps a list of another kind, name an output path
+that no such list guards. It ends at status 0
 once the file stands. A link at `--out` to a file is replaced by a file with its target's bits; a
 link that points to nothing is not replaced, since the writer's link meets its name on each of
 three tries, and `record` ends at status 1 with nothing written; an entry
