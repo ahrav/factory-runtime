@@ -406,12 +406,16 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
             Err(e) => return Err(format!("{}: {e}", runs.display())),
         },
     };
+    let laid = match refusal {
+        Some(_) => None,
+        // A look that fails refuses ahead of any connection, as one of the id's runs does.
+        None => request.standing_instruction().map_err(|e| e.to_string())?,
+    };
     let refusal = refusal.or_else(|| {
-        let laid = request.standing_instruction()?;
         Some(Refusal::Files(format!(
             "{}: an instruction of this id stands beside the result, so this request starts \
              nothing",
-            laid.display()
+            laid?.display()
         )))
     });
     if let Some(refusal) = refusal {

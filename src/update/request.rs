@@ -417,14 +417,26 @@ impl Request {
     }
 
     /// The first instruction of this id that stands under `assignments/` beside the result, under
-    /// any name, as a directory listing gives the names; `None` where none stands or the
-    /// directory cannot be listed.
-    pub fn standing_instruction(&self) -> Option<PathBuf> {
-        let names = fs::read_dir(self.beside().join(ASSIGNMENTS)).ok()?;
-        let file = format!("{}.md", self.id);
-        names
-            .filter_map(|name| Some(name.ok()?.path().join(&file)))
-            .find(|path| path.symlink_metadata().is_ok())
+    /// any name, as a directory listing gives the names; `None` where none stands, with no such
+    /// directory among it. A listing, an entry or a look at a candidate that fails otherwise is
+    /// that path's error; under an entry that is no directory no candidate can stand.
+    pub fn standing_instruction(&self) -> Result<Option<PathBuf>, FormatError> {
+        let tree = self.assignments();
+        let names = match fs::read_dir(&tree) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            names => names.map_err(|e| FormatError::io(&tree, e))?,
+        };
+        for name in names {
+            let name = name.map_err(|e| FormatError::io(&tree, e))?;
+            let path = name.path().join(format!("{}.md", self.id));
+            match path.symlink_metadata() {
+                Ok(_) => return Ok(Some(path)),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) if e.kind() == io::ErrorKind::NotADirectory => {}
+                Err(e) => return Err(FormatError::io(&path, e)),
+            }
+        }
+        Ok(None)
     }
 
     /// The modes of a new file and of a new directory of this request: [`modes`] of its file and

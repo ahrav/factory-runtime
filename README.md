@@ -337,7 +337,8 @@ namespace keeps the closed update, and `request` refuses a result that stands at
 `result` path, an id whose `runs/<id>` its lookup finds beside the result and an id whose
 instruction stands under `assignments/` beside the result, and ends at
 status 3 where that lookup fails other than on a missing entry, so `runs` must be searchable by
-the user that runs `request`. So a rerun in the directory of an earlier run takes, beside the
+the user that runs `request`, and `assignments` listed and each holder's directory in it
+searchable. So a rerun in the directory of an earlier run takes, beside the
 new id, another `result`, or the earlier result moved away. A second `request` of the file starts
 nothing and says how the update of its id stands, while the server's namespace still holds that
 update or its result or its `runs/<id>` still stands.
