@@ -311,9 +311,10 @@ mod tests {
     }
 
     /// The input of a turn, by the bytes of its one payload: the empty record's stands, with the
-    /// record the next run's reader takes, and none stands for a record whose one summary names a
-    /// scope of 2,000,000 bytes. Rejects a turn that carries whatever its size, which the pinned
-    /// server answers above 2 MiB by ending the run.
+    /// record the next run's reader takes; a record whose carried form holds 2,000,000 bytes, by
+    /// the length of its summary's scope, is carried, and one of a byte more is not. Rejects a turn
+    /// that carries whatever its size, or up to a bound of its own above the 2 MiB at which the
+    /// pinned server ends the run, and a bound one byte off the stated one.
     #[test]
     fn a_turn_carries_no_record_above_its_bound() {
         let input = carried(&Record::default()).expect("the empty record is carried");
@@ -321,15 +322,22 @@ mod tests {
         assert_eq!(Record::carried(&data), Ok(Record::default()));
 
         let at = std::time::UNIX_EPOCH;
-        let summary = serde_json::json!({
-            "request": "d-1", "number": 1, "scope": "s".repeat(CARRY_CAP), "responsibility": "board",
-            "accepted_at": at, "closes_by": at + std::time::Duration::from_secs(60),
-            "authority_version": 1, "state": "held", "work_state": "idle", "may_move": true
-        });
-        let tell = Event::Tell(serde_json::from_value(summary).expect("a summary"));
-        let held = task(Record::default(), vec![tell], at);
-        assert_eq!(held.duties().count(), 1);
-        assert!(carried(&held).is_none());
+        let record = |scope: usize| {
+            let summary = serde_json::json!({
+                "request": "d-1", "number": 1, "scope": "s".repeat(scope), "responsibility": "board",
+                "accepted_at": at, "closes_by": at + std::time::Duration::from_secs(60),
+                "authority_version": 1, "state": "held", "work_state": "idle", "may_move": true
+            });
+            let tell = Event::Tell(serde_json::from_value(summary).expect("a summary"));
+            task(Record::default(), vec![tell], at)
+        };
+        let bytes = |record: &Record| record.carry().to_string().len();
+        let rest = bytes(&record(1)) - 1;
+        for (form, turns) in [(2_000_000, true), (2_000_001, false)] {
+            let held = record(form - rest);
+            assert_eq!((held.duties().count(), bytes(&held)), (1, form));
+            assert_eq!(carried(&held).is_some(), turns, "{form}");
+        }
     }
 
     /// Each refusal of a change's signal by hand, the first with the code and the words that the
