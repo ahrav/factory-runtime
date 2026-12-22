@@ -337,9 +337,10 @@ impl DashboardUpdate {
     }
 
     /// Takes an answer in any form of payload and judges it at once: one JSON payload of an
-    /// object with a string `name` and, where given, a whole number `authority` answers in that
-    /// name, and any other input is an answer in nobody's name, which the record refuses. A
-    /// payload the SDK takes as a reference to external storage fails ahead of this handler.
+    /// object with a string `name` and, where given, a whole number `authority`, each given once,
+    /// answers in that name, and any other input is an answer in nobody's name, which the record
+    /// refuses. A payload the SDK takes as a reference to external storage fails ahead of this
+    /// handler.
     #[signal]
     pub fn answer(&mut self, ctx: &mut SyncWorkflowContext<Self>, input: RawValue) {
         let data = json_data(&input);
