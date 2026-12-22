@@ -155,23 +155,24 @@ formed() {
             exit bad
         }'
 }
-# What a record states of its own run: each row of the table under its heading `Commands`, in the
-# form that docs/RELEASING.md gives under "The records", whose status is not 0, as
-# `<command> at status <status>`, with a comma between two. A record of a run that failed is a true
-# record, and it is the kind's failure.
-stated_failures() { # <the record's path>
-    git cat-file blob "$view:$1" 2>/dev/null | awk -F '|' '
+# What a record on the input states of its own run: a line for each row under its heading
+# `Commands`, in the table that docs/RELEASING.md gives under "The records", whose status is not 0.
+# A line of a fenced block is no heading and no row, and a table with no column `Status` states
+# nothing here.
+stated_failures() {
+    awk -F '|' '
         { sub(/\r$/, "") }
-        /^## / { commands = $0 == "## Commands"; rows = 0; next }
-        commands && /^\|/ && ++rows > 2 {
+        /^[ \t]*(```|~~~)/ { fenced = !fenced; next }
+        fenced { next }
+        /^## / { commands = $0 == "## Commands"; rows = 0 }
+        commands && /^\|/ {
             command = $2
             status = $3
-            gsub(/^ +| +$/, "", command)
-            gsub(/^ +| +$/, "", status)
-            if (status != "0") {
-                printf "%s%s at status %s", sep, command, status
-                sep = ", "
-            }
+            gsub(/^[ \t]+|[ \t]+$/, "", command)
+            gsub(/^[ \t]+|[ \t]+$/, "", status)
+            how = status ~ /^[0-9]+$/ ? "at status" : "with a status that is no bare number:"
+            if (status == "Status") rows = 1
+            else if (rows && ++rows > 2 && status !~ /^0+$/) print command, how, status
         }'
 }
 
@@ -255,10 +256,10 @@ ROW
         ;;
     esac
     file=release/evidence/v$version/$file
-    is_file "$file" || {
+    if ! record=$(is_file "$file" && git cat-file blob "$view:$file" 2>/dev/null); then
         fault missing "the record of $kind, $file, does not stand at the view as a file"
         continue
-    }
+    fi
     # The cell reaches git as an argument, and one of another form can read there as an option.
     if ! is_id "$made_at"; then
         fault missing "the row of $kind of v$version names $made_at, which is no full commit id"
@@ -275,8 +276,11 @@ ROW
         fault mismatched "the record of $kind was made at $made_at, and the pin is $commit"
     [ -z "$platform" ] || [ "$made_on" = "$platform" ] ||
         fault mismatched "the record of $kind was made on $made_on, and the target is $platform"
-    failures=$(stated_failures "$file")
-    [ -z "$failures" ] || fault failed "the record of $kind states $failures"
+    while IFS= read -r stated_failure; do
+        [ -z "$stated_failure" ] || fault failed "the record of $kind states $stated_failure"
+    done <<ROWS
+$(printf '%s\n' "$record" | stated_failures)
+ROWS
 done
 
 if [ -z "$faults" ]; then
