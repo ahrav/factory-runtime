@@ -23,11 +23,14 @@
 //! task that starts it, behind its due moment, and decides nothing by itself. A timer takes no
 //! cancellation, so a cancel request leaves both deadlines standing. While no install of a resume
 //! has returned, the duty's deadline is read behind that return, and the request's behind the end
-//! of an install that is open.
+//! of an install that is open; where none is open, as in the wait for a retry or behind spent
+//! installs, the request's ends the duty with no result and no reply. An answer counts on a
+//! resumed duty only once the read behind that return has stated the change present or absent.
 //!
 //! A transfer is one update with no wait inside it. Its validator refuses at the door what the
 //! record refuses as the earlier messages of its task left it, and every transfer ahead of the
-//! version that a resume owes, which leaves no event; its handler compares again behind its own
+//! version that a resume owes, which leaves no event; it passes one that expects the version
+//! which a due handoff would take. Its handler compares again behind its own
 //! task's deadlines, and raises the version in the same step or refuses it by value.
 //!
 //! Install, apply and verify are actions on the target, and each runs as one engine attempt under
@@ -262,12 +265,7 @@ pub async fn answer(
 
 /// `value` as one JSON payload, the form in which the commands send a signal.
 fn json(value: &serde_json::Value) -> RawValue {
-    let payload = Payload {
-        metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
-        data: value.to_string().into_bytes(),
-        ..Default::default()
-    };
-    RawValue::new(vec![payload])
+    RawValue::new(vec![json_payload(value.to_string().into_bytes())])
 }
 
 /// The data of `input` where it is one JSON payload; a handler of a signal reads no other form.
@@ -275,8 +273,7 @@ fn json_data(input: &RawValue) -> Option<Vec<u8>> {
     let [payload] = input.payloads.as_slice() else {
         return None;
     };
-    let encoding = payload.metadata.get("encoding").map(Vec::as_slice);
-    (encoding == Some(b"json/plain".as_slice())).then(|| payload.data.clone())
+    json_of(payload).map(<[u8]>::to_vec)
 }
 
 /// A working value: how long one attempt of an activity may run. `Activities::install`,

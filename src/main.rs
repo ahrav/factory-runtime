@@ -134,13 +134,14 @@ speaks of the set alone; with --trees it adds one line for each instruction unde
 and runs/<id>/ beside the result that states an authority version above the set's.
 resume: starts the duty of the checkpoint directory --from names on a server that knows no
 update of its id, under the next authority version and the original deadlines, and restores no
-file. It ends at 0 once the install of that version returned, or with nothing started where the
-update is closed; at 1 where it refuses, in this order: a set that is not whole, a record
-outside a safe pause or at the verification, a path of the request that its laying would refuse
-here, a result that stands and that the set lacks, an instruction beside the result that states
-a version above the set's, one line for each, a clock behind the record's last moment, an update
-of the id on the server, a start the update refused, an install the target refused, or none that
-returned by the request's deadline; and at 3 with no outcome in 15 seconds, which record settles.
+file. It ends at 0 once the install of that version returned, also behind the request's
+deadline, or with nothing started where the update is closed; at 1 where it refuses, in this
+order: a set that is not whole, a record outside a safe pause or at the verification, a path of
+the request that its laying would refuse here, a result that stands and that the set lacks, an
+instruction beside the result that states a version above the set's, one line for each, a clock
+behind the record's last moment, an update of the id on the server, a start the update refused,
+an install the target refused, or a record it saw closed with no result; and at 3 with no
+outcome in 15 seconds behind the connection, which record settles.
 allocate: sends the limits' file <f> as a change of the namespace's allocation that expects its
 version <n>, and ends at 0 where the allocation stands at n+1 with the file's limits, at 3
 where it still stands at n or no value came in 15 seconds, and at 1 where it stands at another
@@ -1818,7 +1819,8 @@ async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
 /// connection it holds its own clock to the record's last moment, which leaves the id free; the
 /// workflow holds the engine's start time to the same moment and spends the id where it refuses.
 /// Then it starts the workflow and reads its record until it shows the version that this resume
-/// raised, by its number, installed or refused. It ends at status 0 with the start time the
+/// raised, by its number, installed, or the record closed with no result. It ends at status 0 with
+/// the start time the
 /// engine recorded, at 1 with one line where it refuses, or one for each file that shows the set
 /// to be behind, and at 3 where `RESUME_TIMEOUT` passes
 /// or the start's call fails with no outcome: the update can have started all the same.

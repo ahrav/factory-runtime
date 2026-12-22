@@ -512,9 +512,10 @@ struct Action {
 }
 
 impl Action {
-    /// Whether this is the application that a resume entered for the installation it left.
+    /// Whether this is the application that a resume entered for the installation it left. An
+    /// install or a read that ends `unknown` with the same text is none.
     fn left(&self) -> bool {
-        self.reason.as_deref() == Some(LEFT)
+        self.kind == "apply" && self.reason.as_deref() == Some(LEFT)
     }
 }
 

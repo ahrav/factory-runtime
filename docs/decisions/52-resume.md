@@ -8,18 +8,23 @@ reader that refuses a sequence, a field of another name and a repeated field.
 
 The record keeps every entry of the checkpoint and gains three things, which
 the read-in takes in and nothing more: an application of `unknown` end at the
-workflow's start, for what the installation that was left may have run; a
-version that keeps its holder; and the cause `resume`. No field and no state
-enters it. The version is raised once, by the first task's time: the close's
-behind the request's deadline, the handoff's behind the duty's deadline that
-no task had read, else the resume's own. The raise is owed while the added
+workflow's start, for what the installation that was left may have run; one
+version; and the cause `resume`, which alone keeps the holder that stood. No
+field and no state enters it. The version is raised once, by the first task's
+time: the close's behind the request's deadline, with no holder; the handoff's
+behind the duty's deadline that no task had read, where another than the
+successor holds the duty, for the successor; else the resume's own, which keeps
+the holder. The raise is owed while the added
 entry stands last, so the first of a task's messages meets it, and no second
 flag holds it.
 
-A duty whose installs are spent is resumed as any other: it keeps open its timers
-and nothing else and no action owes anything, so it stands at the safe pause that
+A duty whose installs are spent and none of whose entries owes anything is resumed as any
+other: it keeps open its timers
+and nothing else, so it stands at the safe pause that
 the specification names, `export` writes its set, and the version that the resume
-raises has installs of its own, which the version that stands has no more.
+raises has installs of its own, which the version that stands has no more. An older
+application of unknown end that no install fenced still owes, and so does the mark
+of a resume whose own installs are spent: such a duty is at no safe pause.
 
 A resume takes a duty up at its assignment, and refuses one that stands in the
 verification. A transfer inside the wait between two reads, whose installs then
@@ -45,7 +50,9 @@ version, which the target can admit as equal, and a second writer would fix a
 result.
 
 For the same reason the record takes no further version until that return. A
-transfer is refused with the open install named, the duty's deadline holds its
+transfer is refused with the install named, the open one or, inside the wait for
+a retry and behind spent installs, the one that ended last; the duty's deadline
+holds its
 handoff, and the request's deadline waits for the open install's end, inside the
 install's own bound, and takes the close's version only behind a return. A
 further version taken earlier would leave the open install to end `unknown`, its
@@ -64,8 +71,9 @@ than a late duty that says nothing.
 
 This change was joined with the wait between two attempts, which landed ahead of it
 (the entry "A wait between two attempts is no safe pause", issue 135). So a failed
-install of the raised version is tried again a second and then two behind its end,
-and what the paragraph above holds stands inside that wait too. No attempt starts
+install of the raised version is tried again no earlier than a second and then two
+behind its end, and what the paragraph above holds stands inside that wait too. No
+retry of an install that has not returned starts
 behind the request's deadline: where that deadline falls inside the wait, no install
 is open for it to wait for, and the duty ends there with no result and no reply, with
 the attempts that were left not made.

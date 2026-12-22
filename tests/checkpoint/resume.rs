@@ -667,6 +667,58 @@ fn a_resume_whose_installs_all_failed_takes_no_further_version_and_ends_with_no_
     ends_with_no_reply(&resumed(&awaiting(), "10", &course), 2, NO_RETURN);
 }
 
+/// An install of a resumed duty ends `unknown` with the text of the resume's own mark as its
+/// reason, which the record takes from any driver. The duty keeps version 2, the retry of that
+/// install opens while attempts are left, and a transfer is refused with the install named; behind
+/// three such ends it still takes no version, and the request's deadline ends it with no reply.
+/// The read-in takes that text on an install: the record is held to its text by hand. Rejects a
+/// mark that is told by its reason alone, behind which the raise is owed again and version 3
+/// follows with no install returned.
+#[test]
+fn an_install_that_ends_with_the_marks_own_text_is_no_mark_and_the_duty_keeps_its_version() {
+    let marked = |number| Some(installed(number, Acted::Unknown(LEFT.to_owned())));
+    let course = [
+        (None, "10.500"),
+        (marked(2), "11"),
+        (marked(3), "12"),
+        (marked(4), "13"),
+        (None, "120"),
+    ];
+    let mut retried = resumed(&awaiting(), "10", &course[..2]);
+    stands(&retried, 2, Some("ada"), &[install(3, 2, false)]);
+    let line = "the duty resumes at version 2 and takes no other until its install returns: \
+        action 3 (install) reads open";
+    assert_eq!(retried.admission("kai", 2).as_deref(), Some(line));
+    let judged = retried.transfer("kai", 2, moment(&t("11.500")));
+    assert_eq!(judged, Err(line.to_owned()));
+
+    let runs = object(&[
+        ("kind", "install"),
+        ("evidence", "/updates/runs/form-1/install"),
+    ]);
+    let entry = |number, span, outcome, rest: &[_]| {
+        action([number, "install", "ada", "2"], span, outcome, rest)
+    };
+    let ended = entry("2", ["10.500", "11"], "unknown", &[("reason", LEFT)]);
+    let retry = entry("3", ["11", ""], "open", &[]);
+    let rest = [
+        list("open", &[REQUEST_TIMER, DUTY_TIMER, &runs]),
+        list("instructions", &[ADA_LAID]),
+        list("actions", &[&left("10", None), &ended, &retry]),
+    ];
+    let own = version("2", "ada", "resume", "10.500", "");
+    holds(&retried, &built("moving", "ada", &own, &rest));
+
+    let spent = resumed(&awaiting(), "10", &course[..4]);
+    stands(&spent, 2, Some("ada"), &[]);
+    let line = line.replace(
+        "action 3 (install) reads open",
+        "action 4 (install) reads unknown",
+    );
+    assert_eq!(spent.admission("kai", 2), Some(line));
+    ends_with_no_reply(&resumed(&awaiting(), "10", &course), 2, NO_RETURN);
+}
+
 /// The request's deadline, 120 s, inside the second that a resume's failed install waits for its
 /// retry: the task at the deadline finds no install open and ends the duty with no result and no
 /// reply, and the retry that was due at 120.25 s is not made. Rejects a deadline that waits for
