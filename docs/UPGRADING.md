@@ -9,7 +9,10 @@ decides each one.
 
 Every worker of a namespace polls the one task queue of the workflow, and the worker names its
 build to the engine by the package's version with no worker versioning, so the engine hands a
-task to whichever worker polls first, of either build. A worker of one build can then take a task
+task to whichever worker polls first, of either build. A worker of a build that holds the
+allocation polls a second task queue for it alone; a worker of a build that holds none, as
+v0.1.0's, takes no task of the allocation and serves its duties on. A worker of one build can
+then take a task
 of an update that a worker of the other build started, and it replays that update's history
 written by the other build. An update crosses between two builds only where each build replays
 the other's histories, and the commands and the payloads that an open update has met decide that.
