@@ -360,6 +360,71 @@ fn a_recovery_reads_its_times_from_the_kill_and_needs_its_open_updates_completed
     );
 }
 
+/// A recovery counts no result as one of an update open at the kill that appeared ahead of the
+/// kill by more than the files' tick of 10 ms. Of two updates open at it the later one's result
+/// stands 1.5 s behind; the other's half a second ahead, and 11 ms ahead, is the run's fault,
+/// whichever of the two the run lists first, and at the kill itself, and at the tick ahead, has
+/// its line, with 1.5 s to the last result. A lone open update whose result stands at the tick
+/// ahead reads as one at the kill, 0 s. The arrivals ended a second ahead of the kill. Rejects a
+/// line that holds the latest result alone to the kill, which counts the early one as open at the
+/// kill and among the verified completions, one that holds the first open update alone to the
+/// kill, one that holds a result to the arrivals' end, and one that allows no tick, which refuses
+/// a result of the kill's own moment.
+#[test]
+fn a_recovery_with_an_open_result_ahead_of_its_kill_is_a_fault_and_no_figure() {
+    let (ms, s) = (Duration::from_millis, Duration::from_secs);
+    let dir = TempDir::new();
+    let open = |id: &str| update(&dir, id, Some(Outcome::Completed), 1);
+    let (early, late) = (open("u-1"), open("u-2"));
+    let kill = written(&early);
+    // The update with its result at `appeared` and a task that a worker completed 0.1 s behind
+    // the kill.
+    let at = |update: &Update, appeared: SystemTime| {
+        let mut update = update.clone();
+        update.appeared = Some(appeared);
+        update.times = Some(Times {
+            accepted: kill - s(2),
+            tasks: vec![kill + ms(100)],
+            completed_tasks: vec![kill + ms(100)],
+            replied: Some(kill + s(2)),
+        });
+        update
+    };
+    let run = |updates: Vec<Update>| {
+        let window = Window {
+            start: kill - s(10),
+            end: kill - s(1),
+        };
+        let open = (0..updates.len()).collect();
+        let line = line(&Run {
+            parameters: json!({}),
+            kind: Kind::Recovery { window, kill, open },
+            updates,
+            figures: Map::new(),
+        });
+        line.map(|line| {
+            let line: Value = serde_json::from_str(&line).expect("the line is JSON");
+            let last = line["figures"]["recovery_last_result_s"].as_f64();
+            (line["counts"]["open_at_kill"].as_u64(), last)
+        })
+    };
+    let two = |ahead: Duration| run(vec![at(&early, kill - ahead), at(&late, kill + ms(1_500))]);
+    let fault = "update u-1: open at the kill, its result appeared ahead of it";
+    for ahead in [ms(500), ms(11)] {
+        assert_eq!(two(ahead), Err(Fault(fault.into())), "{ahead:?} ahead");
+    }
+    let listed_last = run(vec![
+        at(&late, kill + ms(1_500)),
+        at(&early, kill - ms(500)),
+    ]);
+    assert_eq!(listed_last, Err(Fault(fault.into())), "listed last");
+    for ahead in [ms(0), ms(10)] {
+        assert_eq!(two(ahead), Ok((Some(2), Some(1.5))), "{ahead:?} ahead");
+    }
+    let alone = run(vec![at(&early, kill - ms(10))]);
+    assert_eq!(alone, Ok((Some(1), Some(0.0))));
+}
+
 /// A result whose time stands ahead of its update's acceptance, or behind its reply's completion,
 /// leaves the run with no figure, as a step of the wall clock between the two sets it; so does a
 /// pair of times the clocks reversed, as a first task ahead of the acceptance, where the line
@@ -1689,7 +1754,7 @@ fn a_comparison_judges_the_figures_of_its_definition() {
 }
 
 /// Two lines compare where their workload, scenario and parameters are equal, and not where one
-/// of them differs, a parameter among them.
+/// of them differs, a parameter among them, nor where both lack one of the three.
 #[test]
 fn a_comparison_compares_no_arms_whose_workloads_differ() {
     let line = |workload: &str, scenario: &str, rate: f64| {
@@ -1714,6 +1779,11 @@ fn a_comparison_compares_no_arms_whose_workloads_differ() {
         &one,
         &line(rules::WORKLOAD, "load", 4.0)
     ));
+    for key in ["workload", "scenario", "parameters"] {
+        let mut lacks = one.clone();
+        lacks.as_object_mut().expect("a line").remove(key);
+        assert!(!rules::comparable(&lacks, &lacks), "both lack {key}");
+    }
 }
 
 /// A program `name` in `dir` that runs the shell script `script`. The program is copied by a
@@ -1750,7 +1820,8 @@ fn arm(dir: &TempDir, name: &str, lines: &[Option<Value>]) -> std::path::PathBuf
 fn run_line(rate: f64, figures: Value) -> Option<Value> {
     Some(json!({
         "workload": rules::WORKLOAD, "scenario": "load", "parameters": {"rate": rate},
-        "counts": {"started": 5}, "figures": figures,
+        "counts": {"started": 5, "completed": 5, "failed": 0, "timed_out": 0},
+        "figures": figures,
     }))
 }
 
@@ -1837,6 +1908,225 @@ fn a_run_with_no_line_leaves_no_report_and_starts_no_later_run() {
     assert_eq!(calls, "head run --scenario load\n".repeat(2));
 }
 
+/// A run whose last line is no line of a run leaves no report, and the command says which run and
+/// where its line leaves the form. Each spoiled line stands as the second of two runs behind a
+/// whole one, and the whole line in its place gives a report over both, as does one whose figure
+/// is 0, with the row `0 / 0 / 10`. Rejects a reader that takes any JSON value as a line, which
+/// reports a row over the runs that hold its name; of the first eight, that reader refuses the
+/// array and the line with no workload in other words, as arms whose workloads differ. The eight
+/// behind them hold each further clause of the form: rejects a check that takes a scenario of any
+/// kind, parameters that are a list or absent, a count that is empty or below 0, a figure that is
+/// a list, a count that the first line lacks, or a line whose one figure has another name than
+/// the first line's. A line that lacks any one of the four counts is refused where no other line
+/// stands beside it, as is one whose further count is text or whose figure that no comparison
+/// judges stands below 0, and a base arm's negative latencies, whose row would read the head
+/// `slower`, are refused. A base arm's line is held to the command's first line, the head's: one
+/// with a figure more is refused, where a check against its own arm's first line gives a report
+/// with no row of that figure.
+#[test]
+fn a_line_that_is_no_line_of_a_run_leaves_no_report() {
+    let whole = || run_line(1.0, json!({"latency_p95_ms": 10.0})).expect("a line");
+    let reported_over = |lines: Vec<Value>| {
+        let dir = TempDir::new();
+        let runs = lines.len().to_string();
+        let head = arm(
+            &dir,
+            "head",
+            &lines.into_iter().map(Some).collect::<Vec<_>>(),
+        );
+        reported(&head, &["--runs", &runs])
+    };
+    // The whole line with one value set, and with one name taken out of the object at `at`.
+    let set = |section: &str, name: &str, value: Value| {
+        let mut line = whole();
+        line[section][name] = value;
+        line
+    };
+    let without = |at: &str, name: &str| {
+        let mut line = whole();
+        let object = line.pointer_mut(at).and_then(Value::as_object_mut);
+        object.and_then(|object| object.remove(name)).expect(name);
+        line
+    };
+    let top = |name: &str, value: Value| {
+        let mut line = whole();
+        line[name] = value;
+        line
+    };
+    let cases = [
+        (
+            without("/counts", "completed"),
+            "it lacks the count completed",
+        ),
+        (
+            set("counts", "failed", json!("0")),
+            "its count failed is \"0\", no whole number of 0 or more",
+        ),
+        (
+            set("counts", "started", json!(5.5)),
+            "its count started is 5.5, no whole number of 0 or more",
+        ),
+        (without("", "figures"), "its figures are no object"),
+        (
+            set("figures", "latency_p95_ms", json!("10")),
+            "its figure latency_p95_ms is \"10\", no number of 0 or more",
+        ),
+        (
+            set("figures", "worker_peak_mib", json!(20.0)),
+            "its figures are not the first line's: one of the two lacks worker_peak_mib",
+        ),
+        (json!([whole()]), "its workload is no text"),
+        (without("", "workload"), "its workload is no text"),
+        (top("scenario", json!(7)), "its scenario is no text"),
+        (
+            top("parameters", json!([1.0])),
+            "its parameters are no object",
+        ),
+        (without("", "parameters"), "its parameters are no object"),
+        (
+            set("counts", "failed", json!(-1)),
+            "its count failed is -1, no whole number of 0 or more",
+        ),
+        (
+            set("counts", "failed", json!(null)),
+            "its count failed is null, no whole number of 0 or more",
+        ),
+        (
+            set("figures", "latency_p95_ms", json!([10.0])),
+            "its figure latency_p95_ms is [10.0], no number of 0 or more",
+        ),
+        (
+            set("counts", "open_at_kill", json!(1)),
+            "its counts are not the first line's: one of the two lacks open_at_kill",
+        ),
+        (
+            run_line(1.0, json!({"latency_median_ms": 10.0})).expect("a line"),
+            "its figures are not the first line's: one of the two lacks latency_p95_ms",
+        ),
+    ];
+    let refused = |number: usize, of: usize, arm: &str, why: &str| {
+        format!(
+            "run {number} of {of} ({arm}) gave no line: its last line is no line of a run: {why}; \
+             no figure is printed"
+        )
+    };
+    for (line, why) in cases {
+        let report = reported_over(vec![whole(), line]);
+        assert_eq!(report, Err(refused(2, 2, "head", why)));
+    }
+    let both = reported_over(vec![whole(), whole()]).expect("a report over whole lines");
+    let p95 = ["latency_p95_ms", "10", "/", "10", "/", "10"];
+    assert_eq!(row(&both, "latency_p95_ms"), p95);
+    let zero = reported_over(vec![whole(), set("figures", "latency_p95_ms", json!(0))]);
+    let zero = zero.expect("a report over a figure of 0");
+    let p95 = ["latency_p95_ms", "0", "/", "0", "/", "10"];
+    assert_eq!(row(&zero, "latency_p95_ms"), p95);
+    for count in ["started", "completed", "failed", "timed_out"] {
+        let alone = reported_over(vec![without("/counts", count)]);
+        let why = format!("it lacks the count {count}");
+        assert_eq!(alone, Err(refused(1, 1, "head", &why)));
+    }
+    let alone = [
+        (
+            set("counts", "open_at_kill", json!("8")),
+            "its count open_at_kill is \"8\", no whole number of 0 or more",
+        ),
+        (
+            set("figures", "worker_cpu_ms", json!(-1)),
+            "its figure worker_cpu_ms is -1, no number of 0 or more",
+        ),
+    ];
+    for (line, why) in alone {
+        let alone = reported_over(vec![line]);
+        assert_eq!(alone, Err(refused(1, 1, "head", why)));
+    }
+    let dir = TempDir::new();
+    let lines = |least: i32| -> Vec<Option<Value>> {
+        let latency = |n| run_line(1.0, json!({"latency_p95_ms": least + n}));
+        (0..5).map(latency).collect()
+    };
+    let head = arm(&dir, "head", &lines(100));
+    let base = arm(&dir, "base", &lines(-100));
+    let base = base.to_str().expect("a path");
+    let compared = reported(&head, &["--base", "0abc", "--base-run", base]);
+    let why = "its figure latency_p95_ms is -100, no number of 0 or more";
+    assert_eq!(compared, Err(refused(2, 10, "base", why)));
+    let dir = TempDir::new();
+    let head = arm(&dir, "head", &[Some(whole())]);
+    let more = set("figures", "worker_peak_mib", json!(20.0));
+    let base = arm(&dir, "base", &[Some(more)]);
+    let base = base.to_str().expect("a path");
+    let compared = reported(
+        &head,
+        &["--runs", "1", "--base", "0abc", "--base-run", base],
+    );
+    let why = "its figures are not the first line's: one of the two lacks worker_peak_mib";
+    assert_eq!(compared, Err(refused(2, 2, "base", why)));
+}
+
+/// A figure that a run of an arm holds no value of says in its row how many of that arm's runs
+/// hold one, in a report of one arm as in a comparison, and an arm whose runs all hold it says
+/// nothing of them. An arm's values 30, none and 20 give the row `20 / 20 / 30`, the median at
+/// rank 1 of the 2 values, with `2 of 3`; an arm with no value at all reads `no value` with
+/// `0 of 3`. Rejects a row with the spread alone, and one that counts the arm's runs.
+#[test]
+fn a_spread_over_a_part_of_an_arms_runs_says_how_many_hold_the_figure() {
+    let lines = |values: [Option<f64>; 3]| {
+        let line = |value| {
+            let figures = json!({"latency_p95_ms": value, "worker_cpu_per_completion_ms": null});
+            run_line(1.0, figures)
+        };
+        values.map(line)
+    };
+    let dir = TempDir::new();
+    let head = arm(&dir, "head", &lines([Some(30.0), None, Some(20.0)]));
+    let report = reported(&head, &["--runs", "3"]).expect("a report");
+    let p95 = row(&report, "latency_p95_ms").join(" ");
+    assert_eq!(p95, "latency_p95_ms 20 / 20 / 30 (2 of 3)");
+    let empty = row(&report, "worker_cpu_per_completion_ms").join(" ");
+    assert_eq!(empty, "worker_cpu_per_completion_ms no value (0 of 3)");
+    let dir = TempDir::new();
+    let head = arm(&dir, "head", &lines([10.0, 11.0, 12.0].map(Some)));
+    let base = arm(&dir, "base", &lines([Some(30.0), None, Some(20.0)]));
+    let base = base.to_str().expect("a path");
+    let args = ["--runs", "3", "--base", "0abc", "--base-run", base];
+    let compared = reported(&head, &args).expect("a comparison");
+    let p95 = row(&compared, "latency_p95_ms").join(" ");
+    let read = "latency_p95_ms 10 / 11 / 12 20 / 20 / 30 (2 of 3) \
+                inconclusive, a run holds no value";
+    assert_eq!(p95, read);
+}
+
+/// A cell that its count makes wider than its column moves its row and runs into no other: a base
+/// arm of 11 runs, 10 of which hold the figure, writes a cell of 32 characters, two blanks behind
+/// the head's greatest value. Rejects a table that pads each cell to its column alone, whose row
+/// reads `5.0074.934`.
+#[test]
+fn a_cell_wider_than_its_column_stands_apart_from_the_one_ahead_of_it() {
+    let dir = TempDir::new();
+    let lines = |values: [Option<f64>; 11]| {
+        values.map(|value| run_line(1.0, json!({"queue_delay_median_ms": value})))
+    };
+    let (head, base) = (
+        [
+            4.893, 4.9, 4.91, 4.92, 4.93, 4.958, 4.96, 4.97, 4.98, 4.99, 5.007,
+        ]
+        .map(Some),
+        [4.934, 4.94, 4.95, 4.96, 4.962, 4.97, 4.98, 4.99, 5.0, 5.02].map(Some),
+    );
+    let mut holed = [None; 11];
+    holed[..10].copy_from_slice(&base);
+    let head = arm(&dir, "head", &lines(head));
+    let base = arm(&dir, "base", &lines(holed));
+    let base = base.to_str().expect("a path");
+    let args = ["--runs", "11", "--base", "0abc", "--base-run", base];
+    let report = reported(&head, &args).expect("a comparison");
+    let row = report.lines().find(|line| line.starts_with("queue_delay"));
+    let due = "queue_delay_median_ms                        4.893 / 4.958 / 5.007  \
+               4.934 / 4.962 / 5.020 (10 of 11)  inconclusive, a run holds no value";
+    assert_eq!(row, Some(due));
+}
+
 /// A comparison runs its arms by turns, the head first in the odd pairs and the base first in
 /// the even ones, and reads each judged figure over every run of both arms. Over six runs an
 /// arm, latencies of 120 to 125 ms against 100 to 105 read `slower`, equal queue delays
@@ -1850,11 +2140,9 @@ fn a_comparison_runs_its_arms_by_turns_and_reports_no_arms_whose_workloads_diffe
     // The lines of an arm's runs; the run `lacks` names holds no verified completions.
     let lines = |rate: f64, latency: u32, verified: u32, runs: u32, lacks: Option<u32>| {
         let figures = |n: u32| {
-            let mut figures = json!({"latency_p95_ms": latency + n, "queue_delay_p95_ms": 5});
-            if lacks != Some(n) {
-                figures["verified_per_second"] = json!(verified + n);
-            }
-            figures
+            let verified = (lacks != Some(n)).then_some(verified + n);
+            json!({"latency_p95_ms": latency + n, "queue_delay_p95_ms": 5,
+                   "verified_per_second": verified})
         };
         let lines = (0..runs).map(|n| run_line(rate, figures(n)));
         lines.collect::<Vec<Option<Value>>>()
@@ -1883,8 +2171,11 @@ fn a_comparison_runs_its_arms_by_turns_and_reports_no_arms_whose_workloads_diffe
     assert_eq!(row(&report, "started")[11..], ["not", "judged"]);
     let verified = row(&report, "verified_per_second");
     let no_value = ["inconclusive,", "a", "run", "holds", "no", "value"];
-    assert_eq!(verified[1..6], ["80", "/", "83", "/", "85"]);
-    assert_eq!(verified[11..], no_value);
+    assert_eq!(
+        verified[1..9],
+        ["80", "/", "83", "/", "85", "(5", "of", "6)"]
+    );
+    assert_eq!(verified[14..], no_value);
     let (four, _) = compared(4, 1.0);
     let four = four.expect("a comparison of four runs an arm");
     assert_eq!(row(&four, "latency_p95_ms").last(), Some(&"inconclusive"));
@@ -1909,7 +2200,8 @@ fn a_comparison_holds_the_recovery_times_to_the_count_open_at_kill() {
         let line = |(n, open): (u32, u32)| {
             Some(json!({
                 "workload": rules::WORKLOAD, "scenario": "recovery", "parameters": {"rate": 8.0},
-                "counts": {"started": 80, "open_at_kill": open},
+                "counts": {"started": 80, "completed": 80, "failed": 0, "timed_out": 0,
+                    "open_at_kill": open},
                 "figures": {"recovery_first_task_s": 0.006,
                     "recovery_last_result_s": last + f64::from(n) / 1000.0},
             }))
@@ -1948,19 +2240,27 @@ fn a_comparison_holds_the_recovery_times_to_the_count_open_at_kill() {
 
 /// A copy of `bench.sh` in a directory of its own, beside a stand-in of `check.sh` that records
 /// its words in the file `calls`, with stand-ins on the `PATH` of `git`, which answers by the
-/// arms `git` of a shell's `case` on its first two words, and of `cargo`, which leaves a build
-/// in its target directory and names the workload's program there. The cache is the directory
-/// `cache` beside them.
+/// arms `git` of a shell's `case` on its first two words, and of `cargo`, which records the
+/// directory it builds in, leaves a build in its target directory with its units in its build
+/// directory and names the workload's program there. The cache is the directory `cache` beside
+/// them, and the script's temporary files go to the directory `scratch`.
 struct Bench {
     _dir: TempDir,
     at: std::path::PathBuf,
 }
 
+/// The arms of a stand-in of `git` that resolves the revision `v<digit>` to the commit of 40 times
+/// its digit, finds the workload in it, and archives the directory `source` beside the script.
+const ARCHIVING: &str = "\"rev-parse --verify\") rev=${4%%^*}; \
+    printf '%040d\\n' 0 | tr 0 \"${rev#v}\" ;;\n\
+    \"cat-file -e\") exit 0 ;;\n\
+    \"archive \"*) tar -c -C \"$STAND_IN/source\" . ;;";
+
 impl Bench {
     fn new(git: &str) -> Bench {
         let dir = TempDir::new();
         let at = fs::canonicalize(dir.path()).expect("the directory's path");
-        for sub in ["tree", "bin"] {
+        for sub in ["tree", "bin", "scratch"] {
             fs::create_dir(at.join(sub)).expect("a directory");
         }
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("bench.sh");
@@ -1969,7 +2269,10 @@ impl Bench {
         stand_in(&at.join("tree"), "check.sh", record);
         let git = format!("{record}case \"$1 $2\" in\n{git}\n*) exit 2 ;;\nesac\n");
         stand_in(&at.join("bin"), "git", &git);
-        let built = r#"mkdir -p "$CARGO_TARGET_DIR" && : >"$CARGO_TARGET_DIR/workload" || exit 2
+        let built = r#"echo "built in $PWD" >>"$STAND_IN/calls"
+mkdir -p "$CARGO_TARGET_DIR" && : >"$CARGO_TARGET_DIR/workload" || exit 2
+units=${CARGO_BUILD_BUILD_DIR:-$CARGO_TARGET_DIR}
+mkdir -p "$units" && : >"$units/units" || exit 2
 printf '{"reason":"compiler-artifact","target":{"kind":["bench"]},"executable":"%s"}\n' \
     "$CARGO_TARGET_DIR/workload"
 "#;
@@ -1978,12 +2281,20 @@ printf '{"reason":"compiler-artifact","target":{"kind":["bench"]},"executable":"
     }
 
     /// Runs the script with `args` in the directory's top: its status, its error stream and the
-    /// calls of the stand-ins.
+    /// calls of the stand-ins. A script that hangs is ended behind 30 seconds, at status 124.
     fn run(&self, args: &[&str]) -> (Option<i32>, String, String) {
+        self.run_with(args, &[])
+    }
+
+    /// [`Bench::run`] where the caller's environment holds the variables `set` as well.
+    fn run_with(&self, args: &[&str], set: &[(&str, &Path)]) -> (Option<i32>, String, String) {
         let at = &self.at;
         let path = std::env::var("PATH").expect("a PATH");
-        let mut bench = std::process::Command::new("bash");
+        let mut bench = std::process::Command::new("timeout");
+        let bench = bench.args(["30", "bash"]);
         let bench = bench.arg(at.join("tree/bench.sh")).args(args);
+        let bench = bench.env("TMPDIR", at.join("scratch"));
+        let bench = bench.envs(set.iter().copied());
         let bench = bench.current_dir(at).env("STAND_IN", at);
         let bench = bench.env("PATH", format!("{}:{path}", at.join("bin").display()));
         let output = bench
@@ -2029,16 +2340,15 @@ fn bench_sh_hands_the_workload_to_check_sh_and_refuses_a_revision_with_no_worklo
 /// each with its build: the one it compares against and the 2 used last before it. Against the
 /// revisions v1 to v4 in turn, whose commits are 40 times their digit, v1's tree goes at v4;
 /// then v2 is compared against once more, with no tree laid again, and at v5 the tree that goes
-/// is v3's, the one used longest ago, where v2's was laid first. Each comparison hands
-/// `check.sh` its commit and the program built in its tree. A directory under `bench/` that is
-/// no commit's stays. Rejects a command that keeps every tree, and one that removes by the
-/// order of laying.
+/// is v3's, the one used longest ago, where v2's was laid first. Each comparison asks `git` for
+/// the archive of its commit, builds in that commit's tree and hands `check.sh` its commit and
+/// the program built there. A directory under `bench/` that is no commit's stays. Rejects a
+/// command that keeps every tree, one that removes by the order of laying, one that lays a tree
+/// from another commit's archive than the one it names, and one that builds the head's own
+/// directory for the base arm.
 #[test]
 fn bench_sh_keeps_the_trees_of_the_three_base_arms_used_last() {
-    let git = "\"rev-parse --verify\") rev=${4%%^*}; printf '%040d\\n' 0 | tr 0 \"${rev#v}\" ;;\n\
-               \"cat-file -e\") exit 0 ;;\n\
-               \"archive \"*) tar -c -C \"$STAND_IN/source\" . ;;";
-    let bench = Bench::new(git);
+    let bench = Bench::new(ARCHIVING);
     let (at, trees) = (&bench.at, bench.at.join("cache/bench"));
     fs::create_dir(at.join("source")).expect("the commits' tree");
     fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
@@ -2069,6 +2379,11 @@ fn bench_sh_keeps_the_trees_of_the_three_base_arms_used_last() {
             tree.join("target/workload").display()
         );
         assert!(calls.ends_with(&handed), "against v{digit}: {calls}");
+        let archived =
+            |call: &str| call.starts_with("git archive ") && call.ends_with(&commit(digit));
+        assert!(calls.lines().any(archived), "against v{digit}: {calls}");
+        let built = format!("built in {}\n", tree.display());
+        assert!(calls.contains(&built), "against v{digit}: {calls}");
         assert!(tree.join("Cargo.toml").exists(), "v{digit}'s tree is laid");
         calls
     };
@@ -2085,11 +2400,10 @@ fn bench_sh_keeps_the_trees_of_the_three_base_arms_used_last() {
     against(4);
     used_at(4, 4_000);
     assert_eq!(standing(), kept(&[2, 3, 4]));
-    let again = against(2);
-    assert!(
-        !again.contains("git archive"),
-        "v2's tree was laid again: {again}"
-    );
+    let build = trees.join(commit(2)).join("target/kept");
+    fs::write(&build, "").expect("a file of v2's build");
+    against(2);
+    assert!(build.exists(), "v2's tree was laid again");
     against(5);
     assert_eq!(standing(), kept(&[2, 4, 5]));
     // The definitions state the count the script keeps.
@@ -2106,10 +2420,7 @@ fn bench_sh_keeps_the_trees_of_the_three_base_arms_used_last() {
 /// trees but removes them in place, under which the tree cut short keeps its mark.
 #[test]
 fn bench_sh_runs_no_tree_that_stands_in_part() {
-    let git = "\"rev-parse --verify\") rev=${4%%^*}; printf '%040d\\n' 0 | tr 0 \"${rev#v}\" ;;\n\
-               \"cat-file -e\") exit 0 ;;\n\
-               \"archive \"*) tar -c -C \"$STAND_IN/source\" . ;;";
-    let bench = Bench::new(git);
+    let bench = Bench::new(ARCHIVING);
     let (at, trees) = (&bench.at, bench.at.join("cache/bench"));
     fs::create_dir(at.join("source")).expect("the commits' tree");
     for file in ["Cargo.toml", "rust-toolchain.toml"] {
@@ -2120,12 +2431,8 @@ fn bench_sh_runs_no_tree_that_stands_in_part() {
     // A tree of v1 with its first file alone and no mark.
     fs::create_dir_all(tree(1)).expect("a tree in part");
     fs::write(tree(1).join("Cargo.toml"), "").expect("its one file");
-    let (status, errors, calls) = against(1);
+    let (status, errors, _) = against(1);
     assert_eq!((status, errors.as_str()), (Some(0), ""), "against v1");
-    assert!(
-        calls.contains("git archive"),
-        "v1's tree was not laid again"
-    );
     assert!(
         tree(1).join("rust-toolchain.toml").exists(),
         "v1's tree stands in part"
@@ -2145,16 +2452,219 @@ fn bench_sh_runs_no_tree_that_stands_in_part() {
         "v1's tree stands under its name, cut short"
     );
     fs::remove_file(at.join("bin/rm")).expect("the stand-in of rm goes");
-    let (status, _, calls) = against(1);
+    let (status, _, _) = against(1);
     assert_eq!(status, Some(0), "against v1 again");
-    assert!(
-        calls.contains("git archive"),
-        "v1's tree was not laid again"
-    );
     assert!(
         tree(1).join("rust-toolchain.toml").exists(),
         "v1's tree stands in part"
     );
+}
+
+/// `./bench.sh --against` builds a cached tree only where it equals its commit by content and
+/// names, its mark and its build apart, and a tree left as laid keeps its build. The archive
+/// holds an owner and a group of its own, as git's does; the tree a name that begins with a dot,
+/// one with a blank and a letter outside ASCII, and below the top a directory named `target` with
+/// a file of the mark's name. A cached file is given another mode and time, and the tree still
+/// stands as laid. A file edited at its size, a file edited to another size, a file removed, a
+/// `build.rs` added, a file added below the top and an empty directory added, each with the mark
+/// left as it stands, and a mark that names another commit, or is a pipe or a link to a file that
+/// names the commit, each lay the tree again, whole, with its build gone and built anew. The
+/// comparison leaves no file of its own. Rejects a script that takes a tree by its mark, one that
+/// reads a mark that is no plain file, which waits on the pipe for ever, one that looks for the
+/// archive's files alone, under which the added ones stay, one that reads an owner, a mode or a
+/// time as a difference, or a size as none, one that passes over a name below the top that it
+/// passes over at the top, or every name that begins with a dot, and one that reads the archive's
+/// names as `tar` quotes them.
+#[test]
+fn bench_sh_builds_no_cached_tree_that_differs_from_its_commit() {
+    use std::os::unix::fs::PermissionsExt;
+    let owned = "tar -c --owner=$(($(id -u) + 1)) --group=$(($(id -g) + 1))";
+    let bench = Bench::new(&ARCHIVING.replace("tar -c", owned));
+    let (at, commit) = (&bench.at, "1".repeat(40));
+    let tree = at.join("cache/bench").join(&commit);
+    fs::create_dir_all(at.join("source/src/target")).expect("the commit's tree");
+    fs::write(at.join("source/Cargo.toml"), "as committed\n").expect("a file");
+    let apart = [
+        ".gitignore",
+        "src/lib.rs",
+        "src/na\u{ef}ve name.rs",
+        "src/target/.bench-laid",
+    ];
+    for name in apart {
+        fs::write(at.join("source").join(name), "").expect(name);
+    }
+    fs::write(at.join("outside"), format!("{commit}\n")).expect("a file outside the tree");
+    let (mark, build) = (tree.join(".bench-laid"), tree.join("target/kept"));
+    let against = || {
+        let (status, errors, calls) = bench.run(&["--against", "v1", "--runs", "1"]);
+        let built = calls.starts_with("cargo bench") || calls.contains("\ncargo bench");
+        (
+            status,
+            errors,
+            built && calls.contains("\ncheck.sh cargo bench"),
+        )
+    };
+    let passed = (Some(0), String::new(), true);
+    assert_eq!(against(), passed, "the first comparison");
+    fs::write(&build, "").expect("a file of the build");
+    let laid = tree.join("Cargo.toml");
+    fs::set_permissions(&laid, fs::Permissions::from_mode(0o600)).expect("another mode");
+    set_time(&laid, 1_000);
+    assert_eq!(against(), passed, "the tree as laid");
+    assert!(build.exists(), "a tree left as laid was laid again");
+    let mut faults = Vec::new();
+    let spoils = [
+        "edited",
+        "resized",
+        "removed",
+        "added",
+        "added below the top",
+        "a directory added",
+        "another's mark",
+        "a pipe",
+        "a link",
+    ];
+    for spoiled in spoils {
+        fs::write(&build, "").expect("a file of the build");
+        match spoiled {
+            "edited" => fs::write(tree.join("Cargo.toml"), "as an edit !\n"),
+            "resized" => fs::write(tree.join("Cargo.toml"), "as a longer edit\n"),
+            "removed" => fs::remove_file(tree.join("src/lib.rs")),
+            "added" => fs::write(tree.join("build.rs"), "fn main() {}\n"),
+            "added below the top" => fs::write(tree.join("src/more.rs"), ""),
+            "a directory added" => fs::create_dir(tree.join("docs")),
+            "another's mark" => fs::write(&mark, format!("{}\n", "2".repeat(40))),
+            _ => fs::remove_file(&mark),
+        }
+        .expect(spoiled);
+        match spoiled {
+            "a pipe" => {
+                let made = std::process::Command::new("mkfifo").arg(&mark).status();
+                assert!(made.is_ok_and(|status| status.success()), "the pipe");
+            }
+            "a link" => {
+                std::os::unix::fs::symlink(at.join("outside"), &mark).expect("the link");
+            }
+            _ => {}
+        }
+        let ran = against();
+        let committed = fs::read_to_string(tree.join("Cargo.toml")).unwrap_or_default();
+        let whole = committed == "as committed\n"
+            && tree.join("src/lib.rs").exists()
+            && !tree.join("build.rs").exists()
+            && !tree.join("src/more.rs").exists()
+            && !tree.join("docs").exists()
+            && fs::symlink_metadata(&mark).is_ok_and(|mark| mark.is_file());
+        if ran != passed || build.exists() || !whole {
+            faults.push(format!(
+                "{spoiled}: {ran:?}, laid again: {}, whole: {whole}",
+                !build.exists()
+            ));
+            // The next spoiled tree starts from one laid anew.
+            fs::remove_dir_all(&tree).expect("the tree goes");
+            assert_eq!(against(), passed, "a tree laid anew");
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+    let left = fs::read_dir(at.join("scratch")).expect("the scratch directory");
+    assert_eq!(left.count(), 0, "a comparison left a file of its own");
+}
+
+/// `./bench.sh --against` takes no tree as its commit's by a comparison that did not end: with a
+/// cached file edited at its size, a stand-in of `tar` that dies with no word in each comparison
+/// leaves the command with a refusal and no build, where the tree behind the new laying cannot be
+/// proved either. Rejects a script that reads no output of `tar` as no difference.
+#[test]
+fn bench_sh_takes_no_tree_by_a_comparison_that_did_not_end() {
+    let bench = Bench::new(ARCHIVING);
+    let (at, commit) = (&bench.at, "1".repeat(40));
+    fs::create_dir(at.join("source")).expect("the commit's tree");
+    fs::write(at.join("source/Cargo.toml"), "as committed\n").expect("a file");
+    let against = || bench.run(&["--against", "v1", "--runs", "1"]);
+    assert_eq!(against().0, Some(0), "the first comparison");
+    let edited = at.join("cache/bench").join(&commit).join("Cargo.toml");
+    fs::write(edited, "as an edit !\n").expect("the edit");
+    let dying = "#!/bin/sh\ncase \" $* \" in *\" --compare \"*) kill -KILL $$ ;; esac\n\
+                 PATH=${PATH#*:} exec tar \"$@\"\n";
+    stand_in(&at.join("bin"), "tar", dying);
+    let (status, errors, calls) = against();
+    let refusal = format!("bench.sh: the tree of {commit} does not stand as its commit holds it\n");
+    assert_eq!(status, Some(1), "{calls}");
+    assert!(errors.ends_with(&refusal), "{errors}");
+    assert!(!calls.contains("cargo"), "the tree was built: {calls}");
+}
+
+/// `./bench.sh --against` lays and builds the base arm by its own options and none of the caller's
+/// environment: an option of `tar` there that leaves a file out leaves none out of the tree, `git`
+/// is asked for the commit with its replacement refs off, `tar` for its comparison in the C
+/// locale, where the caller's environment names none, and a build directory of cargo's there
+/// takes no part of the build, which stands in the tree and goes with it. Rejects a script that
+/// hands `tar` the caller's options, under which the tree and the archive's names lack the file
+/// alike, one that archives a commit's replacement under the commit's name, one that reads
+/// `tar`'s words in the caller's locale, and one that pins the target directory alone.
+#[test]
+fn bench_sh_lays_and_builds_a_tree_by_no_option_of_the_callers_environment() {
+    let off = "\"archive \"*) [ \"$GIT_NO_REPLACE_OBJECTS\" = 1 ] || exit 3; tar";
+    let bench = Bench::new(&ARCHIVING.replace("\"archive \"*) tar", off));
+    let at = &bench.at;
+    let asked = "#!/bin/sh\ncase \" $* \" in *\" --compare \"*)\n\
+                 case ${LC_ALL:-} in C | POSIX) ;; *) exit 3 ;; esac ;;\nesac\n\
+                 PATH=${PATH#*:} exec tar \"$@\"\n";
+    stand_in(&at.join("bin"), "tar", asked);
+    fs::create_dir(at.join("source")).expect("the commit's tree");
+    for file in ["Cargo.toml", "build.rs"] {
+        fs::write(at.join("source").join(file), "").expect("a file of the tree");
+    }
+    let elsewhere = at.join("elsewhere");
+    let set = [
+        ("TAR_OPTIONS", Path::new("--exclude=build.rs")),
+        ("CARGO_BUILD_BUILD_DIR", elsewhere.as_path()),
+        ("LC_ALL", Path::new("")),
+    ];
+    let (status, errors, _) = bench.run_with(&["--against", "v1", "--runs", "1"], &set);
+    assert_eq!((status, errors.as_str()), (Some(0), ""));
+    let tree = at.join("cache/bench").join("1".repeat(40));
+    assert!(tree.join("build.rs").exists(), "the tree lacks a file");
+    assert!(tree.join("target/units").exists(), "the build's units");
+    assert!(!elsewhere.exists(), "the build left the tree");
+}
+
+/// `./bench.sh --against` asks what stands at the commit's name behind the laying its mark and its
+/// commit once more: where a stand-in of `mv` leaves an unmarked directory there and fails, as a
+/// move into a directory that came to stand meanwhile does, the command refuses it by the commit,
+/// builds nothing, starts no stack and leaves no file of its own. Where the stand-in leaves the
+/// whole tree there and fails, as a run beside this one that laid it first does, and moves the
+/// unmarked directory aside as `mv` does, the command builds that tree and leaves none laid
+/// aside. Rejects a script that takes any directory at the name as the tree a run beside it laid,
+/// one that takes none, and one that leaves its own tree in the cache where another's stands.
+#[test]
+fn bench_sh_refuses_an_unmarked_directory_that_a_failed_move_leaves_at_the_name() {
+    let bench = Bench::new(ARCHIVING);
+    let (at, commit) = (&bench.at, "1".repeat(40));
+    fs::create_dir(at.join("source")).expect("the commit's tree");
+    fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
+    let failing = "#!/bin/sh\nfor to; do :; done\nmkdir -- \"$to\"\nexit 1\n";
+    stand_in(&at.join("bin"), "mv", failing);
+    let (status, errors, calls) = bench.run(&["--against", "v1", "--runs", "1"]);
+    let refusal = format!("bench.sh: the tree of {commit} does not stand as its commit holds it\n");
+    assert_eq!((status, errors), (Some(1), refusal));
+    assert!(!calls.contains("cargo"), "the directory was built: {calls}");
+    let names = |dir: &str| {
+        let entries = fs::read_dir(at.join(dir)).expect("a directory");
+        let names = entries.map(|entry| entry.expect("an entry").file_name());
+        names.collect::<Vec<_>>()
+    };
+    assert_eq!(names("cache/bench"), [commit.as_str()]);
+    assert!(names("scratch").is_empty(), "the refusal left a file");
+    let beside = "#!/bin/sh\nfor arg; do from=$to; to=$arg; done\n\
+                  case $to in */.gone.*) PATH=${PATH#*:} exec mv \"$@\" ;; esac\n\
+                  PATH=${PATH#*:} cp -a -- \"$from\" \"$to\"\nexit 1\n";
+    stand_in(&at.join("bin"), "mv", beside);
+    let (status, errors, calls) = bench.run(&["--against", "v1", "--runs", "1"]);
+    assert_eq!((status, errors.as_str()), (Some(0), ""));
+    assert!(calls.contains("\ncargo bench"), "no build: {calls}");
+    assert_eq!(names("cache/bench"), [commit.as_str()]);
+    assert!(names("scratch").is_empty(), "the comparison left a file");
 }
 
 /// `./bench.sh --against` refuses a revision whose tree holds the path of the mark, as a file
@@ -2164,10 +2674,7 @@ fn bench_sh_runs_no_tree_that_stands_in_part() {
 /// Rejects a script that writes the mark over what the revision holds at its path.
 #[test]
 fn bench_sh_refuses_a_revision_that_holds_the_path_of_the_mark() {
-    let git = "\"rev-parse --verify\") rev=${4%%^*}; printf '%040d\\n' 0 | tr 0 \"${rev#v}\" ;;\n\
-               \"cat-file -e\") exit 0 ;;\n\
-               \"archive \"*) tar -c -C \"$STAND_IN/source\" . ;;";
-    let bench = Bench::new(git);
+    let bench = Bench::new(ARCHIVING);
     let (at, trees) = (&bench.at, bench.at.join("cache/bench"));
     fs::create_dir(at.join("source")).expect("the commits' tree");
     fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
@@ -2201,10 +2708,7 @@ fn bench_sh_refuses_a_revision_that_holds_the_path_of_the_mark() {
 /// under which v1's tree goes.
 #[test]
 fn bench_sh_prunes_by_whole_names_that_hold_a_line_break() {
-    let git = "\"rev-parse --verify\") rev=${4%%^*}; printf '%040d\\n' 0 | tr 0 \"${rev#v}\" ;;\n\
-               \"cat-file -e\") exit 0 ;;\n\
-               \"archive \"*) tar -c -C \"$STAND_IN/source\" . ;;";
-    let bench = Bench::new(git);
+    let bench = Bench::new(ARCHIVING);
     let (at, trees) = (&bench.at, bench.at.join("cache/bench"));
     fs::create_dir(at.join("source")).expect("the commits' tree");
     fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
@@ -2224,7 +2728,7 @@ fn bench_sh_prunes_by_whole_names_that_hold_a_line_break() {
     }
 }
 
-/// Sets the modification time of the directory `dir`, in seconds of the epoch.
+/// Sets the modification time of the directory or the file `dir`, in seconds of the epoch.
 fn set_time(dir: &Path, seconds: u64) {
     let at = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
     let dir = fs::File::open(dir).expect("the directory");
@@ -2258,6 +2762,7 @@ fn the_definitions_state_the_programs_defaults() {
             format!("{} ms", rules::CLOCK_MS),
         ),
         ("The grace", format!("{} seconds", rules::GRACE_SECONDS)),
+        ("The files' tick", format!("{} ms", rules::TICK_MS)),
         (
             "The idle window",
             format!("{} seconds", rules::IDLE_SECONDS),

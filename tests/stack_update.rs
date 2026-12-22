@@ -24,7 +24,9 @@
 //! the interval cases' faults.
 //! The export's
 //! case holds its applier until it has refused an export over the running application, and ends
-//! with one export that waits out the record's call timeout with its worker stopped.
+//! with one export that waits out the record's call timeout with its worker stopped. In
+//! `stack/rehearsal.rs` the made delay of 2 seconds ahead of its second worker's start, inside its
+//! request's deadline of 30 seconds.
 //! The outage's case of
 //! `stack/outage.rs` is the one that runs alone, in a step of its own behind the others, since it
 //! stops for 18 seconds the cluster they share and a case beside it would fail by that outage.
@@ -76,6 +78,9 @@ mod list;
 
 #[path = "stack/replay.rs"]
 mod replay;
+
+#[path = "stack/rehearsal.rs"]
+mod rehearsal;
 
 #[path = "stack/schedules.rs"]
 mod schedules;
