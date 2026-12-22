@@ -1055,6 +1055,52 @@ fn the_scripts_take_an_items_value_as_its_line_holds_it() {
     }
 }
 
+/// Each script reads an item's bytes alike under a UTF-8 locale and under C: a backslash stays,
+/// and a line ends at its newline whatever byte stands ahead of it. Rejects a script whose `read`
+/// takes no `-r`, which would write another change for the backslash inside one and join the next
+/// line to a change that ends on one; and one that reads under its caller's locale, where bash
+/// under UTF-8 joins the next line to one that ends on an unfinished character, here the first
+/// byte of two.
+#[test]
+fn the_scripts_read_an_items_bytes_alike_in_each_locale() {
+    let changes: [&[u8]; 3] = [br"Show C:\builds", br"Show the path \", b"Show the caf\xc3"];
+    for (locale, change) in ["C.UTF-8", "C"]
+        .into_iter()
+        .flat_map(|locale| changes.map(|change| (locale, change)))
+    {
+        let (dir, _) = shipped_request();
+        let behind = format!(
+            "\n- request: first-1\n- target: {}\n- authority: 0\n",
+            dir.path().join("dashboard").display()
+        );
+        let instruction = dir.path().join("instruction.md");
+        fs::write(
+            &instruction,
+            [b"- change: ", change, behind.as_bytes()].concat(),
+        )
+        .expect("write the instruction");
+        let expected = [DASHBOARD.as_bytes(), b"- ", change, b" (request first-1)\n"].concat();
+        for name in ["apply.sh", "verify.sh"] {
+            let held = [("LC_ALL", Path::new(locale))];
+            let words = script_with(&dir.path().join("none"), &held, &example(name));
+            // The runner takes an instruction of text alone, so the script starts directly.
+            let ended = std::process::Command::new(&words[0])
+                .args(&words[1..])
+                .args([&instruction, &dir.path().join(name)])
+                .output()
+                .expect("start the script");
+            let case = format!("{name}, {locale}, {}", change.escape_ascii());
+            assert!(ended.status.success(), "{case}: {ended:?}");
+            let read = fs::read(dir.path().join("dashboard/dashboard.md")).expect("read it");
+            assert_eq!(
+                read.escape_ascii().to_string(),
+                expected.escape_ascii().to_string(),
+                "{case}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_target_with_no_dashboard_fails_each_script() {
     let (dir, request) = shipped_request();

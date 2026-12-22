@@ -39,8 +39,9 @@ evidence=$2
 # The values of the instruction's list items "- <name>: <value>", the first item of each name.
 # The shell reads them itself in one pass, so no process starts for them; an instruction that
 # does not read leaves each value empty.
+# Under the C locale `read` ends a line at its newline behind an unfinished character as well.
 unset id target change authority
-while IFS= read -r item || [ -n "$item" ]; do
+while LC_ALL=C IFS= read -r item || [ -n "$item" ]; do
     case $item in
     '- request: '*) [ -n "${id+set}" ] || id=${item#'- request: '} ;;
     '- target: '*) [ -n "${target+set}" ] || target=${item#'- target: '} ;;
