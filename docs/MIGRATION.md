@@ -548,7 +548,7 @@ the duty completes behind two exports and a refused one).
 ## What must finish ahead of a migration
 
 In this section a case named with `resume::` ahead of it stands in `tests/checkpoint/resume.rs`;
-`three_duties_move_between_two_installations` and the two cases behind it stand in
+`three_duties_move_between_two_installations` and the three cases behind it stand in
 `tests/stack/checkpoint.rs` and run on the stack of `./check.sh`; and
 `a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else` stands in
 `tests/transitions.rs`.
@@ -574,10 +574,7 @@ the export and the stop of the workers the duty can move on, and the set does no
 window stays open, and "A set that is behind" below says what a resume finds of it.
 
 A duty whose working directory is lost, its instructions and its evidence, is not resumed by this
-release of the command. A duty that keeps nothing but its timers open, since the installs of its
-version spent their attempts, has no resume either: `resume` refuses it with `next`'s line, so
-it ends with the installation that holds it
-(`resume::a_resume_refuses_by_the_callers_files_ahead_of_any_connection`).
+release of the command.
 
 ### The resume
 
@@ -600,9 +597,17 @@ where that version is the first its name holds, as behind the handoff
 (`a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else`,
 `resume::the_successor_of_a_resumed_handoff_answers_with_no_version_named`).
 
+A duty that moves to a version whose three installs ended `failed` keeps nothing but its timers
+open and stands at a safe pause. `resume` takes its set as any other: it raises the next version,
+ahead of both deadlines for the same holder, and that version has three installs of its own
+(`resume::a_duty_whose_installs_are_spent_is_resumed_under_the_next_version_with_installs_of_its_own`,
+`a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else`). Where they end with no
+return as well, the duty is at no safe pause, since the read of what the installation that was left
+may have run is owed, and it ends as "What the raise fences" says.
+
 `resume` refuses by the caller's own files first, at status 1 with one line and nothing started:
-a set that is not whole, a record outside a safe pause or one that waits for its timers alone, a
-result that stands at the result's path and that the set's record lacks, over an open record or a
+a set that is not whole, a record outside a safe pause, a result that stands at the result's path
+and that the set's record lacks, over an open record or a
 closed one, a set that the duty's own trees show to be behind, with one line for each file, and a
 host whose clock is behind the record's last moment. Behind the pause and ahead of the result it
 holds an open record's request to the check that a laying makes of its paths, and refuses with
@@ -709,7 +714,8 @@ transfer is refused with the open install named, so a transfer of a duty that wa
 sent again once that install has returned
 (`resume::a_transfer_waits_for_the_return_of_an_install_behind_the_resume`). The handoff that the
 duty's deadline makes is held to the task that reads that return
-(`resume::the_duty_deadlines_handoff_waits_for_the_return_of_an_install_behind_the_resume`). At
+(`resume::the_duty_deadlines_handoff_waits_for_the_return_of_an_install_behind_the_resume`,
+`a_resumes_install_outlasts_the_duty_deadline_and_the_driver_does_not_spin`). At
 the request's deadline an install that is open runs to its own end, 60 seconds from its start at
 most: behind its return the close takes its version, reads the target and fixes the failed result;
 behind any other end the duty ends with a closed record and no result

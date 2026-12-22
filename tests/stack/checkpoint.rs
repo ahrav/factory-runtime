@@ -1,9 +1,10 @@
 //! The resume on the stack (P6, P7 and P8 of the checkpoint's note): three duties exported at
 //! the awaited answer from an installation of the case's own, which is then removed with its
 //! databases, and each resumed on a second one that never saw them; a resume that no worker
-//! answers, behind the request's deadline; and a start that the update refuses by the engine's
-//! clock. Every expected value comes from the checkpoint's files, the target's bytes, the version
-//! stored beside it, the result as its reader reads it and the published rules.
+//! answers, behind the request's deadline; a start that the update refuses by the engine's clock;
+//! and a duty's deadline that passes over the open install of a resume. Every expected value
+//! comes from the checkpoint's files, the target's bytes, the version stored beside it, the
+//! result as its reader reads it and the published rules.
 
 use super::export::export;
 use super::installation::Installation;
@@ -339,4 +340,52 @@ async fn a_start_ahead_of_the_sets_last_moment_fails_the_update() {
         .count();
     assert_eq!(scheduled, 0);
     assert!(!case.path("assignments").exists() && !case.path("runs").exists());
+}
+
+/// The shipped applier, whose install under version 2 waits 7 seconds ahead of its store.
+const SLOW_INSTALL: &str = "#!/bin/sh
+! grep -q '^- authority: 2$' \"$1\" || sleep 7
+exec sh apply.sh \"$@\"
+";
+
+/// The driver's part of a deadline that waits for a resume's install: the duty's deadline, 4
+/// seconds behind the acceptance, passes over the open install of version 2, which stays open for
+/// 3 seconds more. The task that reads the install's return hands the duty to the successor under
+/// version 3, the end that
+/// `the_duty_deadlines_handoff_waits_for_the_return_of_an_install_behind_the_resume` names for
+/// the record. Six tasks bring the duty to the successor's instruction, the first and one for
+/// each end: the timer's, the two installs', the read's and the laying's; one more is left to
+/// the engine. Rejects a driver that arms a timer anew for the held deadline, which the engine
+/// fires once a second, and one whose wait ends on it again and again.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_resumes_install_outlasts_the_duty_deadline_and_the_driver_does_not_spin() {
+    let id = "held-deadline";
+    let case = Case::without_worker(Some(&request(id, 4, 60)), Some(SLOW_INSTALL)).await;
+    let duty = exported(case, id).await;
+    let (mut case, until) = (duty.case, duty.until);
+    case.namespace = support::namespace("held-deadline-fresh");
+    case.move_to(&address()).await;
+    case.start_worker();
+    let (status, _, said) = case.resume("resume", until).await;
+    assert_eq!((status, said.as_str()), (Some(0), ""));
+    let out = read_out(&case, id, |out| laid(out, "lin"), until).await;
+    let (raised, handed) = (&out["versions"][1], &out["versions"][2]);
+    let due = Value::from(rfc3339(duty.accepted + Duration::from_secs(4)));
+    assert!(raised["at"].as_str() < due.as_str(), "{out}");
+    assert!(due.as_str() < raised["installed_at"].as_str(), "{out}");
+    assert_eq!(handed["at"], raised["installed_at"]);
+    let raises = [&raised["cause"], &handed["cause"], &handed["holder"]];
+    assert_eq!(raises, ["resume", "deadline", "lin"]);
+    let course = [
+        ("apply", 1, "unknown"),
+        ("install", 2, "completed"),
+        ("install", 3, "completed"),
+        ("verify", 3, "failed"),
+    ];
+    assert_eq!(actions(&out), course);
+    let history = super::driver::history(&case, id).await;
+    let tasks = super::driver::count(&history, EventType::WorkflowTaskCompleted);
+    eprintln!("{tasks} workflow tasks");
+    assert!(tasks <= 7, "{tasks} workflow tasks");
 }

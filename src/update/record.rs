@@ -1527,11 +1527,10 @@ impl Record {
     /// The record that a workflow started from this one at `start` drives (the parent's D8). It
     /// keeps every entry and gains one application of unknown end at `start`, under the holder
     /// and the version that stand; the first task that reads the deadlines then takes the next
-    /// version ([`Record::reckon`]). It refuses a record outside a safe pause, one that waits for
-    /// its timers alone, a closed one, and a `start` ahead of [`Record::last_moment`].
+    /// version ([`Record::reckon`]), also over one whose installs are spent. It refuses a record
+    /// outside a safe pause, a closed one, and a `start` ahead of [`Record::last_moment`].
     pub fn resume(mut self, start: SystemTime) -> Result<Record, String> {
         safe_pause(&self)?;
-        stalled(&self)?;
         if self.opened.is_none() {
             return Err("the duty is closed, and a resume starts nothing".to_owned());
         }
