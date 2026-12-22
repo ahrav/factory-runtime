@@ -63,6 +63,8 @@ A reader keeps each run's standard output and standard error together, in one lo
 its status; the counts, summed as under `Commands`; the commit in its line
 `check.sh: the earlier build of <commit>, beside HEAD` with the pair under `Run`; and the replay
 case's line behind the line that begins `check.sh: the ignored tests on`, which ends in `ok`.
+A run that ends above status 0 is read by the rule for a reader's run under "The records" of
+`docs/RELEASING.md` on `main`.
 
 ## What this record does not show
 

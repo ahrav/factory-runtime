@@ -70,6 +70,8 @@ A reader compares each status; the counts, of tests and of updates; and, on a ho
 each figure of its own two reports with the budget's lines in `docs/PERFORMANCE.md` at the commit.
 On another shape of host the budget states no value, and the statuses and the counts are what a
 reader compares.
+A run that ends above status 0 is read by the rule for a reader's run under "The records" of
+`docs/RELEASING.md` on `main`.
 
 ## What this record does not show
 
