@@ -33,8 +33,8 @@ directory's table; the table above then gives its path, the commit of its runs a
 commit is the release's. For local checks and recovery a stranger runs again the clean
 checkout's line of `docs/RELEASING.md` ("Behind the landing", step 1, whole) at the commit the
 record names, on the README's prerequisites, and compares its own statuses, counts and binary's
-sum with the record's. What rests on the record alone: the platform of the record's own run and
-that run's statuses. The table, `records.tsv`, is tab-separated under
+sum with the record's. What rests on the record alone: the platform of the record's own run, that
+its clone was anonymous, and that run's statuses. The table, `records.tsv`, is tab-separated under
 a first line of its column names, a row a record: `kind`, one of the five kinds whose records this
 repository writes (local checks, recovery, rollback, budgets and rollback rehearsal); `version`,
 the release's; `commit`, the 40 hex digits of the commit the commands ran at; `platform`, the
