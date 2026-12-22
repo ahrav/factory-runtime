@@ -345,7 +345,7 @@ fn completed(event: &HistoryEvent) -> bool {
 }
 
 /// The moment the server recorded `event`.
-fn time_of(event: &HistoryEvent) -> SystemTime {
+pub(super) fn time_of(event: &HistoryEvent) -> SystemTime {
     let at = event.event_time.as_ref().expect("an event's time");
     let nanos = u32::try_from(at.nanos).expect("a time's nanoseconds");
     UNIX_EPOCH + Duration::new(u64::try_from(at.seconds).expect("a time"), nanos)

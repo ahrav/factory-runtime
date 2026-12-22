@@ -10,8 +10,9 @@ the parts of the runtime built so far, and each release is cut as
 ## What stands today
 
 The tree holds these parts of the runtime: the five commands of one dashboard update with its
-record and its transfer, the request, result, record and holders files, the local process runner,
-and the local stack with its checks. The sections
+record and its transfer, the two commands of a namespace's allocation, the request, result,
+record, holders and limits' files, the local process runner, and the local stack with its checks.
+The sections
 "What the runtime owns" and "Design" state what the runtime is built toward, and
 [docs/DECISIONS.md](docs/DECISIONS.md) gives the order in which the rest follows.
 
@@ -824,6 +825,82 @@ closing duty, an action of unknown end that no read behind it settled and the wa
 attempt behind a failed one among them. It
 starts nothing and changes no file. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
 what a checkpoint carries, each line, and what a safe pause is.
+
+## The allocation
+
+    factory-runtime allocate --file limits.json --expect 0
+    factory-runtime allocation --out allocation.json
+
+A namespace holds one allocation: the limits a factory requested, under a version, beside the
+namespace's open duties. It is the state of one workflow of the engine, on the duties' worker and
+task queue, and the first change starts it: neither the worker nor `request` starts one. The
+limits' file is the one part 10 of [docs/contract/v0.md](docs/contract/v0.md) states.
+
+`allocate` reads the file by the limits' reader ahead of any call, as a request is read, and a
+file the reader refuses ends it at status 1 with the reader's words and no connection. It then
+sends the file's path and text as a change that expects the version `--expect` names, which
+starts the allocation where the change expects version 0 and none runs, and reads the allocation
+once, all inside 15 seconds. The allocation takes a change that expects its standing version at
+the next version with the file's limits, and any other change changes nothing; a change moves no
+duty. `allocate` ends:
+
+- at 0, printing `allocation: version <v>`, where the allocation stands at n+1 with limits equal
+  to the file's, whichever caller set them, so the same command again returns the version it
+  set;
+- at 3, with `no outcome in 15s; the same command again or allocation settles it`, where it still
+  stands at n or no value came: no worker, no connection, the 15 seconds spent, or a read the
+  engine refused as busy, as one read beside another that waits for the same task is, or as not
+  ready, as while the allocation's task keeps failing, or rejected for a paused allocation;
+- at 1, with `expected version <n>, the allocation stands at version <v>`, otherwise, also at
+  n+1 with other limits, and with `the allocation of this namespace has ended` where it has
+  ended. No allocation reads as version 0. An unset or empty `TEMPORAL_ADDRESS` or
+  `TEMPORAL_NAMESPACE`, or an address that is no `host:port`, ends it at 1 as well.
+
+The first change comes ahead of the requests it is to count. A repeat of `allocate`, or
+`allocation`, settles a change only while no further change was accepted behind it: the
+allocation keeps each version's number and moment and no earlier limits, so a change whose end is
+read behind a further accepted one reads refused though it stood. A rollback is a further change,
+at a higher version.
+
+`allocation` writes the allocation's read-out whole at the file `--out` names, as `record` writes
+a duty's record, and ends at status 0 once the file stands; a new file is its owner's alone, 600
+less the umask's bits. `--out` names a file of the caller's own: the command reads no hold and no
+request, so a caller names no path that a request's result or the runtime's directories use.
+Where no allocation stands, where it has ended, where the engine gives no read-out and where no
+worker answers within 15 seconds, it ends at status 1 with one line of its
+own and writes nothing, so it ends above 0 ahead of the first change. The read-out is one JSON
+object of `version` 0; a field that holds nothing is left out, and a moment is RFC 3339 in UTC to
+the millisecond, the time of the task that took it:
+
+- `allocation_version`: the standing version, 0 ahead of the first change.
+- `versions`: each version's number with the moment the allocation took it.
+- `requested`: the standing limits, the resolved `instructions` and each key's entry.
+- `actual`: for each key with an open duty, each holder's open duties counted as `active`,
+  `queued`, `idle` and `blocked`. No duty tells the allocation of itself yet, so the read-out
+  holds no `actual` and no duty is counted; a later version adds the tells.
+
+The record can carry leads and moves as well, which a read-out names in `actual`, as each key's
+leads by state and `waiting`, and in the fields `leads`, `instructions`, `answers` and `open`.
+The allocation takes a change and nothing else yet, so the read-out holds none of them.
+
+The allocation never ends by itself, and its history grows by one signal a change, a repeat and
+a refused change among them: behind 10,000 signals the pinned server refuses each further one,
+and `allocate` ends at 3 each time, which no repeat settles; and a history past the server's size
+limit, near 260 changes of the largest files, the server ends, as its source reads and no check
+runs. One ended from outside, as by a termination, refuses each
+change and its read-out with the line of an ended allocation while the engine keeps the closed
+run, as long as the namespace's retention. Behind that, a first change starts a new allocation
+with an empty record, which the engine's source shows and no check runs, with three limits: the
+version starts again at 1; the leads' numbers start again at 1, so the factory gives a new
+`instructions` directory and ends the earlier leads' sessions itself; and no duty accepted earlier
+is counted until its summary next changes.
+
+Neither command prints the allocation's id in the engine, the namespace or a task queue's name,
+and the read-out holds none of them. The namespace is the one `TEMPORAL_NAMESPACE` names, and it
+stands ahead of the first change: no command creates one, and in a namespace the server does not
+hold no allocation stands. The directories a limits' file names are trusted as
+[docs/TRUST.md](docs/TRUST.md) states for those a request names, and no command admits a request
+or a change from another party. Who may call `allocate` is the factory's.
 
 ## What the runtime owns
 
