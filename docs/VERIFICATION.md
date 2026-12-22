@@ -334,8 +334,10 @@ replay in both directions. Behind an install or a read that ended `failed`, the 
 schedules the next attempt in the task that read the failed end, and the build with the wait starts
 a timer there. So neither build carries, across that landing, a history of the other's that holds a
 failed install or a failed read and the attempt behind it. Behind a failed application both builds
-make the read first, and the two part only where that read ends inside the application's wait,
-which no run has shown.
+make the read first, and the two part only where that read ends inside the application's wait and
+states the change absent. No case carries an open update there; on such a pair step 12 of the
+rehearsal fails by it, since the head does not replay a duty that the earlier build closed behind
+such applications, and gives no read-out of it.
 
 What an operator sees, as issue 196 reports: the other build's worker fails each workflow task of
 such an update and prints nothing of it, and `request` gets no result, past the request's deadline
@@ -353,6 +355,7 @@ read.
 - A failed application, a second failed attempt of one kind, and a stop while an attempt's timer
   runs or a read is open. A crossing replays no failed read: the lists alone compare what the two
   builds do behind one.
+- A further break on a pair that the second case passes over: its crossings are not judged there.
 - A command's attributes beyond its kind and its name, and a change that the schedule does not
   reach.
 - One host, one engine and one database.
