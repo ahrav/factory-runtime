@@ -5,7 +5,7 @@
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -216,7 +216,6 @@ pub fn run<S: AsRef<OsStr>>(
         .mode(files)
         .open(&output_path)
         .map_err(RunError::Io)?;
-    let log = output.try_clone().map_err(RunError::Io)?;
     let mut child = Command::new(program)
         .args(words)
         .arg(&instruction_path)
@@ -246,7 +245,7 @@ pub fn run<S: AsRef<OsStr>>(
             status,
             evidence,
             evidence_written,
-            output: tail(&log),
+            output: tail(&output),
             log: output_path,
             unkilled: stopped.err().map(io::Error::from),
         }))
@@ -439,11 +438,12 @@ fn default_ignorable(c: char) -> bool {
         .any(|&(low, high)| (low..=high).contains(&u32::from(c)))
 }
 
-fn tail(mut file: &File) -> String {
+fn tail(file: &File) -> String {
     let mut bytes = Vec::new();
     let read = file.metadata().and_then(|entry| {
-        file.seek(SeekFrom::Start(entry.len().saturating_sub(OUTPUT_BYTES)))?;
-        file.take(OUTPUT_BYTES).read_to_end(&mut bytes)
+        let start = entry.len().saturating_sub(OUTPUT_BYTES);
+        bytes.resize((entry.len() - start) as usize, 0);
+        std::os::unix::fs::FileExt::read_exact_at(file, &mut bytes, start)
     });
     if read.is_err() {
         return String::new();
