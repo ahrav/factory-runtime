@@ -73,7 +73,7 @@ once, at its start, and resolves from it the address of a request that names no 
 successor.
 request: waits for the update's end up to the request's deadline and 12 seconds more and prints
 its outcome with the result's path: it ends at 0 where the result reads completed, at 1 where it
-reads failed, and at 3 where no outcome of its run stands: it started nothing, its start got no
+reads failed, and at 3, no outcome of this run, where it started nothing, its start got no
 answer, its end was not seen inside its wait or the server gave no word of it to the wait, or
 the update ended with no result of its own; the update goes on behind it. A later request of the
 same file starts nothing and says how the update stands. Beside the result, the files of a

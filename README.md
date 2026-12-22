@@ -118,9 +118,9 @@ encoded read-out at acceptance already exceeded 1 MiB, the cap on it, and at 192
 was 786,757 bytes, leaving 261,819 bytes of that 1 MiB for other record data. An update goes on
 where its `request` ends ahead of the reply, and its result
 stands at the request's `result` path once a worker has replied, save where the reply's own
-writing failed in each of its 3 attempts: a `request` that waited ends then at status 1 with a
-line that begins `factory-runtime: request <id> ended with no reply`, and a result need not
-stand at the path. The owner `ada` finds an
+writing meets an end that no further try changes, as another request's result at that path: a
+`request` that waited ends then at status 3, no outcome of this run, with a line that says what
+stands there, and a result of its own need not stand at the path. The owner `ada` finds an
 instruction in `assignments/ada/dashboard-update-1.md` and answers with the third command once it
 stands. While it waits for the instruction and while it waits for the reply, the script ends where
 the worker or `request` ends first: it asks for each of the two by a `kill -0` of its own, since a

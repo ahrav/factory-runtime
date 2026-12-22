@@ -587,7 +587,7 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     // named, which is this copy's only where the copy started it; and no run of the engine.
     // Rejects a command that prints the library's text, which names a run id.
     let (elsewhere, again, said) = request_elsewhere(&case, until).await;
-    assert_eq!(again.code(), Some(1), "{said}");
+    assert_eq!(again.code(), Some(3), "{said}");
     let open = format!(
         "factory-runtime: request {id} did not start: the namespace {} holds an open update of \
          this id, and an id serves one update; its result will stand at the result's path that \
@@ -651,7 +651,7 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     // Behind the end a second request from another directory is told that the update ended,
     // and where its result stands; it is told to take no new `id`.
     let (elsewhere, again, said) = request_elsewhere(&case, until).await;
-    assert_eq!(again.code(), Some(1), "{said}");
+    assert_eq!(again.code(), Some(3), "{said}");
     drop(elsewhere);
     let closed = format!(
         "factory-runtime: request {id} did not start: the namespace {} holds an update of this \
@@ -669,7 +669,7 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
         .start("rerun", &["request", file.to_str().expect("a UTF-8 path")])
         .wait(until)
         .await;
-    assert_eq!(again.code(), Some(1));
+    assert_eq!(again.code(), Some(3));
     let stands = format!(
         "factory-runtime: {}: a file stands at the result's path: the result of request {id}, \
          which completed\n",
@@ -679,9 +679,10 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     assert_eq!(case.out("rerun"), "");
 }
 
-/// Each command in a namespace that the server does not hold ends at status 1 with the address
-/// and the namespace named and the next step, the worker last of them; behind the worker's end
-/// the server holds no namespace of that name, so no command made one. Rejects a worker that
+/// Each command in a namespace that the server does not hold ends at status 1, `request` at 3,
+/// with the address and the namespace named and the next step, the worker last of them; behind
+/// the worker's end the server holds no namespace of that name, so no command made one. Rejects
+/// a worker that
 /// hands the namespace to the engine's worker unasked: that one was silent for 60 seconds and
 /// outlasted a SIGTERM by 20, and fails this case at its 30 seconds. Rejects a `request` that
 /// prints the server's refusal of its start and an `answer` that reads the refusal as an update
@@ -720,7 +721,8 @@ async fn a_command_in_a_namespace_the_server_does_not_hold_ends_with_the_namespa
         let mut command = Process::start(name, dir.path(), &namespace, args);
         let status = command.wait(Instant::now() + Duration::from_secs(30)).await;
         let said = log(dir.path(), name);
-        assert_eq!(status.code(), Some(1), "{name}: {said}");
+        let status_of = if name == "request" { 3 } else { 1 };
+        assert_eq!(status.code(), Some(status_of), "{name}: {said}");
         assert_eq!(said, refused, "{name}");
         assert_eq!(log(dir.path(), &format!("{name}.out")), "", "{name}");
     }

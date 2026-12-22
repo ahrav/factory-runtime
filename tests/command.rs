@@ -53,7 +53,7 @@ once, at its start, and resolves from it the address of a request that names no 
 successor.
 request: waits for the update's end up to the request's deadline and 12 seconds more and prints
 its outcome with the result's path: it ends at 0 where the result reads completed, at 1 where it
-reads failed, and at 3 where no outcome of its run stands: it started nothing, its start got no
+reads failed, and at 3, no outcome of this run, where it started nothing, its start got no
 answer, its end was not seen inside its wait or the server gave no word of it to the wait, or
 the update ended with no result of its own; the update goes on behind it. A later request of the
 same file starts nothing and says how the update stands. Beside the result, the files of a
@@ -102,7 +102,7 @@ fn request_refuses_a_result_that_names_no_file_by_the_staging_prefix() {
     for result in ["out/", "out/.", ".result-staging-1"] {
         let (_dir, file) = request(r#""result.json""#, &format!("\"{result}\""));
         let output = run(&["request", &file]);
-        assert_eq!(output.status.code(), Some(1), "{result}");
+        assert_eq!(output.status.code(), Some(3), "{result}");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains("field `result`"), "{result}: {stderr}");
         assert!(
@@ -174,7 +174,7 @@ fn request_tells_how_the_update_of_its_id_ended_where_its_result_stands() {
             dir.write("result.json", standing);
         }
         let output = run(&["request", &file]);
-        assert_eq!(output.status.code(), Some(1), "{standing}");
+        assert_eq!(output.status.code(), Some(3), "{standing}");
         let stderr = String::from_utf8_lossy(&output.stderr);
         let told = match ended {
             Some(ended) => format!(
@@ -300,7 +300,7 @@ fn request_refuses_an_id_whose_runs_it_cannot_look_up() {
         tree.join("dashboard-update-1").display()
     );
     assert_eq!(String::from_utf8_lossy(&output.stderr), told);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
 }
 
 /// A `result` spelled `sub/../result.json`, with no directory `sub` beside the request, reads to
@@ -599,7 +599,7 @@ fn a_service_of_another_protocol_at_the_address_is_named_in_plain_words() {
 }
 
 /// A line that cannot be written changes no status: a refusal whose standard error is a full
-/// device ends at the refusal's status 1, a misuse whose standard error is one ends at 2, and a
+/// device ends at the refusal's status 3, a misuse whose standard error is one ends at 2, and a
 /// call for help whose standard output is one ends at 0. Rejects a command that prints by a
 /// macro that panics there, which ends at 101.
 #[test]
@@ -614,7 +614,7 @@ fn a_line_that_cannot_be_written_leaves_the_status_as_it_is() {
         .stderr(Stdio::from(full()))
         .status()
         .expect("run the binary");
-    assert_eq!(refused.code(), Some(1));
+    assert_eq!(refused.code(), Some(3));
     let misused = command(&["deliver"])
         .stderr(Stdio::from(full()))
         .status()
