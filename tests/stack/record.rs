@@ -91,7 +91,7 @@ pub(super) async fn read_out(
 }
 
 /// Whether the read-out holds an instruction to `name`.
-fn laid(out: &Value, name: &str) -> bool {
+pub(super) fn laid(out: &Value, name: &str) -> bool {
     let instructions = out["instructions"].as_array();
     instructions.is_some_and(|laid| laid.iter().any(|instruction| instruction["to"] == name))
 }
@@ -111,7 +111,7 @@ fn instruction(case: &Case, out: &Value, (name, version): (&str, u64), id: &str)
 }
 
 /// The SHA-256 of the file `path`, as `sha256sum` gives it.
-fn sha256(path: &Path) -> String {
+pub(super) fn sha256(path: &Path) -> String {
     let sum = Command::new("sha256sum")
         .arg(path)
         .output()
