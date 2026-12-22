@@ -824,8 +824,10 @@ at a higher version.
 
 `allocation` writes the allocation's read-out whole at the file `--out` names, as `record` writes
 a duty's record, and ends at status 0 once the file stands; a new file is its owner's alone, 600
-less the umask's bits. Where no allocation stands, where it has ended, where the engine gives no
-read-out and where no worker answers within 15 seconds, it ends at status 1 with one line of its
+less the umask's bits. `--out` names a file of the caller's own: the command reads no hold and no
+request, so a caller names no path that a request's result or the runtime's directories use.
+Where no allocation stands, where it has ended, where the engine gives no read-out and where no
+worker answers within 15 seconds, it ends at status 1 with one line of its
 own and writes nothing, so it ends above 0 ahead of the first change. The read-out is one JSON
 object of `version` 0; a field that holds nothing is left out, and a moment is RFC 3339 in UTC to
 the millisecond, the time of the task that took it:
