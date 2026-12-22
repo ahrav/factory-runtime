@@ -2902,12 +2902,16 @@ mod tests {
     /// Lays a file at `out` whose access list reads `user::rw-, user:<the caller>:rw-, group::---,
     /// mask::rw-, other::---`, so that its mode reads 660.
     fn listed(out: &Path) {
+        listing(out, [0x6_0002, 0x4, 0x6_0010, 0x20]);
+    }
+
+    /// Lays a file at `out` whose access list gives its owner `rw-` and holds the words of the
+    /// caller by name, the owning group, the mask and the others.
+    fn listing(out: &Path, [named, group, mask, other]: [u32; 4]) {
         fs::write(out, "a listed record\n").unwrap();
         let user = rustix::process::getuid().as_raw();
         // A version of 2, then each entry's tag and bits in one word, and its id.
-        let words = [
-            2, 0x6_0001, !0, 0x6_0002, user, 0x4, !0, 0x6_0010, !0, 0x20, !0,
-        ];
+        let words = [2, 0x6_0001, !0, named, user, group, !0, mask, !0, other, !0];
         let acl: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         let flags = rustix::fs::XattrFlags::empty();
         rustix::fs::setxattr(out, "system.posix_acl_access", &acl, flags).unwrap();
@@ -2974,6 +2978,16 @@ mod tests {
             fs::set_permissions(out, fs::Permissions::from_mode(0o060)).unwrap();
         };
         meeting("shut", shut, |_| (), 0o000);
+    }
+
+    /// A listed output of 644 whose list denies a user it names, or its own group under a mask that
+    /// reads, is replaced at 600, by hand. Rejects a file that keeps the others' bits.
+    #[test]
+    fn a_listed_output_lends_its_owner_s_bits_alone() {
+        let user = |out: &Path| listing(out, [0x2, 0x4_0004, 0x4_0010, 0x4_0020]);
+        meeting("user", user, |_| (), 0o600);
+        let group = |out: &Path| listing(out, [0x4_0002, 0x4, 0x4_0010, 0x4_0020]);
+        meeting("group", group, |_| (), 0o600);
     }
 
     /// Where another call's record comes to stand at `out` between this call's lookup, which saw

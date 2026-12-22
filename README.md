@@ -808,8 +808,9 @@ reading a record changes nothing in the record and grants no use of the runtime.
 file beside `--out`. Where no file stands at `--out` it links the new file there, and looks up
 again where an entry came to stand there meanwhile, 3 lookups at most. Where a file stands there
 it renames the new file over it and keeps that file's access bits and, where the caller may give
-it, its group; a group it cannot give has no more access than others, as has its group where that
-file carries an extended ACL, whose mask its group bits are; neither set-ID bits, nor the sticky
+it, its group; a group it cannot give has no more access than others; where that file carries an
+extended ACL, the new file has its owner's bits alone, so a file of mode 644 comes back 600, and no
+one the ACL denied reads it as one of the others; neither set-ID bits, nor the sticky
 bit, nor an ACL are carried, and where the directory holds a default ACL, the new file holds none
 of its entries. It ends at status 0
 once the file stands. A link at `--out` to a file is replaced by a file with its target's bits; a
