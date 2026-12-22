@@ -78,12 +78,13 @@ tab-separated under a first line of its column names, a row a statement:
   release, or `-` where none does.
 
 A version has at most one row for a subject, and a release with no row reads as missing. A row of
-a kind stands only to withdraw that kind's record, beside its release's row, which stays as it
+a kind only withdraws that kind's record, at the commit of its release's row, which stays as it
 is. A withdrawn row is never taken out and never made `current` again: what repairs a withdrawn
 release is a new release, and what repairs a withdrawn record is a new record in a new release.
 `cargo test --locked --test release` holds the form of the table that stands, and passes where
 none does, as at a tag's tree. A reader's check reads `missing` where any row has not five filled
-cells, a subject of this list and a row of its release: a withdrawal misspelled there would name
+cells, a version of digits and dots, a full commit id, a subject of this list with a state that it
+takes, and for a kind a row of its release at its commit: a withdrawal misspelled there would name
 no record. That a withdrawn row stays is the maintainers' rule for their own acts, which no test
 holds.
 

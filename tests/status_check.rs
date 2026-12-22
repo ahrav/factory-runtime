@@ -357,7 +357,7 @@ fn a_withdrawn_release_or_record_reads_withdrawn() {
     let other = "a".repeat(40);
     let record = format!("0.1.0\t{other}\tlocal checks\twithdrawn\tissue 9");
     world.table(&[world.release("current", "-"), record], ANYONE);
-    let elsewhere = "result: mismatched withdrawn. It grants no use.";
+    let elsewhere = "result: missing mismatched withdrawn. It grants no use.";
     let kinds = ["local checks"];
     world.holds("the row at another commit", &[], &kinds, 1, elsewhere);
     // A record that does not stand keeps its withdrawal: two faults, in the order the lines come.
@@ -375,17 +375,24 @@ fn a_withdrawn_release_or_record_reads_withdrawn() {
 fn a_withdrawal_that_breaks_the_tables_form_reads_missing() {
     let world = World::new();
     let pin = &world.pin;
+    let other = "a".repeat(40);
+    let second = format!("0.2.0\t{other}\trelease\tcurrent\t-\n0.2.0\t{pin}");
     let rows = [
         "0.1.0\tlocal checks\twithdrawn\tissue 9".to_owned(),
         format!("0.1.0\t{pin}\tLocal checks\twithdrawn\tissue 9"),
         format!("v0.1.0\t{pin}\tlocal checks\twithdrawn\tissue 9"),
         // A kind's row stands only to withdraw its record.
         format!("0.1.0\t{pin}\tlocal checks\tcurrent\t-"),
+        format!("0.1.0\t{pin}\tlocal checks\twithdraw\tissue 9"),
+        format!("{second}\tlocal checks\twithdrawn\tissue 9"),
+        format!("v0.1.0\t{pin}\trelease\twithdrawn\tissue 7"),
+        format!("0.2.0\t{}\trelease\twithdrawn\tissue 7", &pin[..39]),
+        format!("0.2.0\t{other}\trelease\twithdraw\tissue 7"),
     ];
     let missing = "result: missing. It grants no use.";
     for row in &rows {
         world.table(&[world.release("current", "-"), row.clone()], ANYONE);
-        world.holds(row, &[], &["local checks"], 1, missing);
+        world.holds(row, &[], &[], 1, missing);
     }
     // A sound withdrawal beside a broken row is read still.
     let rows = [world.release("withdrawn", "issue 7"), rows[0].clone()];

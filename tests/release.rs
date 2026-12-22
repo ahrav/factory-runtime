@@ -1323,7 +1323,7 @@ fn status_faults(tree: &Path) -> Vec<String> {
 /// The faults of the status table's text, where `noted` are the versions whose notes stand: a
 /// first line that is not the columns' names, and of each row its cells, its version, commit,
 /// subject, state and issues, an earlier row of its subject for its version, and a kind's row that
-/// withdraws nothing or stands beside no row of its release.
+/// withdraws nothing or stands beside no row of its release at its commit.
 fn status_row_faults(text: &str, noted: &[&str]) -> Vec<String> {
     let mut lines = text.split_terminator('\n');
     if lines.next() != Some(STATUS_COLUMNS) {
@@ -1364,8 +1364,9 @@ fn status_row_faults(text: &str, noted: &[&str]) -> Vec<String> {
         if states(&rows[..index], version, subject) {
             fault(format!("an earlier row states {subject:?} of {version:?}"));
         }
-        if !of_release && !states(&rows, version, "release") {
-            fault(format!("no row states the release {version:?}"));
+        let release = [version, commit, "release"];
+        if !of_release && !rows.iter().any(|row| row.starts_with(&release)) {
+            fault(format!("no row states release {version:?} at its commit"));
         }
         match state {
             "current" if !of_release => {
@@ -1486,17 +1487,19 @@ fn a_status_table_reads_each_fault_of_a_row() {
             &release("yanked", "-"),
             "\"yanked\" is neither \"current\" nor \"withdrawn\"",
         ),
-        (&record, "no row states the release \"0.1.0\""),
+        (&record, "no row states release \"0.1.0\" at its commit"),
     ];
     for (cells, due) in cases {
         assert_eq!(faults(&[cells]), [row(1, due)], "{cells:?}");
     }
     let kept = ["0.1.0", &c, "recovery", "current", "-"];
     let observed = ["0.1.0", &c, "observation", "withdrawn", "issue 1"];
-    let second: [(&[&str], &str); 4] = [
+    let elsewhere = ["0.1.0", &"d".repeat(40), "recovery", "withdrawn", "issue 1"];
+    let second: [(&[&str], &str); 5] = [
         (&withdrawn, "an earlier row states \"release\" of \"0.1.0\""),
         (&kept, "a kind's row stands only to withdraw its record"),
-        (&other, "no row states the release \"0.4.0\""),
+        (&other, "no row states release \"0.4.0\" at its commit"),
+        (&elsewhere, "no row states release \"0.1.0\" at its commit"),
         (
             &observed,
             "\"observation\" is neither \"release\" nor a kind",

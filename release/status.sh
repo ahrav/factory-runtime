@@ -99,19 +99,22 @@ row() { # <a> <b> <the two cells>
             print line
         }'
 }
-# row() checks the shape of matching rows, so formed() validates all data rows before lookup.
+# row() checks the shape of matching rows, so formed() validates all data rows before lookup. Each
+# row that it prints states `current` of a release or `withdrawn`, and stated() rests on that.
 formed() {
     KINDS=$KINDS awk -F "$TAB" '
         { sub(/\r$/, "") }
         NR > 1 {
-            whole = NF == 5 && ($3 == "release" || index(ENVIRON["KINDS"], "\n" $3 "="))
+            whole = NF == 5 && $1 !~ /[^0-9.]/ && $2 !~ /[^0-9a-f]/ && length($2) == 40
+            if ($3 == "release") whole = whole && ($4 == "current" || $4 == "withdrawn")
+            else whole = whole && $4 == "withdrawn" && index(ENVIRON["KINDS"], "\n" $3 "=")
             for (i = 1; i <= NF; i++) if ($i == "") whole = 0
             if (!whole) { bad = 1; next }
-            if ($3 == "release") released[$1]; else of_kind[$1]
+            if ($3 == "release") released[$1 FS $2]; else of_kind[$1 FS $2]
         }
         { print }
         END {
-            for (version in of_kind) if (!(version in released)) bad = 1
+            for (row in of_kind) if (!(row in released)) bad = 1
             exit bad
         }'
 }
@@ -155,8 +158,7 @@ ROW
         [ "$issues" = - ] || limits=" its limits stand in $issues;"
         printf '%s\n' "status: current;$limits the table last changed $(landing "$STATUS")"
         ;;
-    *:withdrawn) fault withdrawn "$2, by $issues; no later than the table's last change, $(landing "$STATUS")" ;;
-    *) fault missing "$STATUS states $state of $2, which is no state of a release or withdraws no record" ;;
+    *) fault withdrawn "$2, by $issues; no later than the table's last change, $(landing "$STATUS")" ;;
     esac
 }
 if ! table=$(git cat-file blob "$view:$STATUS" 2>/dev/null); then
