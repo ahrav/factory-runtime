@@ -380,6 +380,7 @@ pub fn resolved(to: &Path) -> Result<PathBuf, String> {
 /// hyphen and the path's file name; then the manifest. It checks the set by [`check`], takes the
 /// record a second time, and refuses where the two read-outs differ byte for byte. Then it
 /// renames `staging` to `to`. Each copy takes its file's access bits and group by [`carry`].
+/// A copy whose bits, read back from it ahead of its first byte, are wider than those is refused.
 ///
 /// Each file is synced as it is written, `files/` and `staging` ahead of the manifest, `staging`
 /// again ahead of the rename, and the directory of `to`, opened ahead of the rename, behind it.
@@ -459,7 +460,11 @@ async fn stage_and_rename(
         let target = files.join(&copy);
         // The copy is created owner-only and given its file's bits and group ahead of its first byte.
         let mut file = created(&target, 0o600)?;
-        carry(&file, &meta, path).map_err(|e| fault(&target, e))?;
+        let asked = carry(&file, &meta, path).map_err(|e| fault(&target, e))?;
+        let read = file.metadata().map_err(|e| fault(&target, e))?.mode();
+        #[cfg(test)]
+        let read = tests::reading(&file).unwrap_or(read);
+        within(&target, asked, read)?;
         let copying = Copying {
             source,
             target: &target,
@@ -541,8 +546,8 @@ impl Read for Copying<'_> {
 /// group stays another, that group has no more access than others have. Set-ID and sticky bits
 /// are left off, and an ACL is not carried; the group is held so too where `from` carries one.
 /// An ACL that `file` took from its directory's default ACL is taken off ahead of the bits, which
-/// would be its mask and open its named entries.
-pub fn carry(file: &File, kept: &fs::Metadata, from: &Path) -> io::Result<()> {
+/// would be its mask and open its named entries. Returns the access bits it gave `file`.
+pub fn carry(file: &File, kept: &fs::Metadata, from: &Path) -> io::Result<u32> {
     if file.metadata()?.gid() != kept.gid() {
         let _ = std::os::unix::fs::fchown(file, None, Some(kept.gid()));
     }
@@ -553,6 +558,16 @@ pub fn carry(file: &File, kept: &fs::Metadata, from: &Path) -> io::Result<()> {
         Err(e) => return Err(e.into()),
     }
     file.set_permissions(fs::Permissions::from_mode(bits))
+        .map(|()| bits)
+}
+
+/// Refuses the copy `target` whose mode `read` holds a bit outside `asked`; a narrower one stands.
+fn within(target: &Path, asked: u32, read: u32) -> Result<(), String> {
+    let wider = "the file system gave the copy wider access bits than the export asked for";
+    if read & 0o7777 & !asked != 0 {
+        return Err(fault(target, wider));
+    }
+    Ok(())
 }
 
 /// Whether `from` carries an extended access ACL; a file system that keeps none gives `false`.
@@ -618,9 +633,24 @@ mod tests {
     use super::*;
     use crate::update::record::{Acted, Deadline};
     use crate::update::{recorder, Request};
+    use std::cell::{Cell, RefCell};
     use std::time::Duration;
 
     const EIO: &str = ": the sync failed: Input/output error (os error 5)";
+
+    thread_local! {
+        /// A mode that stands in for a copy's own as the export reads it back on this thread.
+        static READING: Cell<Option<u32>> = const { Cell::new(None) };
+        /// A handle of the copy whose mode was read in [`READING`]'s place.
+        static HELD: RefCell<Option<File>> = const { RefCell::new(None) };
+    }
+
+    /// The mode a test laid for this thread in place of the mode read from `copy`, which is held.
+    pub(super) fn reading(copy: &File) -> Option<u32> {
+        let mode = READING.get()?;
+        HELD.set(Some(copy.try_clone().unwrap()));
+        Some(mode)
+    }
     /// The read-out of a record at a safe pause that names three files, laid in `work`: `ada`'s
     /// instruction, `lin`'s behind the duty's deadline, and the evidence of the install of the
     /// version the handoff took.
@@ -748,6 +778,46 @@ mod tests {
         let line = format!("the set stands whole, and the sync of its name failed: {failed}");
         assert_eq!(ended, Err(fault(&to, line)));
         assert_eq!((calls.len(), whole, laid), (9, Ok(()), true));
+    }
+
+    /// A copy asked for 0600 is refused by its path where its mode reads 0644, and stands where it
+    /// reads 0400, narrower. Rejects a check left out and one that asks the two to be equal.
+    #[test]
+    fn a_copy_whose_bits_read_wider_than_asked_is_refused_and_a_narrower_one_stands() {
+        let wider = "the file system gave the copy wider access bits than the export asked for";
+        let copy = Path::new("files/1-form-1.md");
+        assert_eq!(
+            within(copy, 0o600, 0o644),
+            Err(format!("files/1-form-1.md: {wider}"))
+        );
+        assert_eq!(within(copy, 0o600, 0o400), Ok(()));
+    }
+
+    /// With the copies' files of 0600 and a copy's mode read back as 0644 behind `carry`, the
+    /// export refuses its first copy by its path, no byte of its file written to it, the staging
+    /// directory gone and no `<dir>` standing. Rejects a copy loop that reads no bits back, or
+    /// reads them behind the copy's bytes.
+    #[test]
+    fn an_export_refuses_a_copy_read_wider_than_asked_ahead_of_its_first_byte() {
+        let id = std::process::id();
+        let work = std::env::temp_dir().join(format!("factory-runtime-wider-{id}"));
+        fs::create_dir(&work).unwrap();
+        let (to, staging) = (work.join("set"), work.join(".set.export"));
+        let text = laid(&work);
+        for file in Record::read_in(&text).unwrap().files() {
+            fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        READING.set(Some(0o100644));
+        let read = async || Ok::<_, String>(text.clone());
+        let ended = futures::executor::block_on(export(&to, &staging, read, |_| false));
+        READING.set(None);
+        let written = HELD.take().map(|copy| copy.metadata().unwrap().len());
+        let left = [to.exists(), staging.exists()];
+        fs::remove_dir_all(&work).unwrap();
+        let copy = staging.join("files/1-form-1.md");
+        let line = "the file system gave the copy wider access bits than the export asked for";
+        assert_eq!(ended, Err(fault(&copy, line)));
+        assert_eq!((written, left), (Some(0), [false, false]));
     }
 
     /// A copy of a file of 0640 gets 0600 where its group stays another, and 0640 carried, by hand
