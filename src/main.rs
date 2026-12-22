@@ -55,6 +55,10 @@ const ENDED: &str = "the allocation of this namespace has ended";
 /// `RESULT_BYTES` limits the size of an existing result that `request` reads to report an
 /// earlier outcome; of a larger entry it reads one byte more and gives the plain refusal.
 const RESULT_BYTES: u64 = 64 * 1024;
+/// A working value: how long a command waits, behind its end, for the runtime's threads to end.
+/// Threads with no work end within it; one held by a hung host lookup is left to the process's
+/// exit.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
 
 const USAGE: &str = "usage:
   factory-runtime worker --apply <command> --verify <command> [--holders <file>]
@@ -126,15 +130,16 @@ fn main() -> ExitCode {
     }
 }
 
-/// Runs every command but `next` on a runtime that it ends without waiting for its blocking
-/// threads, so a host lookup that hangs keeps no command alive past the end it has printed.
+/// Runs every command but `next` on a runtime that it ends waiting no longer than
+/// `SHUTDOWN_TIMEOUT` for its blocking threads, so a host lookup that hangs keeps no command alive
+/// past the end it has printed, and the threads that end at once have ended ahead of the process.
 fn serve(args: &[&str]) -> Result<ExitCode, String> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("build the runtime");
     let ran = runtime.block_on(commands(args));
-    runtime.shutdown_background();
+    runtime.shutdown_timeout(SHUTDOWN_TIMEOUT);
     ran
 }
 
