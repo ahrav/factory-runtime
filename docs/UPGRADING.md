@@ -24,6 +24,12 @@ A reply that v0.1.0 scheduled for a failed verification names the evidence as a 
 the reply's decoder in a later build refuses at each attempt, so an update left open across the
 move at that reply gets no result file from a later build's worker.
 
+A worker reads a duty out in the form of its own build, so while workers of v0.1.0 and of a later
+build serve one namespace, `record --out` gives one of two texts for one completed duty, by which
+worker answers, and `export` refuses that duty as a record that changed between its two reads
+where each build answers one of them; a duty held ahead of its answer reads the same under both
+builds.
+
 ## What the replay's stage shows for a pair
 
 `./check.sh` builds a second build beside the head and carries updates across the two
