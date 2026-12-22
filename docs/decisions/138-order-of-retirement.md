@@ -26,4 +26,4 @@ lasted 0 seconds. The rule has each input of the second reading at hand, so it r
 one evaluation; the record would need the rule's counts again, or a second evaluation.
 
 **What would change it:** a later correction of D5 in the specification; or a run of the built
-allocation in which leads that hold nothing still stand for longer than one span each.
+allocation in which one retirement a span keeps several empty leads standing for too long.
