@@ -731,12 +731,17 @@ fn each_name_and_word_of_a_read_out_stands_in_its_table() {
         let faults = misformed(&value(&record), &columns);
         assert!(faults.is_empty(), "{name}: {faults:#?}");
     }
-    // A cap that no entry stands under leaves out each entry of the four lists.
-    let trimmed = closed().read_out_within(0);
-    let faults = unlisted(&trimmed, &tables, &kinds, &mut held);
-    assert!(faults.is_empty(), "a trimmed read-out: {faults:#?}");
-    let faults = misformed(&serde_json::from_str(&trimmed).unwrap(), &columns);
-    assert!(faults.is_empty(), "a trimmed read-out: {faults:#?}");
+    // At cap 0, `left_out` reports each list's full entry count.
+    let whole = answered(&closed().read_out());
+    for cap in [0, whole - 1] {
+        let trimmed = closed().read_out_within(cap);
+        let faults = unlisted(&trimmed, &tables, &kinds, &mut held);
+        assert!(faults.is_empty(), "a cap of {cap}: {faults:#?}");
+        let trimmed: Value = serde_json::from_str(&trimmed).unwrap();
+        assert_eq!(trimmed.get("versions").is_some(), cap > 0, "a cap of {cap}");
+        let faults = misformed(&trimmed, &columns);
+        assert!(faults.is_empty(), "a cap of {cap}: {faults:#?}");
+    }
     // Every field and every fixed word of the tables stands in a read-out.
     let mut named = BTreeSet::new();
     for (kind, fields) in &kinds {
