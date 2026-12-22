@@ -83,7 +83,8 @@ timer's end or an activity's end is judged in the task that reads it also where 
 record reached a worker ahead of that task. The price is time on a long history, and the worker
 holds one update's run at a time, so its updates' tasks and reads take turns. A turn costs the
 update's whole history, which the worker replays for each task, and the history grows with each
-move of the duty and with the request's text, which the input of each step carries. One task's
+move of the duty and holds the request's text once, in its first event, which each step reads back
+from the engine. One task's
 time grows faster than the history's events do; inside the engine's bound of 2,000 transfers of
 one duty an update still completes and no task is handed out twice. An answer waits for its turn
 inside the duty's deadline, so on a worker that many long updates share an answer given in time
@@ -175,7 +176,8 @@ moves alone do not take it there, by their count in "The authority version and t
 (issue 127). A cancel request that a client of the server sends is taken as the request's
 deadline: the open stage fails, and the update ends with its result file (part 6 of the contract).
 It refuses, ahead of any start, a request file whose text is larger than
-196,608 bytes (192 KiB) of UTF-8, since each carried form escapes the text again and the engine
+196,608 bytes (192 KiB) of UTF-8, since the update's start carries it and each read-out of the
+record escapes the text again, and the engine
 refuses a payload above its limit: measured on a quote-dense request, at 256 KiB the record's
 encoded read-out at acceptance already exceeded 1 MiB, the cap on it, and at 192 KiB it
 was 786,757 bytes, leaving 261,819 bytes of that 1 MiB for other record data. An update goes on
@@ -259,7 +261,7 @@ attempt, a making of the attempt's directory or files that the file system refus
 as a directory under `runs` that takes no name, or a start that the system refuses for want of a
 resource, is made again 1 second later, a working value, while the attempt's allowance stands,
 the time the engine allowed it on the worker's monotonic clock from the hand-over of its work to
-a thread, which the stage's entry checks, and the engine, by its last word, holds the attempt: no
+a thread, and the engine, by its last word, holds the attempt: no
 command started, so nothing is repeated, and where the allowance ends first the attempt fails as
 one whose command did not start. Ahead of each further
 making, and behind each wait, the worker reads its own allowance and the word of the engine that
@@ -276,8 +278,15 @@ behind its start, behind a missed heartbeat, never started, or left open at a tr
 update's end, ends
 `unknown`, and its later report counts for
 nothing. A start of an attempt that the host refuses, for want of a thread, is a failed attempt
-and runs nothing later, and an attempt whose work begins once the time the engine allowed it
-has passed, counted on the worker's monotonic clock from the work's arrival, starts no command.
+and runs nothing later. Each step reads its request back from the engine ahead of anything it
+makes, so an attempt needs the engine at its start: a call with no answer is made again, 0.2
+seconds behind the last, while the attempt's latest start stands. The latest start is the lesser of
+the attempt's heartbeat timeout and its allowance, counted on the worker's monotonic clock from the
+hand-over of its work to its thread; a laying, a resolution and a reply have no heartbeat timeout.
+An attempt that has not read its request back by then, or that enters its stage behind it, makes
+nothing, starts no command and fails. The latest start bounds no command's start: one that the
+makings above delayed can start behind it while the heartbeats reach the engine. It sees neither a
+stop of the worker ahead of the hand-over nor a suspend of the host.
 What an applier or a verifier prints stays in `output.log` in its attempt's directory,
 `runs/<id>/apply/attempt-<n>` or `runs/<id>/verify/attempt-<n>` beside the result. Where a
 command does not end at status 0 or writes no evidence, its stage's failure in the engine's history
@@ -613,18 +622,18 @@ another version stands, the duty is closed, the duty is unassigned, `--to` holds
 request's form, or the duty's moves are spent (below); and at status 3 where no outcome came: no connection to the server was made, its
 call timeout of 15 seconds, a working value, passed, or the call ended with another error. A sent
 update is then taken when a worker returns, unless the server lost it, and the same command
-again or `record` settles it. The engine's bounds limit how often one duty moves. Each step's
-input carries the request's text, and the engine ends an update, with no reply, whose history
-passes 52,428,800 bytes or 51,200 events, so `transfer` refuses a move that would leave the
-update no room for its reply: at status 1, with the count of moves the request's size leaves,
-what the record opened, the version the duty stays at, what still moves it and what remains. The
-count is some 1,380 moves under a text that the history carries in 16 KiB, 119 at 192 KiB, and 55
-under a text of quotes at the reader's bound, whose carried form is twice its bytes; a move is
-refused where twice the installs that the record opened, each further try among them, plus its
-applications and its reads reach twice that count, so a holder that answers ahead of each move
-leaves about half as many. The duty's deadline still hands such a duty to the successor, and the
-holder's answer completes it. Under a small request the count is the server's bound of 2,000
-updates, compared with the installs alone: behind 2,000 accepted transfers the server itself
+again or `record` settles it. The engine's bounds limit how often one duty moves: it ends an
+update, with no reply, whose history
+passes 52,428,800 bytes or 51,200 events, and it takes 2,000 updates of one duty. No step's input
+carries the request's text, so a duty has 2,000 moves whatever its request, and `transfer` refuses
+a move that would leave the
+update no room for its reply: at status 1, with that count,
+what the record opened, the version the duty stays at, what still moves it and what remains. A move
+is refused where the installs that the record opened, each further try among them, reach 2,000, or
+where twice those installs plus its applications and its reads reach twice the 2,510 moves that
+the events hold, so a holder that answers ahead of each move
+leaves about 1,250. The duty's deadline still hands such a duty to the successor, and the
+holder's answer completes it. Behind 2,000 accepted transfers the server itself
 refuses each further one, ahead of the update, and the command then ends at status 3 (issue 127).
 A read of the record of an open update
 that is under way while no
@@ -1154,7 +1163,8 @@ The cases of the uncertain effect:
 - an application that runs past the heartbeat timeout;
 - a transfer taken while the verifier runs.
 
-The case of the moves: a duty moved to its count, one move more refused, and the reply behind it.
+The case of the request's text: a duty moved twice, whose request's file is changed behind the
+start, and whose history holds the text once.
 
 The cases of a cancel request:
 

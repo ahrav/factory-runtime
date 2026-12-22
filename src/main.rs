@@ -302,7 +302,7 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         .map_err(|e| format!("the workflow did not register: {e}"))?
         .register_workflow::<Allocation>()
         .map_err(|e| format!("the allocation did not register: {e}"))?
-        .register_activities(Activities::new(apply, verify, holders))
+        .register_activities(Activities::new(apply, verify, holders, client.clone()))
         // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
         .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
         // A named build id: without one the SDK checksums the whole executable at each start.

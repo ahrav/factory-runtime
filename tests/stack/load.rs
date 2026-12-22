@@ -118,8 +118,7 @@ async fn a_read_out_on_the_task_of_the_owners_answer_leaves_the_update_to_comple
 /// stands at `--out`. The request is plain, a change of 190,000 letters, and three answers in a
 /// name of 100,000 quote characters wait ahead of the owner's: an answer of some 1.39 MB, inside
 /// the server's 2 MiB a payload. Rejects a cap sized by one payload, which gives this read. That
-/// task lays the instruction and starts the application, two commands of the request's size,
-/// some 190,000 bytes each, beside the answer.
+/// task lays the instruction and starts the application beside the answer.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_read_out_on_the_first_task_beside_a_waiting_answer_leaves_the_update_to_complete() {
@@ -139,7 +138,7 @@ async fn a_read_out_on_the_first_task_beside_a_waiting_answer_leaves_the_update_
 /// The read meets the first task, where the owner's answer and a `transfer` to `kai` wait with
 /// the start. The request is plain, a change of 190,000 letters, and two answers in a name of
 /// 106,000 quote characters wait ahead of the owner's: that task's completion holds an answer
-/// some 9,000 bytes under the cap, two commands of the request's size and the transfer's
+/// some 9,000 bytes under the cap, its commands and the transfer's
 /// messages. The read is given with the transfer's version 2, the transfer ends at 0,
 /// and the update completes behind `kai`'s answer under version 2: the owner's answer and the
 /// transfer stand in one task, so no application starts under version 1, the transfer's version

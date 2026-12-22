@@ -583,7 +583,11 @@ fn a_run_lost_behind_its_start_is_made_once() {
     let mut makings = 0;
     let ran = refusing(&[(calls::WAITID, EPERM)], false, || {
         let gone = || false;
-        let bound = Some(Bound { until, gone: &gone });
+        let bound = Some(Bound {
+            starts_by: until,
+            until,
+            gone: &gone,
+        });
         ridden(bound, ACTIVITY_TIMEOUT, |left| {
             makings += 1;
             run_in(&dir, &format!("lost-{makings}"), "true", left)

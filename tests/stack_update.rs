@@ -52,8 +52,6 @@ mod held_path;
 mod interval;
 #[path = "stack/load.rs"]
 mod load;
-#[path = "stack/moves.rs"]
-mod moves;
 #[path = "stack/outage.rs"]
 mod outage;
 #[path = "stack/power.rs"]
@@ -68,6 +66,8 @@ mod refusal;
 mod refused_writes;
 #[path = "stack/signals.rs"]
 mod signals;
+#[path = "stack/text_once.rs"]
+mod text_once;
 #[path = "stack/threads.rs"]
 mod threads;
 #[path = "stack/transfer.rs"]

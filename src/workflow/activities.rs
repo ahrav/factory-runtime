@@ -1,5 +1,7 @@
 //! The activities of the dashboard update: each touches files or runs a process, outside the
-//! replayed workflow code. An install, an application and a read heartbeat while their process
+//! replayed workflow code. No input holds the request: each activity reads it back from the engine
+//! ([`accepted`]). An install, an application and a read heartbeat while they read it and while
+//! their process
 //! runs, make their attempt's files again where a refusal that time can cure met them ahead of
 //! the start, and sync the data of the evidence file they name ahead of their end.
 
@@ -10,6 +12,8 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use temporalio_client::Client;
 use temporalio_macros::activities;
 use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::ApplicationFailure;
@@ -95,49 +99,58 @@ mod tokio {
     }
 }
 
-/// The activities, with the two commands the worker runs them on and the holders file it read
-/// at its start, the default where it was given none.
+/// The activities, with the two commands the worker runs them on, the holders file it read at
+/// its start, the default where it was given none, and the worker's client, by which each
+/// activity reads its update's request back.
 pub struct Activities {
     apply: Vec<String>,
     verify: Vec<String>,
     holders: Holders,
+    client: Client,
 }
 
-/// The input of [`Activities::assign`]: the request's file, and the name of the duty's holder
-/// with the authority version it holds.
+/// The input of [`Activities::assign`]: the name of the duty's holder with the authority version
+/// it holds.
 #[derive(Serialize, Deserialize)]
 pub struct Assignment {
-    pub(super) file: RequestFile,
     pub(super) name: String,
     pub(super) version: u64,
 }
 
-/// The input of [`Activities::install`] and [`Activities::apply`]: the request's file and the
-/// authority version the applier's instruction states.
+/// The input of [`Activities::install`] and [`Activities::apply`]: the authority version the
+/// applier's instruction states.
 #[derive(Serialize, Deserialize)]
 pub struct Act {
-    pub(super) file: RequestFile,
     pub(super) version: u64,
 }
 
 /// The input of [`Activities::reply`]: how the update ended.
 #[derive(Serialize, Deserialize)]
 pub struct Reply {
-    pub(super) file: RequestFile,
     pub(super) answered_by: Option<String>,
     /// The verifier's evidence, or the failed stage with what the result states of the target.
     pub(super) ended: Ended,
 }
 
 impl Activities {
-    /// The worker takes `apply` and `verify` as command argument vectors, and the holders file
-    /// it read.
-    pub fn new(apply: Vec<String>, verify: Vec<String>, holders: Holders) -> Self {
+    /// The worker takes `apply` and `verify` as command argument vectors, the holders file it
+    /// read, and a client of its own server and namespace.
+    pub fn new(apply: Vec<String>, verify: Vec<String>, holders: Holders, client: Client) -> Self {
         Activities {
             apply,
             verify,
             holders,
+            client,
         }
+    }
+
+    /// The file of the request that the update of `ctx` was started with, read back from the
+    /// engine while the attempt's latest start stands, or for one attempt's time where the engine
+    /// gave the attempt no deadline.
+    fn accepted(&self, ctx: &ActivityContext) -> Result<RequestFile, ActivityError> {
+        let until = moments(ctx).map(|(starts_by, _)| starts_by);
+        let until = until.unwrap_or_else(|| Instant::now() + ACTIVITY_TIMEOUT);
+        accepted::request_file(&self.client, ctx, until)
     }
 }
 
@@ -146,14 +159,16 @@ impl Activities {
     /// Resolves the request's address to the holding that the worker's holders file names for
     /// it. Where the file names none, a worker given no file among them, or where the reader
     /// refuses the request, it fails with no further attempt: no holder can answer, and waiting
-    /// changes nothing. It reads the request by the one reader and touches no file.
+    /// changes nothing. It reads the request by the one reader and touches no file. It passes its
+    /// input over, as a read of the verifier does: the workflow hands it nothing, and an earlier
+    /// build handed it the request's file, so a task that such a build scheduled runs here.
     #[activity]
     pub fn resolve(
         self: Arc<Self>,
-        _ctx: ActivityContext,
-        file: RequestFile,
+        ctx: ActivityContext,
+        _passed: Value,
     ) -> Result<Holding, ActivityError> {
-        let request = Request::parse(file).map_err(classified)?;
+        let request = Request::parse(self.accepted(&ctx)?).map_err(classified)?;
         let (scope, responsibility) = (request.scope(), request.responsibility());
         let found = self.holders.holding(scope, responsibility).cloned();
         found.ok_or_else(|| {
@@ -168,8 +183,12 @@ impl Activities {
     /// Lays the instruction of the holder the record names: the owner, the successor, or another
     /// name a transfer took.
     #[activity]
-    pub fn assign(_ctx: ActivityContext, input: Assignment) -> Result<(), ActivityError> {
-        let request = &admit(input.file).map_err(classified)?;
+    pub fn assign(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        input: Assignment,
+    ) -> Result<(), ActivityError> {
+        let request = &admit(self.accepted(&ctx)?).map_err(classified)?;
         assigned(request, &input.name, input.version)
     }
 
@@ -181,11 +200,11 @@ impl Activities {
         ctx: ActivityContext,
         input: Act,
     ) -> Result<PathBuf, ActivityError> {
-        let request = admit(input.file)?;
-        let instruction = install_instruction(&request, input.version);
         let gone = || ctx.is_cancelled();
-        let bound = deadline(&ctx).map(|until| Bound { until, gone: &gone });
+        let bound = bound(&ctx, &gone);
         heartbeating(&ctx, || {
+            let request = admit(self.accepted(&ctx)?)?;
+            let instruction = install_instruction(&request, input.version);
             run_applier(
                 &self.apply,
                 &request,
@@ -205,11 +224,11 @@ impl Activities {
         ctx: ActivityContext,
         input: Act,
     ) -> Result<PathBuf, ActivityError> {
-        let request = admit(input.file)?;
-        let instruction = applier_instruction(&request, input.version);
         let gone = || ctx.is_cancelled();
-        let bound = deadline(&ctx).map(|until| Bound { until, gone: &gone });
+        let bound = bound(&ctx, &gone);
         heartbeating(&ctx, || {
+            let request = admit(self.accepted(&ctx)?)?;
+            let instruction = applier_instruction(&request, input.version);
             take_path(&request)?;
             run_applier(
                 &self.apply,
@@ -228,13 +247,13 @@ impl Activities {
     pub fn verify(
         self: Arc<Self>,
         ctx: ActivityContext,
-        file: RequestFile,
+        _passed: Value,
     ) -> Result<Reading, ActivityError> {
-        let request = admit(file)?;
-        let instruction = verifier_instruction(&request);
         let gone = || ctx.is_cancelled();
-        let bound = deadline(&ctx).map(|until| Bound { until, gone: &gone });
+        let bound = bound(&ctx, &gone);
         heartbeating(&ctx, || {
+            let request = admit(self.accepted(&ctx)?)?;
+            let instruction = verifier_instruction(&request);
             let (command, stage) = (&self.verify, VERIFY);
             run_stage(
                 command,
@@ -250,8 +269,8 @@ impl Activities {
 
     /// Retries with the same `Reply` write the same result to the same path, by [`replied`].
     #[activity]
-    pub fn reply(_ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
-        let request = &admit(reply.file).map_err(classified)?;
+    pub fn reply(self: Arc<Self>, ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
+        let request = &admit(self.accepted(&ctx)?).map_err(classified)?;
         let result = UpdateResult::of(request.id(), reply.answered_by, reply.ended);
         replied(request, &result)
     }
@@ -458,12 +477,13 @@ fn sync_evidence(evidence: &Path, stood: &Path) -> Result<(), FormatError> {
 /// command's start and, where it ends, sends SIGKILL to the command's group. The syncs behind the
 /// command have no bound of their own.
 ///
-/// The stage comes with `bound`, the moment by which its attempt's command must start, from
-/// [`deadline`], and whether the engine let the attempt go: a call that begins at or behind that
-/// moment fails its attempt with nothing made and no command started, since the engine has ended
-/// that attempt and the update may have gone on behind it (issue 130). The check is made at the
-/// call's start, and [`ridden`] makes it again ahead of each further making and behind each of
-/// its waits.
+/// The stage comes with `bound`, from [`bound`]: the attempt's latest start, the moment up to
+/// which its own allowance runs, and whether the engine let the attempt go. A call that begins at
+/// or behind the latest start
+/// fails its attempt with nothing made and no command started, since the engine can have ended
+/// that attempt and the update may have gone on behind it (issue 130). That check is made at the
+/// call's start alone; ahead of each further making and behind each of its waits [`ridden`] checks
+/// the allowance, and that the engine holds the attempt.
 ///
 /// The engine keeps a failure's message in the update's history, which every client of the
 /// namespace can read. So the message of a run that failed holds the run's end, as
@@ -575,16 +595,47 @@ fn applier_end(stage: &str, staged: Result<PathBuf, RunError>) -> Result<PathBuf
     ))
 }
 
-/// The moment by which the attempt's command must start, on the worker's monotonic clock: the
-/// allowance that the engine gave the attempt, its deadline less its start as the engine stamped
-/// both, counted from the work's hand-over to its thread. It reads no wall clock, so a worker
-/// whose clock differs from the engine's ends no attempt early or late by that difference; the
-/// time the task took to reach the worker is not counted. `None` where the engine gave no
-/// deadline.
-fn deadline(ctx: &ActivityContext) -> Option<Instant> {
+/// The two moments of the attempt of `ctx` on the worker's monotonic clock, its latest start and
+/// the end of its allowance, by [`moments_of`]. `None` where the engine gave no deadline.
+fn moments(ctx: &ActivityContext) -> Option<(Instant, Instant)> {
     let info = ctx.info();
     let allowance = info.deadline?.duration_since(info.started_time?);
-    tokio::task::handed()?.checked_add(allowance.unwrap_or_default())
+    let handed = tokio::task::handed()?;
+    moments_of(
+        handed,
+        allowance.unwrap_or_default(),
+        info.heartbeat_timeout,
+    )
+}
+
+/// The latest start of an attempt and the end of its allowance, both counted from `handed`, the
+/// hand-over of its work to its thread. `allowance` is what the engine gave the attempt, its
+/// deadline less its start as the engine stamped both, and the latest start is the lesser of it
+/// and `heartbeat`, the attempt's heartbeat timeout, since the engine ends an attempt whose
+/// heartbeat it misses that long: a thread that the host held as long may stand behind an attempt
+/// that ended. The engine names an attempt with no heartbeat timeout by a timeout of zero, which
+/// bounds nothing. No wall clock is read, so a worker whose clock differs from the engine's ends no
+/// attempt early or late by that difference. The moments see neither a stop of the worker ahead of
+/// the hand-over nor the time the task took to reach it, nor a suspend of the host, over which the
+/// monotonic clock stands.
+fn moments_of(
+    handed: Instant,
+    allowance: Duration,
+    heartbeat: Option<Duration>,
+) -> Option<(Instant, Instant)> {
+    let heartbeat = heartbeat.filter(|timeout| !timeout.is_zero());
+    let start = heartbeat.map_or(allowance, |timeout| timeout.min(allowance));
+    Some((handed.checked_add(start)?, handed.checked_add(allowance)?))
+}
+
+/// The bound of the attempt of `ctx`, with `gone`, whether the engine let it go.
+fn bound<'a>(ctx: &ActivityContext, gone: &'a dyn Fn() -> bool) -> Option<Bound<'a>> {
+    let (starts_by, until) = moments(ctx)?;
+    Some(Bound {
+        starts_by,
+        until,
+        gone,
+    })
 }
 
 /// Runs `command` for the stage and syncs the evidence it wrote, as [`run_stage`] states: the
@@ -600,8 +651,9 @@ fn staged(
     instruction: &str,
     limit: Duration,
 ) -> Result<Result<PathBuf, RunError>, ActivityError> {
-    if bound.is_some_and(|bound| bound.until <= Instant::now()) {
-        let late = format!("the attempt's deadline passed ahead of the {stage} command's start");
+    if bound.is_some_and(|bound| bound.starts_by <= Instant::now()) {
+        let late =
+            format!("the attempt's latest start passed ahead of the {stage} command's start");
         return Err(ActivityError::application(ApplicationFailure::new(late)));
     }
     let dir = stage_directory(request, stage)?;
@@ -641,14 +693,19 @@ fn staged(
 /// files, where no command started.
 const MAKING_AGAIN: Duration = Duration::from_secs(1);
 
-/// What holds an action's attempt: `until`, the moment by which its command must start on the
-/// worker's monotonic clock, the allowance that [`deadline`] gives, and `gone`, whether the engine
+/// What holds an action's attempt, at two moments of one clock, the worker's monotonic one
+/// ([`moments_of`]), and by the engine's word. `starts_by`, the attempt's latest start, bounds the
+/// read-back of its request and the check on entering its stage, and no command's start: the
+/// riding-out behind that check may start a command later, since the attempt's heartbeats reach
+/// the engine meanwhile. `until`, the end of the attempt's allowance, bounds that riding-out.
+/// `gone` is whether the engine
 /// let the attempt go, as the answer to its heartbeat tells where its bound passed or the update
-/// ended. The riding-out reads no other clock than the stage's entry. The last check stands ahead
+/// ended. The riding-out's last check stands ahead
 /// of the making of the attempt's files, so a making that takes long can start its command behind
 /// `until`.
 #[derive(Clone, Copy)]
 struct Bound<'a> {
+    starts_by: Instant,
     until: Instant,
     gone: &'a dyn Fn() -> bool,
 }
@@ -749,8 +806,8 @@ fn reading(evidence: PathBuf) -> Reading {
     }
 }
 
-/// Each activity reads the file it is handed by the one reader, [`Request::parse`], then holds
-/// its paths to the runtime's directories by [`Request::check_paths`].
+/// Each activity reads the request file that it read back by the one reader, [`Request::parse`],
+/// then holds its paths to the runtime's directories by [`Request::check_paths`].
 fn admit(file: RequestFile) -> Result<Request, FormatError> {
     let request = Request::parse(file)?;
     request.check_paths()?;
@@ -839,6 +896,7 @@ fn earlier_stands(path: &Path, earlier: &dyn Fn(&[u8]) -> bool) -> Result<bool, 
     Ok(fs::symlink_metadata(path).map_err(io)?.is_file() && earlier(&fs::read(path).map_err(io)?))
 }
 
+mod accepted;
 #[cfg(test)]
 mod ends;
 #[cfg(test)]
@@ -1126,6 +1184,7 @@ mod tests {
             false
         }
         Some(Bound {
+            starts_by: until,
             until,
             gone: &held_on,
         })
@@ -1145,6 +1204,7 @@ mod tests {
         let let_go = || gone.get();
         let until = Instant::now() + Duration::from_secs(10);
         let bound = Some(Bound {
+            starts_by: until,
             until,
             gone: &let_go,
         });
@@ -1164,7 +1224,11 @@ mod tests {
             false
         };
         let until = Instant::now() + Duration::from_millis(2500);
-        let bound = Some(Bound { until, gone: &word });
+        let bound = Some(Bound {
+            starts_by: until,
+            until,
+            gone: &word,
+        });
         let mut tries = 0;
         let ended = ridden(bound, ACTIVITY_TIMEOUT, |_| {
             tries += 1;
@@ -1210,7 +1274,11 @@ mod tests {
             false
         };
         let until = Instant::now() + Duration::from_millis(2500);
-        let bound = Some(Bound { until, gone: &word });
+        let bound = Some(Bound {
+            starts_by: until,
+            until,
+            gone: &word,
+        });
         let command = noted(&dir, 0);
         let applied = run_applier(&command, &request, APPLY, bound, "", ACTIVITY_TIMEOUT);
         opening.join().unwrap();
@@ -1367,10 +1435,65 @@ mod tests {
         let ahead = stage(now + std::time::Duration::from_secs(60));
         let started = fs::read_to_string(&ran).unwrap_or_default();
         fs::remove_dir_all(&dir).unwrap();
-        let expected = "the attempt's deadline passed ahead of the apply command's start";
+        let expected = "the attempt's latest start passed ahead of the apply command's start";
         assert_eq!((late.as_str(), runs), (expected, false));
         assert!(ahead.is_ok(), "{ahead:?}");
         assert_eq!(started, "started\n");
+    }
+
+    /// A thread that its host held 4 seconds behind its hand-over, ahead of the check, starts no
+    /// command and makes no directory under a heartbeat timeout of 3 seconds, though its attempt's
+    /// bound of 60 stands; it runs its command under one of 30, and under one of zero, the
+    /// engine's word for none, by which a hand-over 61 seconds old is refused by its bound. Rejects
+    /// a check by the bound alone, and one that reads zero as a timeout that has passed.
+    #[test]
+    fn a_thread_held_past_its_heartbeat_timeout_starts_no_command() {
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-held-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, "result.json");
+        let command = noted(&dir, 0);
+        let seconds = Duration::from_secs;
+        let mut ran = Vec::new();
+        for (held, heartbeat) in [(4, 3), (61, 0), (4, 30), (4, 0)] {
+            let handed = Instant::now().checked_sub(seconds(held)).expect("a moment");
+            let moments = moments_of(handed, seconds(60), Some(seconds(heartbeat)));
+            let (starts_by, until) = moments.expect("the moments");
+            let bound = Some(Bound {
+                starts_by,
+                until,
+                gone: &|| false,
+            });
+            let limit = ACTIVITY_TIMEOUT;
+            let ended = run_stage(&command, &request, APPLY, bound, "", limit, identity);
+            ran.push((ended.is_ok(), dir.join("runs").exists(), starts(&dir)));
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        let nothing = (false, false, 0);
+        assert_eq!(ran, [nothing, nothing, (true, true, 1), (true, true, 2)]);
+    }
+
+    /// The latest start bounds no command's start: a making that the system refused is made again
+    /// behind it while the attempt's bound stands. Rejects a riding-out that ends at the latest
+    /// start, which gives up an attempt whose heartbeats reach the engine.
+    #[test]
+    fn a_refused_making_is_made_again_behind_the_latest_start() {
+        let now = Instant::now();
+        let bound = Some(Bound {
+            starts_by: now,
+            until: now + Duration::from_secs(10),
+            gone: &|| false,
+        });
+        let mut makings = 0;
+        let ended = ridden(bound, ACTIVITY_TIMEOUT, |_| {
+            makings += 1;
+            match makings {
+                1 => Err(RunError::Unavailable(std::io::Error::from_raw_os_error(11))),
+                _ => Ok("evidence.md".into()),
+            }
+        });
+        assert!(ended.is_ok(), "{ended:?}");
+        assert_eq!(makings, 2);
     }
 
     /// An activity's work runs on a thread of its own, which knows the moment of its hand-over
@@ -1699,6 +1822,24 @@ mod tests {
             assert_eq!(refused.field(), Some(field), "{refused}");
         }
         assert!(named.is_ok(), "the reader accepts a result named runs");
+    }
+
+    /// The inputs that a build ahead of the read-back scheduled, each with the request's `file`,
+    /// decode with that field passed over, written here as such a build wrote them. Rejects an
+    /// input that refuses a field it does not know, under which a worker of this build fails each
+    /// activity that the earlier build left open.
+    #[test]
+    fn an_input_that_carries_the_requests_file_decodes() {
+        let file = r#""file":{"path":"/updates/request.json","text":"{}"}"#;
+        let laying = format!(r#"{{{file},"name":"ada","version":3}}"#);
+        let laying: Assignment = serde_json::from_str(&laying).unwrap();
+        assert_eq!((laying.name.as_str(), laying.version), ("ada", 3));
+        let act: Act = serde_json::from_str(&format!(r#"{{{file},"version":2}}"#)).unwrap();
+        assert_eq!(act.version, 2);
+        let ended = r#""answered_by":"ada","ended":{"Err":["assignment",null]}"#;
+        let reply: Reply = serde_json::from_str(&format!("{{{file},{ended}}}")).unwrap();
+        assert_eq!(reply.answered_by.as_deref(), Some("ada"));
+        assert_eq!(reply.ended, Err((Stage::Assignment, None)));
     }
 
     /// A standing instruction is replaced only where its bytes are this request's own for this

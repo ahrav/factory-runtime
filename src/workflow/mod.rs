@@ -40,13 +40,18 @@
 //! one that never starts ends there too. Inside its attempt, a making of the attempt's directory
 //! or files that a system error refuses, where time can cure it, or a start refused for want of a
 //! resource, is made again a second apart while the attempt's allowance stands, the time the
-//! engine allowed it on the worker's monotonic clock, which the stage's entry checks, and the
+//! engine allowed it on the worker's monotonic clock, and the
 //! engine holds the attempt, as the answer to its heartbeat tells, each asked ahead of each
 //! further making and behind each wait: no command started, so nothing is repeated, and where the
 //! allowance ends first the attempt fails as one whose command did not start. A name
 //! too long for the file system, a link where the runtime expects its directory and a command
 //! that cannot start end the attempt at once, and so do another's hold on the result's path and an
 //! entry at that path behind an application's take of the hold.
+//!
+//! No activity's input holds the request: the history holds its text once, in the workflow's own
+//! input, and each activity reads it back from the engine at its start. The attempt's latest
+//! start, the lesser of its heartbeat timeout and its allowance, bounds that read and the check on
+//! entering a stage, and no command's start.
 //!
 //! Laying an instruction, resolving an address and replying are the workflow's own writes, which
 //! the engine tries with no count of attempts within the deadline that bounds each
@@ -77,7 +82,7 @@ mod room;
 
 pub use activities::Activities;
 pub use allocation::{read_allocation, send_change, Allocation, Change, Standing, ALLOCATION_ID};
-pub use room::{moves, room};
+pub use room::{room, MOVES};
 
 use std::error::Error;
 use std::future::{poll_fn, Future};
@@ -88,6 +93,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use temporalio_client::errors::{WorkflowInteractionError, WorkflowStartError};
 use temporalio_client::{
     Client, WorkflowHandle, WorkflowIdReusePolicy, WorkflowSignalOptions, WorkflowStartOptions,
@@ -200,9 +206,9 @@ const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The most bytes of a read-out as the query's answer carries it, one JSON string. The pinned
 /// server takes no message above 4 MiB, and an answer to a query that met an open task travels
-/// in that task's completion beside at most two commands with the request's file, each smaller
-/// than the read-out, which holds that file: three parts of 1 MiB leave 1 MiB to the framing
-/// and to the messages of the transfers that task takes.
+/// in that task's completion beside the task's commands and the messages of the transfers that
+/// task takes. The cap was set while two commands of a task could carry the request's file, each
+/// smaller than the read-out, which holds that file; none carries it now, and the cap stays.
 pub const READ_OUT_CAP: usize = 1024 * 1024;
 
 /// The read-out `text` as the query's answer, or the query's refusal where `text` as a JSON
@@ -287,7 +293,6 @@ impl DashboardUpdate {
         let at = now(ctx)?;
         let accepted = ctx.state_mut(|s| s.accepted.take());
         if let Some(accepted) = accepted.filter(|_| !ctx.cancellation_token().is_cancelled()) {
-            let file = accepted.request().file().clone();
             // An install comes from the live record alone: where a message of this task moved
             // the version on, the snapshot's install is one the record no longer names (panel
             // finding C4).
@@ -298,7 +303,7 @@ impl DashboardUpdate {
             {
                 if action != Open::Answer {
                     let bound = named.bound(&action);
-                    waiting.push((action.clone(), begin(ctx, &file, &action, bound, at)));
+                    waiting.push((action.clone(), begin(ctx, &action, bound, at)));
                 }
                 started.push(action);
             }
@@ -432,11 +437,11 @@ fn start_named<'a>(
     waiting: &mut Vec<(Open, Pending<'a>)>,
     at: SystemTime,
 ) -> Option<Vec<Open>> {
-    let (named, bounds, file) = ctx.state(|s| {
+    let (named, bounds) = ctx.state(|s| {
         let record = s.record.as_ref().ok()?;
         let named = record::open(record);
         let bounds: Vec<_> = named.iter().map(|action| record.bound(action)).collect();
-        Some((named, bounds, record.request().file().clone()))
+        Some((named, bounds))
     })?;
     // A timer that ended while the record still names it is started again for its due moment.
     started.retain(|action| {
@@ -446,7 +451,7 @@ fn start_named<'a>(
         if !started.contains(action) {
             started.push(action.clone());
             if *action != Open::Answer {
-                waiting.push((action.clone(), begin(ctx, &file, action, bound, at)));
+                waiting.push((action.clone(), begin(ctx, action, bound, at)));
             }
         }
     }
@@ -509,8 +514,10 @@ async fn next_task(
     .await
 }
 
-/// Starts `action` at the task's time `at` on the request's `file`, and returns its end as the
-/// record's event. An action on the target runs as one attempt under bounds of its own, and ends
+/// Starts `action` at the task's time `at`, and returns its end as the record's event. No input
+/// holds the request, which each activity reads back from the engine; a resolution and a read are
+/// handed a null, which they pass over. An action on the target runs as one attempt under bounds
+/// of its own, and ends
 /// `unknown` where it ended with no report of its run or the runner stopped it at its bound. A
 /// write of the workflow's own runs within `bound`, the due moment that the record which names it
 /// gives it: one that ended for good ends as failed, and the reply's failure stays an error,
@@ -521,12 +528,10 @@ async fn next_task(
 /// stage or the holder's turn.
 fn begin<'a>(
     ctx: &'a WorkflowContext<DashboardUpdate>,
-    file: &RequestFile,
     action: &Open,
     bound: Option<SystemTime>,
     at: SystemTime,
 ) -> Pending<'a> {
-    let file = file.clone();
     if bound.is_some_and(|due| due <= at) {
         return Box::pin(std::future::pending());
     }
@@ -545,7 +550,6 @@ fn begin<'a>(
         }
         Open::Lay { name, version } => {
             let input = Assignment {
-                file,
                 name: name.clone(),
                 version,
             };
@@ -558,7 +562,7 @@ fn begin<'a>(
         }
         Open::Resolve => {
             let options = options(RESOLVE_TIMEOUT, STEADY, bound, at);
-            let resolved = ctx.execute_activity(Activities::resolve, file, options);
+            let resolved = ctx.execute_activity(Activities::resolve, Value::Null, options);
             Box::pin(async move { Ok(Event::Resolved(handed(resolved.await).await.ok())) })
         }
         Open::Install {
@@ -566,7 +570,7 @@ fn begin<'a>(
             version,
             closing,
         } => {
-            let input = Act { file, version };
+            let input = Act { version };
             let installed =
                 ctx.execute_activity(Activities::install, input, acts(closing, HEARTBEAT_TIMEOUT));
             Box::pin(async move {
@@ -575,7 +579,7 @@ fn begin<'a>(
             })
         }
         Open::Apply { number, version } => {
-            let input = Act { file, version };
+            let input = Act { version };
             let applied = ctx.execute_activity(
                 Activities::apply,
                 input,
@@ -589,19 +593,18 @@ fn begin<'a>(
         Open::Verify {
             number, closing, ..
         } => {
-            let verified =
-                ctx.execute_activity(Activities::verify, file, acts(closing, HEARTBEAT_TIMEOUT));
+            let verified = ctx.execute_activity(
+                Activities::verify,
+                Value::Null,
+                acts(closing, HEARTBEAT_TIMEOUT),
+            );
             Box::pin(async move {
                 let ended = read(verified.await);
                 Ok(Event::Verified { number, ended })
             })
         }
         Open::Reply { answered_by, ended } => {
-            let reply = Reply {
-                file,
-                answered_by,
-                ended,
-            };
+            let reply = Reply { answered_by, ended };
             let replied =
                 ctx.execute_activity(Activities::reply, reply, options_at(ACTIVITY_TIMEOUT));
             Box::pin(async move {

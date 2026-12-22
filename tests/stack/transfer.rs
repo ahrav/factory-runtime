@@ -833,6 +833,7 @@ impl Part {
                         apply,
                         verify,
                         Default::default(),
+                        client.clone(),
                     )),
                 };
                 let build = WorkerDeploymentOptions::from_build_id("stack-part".to_owned());
