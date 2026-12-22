@@ -483,7 +483,8 @@ async fn a_refusal_ahead_of_its_version_is_sent_again_once_under_its_further_id(
     assert_eq!(taken_ids(&case, id).await, ids);
 }
 
-/// The transfer retry must succeed even when the record exceeds the read-out cap.
+/// The transfer retry must succeed even when the whole record passes the read-out's cap, where
+/// `record` gives it with entries left out.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_refusal_ahead_of_its_version_is_sent_again_beside_a_record_above_the_cap() {
@@ -496,7 +497,10 @@ async fn a_refusal_ahead_of_its_version_is_sent_again_beside_a_record_above_the_
     super::load::kept_answers(&case, id, 3, 100_000, until).await;
     let args = ["record", "--request", id, "--out", "-"];
     let read = case.start("record", &args).wait(until).await;
-    assert_eq!(read.code(), Some(1), "the read-out above the cap");
+    assert_eq!(read.code(), Some(0), "the read-out above the cap");
+    let read = fs::read_to_string(case.path("record.out.log")).expect("the read-out");
+    let read: serde_json::Value = serde_json::from_str(&read).expect("one JSON object");
+    assert_eq!(read["left_out"], serde_json::json!({ "answers": 1 }));
 
     let early = format!(
         "factory-runtime: request {id}: refused at version 1: expected version 2, the duty \

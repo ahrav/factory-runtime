@@ -96,7 +96,7 @@ use temporalio_sdk::{
     WorkflowCancellationToken, WorkflowContext, WorkflowContextView, WorkflowResult,
 };
 
-use crate::update::record::{self, Acted, Event, Laying, Open, Read, Reading, Record};
+use crate::update::record::{self, encoded, Acted, Event, Laying, Open, Read, Reading, Record};
 use crate::update::{Request, RequestFile, Stage};
 use activities::{Act, Assignment, Reply};
 
@@ -201,7 +201,7 @@ pub const READ_OUT_CAP: usize = 1024 * 1024;
 /// The read-out `text` as the query's answer, or the query's refusal where `text` as a JSON
 /// string, the answer as it travels, holds more bytes than [`READ_OUT_CAP`].
 pub fn capped(text: String) -> Result<String, String> {
-    let bytes = serde_json::to_string(&text).map_or(usize::MAX, |encoded| encoded.len());
+    let bytes = encoded(&text);
     if bytes > READ_OUT_CAP {
         return Err(format!(
             "the record's encoded answer holds {bytes} bytes, above the cap of {READ_OUT_CAP} bytes"
@@ -404,9 +404,12 @@ impl DashboardUpdate {
         }
     }
 
-    /// The record as it stands, read out whole; it reads the record alone and changes nothing.
+    /// The record as it stands, read out whole, or, where the whole passes [`READ_OUT_CAP`],
+    /// with the oldest entries of its lists left out and counted, by
+    /// [`Record::read_out_within`]; it reads the record alone and changes nothing.
     /// Where the reader refused the request's file, it ends with the reader's message, and where
-    /// [`capped`] refuses the read-out, with that refusal: the query's failure, not the task's,
+    /// [`capped`] refuses a read-out that keeps no entry, with that refusal: the query's failure,
+    /// not the task's,
     /// though on an open task its bytes travel in that task's completion, as an answer's do.
     #[query]
     pub fn record(
@@ -414,7 +417,7 @@ impl DashboardUpdate {
         _ctx: &WorkflowContextView,
     ) -> Result<String, Box<dyn Error + Send + Sync>> {
         match &self.record {
-            Ok(record) => Ok(capped(record.read_out())?),
+            Ok(record) => Ok(capped(record.read_out_within(READ_OUT_CAP))?),
             Err(refused) => Err(refused.clone().into()),
         }
     }

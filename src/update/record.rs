@@ -780,7 +780,8 @@ impl Record {
     /// byte for byte, else `text` is refused with the line and the member where the two first
     /// differ. Beside that comparison it refuses a text that is not one JSON object of `version`
     /// 0, a member or an entry's field of another name, a word or a moment of another form, or a
-    /// request its reader refuses, and it holds the entries to one another, each refusal by its
+    /// request its reader refuses, or one with the member `left_out`, whose lists are not whole,
+    /// and it holds the entries to one another, each refusal by its
     /// field, as `docs/MIGRATION.md` states them one by one: `versions` to the first holding and
     /// then the next number by a transfer to a name that a transfer takes, by the duty's
     /// deadline to the successor, or, last, by the close with no holder, at moments that follow
@@ -812,6 +813,11 @@ impl Record {
     /// whether a version by the deadline stands. And every moment comes back to the millisecond.
     pub fn read_in(text: &str) -> Result<Record, FormatError> {
         let mut fields = Fields::parse(text.as_bytes())?;
+        if fields.take::<Value>("left_out")?.is_some() {
+            let problem = "a checkpoint needs the whole record, and this read-out leaves out the \
+                           oldest entries of its lists to stand under its cap";
+            return Err(refuse("left_out", problem));
+        }
         let request = Request::parse(fields.require("request")?)
             .map_err(|e| refuse("request", e.to_string()))?;
         let Moment(accepted_at) = fields.require("accepted_at")?;
@@ -1467,6 +1473,63 @@ impl Record {
     /// (D1), with a line's end behind it. A field that holds nothing is left out. The text is a
     /// function of the record alone, so two read-outs of one record are equal byte for byte.
     pub fn read_out(&self) -> String {
+        self.read_out_behind([0; 4])
+    }
+
+    /// [`Record::read_out`] held to an answer of `cap` bytes, by [`encoded`]: the whole read-out
+    /// where it holds no more. Else the lists `versions`, `instructions`, `answers` and `actions`
+    /// leave out their oldest entries, one at a time from the list whose kept entries hold the
+    /// most bytes, until the answer holds no more than `cap`; the member `left_out` names the
+    /// count each of them left out, and every other member is whole. A list may keep no entry.
+    /// Where the other members alone hold more, every entry is left out and the text is above
+    /// `cap`. The text is a function of the record and `cap`.
+    pub fn read_out_within(&self, cap: usize) -> String {
+        /// The most bytes that `left_out` takes of an answer, each count at 20 digits.
+        const NAMED: usize = 190;
+        /// The bytes each entry of a list takes of an answer: its lines, each four spaces in, and
+        /// the comma and the escaped line's end behind them.
+        fn sizes<T: Serialize>(entries: &[T]) -> Vec<usize> {
+            let size = |entry| {
+                let text = serde_json::to_string_pretty(entry).unwrap_or_default();
+                encoded(&text) - 2 + 4 * text.lines().count() + 3
+            };
+            entries.iter().map(size).collect()
+        }
+        let whole = self.read_out();
+        let bytes = encoded(&whole);
+        if bytes <= cap {
+            return whole;
+        }
+        let entries = [
+            sizes(&self.versions),
+            sizes(&self.instructions),
+            sizes(&self.answers),
+            sizes(&self.actions),
+        ];
+        let mut held = entries.each_ref().map(|list| list.iter().sum::<usize>());
+        let (mut bytes, mut left) = (bytes + NAMED, [0; 4]);
+        while bytes > cap {
+            let heaviest = (0..4).max_by_key(|n| held[*n]).unwrap_or_default();
+            let Some(oldest) = entries[heaviest].get(left[heaviest]) else {
+                break;
+            };
+            left[heaviest] += 1;
+            held[heaviest] -= oldest;
+            bytes -= oldest;
+        }
+        self.read_out_behind(left)
+    }
+
+    /// The read-out whose lists `versions`, `instructions`, `answers` and `actions` leave out
+    /// their first entries, `left` of each in that order.
+    fn read_out_behind(&self, left: [usize; 4]) -> String {
+        let [versions, instructions, answers, actions] = left;
+        let left_out = LeftOut {
+            versions,
+            instructions,
+            answers,
+            actions,
+        };
         let out = ReadOut {
             version: VERSION,
             request: self.request.file(),
@@ -1474,13 +1537,14 @@ impl Record {
             state: self.state(),
             holder: self.holder.as_deref(),
             authority_version: self.version(),
-            versions: &self.versions,
+            left_out: (left != [0; 4]).then_some(left_out),
+            versions: &self.versions[versions..],
             successor: self.successor.as_deref(),
             target_revision: self.target_revision(),
             open: open(self).iter().map(|a| self.opening(a)).collect(),
-            instructions: &self.instructions,
-            answers: &self.answers,
-            actions: &self.actions,
+            instructions: &self.instructions[instructions..],
+            answers: &self.answers[answers..],
+            actions: &self.actions[actions..],
             result: match (&self.result, self.replied) {
                 (Some(ended), Some(true)) => {
                     let answered_by = self.answered_by.clone();
@@ -2260,7 +2324,7 @@ fn stood(versions: &[Version], at: SystemTime) -> impl Iterator<Item = &Version>
     versions.iter().enumerate().filter(standing).map(|(_, v)| v)
 }
 
-/// The read-out's object, in the order of D1's table.
+/// The read-out's object, in the order of D1's table, with [`LeftOut`] ahead of the lists.
 #[derive(Serialize)]
 struct ReadOut<'a> {
     version: u64,
@@ -2270,6 +2334,8 @@ struct ReadOut<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     holder: Option<&'a str>,
     authority_version: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_out: Option<LeftOut>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     versions: &'a [Version],
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2286,6 +2352,29 @@ struct ReadOut<'a> {
     actions: &'a [Action],
     #[serde(skip_serializing_if = "Option::is_none")]
     result: Option<UpdateResult>,
+}
+
+/// How many entries, its oldest, each list of a read-out leaves out to stand under the cap on its
+/// answer; a list that leaves out none is not named.
+#[derive(Serialize)]
+struct LeftOut {
+    #[serde(skip_serializing_if = "none")]
+    versions: usize,
+    #[serde(skip_serializing_if = "none")]
+    instructions: usize,
+    #[serde(skip_serializing_if = "none")]
+    answers: usize,
+    #[serde(skip_serializing_if = "none")]
+    actions: usize,
+}
+
+fn none(count: &usize) -> bool {
+    *count == 0
+}
+
+/// How many bytes the read-out `text` holds as a query's answer carries it, one JSON string.
+pub(crate) fn encoded(text: &str) -> usize {
+    serde_json::to_string(text).map_or(usize::MAX, |answer| answer.len())
 }
 
 /// The request that the read-out `text` carries in its field `request`, by the request's one

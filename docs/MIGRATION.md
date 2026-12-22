@@ -56,7 +56,11 @@ record
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).
 
 A text reads in as a record only where the record it builds reads out equal to that text byte
-for byte (`a_text_that_no_record_reads_out_as_is_refused`). Beside that comparison the read-in
+for byte (`a_text_that_no_record_reads_out_as_is_refused`). A read-out that leaves entries out
+under its cap, which its member `left_out` states, is refused by that member ahead of any other,
+since a checkpoint needs the whole record, and `export` of such a record ends with those words
+(`the_read_in_refuses_a_read_out_that_leaves_entries_out` of `tests/read_out.rs`; no case runs
+the command). Beside that comparison the read-in
 holds each entry to the others, and refuses a text by the field where one does not hold:
 
 - `versions`: the first is the one of the request's pair at the acceptance or, for a request

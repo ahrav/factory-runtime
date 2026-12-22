@@ -1,7 +1,7 @@
 //! A read-out that meets an open workflow task of an update whose record is large. The query's
 //! answer travels in that task's completion, beside the task's commands, and the server takes no
 //! message above 4 MiB: with no cap on the answer the engine terminates the update, which leaves
-//! no result.
+//! no result. Above the cap the read-out leaves out the oldest entries of its lists.
 //!
 //! The reader holds a request's text to 196,608 bytes, so no request makes its record that large
 //! alone. Each case's request stands inside that bound, and answers in a long name that is not the
@@ -10,59 +10,44 @@
 
 use super::transfer::{owned, versions};
 use super::*;
-use factory_runtime::update::record::{self, Event, Record};
 
 /// How long the read-out's query is given to reach the server ahead of the worker's start.
 pub(super) const QUERY_WAIT: Duration = Duration::from_secs(2);
 
-/// Sends `count` answers by the `answer` command, each in a name of `quotes` quote characters,
-/// and returns them as the record reads them. A quote of a name stands as two bytes in the
-/// record's text and as four in its encoded answer. A name of 131,072 bytes is above what Linux
-/// takes as one argument where a page holds 4 KiB.
+/// Sends `count` answers by the `answer` command, each in a name of `quotes` quote characters. A
+/// quote of a name stands as two bytes in the record's text and as four in its encoded answer. A
+/// name of 131,072 bytes is above what Linux takes as one argument where a page holds 4 KiB.
 pub(super) async fn kept_answers(
     case: &Case,
     id: &str,
     count: usize,
     quotes: usize,
     until: Instant,
-) -> Vec<Event> {
+) {
     let name = "\"".repeat(quotes);
     let args = ["answer", "--request", id, "--as", &name];
     for _ in 0..count {
         let status = case.start("answer-kept", &args).wait(until).await;
         assert!(status.success(), "answer ended with {status}");
     }
-    let answer = Event::Answer {
-        name: Some(name),
-        authority: None,
-    };
-    vec![answer; count]
-}
-
-/// The owner's answer as the cases' `answer` sends it: in the name `ada`, naming no version.
-fn owners_answer() -> Event {
-    Event::Answer {
-        name: Some("ada".to_owned()),
-        authority: None,
-    }
 }
 
 /// With no worker running and the owner's answer sent, one `record` asks for the read-out into
 /// `record.json`, where `standing` stands or nothing, and a worker starts on the open task. The
-/// update completes in the owner's name; the reader ends at status 1 with the size refusal
-/// alone, and its output is as it was. The answer's bytes are counted by hand on the record
-/// behind the task's `events`: its read-out in two quotes, a quote, backslash or line end twice.
-async fn refused_read(
+/// update completes in the owner's name, and the reader ends at status 0 with no line and its
+/// file in the place of what stood: one JSON object with the request whole, whose `answers`
+/// alone leave entries out, their `left` oldest, and hold the `kept` further refused ones and,
+/// last, the owner's, counted.
+async fn trimmed_read(
     mut case: Case,
     mut request: Process,
-    events: Vec<Event>,
+    (left, kept): (usize, usize),
     standing: Option<&str>,
     until: Instant,
 ) {
+    let text = fs::read_to_string(case.path("request.json")).expect("read the request");
     let accepted = Request::read(&case.path("request.json")).expect("the request reads");
-    let (id, at) = (accepted.id().to_owned(), SystemTime::UNIX_EPOCH);
-    let read = record::task(Record::accept(accepted, at), events, at).read_out();
-    let bytes = 2 + read.len() + read.matches(['"', '\\', '\n']).count();
+    let id = accepted.id().to_owned();
     if let Some(text) = standing {
         case.dir.write("record.json", text);
     }
@@ -70,31 +55,33 @@ async fn refused_read(
     let mut reader = case.start("record", &args);
     tokio::time::sleep(QUERY_WAIT).await;
     case.start_worker();
-    assert_eq!(reader.wait(until).await.code(), Some(1));
+    let read = reader.wait(until).await;
+    let said = fs::read_to_string(case.path("record.log")).expect("read the reader's log");
+    assert_eq!((read.code(), said.as_str()), (Some(0), ""));
     let status = request.wait(until).await;
     assert_eq!(case.status(&id).await, WorkflowExecutionStatus::Completed);
     assert!(status.success(), "request ended with {status}");
     let result = case.result(&id);
     let ended = (result.outcome, result.answered_by.as_deref());
     assert_eq!(ended, (Outcome::Completed, Some("ada")));
-    let said = fs::read_to_string(case.path("record.log")).expect("read the reader's log");
-    // The worker's refusal reaches the command as the server's message, which the command
-    // escapes as `str::escape_debug` does, its apostrophe among it.
-    let refusal = format!(
-        "factory-runtime: no record of request {id}: the record\\'s encoded answer holds {bytes} \
-         bytes, above the cap of 1048576 bytes; the same command again is refused alike\n"
-    );
-    assert_eq!(said, refusal);
-    let written = fs::read_to_string(case.path("record.json")).ok();
-    assert_eq!(written.as_deref(), standing, "the read changed its output");
+    let written = fs::read_to_string(case.path("record.json")).expect("the record's file stands");
+    let out: serde_json::Value = serde_json::from_str(&written).expect("one JSON object");
+    assert_eq!(out["left_out"], serde_json::json!({ "answers": left }));
+    assert_eq!(out["request"]["text"], text);
+    let answers = out["answers"].as_array().expect("the answers");
+    let verdicts: Vec<_> = answers.iter().map(|a| a["verdict"].as_str()).collect();
+    let expected = [vec![Some("refused"); kept], vec![Some("counted")]].concat();
+    assert_eq!(verdicts, expected);
+    assert_eq!(answers[kept]["name"], "ada");
 }
 
 /// The read meets the task of the owner's answer, behind a laying that ended, and an earlier
 /// record stands at `--out`. The change holds 98,000 quote characters, a text of 196,237 bytes
 /// and an input of some 392,000, and eight answers in a name of 100,000 quote characters stand
 /// ahead of the owner's: an answer of some 3.98 MB, since the record's text escapes the request's
-/// once more and each name's quotes. Rejects an answer with no cap, beside the application's
-/// start.
+/// once more and each name's quotes. By hand the request takes some 784,000 bytes of that and
+/// each name 400,000, so none of the eight stands under the cap beside the request. Rejects an
+/// answer with no cap, beside the application's start, and a refusal of the read.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_read_out_on_the_task_of_the_owners_answer_leaves_the_update_to_complete() {
@@ -105,21 +92,17 @@ async fn a_read_out_on_the_task_of_the_owners_answer_leaves_the_update_to_comple
     let (request, started, _) = case.request();
     let until = started + deadline;
     driver::stop_idle_worker(&mut case, id, until).await;
-    let kept = kept_answers(&case, id, 8, 100_000, until).await;
+    kept_answers(&case, id, 8, 100_000, until).await;
     assert!(case.answer(id, "ada", until).await.success());
-    let laid = Event::Laid {
-        name: "ada".to_owned(),
-        version: 1,
-        ended: record::Laying::Laid,
-    };
-    let events = [vec![laid], kept, vec![owners_answer()]].concat();
-    refused_read(case, request, events, Some("an earlier record\n"), until).await;
+    let standing = Some("an earlier record\n");
+    trimmed_read(case, request, (8, 0), standing, until).await;
 }
 
 /// The read meets the first task, where the owner's answer waits with the start, and nothing
 /// stands at `--out`. The request is plain, a change of 190,000 letters, and three answers in a
 /// name of 100,000 quote characters wait ahead of the owner's: an answer of some 1.39 MB, inside
-/// the server's 2 MiB a payload. Rejects a cap sized by one payload, which gives this read. That
+/// the server's 2 MiB a payload. By hand two of the three, 800,000 bytes, stand under the cap
+/// beside the request. Rejects a cap sized by one payload, which gives this read whole. That
 /// task lays the instruction and starts the application, two commands of the request's size,
 /// some 190,000 bytes each, beside the answer.
 #[tokio::test]
@@ -132,10 +115,9 @@ async fn a_read_out_on_the_first_task_beside_a_waiting_answer_leaves_the_update_
     let (request, started, _) = case.request();
     let until = started + deadline;
     case.accepted(id, until).await;
-    let kept = kept_answers(&case, id, 3, 100_000, until).await;
+    kept_answers(&case, id, 3, 100_000, until).await;
     assert!(case.answer(id, "ada", until).await.success());
-    let events = [kept, vec![owners_answer()]].concat();
-    refused_read(case, request, events, None, until).await;
+    trimmed_read(case, request, (1, 2), None, until).await;
 }
 
 /// The read meets the first task, where the owner's answer and a `transfer` to `kai` wait with

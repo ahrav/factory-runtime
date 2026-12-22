@@ -847,14 +847,15 @@ run on; a monitor that waits for each read to end before it sends the next takes
 operator whose many reads hold a worker's tasks back can set the server's
 dynamic configuration key `matching.useNewMatcher` to `false`, at the cost of the server's
 priority and fairness matching, which no command of the runtime uses; the runtime does not
-require the key, and the local stack does not set it. A record whose answer,
-the record as one JSON string, holds more than 1,048,576 bytes cannot be read out: where the
-refusal reaches `record`, or a worker of an earlier build returns such an answer, it ends at
-status 1 with that size and the cap and writes nothing. Each transfer
-adds an entry to three of the record's lists, so the read-out of a duty moved many hundreds of
-times passes that cap, and `record` then ends at status 1 while the update itself goes on and
-completes, a limit of this build that a later change lifts; one host's runs stand on issue 127.
-A read that
+require the key, and the local stack does not set it. A record of any length reads out. Where its
+answer, the record as one JSON string, would hold more than 1,048,576 bytes, as behind many
+hundreds of transfers, each of which adds an entry to three of the record's lists, or behind
+answers in long names, the lists `versions`, `instructions`, `answers` and `actions` leave out
+their oldest entries, from the list that holds the most bytes first, and the member `left_out`
+names how many each of them left out; every other member is whole. A worker of a build ahead of
+that change refuses such a read, or returns the whole answer, and a record whose other members
+alone pass the cap is refused as well: `record` then ends at status 1 with the size and the cap
+and writes nothing. A read that
 meets an open task travels, answer or refusal, in that task's message, and the update goes on where
 its own commands and the transfers that task takes leave space for it in the pinned stack's 4 MiB a
 message, with one query buffered for an update; `docs/DECISIONS.md` gives the measured sizes.
@@ -917,6 +918,8 @@ but `open` the order of its table in part 11:
   in a duty closed with none.
 - `authority_version`: the duty's authority version, 1 at the acceptance and until a holder is
   named, also in a duty closed with none.
+- `left_out`: where the whole record would pass the cap on its answer, how many of their oldest
+  entries the lists `versions`, `instructions`, `answers` and `actions` left out, each by its name.
 - `versions`: each version with its holder, its cause (`accepted`, `transfer`, `deadline` or
   `close`), when the record took it and, for each version but the first, when its install
   returned.
@@ -973,10 +976,10 @@ open. An update that waits for its next attempt behind
 a failed install, application or read is at none, and the refusal names that wait and its due
 moment, 1 or 2 seconds behind that failure. It takes the record by the query that `record`
 uses, twice, and writes `record.json`, a copy of each instruction and evidence file the record
-names and the manifest in a new directory beside `--to`, which one rename puts in place. It
-ends at status 0 with one line that names `--to`. Outside a safe pause,
+names and the manifest in a new directory beside `--to`, which one rename puts in place. It ends at status 0 with one line that names `--to`. Outside a safe pause,
 where `--to` stands or the directory above it does not, where a file the record names does not
-read, or where the record changed between its two reads,
+read, where the read-out leaves entries out under its cap, since a checkpoint needs the whole
+record, or where the record changed between its two reads,
 it ends at status 1 with one line and leaves nothing new at `--to`. It changes nothing in the
 update and neither waits for a pause nor holds the update at one.
 
