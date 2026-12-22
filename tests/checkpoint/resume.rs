@@ -439,9 +439,9 @@ fn a_refused_install_of_the_raised_version_closes_with_no_reply_and_next_says_wh
     }
     let copies = [ADA_MD, INSTALLED_MD];
     let dir = checkpoint(&refused_resume(), &copies);
-    let line = "next: none /updates/result.json; the target refused version 2, which the resume \
-        raised; the record holds no result, and none follows from this installation\n\
-        revision: none read\n";
+    let line = "request: form-1\nnext: none /updates/result.json; the target refused version 2, \
+        which the resume raised; the record holds no result, and none follows from this \
+        installation\nrevision: none read\n";
     printed(&next(dir.path(), &[]), line);
     let transfer = Event::Transfer {
         to: "kai".to_owned(),
@@ -454,8 +454,8 @@ fn a_refused_install_of_the_raised_version_closes_with_no_reply_and_next_says_wh
     ];
     let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
     let dir = checkpoint(&ordinary.iter().fold(start, step).read_out(), &copies);
-    let line = "next: none /updates/result.json; the reply ended with no result written, and the \
-        record holds no result\nrevision: none read\n";
+    let line = "request: form-1\nnext: none failed at assignment /updates/result.json; the reply \
+        ended with no result written, and the record holds no result\nrevision: none read\n";
     printed(&next(dir.path(), &[]), line);
 }
 
@@ -606,7 +606,8 @@ fn the_request_deadlines_close_waits_for_the_end_of_the_install_behind_the_resum
     holds(&done, &done.read_out());
 }
 
-/// Three failed installs behind a resume leave version 2 standing with its timers alone: neither
+/// Three installs behind a resume that end with no return, the retry of the failed first at its due
+/// moment, 12 s, leave version 2 standing with its timers alone: neither
 /// a transfer nor the duty's deadline takes a further version, and the request's deadline ends
 /// the duty with no reply. No end of the three says that the target would have admitted it, and
 /// version 3 could be admitted as equal. Rejects a further version behind spent attempts, and a
@@ -616,12 +617,13 @@ fn a_resume_whose_installs_all_failed_takes_no_further_version_and_ends_with_no_
     let course = [
         (None, "10.500"),
         (failure(2), "11"),
-        (lost(3), "12"),
+        (None, "12"),
+        (lost(3), "12.500"),
         (failure(4), "13"),
         (None, "20"),
         (None, "120"),
     ];
-    let spent = resumed(&awaiting(), "10", &course[..5]);
+    let spent = resumed(&awaiting(), "10", &course[..6]);
     stands(&spent, 2, Some("ada"), &[]);
     let line = "the duty resumes at version 2 and takes no other until its install returns: \
         action 4 (install) reads failed";
@@ -630,8 +632,9 @@ fn a_resume_whose_installs_all_failed_takes_no_further_version_and_ends_with_no_
     ends_with_no_reply(&ended, 2, NO_RETURN);
     let dir = checkpoint(&ended.read_out(), &[ADA_MD]);
     let line = format!(
-        "next: none /updates/result.json; {NO_RETURN} version 2, which the resume raised; the \
-         record holds no result, and none follows from this installation\nrevision: none read\n"
+        "request: form-1\nnext: none /updates/result.json; {NO_RETURN} version 2, which the \
+         resume raised; the record holds no result, and none follows from this installation\n\
+         revision: none read\n"
     );
     printed(&next(dir.path(), &[]), &line);
     ends_with_no_reply(&resumed(&awaiting(), "10", &course), 2, NO_RETURN);
@@ -692,7 +695,8 @@ fn a_second_resume_waits_for_the_return_of_an_install_of_its_own() {
 /// keeps its timers alone. A resume takes it as it takes every open duty: it enters its
 /// application of unknown end for `kai` under version 2, raises version 3 for him, and opens that
 /// version's first install behind the three that stand. Version 3 has three installs of its own,
-/// and where each fails as well the duty keeps its timers alone again and is at no safe pause.
+/// each opened at its due moment, and where each fails as well the duty keeps its timers alone
+/// again and is at no safe pause.
 /// Rejects a resume that refuses such a set, one that installs version 2 again, and one that
 /// counts the spent installs against version 3.
 #[test]
@@ -725,8 +729,8 @@ fn a_duty_whose_installs_are_spent_is_resumed_under_the_next_version_with_instal
                 "actions",
                 &[
                     &spent("1", "5", "5.250"),
-                    &spent("2", "5.250", "5.500"),
-                    &spent("3", "5.500", "5.750"),
+                    &spent("2", "6.250", "6.500"),
+                    &spent("3", "8.500", "8.750"),
                     &action(
                         ["4", "apply", "kai", "2"],
                         ["10", "10"],
@@ -741,12 +745,14 @@ fn a_duty_whose_installs_are_spent_is_resumed_under_the_next_version_with_instal
     let course = [
         (None, "10.500"),
         (failure(5), "11"),
-        (failure(6), "12"),
-        (failure(7), "13"),
+        (None, "12"),
+        (failure(6), "12.500"),
+        (None, "14.500"),
+        (failure(7), "15"),
     ];
     holds(&resumed(&install_failed(), "10", &course[..1]), &text);
-    for number in [6, 7] {
-        let again = resumed(&install_failed(), "10", &course[..number - 4]);
+    for (tasks, number) in [(3, 6), (5, 7)] {
+        let again = resumed(&install_failed(), "10", &course[..tasks]);
         stands(&again, 3, Some("kai"), &[install(number, 3, false)]);
     }
     let again = resumed(&install_failed(), "10", &course);

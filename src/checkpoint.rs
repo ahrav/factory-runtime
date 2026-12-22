@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::update::record::{self, shown, Event, Open, Record};
-use crate::update::{refuse, sync, Durable, Fields, FormatError, VERSION};
+use crate::update::{refuse, rfc3339, sync, Durable, Fields, FormatError, VERSION};
 
 /// The size of the pieces in which [`sha256`] reads.
 const PIECE: usize = 64 * 1024;
@@ -82,15 +82,12 @@ impl Manifest {
     fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
         let mut fields = Fields::parse(bytes)?;
         let record: Stated = fields.require("record")?;
-        let files: Vec<Entry> = fields.require("files")?;
+        let entries = fields.entries("files")?;
         fields.finish()?;
-        let one_name = |name: &str| !matches!(name, "" | "." | "..") && !name.contains(['/', '\0']);
-        if let Some(entry) = files.iter().find(|entry| !one_name(&entry.copy)) {
-            let problem = format!(
-                "expected a copy that is one file name with no separator, found {:?}",
-                entry.copy
-            );
-            return Err(refuse("files", problem));
+        digest(&record.sha256).map_err(|e| e.within("record"))?;
+        let mut files: Vec<Entry> = Vec::new();
+        for (place, fields) in entries {
+            files.push(Entry::parse(fields, &files).map_err(|e| e.within(&place))?);
         }
         Ok(Manifest {
             version: VERSION,
@@ -98,6 +95,45 @@ impl Manifest {
             files,
         })
     }
+}
+
+impl Entry {
+    /// The entry that `fields` holds, each field by its rule, behind the entries `earlier`.
+    fn parse(mut fields: Fields, earlier: &[Entry]) -> Result<Self, FormatError> {
+        let (path, copy) = (fields.string("path")?, fields.string("copy")?);
+        let bytes = fields.require::<serde_json::Value>("bytes")?;
+        let whole = format!("expected a whole number, found {bytes}");
+        let bytes = bytes.as_u64().ok_or_else(|| refuse("bytes", whole))?;
+        let sha256 = fields.string("sha256")?;
+        fields.finish()?;
+        if matches!(copy.as_str(), "" | "." | "..") || copy.contains(['/', '\0']) {
+            let problem =
+                format!("expected a copy that is one file name with no separator, found {copy:?}");
+            return Err(refuse("copy", problem));
+        }
+        if let Some(n) = earlier.iter().position(|entry| entry.copy == copy) {
+            let problem =
+                format!("expected a copy of its own, found {copy:?}, which files[{n}] names");
+            return Err(refuse("copy", problem));
+        }
+        digest(&sha256)?;
+        Ok(Entry {
+            path,
+            copy,
+            bytes,
+            sha256,
+        })
+    }
+}
+
+/// Refuses a `sha256` that is not 64 lower-case hex digits, the one form the manifest states.
+fn digest(stated: &str) -> Result<(), FormatError> {
+    let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    if stated.len() != 64 || !stated.bytes().all(hex) {
+        let problem = format!("expected 64 digits of 0-9a-f, found {stated:?}");
+        return Err(refuse("sha256", problem));
+    }
+    Ok(())
 }
 
 /// `path` and what is wrong with it, as one line: each control character of either shows escaped,
@@ -193,13 +229,21 @@ pub fn check(dir: &Path) -> Result<Record, String> {
     }
     if let Some(path) = listed.iter().find(|path| !named.contains(path)) {
         let problem = format!(
-            "an entry gives {}, which the record does not name",
+            "an entry gives {}, which is no instruction's file and no evidence of the record",
             Path::new(path).display()
         );
         return Err(fault(&manifest_path, problem));
     }
-    if named != listed {
-        let problem = "the entries are not the record's paths once each in the record's order";
+    let differs = (listed.iter().enumerate()).find(|(n, path)| named.get(*n) != Some(*path));
+    if let Some((n, path)) = differs {
+        let given = Path::new(path).display();
+        let problem = match listed[..n].iter().position(|earlier| earlier == path) {
+            Some(m) => format!("entry files[{n}] gives {given}, which files[{m}] gives already"),
+            None => format!(
+                "entry files[{n}] gives {given}, where the record names {} at that place",
+                Path::new(named[n]).display()
+            ),
+        };
         return Err(fault(&manifest_path, problem));
     }
     for entry in &manifest.files {
@@ -220,21 +264,38 @@ pub fn check(dir: &Path) -> Result<Record, String> {
 /// the holder's name and the authority version, `lay` with the name, the instruction's file and
 /// the authority version it is laid under, `install` with the holder, the install's directory and
 /// the version a due handoff took (issue 29),
-/// or `reply` with the result's path and the failed stage; and `none` with the result's path
-/// where nothing stays open. It refuses an open duty that keeps nothing but timers open. `none`
+/// or `reply` with the result's path and the failed stage; `moving` with the failed installs and
+/// what moves the duty on, where an open duty keeps nothing but timers open; and `none` with how
+/// the duty ended and the result's path where nothing stays open. `none`
 /// speaks of the read-out: where the reply ended with no result written, and where the target
 /// refused the version that a resume raised, the read-out holds no result, and the line says which
 /// and nothing of the disk. The line
 /// `revision:` gives the target's revision, or that none was read, and one line `open:` follows
 /// for each item the record keeps open, in the order of [`record::open`]. The record's texts in
 /// these lines show each control character escaped, so a revision or a path opens no line.
-pub fn next(dir: &Path, at: impl FnOnce() -> SystemTime) -> Result<String, String> {
+/// A first line `request:` gives the request's id. `at` is the caller's `--at`; where it is none,
+/// `clock` gives the moment, read behind the check, and a refusal of the moment says whose it is.
+pub fn next(
+    dir: &Path,
+    at: Option<SystemTime>,
+    clock: impl FnOnce() -> SystemTime,
+) -> Result<String, String> {
     let refused = |problem: String| fault(&dir.join("record.json"), problem);
     let mut record = check(dir)?;
     record::safe_pause(&record).map_err(refused)?;
-    let at = at();
+    let way = ": give --at a moment at or behind it, or set the clock";
+    let (whose, way) = at.map_or(("this host's clock", way), |_| ("--at", ""));
+    let at = at.unwrap_or_else(clock);
     // `next` answers from the record as it stands, and not as it stood at an earlier moment.
-    record.reached(at).map_err(refused)?;
+    let last = record.last_moment();
+    if at < last {
+        let (at, last) = (rfc3339(at), rfc3339(last));
+        let problem = format!(
+            "the moment {at} of {whose} is ahead of {last}, the last moment the record shows \
+             reached{way}"
+        );
+        return Err(refused(problem));
+    }
     let due = |record: &Record| {
         record::open(record).iter().find_map(|item| match item {
             Open::Timer { deadline, due } if *due <= at => Some(*deadline),
@@ -245,10 +306,13 @@ pub fn next(dir: &Path, at: impl FnOnce() -> SystemTime) -> Result<String, Strin
     while let Some(deadline) = due(&record) {
         record = record::transition(record, &Event::Due(deadline), at);
     }
-    // Such a duty has no next action to state, and `none` would read as closed.
-    record::stalled(&record).map_err(refused)?;
     let open = record::open(&record);
     let result = record.request().result().display();
+    let ended = match record.result() {
+        Some(Err((stage, _))) => format!("failed at {}", stage.name()),
+        _ => "completed".to_owned(),
+    };
+    let why = || record.ended().unwrap_or_default();
     let action = match open.iter().find(|item| !matches!(item, Open::Timer { .. })) {
         Some(item @ (Open::Answer | Open::Lay { .. })) => {
             let version = record.version();
@@ -275,11 +339,16 @@ pub fn next(dir: &Path, at: impl FnOnce() -> SystemTime) -> Result<String, Strin
                 record.describe(item)
             )))
         }
-        None if record.replied() == Some(true) => format!("none {result}"),
-        None => format!("none {result}; {}", record.ended().unwrap_or_default()),
+        // An open duty that keeps nothing but its timers open moves to a version whose installs
+        // spent their attempts, and `none` would read as closed.
+        None if record.stage().is_some() => record.stalled(),
+        None if record.replied() == Some(true) => format!("none {ended} {result}"),
+        None if record.result().is_some() => format!("none {ended} {result}; {}", why()),
+        None => format!("none {result}; {}", why()),
     };
     let revision = shown(record.target_revision().unwrap_or("none read"));
-    let mut lines = format!("next: {}\nrevision: {revision}\n", shown(&action));
+    let (id, action) = (shown(record.request().id()), shown(&action));
+    let mut lines = format!("request: {id}\nnext: {action}\nrevision: {revision}\n");
     for item in &open {
         lines.push_str(&format!("open: {}\n", shown(&record.describe(item))));
     }
@@ -288,7 +357,8 @@ pub fn next(dir: &Path, at: impl FnOnce() -> SystemTime) -> Result<String, Strin
 
 /// The record of the checkpoint at `dir` that a resume starts from or, where it is closed, ends
 /// with (the parent's D7). It checks the set by [`check`], and refuses in this order a record
-/// outside a safe pause, an open one whose request's paths [`Request::check_paths`] refuses here,
+/// outside a safe pause, an open one that [`Record::resume`] refuses, an open one whose request's
+/// paths [`Request::check_paths`] refuses here,
 /// as the laying would with the id spent, and one with no result where an entry stands at the
 /// result's path: the set is behind that result. It reads the directory and looks up the
 /// request's paths.
@@ -297,6 +367,9 @@ pub fn resumable(dir: &Path) -> Result<Record, String> {
     let record = check(dir)?;
     record::safe_pause(&record).map_err(refused)?;
     if record.stage().is_some() {
+        // The refusals of a resume that hold at any start, ahead of a start that spends the id.
+        let resumed = record.clone().resume(record.last_moment());
+        resumed.map_err(refused)?;
         let paths = record.request().check_paths();
         paths.map_err(|e| refused(e.to_string()))?;
     }
@@ -386,7 +459,8 @@ pub fn resolved(to: &Path) -> Result<PathBuf, String> {
 /// order. It refuses a `to` that stands, whatever it is, and leaves it as it is. It takes the
 /// record by `read`, reads it in, and refuses it outside a safe pause by
 /// [`record::safe_pause`], with the open item or entry named. It creates `staging`, and fails
-/// where that name stands; there it writes `record.json` with the read-out's bytes and, under
+/// where that name stands, or names the directory above `to` where that one does not stand;
+/// there it writes `record.json` with the read-out's bytes and, under
 /// `files/`, a copy of each file of [`Record::files`], named by its place in that list from 1, a
 /// hyphen and the path's file name; then the manifest. It checks the set by [`check`], takes the
 /// record a second time, and refuses where the two read-outs differ byte for byte. Then it
@@ -421,7 +495,11 @@ pub async fn export(
         Record::read_in(&text).map_err(|e| format!("the record as read does not read in: {e}"))?;
     // The open item's path is the request's text: its control characters show escaped.
     record::safe_pause(&record).map_err(|problem| shown(&format!("no safe pause: {problem}")))?;
-    fs::create_dir(staging).map_err(|e| fault(staging, e))?;
+    let none = "no directory stands there, and the export creates none";
+    fs::create_dir(staging).map_err(|e| match to.parent() {
+        Some(above) if e.kind() == io::ErrorKind::NotFound && !above.exists() => fault(above, none),
+        _ => fault(staging, e),
+    })?;
     match stage_and_rename(to, staging, &text, &record, &mut read, &mut stop).await {
         Ok(()) => Ok(()),
         Err(halt) => {
