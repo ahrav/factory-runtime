@@ -641,12 +641,14 @@ pub struct Record {
 impl Record {
     /// The record of `request` as the acceptance leaves it at `accepted_at`: the owner of the
     /// request's pair holds the duty under the first version, with nothing laid; a request that
-    /// names no pair is unassigned until its address resolves. An acceptance whose request's
-    /// deadline, the later of the two, is no moment the system's time holds is refused by
-    /// `deadline_seconds`, so each deadline of a record is a moment.
+    /// names no pair is unassigned until its address resolves. It refuses by `deadline_seconds`
+    /// an acceptance whose request's deadline, with the longest of [`WAITS`] behind it, is no
+    /// moment that the system's time holds, so each deadline of a record and each due moment of a
+    /// next attempt is one.
     pub fn accept(request: Request, accepted_at: SystemTime) -> Result<Record, FormatError> {
-        let seconds = Duration::from_secs(request.deadline_seconds());
-        if accepted_at.checked_add(seconds).is_none() {
+        let longest = WAITS.into_iter().max().unwrap_or_default();
+        let last = Duration::from_secs(request.deadline_seconds()) + longest;
+        if accepted_at.checked_add(last).is_none() {
             let problem = "expected a deadline that is a moment of the system's time";
             return Err(refuse("deadline_seconds", problem));
         }
@@ -1710,13 +1712,12 @@ impl Record {
     }
 
     /// The due moment of the next entry of `kind`, [`WAITS`] behind the latest one that counts
-    /// where it ended `failed`, by the count of such ends; none where it opens at once, as where
-    /// the system's time holds no such moment.
+    /// where it ended `failed`, by the count of such ends; none where it opens at once.
     fn resume(&self, kind: &str) -> Option<SystemTime> {
         let failed = |a: &&Action| a.outcome == "failed";
         let last = self.counted(kind).last().filter(failed)?;
         let wait = WAITS[self.counted(kind).filter(failed).count().min(WAITS.len()) - 1];
-        last.ended_at?.0.checked_add(wait)
+        Some(last.ended_at?.0 + wait)
     }
 
     /// The due moment of the next action on the target, while its attempts allow one.

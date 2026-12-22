@@ -3,9 +3,9 @@
 **Decision:** the record's own functions check what enters it, and no reader ahead of them is
 relied on for these five:
 
-- `Record::accept` refuses an acceptance whose request's deadline is no moment that the
-  system's time holds, by `deadline_seconds`, and the workflow fails such an update as it fails
-  one whose request its reader refused.
+- `Record::accept` refuses an acceptance whose request's deadline, with the longest wait for a
+  next attempt behind it, is no moment that the system's time holds, by `deadline_seconds`, and
+  the workflow fails such an update as it fails one whose request its reader refused.
 - `record::task` passes over an end that names an entry which an earlier event of the same batch
   opened.
 - An answer that repeats `name` or `authority` is an answer in nobody's name, kept `refused` with
@@ -34,9 +34,11 @@ unread. The former holder who read the install's reason waited for the install a
 again for nothing. The bound of the holders file is the size of over a thousand entries, and ends
 the start of a worker that was given another file by mistake ahead of its memory.
 
-A stored answer that repeats a field is judged anew on replay as refused, which breaks the replay
-of a history in which it counted. No path is kept for it: the `answer` command sends each field
-once, and replay is promised on the build that wrote the history alone.
+Two breaks of replay follow, and no path is kept for either. A stored answer that repeats a field
+is judged anew as refused, where the build that took it can have counted it: the `answer` command
+sends each field once. A stored resolution whose pair fails the check fails the assignment, where
+the build that took it laid an instruction: the first release's reader of a holders file took a
+name of over 200 bytes, and `docs/UPGRADING.md` says who carries such an update on.
 
 **What would change it:** a holders file of more addresses than the bound holds, or a promise of
 replay across builds that a release makes.
