@@ -102,13 +102,8 @@ or sets another.
   its next look each 10 ms. The worker keeps no run of a workflow between tasks, so a killed
   worker leaves no queue of its own for a task to wait on: the first task behind the kill comes
   with the next worker's start and its first poll, and the time to it holds that worker's time
-  from its start to its first task. This host's reading, on aarch64 with 16 cores, at the merge
-  of `main` at 0867b40: 0.008 s to the first task and 0.209 s to the last result, the medians of
-  5 runs, and 0.008 s and 0.603 s with an applier that sleeps 0.4 s ahead of each application.
-  Ahead of that worker, the first task waited the 10 seconds that a task sent to the killed
-  worker's own queue waits, and the reports read about 10 s to both times. A time to the first
-  task near 0.008 s is judged at a threshold of a tenth of it, under the 0.001 s that the
-  report prints. A run with none open is
+  from its start to its first task. A run's figures stand in the pull request that changed this
+  item and in each comparison's own report. A run with none open is
   invalid. So is a run whose worker had ended
   ahead of its kill, or ended by another cause than the kill, and one in which the history of
   any update, one with its reply or its result as well, shows an activity open at the kill: a
