@@ -1,5 +1,6 @@
 //! The binary `factory-runtime`: the worker, the request, the answer, the transfer and the record
-//! of one dashboard update, and the writer and the reader of a checkpoint.
+//! of one dashboard update, the writer and the reader of a checkpoint, and the change and the
+//! read-out of a namespace's allocation.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -10,17 +11,19 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
 
+use factory_runtime::allocation::record::read_back;
+use factory_runtime::allocation::Limits;
 use factory_runtime::checkpoint::{self, carry};
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::update::hold::Hold;
 use factory_runtime::update::{
-    modes, parse_rfc3339, rfc3339, FormatError, Holders, Outcome, Request, Stage, UpdateResult,
-    MOMENT_FORM,
+    check_id, modes, parse_rfc3339, read_text, rfc3339, FormatError, Holders, Outcome, Request,
+    Stage, UpdateResult, MOMENT_FORM,
 };
 use factory_runtime::workflow::{
-    self, Activities, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT, HEARTBEAT_INTERVAL,
-    TASK_QUEUE,
+    self, Activities, Allocation, Change, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT,
+    HEARTBEAT_INTERVAL, TASK_QUEUE,
 };
 use temporalio_client::errors::{
     WorkflowGetResultError, WorkflowInteractionError, WorkflowQueryError, WorkflowStartError,
@@ -46,9 +49,19 @@ const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 /// build keeps no run between tasks, so no task waits on a sticky queue of its own.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// A working value: how long `allocate` waits in all for its change's end, and `allocation` for a
+/// worker's read-out.
+const ALLOCATION_TIMEOUT: Duration = Duration::from_secs(15);
+/// The line of an allocation that ended: its run closed, and while the engine keeps that run no
+/// change starts the allocation again.
+const ENDED: &str = "the allocation of this namespace has ended";
 /// `RESULT_BYTES` limits the size of an existing result that `request` reads to report an
 /// earlier outcome; of a larger entry it reads one byte more and gives the plain refusal.
 const RESULT_BYTES: u64 = 64 * 1024;
+/// A working value: how long a command waits, behind its end, for the runtime's threads to end.
+/// Threads with no work end within it; one held by a hung host lookup is left to the process's
+/// exit.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
 
 const USAGE: &str = "usage:
   factory-runtime worker --apply <command> --verify <command> [--holders <file>]
@@ -58,6 +71,8 @@ const USAGE: &str = "usage:
   factory-runtime record --request <id> --out <file>
   factory-runtime export --request <id> --to <dir>
   factory-runtime next --from <dir> [--at <time>]
+  factory-runtime allocate --file <f> --expect <n>
+  factory-runtime allocation --out <file>
   factory-runtime --help
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
 server holds the namespace already, since no command creates one. The two options of worker
@@ -67,7 +82,10 @@ of it holds a blank: name a script by a path free of blanks. The update counts u
 the applier and up to 3 of the verifier under an authority version, each run one attempt with a
 heartbeat each second and a heartbeat timeout of 3 seconds, each run for up to 60 seconds; the
 worker kills the process group of a run that reaches its 60 seconds and of a run whose command
-ends, and waits for the command's own process alone, SIGCHLD ignored or not. Behind an
+ends, and waits for the command's own process alone, SIGCHLD ignored or not. Behind a run
+that failed, the next of its kind starts 1 second later, and 2 seconds behind the second such
+failure; a read that states no finding counts as failed, so an update over a target that shows a
+change up to about 3 seconds late completes on a later read. Behind an
 application that failed or whose end the update did not see, the verifier reads the target once
 any install that is due has run and ahead of any further application, which runs only behind a
 read that found the change absent, and not at all behind an application of unknown end that no
@@ -100,9 +118,15 @@ and waits up to 15 seconds for one and then up to 15 for the engine's word of th
 ends at 1 where the engine ended the update with no reply, and at 3 where no record or no such
 word came.
 export: writes the checkpoint directory --to names, which must not stand, at a safe pause of
-the update, and refuses outside one.
+the update, and refuses outside one, as while the update waits for its next run behind one that
+failed.
 next: reads the checkpoint directory --from names with no server and prints the next safe
-action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.";
+action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.
+allocate: sends the limits' file <f> as a change of the namespace's allocation that expects its
+version <n>, and ends at 0 where the allocation stands at n+1 with the file's limits, at 3
+where it still stands at n or no value came in 15 seconds, and at 1 where it stands at another
+version, at n+1 with other limits, or has ended.
+allocation: writes the allocation's read-out, and waits up to 15 seconds for one.";
 
 fn main() -> ExitCode {
     let Some(args) = std::env::args_os()
@@ -127,9 +151,21 @@ fn main() -> ExitCode {
     }
 }
 
-/// Runs every command but `next` on the runtime, with the call for help and the usage's refusal.
-#[tokio::main]
-async fn serve(args: &[&str]) -> Result<ExitCode, String> {
+/// Runs every command but `next` on a runtime that it ends waiting no longer than
+/// `SHUTDOWN_TIMEOUT` for its blocking threads, so a host lookup that hangs keeps no command alive
+/// past the end it has printed, and the threads that end at once have ended ahead of the process.
+fn serve(args: &[&str]) -> Result<ExitCode, String> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("build the runtime");
+    let ran = runtime.block_on(commands(args));
+    runtime.shutdown_timeout(SHUTDOWN_TIMEOUT);
+    ran
+}
+
+/// Runs one command on the runtime, with the call for help and the usage's refusal.
+async fn commands(args: &[&str]) -> Result<ExitCode, String> {
     let version = |n: &str| n.parse::<u64>().ok();
     match (args, args.last().and_then(|n| version(n))) {
         (["--help" | "-h" | "help"], _) => {
@@ -161,6 +197,10 @@ async fn serve(args: &[&str]) -> Result<ExitCode, String> {
         }
         (["record", "--request", id, "--out", out], _) => record(id, Path::new(out)).await,
         (["export", "--request", id, "--to", to], _) => export(id, Path::new(to)).await,
+        (["allocate", "--file", file, "--expect", _], Some(n)) => {
+            allocate(Path::new(file), n).await
+        }
+        (["allocation", "--out", out], _) => allocation(Path::new(out)).await,
         (other, _) => Ok(refuse_usage(&usage_fault(other))),
     }
 }
@@ -198,9 +238,11 @@ fn usage_fault(args: &[&str]) -> String {
         ["record", ..] => "record takes --request <id> --out <file>".to_owned(),
         ["export", ..] => "export takes --request <id> --to <dir>".to_owned(),
         ["next", ..] => "next takes --from <dir> [--at <time>]".to_owned(),
+        ["allocate", ..] => "allocate takes --file <f> --expect <n>".to_owned(),
+        ["allocation", ..] => "allocation takes --out <file>".to_owned(),
         [other, ..] => format!(
-            "`{}` is none of the commands worker, request, answer, transfer, record, export \
-             and next",
+            "`{}` is none of the commands worker, request, answer, transfer, record, export, \
+             next, allocate and allocation",
             other.escape_debug()
         ),
     }
@@ -257,6 +299,8 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let options = WorkerOptions::new(TASK_QUEUE)
         .register_workflow::<DashboardUpdate>()
         .map_err(|e| format!("the workflow did not register: {e}"))?
+        .register_workflow::<Allocation>()
+        .map_err(|e| format!("the allocation did not register: {e}"))?
         .register_activities(Activities::new(apply, verify, holders))
         // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
         .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
@@ -856,6 +900,7 @@ fn reasons(request: &Request, stage: Stage) -> String {
 /// it, the result's `answered_by` names whose answer counted, and the line this prints on its
 /// standard output says so.
 async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode, String> {
+    check_id("id", id).map_err(|e| format!("--request: {e}"))?;
     let (target, client) = connect().await?;
     workflow::answer(&client, id, name.to_owned(), authority)
         .await
@@ -893,6 +938,7 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
 /// call back, none came in `TRANSFER_TIMEOUT`, or another error. Status 0 says nothing of the
 /// target.
 async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
+    check_id("id", id).map_err(|e| format!("--request: {e}"))?;
     let target = Target::from_env().map_err(|e| e.to_string())?;
     let input = Transfer {
         to: to.to_owned(),
@@ -1209,6 +1255,7 @@ fn came(answer: Option<Result<String, WorkflowQueryError>>) -> Result<String, Un
 /// reply lays once, it ends at status 1 ahead of any staging.
 /// So it does where `Request::in_trees` places `out` in the runtime's trees, or cannot tell.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
+    check_id("id", id).map_err(|e| format!("--request: {e}"))?;
     let name = if out.as_os_str() == "-" {
         None
     } else {
@@ -1363,6 +1410,100 @@ fn no_record(
     }
 }
 
+/// Sends the limits' file `file` as a change of the namespace's allocation that expects the
+/// version `expect`, then reads the record once by the read-out's query, all inside
+/// `ALLOCATION_TIMEOUT`, and ends as [`judged`] says. It reads the file by the limits' reader
+/// ahead of any call and ends at status 1 with the reader's words where the reader refuses it,
+/// and at 1 where the server's variables do not name a server; a failed connection is no outcome.
+async fn allocate(file: &Path, expect: u64) -> Result<ExitCode, String> {
+    let (path, text) = read_text(file).map_err(|e| located(file, e))?;
+    let limits = Limits::parse(&path, &text).map_err(|e| located(file, e))?;
+    let target = Target::from_env().map_err(|e| e.to_string())?;
+    let change = Change { path, text, expect };
+    let read = async {
+        let client = match target.connect().await {
+            Err(Connect(..)) => return Ok::<_, String>(None),
+            connected => connected.map_err(|e| e.to_string())?,
+        };
+        let Some(()) = workflow::send_change(&client, &change).await else {
+            return Ok(None);
+        };
+        Ok(Some(workflow::read_allocation(&client).await))
+    };
+    let read = tokio::time::timeout(ALLOCATION_TIMEOUT, read).await;
+    match judged(read.unwrap_or(Ok(None))?, &limits, expect) {
+        Ok(version) => {
+            say(io::stdout(), &format!("allocation: version {version}"));
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(Some(refused)) => Err(refused),
+        Err(None) => {
+            say(
+                io::stderr(),
+                &format!(
+                    "factory-runtime: no outcome in {ALLOCATION_TIMEOUT:?}; \
+                     the same command again or allocation settles it"
+                ),
+            );
+            Ok(ExitCode::from(3))
+        }
+    }
+}
+
+/// How a change that expects the version `expect` of the limits `limits` ends, by what the read
+/// behind it found, none where no value came: with the version it set where the record stands at
+/// `expect` + 1 with those limits, whichever caller set them, so the same command again returns
+/// it; with no outcome, `Err(None)`, where it still stands at `expect` or no value was read; and
+/// else refused, with the line that says where the allocation stands, no allocation read as
+/// version 0, or that it has ended.
+fn judged(
+    read: Option<workflow::Standing>,
+    limits: &Limits,
+    expect: u64,
+) -> Result<u64, Option<String>> {
+    let version = match read {
+        Some(workflow::Standing::Read(text)) => match read_back(&text, limits) {
+            Some((version, true)) if Some(version) == expect.checked_add(1) => return Ok(version),
+            stood => stood.map(|(version, _)| version),
+        },
+        Some(workflow::Standing::Absent) => Some(0),
+        Some(workflow::Standing::Ended) => return Err(Some(ENDED.to_owned())),
+        Some(workflow::Standing::Unknown) | None => None,
+    };
+    match version {
+        Some(version) if version != expect => Err(Some(format!(
+            "expected version {expect}, the allocation stands at version {version}"
+        ))),
+        _ => Err(None),
+    }
+}
+
+/// Writes the read-out of the namespace's allocation at `out`, as `record` writes a duty's, and
+/// ends at 0 once the file stands; the read-out names no request file, so a new file is its
+/// owner's alone. Where no allocation stands, where it has ended, where the engine gives no
+/// read-out and where no worker answers within `ALLOCATION_TIMEOUT`, it ends at status 1 with one
+/// line of its own and writes nothing. It connects without [`hold_namespace`], as `allocate` does,
+/// so no line names the namespace: one that the server does not hold has no allocation.
+async fn allocation(out: &Path) -> Result<ExitCode, String> {
+    let name = out.file_name().ok_or("the --out path names no file")?;
+    let target = Target::from_env().map_err(|e| e.to_string())?;
+    let client = target.connect().await.map_err(|e| e.to_string())?;
+    let read = tokio::time::timeout(ALLOCATION_TIMEOUT, workflow::read_allocation(&client));
+    match read.await {
+        Ok(workflow::Standing::Read(text)) => {
+            replace(out, name, Path::new(""), &text).map(|()| ExitCode::SUCCESS)
+        }
+        Ok(workflow::Standing::Absent) => Err("no allocation stands".to_owned()),
+        Ok(workflow::Standing::Ended) => Err(ENDED.to_owned()),
+        Ok(workflow::Standing::Unknown) => {
+            Err("the engine gave no read-out of the allocation".to_owned())
+        }
+        Err(_) => Err(format!(
+            "no worker gave the allocation in {ALLOCATION_TIMEOUT:?}"
+        )),
+    }
+}
+
 /// The record of the request `id` as one query of its workflow returns it, inside
 /// `RECORD_TIMEOUT`; `record` and `export` take it by this function alone. It is `None` where no
 /// answer came in that time.
@@ -1426,8 +1567,10 @@ const TRIES: usize = 3;
 /// Where a file stands at `out`, or a link to one, the new file is created owner-only and given
 /// that file's access bits ahead of the write, by [`carry`], and a link is itself replaced; where
 /// nothing stands there, it is created at the file mode that [`modes`] gives for the request file
-/// and the text that the record `text` names. An entry that is no regular file, such as a
-/// directory or a socket, is refused. No staging name is the final name of `result`.
+/// and the text that the record `text` names, which is 600 less the umask's bits for a text that
+/// names none, as an allocation's read-out. An entry that is no regular file, such as a
+/// directory or a socket, is refused. No staging name is the final name of `result`, and an
+/// empty `result` names none.
 fn replace(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<(), String> {
     for _ in 0..TRIES {
         if publish(out, name, result, text)? {
@@ -2591,6 +2734,56 @@ mod tests {
         for writes in [false, true] {
             let failed = announce(Closed(writes), "request a: checkpoint d", Path::new("/x/d"));
             assert_eq!(failed, Err(line.to_owned()));
+        }
+    }
+
+    /// How `allocate` ends on each read, for a file of an empty list of limits under
+    /// `/factory/leads`, against read-outs written by hand: at version 2 with those limits, a
+    /// change that expects 1 set it, one that expects 2 has no outcome and one that expects 0 is
+    /// refused; at version 2 with another directory, the change that expects 1 is refused; no
+    /// allocation reads as version 0, so a change that expects 0 has no outcome and one that
+    /// expects 3 is refused; an ended allocation refuses with its line; no value, an unknown read
+    /// and a text that is no read-out have no outcome. Rejects an end at 0 that leaves out the
+    /// limits or the version, no allocation read as no outcome, and an ended one read as version 0.
+    #[test]
+    fn allocate_ends_by_the_version_and_the_limits_it_reads() {
+        let text = r#"{"version": 0, "instructions": "leads", "limits": []}"#;
+        let limits = Limits::parse("/factory/limits.json", text).unwrap();
+        let at = |instructions: &str| {
+            let text = format!(
+                "{{\"version\": 0, \"allocation_version\": 2, \"requested\": \
+                 {{\"instructions\": \"{instructions}\"}}}}\n"
+            );
+            Some(workflow::Standing::Read(text))
+        };
+        let refused = |expect, version| {
+            let line =
+                format!("expected version {expect}, the allocation stands at version {version}");
+            Err(Some(line))
+        };
+        let rows = [
+            (at("/factory/leads"), 1, Ok(2)),
+            (at("/factory/leads"), 2, Err(None)),
+            (at("/factory/leads"), 0, refused(0, 2)),
+            (at("/factory/other"), 1, refused(1, 2)),
+            (Some(workflow::Standing::Absent), 0, Err(None)),
+            (Some(workflow::Standing::Absent), 3, refused(3, 0)),
+            (
+                Some(workflow::Standing::Ended),
+                0,
+                Err(Some(ENDED.to_owned())),
+            ),
+            (None, 1, Err(None)),
+            (Some(workflow::Standing::Unknown), 1, Err(None)),
+            (
+                Some(workflow::Standing::Read("no read-out".to_owned())),
+                1,
+                Err(None),
+            ),
+        ];
+        for (read, expect, ended) in rows {
+            let row = format!("{read:?} expecting {expect}");
+            assert_eq!(judged(read, &limits, expect), ended, "{row}");
         }
     }
 }
