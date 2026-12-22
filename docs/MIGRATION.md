@@ -649,7 +649,7 @@ version and time of last writing do not show that, since each cause writes the s
 can set the time. An operator who has judged each named file foreign by such a record moves it out
 of both trees, keeps it with its printed line and a note of both paths, and resumes again. A wrong
 move takes away the one sign that this check reads. Where the target stores the very version that
-the resume then raises, it admits the install as equal, and the duty goes back to the holder that
+the resume then raises, it admits the install as equal, and the duty can go back to the holder that
 the raise removed; where it stores a higher one, it refuses the install. Else, and where a file's
 origin cannot be shown, the set counts as stale: move nothing and export again, which works only
 while the installation that wrote the set still answers (the case above resumes behind the files
