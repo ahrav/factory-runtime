@@ -1,7 +1,8 @@
 //! The ends of `record` and `transfer` over an update that the engine ended, one that ended by
-//! its reply and an id that the namespace never held (issue 153, unit (a)). Every status and
-//! every line is written here by hand from the ticket's table and its sentences; the engine's
-//! close time is the one the case's own client reads from the engine.
+//! its reply and an id that the namespace never held (issue 153, unit (a)), and a transfer's
+//! outcomes: replayed, refused by value at a version, and sent again under its further id (unit
+//! (b)). Every status and every line is written here by hand from the ticket's table and its
+//! sentences; the engine's close time is the one the case's own client reads from the engine.
 
 use super::record::read_out;
 use super::*;
@@ -323,7 +324,7 @@ async fn the_same_transfer_twice_is_replayed_taken_and_refused() {
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_refusal_ahead_of_its_version_is_sent_again_once_under_its_further_id() {
-    let id = "transfer-ahead";
+    let id = "transfer-again";
     let mut case = Case::new(Some(&request(id, 60, 120)), None).await;
     let (_, deadline) = case.deadlines();
     let (_request, started, _) = case.request();
@@ -400,4 +401,53 @@ async fn a_refusal_ahead_of_its_version_is_sent_again_once_under_its_further_id(
     );
     let ids = ["transfer-2-kai", "transfer-1-bob", "transfer-again-2-kai"].map(String::from);
     assert_eq!(taken_ids(&case, id).await, ids);
+}
+
+/// The failing case of a refusal that stays, brought in as an outside seat wrote it at commit
+/// 76653cb7e7224355882a0caf5fe875ec0de555ce, its words unchanged; the case above carries it on.
+/// A transfer to `kai` that expects version 2 is sent while version 1 stands, ahead of the
+/// duty's deadline, and is refused; a transfer to `bob` that expects version 1 is taken, so
+/// version 2 stands with `bob`. The first command again then expects the standing version and
+/// names another than its holder, which by the README's sentence on `transfer` ("hands the duty
+/// to `--to` where it stands at the version `--expect` names") is taken: version 3 with `kai`.
+/// Rejects a refusal that stays its update id's outcome once another transfer, and not the
+/// handoff alone, has made the expected version stand, with a line that names a version the
+/// record no longer stands at.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_transfer_refused_ahead_of_its_version_is_taken_once_a_transfer_made_it_stand() {
+    use super::transfer::{owned, versions};
+
+    let id = "transfer-ahead";
+    let case = Case::new(Some(&request(id, 30, 60)), None).await;
+    let (duty, deadline) = case.deadlines();
+    let (_request, started, _) = case.request();
+    let until = started + deadline;
+    case.instruction(id, "ada", until).await;
+
+    let early = case.transfer(id, "kai", 2).wait(until).await;
+    assert_eq!(early.code(), Some(1), "the transfer ahead of its version");
+    let moved = case.transfer(id, "bob", 1).wait(until).await;
+    assert!(moved.success(), "the transfer to bob ended with {moved}");
+    let again = case.transfer(id, "kai", 2).wait(until).await;
+    assert!(
+        started.elapsed() < duty,
+        "the transfers went out behind the duty's deadline"
+    );
+
+    let said = fs::read_to_string(case.path("transfer-kai.log")).expect("read the log");
+    let out = read_out(&case, id, |_| true, until).await;
+    assert!(
+        again.success(),
+        "the transfer to kai that expects the standing version ended with {again}, and the \
+         command said, at its two runs:\n{said}while the record stands at version {} with {}",
+        out["authority_version"],
+        out["holder"]
+    );
+    let moved = [
+        (1, "ada", "accepted"),
+        (2, "bob", "transfer"),
+        (3, "kai", "transfer"),
+    ];
+    assert_eq!(versions(&out), owned(&moved));
 }
