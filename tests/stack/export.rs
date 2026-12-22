@@ -141,17 +141,20 @@ async fn an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an
     assert!(status.success(), "export ended with {status}: {printed}");
     assert_eq!(printed, format!("request {id}: checkpoint line\\nfeed\n"));
     // At the path of the result, which does not stand yet: refused, with nothing laid there, and
-    // the duty's reply writes its result there below.
+    // the duty's reply writes its result there below. The logs' name leaves out the result's.
     let before = names(&case);
-    let (status, printed) = export(&case, id, "result.json", started + duty).await;
-    assert_eq!(status.code(), Some(1), "{printed}");
+    let args = ["export", "--request", id, "--to", "result.json"];
+    let mut refused = case.start("export-needed", &args);
+    let status = refused.wait(started + duty).await;
+    assert_eq!(status.code(), Some(1));
+    let printed = fs::read_to_string(case.path("export-needed.log")).expect("read the log");
     let line = format!(
         "/result.json: it is the result of request {id}; no set was written; choose another \
          directory\n"
     );
     assert!(printed.ends_with(&line), "{printed}");
     assert_eq!(printed.lines().count(), 1, "{printed}");
-    nothing_new(&case, &before, "result.json");
+    nothing_new(&case, &before, "needed");
     let (_, bytes) = case.record(id, "at-awaited.json", started + duty).await;
     let (written, awaited) = exported(&case, "awaited", std::slice::from_ref(&file));
     assert_eq!(
