@@ -60,11 +60,11 @@ lateness that the request states and the runtime waits out ahead of a read that 
 ## 2026-12-22: A record that holds a retry or waits for one reads in by the wait's due moment
 
 **Decision:** the read-in of a record (the entry "A checkpoint is a directory read with no
-engine, and its digest is SHA-256 by `aws-lc-rs`") holds a retry to the wait: an install, an
-application or a read behind a failed one of its kind that its version counts stands in the
-first task at or behind its due moment, 1 second behind the first such end and 2 seconds behind
-the second, so that no entry of a later millisecond than the due moment's stands ahead of its
-start; behind any other end an entry stands at that end, as before. A stage that runs keeps an
+engine, and its digest is SHA-256 by `aws-lc-rs`") holds a retry to the wait: an entry opens at
+the later of two moments, the end of the entry before it and, behind a failed one of its kind
+that its version counts, the first task at or behind its due moment, 1 second behind the first
+such end and 2 seconds behind the second, so that an application whose read of absent ends
+behind its due moment opens in the task that read that end. A stage that runs keeps an
 entry open or waits for its next attempt, by the writer's own test. The due moment of the
 attempt's timer reads in to the millisecond, as each moment does.
 
