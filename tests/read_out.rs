@@ -16,8 +16,11 @@
 //! fixed word a table names stands in one read-out at least. Rejects a fixture edited by hand, a
 //! field added to the read-out and left out of the document, a table that names a field or a word
 //! the read-out does not write, a field left out, written as `null` or as an empty list, and
-//! fields in another order. The courses beside the fixtures hold the part's sentences on an end's
-//! cause, an open reply, spent installs, the instructions and a read behind a due moment.
+//! fields in another order. Each `Word` table holds its field's words, the kinds of `open` stand
+//! in the order of its `Kind` table, and the request's fields are its row's, in the row's order.
+//! The courses beside the fixtures exercise part 11's rules for an end's cause, an open reply,
+//! spent installs, the instructions, a read behind a due moment and a read behind an application
+//! of unknown end.
 //!
 //! Group 2, the times: the formatter against instants worked by hand, leap days, a century that
 //! is no leap year, the first and the last day of each month, the last millisecond of a year and
@@ -317,6 +320,28 @@ fn failed() -> Record {
     run(accept(TEXT), &[(unlaid(REFUSED), 1000)])
 }
 
+/// The open application of [`held`] ends `unknown` at 3 s, and the read at 4 s finds the change
+/// present.
+fn unreported() -> Record {
+    let present = Reading {
+        evidence: evidence("verify", 1),
+        revision: None,
+        found: Some("present".to_owned()),
+    };
+    let ended = Acted::Unknown("it missed its heartbeat".to_owned());
+    let course = [
+        (Event::Applied { number: 1, ended }, 3000),
+        (
+            Event::Verified {
+                number: 2,
+                ended: Read::Passed(present),
+            },
+            4000,
+        ),
+    ];
+    run(held(), &course)
+}
+
 /// The read-out of `record` as a JSON value.
 fn value(record: &Record) -> Value {
     serde_json::from_str(&record.read_out()).expect("a read-out is JSON")
@@ -358,9 +383,9 @@ fn each_fixture_is_the_read_out_of_its_course_byte_for_byte() {
     assert!(record::request_of("{}").is_err() && record::request_of(&other).is_err());
 }
 
-/// A table of the contract's document: for each field in the table's order, its name and the
-/// words of its last column, each between backquotes.
-type Table = Vec<(String, BTreeSet<String>)>;
+/// Names with backquoted words, as [`part_tables`] reads them: a `Field` or a `Kind` row with
+/// its words, or a whole `Word` table under its heading's list. Both keep the document's order.
+type Table = Vec<(String, Vec<String>)>;
 
 /// The words between backquotes in `text`.
 fn quoted(text: &str) -> Vec<String> {
@@ -371,16 +396,17 @@ fn quoted(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The tables of the part of the contract's document whose heading begins `## <number>. `: those
-/// whose first column is headed `Field`, by the list a heading `### ` names between backquotes,
-/// the object's under the empty name; and those headed `Kind`, as one table of each kind with the
-/// fields its second column names.
-fn part_tables(number: u8) -> (BTreeMap<String, Table>, BTreeMap<String, BTreeSet<String>>) {
+/// [`part_tables`] reads tables from the contract section whose heading begins `## <number>. `.
+/// The first map holds each `Field` table by the list that its `### ` heading names between
+/// backquotes, with the empty string as the key of the top-level object's table. The second
+/// holds the rows of the `Kind` table, each kind with the fields its second column names. The
+/// third holds each `Word` table, its heading's list with the words of its first column.
+fn part_tables(number: u8) -> (BTreeMap<String, Table>, Table, Table) {
     let document = fs::read_to_string(CONTRACT).expect("the contract's document reads");
     let heading = format!("\n## {number}. ");
     let (_, part) = document.split_once(&heading).expect("the part stands");
     let part = part.split("\n## ").next().unwrap_or_default();
-    let (mut fields, mut kinds) = (BTreeMap::<_, Table>::new(), BTreeMap::new());
+    let (mut fields, mut kinds, mut words) = (BTreeMap::<_, Table>::new(), Vec::new(), Vec::new());
     let (mut list, mut header) = (String::new(), "");
     for line in part.lines() {
         let cells: Vec<&str> = line.trim_matches('|').split(" | ").map(str::trim).collect();
@@ -390,22 +416,26 @@ fn part_tables(number: u8) -> (BTreeMap<String, Table>, BTreeMap<String, BTreeSe
             header = "";
         } else if header.is_empty() {
             header = cells[0];
+            if header == "Word" {
+                words.push((list.clone(), Vec::new()));
+            }
         } else if let Some(name) = quoted(cells[0])
             .first()
             .filter(|_| cells[0].starts_with('`'))
         {
-            let words = quoted(cells.last().unwrap()).into_iter().collect();
+            let values = quoted(cells.last().unwrap());
             match header {
                 "Field" => fields
                     .entry(list.clone())
                     .or_default()
-                    .push((name.clone(), words)),
-                "Kind" => drop(kinds.insert(name.clone(), quoted(cells[1]).into_iter().collect())),
+                    .push((name.clone(), values)),
+                "Kind" => kinds.push((name.clone(), quoted(cells[1]))),
+                "Word" => words.last_mut().unwrap().1.push(name.clone()),
                 _ => {}
             }
         }
     }
-    (fields, kinds)
+    (fields, kinds, words)
 }
 
 /// The fields of fixed words, by list, the object's under the empty name.
@@ -422,9 +452,22 @@ const WORDS: [(&str, &str); 10] = [
     ("open", "deadline"),
 ];
 
+/// `WORD_TABLES` pairs each `Word` table with its `(list, field)` entry from [`WORDS`] in
+/// document order.
+const WORD_TABLES: [(&str, &str); 7] = [
+    ("", "state"),
+    ("versions", "cause"),
+    ("instructions", "outcome"),
+    ("answers", "verdict"),
+    ("actions", "kind"),
+    ("actions", "outcome"),
+    ("actions", "found"),
+];
+
 /// The fields of each object of the read-out `text`, in the order the text holds them, by its
-/// list, the object's under the empty name: the written form puts the object's own fields two
-/// spaces in and each entry of a list, which opens with a brace four spaces in, six.
+/// list, with the empty string for the top-level object. The read-out indents the top-level
+/// fields by two spaces and the fields inside `request` or `result` by four. Each list entry
+/// opens with a brace at four spaces, and its fields start at six.
 fn orders(text: &str) -> Vec<(String, Vec<String>)> {
     let mut objects = vec![(String::new(), Vec::new())];
     for line in text.lines() {
@@ -434,32 +477,45 @@ fn orders(text: &str) -> Vec<(String, Vec<String>)> {
             .strip_prefix('"')
             .and_then(|rest| rest.split_once("\":"));
         match (indent, key) {
-            (2, Some((key, _))) => objects[0].1.push(key.to_owned()),
+            (2, Some((key, rest))) => {
+                objects[0].1.push(key.to_owned());
+                if rest.trim() == "{" {
+                    objects.push((key.to_owned(), Vec::new()));
+                }
+            }
             (4, None) if line.trim() == "{" => {
                 let list = objects[0].1.last().cloned().unwrap_or_default();
                 objects.push((list, Vec::new()));
             }
-            (6, Some((key, _))) => objects.last_mut().unwrap().1.push(key.to_owned()),
+            (4 | 6, Some((key, _))) => objects.last_mut().unwrap().1.push(key.to_owned()),
             _ => {}
         }
     }
     objects
 }
 
-/// What the read-out `text` holds that its tables lack, each in one line, and each list's field
-/// and each fixed word it holds, added to `held`: each object's fields stand in its table in the
-/// table's order, each fixed word in its field's row, the request's two fields in its row, each
-/// open entry's fields as its kind's row names them, and the result's fields in part 3's table.
+/// `unlisted` returns one string per table violation in `text`, and records each list's fields
+/// and their fixed words in `held`. Each object's fields stand in its table in the table's
+/// order, and each fixed word in its field's row. The `request` fields match the `request` row
+/// exactly, including order. Each open entry holds the fields its kind's row names, and the
+/// entries follow the `Kind` table's order. The `deadline` row orders the `request` timer before
+/// the `duty` timer. The result's fields stand in part 3's table.
 fn unlisted(
     text: &str,
     tables: &BTreeMap<String, Table>,
-    kinds: &BTreeMap<String, BTreeSet<String>>,
+    kinds: &Table,
     held: &mut BTreeSet<(String, String, String)>,
 ) -> Vec<String> {
     let out: &Value = &serde_json::from_str(text).expect("a read-out is JSON");
     let mut faults = Vec::new();
-    for (list, fields) in orders(text) {
-        let table = tables.get(&list).map(Vec::as_slice).unwrap_or_default();
+    let row = |list: &str, name: &str| {
+        let table = tables.get(list).map(Vec::as_slice).unwrap_or_default();
+        let found = table.iter().find(|(field, _)| field == name);
+        found.map(|(_, words)| words.clone()).unwrap_or_default()
+    };
+    let written = orders(text);
+    for (list, fields) in &written {
+        let table = tables.get(list).map(Vec::as_slice).unwrap_or_default();
         let place = |field: &String| table.iter().position(|(name, _)| name == field);
         let places: Vec<_> = fields.iter().filter_map(place).collect();
         if places.windows(2).any(|pair| pair[0] >= pair[1]) {
@@ -467,6 +523,34 @@ fn unlisted(
                 "{list}: fields {fields:?} out of the table's order"
             ));
         }
+    }
+    let request = written.iter().find(|(list, _)| list == "request");
+    if request.map(|(_, fields)| fields) != Some(&row("", "request")) {
+        faults.push(format!(
+            "request: {request:?}, and its row is {:?}",
+            row("", "request")
+        ));
+    }
+    let deadlines = row("open", "deadline");
+    let rank = |entry: &Value| {
+        let kind = kinds
+            .iter()
+            .position(|(kind, _)| entry["kind"] == kind.as_str());
+        let deadline = deadlines
+            .iter()
+            .position(|d| entry["deadline"] == d.as_str());
+        (kind, deadline)
+    };
+    let open = out["open"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let ranks: Vec<_> = open.iter().map(rank).collect();
+    if ranks.windows(2).any(|pair| pair[0] >= pair[1]) {
+        faults.push(format!(
+            "open: {:?} out of the `Kind` table's order",
+            open_kinds(out)
+        ));
     }
     let mut objects = vec![("", out)];
     for list in ["versions", "instructions", "answers", "actions", "open"] {
@@ -492,41 +576,28 @@ fn unlisted(
             }
         }
         if list == "open" {
-            let named = kinds.get(object["kind"].as_str().unwrap_or_default());
+            let kind = kinds
+                .iter()
+                .find(|(kind, _)| object["kind"] == kind.as_str());
+            let named = kind.map(|(_, fields)| fields.iter().cloned().collect());
             let fields: BTreeSet<String> = object.as_object().unwrap().keys().cloned().collect();
             let carried: BTreeSet<String> = fields.into_iter().filter(|f| f != "kind").collect();
-            if named != Some(&carried) {
+            if named != Some(carried.clone()) {
                 faults.push(format!("open {}: its fields {carried:?}", object["kind"]));
             }
         }
     }
-    let row = |list: &str, name: &str| {
-        let table = tables.get(list).map(Vec::as_slice).unwrap_or_default();
-        let found = table.iter().find(|(field, _)| field == name);
-        found.map(|(_, words)| words.clone()).unwrap_or_default()
-    };
     let result = part_tables(3).0.remove("").unwrap_or_default();
-    let nested = [
-        ("request", row("", "request")),
-        (
-            "result",
-            result.into_iter().map(|(field, _)| field).collect(),
-        ),
-    ];
-    for (field, names) in nested {
-        let fields = out[field]
-            .as_object()
-            .into_iter()
-            .flat_map(|object| object.keys());
-        for name in fields.filter(|name| !names.contains(*name)) {
-            faults.push(format!("{field}.{name}: in no table"));
-        }
+    let result: Vec<String> = result.into_iter().map(|(field, _)| field).collect();
+    let fields = out["result"].as_object().into_iter().flat_map(|o| o.keys());
+    for name in fields.filter(|name| !result.contains(*name)) {
+        faults.push(format!("result.{name}: in no table"));
     }
     faults
 }
 
 /// The courses beside the fixtures, each named by what it reaches that the five do not.
-fn courses() -> [(&'static str, Record); 10] {
+fn courses() -> [(&'static str, Record); 11] {
     [
         ("an awaited answer with its laying", accept(TEXT)),
         ("an open reply", replying()),
@@ -538,12 +609,13 @@ fn courses() -> [(&'static str, Record); 10] {
         ("a resolution that found no holder", unresolved()),
         ("a laying that the engine ended at its bound", overtaken()),
         ("a laying that failed for good", failed()),
+        ("a read behind an application of unknown end", unreported()),
     ]
 }
 
 #[test]
 fn each_name_and_word_of_a_read_out_stands_in_its_table() {
-    let (tables, kinds) = part_tables(11);
+    let (tables, kinds, words) = part_tables(11);
     let mut held = BTreeSet::new();
     for (name, record) in fixtures().into_iter().chain(courses()) {
         let faults = unlisted(&record.read_out(), &tables, &kinds, &mut held);
@@ -573,6 +645,20 @@ fn each_name_and_word_of_a_read_out_stands_in_its_table() {
         kinds.len() == 8,
         "a row for each kind of open entry: {kinds:?}"
     );
+    let lists: Vec<&str> = words.iter().map(|(list, _)| list.as_str()).collect();
+    assert_eq!(
+        lists,
+        WORD_TABLES.map(|(list, _)| list),
+        "the `Word` tables"
+    );
+    for ((list, field), (_, table)) in WORD_TABLES.iter().zip(&words) {
+        let row = tables[*list]
+            .iter()
+            .find(|(name, _)| name == field)
+            .unwrap();
+        let row: BTreeSet<_> = row.1.iter().collect();
+        assert_eq!(table.iter().collect::<BTreeSet<_>>(), row, "{list}.{field}");
+    }
 }
 
 /// The kinds that the read-out's `open` names, in its order.
@@ -684,6 +770,14 @@ fn the_courses_hold_the_sentences_of_the_part() {
         (2, 1, 1)
     );
     assert_eq!(value(&handed_on())["holder"], "lin");
+
+    let unreported = value(&unreported());
+    let apply = &unreported["actions"][0];
+    assert_eq!(
+        (&apply["outcome"], &apply["found"]),
+        (&"unknown".into(), &"present".into())
+    );
+    assert!(apply.get("reason").is_some());
 }
 
 /// The entries of `instructions` of `record`, each as `(to, file, outcome, reason)`, a field it
