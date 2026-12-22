@@ -61,6 +61,20 @@ this run, as of a restated record or of a case's subject, stands outside that ta
 at a blank line or the section's end, and no other line of the section begins with `|`. A record
 of a run that failed is a true record, and a reader takes it as the kind's failure.
 
+A reader sums the counts of its own run from the run's log, the standard output and the standard
+error kept together, in the form of a row's cell, by:
+
+    awk 'BEGIN { s = 0 } /^check.sh: the ignored tests on/ { s = 1 }
+        /^check.sh: the outage.s case alone on the stack/ { s = 2 }
+        /test result:/ { p[s] += $4; f[s] += $6; i[s] += $8 }
+        END { printf "plain tests: %d passed, %d failed, %d ignored", p[0], f[0], i[0]
+            if (s) printf "; stack cases: %d passed, %d failed", p[1], f[1]
+            if (s == 2) printf "; the outage\047s case alone: %d passed, %d failed", p[2], f[2]
+            print "" }' <log>
+
+Its one line is the cell of a run that passed as the record's did, so `grep -c -F` of that line
+in the record ends at status 0 where the counts are the record's.
+
 ## The status
 
 A tag's tree states what was run at its commit and never what became of the release later. What
