@@ -16,9 +16,13 @@ A checkpoint is one directory that holds two entries, `record.json` and `manifes
 
 - `record.json`: the duty's record as `record` writes it, byte for byte, one JSON object of
   `version` 0 whose fields the README's section "The record" lists.
-- `files/`: a copy of the file of each entry of `instructions`, then of the evidence of each
-  entry of `actions` that states one, each path once, at the place where the record names it
-  first (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). The request's
+- `files/`: a copy of each file the record names, each path once, at the place where the record
+  names it first (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`): the
+  file of each entry of `instructions` that reads `laid`, then the evidence of each entry of
+  `actions` that states one; a `failed` entry's file has no copy: the record saw no file laid by
+  the task that listed the entry, and what stands at that path can be another's, nothing, or what
+  such a laying, left to run, wrote later
+  (`a_duty_behind_a_failed_laying_exports_with_no_copy_of_the_file_it_did_not_lay`). The request's
   file and the result's have no copy, since `record.json` holds the request's text and the
   result. A checkpoint whose record names no file needs no `files/`
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`), and what else
@@ -78,14 +82,25 @@ holds each entry to the others, and refuses a text by the field where one does n
   `an_install_and_its_return_are_held_to_the_versions_and_to_what_they_admit`).
 - `state`: `closing` stands exactly where the close's version stands and the duty is not
   `closed` (`each_kind_of_issue_30s_entries_reads_in_as_its_history_writes_it`).
-- `instructions`: each stands under a version that its name held at the instruction's moment,
+- `instructions`: each laying's entry stands under a version that its name held at the
+  instruction's moment,
   at or behind the step that took that version, and behind the return of its install where it is
   a later one, and at or ahead of the next one's, so a
   successor's instruction ahead of the transfer or the deadline that gave it the duty, or ahead
   of its install's return, is refused; and its `file` is the request's instruction for its name
   (`a_text_that_no_record_reads_out_as_is_refused`,
   `a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`,
-  `an_install_and_its_return_are_held_to_the_versions_and_to_what_they_admit`).
+  `an_install_and_its_return_are_held_to_the_versions_and_to_what_they_admit`). An entry with
+  neither `to` nor `file` is a resolution's: it reads `failed`, under version 1 of a request
+  with no pair whose read-out holds no `versions`. A `failed` entry holds a `reason` of at most
+  1,024 bytes, and a `laid` one holds none
+  (`a_failed_entry_reads_in_as_a_history_writes_it_and_each_other_form_is_refused`). The read-in
+  refuses a failed entry with no reason or with a longer one, a laid one with a reason, and a
+  resolution's beside a holder, under another version or as `laid`. It holds neither the count
+  of a laying's or a resolution's failed entries nor their place against what the record keeps
+  open: a resolution's failed entry twice on a closed record, or on a duty still unassigned with
+  its resolution open, a failed entry for the laying that `open` names, and one laying's failed
+  entry twice each read in, and no history writes them (no case shows these).
 - `answers`: each counted answer is in the name of a version that stood at its moment, behind
   the return of that version's install where it is a later one, naming that version or none
   where it is the first its name holds, and none behind the request's deadline; a later counted
@@ -178,7 +193,9 @@ holds each entry to the others, and refuses a text by the field where one does n
   deadline, since that version's task reads the deadline over the stage with no handoff
   (`a_text_that_no_record_reads_out_as_is_refused`,
   `a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`,
-  `a_counted_answer_excuses_a_missing_duty_timer_only_where_its_stage_ran_to_the_deadline`).
+  `a_counted_answer_excuses_a_missing_duty_timer_only_where_its_stage_ran_to_the_deadline`). The
+  `reason` of an open laying is of at most 1,024 bytes
+  (`a_failed_entry_reads_in_as_a_history_writes_it_and_each_other_form_is_refused`).
 
 The walk holds the comparison at every record the transitions reach, a duty that a transfer
 gave to another name among them (in `tests/transitions.rs`,
@@ -209,6 +226,15 @@ form, so it refuses the record with one line that names `actions`
 application's retry reads in where the read behind it ended at or behind the due moment
 (`a_read_and_an_application_behind_a_failed_one_stand_at_their_due_moments`). No
 released build wrote a checkpoint.
+
+A checkpoint written ahead of the `outcome` of an instruction's entry (issue 154), whose record
+holds an instruction, is not read in by a build with it. That build wrote each entry of
+`instructions` with `to`, `version`, `file` and `at` alone; the read-in takes no second form, so
+`next` refuses the record with one line that reads ``field `instructions`: missing field
+`outcome` `` and the place in the list
+(`a_checkpoint_whose_instruction_states_no_outcome_is_refused`), and `export` refuses in the same
+words a read-out that a worker of that build gives (no case shows the export). The way on is to
+export again once the command and the worker run this build. No released build wrote a checkpoint.
 
 A checkpoint directory is the one its caller names, trusted as [TRUST.md](TRUST.md) states.
 Its digests catch an accident, and no party that can write the directory; a checkpoint is not
