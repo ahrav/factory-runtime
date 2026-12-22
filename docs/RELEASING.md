@@ -47,6 +47,76 @@ the record, the absolute paths whose parts hold `home`, `Users`, `root` or `tmp`
 in the table, and that each other file of the directory is a record a row names; the author and
 the second party read each record for any other path of the run's host.
 
+## The status
+
+A tag's tree states what was run at its commit and never what became of the release later. What
+the project states of a release today stands on `main`, in `release/status.tsv`, and a reader
+reads it at `main` as a new fetch shows it, never in the tree it pinned. The table is
+tab-separated under a first line of its column names, a row a statement:
+
+- `version` and `commit`: the release's version, whose notes stand under `release/notes/`, and
+  the full id of the commit its tag names, 40 lower-case hex digits;
+- `subject`: `release`, or one of the five kinds of "The records", for that release's record of
+  the kind;
+- `state`: `current` or `withdrawn`;
+- `issues`: each as `issue <number>`, with a comma and a space between two: in a withdrawn row
+  the one issue that holds the reason, in a current row the issues that state a limit of the
+  release, or `-` where none does.
+
+A version has at most one row for a subject, and a release with no row reads as missing. A row of
+a kind stands only to withdraw that kind's record, beside its release's row, which stays as it
+is. A withdrawn row is never taken out and never made `current` again: what repairs a withdrawn
+release is a new release, and what repairs a withdrawn record is a new record in a new release.
+`cargo test --locked --test release` holds the form of the table that stands, and passes where
+none does, as at a tag's tree. That a withdrawn row stays is the maintainers' rule for their own
+acts, which no test holds.
+
+`current` says that the project has not withdrawn the release. It names no day until which that
+stands, and how old a release's evidence may be is the reader's to judge.
+
+**The withdrawal.** A change on `main` that does nothing else sets the release's row to
+`withdrawn`, or adds a kind's row, with the issue that holds the reason. The tag stays where it
+is, and the release's text on the review host names the issue.
+
+**A withdrawal's day.** The table types no day. The check prints the table's landing, the commit
+on `main`'s first-parent line that last changed the table, with its committer's date: a row that
+reads `withdrawn` was withdrawn no later than that. A later change of another row moves that
+landing; a row's own day stands in the table's history and in its issue.
+
+**A reader's check**, in a full clone of the repository behind a fetch:
+
+    sh release/status.sh [--ref <ref>] [--platform '<kernel> <arch>'] <version> <commit> [<kind>]...
+
+where `<version>` and `<commit>` are the reader's pin and each `<kind>` is a kind of evidence that
+its use rests on. It needs `sh`, `git`, `awk` and `sed`. It reads the clone's annotated tag and,
+at one view, the commit at `refs/remotes/origin/main` or at `--ref`, the table, the release's
+`records.tsv` and the records it names, and it reads no working tree and no clock. `--platform` is
+the reader's target in the two words that `uname -s` and `uname -m` print there, `Linux aarch64`
+or `Linux x86_64`, compared byte for byte with the `platform` of the row of each kind asked for;
+with no kind it is compared with nothing. The check prints, each instant as the committer's date
+in UTC with the committer:
+
+- `view:`, the commit it read, and `release:`, where the tag names the pinned commit;
+- `status:`, where the release's row reads `current`: the row's issues, where it has any, and the
+  table's landing;
+- a line for each kind asked for: its record's path and platform, and the window of the record's
+  run, no older than the commit its row names and no younger than the record's landing;
+- `fault: <word>: <what was read>` for each fault, where the word is `missing`, `withdrawn` or
+  `mismatched`;
+- `result:` last: `current` at status 0, or each fault's word once at status 1. At status 2 no
+  check ran, and one line on the standard error says why.
+
+The check grants no use and changes nothing, and nothing that builds the runtime runs it or reads
+the table. `cargo test --locked --test status_check` holds its status and its last line for each
+fault, on repositories that the test makes. A reader runs a copy of the script that it has read,
+since the copy at `main`'s head changes with a landing.
+
+**What the check does not decide:** whether a record is true, whether the clone is fresh, whether
+a committer's name and date are honest, and any use. A reader trusts the review host's refs and
+its own record of its pin, since nothing is signed by the project: the tag's object carries no
+signature, and a merge made on the review host carries that host's own signature and date, which
+is no word of the project.
+
 ## Two numbers
 
 - The package's version, in `Cargo.toml`, names a release: `<version>`, such as `0.1.0`, the tag
@@ -242,6 +312,13 @@ tag and no release.
    whatever remote the working directory holds, and `--verify-tag` makes nothing where the tag
    does not stand there.
 
+5. **The status.** The change on `main` that brings `docs/ADOPTION.md` to the new release's
+   records also adds the release's row to `release/status.tsv`, as "The status" has it: the
+   version, the commit the tag names, `release`, `current`, and the issues that state a limit of
+   the release or `-`. It also brings the issues of each other current row to what stands then.
+   The cut never adds a row, since its tree stands ahead of the tag that a row states; until the
+   row stands on `main`, a reader's check reads the release as missing.
+
 ## How a reader checks a release
 
 - The tag `v<version>` names the commit that the clean checkout's record, on the release's issue
@@ -278,5 +355,16 @@ tag and no release.
   not the release's commit. `docs/ADOPTION.md` gives each kind's record or says that none stands
   yet.
 
+- What the project states of the release today, which no tag's tree can hold: in a full clone
+  behind a fetch, `sh release/status.sh <version> <commit> [<kind>]...` ends at status 0 with the
+  result `current`, as "The status" has it. A reader that keeps the commit its last check printed
+  as `view:` tells an older view by a status above 0 of
+
+      git merge-base --is-ancestor <the last view's commit> <the view>
+
+- A reader reads the tag's copy of a release's notes, which do not change behind their tag. What
+  changed since stands in `release/status.tsv` on `main` and in the release's text on the review
+  host.
 - A tag is made once and never moved. A release that needs a change is a new release, with its
-  own number, notes and tag.
+  own number, notes and tag; the old release's row in `release/status.tsv` tells whether it is
+  withdrawn.

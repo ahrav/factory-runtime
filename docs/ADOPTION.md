@@ -41,6 +41,10 @@ the release's; `commit`, the 40 hex digits of the commit the commands ran at; `p
 kernel's name and the architecture; and `record`, the file's name. It holds no time of a check and
 no pass or fail: a status stands in its record.
 
+A record and its row state a run at a commit, and nothing of a later day. What the project states
+of a release today, `current` or `withdrawn`, stands on `main` in `release/status.tsv`, and is read
+there behind a fetch by the check that `docs/RELEASING.md` gives under "The status".
+
 ## Steps a factory can remove
 
 Each row is a step that a factory does by hand today, the capability of the runtime that takes
