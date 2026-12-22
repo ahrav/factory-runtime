@@ -445,6 +445,47 @@ async fn a_refusal_ahead_of_its_version_is_sent_again_once_under_its_further_id(
     assert_eq!(taken_ids(&case, id).await, ids);
 }
 
+/// The transfer retry must succeed even when the record exceeds the read-out cap.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_refusal_ahead_of_its_version_is_sent_again_beside_a_record_above_the_cap() {
+    let id = "transfer-again-large";
+    let case = Case::new(Some(&request(id, 60, 120)), None).await;
+    let (duty, deadline) = case.deadlines();
+    let (_request, started, _) = case.request();
+    let until = started + deadline;
+    case.instruction(id, "ada", until).await;
+    super::load::kept_answers(&case, id, 3, 100_000, until).await;
+    let args = ["record", "--request", id, "--out", "-"];
+    let read = case.start("record", &args).wait(until).await;
+    assert_eq!(read.code(), Some(1), "the read-out above the cap");
+
+    let early = format!(
+        "factory-runtime: request {id}: refused at version 1: expected version 2, the duty \
+         stands at version 1\n"
+    );
+    let first = moved(&case, "kai-1", (id, "kai", 2), until).await;
+    assert_eq!(first, (Some(1), String::new(), early));
+    let bob = moved(&case, "bob", (id, "bob", 1), until).await;
+    assert_eq!(bob.0, Some(0), "{bob:?}");
+    case.instruction(id, "bob", until).await;
+    let again = moved(&case, "kai-2", (id, "kai", 2), until).await;
+    assert!(
+        started.elapsed() < duty,
+        "the transfers went out behind the duty's deadline"
+    );
+    let notice = format!(
+        "factory-runtime: request {id}: the first refusal of this transfer was judged at version \
+         1, while the version 2 it expects stands; it is sent again, once, under its further id\n"
+    );
+    let own = format!(
+        "request {id}: version 3, moving to kai; the record reads moving until the install has \
+         returned, and then an instruction is laid for kai at assignments/kai/{id}.md beside the \
+         result\n"
+    );
+    assert_eq!(again, (Some(0), own, notice));
+}
+
 /// The failing case of a refusal that stays, brought in as an outside seat wrote it at commit
 /// 76653cb7e7224355882a0caf5fe875ec0de555ce, its words unchanged; the case above carries it on.
 /// A transfer to `kai` that expects version 2 is sent while version 1 stands, ahead of the

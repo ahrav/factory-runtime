@@ -19,7 +19,7 @@ pub(super) const QUERY_WAIT: Duration = Duration::from_secs(2);
 /// and returns them as the record reads them. A quote of a name stands as two bytes in the
 /// record's text and as four in its encoded answer. A name of 131,072 bytes is above what Linux
 /// takes as one argument where a page holds 4 KiB.
-async fn kept_answers(
+pub(super) async fn kept_answers(
     case: &Case,
     id: &str,
     count: usize,

@@ -361,6 +361,16 @@ impl DashboardUpdate {
             Err(refused) => Err(refused.clone().into()),
         }
     }
+
+    /// The query returns the record's authority version or propagates the refusal stored in
+    /// `self.record`.
+    #[query]
+    pub fn version(&self, _ctx: &WorkflowContextView) -> Result<u64, Box<dyn Error + Send + Sync>> {
+        match &self.record {
+            Ok(record) => Ok(record.version()),
+            Err(refused) => Err(refused.clone().into()),
+        }
+    }
 }
 
 /// The workflow's time at the task in progress.

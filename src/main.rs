@@ -609,13 +609,15 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
         Judged::Told(line) => return Ok(tell(line)),
         Judged::Below { judged, marked } => (judged, marked),
     };
-    let query = handle.query(DashboardUpdate::record, (), WorkflowQueryOptions::default());
+    let query = handle.query(
+        DashboardUpdate::version,
+        (),
+        WorkflowQueryOptions::default(),
+    );
     let stands = tokio::time::timeout(RECORD_TIMEOUT, query)
         .await
         .ok()
-        .and_then(Result::ok)
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|out| out["authority_version"].as_u64());
+        .and_then(Result::ok);
     if stands != Some(expect) {
         return Ok(tell(marked));
     }
