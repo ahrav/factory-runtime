@@ -436,7 +436,9 @@ later `request` of the file. It also refuses an id whose instruction stands unde
 beside the result, under any name, as one whose runs stand, since an earlier update's instruction
 of that id would else have an owner answer for another change, and, as for `assignments` and
 `runs`, a result named `holds` or a target under `holds/`, and a result in a directory named
-`holds`, whose path is the hold of a result in the directory above. Of two requests that pass these
+`holds`, whose path is the hold of a result in the directory above, each name in any ASCII letter
+case; the contract's part 2 says which spellings that check does not tell.
+Of two requests that pass these
 looks at one moment the link decides: the other's activities end at once, its update fails, and
 its `request` says that the update ended with no result and who holds the path, read from the
 hold's file where it still stands.
@@ -448,7 +450,8 @@ sync of the result's directory, where its own take linked the hold in that attem
 entry is its request's own result, each removes the hold where the line is its own. An equal
 hold beside another entry, as one that an attempt linked ahead of a failed sync, stays for the
 update's reply, which frees it. An update that
-was ended from outside, or that failed ahead of its reply, leaves the hold it took; that file is
+was ended from outside, that failed ahead of its reply or whose reply was refused leaves the hold
+it took; that file is
 the operator's to remove once no update writes at the path, and `request` names it. One result
 directory is served by one namespace: a hold of another namespace is read by what this one knows
 of its id. Read from the design and not run, one window stays open: a request file started in a
@@ -497,8 +500,14 @@ disk the duty is outside a safe pause. An update that v0.1.0 resolved from a hol
 name of over 200 bytes replays on this build, as one run between the two showed; this build's
 worker refuses such a holders file at its start. An update that v0.1.0 moved by a transfer, at its
 assignment as over an open application or an open verification, does not replay on this build:
-[docs/UPGRADING.md](docs/UPGRADING.md) gives its signs and the way back. The record's timers are
-relative: the server counts
+[docs/UPGRADING.md](docs/UPGRADING.md) gives its signs and the way back. Read in the code
+and not run: an update whose `result` or `target` an earlier build took under one of the
+runtime's own names beside the result (`assignments`, `runs`, `holds`) in another ASCII letter
+case, or whose `result` stands in a directory so named as `holds`, does replay, and each activity
+that this build runs for it, save the resolution of an address, is refused, its reply among them:
+it ends with no result, and what an application changed and any hold it took stay. Let such an
+update end on the earlier build first.
+The record's timers are relative: the server counts
 each from the completion of the
 task that starts it, as it counts an activity's timeout, so a timer carries the same lag as an
 attempt's bound above, and a task that completes late can put the duty's wake behind the
@@ -892,9 +901,9 @@ lies in those directories, as where its directory has no absolute path, or lies 
 does not resolve whole, through a link that points to nothing or a directory that does not stand,
 it ends at status 1 ahead of any staging with `<out>: not compared with the directories the runtime
 writes beside the result of request <id>: <error>; no record was written` and creates nothing.
-Those directories are told as
-`request` tells them: `--out`'s directory resolved, so that neither a link in it nor a `..`
-passes, its last name as given, and the names alone where the directories do not stand yet.
+Those directories are told by `--out`'s directory resolved, so that neither a link in it nor a `..`
+passes, its last name as given, and the names alone where the directories do not stand yet; unlike
+`request`'s check, each name as it is spelled.
 They are told by their resolved paths and not by the directories' identities, so a second
 spelling of the same directory that resolves to another path, as on a directory that folds case
 or through a second mount of it, is not told, and the paths are read as the record carries the
