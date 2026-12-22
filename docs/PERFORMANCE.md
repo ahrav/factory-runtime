@@ -173,6 +173,13 @@ of the harness with whether its tree is clean, and the host's architecture, core
 and no name or path of the host. A figure holds for the host shape its report states and is no
 claim of capacity.
 
+A run's last line is its line only where it is whole: the identifier and the scenario are text,
+the parameters an object, each count a whole number of 0 or more, `started`, `completed`,
+`failed` and `timed_out` among them, and each figure empty or a finite number of 0 or more, with
+the counts and the figures that the command's first line names and no other. Any other line is
+no line of a run: the command names the run and the reason, prints no figure and ends above
+status 0.
+
 ## A comparison
 
 `./bench.sh --against REVISION` compares the head, the tree the command runs in, with the

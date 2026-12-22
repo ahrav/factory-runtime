@@ -1689,7 +1689,7 @@ fn a_comparison_judges_the_figures_of_its_definition() {
 }
 
 /// Two lines compare where their workload, scenario and parameters are equal, and not where one
-/// of them differs, a parameter among them.
+/// of them differs, a parameter among them, nor where both lack one of the three.
 #[test]
 fn a_comparison_compares_no_arms_whose_workloads_differ() {
     let line = |workload: &str, scenario: &str, rate: f64| {
@@ -1714,6 +1714,11 @@ fn a_comparison_compares_no_arms_whose_workloads_differ() {
         &one,
         &line(rules::WORKLOAD, "load", 4.0)
     ));
+    for key in ["workload", "scenario", "parameters"] {
+        let mut lacks = one.clone();
+        lacks.as_object_mut().expect("a line").remove(key);
+        assert!(!rules::comparable(&lacks, &lacks), "both lack {key}");
+    }
 }
 
 /// A program `name` in `dir` that runs the shell script `script`. The program is copied by a
@@ -1750,7 +1755,8 @@ fn arm(dir: &TempDir, name: &str, lines: &[Option<Value>]) -> std::path::PathBuf
 fn run_line(rate: f64, figures: Value) -> Option<Value> {
     Some(json!({
         "workload": rules::WORKLOAD, "scenario": "load", "parameters": {"rate": rate},
-        "counts": {"started": 5}, "figures": figures,
+        "counts": {"started": 5, "completed": 5, "failed": 0, "timed_out": 0},
+        "figures": figures,
     }))
 }
 
@@ -1837,6 +1843,92 @@ fn a_run_with_no_line_leaves_no_report_and_starts_no_later_run() {
     assert_eq!(calls, "head run --scenario load\n".repeat(2));
 }
 
+/// A run whose last line is no line of a run leaves no report, and the command says which run and
+/// where its line leaves the form. Each spoiled line stands as the second of two runs behind a
+/// whole one, and the whole line in its place gives a report over both. Rejects a reader that
+/// takes any JSON value as a line, which reports a row over the runs that hold its name; of the
+/// eight, that reader refuses the array and the line with no workload in other words, as arms
+/// whose workloads differ. A line that lacks a count is refused where no other line stands beside
+/// it, and a base arm's negative latencies, whose row would read the head `slower`, are refused.
+#[test]
+fn a_line_that_is_no_line_of_a_run_leaves_no_report() {
+    let whole = || run_line(1.0, json!({"latency_p95_ms": 10.0})).expect("a line");
+    let reported_over = |lines: Vec<Value>| {
+        let dir = TempDir::new();
+        let runs = lines.len().to_string();
+        let head = arm(
+            &dir,
+            "head",
+            &lines.into_iter().map(Some).collect::<Vec<_>>(),
+        );
+        reported(&head, &["--runs", &runs])
+    };
+    // The whole line with one value set, and with one name taken out of the object at `at`.
+    let set = |section: &str, name: &str, value: Value| {
+        let mut line = whole();
+        line[section][name] = value;
+        line
+    };
+    let without = |at: &str, name: &str| {
+        let mut line = whole();
+        let object = line.pointer_mut(at).and_then(Value::as_object_mut);
+        object.and_then(|object| object.remove(name)).expect(name);
+        line
+    };
+    let cases = [
+        (
+            without("/counts", "completed"),
+            "it lacks the count completed",
+        ),
+        (
+            set("counts", "failed", json!("0")),
+            "its count failed is \"0\", no whole number of 0 or more",
+        ),
+        (
+            set("counts", "started", json!(5.5)),
+            "its count started is 5.5, no whole number of 0 or more",
+        ),
+        (without("", "figures"), "its figures are no object"),
+        (
+            set("figures", "latency_p95_ms", json!("10")),
+            "its figure latency_p95_ms is \"10\", no number of 0 or more",
+        ),
+        (
+            set("figures", "worker_peak_mib", json!(20.0)),
+            "its figures are not the first line's: one of the two lacks worker_peak_mib",
+        ),
+        (json!([whole()]), "its workload is no text"),
+        (without("", "workload"), "its workload is no text"),
+    ];
+    let refused = |number: usize, of: usize, arm: &str, why: &str| {
+        format!(
+            "run {number} of {of} ({arm}) gave no line: its last line is no line of a run: {why}; \
+             no figure is printed"
+        )
+    };
+    for (line, why) in cases {
+        let report = reported_over(vec![whole(), line]);
+        assert_eq!(report, Err(refused(2, 2, "head", why)));
+    }
+    let both = reported_over(vec![whole(), whole()]).expect("a report over whole lines");
+    let p95 = ["latency_p95_ms", "10", "/", "10", "/", "10"];
+    assert_eq!(row(&both, "latency_p95_ms"), p95);
+    let alone = reported_over(vec![without("/counts", "completed")]);
+    let why = "it lacks the count completed";
+    assert_eq!(alone, Err(refused(1, 1, "head", why)));
+    let dir = TempDir::new();
+    let lines = |least: i32| -> Vec<Option<Value>> {
+        let latency = |n| run_line(1.0, json!({"latency_p95_ms": least + n}));
+        (0..5).map(latency).collect()
+    };
+    let head = arm(&dir, "head", &lines(100));
+    let base = arm(&dir, "base", &lines(-100));
+    let base = base.to_str().expect("a path");
+    let compared = reported(&head, &["--base", "0abc", "--base-run", base]);
+    let why = "its figure latency_p95_ms is -100, no number of 0 or more";
+    assert_eq!(compared, Err(refused(2, 10, "base", why)));
+}
+
 /// A comparison runs its arms by turns, the head first in the odd pairs and the base first in
 /// the even ones, and reads each judged figure over every run of both arms. Over six runs an
 /// arm, latencies of 120 to 125 ms against 100 to 105 read `slower`, equal queue delays
@@ -1850,11 +1942,9 @@ fn a_comparison_runs_its_arms_by_turns_and_reports_no_arms_whose_workloads_diffe
     // The lines of an arm's runs; the run `lacks` names holds no verified completions.
     let lines = |rate: f64, latency: u32, verified: u32, runs: u32, lacks: Option<u32>| {
         let figures = |n: u32| {
-            let mut figures = json!({"latency_p95_ms": latency + n, "queue_delay_p95_ms": 5});
-            if lacks != Some(n) {
-                figures["verified_per_second"] = json!(verified + n);
-            }
-            figures
+            let verified = (lacks != Some(n)).then_some(verified + n);
+            json!({"latency_p95_ms": latency + n, "queue_delay_p95_ms": 5,
+                   "verified_per_second": verified})
         };
         let lines = (0..runs).map(|n| run_line(rate, figures(n)));
         lines.collect::<Vec<Option<Value>>>()
@@ -1909,7 +1999,8 @@ fn a_comparison_holds_the_recovery_times_to_the_count_open_at_kill() {
         let line = |(n, open): (u32, u32)| {
             Some(json!({
                 "workload": rules::WORKLOAD, "scenario": "recovery", "parameters": {"rate": 8.0},
-                "counts": {"started": 80, "open_at_kill": open},
+                "counts": {"started": 80, "completed": 80, "failed": 0, "timed_out": 0,
+                    "open_at_kill": open},
                 "figures": {"recovery_first_task_s": 0.006,
                     "recovery_last_result_s": last + f64::from(n) / 1000.0},
             }))
