@@ -817,8 +817,9 @@ namespace's open duties. It is the state of one workflow of the engine, on a tas
 own, and the first change starts it: neither the worker nor `request` starts one. A `worker` of
 this build or a later one serves it beside the duties, as one process with one stop; a worker of a
 build that holds no allocation, as the release v0.1.0's, takes no task of it and serves its duties
-on, so with such workers alone `allocate` ends at 3 and `allocation` at 1. The limits' file is the
-one part 10 of [docs/contract/v0.md](docs/contract/v0.md) states.
+on, so with such workers alone `allocate` ends at 3 and `allocation` at 1. Where a worker's part
+for the allocation alone fails, the worker says so on its standard error and serves its duties on.
+The limits' file is the one part 10 of [docs/contract/v0.md](docs/contract/v0.md) states.
 
 `allocate` reads the file by the limits' reader ahead of any call, as a request is read, and a
 file the reader refuses ends it at status 1 with the reader's words and no connection. It then
@@ -890,8 +891,7 @@ is counted until its summary next changes.
 Neither command prints the allocation's id in the engine, the namespace or a task queue's name,
 and the read-out holds none of them. The namespace is the one `TEMPORAL_NAMESPACE` names, and it
 stands ahead of the first change: no command creates one. The directories a limits' file names are
-trusted as
-[docs/TRUST.md](docs/TRUST.md) states for those a request names, and no command admits a request
+trusted as [docs/TRUST.md](docs/TRUST.md) states for those a request names, and no command admits a request
 or a change from another party. Who may call `allocate` is the factory's.
 
 ## What the runtime owns

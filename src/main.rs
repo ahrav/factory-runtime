@@ -24,7 +24,7 @@ use factory_runtime::workflow::{
     self, Activities, Allocation, Change, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT,
     ALLOCATION_QUEUE, HEARTBEAT_INTERVAL, TASK_QUEUE,
 };
-use futures::{future::join_all, FutureExt};
+use futures::{FutureExt, TryFutureExt};
 use temporalio_client::errors::{
     WorkflowGetResultError, WorkflowInteractionError, WorkflowQueryError, WorkflowStartError,
     WorkflowUpdateError,
@@ -323,7 +323,7 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         .build();
     let worker =
         |o| Worker::new(&runtime, client.clone(), o).map_err(|e| format!("no worker: {e}"));
-    let workers = [worker(options)?, worker(allocation)?];
+    let (duties, allocation) = (worker(options)?, worker(allocation)?);
     // The start's line, like the stop's, is written apart; the first poll waits up to a second.
     let line = format!(
         "factory-runtime: the worker serves the namespace {} of the server at {}; SIGTERM, \
@@ -333,16 +333,19 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let (served, serving) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || (say(io::stderr(), &line), drop(served)));
     let _ = serving.recv_timeout(Duration::from_secs(1));
-    // One signal stops both workers, and one whose run ends by itself stops the other, which still
-    // waits for the commands it runs.
+    // One signal stops both workers. The duties' end stops the allocation's worker, and a failure of
+    // the allocation's worker stops no duty: it is said at once, apart, as the stop is.
     let stop = stop.shared();
-    let ends = workers.each_ref().map(Worker::shutdown_handle);
-    let runs = workers.map(|worker| async {
-        let ran = worker.run_until(stop.clone()).await;
-        ends.iter().for_each(|end| end());
-        ran
+    let end = allocation.shutdown_handle();
+    let duties = duties.run_until(stop.clone()).inspect(|_| end());
+    let allocation = allocation.run_until(stop).inspect_err(|e| {
+        let line = format!(
+            "factory-runtime: the worker serves the allocation no longer, and its duties on: {e}; \
+             a worker started anew serves both"
+        );
+        std::thread::spawn(move || say(io::stderr(), &line));
     });
-    let ran: Result<(), _> = join_all(runs).await.into_iter().collect();
+    let (ran, _) = tokio::join!(duties, allocation);
     ran.map_err(|e| format!("the worker stopped: {e}"))?;
     // The end waits a second at most for the stop's line, and leaves a line it cannot write.
     let _ = written.recv_timeout(Duration::from_secs(1));
@@ -1140,26 +1143,31 @@ fn judged(
 /// ends at 0 once the file stands; the read-out names no request file, so a new file is its
 /// owner's alone. Where no allocation stands, where it has ended, where the engine gives no
 /// read-out and where no worker answers within `ALLOCATION_TIMEOUT`, it ends at status 1 with one
-/// line of its own and writes nothing, as it does ahead of the read where the server holds no such
-/// namespace.
+/// line of its own and writes nothing; so it does, inside the same wait, where the server holds no
+/// such namespace.
 async fn allocation(out: &Path) -> Result<ExitCode, String> {
     let name = out.file_name().ok_or("the --out path names no file")?;
     let target = Target::from_env().map_err(|e| e.to_string())?;
     let client = target.connect().await.map_err(|e| e.to_string())?;
-    refuse_unheld(&target, &client).await?;
-    let read = tokio::time::timeout(ALLOCATION_TIMEOUT, workflow::read_allocation(&client));
-    match read.await {
-        Ok(workflow::Standing::Read(text)) => {
+    let read = async {
+        refuse_unheld(&target, &client).await?;
+        Ok::<_, String>(workflow::read_allocation(&client).await)
+    };
+    let read = tokio::time::timeout(ALLOCATION_TIMEOUT, read).await;
+    let unanswered = |_| {
+        Err(format!(
+            "no worker gave the allocation in {ALLOCATION_TIMEOUT:?}"
+        ))
+    };
+    match read.unwrap_or_else(unanswered)? {
+        workflow::Standing::Read(text) => {
             replace(out, name, Path::new(""), &text).map(|()| ExitCode::SUCCESS)
         }
-        Ok(workflow::Standing::Absent) => Err("no allocation stands".to_owned()),
-        Ok(workflow::Standing::Ended) => Err(ENDED.to_owned()),
-        Ok(workflow::Standing::Unknown) => {
+        workflow::Standing::Absent => Err("no allocation stands".to_owned()),
+        workflow::Standing::Ended => Err(ENDED.to_owned()),
+        workflow::Standing::Unknown => {
             Err("the engine gave no read-out of the allocation".to_owned())
         }
-        Err(_) => Err(format!(
-            "no worker gave the allocation in {ALLOCATION_TIMEOUT:?}"
-        )),
     }
 }
 
