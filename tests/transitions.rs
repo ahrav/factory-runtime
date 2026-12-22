@@ -2647,6 +2647,10 @@ impl Resumption<'_> {
                         if stated != json!([version + 1, holder, cause]) {
                             return Err(behind(format!("it takes {stated}")));
                         }
+                        // No laying was named ahead of the read, so the deadline lists none.
+                        if entries(&out, "instructions") != entries(self.set, "instructions") {
+                            return Err(behind("it lists a laying".to_owned()));
+                        }
                         read_in_holds(&again, &out).map_err(behind)?;
                     }
                 }

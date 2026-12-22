@@ -985,6 +985,34 @@ fn the_transfer_that_a_resumes_first_task_rejects_is_taken_behind_the_installs_r
     stands(&back, 4, Some("kai"), &[install(5, 4, false)]);
 }
 
+/// A deadline that comes while the read that settles the resume's mark is owed, open or in the
+/// wait between two reads: no laying was named ahead of it, so `instructions` holds the set's
+/// entries and no other. The duty's deadline hands the duty on, and the request's closes it.
+/// Rejects a deadline that lists a failed laying which no task named and no worker started.
+#[test]
+fn a_deadline_over_the_settling_read_lists_no_laying() {
+    let unread = Event::Verified {
+        number: 3,
+        ended: Read::Failed(None),
+    };
+    let course = [
+        (None, "10.500"),
+        (Some(installed(2, returned())), "10.750"),
+        (Some(unread), "19.500"),
+    ];
+    for (tasks, at, holder) in [
+        (2, "20", Some("lin")),
+        (3, "20", Some("lin")),
+        (2, "120", None),
+    ] {
+        let history = [&course[..tasks], &[(None, at)]].concat();
+        let moved = resumed(&awaiting(), "10", &history);
+        stands(&moved, 3, holder, &[install(4, 3, holder.is_none())]);
+        let kept = list("instructions", &[ADA_LAID]);
+        assert!(moved.read_out().contains(&kept), "{}", moved.read_out());
+    }
+}
+
 #[test]
 fn the_successor_of_a_resumed_handoff_answers_with_no_version_named() {
     let history = [

@@ -1932,7 +1932,9 @@ impl Record {
     /// The laying that the record names, its name and version with the deadline that bounds its
     /// tries ([`Record::bound`]), where it names one.
     fn laying(&self) -> Option<(String, u64, Deadline)> {
-        let laying = self.opened == Some(Opened::Assignment { laid: false }) && !self.moving();
+        let laying = self.opened == Some(Opened::Assignment { laid: false })
+            && !self.moving()
+            && !self.settling();
         let deadline = if self.handoff_due() {
             Deadline::Duty
         } else {
@@ -2101,7 +2103,7 @@ impl Record {
     fn unname(&mut self, at: SystemTime) {
         let tried = self.tried.take();
         let earlier = matches!(&self.unnamed, Some(unnamed) if unnamed.at == at);
-        let started = self.named_since < at && !self.moving();
+        let started = self.named_since < at && !self.moving() && !self.settling();
         let laying = self.opened == Some(Opened::Assignment { laid: false });
         if let (true, false, true, Some(holder)) = (laying, earlier, started, &self.holder) {
             let version = self.version();
