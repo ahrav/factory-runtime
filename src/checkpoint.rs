@@ -961,6 +961,67 @@ mod tests {
         assert_eq!(lent, ["600 100600", "700 100700"]);
     }
 
+    /// A request file of 644 whose ACL cannot be asked for, as with no `/proc` or an error of the
+    /// lookup, lends 600 and 700, and a replacement of an instruction of 644, handed 644, takes
+    /// 600, by hand. Rejects either lending the group's and others' bits that an ACL could deny.
+    #[test]
+    fn a_request_and_an_instruction_whose_acl_cannot_be_asked_for_lend_their_owner_s_bits() {
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let work = base.join(format!("factory-runtime-unlisted-{}", std::process::id()));
+        fs::create_dir(&work).unwrap();
+        let file = work.join("file");
+        let lent = ["/no-proc", "/dev/null"].map(|proc| {
+            fs::write(&file, "{}\n").unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+            PROC.set(proc);
+            let (files, dirs) = crate::update::modes(&file, Some("{}\n"));
+            crate::update::replace(&file, "new\n", 0o644).unwrap();
+            PROC.set("/proc");
+            let mode = fs::metadata(&file).unwrap().mode();
+            format!("{files:o} {dirs:o} {mode:o}")
+        });
+        fs::remove_dir_all(&work).unwrap();
+        assert_eq!(lent, ["600 700 100600"; 2]);
+    }
+
+    /// The set's directory, its `files/`, `record.json` and the manifest take what the request
+    /// file lends, at umask 022 in a child, by hand: 700 and 600 where none stands at its path or
+    /// one of 600 does, 750 and 640 for one of 640. Rejects entries at the umask's 755 and 644,
+    /// and ones that are the owner's alone whatever the request file's bits.
+    #[test]
+    fn a_set_s_own_entries_take_the_bits_that_the_request_file_lends() {
+        const CHILD: &str = "FACTORY_RUNTIME_SET_MODES";
+        let Some(work) = std::env::var_os(CHILD).map(PathBuf::from) else {
+            let id = std::process::id();
+            let work = std::env::temp_dir().join(format!("factory-runtime-lent-{id}"));
+            fs::create_dir(&work).unwrap();
+            let child = std::process::Command::new("sh")
+                .args(["-c", r#"umask 022 && exec "$@""#, "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", "checkpoint::tests::a_set_s_own_entries_take_the_bits_that_the_request_file_lends"])
+                .env(CHILD, &work)
+                .output();
+            fs::remove_dir_all(&work).unwrap();
+            let printed = String::from_utf8(child.unwrap().stdout).unwrap();
+            return assert!(printed.contains("1 passed"), "{printed}");
+        };
+        let (text, request) = (laid(&work), work.join("request.json"));
+        let record: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let lent = [0, 0o600, 0o640].map(|bits| {
+            if bits != 0 {
+                fs::write(&request, record["request"]["text"].as_str().unwrap()).unwrap();
+                fs::set_permissions(&request, fs::Permissions::from_mode(bits)).unwrap();
+            }
+            let (to, staging) = (work.join(format!("set-{bits:o}")), work.join(".set.export"));
+            let read = async || Ok::<_, String>(text.clone());
+            futures::executor::block_on(export(&to, &staging, read, |_| false)).unwrap();
+            ["", "files", "record.json", "manifest.json"]
+                .map(|name| format!("{:o}", fs::metadata(to.join(name)).unwrap().mode() & 0o777))
+        });
+        let alone = ["700", "700", "600", "600"];
+        assert_eq!(lent, [alone, alone, ["750", "750", "640", "640"]]);
+    }
+
     /// A relative destination is the working directory's, spelled as given, and an absolute one
     /// stays (second round, C15).
     #[test]
