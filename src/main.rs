@@ -557,7 +557,7 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
 /// update of the id, saying by one question to the engine whether the update ended by its reply,
 /// the engine ended it, or the namespace holds none of the id; where the server holds no
 /// namespace of that name; and where the server refuses the call's arguments, or refuses it as a
-/// failed precondition, as it refuses each update of one duty behind its bound of updates. It
+/// failed precondition whose message starts with `BOUND_OF_UPDATES`. `transfer`
 /// ends at 3 where no outcome came: the address does not answer, the server's rate limit held the
 /// call back, none came in `TRANSFER_TIMEOUT`, or another error. Status 0 says nothing of the
 /// target.
@@ -634,6 +634,10 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
 /// The next step of a call that the update or the server refused as it stands.
 const REFUSED_ALIKE: &str = "the same command again is refused alike";
 
+/// The pinned server uses this message prefix when an execution reaches its distinct-update
+/// limit.
+const BOUND_OF_UPDATES: &str = "The limit on the total number of distinct updates";
+
 /// The next step of a transfer that has no outcome.
 const AGAIN: &str =
     "the same command again returns its outcome, and record shows the version only where it was \
@@ -671,9 +675,9 @@ fn unmoved(namespace: &str, standing: &Standing) -> String {
     }
 }
 
-/// The refusal of a transfer that the update or the server gave: the update's reason, or the
-/// server's message escaped where it refuses the call's arguments or refuses the call as a failed
-/// precondition, which it gives behind its bound of updates of one duty. Another error stays.
+/// `refusal` returns the update's refusal reason or the server message formatted by [`told`]: for
+/// an invalid argument, and for a failed precondition whose message starts with
+/// [`BOUND_OF_UPDATES`]. `refusal` returns `Err(e)` for all other errors.
 fn refusal(e: WorkflowUpdateError) -> Result<String, WorkflowUpdateError> {
     match &e {
         WorkflowUpdateError::Failed(failure) => Ok(failure.message.escape_debug().to_string()),
@@ -681,12 +685,18 @@ fn refusal(e: WorkflowUpdateError) -> Result<String, WorkflowUpdateError> {
             "the server refused the call's arguments ({}); {REFUSED_ALIKE}",
             told(s)
         )),
-        WorkflowUpdateError::Rpc(s) if s.code() == Code::FailedPrecondition => Ok(format!(
-            "the server refused the transfer ahead of the record ({}), as it refuses each update \
-             of one duty behind its bound of updates, 2000 by its default; the duty stands as the \
-             record shows it, and its holder's answer and its deadlines still move it",
-            told(s)
-        )),
+        WorkflowUpdateError::Rpc(s)
+            if s.code() == Code::FailedPrecondition
+                && s.message().starts_with(BOUND_OF_UPDATES) =>
+        {
+            Ok(format!(
+                "the server refused the transfer ahead of the record ({}), as it refuses each \
+                 update of one duty behind its bound of updates, 2000 by its default; the duty \
+                 stands as the record shows it, and its holder's answer and its deadlines still \
+                 move it",
+                told(s)
+            ))
+        }
         _ => Err(e),
     }
 }
@@ -1164,11 +1174,13 @@ mod tests {
 
     /// A transfer that the update or the server refuses names the reason with its line break and
     /// escape escaped, on one line: the update's reason, the server's refusal of the arguments
-    /// and its failed precondition, which it gives at its bound of updates, each with the
+    /// and a `Code::FailedPrecondition` whose message starts with `BOUND_OF_UPDATES`, each with the
     /// runtime's words behind the server's message and no word of a repeat on the bound. A rate
     /// limit and an address that does not answer are no outcome, each with its own words. Rejects
     /// a message printed as it came (the merge's read, finding 4), a refusal at the bound read as
     /// no outcome (issue 127, point 1), and a rate limit told as a lost server.
+    /// For a `Code::FailedPrecondition` RPC error, `refusal` recognizes an update-limit refusal
+    /// when the server message starts with `BOUND_OF_UPDATES`; otherwise, `refusal` returns `Err`.
     #[test]
     fn a_refused_transfer_names_the_servers_message_with_no_control_character() {
         let forged = r"busy\nfactory-runtime: \u{1b}[2J";
@@ -1185,18 +1197,27 @@ mod tests {
              refused alike"
         );
         assert_eq!(told, Some(arguments));
-        let told = refusal(WorkflowUpdateError::Rpc(status(Code::FailedPrecondition))).ok();
-        let bound = format!(
-            "the server refused the transfer ahead of the record ({forged}), as it refuses each \
-             update of one duty behind its bound of updates, 2000 by its default; the duty \
-             stands as the record shows it, and its holder's answer and its deadlines still move \
-             it"
+        let bound = tonic::Status::new(
+            Code::FailedPrecondition,
+            "The limit on the total number of distinct updates in this workflow has been reached \
+             (3).\nfactory-runtime: \x1b[2J",
         );
-        assert_eq!(told, Some(bound));
+        let told = refusal(WorkflowUpdateError::Rpc(bound)).ok();
+        let bound = "the server refused the transfer ahead of the record (The limit on the total \
+                     number of distinct updates in this workflow has been reached \
+                     (3).\\nfactory-runtime: \\u{1b}[2J), as it refuses each update of one duty \
+                     behind its bound of updates, 2000 by its default; the duty stands as the \
+                     record shows it, and its holder's answer and its deadlines still move it";
+        assert_eq!(told.as_deref(), Some(bound));
+        let blocked = |message| tonic::Status::new(Code::FailedPrecondition, message);
         for error in [
             WorkflowUpdateError::Rpc(status(Code::Unavailable)),
             WorkflowUpdateError::Rpc(status(Code::ResourceExhausted)),
             WorkflowUpdateError::NotFound(status(Code::NotFound)),
+            WorkflowUpdateError::Rpc(blocked("Workflow is paused. Cannot update the workflow.")),
+            WorkflowUpdateError::Rpc(blocked(
+                "Unable to perform workflow execution update due to Workflow Task in failed state.",
+            )),
         ] {
             assert!(refusal(error).is_err());
         }

@@ -338,7 +338,10 @@ taken. **The bound of updates.** The pinned server takes at most 2,000 transfers
 default of its setting `history.maxTotalUpdates` for the engine's updates of one execution;
 behind them it refuses each further transfer, and `transfer` ends at status 1 with the server's
 message and no word of a repeat, while the duty goes on: its holder's answer and its deadlines
-still move it (issue 127). A read of the record of an open update
+still move it (issue 127). `transfer` tells that refusal by the server's message, which opens
+with `The limit on the total number of distinct updates`; the server's other failed
+preconditions of an update, of a paused execution or of one whose workflow task failed three
+times, end at status 3, since a repeat can cure them. A read of the record of an open update
 that is under way while no
 worker serves the update is answered in a pass of its own, at an earlier task's time, and can
 show an answer or a deadline that arrived meanwhile as no task judges it, such as the owner's

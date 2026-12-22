@@ -16,9 +16,12 @@ whichever worker returned it. `transfer` asks for the namespace as the other
 commands do; where its call finds no open update of the id it asks the
 engine once and says whether the update ended by its reply, the engine ended
 it, or the namespace holds none of the id, at status 1; the server's failed
-precondition, which the pinned server gives at its bound of updates of one
-execution, is a refusal at status 1 with the server's message and no word of
-a repeat; at status 3 its line tells the server's rate limit from an address
+precondition at its bound of updates of one execution, told by the message
+that the pinned server gives there, is a refusal at status 1 with the
+server's message and no word of a repeat, and its other failed preconditions
+of an update, of a paused execution or of a workflow task that failed three
+times, end at 3, since a repeat can cure them; at status 3 its line tells the
+server's rate limit from an address
 that does not answer, and a call with no outcome in 15 seconds from a
 refusal. Part 6 of the contract's document states both commands with their
 forms, statuses and streams, and part 7 keeps the record's read-out alone
@@ -34,7 +37,10 @@ also over an ended update, since asking again settles both; the earlier
 worked form ended both at 1 and is not followed there. The code at the bound
 was read once on the local stack with the server's bound lowered in a
 scratch copy of `stack/dynamic.yaml`: a failed precondition, which no repeat
-cures, so its arm ends at 1.
+cures, so its arm ends at 1. The same code stands for a paused execution and
+for a workflow task that failed three times (the pinned server's
+`service/history/api/updateworkflow/api.go`), which a repeat cures, so the
+arm is the code with the bound's message.
 
 **What would change it:** a pinned server that gives another code at its
 bound of updates, one whose cure is a repeat, or an engine whose query of an
