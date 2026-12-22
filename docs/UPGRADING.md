@@ -20,6 +20,24 @@ build starts only once no update that a worker of the present build started stan
 rollback starts a worker of the earlier build only once every update that the next build's
 workers started has ended.
 
+An update that one of v0.1.0 and a later build moved by a transfer over an open application or an
+open verification, and that then crossed against the rule, does not replay on the other: behind
+that transfer's install v0.1.0 lays the new holder's instruction, and a later build reads the
+target first. One whose install had not ended at the crossing can still cross. Each workflow
+task of the update fails on the worker that took it, which prints nothing of it, and the update
+stays open with no result, also past its request's deadline. The signs: `answer` ends at status
+0, since the server takes the answer; a later build's `request` of the update's file ends at
+status 3 and says that the update is open and that its result will stand, and v0.1.0's ends at
+status 1 and says neither; `record` ends at status 1, with the engine's line or with the line
+that no worker gave the record in 15 seconds; `transfer` ends at status 3 with no outcome. The
+way back: stop each worker of the build that cannot replay the update, and start a worker of the
+build that moved it, which is the one that started it unless it had crossed before. That worker
+takes the update at the engine's next try of the failed task and carries it on by that task's
+time. A deadline that passed meanwhile is read first: the duty's hands an open assignment
+to the successor, and the request's fails the update at its open stage, which a later build names
+`application` for an assignment behind one. An answer sent meanwhile counts from that task, where
+the duty still waits for it.
+
 A reply that v0.1.0 scheduled for a failed verification names the evidence as a bare path, which
 the reply's decoder in a later build refuses at each attempt, so an update left open across the
 move at that reply gets no result file from a later build's worker.
