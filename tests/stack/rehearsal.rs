@@ -71,6 +71,19 @@ fn applications(events: &[HistoryEvent]) -> Vec<i64> {
     scheduled.map(|event| event.event_id).collect()
 }
 
+/// Awaits `call`, a call of the replay module's helpers to the server, which sets no deadline of
+/// its own, and fails the run at `step` where the server has not answered by `until`.
+async fn bounded<T>(
+    id: &str,
+    step: u8,
+    until: Instant,
+    call: impl std::future::Future<Output = T>,
+) -> T {
+    tokio::time::timeout_at(until.into(), call)
+        .await
+        .unwrap_or_else(|_| panic!("{id}, step {step}: the server did not answer in time"))
+}
+
 /// One run: `first` carries the update `id` to the owner's answer and dies in its application,
 /// `second` to its result behind a transfer to the successor.
 async fn run(id: &str, first: &Path, second: &Path) {
@@ -108,7 +121,7 @@ async fn run(id: &str, first: &Path, second: &Path) {
     );
     let once = format!("{DASHBOARD}{}\n", line(id));
     assert_eq!(case.dashboard(), once, "{id}, step 3: the target");
-    let events = checked(&case, id).await;
+    let events = bounded(id, 3, until, checked(&case, id)).await;
     let stopped = events.len();
     let applied = applications(&events);
     let ended = |at: &i64| events.iter().any(|event| ends(event, *at));
@@ -119,7 +132,7 @@ async fn run(id: &str, first: &Path, second: &Path) {
     );
 
     // 4. The sticky queue reset, the second build's transfer is sent with no worker running.
-    reset(&case, id).await;
+    bounded(id, 4, until, reset(&case, id)).await;
     let to = ["transfer", "--request", id, "--to", "lin", "--expect", "1"];
     let mut transfer = start(second, "transfer-lin", &to);
 
@@ -141,7 +154,7 @@ async fn run(id: &str, first: &Path, second: &Path) {
     // 6. `request` ends at 0, with no failed or timed-out workflow task; the transfer's acceptance
     // stands in the first task the second worker completed.
     let status = loop {
-        let events = checked(&case, id).await;
+        let events = bounded(id, 6, until, checked(&case, id)).await;
         if let Some(status) = request.child.try_wait().expect("look at request") {
             break status;
         }
@@ -152,7 +165,7 @@ async fn run(id: &str, first: &Path, second: &Path) {
         );
         tokio::time::sleep(POLL).await;
     };
-    let events = checked(&case, id).await;
+    let events = bounded(id, 6, until, checked(&case, id)).await;
     let rows = list::rows(&events);
     assert!(
         status.success(),
