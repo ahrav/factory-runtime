@@ -617,7 +617,8 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
   when it was laid. Two entries of one name share its one file, which holds the later version. A
   laying that ends behind the task that stopped naming it, the task of an answer that counted,
   of the handoff, of a transfer or of the request's deadline, is left to run and stands in no
-  entry; one that ends in that task is listed.
+  entry; one that ends in that task is listed. The record tells a task by its time, so it reads
+  two tasks at one moment as one (part 11 of the contract).
 - `answers`: each answer the update read: the name and the version it named where it named
   them, when, and `counted`, or `refused` with the reason.
 - `actions`: each install, application and read of the verifier the workflow starts, each one
