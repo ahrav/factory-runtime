@@ -15,13 +15,14 @@ use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::ApplicationFailure;
 
 use super::{ACTIVITY_TIMEOUT, HEARTBEAT_INTERVAL};
+use crate::lines;
 use crate::update::hold::{self, Hold};
 use crate::update::record::{Acted, Ended, Reading};
 use crate::update::{
     applier_instruction, assignment_instruction, deepest_standing, install_instruction,
-    publish_once, replace, run, stated_authority, sync, sync_directory, verifier_instruction,
-    Durable, FormatError, Holders, Holding, Request, RequestFile, RunError, UpdateResult, APPLY,
-    INSTALL, VERIFY,
+    publish_once, replace, run_numbered, stated_authority, sync, sync_directory,
+    verifier_instruction, Durable, FormatError, Holders, Holding, Request, RequestFile, RunError,
+    UpdateResult, APPLY, INSTALL, VERIFY,
 };
 
 /// The applier's status for a refusal at the target (the parent's D4).
@@ -150,27 +151,31 @@ impl Activities {
     #[activity]
     pub fn resolve(
         self: Arc<Self>,
-        _ctx: ActivityContext,
+        ctx: ActivityContext,
         file: RequestFile,
     ) -> Result<Holding, ActivityError> {
-        let request = Request::parse(file).map_err(classified)?;
-        let (scope, responsibility) = (request.scope(), request.responsibility());
-        let found = self.holders.holding(scope, responsibility).cloned();
-        found.ok_or_else(|| {
-            let missing = format!(
-                "the worker's holders file names no holder of scope {scope} and responsibility \
-                 {responsibility}"
-            );
-            ActivityError::application(ApplicationFailure::non_retryable(missing))
+        own_write(&ctx, "resolve", || {
+            let request = Request::parse(file).map_err(classified)?;
+            let (scope, responsibility) = (request.scope(), request.responsibility());
+            let found = self.holders.holding(scope, responsibility).cloned();
+            found.ok_or_else(|| {
+                let missing = format!(
+                    "the worker's holders file names no holder of scope {scope} and \
+                     responsibility {responsibility}"
+                );
+                ActivityError::application(ApplicationFailure::non_retryable(missing))
+            })
         })
     }
 
     /// Lays the instruction of the holder the record names: the owner, the successor, or another
     /// name a transfer took.
     #[activity]
-    pub fn assign(_ctx: ActivityContext, input: Assignment) -> Result<(), ActivityError> {
-        let request = &admit(input.file).map_err(classified)?;
-        assigned(request, &input.name, input.version)
+    pub fn assign(ctx: ActivityContext, input: Assignment) -> Result<(), ActivityError> {
+        own_write(&ctx, "lay", || {
+            let request = &admit(input.file).map_err(classified)?;
+            assigned(request, &input.name, input.version)
+        })
     }
 
     /// Installs the version at the target by the applier's command, on an instruction with no
@@ -181,7 +186,7 @@ impl Activities {
         ctx: ActivityContext,
         input: Act,
     ) -> Result<PathBuf, ActivityError> {
-        let request = admit(input.file)?;
+        let request = admitted(&ctx, INSTALL, input.file)?;
         let instruction = install_instruction(&request, input.version);
         let gone = || ctx.is_cancelled();
         let bound = deadline(&ctx).map(|until| Bound { until, gone: &gone });
@@ -205,12 +210,13 @@ impl Activities {
         ctx: ActivityContext,
         input: Act,
     ) -> Result<PathBuf, ActivityError> {
-        let request = admit(input.file)?;
+        let request = admitted(&ctx, APPLY, input.file)?;
         let instruction = applier_instruction(&request, input.version);
         let gone = || ctx.is_cancelled();
         let bound = deadline(&ctx).map(|until| Bound { until, gone: &gone });
         heartbeating(&ctx, || {
-            take_path(&request)?;
+            let taken = take_path(&request);
+            told(request.id(), APPLY, Attempt::Directory(None), taken)?;
             run_applier(
                 &self.apply,
                 &request,
@@ -230,7 +236,7 @@ impl Activities {
         ctx: ActivityContext,
         file: RequestFile,
     ) -> Result<Reading, ActivityError> {
-        let request = admit(file)?;
+        let request = admitted(&ctx, VERIFY, file)?;
         let instruction = verifier_instruction(&request);
         let gone = || ctx.is_cancelled();
         let bound = deadline(&ctx).map(|until| Bound { until, gone: &gone });
@@ -250,11 +256,81 @@ impl Activities {
 
     /// Retries with the same `Reply` write the same result to the same path, by [`replied`].
     #[activity]
-    pub fn reply(_ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
-        let request = &admit(reply.file).map_err(classified)?;
-        let result = UpdateResult::of(request.id(), reply.answered_by, reply.ended);
-        replied(request, &result)
+    pub fn reply(ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
+        own_write(&ctx, "reply", || {
+            let request = &admit(reply.file).map_err(classified)?;
+            let result = UpdateResult::of(request.id(), reply.answered_by, reply.ended);
+            replied(request, &result)
+        })
     }
+}
+
+/// What an attempt that an activity's own code failed is numbered by in the worker's line.
+enum Attempt {
+    /// One of the workflow's own writes: the engine's attempt. A failure that the engine tries no
+    /// more says so.
+    Engine(u64),
+    /// An action on the target, one engine attempt: the number of its attempt's directory, of the
+    /// making that started its command or else of the last whose directory stands, or none.
+    Directory(Option<u64>),
+}
+
+/// Hands on `ended`, how the attempt of the activity `kind` for the request `id` ended, and has
+/// the worker write one line where the activity's own code failed it. `kind` is the word of the
+/// record's read-out, which names an action's directory under `runs/<id>` as well.
+fn told<T>(
+    id: &str,
+    kind: &str,
+    attempt: Attempt,
+    ended: Result<T, ActivityError>,
+) -> Result<T, ActivityError> {
+    if let Err(error) = &ended {
+        lines::say(&failed_line(id, kind, attempt, error));
+    }
+    ended
+}
+
+fn failed_line(id: &str, kind: &str, attempt: Attempt, error: &ActivityError) -> String {
+    let (why, refused) = match error {
+        ActivityError::Application(failure) => (failure.to_string(), failure.is_non_retryable()),
+        // No activity of this file ends otherwise.
+        other => (format!("{other:?}"), false),
+    };
+    let (number, end) = match attempt {
+        Attempt::Engine(n) if refused => (format!(" at attempt {n}, tried no more"), ""),
+        Attempt::Engine(n) | Attempt::Directory(Some(n)) => (format!(" at attempt {n}"), ""),
+        Attempt::Directory(None) => (String::new(), "; the attempt left no directory"),
+    };
+    format!("request {id}: {kind} failed{number}: {why}{end}")
+}
+
+/// The id of the request whose update the attempt serves: the workflow's id.
+fn served(ctx: &ActivityContext) -> &str {
+    ctx.info().workflow_id.as_deref().unwrap_or_default()
+}
+
+/// Runs `work`, one attempt of the workflow's own write `kind`.
+fn own_write<T>(
+    ctx: &ActivityContext,
+    kind: &str,
+    work: impl FnOnce() -> Result<T, ActivityError>,
+) -> Result<T, ActivityError> {
+    told(
+        served(ctx),
+        kind,
+        Attempt::Engine(ctx.info().attempt.into()),
+        work(),
+    )
+}
+
+/// The request that the action `kind` on the target is handed, by [`admit`].
+fn admitted(
+    ctx: &ActivityContext,
+    kind: &str,
+    file: RequestFile,
+) -> Result<Request, ActivityError> {
+    let request = admit(file).map_err(ActivityError::from);
+    told(served(ctx), kind, Attempt::Directory(None), request)
 }
 
 /// The laying's steps for `name` at `version`: a link at the instructions' directories ends it
@@ -464,7 +540,7 @@ fn sync_evidence(evidence: &Path, stood: &Path) -> Result<(), FormatError> {
 /// moment fails its attempt with nothing made and no command started, since the engine has ended
 /// that attempt and the update may have gone on behind it (issue 130). The check is made at the
 /// call's start, and [`ridden`] makes it again ahead of each further making and behind each of
-/// its waits.
+/// its waits. Where the attempt fails, the worker writes its line, as [`told`] has it.
 ///
 /// The engine keeps a failure's message in the update's history, which every client of the
 /// namespace can read. So the message of a run that failed holds the run's end, as
@@ -479,10 +555,18 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
     limit: Duration,
     read: impl Fn(PathBuf) -> Result<T, FormatError>,
 ) -> Result<T, ActivityError> {
-    stage_end(
-        staged(command, request, stage, bound, instruction, limit)?,
-        read,
+    let mut stands = None;
+    let ended = staged(
+        command,
+        request,
+        stage,
+        bound,
+        instruction,
+        limit,
+        &mut stands,
     )
+    .and_then(|staged| stage_end(staged, read));
+    told(request.id(), stage, Attempt::Directory(stands), ended)
 }
 
 /// How a stage's run, `staged`, ends its activity: what `read` makes of the evidence of a run
@@ -533,7 +617,7 @@ fn of_unknown_end(ended: RunError) -> ActivityError {
 /// run's [`Acted`]: a refusal at the target, status 3 with evidence, another failure with the
 /// evidence it wrote, or a run of unknown end: one the runner stopped at its limit or lost behind
 /// its start, or, but for that refusal, an application whose signal at its command's end was
-/// refused.
+/// refused. A failed attempt's line is written as there.
 fn run_applier(
     command: &[String],
     request: &Request,
@@ -542,10 +626,18 @@ fn run_applier(
     instruction: &str,
     limit: Duration,
 ) -> Result<PathBuf, ActivityError> {
-    applier_end(
+    let mut stands = None;
+    let ended = staged(
+        command,
+        request,
         stage,
-        staged(command, request, stage, bound, instruction, limit)?,
+        bound,
+        instruction,
+        limit,
+        &mut stands,
     )
+    .and_then(|staged| applier_end(stage, staged));
+    told(request.id(), stage, Attempt::Directory(stands), ended)
 }
 
 /// How the applier's run, `staged`, ends its activity, as [`run_applier`] states.
@@ -597,6 +689,8 @@ fn deadline(ctx: &ActivityContext) -> Option<Instant> {
 /// or the run the runner stopped at its limit, `limit`, or lost; its run comes by [`ridden`] within
 /// `bound`.
 /// A refusal of the applier whose syncs fail stays a refusal, not run again, with no evidence.
+/// It leaves in `stands` the number of the attempt's directory, as [`run_numbered`] does over the
+/// makings.
 fn staged(
     command: &[String],
     request: &Request,
@@ -604,6 +698,7 @@ fn staged(
     bound: Option<Bound<'_>>,
     instruction: &str,
     limit: Duration,
+    stands: &mut Option<u64>,
 ) -> Result<Result<PathBuf, RunError>, ActivityError> {
     if bound.is_some_and(|bound| bound.until <= Instant::now()) {
         let late = format!("the attempt's deadline passed ahead of the {stage} command's start");
@@ -613,7 +708,7 @@ fn staged(
     let stood = deepest_standing(request.beside());
     let modes = request.modes();
     match ridden(bound, limit, |left| {
-        run(command, instruction, &dir, left, modes)
+        run_numbered(command, instruction, &dir, left, modes, stands)
     }) {
         Ok(evidence) => {
             sync_evidence(&evidence, &stood)?;
@@ -847,7 +942,7 @@ mod order;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::update::{recorder, Stage};
+    use crate::update::{recorder, run, Stage};
 
     /// [`super::lay`] at the mode of a file for no request.
     fn lay(path: &Path, own: &dyn Fn(u64) -> String, version: u64) -> Result<(), FormatError> {
@@ -1373,7 +1468,148 @@ mod tests {
         assert!(messages[1].starts_with(&sync), "{}", messages[1]);
         let run = format!("; the run: {end}{second}");
         assert!(messages[1].ends_with(&run), "{}", messages[1]);
-        assert_eq!(printed, ["a-line\n", "a-line\n"]);
+        // The runner's own first line stands ahead of the output.
+        let outputs = printed
+            .iter()
+            .map(|log| log.split_once('\n').map(|(_, output)| output));
+        assert_eq!(outputs.collect::<Vec<_>>(), [Some("a-line\n"); 2]);
+    }
+
+    /// The worker's line for a failed attempt, each written by hand (issue #156). A laying's
+    /// system error carries the engine's attempt alone; an end that no retry cures, another file
+    /// at the name or a name too long for the file system, says that it is tried no more. An
+    /// action's carries its directory's number and no such word, also where the applier's refusal
+    /// is final, or says that none stands. Rejects a name too long told as tried again, and an
+    /// action whose line claims an end of the update's attempts, which the record counts.
+    #[test]
+    fn a_failed_attempts_line_names_its_number_and_whether_it_is_tried_again() {
+        let path = Path::new("/r/assignments/ada");
+        let of = |error: std::io::Error| classified(FormatError::io(path, error));
+        let denied = of(std::io::Error::from_raw_os_error(13));
+        let long = of(std::io::Error::from_raw_os_error(36));
+        let refused = || ActivityError::application(ApplicationFailure::non_retryable("no"));
+        let engine = |error| failed_line("update-7", "lay", Attempt::Engine(3), &error);
+        let action = |n| failed_line("update-7", APPLY, Attempt::Directory(n), &refused());
+        assert_eq!(
+            engine(denied),
+            "request update-7: lay failed at attempt 3: /r/assignments/ada: Permission denied (os \
+             error 13)"
+        );
+        assert_eq!(
+            engine(long),
+            "request update-7: lay failed at attempt 3, tried no more: /r/assignments/ada: File \
+             name too long (os error 36)"
+        );
+        assert_eq!(
+            action(Some(2)),
+            "request update-7: apply failed at attempt 2: no"
+        );
+        assert_eq!(
+            action(None),
+            "request update-7: apply failed: no; the attempt left no directory"
+        );
+    }
+
+    /// The number that an action's line takes: of the directory that its command started in, one
+    /// past an earlier attempt's 4, also where the program cannot start; none where the stage's
+    /// directory cannot be made; and behind a making whose directory the runner took back, that of
+    /// an earlier making whose directory stands. Rejects a count of the attempts, and a number
+    /// whose directory is gone.
+    #[test]
+    fn an_action_is_numbered_by_the_directory_that_stands() {
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-number-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, "result.json");
+        fs::create_dir_all(request.runs().join("apply/attempt-4")).unwrap();
+        fs::write(request.runs().join(INSTALL), "no directory\n").unwrap();
+        let numbered = |command: Vec<String>, stage| {
+            let mut stands = None;
+            let limit = ACTIVITY_TIMEOUT;
+            let _ = staged(&command, &request, stage, None, "", limit, &mut stands);
+            stands
+        };
+        let failed = numbered(noted(&dir, 1), APPLY);
+        let unstartable = numbered(vec!["/no/such/program".into()], APPLY);
+        let unmade = numbered(noted(&dir, 0), INSTALL);
+        // A stage whose attempt's directory fits the longest path and whose instruction does not.
+        let mut long = dir.clone();
+        let spare = 4095 - "/attempt-1/".len();
+        while long.as_os_str().len() + 101 < spare {
+            long.push("d".repeat(100));
+        }
+        long.push("d".repeat(spare - long.as_os_str().len() - 1));
+        let mut stands = Some(2);
+        let limit = ACTIVITY_TIMEOUT;
+        let ended = run_numbered(
+            &noted(&dir, 0),
+            "",
+            &long,
+            limit,
+            request.modes(),
+            &mut stands,
+        );
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((failed, unstartable, unmade), (Some(5), Some(6), None));
+        assert!(matches!(ended, Err(RunError::Io(_))), "{ended:?}");
+        assert_eq!(stands, Some(2));
+    }
+
+    /// Tells this test binary, run again as a child, the stage's directory of a making under a
+    /// limit of 0 processes.
+    const NO_PROCESS: &str = "FACTORY_RUNTIME_TEST_NO_PROCESS";
+
+    /// A making whose start the kernel refuses for want of a resource leaves no directory, so the
+    /// number stays that of the earlier making whose directory stands, 2 here by hand. A child
+    /// makes it, since the limit is the process's: with the soft limit of the user's processes at
+    /// 0 the kernel refuses the command's start. Rejects a runner that keeps the number of the
+    /// directory it removed, by which the worker's line names an attempt whose files are gone. A
+    /// limit that binds nothing, as that of processes for root, is passed over.
+    #[test]
+    fn a_start_that_the_kernel_refuses_leaves_the_number_that_stood() {
+        use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+        if let Some(stage) = std::env::var_os(NO_PROCESS) {
+            let maximum = getrlimit(Resource::Nproc).maximum;
+            let none = Some(0);
+            let lowered = Rlimit {
+                current: none,
+                maximum,
+            };
+            setrlimit(Resource::Nproc, lowered).expect("lower the soft limit");
+            let (mut stands, limit) = (Some(2), ACTIVITY_TIMEOUT);
+            let command = ["sh", "-c", "printf '# Ran\\n' >\"$2\"", "stage"];
+            let made = run_numbered(
+                &command,
+                "",
+                Path::new(&stage),
+                limit,
+                (0o600, 0o700),
+                &mut stands,
+            );
+            std::process::exit(match (made, stands) {
+                (Err(RunError::Unavailable(_)), Some(2)) => 3,
+                (Err(RunError::Unavailable(_)), _) => 4,
+                (Ok(_), _) => 5,
+                _ => 6,
+            });
+        }
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-refused-{}", std::process::id()));
+        let name = "workflow::activities::tests::\
+                    a_start_that_the_kernel_refuses_leaves_the_number_that_stood";
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env(NO_PROCESS, dir.join("stage"))
+            .output()
+            .expect("run this test again as a child");
+        let left = dir.join("stage/attempt-1").exists();
+        let _ = fs::remove_dir_all(&dir);
+        if child.status.code() == Some(5) {
+            eprintln!("a start passes under a limit of 0 processes here: passed over");
+            return;
+        }
+        assert_eq!(child.status.code(), Some(3), "{child:?}");
+        assert!(!left, "the refused making's directory stands");
     }
 
     /// A stage whose deadline has passed where its work begins, as one at the case's start has,

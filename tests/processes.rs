@@ -1610,9 +1610,81 @@ fn a_failure_carries_20_long_lines_whole() {
     assert_eq!(lines.last(), Some(&format!("line 40 {zeros}").as_str()));
 }
 
+/// The first line of an attempt's `output.log` is the runner's, with this process's id, which
+/// starts the command, and its working directory, by hand; the command's output follows it whole.
+/// A failure's last output is the command's alone: nothing for a silent command, both lines of
+/// one that talks, and what is left behind a shell that truncates the log as it opens
+/// `/dev/stderr`, which takes the runner's line with the rest. Rejects a runner that leaves its
+/// line out, one whose failure carries it, and one that cuts the command's output by that
+/// line's length.
+#[test]
+fn an_attempts_log_begins_with_the_runners_line_and_a_failure_carries_the_commands_alone() {
+    let dir = TempDir::new();
+    let first = format!(
+        "the runner: the worker's process {}, in the working directory {}\n",
+        std::process::id(),
+        std::env::current_dir().unwrap().display()
+    );
+    let said = |failure: Failure| (fs::read_to_string(&failure.log).unwrap(), failure.output);
+    let silent = said(failure(run(&words("exit 3"), "# Fail\n", dir.path())));
+    assert_eq!(silent, (first.clone(), String::new()));
+    let truncating = words("echo one; echo two >/dev/stderr; exit 3");
+    let left = said(failure(run(&truncating, "# Fail\n", dir.path())));
+    assert_eq!(left, ("two\n".to_owned(), "two".to_owned()));
+    let talking = words("echo one; echo two >&2; exit 3");
+    let talked = said(failure(run(&talking, "# Fail\n", dir.path())));
+    assert_eq!(
+        talked,
+        (format!("{first}one\ntwo\n"), "one\ntwo".to_owned())
+    );
+}
+
+/// Tells this test binary, run again as a child, the stage's directory of a run that it makes
+/// from the working directory it was started in.
+const MADE_CWD: &str = "FACTORY_RUNTIME_TEST_MADE_CWD";
+
+/// The runner's line names its working directory with each control character escaped, so it
+/// stays the log's first line: a child that works in a directory whose name holds a line feed
+/// and an escape runs a silent command, and its log is that one line, written here by hand with
+/// the child's process id. Rejects a line that names the directory as it stands, whose line
+/// feed ends the runner's line early and opens a second one in the log.
+#[test]
+fn the_runners_line_names_a_working_directory_with_its_control_characters_escaped() {
+    if let Some(stage) = std::env::var_os(MADE_CWD) {
+        let _ = run(&words("exit 3"), "# Fail\n", Path::new(&stage));
+        std::process::exit(3);
+    }
+    let dir = TempDir::new();
+    // The kernel names a working directory by its resolved path.
+    let root = fs::canonicalize(dir.path()).expect("resolve the case's directory");
+    let cwd = root.join("a\nb\u{1b}c");
+    fs::create_dir(&cwd).expect("make the working directory");
+    let stage = root.join("stage");
+    let mut child = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        .args([
+            "--exact",
+            "the_runners_line_names_a_working_directory_with_its_control_characters_escaped",
+        ])
+        .env(MADE_CWD, &stage)
+        .current_dir(&cwd)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("run this test again as a child");
+    let pid = child.id();
+    let status = child.wait().expect("wait for the child");
+    assert_eq!(status.code(), Some(3), "the child ended with {status}");
+    let log = fs::read_to_string(stage.join("attempt-1/output.log")).expect("read the log");
+    let first = format!(
+        "the runner: the worker's process {pid}, in the working directory {}/a\\nb\\u{{1b}}c\n",
+        root.display()
+    );
+    assert_eq!(log, first);
+}
+
 /// A command that cannot start ends with its reason: one with no word reaches no start and lays
-/// nothing, and a program that does not stand leaves in the attempt's output log one line with
-/// the program and the cause, and no argument. A directory that cannot be made is a system error
+/// nothing, and a program that does not stand leaves in the attempt's output log, behind the
+/// runner's first line, one with the program and the cause, and no argument. A directory that
+/// cannot be made is a system error
 /// ahead of the start. Rejects a run that cannot start read as a refused write, which the
 /// application tries again, and a log that holds no reason (issue 58's line on a command that did
 /// not start).
@@ -1639,7 +1711,8 @@ fn a_run_that_cannot_start_keeps_its_reason_in_its_log() {
         "the runner did not start {}: No such file or directory (os error 2)\n",
         missing.display()
     );
-    assert_eq!(said, told);
+    let behind_the_first = said.split_once('\n').map(|(_, rest)| rest);
+    assert_eq!(behind_the_first, Some(told.as_str()));
     assert!(matches!(
         run(&["true"], "# Nothing\n", Path::new("")),
         Err(RunError::Io(_))
