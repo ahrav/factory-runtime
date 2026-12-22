@@ -467,7 +467,7 @@ fn group_3() -> Vec<(Summary, Reads)> {
     let laid = duty::Event::Laid {
         name: "ada".to_owned(),
         version: 1,
-        ok: true,
+        ended: duty::Laying::Laid,
     };
     let answer = duty::Event::Answer {
         name: Some("ada".to_owned()),

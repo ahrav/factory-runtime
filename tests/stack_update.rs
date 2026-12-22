@@ -11,7 +11,8 @@
 //! from the request's start by the request's own deadlines; the cases set no time bound of their
 //! own, save the 30 seconds of a command in a namespace that the server does not hold, of a
 //! worker stopped with no update and of the README script's runs behind its first, which no
-//! request bounds, the 10 seconds in which the script's processes end behind it, those that the
+//! request bounds, the 5 seconds of a read of an id that the namespace never held, the 10
+//! seconds in which the script's processes end behind it, those that the
 //! cases of the stop (`stack/signals.rs`) name, and the 30 seconds of each case of the allocation
 //! (`stack/allocation.rs`), which runs no request; and the made delays are case 5's, ahead of
 //! its worker's start, the second that the applier of case 9 and of the hangup case takes, in
@@ -21,10 +22,13 @@
 //! of 1 second, with two bounds of its own: the 10 seconds past its first case's request
 //! deadline and the 20 seconds in which its second request lays its instruction, and the seconds
 //! for which the cases of refused writes close a directory or let the worker open no file, and
-//! the interval cases' faults.
-//! The export's
+//! the interval cases' faults. In
+//! `stack/overlapping_reads.rs` the 5 seconds between its readers' start and the example's are a
+//! made delay. The export's
 //! case holds its applier until it has refused an export over the running application, and ends
-//! with one export that waits out the record's call timeout with its worker stopped.
+//! with one export that waits out the record's call timeout with its worker stopped. In
+//! `stack/rehearsal.rs` the made delay of 2 seconds ahead of its second worker's start, inside its
+//! request's deadline of 30 seconds.
 //! The outage's case of
 //! `stack/outage.rs` is the one that runs alone, in a step of its own behind the others, since it
 //! stops for 18 seconds the cluster they share and a case beside it would fail by that outage.
@@ -40,6 +44,8 @@ mod allocation;
 mod driver;
 #[path = "stack/effect.rs"]
 mod effect;
+#[path = "stack/ends.rs"]
+mod ends;
 #[path = "stack/export.rs"]
 mod export;
 #[path = "stack/held_path.rs"]
@@ -48,8 +54,12 @@ mod held_path;
 mod interval;
 #[path = "stack/load.rs"]
 mod load;
+#[path = "stack/memory.rs"]
+mod memory;
 #[path = "stack/outage.rs"]
 mod outage;
+#[path = "stack/overlapping_reads.rs"]
+mod overlapping_reads;
 #[path = "stack/power.rs"]
 mod power;
 #[path = "stack/read_under_way.rs"]
@@ -72,6 +82,9 @@ mod list;
 
 #[path = "stack/replay.rs"]
 mod replay;
+
+#[path = "stack/rehearsal.rs"]
+mod rehearsal;
 
 #[path = "stack/schedules.rs"]
 mod schedules;
@@ -726,7 +739,7 @@ async fn a_command_in_a_namespace_the_server_does_not_hold_ends_with_the_namespa
          TEMPORAL_NAMESPACE\n",
         address()
     );
-    let commands: [(&str, &[&str]); 4] = [
+    let commands: [(&str, &[&str]); 5] = [
         ("request", &["request", "request.json"]),
         (
             "answer",
@@ -740,6 +753,18 @@ async fn a_command_in_a_namespace_the_server_does_not_hold_ends_with_the_namespa
                 "dashboard-update-1",
                 "--out",
                 "r.json",
+            ],
+        ),
+        (
+            "transfer",
+            &[
+                "transfer",
+                "--request",
+                "dashboard-update-1",
+                "--to",
+                "kai",
+                "--expect",
+                "1",
             ],
         ),
         ("worker", &["worker", "--apply", "true", "--verify", "true"]),

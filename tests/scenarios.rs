@@ -356,7 +356,7 @@ impl Walk {
                     duty::Open::Lay { name, version } => mine.push(duty::Event::Laid {
                         name: name.clone(),
                         version: *version,
-                        ok: true,
+                        ended: duty::Laying::Laid,
                     }),
                     duty::Open::Install {
                         number, version, ..
