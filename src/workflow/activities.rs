@@ -2423,18 +2423,89 @@ mod tests {
     }
 
     /// The steps of an application's attempt, as [`Activities::apply`] runs them: the take and
-    /// the look at the result's path, then the applier, with no bound of the engine's.
-    fn application(command: &[String], request: &Request) -> Result<PathBuf, ActivityError> {
+    /// the look at the result's path, then the applier, inside `bound`.
+    fn application_in(
+        command: &[String],
+        request: &Request,
+        bound: Option<Bound<'_>>,
+    ) -> Result<PathBuf, ActivityError> {
         take_path(request)?;
-        let instruction = applier_instruction(request, 1);
-        run_applier(
-            command,
-            request,
-            APPLY,
-            None,
-            &instruction,
-            ACTIVITY_TIMEOUT,
-        )
+        let left = ACTIVITY_TIMEOUT;
+        run_applier(command, request, APPLY, bound, "", left)
+    }
+
+    /// [`application_in`] with no bound of the engine's, under which no take is made again.
+    fn application(command: &[String], request: &Request) -> Result<PathBuf, ActivityError> {
+        application_in(command, request, None)
+    }
+
+    /// An application whose take fails at a sync rides that failure out inside its one attempt,
+    /// under an allowance that stands 10 seconds on: the applier starts once, in the attempt's
+    /// first directory, and behind the failed sync the take writes its line again, in a staged
+    /// file whose content it syncs, both where its own link stood unsynced and where the laying's
+    /// equal hold stood. Rejects an application that ends its attempt at the failed take (issue
+    /// 147's landing, an outside reader's case), and one that takes the line that stands for made
+    /// by a later sync that returns 0, which says nothing of what the failed one lost.
+    #[test]
+    fn an_application_rides_out_a_failed_sync_of_its_take_and_writes_its_line_again() {
+        for standing in [false, true] {
+            let dir = hold_dir(&format!("take-ridden-{standing}"));
+            let request = request_in(&dir, "result.json");
+            let holds = dir.join("holds");
+            if standing {
+                hold::take(&request).unwrap();
+            }
+            recorder::start(None, None);
+            hold::take(&request).unwrap();
+            let calls = recorder::take();
+            let at = calls.iter().rposition(|call| call.path == holds);
+            let at = at.expect("a sync of holds");
+            if !standing {
+                hold::release(&request).unwrap();
+            }
+            let command = noted(&dir, 0);
+            recorder::start(Some(at), None);
+            let applied = application_in(&command, &request, held(10_000));
+            let again = recorder::take().split_off(at + 1);
+            let staged = |call: &recorder::Call| {
+                let name = call.path.file_name().unwrap_or_default().to_string_lossy();
+                call.path.parent() == Some(&holds) && name.starts_with(".result-staging-")
+            };
+            let written = again.iter().filter(|call| staged(call)).count();
+            let (stands, started) = (Hold::read(&request.hold()), starts(&dir));
+            fs::remove_dir_all(&dir).unwrap();
+            let evidence = applied.expect("the application behind its ridden take");
+            assert!(
+                evidence.ends_with("apply/attempt-1/evidence.md"),
+                "{evidence:?}"
+            );
+            assert_eq!((started, written), (1, 1), "the starts and the lines again");
+            assert_eq!(stands, Hold::Of("update-7".into()));
+        }
+    }
+
+    /// What a take cannot cure by a further try ends the application at once, with no applier
+    /// started, though its allowance stands 10 seconds on: another request's hold, and an entry
+    /// at the result's path. Rejects a riding-out of every failed take, which holds such an end
+    /// back until the allowance passes.
+    #[test]
+    fn an_application_ends_at_once_at_what_no_further_take_changes() {
+        let dir = hold_dir("take-ended");
+        let request = request_in(&dir, "result.json");
+        let command = noted(&dir, 0);
+        fs::create_dir(dir.join("holds")).unwrap();
+        let begun = Instant::now();
+        let ends = [request.hold(), request.result().to_path_buf()].map(|path| {
+            fs::write(&path, "update-9\n").unwrap();
+            let end = application_in(&command, &request, held(10_000));
+            fs::remove_file(&path).unwrap();
+            end.map_err(handed)
+        });
+        let quick = begun.elapsed() < MAKING_AGAIN;
+        let started = starts(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(ends, [Err(false), Err(false)]);
+        assert_eq!((quick, started), (true, 0));
     }
 
     /// An application whose take linked the hold and failed at the sync of `holds` behind it
