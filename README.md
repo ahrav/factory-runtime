@@ -755,7 +755,7 @@ and those that begin `.authority-stage.` or `.dashboard-stage.` in the target di
 applier's own: a request, its
 result and a file `record --out` writes take none of them, and once an applier holds the lock it
 removes each file at a name of the last two kinds, a stopped applier's or a result laid there.
-The example needs `flock` of
+The example needs `find` of findutils, by which it finds those files, and `flock` of
 util-linux beside the programs it used before: its `mktemp`, `dd`, `sync`, `mv` and
 `chmod` are of coreutils, as its `cat` and `tail` are.
 
@@ -1303,7 +1303,8 @@ The prerequisites of `./check.sh`:
   - `readlink`;
   - `setsid` (util-linux);
   - `flock` (util-linux);
-  - `find` (findutils; the command finds the server's listener by it);
+  - `find` (findutils; the command finds the server's listener by it, and the example's applier a
+    stopped run's stage files);
   - `cmp` (diffutils; the example's applier and verifier find a NUL byte in the dashboard by it);
   - `env` (GNU coreutils 8.28 or later, the first release whose `env -C` runs a program in
     another directory; the plain tests use it);

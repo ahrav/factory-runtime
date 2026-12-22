@@ -721,6 +721,34 @@ fn an_applier_killed_ahead_of_its_rename_leaves_the_dashboard_as_it_was() {
     }
 }
 
+/// The applier's removal of stage files goes by their names alone, whatever the shell that runs the
+/// script does with a pattern: under bash's `nocaseglob`, under its `failglob` and with patterns
+/// off (`-f`), an install removes a file of each stage prefix and leaves a caller's file whose name
+/// is a prefix in another letter case, and a second install, over a target with no stage file,
+/// passes. Rejects a removal by the shell's own patterns, which takes the caller's file under the
+/// first, ends the applier under the second and removes nothing under the third.
+#[test]
+fn the_removal_of_stage_files_takes_no_option_of_the_shell() {
+    for options in [&["-O", "nocaseglob"][..], &["-O", "failglob"], &["-f"]] {
+        let (dir, request) = shipped_request();
+        let caller = ".Dashboard-Stage.notes";
+        for name in [caller, ".dashboard-stage.left", ".authority-stage.left"] {
+            dir.write(&format!("dashboard/{name}"), "a file\n");
+        }
+        let mut command: Vec<OsString> = vec!["bash".into()];
+        command.extend(options.iter().map(OsString::from));
+        command.push(example("apply.sh").into());
+        for stage in ["install", "install-again"] {
+            let instruction = install_instruction(&request, 1);
+            run(&command, &instruction, &dir.path().join(stage))
+                .unwrap_or_else(|error| panic!("{options:?}, {stage}: {error}"));
+            let version = "dashboard-update-1.authority";
+            let names = [caller, version, "dashboard.lock", "dashboard.md"];
+            assert_eq!(target_names(&dir), names, "{options:?}, {stage}");
+        }
+    }
+}
+
 /// A last line with no newline is another writer's whole line, whatever it holds: one that ends
 /// with another request's marker and is a prefix of this request's line stays whole, and both
 /// verifiers pass (the second review round, C3, and the hosted reviewer's run). Rejects an
