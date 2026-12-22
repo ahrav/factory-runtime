@@ -316,14 +316,22 @@ fn table(tree: &Path, at: &str) -> Result<Vec<Vec<String>>, String> {
         .collect())
 }
 /// The text under the line `## <heading>`, up to the next heading of that level, where it stands.
-/// A line inside a fenced code block, between two lines that begin with three backquotes or three
-/// tildes, is no heading.
+/// A line inside a fenced code block is no heading: a fence opens at a line that begins, behind
+/// its indent, with three or more backquotes or tildes, and closes at a line that begins with the
+/// same character at least as many times.
 fn section(text: &str, heading: &str) -> Option<String> {
     let line = format!("## {heading}");
-    let (mut fenced, mut found) = (false, None::<Vec<&str>>);
+    let (mut fence, mut found) = (None::<(char, usize)>, None::<Vec<&str>>);
     for each in text.lines() {
-        let is_heading = !fenced && each.starts_with("## ");
-        fenced ^= each.trim_start().starts_with("```") || each.trim_start().starts_with("~~~");
+        let is_heading = fence.is_none() && each.starts_with("## ");
+        let mark = each.trim_start();
+        let length = |c: char| mark.len() - mark.trim_start_matches(c).len();
+        match fence {
+            Some((c, open)) if length(c) >= open => fence = None,
+            None if length('`') >= 3 => fence = Some(('`', length('`'))),
+            None if length('~') >= 3 => fence = Some(('~', length('~'))),
+            _ => {}
+        }
         match &mut found {
             Some(_) if is_heading => break,
             Some(lines) => lines.push(each),
@@ -762,6 +770,18 @@ fn a_records_readers_find_its_private_paths_and_its_first_version_and_commit() {
         fenced,
     ] {
         assert_eq!(faults(&text).len(), 1, "{text:?} fails the record once");
+    }
+    // A fence closes only at its own character and length: its `## Run` is no heading.
+    for (fence, inner) in [("````", "```"), ("~~~", "```")] {
+        let example = |run: &str| {
+            format!(
+                "## Release\nv0.1.0\n## Commands\n{fence}\n{inner}\n## Run\n{release}\n{inner}\n\
+                 {fence}\n## Run\n{run}\n## Run it again\n## What this record does not show\n"
+            )
+        };
+        assert_eq!(faults(&example(&row)), Vec::<String>::new(), "{fence}");
+        let other = format!("checks.md: the first commit under Run is not {row}");
+        assert_eq!(faults(&example(&release)), [other]);
     }
     // Each full commit id under `Run it again` is the row's; a command with no id passes.
     let again = |line: &str| {
