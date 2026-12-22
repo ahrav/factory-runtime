@@ -41,6 +41,8 @@ mod effect;
 mod ends;
 #[path = "stack/export.rs"]
 mod export;
+#[path = "stack/held_path.rs"]
+mod held_path;
 #[path = "stack/load.rs"]
 mod load;
 #[path = "stack/outage.rs"]
