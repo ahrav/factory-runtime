@@ -167,12 +167,14 @@ fn a_run_the_runner_stops_at_its_bound_ends_unknown() {
 /// A run that the runner lost behind its start, where its look at the command's end failed, the
 /// limit's timer did not start, its signal at the limit was refused and the command then ended, or
 /// the wait for its process failed, ends `unknown`, an install's and an application's by the
-/// applier's end and a read's by the stage's end alike, for the reason that names the loss: what
+/// applier's end and a read's by the stage's end alike, for the reason that names the loss, and so
+/// where the loss comes through the stage's own function, `staged`, from a run whose look at its
+/// command's end is refused (`waitid`, here with EPERM; issue 144, pull request 140's C34): what
 /// its command's group did and can still do to the target is not known, so behind such an
 /// application no further one may start. Rejects a
 /// lost run handed on with no details, which the record reads `failed`, behind which a read
 /// that finds the change absent starts a further application while the lost group writes (the
-/// window's ruling H).
+/// window's ruling H), and a stage that hands a loss on ahead of the two ends.
 #[test]
 fn a_run_the_runner_lost_ends_unknown() {
     let lost = || RunError::Lost(std::io::Error::from_raw_os_error(10));
@@ -189,6 +191,18 @@ fn a_run_the_runner_lost_ends_unknown() {
         read(Err(reported_by(read_by))),
         Read::Unknown(reason.to_owned())
     );
+    let (dir, request) = request_in_a_directory("lost");
+    let (command, limit) = (["true".to_owned()], ACTIVITY_TIMEOUT);
+    let (applied, verified) = refusing(&[(calls::WAITID, EPERM)], false, || {
+        let applied = run_applier(&command, &request, APPLY, None, "", limit);
+        let verified = run_stage(&command, &request, VERIFY, None, "", limit, reading);
+        (applied, verified)
+    });
+    fs::remove_dir_all(&dir).unwrap();
+    let applied = acted(applied.map_err(reported_by));
+    assert_eq!(applied, Acted::Unknown(reason.to_owned()));
+    let verified = read(verified.map_err(reported_by));
+    assert_eq!(verified, Read::Unknown(reason.to_owned()));
 }
 
 /// An attempt whose failure carries a report that does not decode ends not known, an install's
