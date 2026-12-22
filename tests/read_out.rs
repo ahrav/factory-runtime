@@ -19,6 +19,9 @@
 //! the read-out does not write, a field left out, written as `null` or as an empty list, and
 //! fields in another order. Each `Word` table holds its field's words, the kinds of `open` stand
 //! in the order of its `Kind` table, and the request's fields are its row's, in the row's order.
+//! Each value has the JSON form that its row's `Type` states, and a field whose row's `Written`
+//! reads `always` stands in every object of its list. Rejects a table that types a field as the
+//! read-out does not write it, and one that states `always` of a field an entry leaves out.
 //! The courses beside the fixtures exercise part 11's rules for an end's cause, an open reply,
 //! spent installs, the instructions, a read behind a due moment and a read behind an application
 //! of unknown end.
@@ -416,14 +419,16 @@ fn quoted(text: &str) -> Vec<String> {
 /// The first map holds each `Field` table by the list that its `### ` heading names between
 /// backquotes, with the empty string as the key of the top-level object's table. The second
 /// holds the rows of the `Kind` table, each kind with the fields its second column names. The
-/// third holds each `Word` table, its heading's list with the words of its first column.
-fn part_tables(number: u8) -> (BTreeMap<String, Table>, Table, Table) {
+/// third holds each `Word` table, its heading's list with the words of its first column. The
+/// fourth holds the `Type` and the `Written` cells of each `Field` row, by its list and field.
+fn part_tables(number: u8) -> (BTreeMap<String, Table>, Table, Table, Columns) {
     let document = fs::read_to_string(CONTRACT).expect("the contract's document reads");
     let heading = format!("\n## {number}. ");
     let (_, part) = document.split_once(&heading).expect("the part stands");
     let part = part.split("\n## ").next().unwrap_or_default();
     let (mut fields, mut kinds, mut words) = (BTreeMap::<_, Table>::new(), Vec::new(), Vec::new());
     let (mut list, mut header) = (String::new(), "");
+    let mut columns = Columns::new();
     for line in part.lines() {
         let cells: Vec<&str> = line.trim_matches('|').split(" | ").map(str::trim).collect();
         if let Some(title) = line.strip_prefix("### ") {
@@ -441,17 +446,61 @@ fn part_tables(number: u8) -> (BTreeMap<String, Table>, Table, Table) {
         {
             let values = quoted(cells.last().unwrap());
             match header {
-                "Field" => fields
-                    .entry(list.clone())
-                    .or_default()
-                    .push((name.clone(), values)),
+                "Field" => {
+                    let cells = (cells[1].to_owned(), cells[2].to_owned());
+                    columns.insert((list.clone(), name.clone()), cells);
+                    let table = fields.entry(list.clone()).or_default();
+                    table.push((name.clone(), values));
+                }
                 "Kind" => kinds.push((name.clone(), quoted(cells[1]))),
                 "Word" => words.last_mut().unwrap().1.push(name.clone()),
                 _ => {}
             }
         }
     }
-    (fields, kinds, words)
+    (fields, kinds, words, columns)
+}
+
+/// The `Type` and the `Written` cells of each `Field` row, by its list and its field.
+type Columns = BTreeMap<(String, String), (String, String)>;
+
+/// The objects of the read-out `out` by list: the top-level object under the empty name, then
+/// each entry of each list.
+fn objects(out: &Value) -> Vec<(&'static str, &Value)> {
+    let mut objects = vec![("", out)];
+    for list in ["versions", "instructions", "answers", "actions", "open"] {
+        let entries = out[list].as_array().map(Vec::as_slice).unwrap_or_default();
+        objects.extend(entries.iter().map(|entry| (list, entry)));
+    }
+    objects
+}
+
+/// One string for each field of `out` whose value has another JSON form than its row's `Type`
+/// states, a moment being a string of the read-out's one form of a time, and for each object
+/// that leaves out a field whose row's `Written` reads `always`.
+fn misformed(out: &Value, columns: &Columns) -> Vec<String> {
+    let mut faults = Vec::new();
+    for (list, object) in objects(out) {
+        let rows = columns.iter().filter(|((of, _), _)| of == list);
+        for ((_, field), (form, written)) in rows {
+            let value = object.get(field);
+            let formed = match (value, form.as_str()) {
+                (None, _) => written != "always",
+                (Some(value), "whole number") => value.is_u64(),
+                (Some(value), "string") => value.is_string(),
+                (Some(value), "moment") => value.as_str().and_then(parse_rfc3339).is_some(),
+                (Some(value), "list") => value.is_array(),
+                (Some(value), "object") => value.is_object(),
+                (Some(_), _) => false,
+            };
+            if !formed {
+                faults.push(format!(
+                    "{list}.{field}: {value:?}, where its row reads {form}, written {written}"
+                ));
+            }
+        }
+    }
+    faults
 }
 
 /// The fields of fixed words, by list, the object's under the empty name.
@@ -569,12 +618,7 @@ fn unlisted(
             open_kinds(out)
         ));
     }
-    let mut objects = vec![("", out)];
-    for list in ["versions", "instructions", "answers", "actions", "open"] {
-        let entries = out[list].as_array().map(Vec::as_slice).unwrap_or_default();
-        objects.extend(entries.iter().map(|entry| (list, entry)));
-    }
-    for (list, object) in objects {
+    for (list, object) in objects(out) {
         let table = tables.get(list).map(Vec::as_slice).unwrap_or_default();
         for (field, value) in object.as_object().expect("an entry is an object") {
             let Some(place) = table.iter().position(|(name, _)| name == field) else {
@@ -643,10 +687,12 @@ fn courses() -> [(&'static str, Record); 12] {
 
 #[test]
 fn each_name_and_word_of_a_read_out_stands_in_its_table() {
-    let (tables, kinds, words) = part_tables(11);
+    let (tables, kinds, words, columns) = part_tables(11);
     let mut held = BTreeSet::new();
     for (name, record) in fixtures().into_iter().chain(courses()) {
         let faults = unlisted(&record.read_out(), &tables, &kinds, &mut held);
+        assert!(faults.is_empty(), "{name}: {faults:#?}");
+        let faults = misformed(&value(&record), &columns);
         assert!(faults.is_empty(), "{name}: {faults:#?}");
     }
     // Every field and every fixed word of the tables stands in a read-out.
