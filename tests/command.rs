@@ -45,12 +45,12 @@ any install that is due has run and ahead of any further application, which runs
 read that found the change absent, and not at all behind an application of unknown end that no
 install fenced. Inside a run's attempt, a making of its files that the file system refuses for a
 while, or a start refused for want of a resource, is made again 1 second later while the
-attempt's bound stands. A laying of an instruction, a resolution of an address or a reply that
-fails for a while, as where the file system refuses its write, is tried again until the deadline
-that bounds it, the reply's with no bound. On SIGTERM, SIGINT or SIGHUP the worker takes no new
-task, waits for the commands it runs and ends at status 0. The worker reads the holders file
-once, at its start, and resolves from it the address of a request that names no owner and
-successor.
+attempt's allowance stands. A laying of an instruction, a resolution of an address or a reply
+that fails for a while, as where the file system refuses its write, is tried again until the
+deadline that bounds it, the reply's with no bound. On SIGTERM, SIGINT or SIGHUP the worker
+takes no new task, waits for the commands it runs and ends at status 0. The worker reads the
+holders file once, at its start, and resolves from it the address of a request that names no
+owner and successor.
 request: waits for the update's end up to the request's deadline and 12 seconds more and prints
 its outcome with the result's path: it ends at 0 where the result reads completed, at 1 where it
 reads failed, and at 3, no outcome of this run, where it started nothing, its start got no

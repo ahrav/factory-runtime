@@ -209,10 +209,13 @@ update counts up to 3 attempts of an install, of an application and of a read un
 authority version, a read's behind the latest application; these are working values. Inside its
 attempt, a making of the attempt's directory or files that the file system refuses for a while,
 as a directory under `runs` that takes no name, or a start that the system refuses for want of a
-resource, is made again 1 second later, a working value, while the attempt's bound stands and the
-engine holds the attempt: no command started, so nothing is repeated, no command starts behind
-an update that ended, and where the bound comes first the attempt fails as one whose command did
-not start. Ended at once, with the runner's report: a name too long for
+resource, is made again 1 second later, a working value, while the attempt's allowance stands,
+the time the engine allowed it on the worker's monotonic clock from the hand-over of its work to
+a thread, which the stage's entry checks, and the engine holds the attempt, each asked ahead of
+each further making and behind each wait: no command started, so nothing is repeated, no command
+starts behind an update that ended or behind the allowance, and where the allowance ends first
+the attempt fails as one whose command did not start. Ended at once, with the runner's report: a
+name too long for
 the file system, a link where the runtime expects its directory, and a program that does not
 stand or may not be run, with its reason in the attempt's `output.log`. An attempt that ends with
 no report of its run, past its bound or stopped at it, behind a missed heartbeat, never

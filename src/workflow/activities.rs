@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use temporalio_macros::activities;
@@ -183,21 +183,16 @@ impl Activities {
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(input.file)?;
         let instruction = install_instruction(&request, input.version);
-        let (by, limit) = (deadline(&ctx), ACTIVITY_TIMEOUT);
         let gone = || ctx.is_cancelled();
-        let bound = ctx
-            .info()
-            .deadline
-            .map(|until| Bound { until, gone: &gone });
+        let bound = deadline(&ctx).map(|until| Bound { until, gone: &gone });
         heartbeating(&ctx, || {
             run_applier(
                 &self.apply,
                 &request,
                 INSTALL,
-                by,
-                &instruction,
-                limit,
                 bound,
+                &instruction,
+                ACTIVITY_TIMEOUT,
             )
         })
     }
@@ -210,14 +205,17 @@ impl Activities {
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(input.file)?;
         let instruction = applier_instruction(&request, input.version);
-        let (by, limit) = (deadline(&ctx), ACTIVITY_TIMEOUT);
         let gone = || ctx.is_cancelled();
-        let bound = ctx
-            .info()
-            .deadline
-            .map(|until| Bound { until, gone: &gone });
+        let bound = deadline(&ctx).map(|until| Bound { until, gone: &gone });
         heartbeating(&ctx, || {
-            run_applier(&self.apply, &request, APPLY, by, &instruction, limit, bound)
+            run_applier(
+                &self.apply,
+                &request,
+                APPLY,
+                bound,
+                &instruction,
+                ACTIVITY_TIMEOUT,
+            )
         })
     }
 
@@ -231,22 +229,17 @@ impl Activities {
     ) -> Result<Reading, ActivityError> {
         let request = admit(file)?;
         let instruction = verifier_instruction(&request);
-        let (by, limit) = (deadline(&ctx), ACTIVITY_TIMEOUT);
         let gone = || ctx.is_cancelled();
-        let bound = ctx
-            .info()
-            .deadline
-            .map(|until| Bound { until, gone: &gone });
+        let bound = deadline(&ctx).map(|until| Bound { until, gone: &gone });
         heartbeating(&ctx, || {
             let (command, stage) = (&self.verify, VERIFY);
             run_stage(
                 command,
                 &request,
                 stage,
-                by,
-                &instruction,
-                limit,
                 bound,
+                &instruction,
+                ACTIVITY_TIMEOUT,
                 reading,
             )
         })
@@ -377,30 +370,29 @@ fn sync_evidence(evidence: &Path, stood: &Path) -> Result<(), FormatError> {
 /// the worker's working directory, and the stage's directory holds the attempt's files. The
 /// limit `limit`, which the activities give as `ACTIVITY_TIMEOUT`, less the time that [`ridden`]
 /// rode out ahead of the start, bounds the command alone: the runner stops it there. The syncs
-/// behind the command have no bound of their own. `bound` is
-/// the attempt's, which the activities take from the engine's context of the attempt.
+/// behind the command have no bound of their own.
 ///
-/// The stage comes with the moment by which its attempt's command must start, from
-/// [`deadline`]: a call that begins at or behind it fails its attempt with nothing made and no
-/// command started, since the engine has ended that attempt and the update may have gone on
-/// behind it (issue 130). The check is made once, at the call's start.
+/// The stage comes with `bound`, the moment by which its attempt's command must start, from
+/// [`deadline`], and whether the engine let the attempt go: a call that begins at or behind that
+/// moment fails its attempt with nothing made and no command started, since the engine has ended
+/// that attempt and the update may have gone on behind it (issue 130). The check is made at the
+/// call's start, and [`ridden`] makes it again ahead of each further making and behind each of
+/// its waits.
 ///
 /// The engine keeps a failure's message in the update's history, which every client of the
 /// namespace can read. So the message of a run that failed holds the run's end, as
 /// [`crate::update::Failure`] displays it, and the path of the attempt's `output.log`, and no
 /// line of the command's output.
-#[allow(clippy::too_many_arguments)]
 fn run_stage<T: Serialize + Send + Sync + 'static>(
     command: &[String],
     request: &Request,
     stage: &str,
-    deadline: Option<Instant>,
+    bound: Option<Bound<'_>>,
     instruction: &str,
     limit: Duration,
-    bound: Option<Bound<'_>>,
     read: impl Fn(PathBuf) -> T,
 ) -> Result<T, ActivityError> {
-    match staged(command, request, stage, deadline, instruction, limit, bound)? {
+    match staged(command, request, stage, bound, instruction, limit)? {
         Ok(evidence) => Ok(read(evidence)),
         Err(RunError::Failed(failure)) => {
             let details = failure
@@ -434,28 +426,26 @@ fn run_applier(
     command: &[String],
     request: &Request,
     stage: &str,
-    deadline: Option<Instant>,
+    bound: Option<Bound<'_>>,
     instruction: &str,
     limit: Duration,
-    bound: Option<Bound<'_>>,
 ) -> Result<PathBuf, ActivityError> {
-    let (message, ended) =
-        match staged(command, request, stage, deadline, instruction, limit, bound)? {
-            Ok(evidence) => return Ok(evidence),
-            Err(RunError::Failed(failure)) => {
-                let evidence = failure.evidence_written.then(|| failure.evidence.clone());
-                let ended = match evidence {
-                    Some(evidence) if failure.status.code() == Some(REFUSED) => {
-                        Acted::Refused(Some(evidence))
-                    }
-                    evidence => Acted::Failed(evidence),
-                };
-                let message = format!("{failure}; its output stands in {}", failure.log.display());
-                (message, ended)
-            }
-            Err(stopped @ RunError::Stopped { .. }) => return Err(stopped_at_bound(stopped)),
-            Err(error) => return Err(error.into()),
-        };
+    let (message, ended) = match staged(command, request, stage, bound, instruction, limit)? {
+        Ok(evidence) => return Ok(evidence),
+        Err(RunError::Failed(failure)) => {
+            let evidence = failure.evidence_written.then(|| failure.evidence.clone());
+            let ended = match evidence {
+                Some(evidence) if failure.status.code() == Some(REFUSED) => {
+                    Acted::Refused(Some(evidence))
+                }
+                evidence => Acted::Failed(evidence),
+            };
+            let message = format!("{failure}; its output stands in {}", failure.log.display());
+            (message, ended)
+        }
+        Err(stopped @ RunError::Stopped { .. }) => return Err(stopped_at_bound(stopped)),
+        Err(error) => return Err(error.into()),
+    };
     let refused = matches!(ended, Acted::Refused(_));
     Err(ActivityError::application(
         ApplicationFailure::builder(message)
@@ -486,12 +476,11 @@ fn staged(
     command: &[String],
     request: &Request,
     stage: &str,
-    deadline: Option<Instant>,
+    bound: Option<Bound<'_>>,
     instruction: &str,
     limit: Duration,
-    bound: Option<Bound<'_>>,
 ) -> Result<Result<PathBuf, RunError>, ActivityError> {
-    if deadline.is_some_and(|deadline| deadline <= Instant::now()) {
+    if bound.is_some_and(|bound| bound.until <= Instant::now()) {
         let late = format!("the attempt's deadline passed ahead of the {stage} command's start");
         return Err(ActivityError::application(ApplicationFailure::new(late)));
     }
@@ -530,20 +519,23 @@ fn staged(
 /// files, where no command started.
 const MAKING_AGAIN: Duration = Duration::from_secs(1);
 
-/// What holds an action's attempt for its riding-out: `until`, the attempt's bound, and `gone`,
-/// whether the engine let the attempt go, as the answer to its heartbeat tells where its bound
-/// passed or the update ended.
+/// What holds an action's attempt: `until`, the moment by which its command must start on the
+/// worker's monotonic clock, the allowance that [`deadline`] gives, and `gone`, whether the engine
+/// let the attempt go, as the answer to its heartbeat tells where its bound passed or the update
+/// ended. The riding-out reads no other clock, so a command starts inside the allowance that the
+/// stage's entry checks.
 #[derive(Clone, Copy)]
 struct Bound<'a> {
-    until: SystemTime,
+    until: Instant,
     gone: &'a dyn Fn() -> bool,
 }
 
 /// The run of an action on the target that `run` makes, within `bound`, its attempt's.
 /// Where no command started for a system error that time can cure, on the attempt's directory or
 /// its files, or for want of a resource, the run is made again `MAKING_AGAIN` later, while the
-/// making behind that one would still stand ahead of the bound's `until` and the engine holds the
-/// attempt, so the last refusal reaches the engine a second ahead of the bound: no command
+/// making behind that one would still stand ahead of the allowance's `until` and the engine holds
+/// the attempt, asked ahead of each further making and behind each sleep, so the last refusal
+/// reaches the engine a second ahead of the allowance's end: no command
 /// started, so nothing is repeated, the attempt's heartbeat goes on meanwhile, and no command
 /// starts behind an attempt that the engine let go. Any other end, and the last such refusal, are
 /// the stage's: an error that no further try changes, as a name too long for the file system or
@@ -563,13 +555,13 @@ fn ridden(
             Err(RunError::Unavailable(_)) => true,
             _ => false,
         };
-        let next = SystemTime::now() + MAKING_AGAIN;
+        let next = Instant::now() + MAKING_AGAIN;
         let held = |bound: Bound| next + MAKING_AGAIN < bound.until && !(bound.gone)();
         if !unstarted || !bound.is_some_and(held) {
             return ended;
         }
         std::thread::sleep(MAKING_AGAIN);
-        let woke = SystemTime::now();
+        let woke = Instant::now();
         if bound.is_some_and(|bound| woke + MAKING_AGAIN >= bound.until || (bound.gone)()) {
             return ended;
         }
@@ -879,22 +871,14 @@ mod tests {
                 APPLY => {
                     let instruction = applier_instruction(&request, 1);
                     let applied =
-                        run_applier(&command, &request, APPLY, None, &instruction, limit, until);
+                        run_applier(&command, &request, APPLY, until, &instruction, limit);
                     applied.map(|_| ())
                 }
                 _ => {
                     let instruction = verifier_instruction(&request);
                     let read = reading;
-                    let verified = run_stage(
-                        &command,
-                        &request,
-                        VERIFY,
-                        None,
-                        &instruction,
-                        limit,
-                        until,
-                        read,
-                    );
+                    let verified =
+                        run_stage(&command, &request, VERIFY, until, &instruction, limit, read);
                     verified.map(|_| ())
                 }
             };
@@ -935,7 +919,7 @@ mod tests {
         });
         let until = held(10_000);
         let command = noted(&dir, 0);
-        let applied = run_applier(&command, &request, APPLY, None, "", ACTIVITY_TIMEOUT, until);
+        let applied = run_applier(&command, &request, APPLY, until, "", ACTIVITY_TIMEOUT);
         opening.join().unwrap();
         let made = fs::read_dir(request.runs().join(APPLY)).map_or(0, |d| d.count());
         let started = starts(&dir);
@@ -986,24 +970,25 @@ mod tests {
             tries += 1;
             Err(wanting())
         });
-        let ahead = bound.unwrap().until.duration_since(SystemTime::now());
+        let ahead = bound.unwrap().until.checked_duration_since(Instant::now());
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!((ran.is_ok(), refusals, started), (true, 0, 1));
         assert!(matches!(spent, Err(RunError::Unavailable(_))), "{spent:?}");
         assert_eq!(tries, 2, "the tries ahead of the bound");
-        assert!(
-            ahead.as_ref().is_ok_and(|a| *a >= MAKING_AGAIN),
-            "{ahead:?}"
-        );
+        assert!(ahead.is_some_and(|a| a >= MAKING_AGAIN), "{ahead:?}");
         assert!(given <= ACTIVITY_TIMEOUT - 2 * MAKING_AGAIN, "{given:?}");
     }
 
-    /// The bound of an attempt `millis` milliseconds on, which the engine holds throughout.
+    /// The allowance of an attempt `millis` milliseconds on, which the engine holds throughout.
     fn held(millis: u64) -> Option<Bound<'static>> {
+        held_at(Instant::now() + Duration::from_millis(millis))
+    }
+
+    /// The allowance of an attempt that ends at `until`, which the engine holds throughout.
+    fn held_at(until: Instant) -> Option<Bound<'static>> {
         fn held_on() -> bool {
             false
         }
-        let until = SystemTime::now() + Duration::from_millis(millis);
         Some(Bound {
             until,
             gone: &held_on,
@@ -1022,7 +1007,7 @@ mod tests {
     fn a_making_is_made_no_more_once_the_engine_lets_its_attempt_go() {
         let gone = std::cell::Cell::new(false);
         let let_go = || gone.get();
-        let until = SystemTime::now() + Duration::from_secs(10);
+        let until = Instant::now() + Duration::from_secs(10);
         let bound = Some(Bound {
             until,
             gone: &let_go,
@@ -1042,7 +1027,7 @@ mod tests {
             }
             false
         };
-        let until = SystemTime::now() + Duration::from_millis(2500);
+        let until = Instant::now() + Duration::from_millis(2500);
         let bound = Some(Bound { until, gone: &word });
         let mut tries = 0;
         let ended = ridden(bound, ACTIVITY_TIMEOUT, |_| {
@@ -1051,6 +1036,57 @@ mod tests {
         });
         assert!(matches!(ended, Err(RunError::Unavailable(_))), "{ended:?}");
         assert_eq!(tries, 1, "the makings behind the bound in the sleep");
+    }
+
+    /// A making refused until the attempt's allowance passes inside a sleep starts no command
+    /// behind it: `runs` takes no name for 2.2 seconds, the allowance ends 2.5 seconds on by the
+    /// worker's monotonic clock, and the worker, held 2 seconds where it first asks the engine,
+    /// sleeps past the allowance ahead of its next making. The attempt ends with the refusal, and
+    /// no applier starts. Rejects a riding that reads another clock than the allowance that the
+    /// stage's entry checks, as the engine's deadline of the attempt on the wall clock, 10 seconds
+    /// on, which makes the files again behind the allowance and starts the command there (the
+    /// window's ruling C).
+    #[test]
+    fn a_making_refused_until_the_allowance_passes_in_a_sleep_starts_no_command() {
+        use std::os::unix::fs::PermissionsExt;
+        let named = format!("factory-runtime-allowance-{}", std::process::id());
+        let dir = std::env::temp_dir().join(named);
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, "result.json");
+        let runs = dir.join("runs");
+        fs::create_dir(&runs).unwrap();
+        fs::set_permissions(&runs, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::create_dir(runs.join("probe")).is_ok() {
+            fs::remove_dir_all(&dir).unwrap();
+            eprintln!("mode 555 binds nothing here: case passed over");
+            return;
+        }
+        let opened = runs.clone();
+        let opening = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2200));
+            fs::set_permissions(&opened, fs::Permissions::from_mode(0o755)).unwrap();
+        });
+        let asked = std::cell::Cell::new(false);
+        let word = || {
+            if !asked.replace(true) {
+                std::thread::sleep(2 * MAKING_AGAIN);
+            }
+            false
+        };
+        let until = Instant::now() + Duration::from_millis(2500);
+        let bound = Some(Bound { until, gone: &word });
+        let command = noted(&dir, 0);
+        let applied = run_applier(&command, &request, APPLY, bound, "", ACTIVITY_TIMEOUT);
+        opening.join().unwrap();
+        let made = fs::read_dir(request.runs().join(APPLY)).map_or(0, |d| d.count());
+        let started = starts(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(applied.is_err(), "{applied:?}");
+        assert_eq!(
+            (started, made),
+            (0, 0),
+            "the starts and the attempts' directories"
+        );
     }
 
     #[test]
@@ -1097,7 +1133,6 @@ mod tests {
                 None,
                 "# Stage\n",
                 limit,
-                None,
                 identity,
             ) {
                 Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
@@ -1136,18 +1171,7 @@ mod tests {
         let command = ["sh", "-c", script, &ran].map(String::from);
         let now = Instant::now();
         let limit = ACTIVITY_TIMEOUT;
-        let stage = |by| {
-            run_stage(
-                &command,
-                &request,
-                APPLY,
-                Some(by),
-                "",
-                limit,
-                None,
-                identity,
-            )
-        };
+        let stage = |by| run_stage(&command, &request, APPLY, held_at(by), "", limit, identity);
         let late = match stage(now) {
             Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
             other => panic!("expected an application failure, found {other:?}"),
@@ -1264,7 +1288,7 @@ mod tests {
             lay_instruction(&request, "ada", 2).unwrap();
             let second = fs::read_to_string(request.instruction("ada")).unwrap();
             let (text, limit) = ("# Stage\n", ACTIVITY_TIMEOUT);
-            run_stage(&command, &request, APPLY, None, text, limit, None, identity).unwrap();
+            run_stage(&command, &request, APPLY, None, text, limit, identity).unwrap();
             let (mut made, mut left) = ([Vec::new(), Vec::new()], vec![dir.join("x")]);
             while let Some(path) = left.pop() {
                 let entry = fs::metadata(&path).unwrap();
