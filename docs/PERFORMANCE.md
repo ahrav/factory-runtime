@@ -98,8 +98,8 @@ or sets another.
   owner answers every one of them in its first pass behind the kill; then the worker is killed
   by its process id, the next one starts at once, and the owner answers again.
   So the kill falls no earlier than the owner's delay behind the appearance of the instruction of
-  each update open at it, and later at the least by the wait for each start's reply and by the
-  settle's own passes. These definitions state no bound from the window's end to the kill; a settle
+  each update open at it, and stands behind each start's reply and behind the settle's own
+  passes. These definitions state no bound from the window's end to the kill; a settle
   that has not passed by the grace's end leaves the run with no line. The clocks are read on
   either side of the kill, with the worker read running between the two; the kill's moment is
   the later reading of the wall clock, and a run whose signal does not go, or whose two readings
@@ -125,7 +125,7 @@ or sets another.
   kill by more than the files' tick, since that update had ended by then; one ahead by no more
   reads as at the kill, which is read on the clock itself where a file's change time is read on
   the kernel's coarse one. So is a run whose worker had ended
-  ahead of its kill, or ended by another cause than the kill, or left a command that it had
+  ahead of its kill, or ended by anything but the signal KILL, or left a command that it had
   started behind its end, and one in which the history of any update, one with its reply or its
   result as well, shows an activity open at the kill: scheduled by the later of the kill's two
   readings and not ended by the earlier. An activity with a started attempt that was retried, or
@@ -133,7 +133,8 @@ or sets another.
   attempt's start, since the history records no earlier attempt, and the server's timeout does
   not tell that the attempt's command ended; an attempt that the worker reported failed or
   cancelled has ended, and an activity that ends with no attempt's start recorded ends by that
-  event. So is a run in which an answer owed to an update open at the kill came due behind
+  event, since the runtime gives no activity that it retries a heartbeat's timeout, so an earlier
+  attempt of it that timed out did so at that same bound. So is a run in which an answer owed to an update open at the kill came due behind
   the kill by the owner's rule, as an instruction a handoff lays behind the settle's reading
   does.
 

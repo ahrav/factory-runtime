@@ -1011,7 +1011,10 @@ pub fn open_at(events: &[HistoryEvent], when: SystemTime) -> bool {
 /// of the last, and the server's timeout does not tell that the attempt's command ended, so a
 /// command can run on the worker until then, behind the activity's end as well; with no timeout
 /// recorded such an activity stands open from its scheduling on. A failure and a cancellation of
-/// a started attempt are recorded by its worker's report alone, so they end it.
+/// a started attempt are recorded by its worker's report alone, so they end it. An end with no
+/// start recorded can stand behind an earlier attempt that the server timed out; it ends the
+/// activity, since the runtime gives no activity that it retries a heartbeat's timeout, so that
+/// attempt timed out at the start-to-close timeout, which had passed by then.
 pub fn open_over(events: &[HistoryEvent], from: SystemTime, to: SystemTime) -> bool {
     let by = |e: &HistoryEvent, when: SystemTime| at(e).is_some_and(|t| t <= when);
     let ended: Vec<_> = events.iter().filter(|e| by(e, from)).collect();
@@ -1031,8 +1034,8 @@ pub fn open_over(events: &[HistoryEvent], from: SystemTime, to: SystemTime) -> b
                 if d.scheduled_event_id == id)
         })
     };
-    // The latest moment a command of the activity `scheduled` can run, where it was retried or a
-    // started attempt timed out; none where neither was, and the end of time where its timeout is
+    // The moment up to which the audit holds the activity `scheduled` open, where it was retried or
+    // a started attempt timed out; none where neither was, and the end of time where its timeout is
     // unknown.
     let outlived = |scheduled: &HistoryEvent| {
         let id = scheduled.event_id;

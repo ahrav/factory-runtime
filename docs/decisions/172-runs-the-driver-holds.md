@@ -12,13 +12,14 @@ A command that the killed worker left running is a fault whatever the
 histories record. The first reading of a meter's window takes no more than 50
 ms, and the last returns no more than 50 ms behind the window's end; the idle
 window, with that bound behind it, ends ahead of both of its request's
-deadlines. An answer that the server refused is forgiven only where the
-update's history records its workflow's close. The entry of 2026-12-21, "The
+deadlines. An answer that the server refused as sent to no open workflow is
+forgiven only where the update's history records its workflow's close, and no
+other refusal is. The entry of 2026-12-21, "The
 recovery's kill waits for the owner's answers that are due", says that the
 kill "falls up to the owner's delay behind the arrival window's end"; it
 reads now that the kill falls no earlier than the owner's delay behind the
-appearance of the instruction of each update open at it, and later at the
-least by the wait for each start's reply and by the settle's own passes,
+appearance of the instruction of each update open at it, and stands behind
+each start's reply and behind the settle's own passes,
 with no bound stated from the window's end, which corrects the sentence to
 the code and changes no rule of the workload. The workload's identifier
 stays `dashboard-update-2`.
