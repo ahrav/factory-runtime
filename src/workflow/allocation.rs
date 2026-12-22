@@ -20,7 +20,7 @@ use std::error::Error;
 
 use serde::{Deserialize, Serialize};
 use temporalio_client::errors::{WorkflowInteractionError, WorkflowQueryError, WorkflowStartError};
-use temporalio_client::tonic::Code;
+use temporalio_client::tonic::{Code, Status};
 use temporalio_client::{
     Client, QueryRejectCondition, WorkflowExecutionStatus, WorkflowIdReusePolicy,
     WorkflowQueryOptions, WorkflowSignalOptions, WorkflowStartOptions,
@@ -149,12 +149,38 @@ fn carried(record: &Record) -> Option<RawValue> {
     (bytes <= CARRY_CAP).then_some(input)
 }
 
-/// Sends `change` to the allocation of the client's namespace, and returns none where no outcome
-/// came. A change that expects version 0 goes as a signal with start, which starts the allocation
-/// where none runs, under the policy that refuses an id whose run has closed; any other goes as a
-/// signal alone. A refusal of either, as reaching no run that may take it, is an outcome: the
-/// read behind it says whether no allocation stands or it has ended.
-pub async fn send_change(client: &Client, change: &Change) -> Option<()> {
+/// How the engine answered the signal that carries a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sent {
+    /// It took the signal, or refused it as reaching no run that may take it: the read behind it
+    /// says how the allocation stands, whether none stands or it has ended.
+    Answered,
+    /// It refused the signal at its limit of signals of one run, so the change is not taken. A
+    /// turn of the history starts that count again.
+    Full,
+    /// No outcome came.
+    Unknown,
+}
+
+/// The pinned server's words for a signal above its limit of signals of one run, which it gives
+/// with the code of an invalid argument to a signal and to a signal with start alike.
+const SIGNALS_FULL: &str = "exceeded workflow execution limit for signal events";
+
+/// What a status that the server answered a change's signal with says.
+fn refused(status: &Status) -> Sent {
+    match status.code() {
+        // The SDK hands the server's refusal of a start over a closed run on as a status.
+        Code::AlreadyExists => Sent::Answered,
+        Code::InvalidArgument if status.message() == SIGNALS_FULL => Sent::Full,
+        _ => Sent::Unknown,
+    }
+}
+
+/// Sends `change` to the allocation of the client's namespace, and returns how the engine
+/// answered. A change that expects version 0 goes as a signal with start, which starts the
+/// allocation where none runs, under the policy that refuses an id whose run has closed; any
+/// other goes as a signal alone.
+pub async fn send_change(client: &Client, change: &Change) -> Sent {
     let input = json(&serde_json::to_value(change).expect("a change encodes"));
     if change.expect == 0 {
         let options = WorkflowStartOptions::new(TASK_QUEUE, ALLOCATION_ID)
@@ -168,17 +194,17 @@ pub async fn send_change(client: &Client, change: &Change) -> Option<()> {
             options,
         );
         match sent.await {
-            Ok(_) => Some(()),
-            // The SDK hands the server's refusal of a start over a closed run on as a status.
-            Err(WorkflowStartError::Rpc(s)) if s.code() == Code::AlreadyExists => Some(()),
-            Err(_) => None,
+            Ok(_) => Sent::Answered,
+            Err(WorkflowStartError::Rpc(status)) => refused(&status),
+            Err(_) => Sent::Unknown,
         }
     } else {
         let handle = client.get_workflow_handle::<Allocation>(ALLOCATION_ID);
         let sent = handle.signal(Allocation::change, input, WorkflowSignalOptions::default());
         match sent.await {
-            Ok(()) | Err(WorkflowInteractionError::NotFound(_)) => Some(()),
-            Err(_) => None,
+            Ok(()) | Err(WorkflowInteractionError::NotFound(_)) => Sent::Answered,
+            Err(WorkflowInteractionError::Rpc(status)) => refused(&status),
+            Err(_) => Sent::Unknown,
         }
     }
 }
@@ -250,6 +276,28 @@ mod tests {
         assert!(carried(&held).is_none());
     }
 
+    /// Each refusal of a change's signal by hand, the first with the code and the words that the
+    /// pinned server gave a run's 10,001st signal: that one is the engine's limit; a start
+    /// refused over a closed run is an answer, which the read behind it settles; and another
+    /// invalid argument, as of a payload above the server's limit, a busy server and no server
+    /// are no outcome. Rejects the limit read as no outcome, which says that a repeat settles it.
+    #[test]
+    fn a_signal_refused_at_the_engine_s_limit_is_told_from_no_outcome() {
+        let full = Status::invalid_argument("exceeded workflow execution limit for signal events");
+        assert_eq!(refused(&full), Sent::Full);
+        assert_eq!(
+            refused(&Status::already_exists("a closed run")),
+            Sent::Answered
+        );
+        for status in [
+            Status::invalid_argument("Blob data size exceeds limit."),
+            Status::resource_exhausted("busy"),
+            Status::unavailable("no server"),
+        ] {
+            assert_eq!(refused(&status), Sent::Unknown, "{status}");
+        }
+    }
+
     /// Each end of the query by hand: a read-out is read; the engine's word that it holds no run
     /// is no allocation; a refusal for each status that ends an allocation is an ended one; a
     /// refusal for a run that continued as new, for a paused run, one with no status, a busy or
@@ -260,7 +308,6 @@ mod tests {
     /// 1 or more would end at 1 as version 0.
     #[test]
     fn the_query_s_end_says_whether_an_allocation_stands() {
-        use temporalio_client::tonic::Status;
         use WorkflowExecutionStatus::*;
         let rejected = |status| Err(WorkflowQueryError::Rejected { status });
         let closed = [Completed, Failed, Canceled, Terminated, TimedOut];

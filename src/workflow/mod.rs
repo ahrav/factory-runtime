@@ -66,7 +66,9 @@ mod activities;
 mod allocation;
 
 pub use activities::Activities;
-pub use allocation::{read_allocation, send_change, Allocation, Change, Standing, ALLOCATION_ID};
+pub use allocation::{
+    read_allocation, send_change, Allocation, Change, Sent, Standing, ALLOCATION_ID,
+};
 
 use std::error::Error;
 use std::future::{poll_fn, Future};

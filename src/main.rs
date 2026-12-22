@@ -54,6 +54,10 @@ const ALLOCATION_TIMEOUT: Duration = Duration::from_secs(15);
 /// The line of an allocation that ended: its run closed, and while the engine keeps that run no
 /// change starts the allocation again.
 const ENDED: &str = "the allocation of this namespace has ended";
+/// The line of a change that the engine refused at its limit of signals of one run.
+const FULL: &str = "the allocation holds as many signals as the engine takes ahead of a new \
+                    history, and the change was not taken; a worker that serves the namespace \
+                    starts one at its next task, and the same command then sends the change again";
 /// `RESULT_BYTES` limits the size of an existing result that `request` reads to report an
 /// earlier outcome; of a larger entry it reads one byte more and gives the plain refusal.
 const RESULT_BYTES: u64 = 64 * 1024;
@@ -120,7 +124,8 @@ action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment 
 allocate: sends the limits' file <f> as a change of the namespace's allocation that expects its
 version <n>, and ends at 0 where the allocation stands at n+1 with the file's limits, at 3
 where it still stands at n or no value came in 15 seconds, and at 1 where it stands at another
-version, at n+1 with other limits, or has ended.
+version, at n+1 with other limits, or has ended, or where the engine takes no further signal of
+it.
 allocation: writes the allocation's read-out, and waits up to 15 seconds for one.";
 
 fn main() -> ExitCode {
@@ -1034,7 +1039,8 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
 
 /// Sends the limits' file `file` as a change of the namespace's allocation that expects the
 /// version `expect`, then reads the record once by the read-out's query, all inside
-/// `ALLOCATION_TIMEOUT`, and ends as [`judged`] says. It reads the file by the limits' reader
+/// `ALLOCATION_TIMEOUT`, and ends as [`judged`] says, or at 1 with the line [`FULL`] where the
+/// engine refused the change at its limit of signals. It reads the file by the limits' reader
 /// ahead of any call and ends at status 1 with the reader's words where the reader refuses it,
 /// and at 1 where the server's variables do not name a server; a failed connection is no outcome.
 async fn allocate(file: &Path, expect: u64) -> Result<ExitCode, String> {
@@ -1047,10 +1053,11 @@ async fn allocate(file: &Path, expect: u64) -> Result<ExitCode, String> {
             Err(Connect(..)) => return Ok::<_, String>(None),
             connected => connected.map_err(|e| e.to_string())?,
         };
-        let Some(()) = workflow::send_change(&client, &change).await else {
-            return Ok(None);
-        };
-        Ok(Some(workflow::read_allocation(&client).await))
+        match workflow::send_change(&client, &change).await {
+            workflow::Sent::Answered => Ok(Some(workflow::read_allocation(&client).await)),
+            workflow::Sent::Full => Err(FULL.to_owned()),
+            workflow::Sent::Unknown => Ok(None),
+        }
     };
     let read = tokio::time::timeout(ALLOCATION_TIMEOUT, read).await;
     match judged(read.unwrap_or(Ok(None))?, &limits, expect) {

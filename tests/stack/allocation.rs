@@ -8,7 +8,7 @@
 use super::transfer::time_of;
 use super::*;
 use factory_runtime::update::rfc3339;
-use factory_runtime::workflow::{send_change, Allocation, Change, ALLOCATION_ID};
+use factory_runtime::workflow::{send_change, Allocation, Change, Sent, ALLOCATION_ID};
 use std::os::unix::fs::MetadataExt;
 use temporalio_client::{WorkflowCancelOptions, WorkflowSignalOptions, WorkflowTerminateOptions};
 use temporalio_common::data_converters::RawValue;
@@ -327,7 +327,7 @@ async fn an_allocation_that_no_worker_answers_writes_no_read_out() {
         }
     });
     let sent = within(until, send_change(&case.client, &changes[0])).await;
-    assert_eq!(sent, Some(()));
+    assert_eq!(sent, Sent::Answered);
     let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
     let address = silent.local_addr().expect("the listener's address");
     let unheard = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
@@ -353,7 +353,7 @@ async fn an_allocation_that_no_worker_answers_writes_no_read_out() {
     assert!(took < Duration::from_secs(20), "{took:?}");
 
     let sent = within(until, send_change(&case.client, &changes[1])).await;
-    assert_eq!(sent, Some(()));
+    assert_eq!(sent, Sent::Answered);
     case.start_worker();
     let (ahead, at) = case.first_task(until).await;
     assert_eq!(ahead, changes.map(|change| change.path));
