@@ -40,6 +40,18 @@ fn runs(pid: &str) -> bool {
     })
 }
 
+/// Waits 2 seconds at most for the process `pid`, the case's `name`, to end behind a stopped run.
+fn ends(pid: &str, name: &str) {
+    let began = Instant::now();
+    while runs(pid) {
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "the {name} runs behind the stopped run"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// A temporary copy of the shipped request, beside a dashboard target written by hand.
 fn shipped_request() -> (TempDir, Request) {
     let dir = TempDir::new();
@@ -92,8 +104,7 @@ fn words(script: &str) -> Vec<OsString> {
 }
 
 fn stub(dir: &TempDir, name: &str, text: &str) -> PathBuf {
-    let bin = dir.path().join("bin");
-    fs::create_dir_all(&bin).expect("create the stub directory");
+    let bin = dir.programs("bin");
     let path = bin.join(name);
     fs::write(&path, text).expect("write the stub");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("make the stub run");
@@ -334,37 +345,68 @@ fn the_assignment_gives_the_request_the_change_the_version_and_the_answer_in_its
 /// the change stated absent. Rejects a read ahead of the sync, which states the line present,
 /// and an ignored status, which writes evidence. What this claims: that the verifier asked for
 /// the sync and read behind it; nothing of the disk behind a loss of power.
+///
+/// The stand-in lists the verifier's temporary directory, one of the case's own, and finds it
+/// empty: a verifier killed in the sync leaves no file behind (issue #70's C34). Rejects a
+/// verifier that makes its copy's file ahead of the sync.
+///
+/// A stand-in `cat` takes the request's line out of the dashboard behind its one read, and the
+/// verdict and the revision stay those of the bytes it read (issue #70's C24). Rejects a verifier
+/// that reads the dashboard again behind its copy.
 #[test]
 fn the_verifier_reads_the_dashboard_behind_its_sync() {
     let (dir, request) = shipped_request();
-    dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{LINE}\n"));
+    let with_line = format!("{DASHBOARD}{LINE}\n");
+    dir.write("dashboard/dashboard.md", &with_line);
+    let verifier = |bin: &Path, vars: &[(&str, &Path)]| {
+        run(
+            &script_with(bin, vars, &example("verify.sh")),
+            &verifier_instruction(&request),
+            &dir.path().join("verify"),
+        )
+    };
     let bin = stub(&dir, "sync", "#!/bin/sh\nexit 1\n");
-    let failed = failure(run(
-        &script_with(&bin, &[], &example("verify.sh")),
-        &verifier_instruction(&request),
-        &dir.path().join("verify"),
-    ));
+    let failed = failure(verifier(&bin, &[]));
     assert!(failed.status.code().is_some_and(|code| code > 0));
     assert!(
         !failed.evidence.exists(),
         "no evidence behind a failed sync"
     );
 
-    let removes =
-        "#!/bin/sh\nfor last; do :; done\nsed -i '/(request dashboard-update-1)$/d' \"$last\"\n";
-    let bin = stub(&dir, "sync", removes);
-    let read = failure(run(
-        &script_with(&bin, &[], &example("verify.sh")),
-        &verifier_instruction(&request),
-        &dir.path().join("verify"),
+    let temporary = dir.path().join("temporary");
+    fs::create_dir(&temporary).expect("create the verifier's temporary directory");
+    let listing = dir.path().join("listing");
+    let takes = "for last; do :; done\nsed -i '/(request dashboard-update-1)$/d' \"$last\"\n";
+    let lists = format!("#!/bin/sh\nls -A \"$TMPDIR\" >\"$LISTING\"\n{takes}");
+    let bin = stub(&dir, "sync", &lists);
+    let read = failure(verifier(
+        &bin,
+        &[("TMPDIR", &temporary), ("LISTING", &listing)],
     ));
     assert_eq!(read.status.code(), Some(1));
     assert_eq!(dashboard(&dir), DASHBOARD, "the stand-in took the line out");
+    let listed = fs::read_to_string(&listing).expect("read the stand-in's listing");
+    assert_eq!(listed, "", "a temporary file stood at the sync");
     let text = fs::read_to_string(&read.evidence).expect("read the verifier's evidence");
     // The SHA-256 of `DASHBOARD`, as `sha256sum` gave it for those bytes when this was written:
     // the revision and the finding both come from the read behind the sync.
     let revision = "8428633962ea5c6949e1ac166fed1d862aa8a35d0896ebc70cf999d7b2956509";
     let items = format!("\n- revision: {revision}\n- found: absent\n");
+    assert!(text.ends_with(&items), "{text}");
+
+    dir.write("dashboard/dashboard.md", &with_line);
+    stub(&dir, "sync", "#!/bin/sh\nexit 0\n");
+    let bin = stub(
+        &dir,
+        "cat",
+        &format!("#!/bin/sh\n\"$REAL_CAT\" \"$@\" || exit 1\n{takes}"),
+    );
+    let evidence = verifier(&bin, &[("REAL_CAT", &on_path("cat"))]).expect("the one read passes");
+    assert_eq!(dashboard(&dir), DASHBOARD, "the stand-in took the line out");
+    let text = fs::read_to_string(&evidence).expect("read the verifier's evidence");
+    // The SHA-256 of `DASHBOARD` and the line, by `sha256sum` as above.
+    let revision = "f75f6fdeb26578a8a960a59c5ab1405e3880aec268f42613ee92399c00b57aed";
+    let items = format!("\n- revision: {revision}\n- found: present\n");
     assert!(text.ends_with(&items), "{text}");
 }
 
@@ -1542,6 +1584,23 @@ fn a_failure_carries_20_long_lines_whole() {
     assert_eq!(lines.last(), Some(&format!("line 40 {zeros}").as_str()));
 }
 
+/// The window the runner reads for a failure is 16 KiB of the log's end: of 40 lines of 2,000
+/// bytes with their ends, a failure carries at most that, the last 8 whole behind the part of
+/// one. Rejects a runner that reads the log whole for its last 20 lines, 40,000 bytes.
+#[test]
+fn a_failure_carries_no_more_than_its_window_of_long_lines() {
+    let dir = TempDir::new();
+    let script =
+        r#"awk 'BEGIN { for (i = 1; i <= 40; i++) printf "%02d%01997d\n", i, 0 }'; exit 3"#;
+    let failure = failure(run(&words(script), "# Talk in long lines\n", dir.path()));
+    assert!(failure.output.len() <= 16_384, "{}", failure.output.len());
+    let lines: Vec<&str> = failure.output.lines().collect();
+    assert_eq!(lines.len(), 9);
+    let zeros = "0".repeat(1997);
+    assert_eq!(lines[1], format!("33{zeros}"));
+    assert_eq!(lines[8], format!("40{zeros}"));
+}
+
 /// A command that cannot start ends with its reason: one with no word reaches no start and lays
 /// nothing, and a program that does not stand leaves in the attempt's output log one line with
 /// the program and the cause, and no argument. A directory that cannot be made is a system error
@@ -1912,8 +1971,7 @@ fn standing_in(
     stand_ins: &[(&str, &str)],
     vars: &[(&str, &Path)],
 ) -> Vec<OsString> {
-    let bin = dir.path().join(bin);
-    fs::create_dir_all(&bin).expect("create the stand-ins' directory");
+    let bin = dir.programs(bin);
     for (name, text) in stand_ins {
         let path = bin.join(name);
         fs::write(&path, text).expect("write a stand-in");
@@ -2196,14 +2254,7 @@ fn a_command_that_outlives_its_limit_is_stopped_with_its_descendants() {
     );
     for name in ["command", "descendant"] {
         let pid = fs::read_to_string(dir.path().join(name)).expect("the process's id");
-        let ended = Instant::now();
-        while runs(pid.trim()) {
-            assert!(
-                ended.elapsed() < Duration::from_secs(2),
-                "the {name} runs behind the stopped run"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        ends(pid.trim(), name);
     }
     assert!(!dir.path().join("late").exists(), "the command ran on");
     assert!(!dir.path().join("stage/attempt-1/evidence.md").exists());
@@ -2221,6 +2272,45 @@ fn a_stopped_run_names_its_limit() {
         stopped.to_string(),
         "the process ran past its limit of 100ms and was stopped"
     );
+}
+
+/// A command that prints without end is stopped with its group once its output log passes
+/// 16,777,216 bytes, the bound that the contract's part 5 states, well ahead of its limit of 5
+/// seconds; the log stays as it was written, past the bound by what the command printed until the
+/// runner's look. It prints 1 MiB at a time with a pause, so it fills no disk under a runner that
+/// stops it at its limit alone, which this case rejects.
+#[test]
+fn a_command_that_prints_past_the_logs_bound_is_stopped_there() {
+    let dir = TempDir::new();
+    let script = format!(
+        "echo $$ >'{marks}/command'; sleep 20 & echo $! >'{marks}/descendant'; \
+         while :; do head -c 1048576 /dev/zero; sleep 0.01; done",
+        marks = dir.path().display(),
+    );
+    let (stage, limit) = (dir.path().join("stage"), Duration::from_secs(5));
+    let began = Instant::now();
+    let stopped = update::run(&words(&script), "# Print\n", &stage, limit, (0o600, 0o700));
+    let took = began.elapsed();
+
+    let error = stopped.expect_err("the run is stopped");
+    assert!(
+        matches!(error, RunError::Overran { bound: 16_777_216 }),
+        "{error:?} behind {took:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "the process's output passed its bound of 16777216 bytes and it was stopped"
+    );
+    assert!(
+        took < Duration::from_secs(2),
+        "the run returned {took:?} behind its start"
+    );
+    let log = fs::metadata(stage.join("attempt-1/output.log")).expect("the log stands");
+    assert!(log.len() > 16_777_216, "{}", log.len());
+    for name in ["command", "descendant"] {
+        let pid = fs::read_to_string(dir.path().join(name)).expect("the process's id");
+        ends(pid.trim(), name);
+    }
 }
 
 /// A command whose leader a signal ends inside the limit, while a process of its group is at

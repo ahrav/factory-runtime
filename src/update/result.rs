@@ -697,11 +697,16 @@ mod tests {
     }
 
     /// `publish_behind` simulates a competing writer creating `result.json` between `stage` and
-    /// `publish`.
-    fn publish_behind(name: &str, result: &UpdateResult, standing: &str) -> Behind {
+    /// `publish`. The sync of index `fail`, counted from the stage's own at 0, fails.
+    fn publish_behind(
+        name: &str,
+        result: &UpdateResult,
+        standing: &str,
+        fail: Option<usize>,
+    ) -> Behind {
         let dir = unit_dir(name);
         let path = dir.join("result.json");
-        recorder::start(None, None);
+        recorder::start(fail, None);
         let staged = stage(&path, &result.render().unwrap(), 0o600).unwrap();
         fs::write(&path, standing).unwrap();
         let outcome = publish(&staged, &path, &|bytes| result.stands_in(bytes));
@@ -751,7 +756,7 @@ mod tests {
             outcome: Outcome::Failed(Stage::Verification),
             ..completed()
         };
-        let behind = publish_behind("different", &other, STANDING);
+        let behind = publish_behind("different", &other, STANDING, None);
         assert!(
             matches!(behind.outcome, Err(FormatError::Stands { .. })),
             "{:?}",
@@ -764,15 +769,38 @@ mod tests {
     /// An equal result that another writer linked first counts as written by the equal retry's
     /// sequence, worked by hand from ticket 42's order: behind its own staging file, the writer
     /// that lost the link syncs the standing file through the handle that read it, then the
-    /// directory. Rejects a lost link that returns `Ok` with no sync of the file it settles on.
+    /// directory. Where either of those two syncs fails, so does the publication, with the error
+    /// of what it was to sync, and the standing file stays. Rejects a lost link that returns `Ok`
+    /// with no sync of the file it settles on, and one that drops a failed sync's error there.
     #[test]
     fn an_equal_result_linked_first_counts_as_written_and_stays() {
-        let behind = publish_behind("equal", &completed(), STANDING);
+        let behind = publish_behind("equal", &completed(), STANDING, None);
         assert!(matches!(behind.outcome, Ok(false)), "{:?}", behind.outcome);
         assert_eq!(behind.text, STANDING);
         assert_eq!(behind.count, 1, "the staging name is gone");
         let by_hand = [("<staging>", true), ("result.json", true), (".", false)];
         assert_eq!(behind.synced, by_hand);
+        for (fail, of_the_file) in [(1, true), (2, false)] {
+            let behind = publish_behind("equal-fails", &completed(), STANDING, Some(fail));
+            let Err(FormatError::Io { path, .. }) = &behind.outcome else {
+                panic!("call {fail}: {:?}", behind.outcome)
+            };
+            assert_eq!(path.ends_with("result.json"), of_the_file, "call {fail}");
+            assert_eq!(behind.synced, by_hand[..=fail], "call {fail}");
+            assert_eq!(behind.text, STANDING, "call {fail}");
+            assert_eq!(behind.count, 1, "call {fail}: the staging name is gone");
+        }
+    }
+
+    /// A failed assignment's result names nobody, also where a name is handed beside it: the
+    /// contract's part 3 has `answered_by` in every result but that one. A failure at a later
+    /// stage keeps the name. Rejects an `of` that keeps the name for each end.
+    #[test]
+    fn a_failed_assignment_names_nobody() {
+        let ended = |stage| UpdateResult::of("update-7", Some("ada".into()), Err((stage, None)));
+        assert_eq!(ended(Stage::Assignment).answered_by, None);
+        let applied = ended(Stage::Application).answered_by;
+        assert_eq!(applied.as_deref(), Some("ada"));
     }
 
     /// A writer whose directory was replaced between its stage and its link must not publish

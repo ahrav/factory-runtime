@@ -285,7 +285,8 @@ start its command behind the allowance or an update's end. Ended at once, with t
 name too long for
 the file system, a link where the runtime expects its directory, and a program that does not
 stand or may not be run, with its reason in the attempt's `output.log`. An attempt that ends with
-no report of its run, past its bound, stopped at its script's limit (below), lost by the runner
+no report of its run, past its bound, stopped at its script's limit or at its output's bound
+(both below), lost by the runner
 behind its start, behind a missed heartbeat, never started, or left open at a transfer or the
 update's end, ends
 `unknown`, and its later report counts for
@@ -296,6 +297,9 @@ What an applier or a verifier prints stays in `output.log` in its attempt's dire
 `runs/<id>/apply/attempt-<n>` or `runs/<id>/verify/attempt-<n>` beside the result. Where a
 command does not end at status 0 or writes no evidence, its stage's failure in the engine's history
 holds the command's end and that file's path, and no line of the output.
+The log has a bound: while a script runs, the worker reads the log's length every 100
+milliseconds, and above 16,777,216 bytes, both working values, it stops the script as at its
+limit. A script can write past the bound until the next look.
 When a script has run to its limit, the worker sends SIGKILL to the process group of the applier or
 the verifier. The limit is what is left of the attempt's 60 seconds when the making that starts the
 script begins, the time that earlier makings of the same attempt rode out taken off, and the worker
@@ -583,7 +587,8 @@ and that failure names no file as its end; it can leave its file visible, with i
 unconfirmed, and a later sync of the same file or directory that returns 0, by an equal retry or
 a stage's next attempt, is taken as kept by the model, though Linux does not promise it. A
 further attempt comes by the rules above: a stage's is a new entry of the record in a new
-attempt's directory, and an instruction's or the result's is the equal retry. A reply is tried
+attempt's directory, and an instruction's or the result's is a further try of the same write,
+the equal retry where the file stands and a fresh one where it does not. A reply is tried
 again while a sync of its result fails, so a result that stands with its sync unconfirmed leaves
 the update open until a try settles it; a reply that ends at once, at an entry other than its
 own equal result at the path, ends the update with no result of its own, and `request` says what
@@ -1104,7 +1109,8 @@ states no value.
   `deadline_seconds`.
 - The bytes of a verifier's item `- revision: ` or `- found: `: part 4, the verifier's
   instruction.
-- A command's seconds, its heartbeat, the attempts of an install, an application and a read and
+- A command's seconds, the bytes of its output, its heartbeat, the attempts of an install, an
+  application and a read and
   the time between two of one kind, and the seconds and the spacing of the tries of a laying, a
   reply and a resolution, which have no count: part 5, "The time and the attempts".
 - The bound of the close's install and read: part 5, "The close".

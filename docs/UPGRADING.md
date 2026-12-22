@@ -209,7 +209,8 @@ the build that started them starts again and carries them to their end ahead of 
 script a worker starts is the leader of a process group of its own. A later build's worker kills
 that group at the script's end and at its 60 seconds; v0.1.0's kills it at the 60 seconds alone,
 so a process that a script left behind its end runs on; and behind a killed worker nothing ends a
-script it started. So ahead of a move from v0.1.0, as behind a killed worker of any build, the
+script it started. A later build's worker also stops a script whose output passes a bound, which
+part 5 of [docs/contract/v0.md](contract/v0.md) states and v0.1.0 does not have. So ahead of a move from v0.1.0, as behind a killed worker of any build, the
 factory sees that no script and no process that a script left still runs.
 
 ## A factory's own acts

@@ -300,10 +300,8 @@ impl Case {
 
     /// Starts `request` on the case's request file, and returns it with the moment of its start.
     fn request(&self) -> (Process, Instant, SystemTime) {
-        let file = self.path("request.json");
-        let file = file.to_str().expect("a UTF-8 path");
         let started = (Instant::now(), SystemTime::now());
-        let process = self.start("request", &["request", file]);
+        let process = self.start("request", &["request", "request.json"]);
         (process, started.0, started.1)
     }
 
@@ -493,16 +491,14 @@ impl Case {
 impl Drop for Case {
     /// Prints the processes' logs where the case fails, ahead of the worker's end.
     fn drop(&mut self) {
-        if std::thread::panicking() {
-            let Ok(entries) = fs::read_dir(self.dir.path()) else {
-                return;
-            };
-            for path in entries.filter_map(|entry| Some(entry.ok()?.path())) {
-                if path.extension().is_some_and(|extension| extension == "log") {
-                    let log = fs::read_to_string(&path).unwrap_or_default();
-                    eprintln!("--- {}\n{log}", path.file_name().unwrap().display());
-                }
-            }
+        if !std::thread::panicking() {
+            return;
+        }
+        let entries = fs::read_dir(self.dir.path()).into_iter().flatten();
+        let paths = entries.filter_map(|entry| Some(entry.ok()?.path()));
+        for path in paths.filter(|path| path.extension() == Some("log".as_ref())) {
+            let log = fs::read_to_string(&path).unwrap_or_default();
+            eprintln!("--- {}\n{log}", path.file_name().unwrap().display());
         }
     }
 }
@@ -931,9 +927,14 @@ async fn a_reported_success_over_an_unchanged_target_fails_the_verification() {
     assert_eq!(result.outcome, Outcome::Failed(Stage::Verification));
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
     // The verifier judges no in each of its three runs, and the result names the third one's
-    // file; no fourth starts.
+    // file, which holds the verifier's own words on the target it read; no fourth starts.
     let evidence = case.path("runs/unchanged-target/verify/attempt-3/evidence.md");
     assert_eq!(result.evidence.as_deref(), Some(evidence.as_path()));
+    let text = fs::read_to_string(&evidence).expect("read the evidence that the result names");
+    assert!(
+        text.contains("\nFailed: 0 lines of the dashboard at "),
+        "{text}"
+    );
     assert!(
         !case.path("runs/unchanged-target/verify/attempt-4").exists(),
         "a fourth verifier ran"
@@ -1582,15 +1583,14 @@ async fn a_request_one_byte_above_the_texts_bound_is_refused_ahead_of_any_start(
     assert_eq!(text.len(), TEXT_BOUND + 1);
     // `Case::new` and `deadlines` read the case's file by the reader, so the longer text is laid
     // behind both.
-    let file = case.dir.write("request.json", &text);
+    case.dir.write("request.json", &text);
     let (mut request, started, _) = case.request();
     let status = request.wait(started + deadline).await;
 
     assert_eq!(status.code(), Some(3), "request ended with {status}");
     let log = fs::read_to_string(case.path("request.log")).expect("read the request's log");
     let refusal = format!(
-        "factory-runtime: {}: field `text`: expected at most {TEXT_BOUND} bytes, found {}\n",
-        file.display(),
+        "factory-runtime: request.json: field `text`: expected at most {TEXT_BOUND} bytes, found {}\n",
         TEXT_BOUND + 1
     );
     assert_eq!(log, refusal);

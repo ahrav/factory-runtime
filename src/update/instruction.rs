@@ -1,5 +1,7 @@
 //! The instructions rendered from a request: the holder's assignment, and the applier's and the
-//! verifier's, Markdown with one list whose items give the request, the target and the change.
+//! verifier's, Markdown with one list whose items give the request, and the change where it is
+//! asked for; an applier's and a verifier's give the target as well, and an assignment's the
+//! authority version and the result.
 
 use super::request::Request;
 

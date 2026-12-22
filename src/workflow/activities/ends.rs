@@ -1,7 +1,7 @@
 //! How the end of an action on the target reaches the record (the parent specification's D5):
 //! `completed` and `refused` come from the runner's report alone, and an attempt that passed
-//! its bound, was stopped at its command's limit, was lost by the runner, missed a heartbeat or
-//! never started ends `unknown`. Each case
+//! its bound, was stopped at its command's limit or at its output's bound, was lost by the runner,
+//! missed a heartbeat or never started ends `unknown`. Each case
 //! takes the failure of an attempt through the SDK's own failure conversion, as the engine hands
 //! it to the workflow, and reads it by the workflow's two readings, `acted` for an install or an
 //! application and `read` for a read of the verifier. The expected ends are D5's, written here by
@@ -68,7 +68,7 @@ fn timed_out(kind: TimeoutType) -> ActivityExecutionError {
 }
 
 /// The attempt's failure where the activity itself ended with `error`.
-fn reported_by(error: ActivityError) -> ActivityExecutionError {
+pub(super) fn reported_by(error: ActivityError) -> ActivityExecutionError {
     let ActivityError::Application(failure) = error else {
         panic!("the activity ended with no application failure: {error:?}");
     };
@@ -158,6 +158,71 @@ fn a_run_the_runner_stops_at_its_bound_ends_unknown() {
         Acted::Unknown(stopped.to_owned())
     );
     let verified = verified.expect_err("the verifier ran past its bound");
+    assert_eq!(
+        read(Err(reported_by(verified))),
+        Read::Unknown(stopped.to_owned())
+    );
+}
+
+/// Row C29 of issue #70: evidence that cannot be read, a directory at its
+/// path, whose open passes and whose read fails, or a path that does not stand, is an error that
+/// names the path. Behind a command that passed it fails the attempt with that error and no
+/// details, so the read's entry ends `failed` and states nothing; behind a command that failed
+/// the attempt keeps the run's own failure, with no details. Rejects a read that gives an empty
+/// reading for either, behind which a verification whose evidence nobody read completes.
+#[test]
+fn evidence_that_cannot_be_read_fails_the_attempt_and_states_nothing() {
+    let (dir, request) = request_in_a_directory("unread");
+    let missing = dir.join("no-evidence.md");
+    let unread = [&dir, &missing].map(|path| (path.clone(), reading(path.clone())));
+    let end = |status: u8| {
+        let script = format!("echo Written. > \"$2\"; exit {status}");
+        let command = ["sh", "-c", &script, "stage"].map(str::to_owned);
+        let of_missing = |_| reading(missing.clone());
+        let limit = ACTIVITY_TIMEOUT;
+        let text = "# Verify\n";
+        let ended = run_stage(&command, &request, VERIFY, None, text, limit, of_missing);
+        reported_by(ended.expect_err("the evidence cannot be read"))
+    };
+    let ends = [end(0), end(1)];
+    fs::remove_dir_all(&dir).unwrap();
+    for (path, read) in unread {
+        let error = read.expect_err("the evidence cannot be read").to_string();
+        let named = format!("{}: ", path.display());
+        assert!(error.starts_with(&named), "{error}");
+    }
+    let own = [
+        format!("{}: ", missing.display()),
+        "the process ended with exit status: 1; ".to_owned(),
+    ];
+    for (ended, own) in ends.into_iter().zip(own) {
+        let message = why(&ended);
+        assert!(message.starts_with(&own), "{message}");
+        assert_eq!(read(Err(ended)), Read::Failed(None), "{message}");
+    }
+}
+
+/// A run that the runner stops at its output's bound ends `unknown`, an applier's and a
+/// verifier's alike, as one stopped at its limit does and for a reason of its own: each command
+/// prints one byte more than the bound of 16,777,216 and then sleeps. Rejects such a stop that
+/// ends `failed`, behind which a read of absent would start a further application.
+#[test]
+fn a_run_stopped_at_its_outputs_bound_ends_unknown() {
+    let (dir, request) = request_in_a_directory("overran");
+    let script = "head -c 16777217 /dev/zero; sleep 20";
+    let command = ["sh", "-c", script].map(str::to_owned);
+    let (apply, verify) = ("# Apply\n", "# Verify\n");
+    let limit = Duration::from_secs(10);
+    let applied = run_applier(&command, &request, APPLY, None, apply, limit);
+    let verified = run_stage(&command, &request, VERIFY, None, verify, limit, reading);
+    fs::remove_dir_all(&dir).unwrap();
+    let stopped = "it was stopped at its output's bound";
+    let applied = applied.expect_err("the applier's output passed its bound");
+    assert_eq!(
+        acted(Err(reported_by(applied))),
+        Acted::Unknown(stopped.to_owned())
+    );
+    let verified = verified.expect_err("the verifier's output passed its bound");
     assert_eq!(
         read(Err(reported_by(verified))),
         Read::Unknown(stopped.to_owned())
