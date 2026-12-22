@@ -703,7 +703,11 @@ The platforms: Linux on arm64 or amd64; no run of the checks stands on amd64, as
 
 The package's version, `0.1.0`, names the release `v0.1.0`, whose tag a maintainer makes behind
 its landing and whose notes stand in [release/notes/v0.1.0.md](release/notes/v0.1.0.md);
-[docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked. The request and
+[docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked. A release's
+evidence is written as records under `release/evidence/v<version>/`, which `cargo test` holds to
+their table where they stand, and [docs/ADOPTION.md](docs/ADOPTION.md) says which kinds of
+evidence each use rests on, which record stands for each kind, and which steps a factory can
+remove. The request and
 result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
 promises nothing from one release to the next, so a party pins a release. Of the binary's
 commands that contract holds three, `worker`, `request` and `answer`; `transfer`, `record` and
@@ -730,4 +734,8 @@ lays and builds its own again.
 ## Public text
 
 Every text of this repository is public. Commits, issues, logs and release artifacts hold 0
-credentials, internal identifiers, raw traces and run records.
+credentials, internal identifiers, raw traces and run records. A release's record under
+`release/evidence/` is no such run record but a statement written for publication from a run: its
+commit, platform, commands, statuses and counts, and no output as it was printed, no name of a
+host, an account or a session, no path under a home or a temporary directory and no measured
+figure.
