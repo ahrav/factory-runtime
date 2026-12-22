@@ -38,6 +38,15 @@ to the successor, and the request's fails the update at its open stage, which a 
 `application` for an assignment behind one. An answer sent meanwhile counts from that task, where
 the duty still waits for it.
 
+An install whose attempts are spent leaves its duty `moving`; under the rule the update fails at
+its request's deadline under the build that started it, unless the duty moves on first. Against
+the rule, a later build counts the three failed runs of v0.1.0's install as one attempt spent: at
+the update's next task, also where that task reads the request's deadline, it runs the install
+again, up to twice, and where one passes ahead of that deadline it lays the holder's instruction.
+This holds for a duty moved at its assignment, and over an open application, where it reads the
+target too; one moved over an open verification does not replay. A duty that a later build left
+`moving` behind its three failed installs does not replay on v0.1.0.
+
 A reply that v0.1.0 scheduled for a failed application or a failed verification, and that is
 left open across the move, gets no result file from a later build's worker. One for a failed
 verification with evidence names it as a bare path, which the reply's decoder in a later build
