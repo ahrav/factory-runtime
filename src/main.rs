@@ -1297,5 +1297,9 @@ mod tests {
             let failed = announce(Closed(writes), "request a: checkpoint d", Path::new("/x/d"));
             assert_eq!(failed, Err(line.to_owned()));
         }
+        // A destination whose name holds a line feed shows it escaped (issue 165).
+        let failed = announce(Closed(false), "request a: checkpoint d", Path::new("/x/d\ne"));
+        let line = "/x/d\\ne: the set stands whole, and its line could not be written: broken pipe";
+        assert_eq!(failed, Err(line.to_owned()));
     }
 }

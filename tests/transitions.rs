@@ -47,7 +47,8 @@
 //! read-in of its read-out reads out equal byte for byte, keeps open what the record kept open
 //! and holds the same holder, version and due handoff, and the same counted answer, result and
 //! reply, and [`record::safe_pause`] passes it exactly where the rule read from the read-out's
-//! own JSON does, where `open` holds timers and the answer alone and no `outcome` reads `open`.
+//! own JSON does, where `open` holds timers and the answer alone, an open stage keeps more than
+//! its timers, and no `outcome` reads `open`.
 //! This relation is between two outputs of the code under test. Rejects a read-in that drops an
 //! entry or takes a derived field on trust, one that refuses a record a transfer or a handoff
 //! made, and a predicate that passes a closed duty with an entry that reads `open`. Group 3
@@ -1211,7 +1212,11 @@ fn read_in_holds(record: &Record, out: &Value) -> Result<(), String> {
         action["outcome"] == "unknown" && !(stated && fenced)
     };
     let settled = |action: &Value| action["outcome"] != "open" && !owes(action);
-    let paused = out["state"] != "closing" && waits && actions.iter().all(settled);
+    // An open stage that keeps nothing but its timers open moves to a version whose install
+    // spent its attempts: no line of `next` states it, so it is no safe pause (issue 29).
+    let timers = kinds.iter().all(|item| item["kind"] == "timer");
+    let stalled = out["state"] != "closed" && timers;
+    let paused = out["state"] != "closing" && waits && !stalled && actions.iter().all(settled);
     if record::safe_pause(record).is_ok() != paused {
         return Err("D4: the safe pause is not the one the read-out's JSON gives".to_owned());
     }
