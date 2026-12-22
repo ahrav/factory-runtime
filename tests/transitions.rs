@@ -1305,16 +1305,18 @@ fn close_fences_then_reads(out: &Value, ended: Option<&Ended>) -> Result<(), &'s
 fn read_in_holds(record: &Record, out: &Value) -> Result<(), String> {
     let text = record.read_out();
     let read = Record::read_in(&text).map_err(|e| format!("P1: a read-out was refused: {e}"))?;
-    // A timer's due moment reads back to the millisecond, the form's own: the attempt's counts
-    // from an entry's end, which a task may hold finer.
+    // The attempt's due moment reads back to the millisecond, the form's own: it counts from an
+    // entry's end, which a task may hold finer. A deadline's reads back whole.
     let kept = |record: &Record| -> Vec<Open> {
         let whole = |open| match open {
-            Open::Timer { deadline, due } => {
+            Open::Timer {
+                deadline: Deadline::Attempt,
+                due,
+            } => {
                 let finer = due
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |d| d.subsec_nanos());
-                let due = due - Duration::from_nanos(u64::from(finer % 1_000_000));
-                Open::Timer { deadline, due }
+                attempt(due - Duration::from_nanos(u64::from(finer % 1_000_000)))
             }
             open => open,
         };
