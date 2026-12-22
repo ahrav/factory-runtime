@@ -207,7 +207,7 @@ members_of() {
         LC_ALL=C awk -v id="$1" -v at=$((${2:-3} + 1)) 'function take(record, rest, n, fields) {
             rest = record
             while ((n = index(rest, ") ")) > 0) rest = substr(rest, n + 2)
-            if (rest != record && split(rest, fields, " ") >= 4 && fields[1] != "Z" &&
+            if (rest != record && split(rest, fields, " ") >= 5 && fields[1] != "Z" &&
                 fields[at] == id) printf "%s ", pid
         }
         {

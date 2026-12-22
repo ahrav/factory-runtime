@@ -3091,6 +3091,38 @@ kill -KILL "$holder" 2>/dev/null || true
     );
 }
 
+/// A record cut inside its session's id, whose digits so far are the job's id. The world's grep
+/// gives the job's own record as the kernel holds it and, behind it, the record of a process in a
+/// session of its own, cut where the kernel's line would go on with the id's further digits: the
+/// stop ends the job and sends that process nothing. Rejects a scan that compares the last field
+/// that a record holds, which can lack digits, and one that passes the job's whole record over.
+#[test]
+fn a_record_cut_inside_its_session_s_id_is_no_member_and_its_process_gets_no_signal() {
+    const CUT: &str = r#"
+STOP_WAIT_SECONDS=1
+KILL_WAIT_SECONDS=1
+setsid sleep 600 >/dev/null 2>&1 &
+holder=$!
+setsid sleep 600 >/dev/null 2>&1 &
+other=$!
+until kill -0 -- "-$holder" && kill -0 -- "-$other"; do sleep 0.05; done 2>/dev/null
+start_of "$holder" start
+grep() {
+    command grep -aH '' "/proc/$holder/stat"
+    echo "/proc/$other/stat:$other (sleep) S $$ $other $holder"
+}
+stop "$holder" session "$start" || true
+kill -0 "$holder" 2>/dev/null || echo "the stop ends the job"
+! kill -0 "$other" 2>/dev/null || echo "the process of the cut record runs on"
+kill "$holder" "$other" 2>/dev/null || true
+"#;
+    let (_, output, _) = behind_the_head("cut", CUT);
+    assert_eq!(
+        output,
+        "the stop ends the job\nthe process of the cut record runs on\n"
+    );
+}
+
 /// The stand-in of `sync` ends at 0 for every operand and takes no option, as a `sync` older than
 /// GNU coreutils 8.24 does with its operand unread: the command ends at status 1 at the
 /// prerequisites, ahead of every build, with no argument and with the word `stack`. Rejects a
