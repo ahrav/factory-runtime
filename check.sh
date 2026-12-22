@@ -196,7 +196,8 @@ stands() {
 # Two processes read the host's records, where a read of each in this shell took over
 # a second at 3,000 processes. It tells if any. With $2 2 it reads the group $1. grep's status is
 # passed over: it ends at 2 where a process's record goes between the list and its read, and at 0
-# where a process ends during the scan behind the read of its record. A scan whose awk fails tells
+# where a process ends during the scan behind the read of its record. A scan whose awk fails, or
+# whose list cannot be read, tells
 # that a member stands, with none to signal, so the next probe scans again. If the first
 # scan of a signal phase fails, later polls do not send that phase's signal, even when they find a
 # member.
@@ -218,7 +219,7 @@ members_of() {
             record = line
         }
         END { if (pid != "") take(record) }') || { members=(); return 0; }
-    read -ra members <<<"$list"
+    read -ra members <<<"$list" || { members=(); return 0; }
     [ "${#members[@]}" -gt 0 ]
 }
 

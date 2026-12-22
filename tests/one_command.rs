@@ -3056,6 +3056,41 @@ kill "$holder"
     );
 }
 
+/// A scan whose list the shell cannot read, behind a scan that found the member. The world's read
+/// refuses the list and leaves the array as it was, as the shell does where it cannot make the
+/// here-string. The stop tells that the job stands and signals no process that the scan before it
+/// found; once the list is read again, the stop ends the job. Rejects a scan that keeps the
+/// members of the one before it, with which the stop's TERM reaches the process, one that reads a
+/// refused list as no member, and one that takes each list for a refused one.
+#[test]
+fn a_scan_whose_list_cannot_be_read_signals_no_member_of_the_scan_before_it() {
+    const REFUSED: &str = r#"
+STOP_WAIT_SECONDS=1
+KILL_WAIT_SECONDS=1
+setsid sleep 600 >/dev/null 2>&1 &
+holder=$!
+until kill -0 -- "-$holder" 2>/dev/null; do sleep 0.05; done
+start_of "$holder" start
+members_of "$holder" && [ "${members[*]}" = "$holder" ] && echo "a scan finds the process"
+read() {
+    [ -z "$refused" ] || [ "${*: -1}" != members ] || return 1
+    builtin read "$@"
+}
+refused=1
+stop "$holder" session "$start" || echo "behind refused lists the job stands"
+! kill -0 "$holder" 2>/dev/null || echo "and no signal reached the process"
+refused=
+stop "$holder" session "$start" && ! kill -0 "$holder" 2>/dev/null && echo "a list read ends it"
+kill -KILL "$holder" 2>/dev/null || true
+"#;
+    let (_, output, _) = behind_the_head("unread-list", REFUSED);
+    assert_eq!(
+        output,
+        "a scan finds the process\nbehind refused lists the job stands\n\
+         and no signal reached the process\na list read ends it\n"
+    );
+}
+
 /// The stand-in of `sync` ends at 0 for every operand and takes no option, as a `sync` older than
 /// GNU coreutils 8.24 does with its operand unread: the command ends at status 1 at the
 /// prerequisites, ahead of every build, with no argument and with the word `stack`. Rejects a
