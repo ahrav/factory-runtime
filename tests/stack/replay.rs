@@ -42,8 +42,9 @@ struct Ran {
     list: Vec<Entry>,
 }
 
-/// The first failed or timed-out workflow task of `events`, with a failed task's cause and
-/// message, or a timed-out task's kind of timeout.
+/// The first failed or timed-out workflow task of `events`, by its attributes or by its event's
+/// kind: with a failed task's cause and message or a timed-out task's kind of timeout, or, where
+/// the event holds no such attributes, its kind alone.
 fn failed_task(events: &[HistoryEvent]) -> Option<String> {
     events.iter().find_map(|event| {
         let at = event.event_id;
@@ -59,9 +60,47 @@ fn failed_task(events: &[HistoryEvent]) -> Option<String> {
                 let kind = timed_out.timeout_type().as_str_name();
                 Some(format!("the workflow task of event {at} timed out, {kind}"))
             }
-            _ => None,
+            _ => match event.event_type() {
+                kind @ (EventType::WorkflowTaskFailed | EventType::WorkflowTaskTimedOut) => {
+                    let kind = kind.as_str_name();
+                    Some(format!(
+                        "the workflow task of event {at} ended as {kind} with no such attributes"
+                    ))
+                }
+                _ => None,
+            },
         }
     })
+}
+
+/// Rejects a gate that reads a failed or a timed-out workflow task by its attributes alone,
+/// under which such an event with none, or with another event's, reads as no failure.
+#[test]
+fn a_failed_workflow_task_is_counted_by_its_events_kind() {
+    for kind in [
+        EventType::WorkflowTaskFailed,
+        EventType::WorkflowTaskTimedOut,
+    ] {
+        let other = Attributes::WorkflowTaskCompletedEventAttributes(Default::default());
+        for attributes in [None, Some(other)] {
+            let started = HistoryEvent {
+                event_id: 3,
+                event_type: EventType::WorkflowTaskStarted as i32,
+                ..Default::default()
+            };
+            let ended = HistoryEvent {
+                event_id: 4,
+                event_type: kind as i32,
+                attributes,
+                ..Default::default()
+            };
+            let read = failed_task(&[started, ended]).unwrap_or_default();
+            assert!(
+                read.contains("the workflow task of event 4"),
+                "{kind:?}: {read:?}"
+            );
+        }
+    }
 }
 
 /// Reads the update's history once, and fails the run at its first failed or timed-out workflow
