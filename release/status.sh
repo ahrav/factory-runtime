@@ -25,6 +25,12 @@ usage() {
     echo "usage: sh release/status.sh [--ref <ref>] [--platform '<kernel> <arch>'] <version> <commit> [<kind>]..." >&2
     exit 2
 }
+# A word of the call that no check can take is named in one line, also a word of several lines: the
+# usage alone would send a reader back to the same word.
+why() {
+    printf 'status.sh: %s\n' "$1" | awk '{ printf "%s%s", sep, $0; sep = " " } END { print "" }' >&2
+    exit 2
+}
 ref=refs/remotes/origin/main platform=''
 while [ $# -gt 0 ]; do
     case $1 in
@@ -41,31 +47,23 @@ done
 [ $# -ge 2 ] || usage
 version=$1 commit=$2
 shift 2
-# A pin of another form is named: the usage alone would send a reader back to the same word.
-why() {
-    printf '%s\n' "status.sh: $1" >&2
-    exit 2
-}
 case $version in
 '' | *[!0-9.]*)
     why "the version is the release's number with no v ahead of it, as 0.1.0, and not $version"
     ;;
 esac
 is_id() { case $1 in *[!0-9a-f]*) false ;; *) [ ${#1} -eq 40 ] ;; esac; }
-is_id "$commit" || why "the commit is its full id of 40 hex digits, and not $commit"
+is_id "$commit" || why "the commit is its full id of 40 lower-case hex digits, and not $commit"
 # Where no ref has a full name, git takes the name for the end of another ref's.
 standing() { git show-ref --verify --quiet "$1" 2>/dev/null; }
 case $ref in refs/*) standing "$ref" ;; esac &&
-    view=$(git rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null) || {
-    printf '%s\n' "status.sh: no commit stands at $ref in this directory's repository" >&2
-    exit 2
-}
+    view=$(git rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null) ||
+    why "no commit stands at $ref in this directory's repository"
 # A shallow clone's history ends at the commits that were fetched, and the commit at its end would
-# read as the landing of each file that an earlier one changed.
-if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
-    echo "status.sh: this clone is shallow, and the check reads a full one: git fetch --unshallow" >&2
-    exit 2
-fi
+# read as the landing of each file that an earlier one changed. Git older than 2.15 prints the
+# question back, and the check then goes on: there a reader sees to a full clone itself.
+[ "$(git rev-parse --is-shallow-repository 2>/dev/null)" != true ] ||
+    why "this clone is shallow, and the check reads a full one: git fetch --unshallow"
 
 STATUS=release/status.tsv
 NAMES='version	commit	subject	state	issues'
@@ -85,12 +83,12 @@ rollback rehearsal=rehearsal.md
 # as a record that was taken out: the call names it, and no check runs.
 for kind in "$@"; do
     case $kind in
-    *=* | *"$NEWLINE"*) ;;
+    *"$NEWLINE"*) ;;
+    'target compatibility') kind="$kind, of which this repository writes no record yet" ;;
     *) case $KINDS in *"$NEWLINE$kind="*) continue ;; esac ;;
     esac
-    known=$(printf '%s' "$KINDS" | awk -F = 'NF > 1 { printf "%s%s", sep, $1; sep = ", " }')
-    printf '%s\n' "status.sh: $kind is no kind whose record this repository writes: $known" >&2
-    exit 2
+    known=$(printf '%s' "$KINDS" | awk -F = 'NF > 1 { printf "%s, ", $1 }')
+    why "the kinds of the check are ${known}and not $kind"
 done
 faults=''
 fault() { # <word> <what was read>
