@@ -65,20 +65,24 @@ them:
 
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
 it starts the scripts in its own working directory. It splits each command into words at blank
-space, so a script is named by a path free of blanks. On SIGTERM, SIGINT or SIGHUP it takes no new
-task, waits for the scripts it runs, reports them and ends at status 0, also where it was started
-with that signal ignored, as `nohup` starts it with SIGHUP, and it takes SIGCHLD from an inherited
-ignore, so that each script's process is left to its wait: a worker that is to outlive its
-terminal is started in a session of its own, as `setsid` starts it, where no hangup of the
-terminal reaches it. The stop goes to the worker's process alone, and whoever sends it waits
-longer than a script's 60 seconds before it kills, with time behind the script for the worker's
-syncs and its report, which have no bound of their own: a signal that reaches a script as well
-ends that script, whose failure the worker then reports, and a worker killed over an open
+space, so a script is named by a path free of blanks. It keeps no run of a workflow between tasks:
+each workflow task replays the update's history whole, at the tasks' own times, so an answer, a
+timer's end or an activity's end is judged in the task that reads it also where a read of the
+record reached a worker ahead of that task. The price is time on a long history, and the worker
+holds one update's run at a time, so its updates' tasks and reads take turns. On SIGTERM, SIGINT or
+SIGHUP it takes no new task, waits for the scripts it runs, reports them and ends at status 0, also
+where it was started with that signal ignored, as `nohup` starts it with SIGHUP, and it takes
+SIGCHLD from an inherited ignore, so that each script's process is left to its wait: a worker that
+is to outlive its terminal is started in a session of its own, as `setsid` starts it, where no
+hangup of the terminal reaches it. The stop goes to the worker's process alone, and whoever sends
+it waits longer than a script's 60 seconds before it kills, with time behind the script for the
+worker's syncs and its report, which have no bound of their own: a signal that reaches a script as
+well ends that script, whose failure the worker then reports, and a worker killed over an open
 application loses its outcome. Under systemd that is `KillMode=mixed` with `TimeoutStopSec` above
 60 seconds, since the default `KillMode=control-group` signals the scripts with the worker; a
 container runtime's default of 10 seconds ahead of its kill is too short. The tree ships no unit
-file. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts nothing again
-by itself: until a worker of the namespace runs, the update stays open.
+file. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts nothing again by
+itself: until a worker of the namespace runs, the update stays open.
 
 The stop relies on the server's dynamic configuration key
 `frontend.enableCancelWorkerPollsOnShutdown`, which the local stack sets. A worker reads it once,
@@ -139,7 +143,8 @@ request that waits for its worker, of a worker that starts behind the request's 
 linked `assignments` directory, of a worker stopped over an open application, of a request file
 that the reader refuses, which fails the update ahead of every activity, of a result named as the
 runtime's directory `runs`, which the activities refuse, of an answer that waits with the start,
-and of the record read out at three moments, and beside the cases of the authority version: two
+of the record read out at three moments, and of a read of it under way behind a killed worker,
+across an answer and across the duty's timer, and beside the cases of the authority version: two
 competing transfers, one answer delivered twice, a worker killed and started again behind the
 duty's deadline, one workflow task that holds a transfer with an answer and timers in four ways, a
 transfer in one task with an application's end, a transfer behind the handoff, a transfer that no
@@ -324,8 +329,10 @@ update is then taken when a worker returns, unless the server lost it, and the s
 again or `record` settles it; behind 2,000 transfers of one duty the server refuses each further
 one, and the command still ends at status 3 (issue 127). A read of the record of an open update
 that is under way while no
-worker serves the update can make the next worker judge an answer or a deadline that arrived
-meanwhile at an earlier task's time (issue 122), so a reader starts a worker and lets it take its
+worker serves the update is answered in a pass of its own, at an earlier task's time, and can
+show an answer or a deadline that arrived meanwhile as no task judges it, such as the owner's
+answer as counted where the task that reads it refuses it (issue 122); the update's tasks judge
+them at their own times, whatever the read showed. So a reader starts a worker and lets it take its
 first task before it reads the record of an open update. Status 0
 says nothing of the target. The duty's
 deadline hands the duty to the successor by the same step, once, at the first workflow task at or

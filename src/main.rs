@@ -34,9 +34,9 @@ use tokio::signal::unix::{signal, Signal, SignalKind};
 
 /// A working value: how long `record` waits for a worker to answer its query.
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
-/// A working value: how long `transfer` waits for its outcome. A workflow task can wait 10
-/// seconds on the sticky queue of a killed worker before another worker takes it: the SDK's
-/// default, and no lower bound on every call.
+/// A working value: how long `transfer` waits for its outcome. A workflow task that a killed
+/// worker had started waits out its timeout before another worker takes it; a worker of this
+/// build keeps no run between tasks, so no task waits on a sticky queue of its own.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// `RESULT_BYTES` limits the size of an existing result that `request` reads to report an
@@ -213,6 +213,10 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         .deployment_options(WorkerDeploymentOptions::from_build_id(
             env!("CARGO_PKG_VERSION").to_owned(),
         ))
+        // No run is kept between tasks (issue #122). A query's pass over a kept run hands the
+        // workflow's code events ahead of their task, at the earlier task's time; with no kept
+        // run that pass is thrown away and each task replays its history at the tasks' own times.
+        .max_cached_workflows(0_usize)
         .build();
     let worker = Worker::new(&runtime, client, options).map_err(|e| format!("no worker: {e}"))?;
     // The start's line, like the stop's, is written apart; the first poll waits up to a second.
