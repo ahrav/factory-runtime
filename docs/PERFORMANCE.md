@@ -36,10 +36,10 @@ example's directory. A scripted owner answers each update by the signal that `an
 sends, a stated time behind its instruction file's appearance, read as the moment the runtime
 linked it into place (the file's change time), in the owner's name and, behind a handoff, in
 the successor's. An answer that does not go is a fault of the run, whatever became of its
-update, unless the server refused it and the update's history, read behind the refusal, records
-its workflow's close; an instruction that stands at its name and does not read is a fault as
-well. The run joins every answer that the owner has decided on ahead of its line. Requests and
-answers go by the library calls
+update, unless the server refused it as sent to no open workflow and the update's history, read
+behind the refusal, records its workflow's close; an instruction that stands at its name and does
+not read is a fault as well. The run joins every answer that the owner has decided on ahead of
+its line. Requests and answers go by the library calls
 behind `request` and `answer` on one client. No agent and no model is called. A run works in a
 directory of its own under the scratch directory of `./check.sh`, which the teardown removes.
 Behind each worker's end the teardown stops every process of the run that outlived it, with the
@@ -100,10 +100,11 @@ or sets another.
   So the kill falls no earlier than the owner's delay behind the appearance of the instruction of
   each update open at it, and later at the least by the wait for each start's reply and by the
   settle's own passes. These definitions state no bound from the window's end to the kill; a settle
-  that has not passed by the grace's end leaves the run with no line. The wall clock is read on
+  that has not passed by the grace's end leaves the run with no line. The clocks are read on
   either side of the kill, with the worker read running between the two; the kill's moment is
-  the later reading, and a run whose signal does not go, or whose two readings stand further
-  apart than the kill's bound, is invalid. The run reads the times from
+  the later reading of the wall clock, and a run whose signal does not go, or whose two readings
+  stand further apart on the monotonic clock than the kill's bound, is invalid. The run reads the
+  times from
   the kill to the first workflow task started behind it that a worker completed, as the
   update's history names it by its start, and to the last result of the updates open at the
   kill, each of which must end `completed` with its line once. A task the server handed to the

@@ -1794,11 +1794,12 @@ fn an_activity_scheduled_and_not_completed_by_a_moment_stands_open_at_it() {
 
 /// An activity of one attempt that was canceled ahead of its start, as the owner's assignment
 /// that a handoff cancels while the successor's completes, or timed out ahead of it, has ended by
-/// that event, and so has one whose worker reported its failure. One started at 1 s that the server
-/// timed out at 4 s, as a missed heartbeat does, stands open until the start-to-close timeout of
-/// 60 s behind its start: at 60 s, and not at 61 s. Rejects a reading that ends an activity on its
-/// completion alone, under which a canceled assignment stands open for good, and one that takes
-/// the server's timeout as the end of a command that the worker may still run.
+/// that event, and so has an install whose worker reported its failure. An install started at 1 s
+/// that the server timed out at 4 s, 3 s of no heartbeat behind its start, stands open until the
+/// start-to-close timeout of 60 s behind its start: at 60 s, and not at 61 s. Rejects a reading
+/// that ends an activity on its completion alone, under which a canceled assignment stands open
+/// for good, and one that takes the server's timeout as the end of a command that the worker may
+/// still run.
 #[test]
 fn an_activity_canceled_failed_or_timed_out_by_a_moment_has_ended_by_it() {
     use made::{canceled, completed, event, failed, scheduled, started, timed_out};
@@ -1818,7 +1819,7 @@ fn an_activity_canceled_failed_or_timed_out_by_a_moment_has_ended_by_it() {
     }
     let ran = |end| {
         [
-            event(5, 0, assign()),
+            event(5, 0, scheduled("Activities::install", Some(60))),
             event(6, 1_000, started(5, 1)),
             event(7, 4_000, end),
         ]
