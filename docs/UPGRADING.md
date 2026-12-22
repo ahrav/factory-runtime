@@ -50,9 +50,11 @@ builds.
 
 A worker reads a closed duty out by a replay of its history, so the rule leaves the closed duties
 of v0.1.0 readable only in part: a later build's worker reads out and exports those that
-completed, a moved one among them, or failed at the assignment, and neither those that v0.1.0
-closed at a failed application or verification nor those whose request the later build's reader
-refuses, as it refuses a result's path of more than one line. For these `record` and `export` end
+completed or failed at the assignment, one that v0.1.0 moved at its assignment among them, and
+none of these: one that v0.1.0 moved over an open application or an open verification, completed
+or failed; one moved whose install failed at each of its attempts; one closed at a failed
+application or verification; and one whose request the later build's reader refuses, as it
+refuses a result's path of more than one line. For these `record` and `export` end
 at status 1 with the engine's line on a history that does not replay. A worker of v0.1.0 reads
 those out, so the factory takes its read-outs under the build that ran the duties, ahead of the
 move.
