@@ -612,6 +612,42 @@ fn what_differs_from_the_readers_pin_reads_mismatched() {
     }
 }
 
+/// A record in the form of "The records" of `docs/RELEASING.md` whose run failed: the second row
+/// of its table of commands states status 1, with one failed test in its counts.
+const A_FAILED_RUN: &str = "\
+# The local checks\n\n\
+## Release\n\n0.1.0\n\n\
+## Run\n\nOne run. The platform: Linux aarch64.\n\n\
+## Commands\n\n\
+| Command | Status | Counts |\n\
+|---|---|---|\n\
+| `cargo build --locked` | 0 | |\n\
+| `./check.sh` | 1 | plain tests: 246 passed, 1 failed, 52 ignored |\n\n\
+## Run it again\n\nThe same two commands.\n\n\
+## What this record does not show\n\nA second run.\n";
+
+/// "A record of a run that failed is a true record, and a reader takes it as the kind's failure"
+/// ("The records" of `docs/RELEASING.md`), and the check's status 0 says `current` and nothing
+/// else. By hand: the record of local checks states `./check.sh` at status 1, so a check asked
+/// for that kind ends at status 1 with a line `fault:` that names the command and its status, and
+/// a check asked for no kind, which reads no record, still ends at 0. A check that reads whether
+/// the record stands, and not what it states, ends at 0 for both.
+#[test]
+fn a_record_that_states_a_failed_command_does_not_read_current_for_its_kind() {
+    let world = World::new();
+    world.write("release/evidence/v0.1.0/checks.md", A_FAILED_RUN);
+    world.land(ANYONE);
+    world.holds("no kind is asked for", &[], &[], 0, &world.current());
+    let asked = ["0.1.0", world.pin.as_str(), "local checks"];
+    for (output, errors) in world.runs("", &asked, 1) {
+        let named = |line: &str| {
+            line.starts_with("fault: ") && line.contains("`./check.sh`") && line.contains(" 1")
+        };
+        assert!(output.lines().any(named), "{output}");
+        assert_eq!(errors, "");
+    }
+}
+
 /// A call that names no pin or no view, or an option the check lacks or gives no value, prints one
 /// line on its standard error and nothing else.
 #[test]
