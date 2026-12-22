@@ -74,8 +74,7 @@ pub struct UpdateResult {
     /// The request's id.
     pub id: String,
     pub outcome: Outcome,
-    /// The name whose answer counted last; `None` where none counted, which is where the
-    /// assignment failed.
+    /// The name whose answer counted last. It is `None` if no application started.
     pub answered_by: Option<String>,
     /// What a result that failed at the application or the verification states of the target;
     /// `None` for a completed result and a failed assignment.

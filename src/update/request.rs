@@ -581,10 +581,9 @@ fn too_long(found: impl std::fmt::Display) -> FormatError {
 /// longer file is refused by `text`, with its whole size
 /// where a regular file states one; a path that, made absolute, is not UTF-8 text, a failed read
 /// and bytes that are not UTF-8 text are refused with [`FormatError::Io`], which names the path.
-/// It opens the path so made absolute, which drops a `.` and a doubled separator and nothing
-/// else, with no check of its type: a FIFO there blocks the read
-/// until a writer opens it, and a symbolic link is followed; the file is the caller's to name. The
-/// request's and the limits' files are read by it.
+/// The reader opens the path returned by [`std::path::absolute`] regardless of file type.
+/// A blocking read-only open on a FIFO waits for a writer.
+/// The reader follows symbolic links.
 pub fn read_text(path: &Path) -> Result<(String, String), FormatError> {
     let path = std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
     let Some(name) = path.to_str() else {

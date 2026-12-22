@@ -1,9 +1,9 @@
-## 2026-12-22: What stays of the duty contract's review rows, each stated as a limit
+## 2026-12-22: The duty contract's review rows that issue 186 rules as limits
 
-**Decision:** the rows of issues 36, 41, 65, 90 and 107 that hold and that no
-change takes stay as limits, one sentence each, by their ids (r1 and r2 are a
-review's rounds). None of them gives a caller of a documented command a wrong
-result.
+**Decision:** these rows of issues 36, 65 and 107, the last under pull requests
+74, 79, 86 and 92, hold and stay as limits, one sentence each, by their ids (r1
+and r2 are a review's rounds). None of them gives a caller of a documented
+command a wrong result, but for `--out /dev/stdout` as its sentence says.
 
 Of the commands and the reader:
 
@@ -11,23 +11,25 @@ Of the commands and the reader:
   writer at the request file's path blocks `request` until a writer opens it,
   ahead of any state of an update.
 - Issue 36 r1 C17: the check of a request's paths resolves each prefix of a
-  path that does not stand in turn, for a path of at most 4,096 bytes.
+  path that does not stand in turn: of its `target` and of the directory of its
+  `result`, which the text's bound of 196,608 bytes alone bounds.
 - Issue 65 r1 C4 and r2 C2, and the check of C1's repair on a longer staging
   name: the staging name adds the process id, a count and `.tmp` to the output's
   name, so an `--out` whose name nears the file system's 255 bytes ends
   `record` at status 1 with that name and nothing written.
-- Issue 65, the inline review's finding 5: `--out /dev/stdout` over a
-  redirected output names a link, which a caller with the right to write in
-  that directory replaces; `--out -` is the way to standard output.
+- Issue 65, the inline review's finding 5: `--out /dev/stdout` over an output
+  redirected to a regular file names a link, which a caller with the right to
+  write in that directory replaces with the record's file, at status 0, while the
+  redirected file stays empty; `--out -` is the way to standard output.
 - Pull request 79's second review C1, with its run 1 C1 and run 2 C9: where the
   look at an over-long file's size fails, the refusal is that look's error and
   not the text's bound.
 - Pull request 79's second review C9 and run 1 C2: the error for bytes that are
-  not UTF-8 keeps the bytes it read, at most the bound and one more, and its
+  not UTF-8 keeps the bytes it read, at most the bound, and its
   debug form shows them; the command prints the error's words.
-- Pull request 79's run 1 C4 and run 2 C8: a regular file that states less than
-  it yields, as one below `/proc`, is refused above the bound with `more` for its
-  size, and no case shows it.
+- Pull request 79's run 1 C4 and run 2 C8: a regular file that yields more
+  than the bound and states a size within it, as one below `/proc`, is refused with
+  `more` for its size, and no case shows it.
 
 Of what the cases do not show:
 
@@ -36,7 +38,7 @@ Of what the cases do not show:
   not on the stack. The check of the critical finding's repair: that unit case
   fails where the temporary directory does not stand, as the tests' helper does.
 - Issue 65, the check of C1's repair on a stale test directory: a case whose
-  directory is named by the process id fails where one of that name stands.
+  directory is named by the process id alone fails where one of that name stands.
 - Pull request 74's round C9: no stack case stands at the cap itself. C3: no
   case reads the size of the task's completion that carries a read-out.
 - Pull request 79's second review C10 and run 1 C9: no case gives the reader a
@@ -50,10 +52,11 @@ Of what the cases do not show:
   suite does elsewhere (C8), and the carried request is held by one fixed path
   (C17). The entry on the guard does not say that the output's parent is looked up
   first (C19).
-- Pull request 92: the mode cases run at umask 022, and one thread of one case at
-  077 (round C26 and C14, second run C18). The directories of the unit cases are
-  named by the process id and stay behind a failed case (second run C7, first run
-  C14). The narrowed request's cases hold the lookup of the mode behind the first
+- Pull request 92: the cases of the modes that a request lends run at umask 022,
+  and one thread of one case at 077 (round C26 and C14, second run C18). The
+  directories of the unit cases are named by the process id, and one stays where
+  its case fails ahead of removing it (second run C7, first run C14). The
+  narrowed request's cases hold the lookup of the mode behind the first
   sync and behind the lock's wait, and not behind each sync of the walk (second run
   C9, first run C9). No row gives a request file a set-ID or sticky bit (second run
   C14), the narrowed request's cases read the nine access bits alone (C13), the
@@ -62,9 +65,11 @@ Of what the cases do not show:
 
 **Reason:** issue 186, unit (c). Each was read again on the tree of this change.
 A limit that stands in an issue alone is lost to a reader of the project when the
-issue closes. Five of the limits that the ticket lists for pull request 92 hold no
+issue closes. The further rows that hold are the tests' strength, style,
+refactors and costs, which bind no later change; pull request 222 names each.
+Five of the limits that the ticket lists for pull request 92 hold no
 longer, since unit (a)'s cases set their umask in a child: round C27, first run
 C7, second run C3 and C8, and the half of C14 on a link.
 
-**What would change it:** a caller whom one of them gives a wrong result, or a
+**What would change it:** a caller whom another of them gives a wrong result, or a
 change of the place that a limit names, which takes the limit with it.

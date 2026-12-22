@@ -25,7 +25,7 @@
 //! leaves the duty moving, with nothing started under its version, until the request's deadline
 //! fails it, unless a transfer or the handoff takes a further version first.
 //!
-//! Each install, application and read of the verifier is one entry of the record, one engine
+//! Each install, application and read of the verifier is one entry of the record, at most one engine
 //! attempt, and the record counts them (D5): [`ATTEMPTS`] of each kind under a version, a read
 //! counted behind the latest application. An entry ends once: `completed`, `refused` or
 //! `failed` by the runner's report, or `unknown` where no report came, its bound passed, its
@@ -536,8 +536,6 @@ struct Answer {
     reason: Option<String>,
 }
 
-/// An install, an application or a read the record opened, which the driver starts as one
-/// engine attempt, but for an install whose version a further one of its own task overtook. Its
 /// `outcome` reads `open`, `completed`, `failed`, `refused`, or `unknown`,
 /// with the `reason` its end is not known; `found` states what a read stated of the change and, on an
 /// application, what the read behind it found.
