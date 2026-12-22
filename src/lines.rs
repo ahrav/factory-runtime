@@ -8,6 +8,8 @@ use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
 
+use crate::update::shown;
+
 /// A working value: how many lines wait for the stream, behind which a further line is lost.
 const WAITING: usize = 256;
 
@@ -41,9 +43,13 @@ pub fn open() -> io::Result<()> {
 /// waits for nothing: a line that comes while [`WAITING`] others wait is lost.
 pub fn say(line: &str) {
     if let Some(said) = SAID.get() {
-        let line = format!("factory-runtime: {}\n", one_line(line));
-        let _ = said.try_send(Said::Line(line));
+        let _ = said.try_send(Said::Line(physical(line)));
     }
+}
+
+/// `line` as the stream gets it, with each control character escaped.
+fn physical(line: &str) -> String {
+    format!("factory-runtime: {}\n", shown(line))
 }
 
 /// Waits until the lines handed over so far are written, no longer than `limit`.
@@ -55,19 +61,6 @@ pub fn written(limit: Duration) {
     }
 }
 
-/// `text` with each control character written as its escape, so that it stays one line.
-pub fn one_line(text: &str) -> String {
-    let mut line = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c.is_control() {
-            line.extend(c.escape_debug());
-        } else {
-            line.push(c);
-        }
-    }
-    line
-}
-
 /// The process's working directory as a line names it, or why it has none to name.
 pub fn working_directory() -> String {
     std::env::current_dir().map_or_else(|e| format!("(unknown: {e})"), |d| d.display().to_string())
@@ -77,13 +70,13 @@ pub fn working_directory() -> String {
 mod tests {
     use super::*;
 
-    /// A line's end, an escape and a C1 control are written as their escapes, by hand, and a
-    /// quote, a backslash and a letter outside ASCII stay as they are, so a path reads as it
-    /// stands. Rejects a text whose line end makes a second line, and `escape_debug` of the whole.
+    /// A failure's line end and escape are written as their escapes, by hand, and a quote, a
+    /// backslash and a letter outside ASCII stay, so a path reads as it stands. Rejects a line
+    /// handed on as it came, whose text can open a second line in the worker's name.
     #[test]
-    fn one_line_escapes_the_control_characters_alone() {
-        let text = "/r/a'b\\c/é: no\nfactory-runtime: \u{1b}[2J\u{9b}";
-        let line = "/r/a'b\\c/é: no\\nfactory-runtime: \\u{1b}[2J\\u{9b}";
-        assert_eq!(one_line(text), line);
+    fn a_line_of_the_worker_is_one_physical_line() {
+        let text = "/r/a'b\\c/é: no\nfactory-runtime: \u{1b}[2J";
+        let line = "factory-runtime: /r/a'b\\c/é: no\\nfactory-runtime: \\u{1b}[2J\n";
+        assert_eq!(physical(text), line);
     }
 }
