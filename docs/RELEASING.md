@@ -123,6 +123,9 @@ One pull request cuts a release, on `main`:
    alone. Where `main` moves under the cut, the branch
    takes it in, the author's run of step 5 and each kind's command run again at the new head, and
    the records are written again ahead of the landing.
+   A kind whose command that head's tree does not hold has no record in the cut: its record and
+   its row are written on `main` behind the landing, and the record names the later commit of
+   `main` it ran at and says that this is not the release's commit.
    The cut leaves `docs/ADOPTION.md` as it stands; a change of its own behind the landing brings
    that document to the new release's records.
 7. A second party's run of the same checks at the pull request's head, recorded on the pull

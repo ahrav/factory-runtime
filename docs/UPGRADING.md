@@ -32,10 +32,12 @@ builds.
 
 A worker reads a closed duty out by a replay of its history, so the rule leaves the closed duties
 of v0.1.0 readable only in part: a later build's worker reads out and exports those that
-completed, a moved one among them, or failed at the assignment, and none that v0.1.0 closed at a
-failed application or verification, where `record` and `export` end at status 1 with the engine's
-line on a history that does not replay. A worker of v0.1.0 reads those out, so the factory takes
-its read-outs under the build that ran the duties, ahead of the move.
+completed, a moved one among them, or failed at the assignment, and neither those that v0.1.0
+closed at a failed application or verification nor those whose request the later build's reader
+refuses, as it refuses a result's path of more than one line. For these `record` and `export` end
+at status 1 with the engine's line on a history that does not replay. A worker of v0.1.0 reads
+those out, so the factory takes its read-outs under the build that ran the duties, ahead of the
+move.
 
 ## What the replay's stage shows for a pair
 
@@ -87,7 +89,10 @@ From the present build to the next one:
        factory-runtime record --request dashboard-update-1 --out record.json
 
    Where a `request` ended ahead of its result, the factory reads at its engine, by its own
-   means, that the update's workflow has closed.
+   means, that the update's workflow has closed. A build later than v0.1.0 tries a reply with no
+   count of tries and no deadline, so there an update whose result's path meets a system error
+   stays open past its deadline until the error is cured or the update is ended from outside, and
+   the move waits for it.
 
 3. Each worker of the present build is stopped by SIGTERM, with the wait the README states
    ahead of a kill, and ends at status 0 behind the scripts it runs, and the factory keeps each
@@ -124,9 +129,9 @@ so ahead of the move the factory sees that no script which that worker started s
 ## A factory's own acts
 
 The runtime runs none of these: holding back the assignments of a target and its requests
-across the move; ending each open update, by an answer or its deadline; reading at its engine
-that no update stands open on the workflow's queue and that no worker of the build it leaves
-polls it; seeing behind a killed worker that no script it started still runs; stopping and
-starting the workers on its hosts, and moving its clients and the readers
+across the move; ending each open update, by an answer, by its deadline or, where step 2 has it,
+from outside; reading at its engine that no update stands open on the workflow's queue and that no
+worker of the build it leaves polls it; seeing behind a killed worker that no script it started
+still runs; stopping and starting the workers on its hosts, and moving its clients and the readers
 of its result files with them; reversing a handoff to its existing path; and the export of a
 duty at a safe pause, whose checkpoint [docs/MIGRATION.md](MIGRATION.md) states.
