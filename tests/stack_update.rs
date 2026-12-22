@@ -502,14 +502,28 @@ fn waits(case: &Case, id: &str) -> String {
     )
 }
 
-/// The worker's line at its start, on its standard error, in the case's namespace.
+/// The worker's line at its start, on its standard error, in the case's namespace, with the build
+/// it is, its working directory and its two commands.
 fn serves(case: &Case) -> String {
     format!(
         "factory-runtime: the worker serves the namespace {} of the server at {}; SIGTERM, \
-         SIGINT or SIGHUP stops it\n",
+         SIGINT or SIGHUP stops it; it is version {}, works in {}, applies by `sh {}` and \
+         verifies by `sh verify.sh`\n",
         case.namespace,
-        address()
+        address(),
+        version(),
+        case.dir.path().display(),
+        case.applier
     )
+}
+
+/// The version of the build under test: the package's, with the commit that the environment of
+/// this test's build named, which is the binary's as well.
+fn version() -> String {
+    match option_env!("FACTORY_RUNTIME_COMMIT") {
+        None | Some("") => env!("CARGO_PKG_VERSION").to_owned(),
+        Some(commit) => format!("{}+{commit}", env!("CARGO_PKG_VERSION")),
+    }
 }
 
 /// The worker's line at the signal that stops it, on its standard error.
@@ -648,6 +662,25 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
         .is_file());
     assert_eq!(case.assignments(), ["ada/dashboard-update-1.md"]);
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+    // Each workflow task of the run names the worker's build id at the engine: the version, with
+    // the commit where the build was given one (issue #156).
+    let builds: Vec<String> = driver::history(&case, id)
+        .await
+        .into_iter()
+        .filter_map(|event| match event.attributes {
+            Some(Attributes::WorkflowTaskCompletedEventAttributes(task)) => {
+                #[expect(
+                    deprecated,
+                    reason = "an unversioned worker's build id stands here alone"
+                )]
+                let stamp = task.worker_version;
+                Some(stamp.map_or(String::new(), |stamp| stamp.build_id))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!builds.is_empty());
+    assert!(builds.iter().all(|build| *build == version()), "{builds:?}");
     assert!(
         !case.answer(id, "ada", until).await.success(),
         "an answer to the closed update was taken"
@@ -1004,12 +1037,16 @@ exit 3
 ";
 
 /// What a failing applier prints stays in its attempt's directory (issue #81): the marker stands
-/// in each attempt's `output.log`, each of the applier's three failures in the update's history
+/// in each attempt's `output.log`, behind the runner's one line with the worker's process id and
+/// working directory; each of the applier's three failures in the update's history
 /// is the exit status with that attempt's log's path, and each read behind it the verifier's
 /// status with its own log's path, written out by hand here, and no event of the history holds
-/// the marker. The history is read as its events' debug text, which shows each string of an event
+/// the marker. The worker says each of the six on its standard error, one line an engine
+/// attempt, with its directory's number and the history's message (issue #156). The history is
+/// read as its events' debug text, which shows each string of an event
 /// whole and a payload's bytes in base64. Rejects an activity whose message carries the last
-/// lines of its command's output.
+/// lines of its command's output, and a worker that says nothing of a failed attempt, or numbers
+/// each action's by the engine's attempt, which is 1 for all.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
@@ -1029,9 +1066,17 @@ async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
         let log = |stage| runs.join(format!("{stage}/attempt-{n}/output.log"));
         (log("apply"), log("verify"))
     });
+    let worker = case.worker.as_ref().expect("the case's worker").child.id();
+    let runner = format!(
+        "the runner: the worker's process {worker}, in the working directory {}\n",
+        case.dir.path().display()
+    );
     for (log, _) in &logs {
         let printed = fs::read_to_string(log).expect("read the attempt's log");
-        assert_eq!(printed, "a-marker-of-the-appliers-output\n");
+        assert_eq!(
+            printed,
+            format!("{runner}a-marker-of-the-appliers-output\n")
+        );
     }
     let events = case
         .client
@@ -1059,6 +1104,17 @@ async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
         })
         .collect();
     assert_eq!(failures, expected);
+    let kinds = ["apply", "verify"].iter().cycle();
+    let lines = expected
+        .iter()
+        .zip(kinds)
+        .enumerate()
+        .map(|(at, (why, kind))| {
+            let n = at / 2 + 1;
+            format!("factory-runtime: request {id}: {kind} failed at attempt {n}: {why}\n")
+        });
+    let said = serves(&case) + &lines.collect::<String>();
+    assert_eq!(case.log("worker"), said);
     let history = format!("{events:?}");
     assert!(
         !history.contains("a-marker"),

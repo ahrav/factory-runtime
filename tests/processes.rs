@@ -1502,9 +1502,34 @@ fn a_failure_carries_20_long_lines_whole() {
     assert_eq!(lines.last(), Some(&format!("line 40 {zeros}").as_str()));
 }
 
+/// The first line of an attempt's `output.log` is the runner's, with this process's id, which
+/// starts the command, and its working directory, by hand; the command's output follows it whole.
+/// A failure's last output is the command's alone: nothing for a silent command, and both lines of
+/// one that talks. Rejects a runner that leaves its line out, one whose failure carries it, and
+/// one that cuts the command's first line with it.
+#[test]
+fn an_attempts_log_begins_with_the_runners_line_and_a_failure_carries_the_commands_alone() {
+    let dir = TempDir::new();
+    let first = format!(
+        "the runner: the worker's process {}, in the working directory {}\n",
+        std::process::id(),
+        std::env::current_dir().unwrap().display()
+    );
+    let said = |failure: Failure| (fs::read_to_string(&failure.log).unwrap(), failure.output);
+    let silent = said(failure(run(&words("exit 3"), "# Fail\n", dir.path())));
+    assert_eq!(silent, (first.clone(), String::new()));
+    let talking = words("echo one; echo two >&2; exit 3");
+    let talked = said(failure(run(&talking, "# Fail\n", dir.path())));
+    assert_eq!(
+        talked,
+        (format!("{first}one\ntwo\n"), "one\ntwo".to_owned())
+    );
+}
+
 /// A command that cannot start ends with its reason: one with no word reaches no start and lays
-/// nothing, and a program that does not stand leaves in the attempt's output log one line with
-/// the program and the cause, and no argument. A directory that cannot be made is a system error
+/// nothing, and a program that does not stand leaves in the attempt's output log, behind the
+/// runner's first line, one with the program and the cause, and no argument. A directory that
+/// cannot be made is a system error
 /// ahead of the start. Rejects a run that cannot start read as a refused write, which the
 /// application tries again, and a log that holds no reason (issue 58's line on a command that did
 /// not start).
@@ -1531,7 +1556,8 @@ fn a_run_that_cannot_start_keeps_its_reason_in_its_log() {
         "the runner did not start {}: No such file or directory (os error 2)\n",
         missing.display()
     );
-    assert_eq!(said, told);
+    let behind_the_first = said.split_once('\n').map(|(_, rest)| rest);
+    assert_eq!(behind_the_first, Some(told.as_str()));
     assert!(matches!(
         run(&["true"], "# Nothing\n", Path::new("")),
         Err(RunError::Io(_))

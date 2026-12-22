@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 use factory_runtime::checkpoint::{self, carry};
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
+use factory_runtime::lines;
 use factory_runtime::update::{
     modes, parse_rfc3339, FormatError, Holders, Outcome, Request, Stage, UpdateResult, MOMENT_FORM,
 };
@@ -56,6 +57,7 @@ const USAGE: &str = "usage:
   factory-runtime export --request <id> --to <dir>
   factory-runtime next --from <dir> [--at <time>]
   factory-runtime --help
+  factory-runtime --version
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
 server holds the namespace already, since no command creates one. The two options of worker
 and of answer go in either order, ahead of the optional one.
@@ -94,6 +96,17 @@ the update, and refuses outside one.
 next: reads the checkpoint directory --from names with no server and prints the next safe
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.";
 
+/// The commit that the build's environment named at compile time, where it named one.
+const COMMIT: Option<&str> = option_env!("FACTORY_RUNTIME_COMMIT");
+
+/// What names this build in `--version`, in the worker's line at its start and as its build id:
+/// the package's version, and behind a `+` the commit `commit`. An empty one reads as unset.
+fn version(commit: Option<&str>) -> String {
+    let commit = commit.filter(|commit| !commit.is_empty());
+    let commit = commit.map_or(String::new(), |commit| format!("+{commit}"));
+    env!("CARGO_PKG_VERSION").to_owned() + &commit
+}
+
 fn main() -> ExitCode {
     let Some(args) = std::env::args_os()
         .skip(1)
@@ -117,13 +130,21 @@ fn main() -> ExitCode {
     }
 }
 
-/// Runs every command but `next` on the runtime, with the call for help and the usage's refusal.
+/// Runs every command but `next` on the runtime, with the calls for help and for the version and
+/// the usage's refusal.
 #[tokio::main]
 async fn serve(args: &[&str]) -> Result<ExitCode, String> {
     let version = |n: &str| n.parse::<u64>().ok();
     match (args, args.last().and_then(|n| version(n))) {
         (["--help" | "-h" | "help"], _) => {
             say(io::stdout(), USAGE);
+            Ok(ExitCode::SUCCESS)
+        }
+        (["--version"], _) => {
+            say(
+                io::stdout(),
+                &format!("factory-runtime {}", self::version(COMMIT)),
+            );
             Ok(ExitCode::SUCCESS)
         }
         (
@@ -179,6 +200,7 @@ fn usage_fault(args: &[&str]) -> String {
     match args {
         [] => "no command was given".to_owned(),
         ["--help" | "-h" | "help", ..] => "the call for help takes no argument".to_owned(),
+        ["--version", ..] => "the call for the version takes no argument".to_owned(),
         ["worker", ..] => "worker takes --apply <command> --verify <command> [--holders \
                            <file>], with each command quoted as one argument"
             .to_owned(),
@@ -202,8 +224,9 @@ fn usage_fault(args: &[&str]) -> String {
 /// limit bounds each command, an attempt has its allowance, and the syncs behind a command have no
 /// bound of their own. It reads the holders file at `holders` once,
 /// ahead of its connection, and ends above status 0 where the file cannot be read by its rules.
-/// It says on its standard error that it serves, ahead of its first poll, and that it stops, at
-/// the signal.
+/// It says on its standard error that it serves, ahead of its first poll, with the build it is,
+/// its working directory and its two commands, and that it stops, at the signal; its activities
+/// say there why an attempt failed.
 async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<ExitCode, String> {
     let apply = words("--apply", apply)?;
     let verify = words("--verify", verify)?;
@@ -218,30 +241,30 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     // A handler in place of an inherited ignore of SIGCHLD, under which the kernel would reap
     // each command's leader ahead of the runner's wait; it stays for the process's life.
     let _ = signal(SignalKind::child()).map_err(|e| format!("no handler of SIGCHLD: {e}"))?;
-    let (stopping, stopped) = std::sync::mpsc::channel();
+    lines::open().map_err(|e| format!("no thread for the worker's lines: {e}"))?;
     let stop = async move {
         tokio::select! {
             _ = terminate.recv() => {}
             _ = interrupt.recv() => {}
             _ = hangup.recv() => {}
         }
-        let _ = stopping.send(());
-    };
-    // The stop's line is written apart, so that a stream that takes no byte holds back no stop.
-    let (said, written) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let Ok(()) = stopped.recv() else { return };
         // The wait for a running command can last its attempt's limit.
-        say(
-            io::stderr(),
-            &format!(
-                "factory-runtime: the worker stops: it takes no new task and waits for the \
-                 commands it runs, each of which it stops at its {} seconds",
-                ACTIVITY_TIMEOUT.as_secs()
-            ),
-        );
-        let _ = said.send(());
-    });
+        lines::say(&format!(
+            "the worker stops: it takes no new task and waits for the commands it runs, each of \
+             which it stops at its {} seconds",
+            ACTIVITY_TIMEOUT.as_secs()
+        ));
+    };
+    let version = version(COMMIT);
+    let line = format!(
+        "the worker serves the namespace {} of the server at {}; SIGTERM, SIGINT or SIGHUP stops \
+         it; it is version {version}, works in {}, applies by `{}` and verifies by `{}`",
+        target.namespace,
+        target.address,
+        lines::working_directory(),
+        apply.join(" "),
+        verify.join(" ")
+    );
     let runtime = Runtime::from_current_tokio(Default::default())
         .map_err(|e| format!("no worker runtime: {e}"))?;
     let options = WorkerOptions::new(TASK_QUEUE)
@@ -251,32 +274,26 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
         .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
         // A named build id: without one the SDK checksums the whole executable at each start.
-        .deployment_options(WorkerDeploymentOptions::from_build_id(
-            env!("CARGO_PKG_VERSION").to_owned(),
-        ))
+        .deployment_options(WorkerDeploymentOptions::from_build_id(version))
         // No run is kept between tasks (issue #122). A query's pass over a kept run hands the
         // workflow's code events ahead of their task, at the earlier task's time; with no kept
         // run that pass is thrown away and each task replays its history at the tasks' own times.
         .max_cached_workflows(0_usize)
         .build();
     let worker = Worker::new(&runtime, client, options).map_err(|e| format!("no worker: {e}"))?;
-    // The start's line, like the stop's, is written apart; the first poll waits up to a second.
-    let line = format!(
-        "factory-runtime: the worker serves the namespace {} of the server at {}; SIGTERM, \
-         SIGINT or SIGHUP stops it",
-        target.namespace, target.address
-    );
-    let (served, serving) = std::sync::mpsc::channel::<()>();
-    std::thread::spawn(move || (say(io::stderr(), &line), drop(served)));
-    let _ = serving.recv_timeout(Duration::from_secs(1));
+    lines::say(&line);
+    lines::written(LINE_WAIT);
     worker
         .run_until(stop)
         .await
         .map_err(|e| format!("the worker stopped: {e}"))?;
-    // The end waits a second at most for the stop's line, and leaves a line it cannot write.
-    let _ = written.recv_timeout(Duration::from_secs(1));
+    lines::written(LINE_WAIT);
     Ok(ExitCode::SUCCESS)
 }
+
+/// How long the worker's first poll waits for the line of its start, and its end for its last
+/// lines; it leaves a line that its stream has not taken by then.
+const LINE_WAIT: Duration = Duration::from_secs(1);
 
 /// Takes the signal `kind` from the disposition the worker was started with: the default, which
 /// ends the process at once, or an ignore, as `nohup` leaves it for SIGHUP.
@@ -1062,6 +1079,17 @@ mod tests {
     use std::cell::Cell;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use temporalio_client::tonic;
+
+    /// The build's name for each value of the build's variable: a commit stands behind a `+`, and
+    /// an unset or an empty value names the package's version alone. Rejects an empty value read
+    /// as a commit, which leaves a bare `+`; `tests/command.rs` holds the value of this build.
+    #[test]
+    fn a_build_is_named_by_its_version_and_the_commit_it_was_given() {
+        let package = env!("CARGO_PKG_VERSION");
+        assert_eq!(version(None), package);
+        assert_eq!(version(Some("")), package);
+        assert_eq!(version(Some("0a1b2c")), format!("{package}+0a1b2c"));
+    }
 
     /// A transport or server fault can occur after the server accepts the start request: a start
     /// with no answer, or refused, ends `request` at 3, a failure of another command at 1. Rejects

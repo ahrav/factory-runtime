@@ -332,6 +332,25 @@ async fn a_new_holders_directory_closed_for_6_seconds_behind_a_transfer_holds_th
         met.is_some_and(|m| m.contains("assignments/kai")),
         "{started:?}"
     );
+    // The worker said each refused try of the laying, one line a try with the engine's attempt,
+    // and none of the try that laid it (issue #156). A staging name's end differs by the try.
+    let lines = case.log("worker");
+    let refused = lines
+        .strip_prefix(&serves(&case))
+        .expect("the start's line");
+    let refused: Vec<&str> = refused.lines().collect();
+    assert_eq!(refused.len(), started.attempt as usize - 1, "{lines}");
+    for (line, n) in refused.iter().zip(1..) {
+        let start = format!(
+            "factory-runtime: request {id}: lay failed at attempt {n}: {}/",
+            holder.display()
+        );
+        assert!(line.starts_with(&start), "{line}");
+        assert!(
+            line.ends_with(": Permission denied (os error 13)"),
+            "{line}"
+        );
+    }
 
     let told = told_by(&case, "request");
     assert!(
@@ -549,7 +568,8 @@ async fn another_requests_result_at_the_path_ends_the_reply_at_once() {
 
 /// Group 5, an end no retry cures, at a laying: behind the request's start, with no worker yet,
 /// the case lays other bytes at the owner's instruction's name. The laying ends at once, the
-/// update fails at `assignment` with no applier started, and the bytes stay. Rejects a conflicting
+/// update fails at `assignment` with no applier started, and the bytes stay; the worker says the
+/// refusal in one line, tried no more (issue #156). Rejects a conflicting
 /// entry tried again to the duty's deadline.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
@@ -571,7 +591,13 @@ async fn other_bytes_at_an_instructions_name_fail_the_assignment_at_once() {
     assert_eq!(status.code(), Some(1), "request said {told:?}");
     assert!(told.contains("failed at assignment"), "{told}");
     assert_eq!(case.result(id).outcome, Outcome::Failed(Stage::Assignment));
-    assert_eq!(fs::read_to_string(instruction).unwrap(), OTHER);
+    assert_eq!(fs::read_to_string(&instruction).unwrap(), OTHER);
+    let refused = format!(
+        "factory-runtime: request {id}: lay failed at attempt 1, tried no more: {}: another file \
+         stands there already and stays\n",
+        instruction.display()
+    );
+    assert_eq!(case.log("worker"), serves(&case) + &refused);
     assert!(
         !case.path("runs").exists(),
         "a stage behind the assignment ran"

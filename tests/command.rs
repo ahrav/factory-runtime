@@ -33,6 +33,7 @@ const USAGE: &str = "usage:
   factory-runtime export --request <id> --to <dir>
   factory-runtime next --from <dir> [--at <time>]
   factory-runtime --help
+  factory-runtime --version
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
 server holds the namespace already, since no command creates one. The two options of worker
 and of answer go in either order, ahead of the optional one.
@@ -375,7 +376,7 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
         "sh",
         "verify.sh",
     ];
-    let cases: [(Vec<&OsStr>, &str); 13] = [
+    let cases: [(Vec<&OsStr>, &str); 14] = [
         (vec![], "no command was given"),
         (
             vec![OsStr::new("deliver")],
@@ -427,6 +428,10 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
             ["--help", "extra"].map(OsStr::new).to_vec(),
             "the call for help takes no argument",
         ),
+        (
+            ["--version", "extra"].map(OsStr::new).to_vec(),
+            "the call for the version takes no argument",
+        ),
     ];
     for (args, named) in cases {
         let output = run(&args);
@@ -473,6 +478,24 @@ fn help_prints_the_usage_to_the_standard_output_at_status_0() {
         assert_eq!(String::from_utf8_lossy(&output.stdout), USAGE, "{word}");
         assert!(output.stderr.is_empty(), "{word}");
     }
+}
+
+/// `--version` prints one line on the standard output alone, at status 0, with no server named:
+/// the package's version, and behind a `+` the commit that this build's environment named in
+/// `FACTORY_RUNTIME_COMMIT`, which Cargo gives this test's build and the binary's alike; the
+/// version alone where it named none or an empty one. Rejects a build that names a commit it was
+/// not given, or leaves out the one it was.
+#[test]
+fn the_version_names_the_commit_that_the_builds_environment_named() {
+    let named = match option_env!("FACTORY_RUNTIME_COMMIT") {
+        None | Some("") => String::new(),
+        Some(commit) => format!("+{commit}"),
+    };
+    let output = run(&["--version"]);
+    assert_eq!(output.status.code(), Some(0));
+    let told = format!("factory-runtime {}{named}\n", env!("CARGO_PKG_VERSION"));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), told);
+    assert!(output.stderr.is_empty());
 }
 
 /// The two options of `worker` and of `answer` are taken in either order: each command goes on
@@ -581,8 +604,8 @@ fn request_refuses_a_file_far_above_the_texts_bound_with_no_read_of_it_whole() {
 
 /// An unknown word prints the usage at status 2, and the usage names every command the binary
 /// takes, once each, in this order: the commands of issue 22, the transfer of issue 28, the export
-/// of issue 51 and the reader of issue 40, and then the call for help. Rejects a usage that leaves
-/// out a command a merge brought.
+/// of issue 51 and the reader of issue 40, and then the calls for help and for the version.
+/// Rejects a usage that leaves out a command a merge brought.
 #[test]
 fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
     let output = run(&["deliver"]);
@@ -595,7 +618,15 @@ fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
         .filter_map(|line| line.split(' ').next())
         .collect();
     let all = [
-        "worker", "request", "answer", "transfer", "record", "export", "next", "--help",
+        "worker",
+        "request",
+        "answer",
+        "transfer",
+        "record",
+        "export",
+        "next",
+        "--help",
+        "--version",
     ];
     assert_eq!(commands, all, "{stderr}");
     // An export with no `--to` is no command, and the usage names the export.
