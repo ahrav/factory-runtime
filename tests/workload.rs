@@ -2135,17 +2135,24 @@ fn a_comparison_holds_the_recovery_times_to_the_count_open_at_kill() {
 /// its words in the file `calls`, with stand-ins on the `PATH` of `git`, which answers by the
 /// arms `git` of a shell's `case` on its first two words, and of `cargo`, which leaves a build
 /// in its target directory and names the workload's program there. The cache is the directory
-/// `cache` beside them.
+/// `cache` beside them, and the script's temporary files go to the directory `scratch`.
 struct Bench {
     _dir: TempDir,
     at: std::path::PathBuf,
 }
 
+/// The arms of a stand-in of `git` that resolves the revision `v<digit>` to the commit of 40 times
+/// its digit, finds the workload in it, and archives the directory `source` beside the script.
+const ARCHIVING: &str = "\"rev-parse --verify\") rev=${4%%^*}; \
+    printf '%040d\\n' 0 | tr 0 \"${rev#v}\" ;;\n\
+    \"cat-file -e\") exit 0 ;;\n\
+    \"archive \"*) tar -c -C \"$STAND_IN/source\" . ;;";
+
 impl Bench {
     fn new(git: &str) -> Bench {
         let dir = TempDir::new();
         let at = fs::canonicalize(dir.path()).expect("the directory's path");
-        for sub in ["tree", "bin"] {
+        for sub in ["tree", "bin", "scratch"] {
             fs::create_dir(at.join(sub)).expect("a directory");
         }
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("bench.sh");
@@ -2163,12 +2170,14 @@ printf '{"reason":"compiler-artifact","target":{"kind":["bench"]},"executable":"
     }
 
     /// Runs the script with `args` in the directory's top: its status, its error stream and the
-    /// calls of the stand-ins.
+    /// calls of the stand-ins. A script that hangs is ended behind 30 seconds, at status 124.
     fn run(&self, args: &[&str]) -> (Option<i32>, String, String) {
         let at = &self.at;
         let path = std::env::var("PATH").expect("a PATH");
-        let mut bench = std::process::Command::new("bash");
+        let mut bench = std::process::Command::new("timeout");
+        let bench = bench.args(["30", "bash"]);
         let bench = bench.arg(at.join("tree/bench.sh")).args(args);
+        let bench = bench.env("TMPDIR", at.join("scratch"));
         let bench = bench.current_dir(at).env("STAND_IN", at);
         let bench = bench.env("PATH", format!("{}:{path}", at.join("bin").display()));
         let output = bench
@@ -2220,10 +2229,7 @@ fn bench_sh_hands_the_workload_to_check_sh_and_refuses_a_revision_with_no_worklo
 /// order of laying.
 #[test]
 fn bench_sh_keeps_the_trees_of_the_three_base_arms_used_last() {
-    let git = "\"rev-parse --verify\") rev=${4%%^*}; printf '%040d\\n' 0 | tr 0 \"${rev#v}\" ;;\n\
-               \"cat-file -e\") exit 0 ;;\n\
-               \"archive \"*) tar -c -C \"$STAND_IN/source\" . ;;";
-    let bench = Bench::new(git);
+    let bench = Bench::new(ARCHIVING);
     let (at, trees) = (&bench.at, bench.at.join("cache/bench"));
     fs::create_dir(at.join("source")).expect("the commits' tree");
     fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
@@ -2270,11 +2276,10 @@ fn bench_sh_keeps_the_trees_of_the_three_base_arms_used_last() {
     against(4);
     used_at(4, 4_000);
     assert_eq!(standing(), kept(&[2, 3, 4]));
-    let again = against(2);
-    assert!(
-        !again.contains("git archive"),
-        "v2's tree was laid again: {again}"
-    );
+    let build = trees.join(commit(2)).join("target/kept");
+    fs::write(&build, "").expect("a file of v2's build");
+    against(2);
+    assert!(build.exists(), "v2's tree was laid again");
     against(5);
     assert_eq!(standing(), kept(&[2, 4, 5]));
     // The definitions state the count the script keeps.
@@ -2291,10 +2296,7 @@ fn bench_sh_keeps_the_trees_of_the_three_base_arms_used_last() {
 /// trees but removes them in place, under which the tree cut short keeps its mark.
 #[test]
 fn bench_sh_runs_no_tree_that_stands_in_part() {
-    let git = "\"rev-parse --verify\") rev=${4%%^*}; printf '%040d\\n' 0 | tr 0 \"${rev#v}\" ;;\n\
-               \"cat-file -e\") exit 0 ;;\n\
-               \"archive \"*) tar -c -C \"$STAND_IN/source\" . ;;";
-    let bench = Bench::new(git);
+    let bench = Bench::new(ARCHIVING);
     let (at, trees) = (&bench.at, bench.at.join("cache/bench"));
     fs::create_dir(at.join("source")).expect("the commits' tree");
     for file in ["Cargo.toml", "rust-toolchain.toml"] {
@@ -2305,12 +2307,8 @@ fn bench_sh_runs_no_tree_that_stands_in_part() {
     // A tree of v1 with its first file alone and no mark.
     fs::create_dir_all(tree(1)).expect("a tree in part");
     fs::write(tree(1).join("Cargo.toml"), "").expect("its one file");
-    let (status, errors, calls) = against(1);
+    let (status, errors, _) = against(1);
     assert_eq!((status, errors.as_str()), (Some(0), ""), "against v1");
-    assert!(
-        calls.contains("git archive"),
-        "v1's tree was not laid again"
-    );
     assert!(
         tree(1).join("rust-toolchain.toml").exists(),
         "v1's tree stands in part"
@@ -2330,16 +2328,111 @@ fn bench_sh_runs_no_tree_that_stands_in_part() {
         "v1's tree stands under its name, cut short"
     );
     fs::remove_file(at.join("bin/rm")).expect("the stand-in of rm goes");
-    let (status, _, calls) = against(1);
+    let (status, _, _) = against(1);
     assert_eq!(status, Some(0), "against v1 again");
-    assert!(
-        calls.contains("git archive"),
-        "v1's tree was not laid again"
-    );
     assert!(
         tree(1).join("rust-toolchain.toml").exists(),
         "v1's tree stands in part"
     );
+}
+
+/// `./bench.sh --against` builds a cached tree only where it equals its commit by content and
+/// names, its mark and its build apart, and a tree left as laid keeps its build. A file edited at
+/// its size, a file removed and a `build.rs` added, each with the mark left as it stands, and a
+/// mark that is a pipe or a link to a file that names the commit, each lay the tree again, whole,
+/// with its build gone and built anew. The comparison leaves no file of its own. Rejects a script
+/// that takes a tree by its mark, one that reads a mark that is no plain file, which waits on the
+/// pipe for ever, and one that looks for the archive's files alone, under which the added one
+/// stays.
+#[test]
+fn bench_sh_builds_no_cached_tree_that_differs_from_its_commit() {
+    let bench = Bench::new(ARCHIVING);
+    let (at, commit) = (&bench.at, "1".repeat(40));
+    let tree = at.join("cache/bench").join(&commit);
+    fs::create_dir_all(at.join("source/src")).expect("the commit's tree");
+    fs::write(at.join("source/Cargo.toml"), "as committed\n").expect("a file");
+    fs::write(at.join("source/src/lib.rs"), "").expect("a file in a directory");
+    fs::write(at.join("outside"), format!("{commit}\n")).expect("a file outside the tree");
+    let (mark, build) = (tree.join(".bench-laid"), tree.join("target/kept"));
+    let against = || {
+        let (status, errors, calls) = bench.run(&["--against", "v1", "--runs", "1"]);
+        let built = calls.starts_with("cargo bench") || calls.contains("\ncargo bench");
+        (
+            status,
+            errors,
+            built && calls.contains("\ncheck.sh cargo bench"),
+        )
+    };
+    let passed = (Some(0), String::new(), true);
+    assert_eq!(against(), passed, "the first comparison");
+    fs::write(&build, "").expect("a file of the build");
+    assert_eq!(against(), passed, "the tree as laid");
+    assert!(build.exists(), "a tree left as laid was laid again");
+    let mut faults = Vec::new();
+    for spoiled in ["edited", "removed", "added", "a pipe", "a link"] {
+        fs::write(&build, "").expect("a file of the build");
+        match spoiled {
+            "edited" => fs::write(tree.join("Cargo.toml"), "as an edit !\n"),
+            "removed" => fs::remove_file(tree.join("src/lib.rs")),
+            "added" => fs::write(tree.join("build.rs"), "fn main() {}\n"),
+            _ => fs::remove_file(&mark),
+        }
+        .expect(spoiled);
+        match spoiled {
+            "a pipe" => {
+                let made = std::process::Command::new("mkfifo").arg(&mark).status();
+                assert!(made.is_ok_and(|status| status.success()), "the pipe");
+            }
+            "a link" => {
+                std::os::unix::fs::symlink(at.join("outside"), &mark).expect("the link");
+            }
+            _ => {}
+        }
+        let ran = against();
+        let committed = fs::read_to_string(tree.join("Cargo.toml")).unwrap_or_default();
+        let whole = committed == "as committed\n"
+            && tree.join("src/lib.rs").exists()
+            && !tree.join("build.rs").exists()
+            && fs::symlink_metadata(&mark).is_ok_and(|mark| mark.is_file());
+        if ran != passed || build.exists() || !whole {
+            faults.push(format!(
+                "{spoiled}: {ran:?}, laid again: {}, whole: {whole}",
+                !build.exists()
+            ));
+            // The next spoiled tree starts from one laid anew.
+            fs::remove_dir_all(&tree).expect("the tree goes");
+            assert_eq!(against(), passed, "a tree laid anew");
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+    let left = fs::read_dir(at.join("scratch")).expect("the scratch directory");
+    assert_eq!(left.count(), 0, "a comparison left a file of its own");
+}
+
+/// `./bench.sh --against` asks what stands at the commit's name behind the laying its mark and its
+/// commit once more: where a stand-in of `mv` leaves an unmarked directory there and fails, as a
+/// move into a directory that came to stand meanwhile does, the command refuses it by the commit,
+/// builds nothing, starts no stack and leaves no file of its own. Rejects a script that takes any
+/// directory at the name as the tree a run beside it laid.
+#[test]
+fn bench_sh_refuses_an_unmarked_directory_that_a_failed_move_leaves_at_the_name() {
+    let bench = Bench::new(ARCHIVING);
+    let (at, commit) = (&bench.at, "1".repeat(40));
+    fs::create_dir(at.join("source")).expect("the commit's tree");
+    fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
+    let failing = "#!/bin/sh\nfor to; do :; done\nmkdir -- \"$to\"\nexit 1\n";
+    stand_in(&at.join("bin"), "mv", failing);
+    let (status, errors, calls) = bench.run(&["--against", "v1", "--runs", "1"]);
+    let refusal = format!("bench.sh: the tree of {commit} does not stand as its commit holds it\n");
+    assert_eq!((status, errors), (Some(1), refusal));
+    assert!(!calls.contains("cargo"), "the directory was built: {calls}");
+    let names = |dir: &str| {
+        let entries = fs::read_dir(at.join(dir)).expect("a directory");
+        let names = entries.map(|entry| entry.expect("an entry").file_name());
+        names.collect::<Vec<_>>()
+    };
+    assert_eq!(names("cache/bench"), [commit.as_str()]);
+    assert!(names("scratch").is_empty(), "the refusal left a file");
 }
 
 /// `./bench.sh --against` refuses a revision whose tree holds the path of the mark, as a file
@@ -2349,10 +2442,7 @@ fn bench_sh_runs_no_tree_that_stands_in_part() {
 /// Rejects a script that writes the mark over what the revision holds at its path.
 #[test]
 fn bench_sh_refuses_a_revision_that_holds_the_path_of_the_mark() {
-    let git = "\"rev-parse --verify\") rev=${4%%^*}; printf '%040d\\n' 0 | tr 0 \"${rev#v}\" ;;\n\
-               \"cat-file -e\") exit 0 ;;\n\
-               \"archive \"*) tar -c -C \"$STAND_IN/source\" . ;;";
-    let bench = Bench::new(git);
+    let bench = Bench::new(ARCHIVING);
     let (at, trees) = (&bench.at, bench.at.join("cache/bench"));
     fs::create_dir(at.join("source")).expect("the commits' tree");
     fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
@@ -2386,10 +2476,7 @@ fn bench_sh_refuses_a_revision_that_holds_the_path_of_the_mark() {
 /// under which v1's tree goes.
 #[test]
 fn bench_sh_prunes_by_whole_names_that_hold_a_line_break() {
-    let git = "\"rev-parse --verify\") rev=${4%%^*}; printf '%040d\\n' 0 | tr 0 \"${rev#v}\" ;;\n\
-               \"cat-file -e\") exit 0 ;;\n\
-               \"archive \"*) tar -c -C \"$STAND_IN/source\" . ;;";
-    let bench = Bench::new(git);
+    let bench = Bench::new(ARCHIVING);
     let (at, trees) = (&bench.at, bench.at.join("cache/bench"));
     fs::create_dir(at.join("source")).expect("the commits' tree");
     fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");

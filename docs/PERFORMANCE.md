@@ -191,9 +191,12 @@ status 0.
 `./bench.sh --against REVISION` compares the head, the tree the command runs in, with the
 commit REVISION names, normally the commit the head is based on. That commit's tree is laid
 once under `bench/<commit>/` of the cache directory of `./check.sh`, and its build stays there
-with it. A tree stands under its commit's name only whole: it is laid under another name,
-marked with its commit and moved into place, and it goes by a move aside ahead of its removal,
-so a tree found there with no mark is laid again. The trees of 3 commits stay, a working value:
+with it. A tree stands under its commit's name only whole and as its commit holds it: it is
+laid under another name, marked with its commit and moved into place, and it goes by a move
+aside ahead of its removal. Ahead of every build it is compared with its commit's archive, its
+files by their content and its names one by one, the mark and the build apart, and a tree with
+no mark, or with a file changed, missing or added, goes with its build and is laid again; a
+mode, an owner and a time are not compared. The trees of 3 commits stay, a working value:
 the one compared against and the 2 compared against last before it; an older one goes with its
 build, and a later comparison against it lays and builds it again. A revision with no workload
 is refused by name. The two arms run by turns on one stack, and the arm that goes first changes

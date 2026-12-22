@@ -5,8 +5,9 @@
 # bench/<commit>/ of the cache directory of ./check.sh, once, builds that tree's own workload
 # there, and the program runs the two arms by turns. A revision with no workload is refused.
 # The trees of TREES_KEPT base arms stay there with their builds, the ones used last. A tree
-# stands under its commit's name only whole: it is laid aside, marked and moved into place, and it
-# goes by a move aside ahead of its removal; one with no mark is laid again.
+# stands under its commit's name only whole and as its commit holds it: it is laid aside, marked
+# and moved into place, and it goes by a move aside ahead of its removal; one with no mark, or one
+# that differs from its commit, is laid again.
 set -euo pipefail
 
 # A working value: how many trees of base arms stay in the cache, this run's among them.
@@ -60,6 +61,22 @@ keep_trees() {
     done
 }
 
+# as_committed says whether the tree of the commit $1 under bench/ of the cache stands as the
+# commit's archive $2 holds it: its mark is a plain file that names the commit, the archive's files
+# have their content there, and the tree has the archive's names and no other, the mark and the
+# build directory apart. A mode, an owner and a time that differ are passed over: git archives
+# modes and an owner of its own. It runs in the C locale, since it reads tar's words. The
+# archive's names drop their leading ./, and its top's own entry goes.
+as_committed() (
+    export LC_ALL=C
+    cd -- "$CACHE/bench/$1" 2>/dev/null && [ -f "$MARK" ] && [ ! -L "$MARK" ] &&
+        [ "$(cat -- "$MARK")" = "$1" ] || exit 1
+    differs=$(tar --compare -f "$2" 2>&1 | grep -vE ': (Mode|Uid|Gid|Mod time) differs$')
+    [ -z "$differs" ] && cmp -s \
+        <(tar --quoting-style=literal -tf "$2" | sed '1{/^\.\/$/d}; s|^\./||; s|/$||' | sort) \
+        <(find . -mindepth 1 \( -path ./target -o -path "./$MARK" \) -prune -o -printf '%P\n' | sort)
+)
+
 # The caller's relative paths are read against the caller's directory, before the cd, and
 # ./check.sh gets them absolute.
 CACHE=${FACTORY_RUNTIME_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/factory-runtime}
@@ -87,25 +104,30 @@ if [ "${1:-}" = --against ]; then
     git cat-file -e "$commit:benches/workload" 2>/dev/null ||
         fail "the revision $revision ($commit) holds no workload"
     tree=$CACHE/bench/$commit
-    # A tree that holds no mark of its commit is no whole tree of it: it goes, and is laid again.
-    if [ -e "$tree" ] && [ "$(cat -- "$tree/$MARK" 2>/dev/null)" != "$commit" ]; then
-        remove_tree "$commit" || fail "the tree of $commit stands with no mark and was not removed"
+    archive=$(mktemp) partial=
+    trap 'rm -rf -- "$archive" ${partial:+"$partial"}' EXIT
+    git archive "$commit" >"$archive"
+    # A tree that does not stand as its commit holds it goes with its build, and is laid again.
+    if [ -e "$tree" ] && ! as_committed "$commit" "$archive"; then
+        remove_tree "$commit" ||
+            fail "the tree of $commit does not stand as its commit holds it and was not removed"
     fi
     if [ ! -d "$tree" ]; then
         mkdir -p -- "$CACHE/bench"
         partial=$(mktemp -d "$tree.XXXXXX")
-        trap 'rm -rf -- "$partial"' EXIT
-        git archive "$commit" | tar -x -C "$partial"
+        tar -x -f "$archive" -C "$partial"
         # A path of the revision's own where the mark goes would be overwritten, or followed.
         [ ! -e "$partial/$MARK" ] && [ ! -L "$partial/$MARK" ] ||
             fail "the revision $revision ($commit) holds the path $MARK"
         printf '%s\n' "$commit" >"$partial/$MARK"
-        # A run beside this one may have laid the tree first; its tree stands.
+        # A run beside this one may have laid the tree first; its tree stands, where it is one.
         mv -T -- "$partial" "$tree" 2>/dev/null || [ -d "$tree" ] ||
             fail "the tree of $commit was not laid"
-        rm -rf -- "$partial"
-        trap - EXIT
+        as_committed "$commit" "$archive" ||
+            fail "the tree of $commit does not stand as its commit holds it"
     fi
+    rm -rf -- "$archive" ${partial:+"$partial"}
+    trap - EXIT
     keep_trees "$commit"
     # The base arm's harness, built in its own tree, where its build stays while the tree does; a
     # target directory of the caller's would hold one binary for both arms. The diagnostics go
