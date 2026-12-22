@@ -19,9 +19,9 @@ use crate::update::hold::{self, Hold};
 use crate::update::record::{Acted, Ended, Reading};
 use crate::update::{
     applier_instruction, assignment_instruction, deepest_standing, install_instruction,
-    publish_once, replace, run, stated_authority, sync, sync_directory, verifier_instruction,
-    Durable, FormatError, Holders, Holding, Request, RequestFile, RunError, UpdateResult, APPLY,
-    INSTALL, VERIFY,
+    publish_once, replace, run_behind_syncs, stated_authority, sync, sync_directory,
+    verifier_instruction, Durable, FormatError, Holders, Holding, Request, RequestFile, RunError,
+    UpdateResult, APPLY, INSTALL, VERIFY,
 };
 
 /// The applier's status for a refusal at the target (the parent's D4).
@@ -452,7 +452,10 @@ fn sync_evidence(evidence: &Path, stood: &Path) -> Result<(), FormatError> {
 /// to the result's directory, and on up to the deepest directory that stood when the call began:
 /// a stage's end that names evidence stands behind those syncs. A sync that fails ends the call
 /// with a retryable failure whose message names the path and that carries no evidence. A run
-/// that wrote no evidence, ran to its limit or failed to run syncs nothing. The command runs in
+/// that wrote no evidence, ran to its limit or failed to run syncs nothing behind its command. An
+/// install's and an application's command starts behind the syncs of its instruction, up to that
+/// same deepest directory, by [`run_behind_syncs`]: one that fails is a refused making, which
+/// starts nothing. The command runs in
 /// the worker's working directory, and the stage's directory holds the attempt's files. The
 /// limit `limit`, which the activities give as `ACTIVITY_TIMEOUT`, less the time that [`ridden`]
 /// rode out ahead of the start, holds for the command alone: the runner counts it from behind the
@@ -612,8 +615,9 @@ fn staged(
     let dir = stage_directory(request, stage)?;
     let stood = deepest_standing(request.beside());
     let modes = request.modes();
+    let upto = matches!(stage, APPLY | INSTALL).then_some(stood.as_path());
     match ridden(bound, limit, |left| {
-        run(command, instruction, &dir, left, modes)
+        run_behind_syncs(command, instruction, &dir, left, modes, upto)
     }) {
         Ok(evidence) => {
             sync_evidence(&evidence, &stood)?;
@@ -650,7 +654,8 @@ const MAKING_AGAIN: Duration = Duration::from_secs(1);
 /// worker's monotonic clock, the allowance that [`deadline`] gives, and `gone`, whether the engine
 /// let the attempt go, as the answer to its heartbeat tells where its bound passed or the update
 /// ended. The riding-out reads no other clock than the stage's entry. The last check stands ahead
-/// of the making of the attempt's files, so a making that takes long can start its command behind
+/// of the making of the attempt's files, the syncs ahead of the start among it, so a making that
+/// takes long can start its command behind
 /// `until`.
 #[derive(Clone, Copy)]
 struct Bound<'a> {
@@ -847,7 +852,7 @@ mod order;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::update::{recorder, Stage};
+    use crate::update::{recorder, run, Stage};
 
     /// [`super::lay`] at the mode of a file for no request.
     fn lay(path: &Path, own: &dyn Fn(u64) -> String, version: u64) -> Result<(), FormatError> {
@@ -865,6 +870,12 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("assignments")).unwrap();
         let refused = holder_directory(&instruction).expect_err("a link at assignments");
         assert!(format!("{refused:?}").contains("is a link"), "{refused:?}");
+        fs::remove_file(dir.join("assignments")).unwrap();
+        fs::create_dir(dir.join("assignments")).unwrap();
+        std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("assignments/ada")).unwrap();
+        let refused = holder_directory(&instruction).expect_err("a link at the holder's name");
+        let named = format!("{} is a link", dir.join("assignments/ada").display());
+        assert!(format!("{refused:?}").contains(&named), "{refused:?}");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1338,7 +1349,7 @@ mod tests {
     /// The message of a failed run, which the engine keeps in the update's history, holds the
     /// run's end and the path of the attempt's `output.log`, and no line of the command's output,
     /// which stands in that log; behind an evidence sync that failed it holds the same, with the
-    /// sync's error and its path first. Each expected text is written by hand (issue #81).
+    /// sync's error and its path first. Each whole message is written by hand (issue #81).
     /// Rejects a message that carries the runner's display with its last lines at either place,
     /// and one that names no log.
     #[test]
@@ -1348,10 +1359,11 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let request = request_in(&dir, "result.json");
         // The second command leaves a link to its instruction as its evidence: that evidence
-        // holds text, and its sync is refused.
+        // holds text, and its sync is refused. The third's evidence is synced.
         let scripts = [
             "echo a-line; exit 3",
             r#"echo a-line; ln -s "$0" "$1"; exit 3"#,
+            r#"echo a-line; echo Done. >"$1"; exit 3"#,
         ];
         let messages = scripts.map(|script| {
             let command = ["sh", "-c", script].map(String::from);
@@ -1361,19 +1373,22 @@ mod tests {
                 other => panic!("expected an application failure, found {other:?}"),
             }
         });
-        let attempts = [1, 2].map(|n| dir.join(format!("runs/update-7/apply/attempt-{n}")));
+        let attempts = [1, 2, 3].map(|n| dir.join(format!("runs/update-7/apply/attempt-{n}")));
         let logs = attempts.clone().map(|attempt| attempt.join("output.log"));
         let printed = logs.clone().map(|log| fs::read_to_string(log).unwrap());
         fs::remove_dir_all(&dir).unwrap();
-        let [first, second] = logs.map(|log| format!("; its output stands in {}", log.display()));
+        let [first, second, third] =
+            logs.map(|log| format!("; its output stands in {}", log.display()));
         let end = "the process ended with exit status: 3";
-        assert_eq!(messages[0], format!("{end} and wrote no evidence{first}"));
         let evidence = attempts[1].join("evidence.md");
-        let sync = format!("{}: expected a regular file", evidence.display());
-        assert!(messages[1].starts_with(&sync), "{}", messages[1]);
-        let run = format!("; the run: {end}{second}");
-        assert!(messages[1].ends_with(&run), "{}", messages[1]);
-        assert_eq!(printed, ["a-line\n", "a-line\n"]);
+        let sync = "expected a regular file: the syncs reach no name behind a link";
+        let expected = [
+            format!("{end} and wrote no evidence{first}"),
+            format!("{}: {sync}; the run: {end}{second}", evidence.display()),
+            format!("{end}{third}"),
+        ];
+        assert_eq!(messages, expected);
+        assert_eq!(printed, ["a-line\n"; 3]);
     }
 
     /// A stage whose deadline has passed where its work begins, as one at the case's start has,

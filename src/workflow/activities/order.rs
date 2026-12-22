@@ -2,12 +2,14 @@
 //! Each list is worked by hand from the order that ticket 42 states ("The order" and "Above the
 //! result's directory"): a stage syncs its evidence, then each directory from its attempt's up
 //! to the result's, and on up to the deepest directory that stood where it created the result's;
+//! an install and an application sync their instruction, then those same directories, ahead of
+//! their command's start as well (issue 190), and a verification does not;
 //! `assign` syncs each directory from `assignments` up to the result's ahead of the publication,
 //! and `reply` the levels above the result's directory that it created; the publication syncs,
 //! fresh, the staging file, then (behind the link) its directory, and for an equal file that
 //! stands, that file, then its directory. A file's sync goes through the handle that wrote or
 //! read it where the function holds one: the publication's files do, shown as `<path> by handle`,
-//! and a stage's evidence, which its command wrote, does not.
+//! and an attempt's instruction, and a stage's evidence, which its command wrote, does not.
 //!
 //! What these tests claim: that each sync was called, in that order, ahead of the function's
 //! return, and that a failed sync fails the function. They claim nothing of the disk behind a
@@ -160,7 +162,8 @@ struct Failed {
     carries_evidence: bool,
 }
 
-/// The lists of one stage's case, with `apply` standing for the stage's name.
+/// The lists of one stage's case, with `apply` standing for the stage's name: a verification's
+/// whole, and an install's and an application's behind their command.
 struct StageLists {
     /// The request's result.
     result: &'static str,
@@ -172,10 +175,34 @@ struct StageLists {
 }
 
 impl StageLists {
+    /// The syncs of `stage` by `list`, its evidence's: an install and an application sync ahead of
+    /// their command's start the instruction, through the handle that wrote it, then the same
+    /// directories.
     fn of(list: &[&str], stage: &str) -> Vec<String> {
-        list.iter().map(|path| path.replace(APPLY, stage)).collect()
+        let behind: Vec<_> = list.iter().map(|path| path.replace(APPLY, stage)).collect();
+        if stage == VERIFY {
+            return behind;
+        }
+        let instruction = behind[0].replace("evidence.md", "instruction.md by handle");
+        let ahead = [&[instruction][..], &behind[1..]].concat();
+        [ahead, behind].concat()
+    }
+
+    /// How many syncs of `stage` by `list` stand ahead of its command's start.
+    fn ahead(list: &[&str], stage: &str) -> usize {
+        StageLists::of(list, stage).len() - list.len()
     }
 }
+
+/// Each stage, and the status its command ends at, of the lists' cases.
+const STAGE_ENDS: [(&str, u8); 6] = [
+    (INSTALL, 0),
+    (INSTALL, 1),
+    (APPLY, 0),
+    (APPLY, 1),
+    (VERIFY, 0),
+    (VERIFY, 1),
+];
 
 /// A stage's lists where the result's directory stands, where the request names a result in
 /// `x/y`, which does not stand, beside the fixture, which does, and where it names one in `x`,
@@ -243,20 +270,24 @@ const STAGE_LISTS: [StageLists; 3] = [
     },
 ];
 
-/// Group 1, critical: at the return of each stage, `apply` and `verify`, on success and on a
-/// failure that carries the evidence, the evidence, the attempt's directory, the stage's,
+/// Group 1, critical: at the return of each stage, `install`, `apply` and `verify`, on success and
+/// on a failure that carries the evidence, the evidence, the attempt's directory, the stage's,
 /// `runs/<id>`, `runs` and the result's directory stand synced, in that order; where the stage
 /// created the result's directory, each level above it up to the deepest that stood. The stage
 /// reads its evidence, for its return and for a failure's details, behind the last of those
-/// syncs. A failure with no evidence syncs nothing. Rejects the syncs in the reply alone, a walk
+/// syncs. A failure with no evidence syncs nothing behind its command. Rejects the syncs in the
+/// reply alone, a walk
 /// that ends below the result's directory, and a reading taken ahead of the syncs.
 ///
 /// When the evidence path names a symbolic link, the stage reports the path and fails before the
-/// first sync for statuses 0 and 1.
+/// first sync behind its command for statuses 0 and 1.
+///
+/// An install's and an application's list begins with the instruction's syncs, a verification's
+/// holds none of them.
 #[test]
 fn a_stage_syncs_its_evidence_and_each_level_up_to_the_results_directory_ahead_of_its_end() {
     for lists in &STAGE_LISTS {
-        for (name, status) in [(APPLY, 0), (APPLY, 1), (VERIFY, 0), (VERIFY, 1)] {
+        for (name, status) in STAGE_ENDS {
             let fixture = Fixture::new("stage");
             let request = fixture.request(lists.result);
             let end = stage(&request, name, &writes_evidence(status), None);
@@ -275,9 +306,11 @@ fn a_stage_syncs_its_evidence_and_each_level_up_to_the_results_directory_ahead_o
     let request = fixture.request("result.json");
     let script = "exit 1".to_owned();
     let end = stage(&request, APPLY, &["sh".into(), "-c".into(), script], None);
-    assert!(
-        end.calls.is_empty(),
-        "a failure with no evidence syncs nothing"
+    let ahead = StageLists::ahead(STAGE_LISTS[0].first, APPLY);
+    assert_eq!(
+        end.calls.len(),
+        ahead,
+        "a failure with no evidence syncs nothing behind its command"
     );
     assert!(
         matches!(&end.ended, Err(failed) if !failed.carries_evidence),
@@ -289,8 +322,9 @@ fn a_stage_syncs_its_evidence_and_each_level_up_to_the_results_directory_ahead_o
         let request = fixture.request("result.json");
         let end = stage(&request, APPLY, &links_evidence(status), None);
         let case = format!("linked evidence, status {status}");
-        assert!(
-            end.calls.is_empty(),
+        assert_eq!(
+            end.calls.len(),
+            ahead,
             "{case}: {:?}",
             fixture.paths(&end.calls)
         );
@@ -312,55 +346,109 @@ fn a_stage_syncs_its_evidence_and_each_level_up_to_the_results_directory_ahead_o
 /// Group 3, critical, for the stages: where call k fails, for each k of the list, on success and
 /// on a failure that wrote evidence, the stage ends with an error that names call k's path and
 /// carries no evidence, and the list ends at k. Rejects a dropped error, a sync repeated in
-/// place and a failure that still reports its evidence.
+/// place and a failure that still reports its evidence. Where call k stands ahead of the
+/// command's start, no command started and nothing of the attempt is left. Rejects an attempt
+/// that a refused start leaves, which takes a number.
 ///
 /// Group 4, for the stages: behind a failure at a directory the stage runs again, in its next
 /// attempt's directory, and syncs every level up to the result's directory, where every name
 /// but the new attempt's stood. Rejects a walk that syncs only what its attempt created. Where
 /// the first attempt created the result's directory, the second finds it standing and syncs no
-/// level above it, as the README states.
+/// level above it, as the README states. Behind a failure ahead of the start the attempt's number
+/// is free, and the next attempt takes it.
 #[test]
 fn a_failed_sync_fails_the_stage_and_its_next_attempt_syncs_every_level_again() {
     for lists in &STAGE_LISTS {
-        for (name, status) in [(APPLY, 0), (APPLY, 1), (VERIFY, 0), (VERIFY, 1)] {
+        for (name, status) in STAGE_ENDS {
             let first = StageLists::of(lists.first, name);
+            let ahead = StageLists::ahead(lists.first, name);
             for k in 0..first.len() {
                 let fixture = Fixture::new("stage-fail");
                 let request = fixture.request(lists.result);
                 let end = stage(&request, name, &writes_evidence(status), Some(k));
                 let case = format!("{}, {name}, status {status}, call {k}", lists.result);
                 assert_eq!(fixture.paths(&end.calls), &first[..=k], "{case}");
-                let named = format!("{}: ", end.calls[k].path.display());
+                let path = end.calls[k].path.display();
+                let unstarted = k < ahead;
+                let named = if unstarted {
+                    format!("the run failed: {path}: ")
+                } else {
+                    format!("{path}: ")
+                };
                 match end.ended {
                     Err(failed) if !failed.carries_evidence => {
                         assert!(failed.message.starts_with(&named), "{case}");
                         assert!(failed.message.contains("the sync failed"), "{case}");
                         let run = "; the run: the process ended with";
-                        assert_eq!(failed.message.contains(run), status == 1, "{case}");
+                        let ran = !unstarted && status == 1;
+                        assert_eq!(failed.message.contains(run), ran, "{case}");
                     }
                     other => panic!("{case}: {other:?}"),
                 }
-                // Call 0 is the evidence's sync; group 4 starts behind a directory's.
-                if k == 0 {
+                let left = fs::read_dir(request.runs().join(name)).unwrap().count();
+                assert_eq!(left, usize::from(!unstarted), "{case}: the attempts left");
+                // The evidence's own sync; group 4 starts behind a directory's.
+                if k == ahead {
                     continue;
                 }
                 let again = stage(&request, name, &writes_evidence(status), None);
-                let second = StageLists::of(lists.again, name);
+                let mut second = StageLists::of(lists.again, name);
+                if unstarted {
+                    let numbered = second.iter().map(|p| p.replace("attempt-2", "attempt-1"));
+                    second = numbered.collect();
+                }
                 assert_eq!(fixture.paths(&again.calls), second, "{case}, again");
             }
         }
     }
 }
 
+/// An install's and an application's command starts behind the last sync of its instruction
+/// (issue 190): at that sync the instruction stands with its bytes, and a command that says at once
+/// that it started has said nothing 0.2 seconds, the case's made delay, later. Rejects a runner that
+/// starts the command beside those syncs, over which a loss of power can leave a version or a
+/// change at the target that no file of the duty states.
+#[test]
+fn an_acting_command_starts_behind_the_syncs_of_its_instruction() {
+    for name in [INSTALL, APPLY] {
+        let fixture = Fixture::new("start");
+        let request = fixture.request("result.json");
+        let started = fixture.0.join("started");
+        let script = format!(": >'{}'; printf 'Done.\\n' >\"$2\"", started.display());
+        let command = ["sh", "-c", &script, "stage"].map(str::to_owned);
+        let instruction = request.runs().join(name).join("attempt-1/instruction.md");
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (note, watched) = (seen.clone(), started.clone());
+        recorder::start(None, None);
+        recorder::on(
+            StageLists::ahead(STAGE_LISTS[0].first, name) - 1,
+            move || {
+                std::thread::sleep(Duration::from_millis(200));
+                let laid = fs::read_to_string(&instruction).ok();
+                *note.borrow_mut() = Some((laid, watched.exists()));
+            },
+        );
+        let ended = run_applier(&command, &request, name, None, "# Act\n", ACTIVITY_TIMEOUT);
+        recorder::take();
+        assert!(ended.is_ok(), "{name}: {ended:?}");
+        let laid = Some("# Act\n".to_owned());
+        assert_eq!(*seen.borrow(), Some((laid, false)), "{name}");
+        assert!(started.exists(), "{name}: the command ran");
+    }
+}
+
 /// An install or an application whose evidence or its directory fails its sync: a refusal, status
 /// 3, is not run again, and a failure at 0 is (the second review round, C12). Rejects a retry.
+/// The calls counted are those behind the command: ahead of its start nothing ran and no refusal
+/// stands.
 #[test]
 fn a_refusal_whose_evidence_fails_its_sync_is_still_a_refusal() {
     let cases = [INSTALL, APPLY].map(|n| [(n, 0, 0), (n, 0, 1), (n, 3, 0), (n, 3, 1)]);
     for (name, status, k) in cases.concat() {
         let (fixture, case) = (Fixture::new("refusal"), format!("{name}, {status}, {k}"));
         let (command, request) = (writes_evidence(status), fixture.request("result.json"));
-        recorder::start(Some(k), None);
+        let ahead = StageLists::ahead(STAGE_LISTS[0].first, name);
+        recorder::start(Some(ahead + k), None);
         let ended = run_applier(&command, &request, name, None, "", ACTIVITY_TIMEOUT);
         recorder::take();
         let Err(ActivityError::Application(failed)) = ended else {

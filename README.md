@@ -568,7 +568,11 @@ activity's end acknowledged it to the worker; that the engine's history holds th
 the file is reachable behind a loss of power under that model. Each end an activity reports stands
 behind the syncs of what it asserts, ahead of the activity's return: a stage's evidence, then each
 directory from its attempt's up to the result's; each directory from `assignments` up to the
-result's, then the laid instruction and its directory; the result and its directory. A stage whose
+result's, then the laid instruction and its directory; the result and its directory. The command
+of an install or of an application starts behind syncs as well: its attempt's `instruction.md`, then
+each directory from the attempt's up to the result's, and on up to the deepest that stood ahead of
+the attempt, so a loss of power leaves at the target no version and no change that no file of the
+duty states; a verification's command starts behind none. A stage whose
 command leaves its evidence as a symbolic link fails its attempt ahead of every sync, since the
 walk reaches the link's name alone. The example's verifier syncs the dashboard's content ahead of
 its one read of it. So where every directory on the result's path stood, durable, ahead of the
@@ -580,7 +584,10 @@ starts is removed when the command ends.
 What is not held: no test cuts power, so the tests show the order of the calls, and the model is
 taken on trust for the host's file system and disk. A write that a loss of power cuts inside one
 call can leave part of its bytes; no end names such a file, since each end comes behind the sync
-that follows the write. A sync that fails fails its attempt with an error that names the path,
+that follows the write. The `output.log` that a failed stage's message names is synced by no step,
+so a loss of power can take it. A sync that fails ahead of a command's start starts nothing, and
+the attempt's files are made again as behind any refused making (above); any other that fails
+fails its attempt with an error that names the path,
 and that failure names no file as its end; it can leave its file visible, with its durability
 unconfirmed, and a later sync of the same file or directory that returns 0, by an equal retry or
 a stage's next attempt, is taken as kept by the model, though Linux does not promise it. A

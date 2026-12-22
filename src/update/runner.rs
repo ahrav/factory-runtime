@@ -18,6 +18,7 @@ use std::time::Duration;
 use rustix::io::Errno;
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 
+use super::durable::{sync, Durable};
 use super::usable;
 use crate::connection::{ADDRESS_VAR, NAMESPACE_VAR};
 
@@ -39,7 +40,8 @@ const EVIDENCE_BYTES: usize = 64 * 1024;
 pub enum RunError {
     /// The runner returns `Io` if `dir` is empty, or any of these steps fails: making `dir`
     /// absolute, creating `dir`, reading it, creating the attempt directory, writing the
-    /// instruction, or creating the output file; and as `PermissionDenied` where a handed mode
+    /// instruction, creating the output file, or a sync that `run_behind_syncs` makes ahead of
+    /// the start; and as `PermissionDenied` where a handed mode
     /// lacks an owner bit the runner needs, behind the check of the command's words and the
     /// making of `dir`'s absolute path, ahead of the first directory, file and process.
     /// Each comes ahead of the start, so no command
@@ -166,14 +168,16 @@ impl std::error::Error for RunError {}
 /// start for any other cause, it writes there, as it can, one line of the program and the cause,
 /// with no argument, and returns [`RunError::Unstartable`], so a log that stands names an attempt
 /// whose command started or cannot start. The runner
-/// syncs none of the attempt's files or directories; making the evidence durable is the
+/// syncs none of the attempt's files or directories for a caller of this function, its
+/// `output.log` never; the crate's activities have an install's and an application's instruction
+/// synced ahead of the start, by `run_behind_syncs`. Making the evidence durable is the
 /// caller's as well, ahead of the return of the activity that reports it. The run
 /// passes where the process ends at status 0 and the evidence file holds text. The runner reads
 /// the evidence file to its end to judge that, 64 KiB at a time, so the file's size bounds
 /// the time of the check and not the runner's memory. On success,
 /// `run` returns the evidence path. `run` resolves a relative `dir` against the working
-/// directory. Both paths appended to `command`, the path `run` returns, and
-/// [`Failure::evidence`] are absolute.
+/// directory. Both paths appended to `command`, the path `run` returns,
+/// [`Failure::evidence`] and [`Failure::log`] are absolute.
 ///
 /// Each directory the runner creates takes the mode `dirs`, and `instruction.md` and
 /// `output.log` the mode `files`, in the create call and as the caller hands them: the kernel
@@ -224,7 +228,24 @@ pub fn run<S: AsRef<OsStr>>(
     instruction: &str,
     dir: &Path,
     limit: Duration,
+    modes: (u32, u32),
+) -> Result<PathBuf, RunError> {
+    run_behind_syncs(command, instruction, dir, limit, modes, None)
+}
+
+/// Runs `command` as [`run`] does, and where `upto` names a directory at or above `dir`, starts
+/// it behind the syncs of its instruction: of `instruction.md`, through the handle that wrote it,
+/// then of each directory from the attempt's up to `upto`. So a loss of power leaves no effect of
+/// the command whose instruction no file states, under the model of `super::durable`. A sync that
+/// fails ends the run as [`RunError::Io`]: no command started, and the runner removed the
+/// attempt's files and its directory. The syncs count in no limit of the command.
+pub(crate) fn run_behind_syncs<S: AsRef<OsStr>>(
+    command: &[S],
+    instruction: &str,
+    dir: &Path,
+    limit: Duration,
     (files, dirs): (u32, u32),
+    upto: Option<&Path>,
 ) -> Result<PathBuf, RunError> {
     let (program, words) = command.split_first().ok_or_else(|| {
         RunError::Unstartable(io::Error::new(
@@ -257,6 +278,13 @@ pub fn run<S: AsRef<OsStr>>(
     written
         .write_all(instruction.as_bytes())
         .map_err(|error| unmade(&[INSTRUCTION], error))?;
+    if upto.is_some() {
+        let content = Durable::File {
+            path: &instruction_path,
+            handle: Some(&written),
+        };
+        sync(content).map_err(|error| unmade(&[INSTRUCTION], io::Error::other(error)))?;
+    }
     drop(written);
     let output = OpenOptions::new()
         .read(true)
@@ -265,6 +293,13 @@ pub fn run<S: AsRef<OsStr>>(
         .mode(files)
         .open(&output_path)
         .map_err(|error| unmade(&[INSTRUCTION], error))?;
+    if let Some(upto) = upto {
+        let names = Durable::Directories {
+            from: &attempt,
+            upto,
+        };
+        sync(names).map_err(|error| unmade(&[INSTRUCTION, OUTPUT], io::Error::other(error)))?;
+    }
     let spawned = output.try_clone().and_then(|stdout| {
         Command::new(program)
             .args(words)
@@ -350,6 +385,8 @@ fn wait_within(
     limit: Duration,
 ) -> io::Result<(ExitStatus, Result<bool, Errno>)> {
     let group = Pid::from_child(child);
+    // Three names of the timer and not of the command: the drop of `ended` cancels the timer,
+    // `outlived` says that it expired at the limit, and `stopped` is what it returned.
     let (ended, timer_wait) = mpsc::channel::<()>();
     let unwaitable = &Mutex::new(false);
     let waited = thread::scope(|scope| {
@@ -376,8 +413,8 @@ fn wait_within(
         let killed = match &exited {
             Err(error) if error.raw_os_error() == Some(Errno::CHILD.raw_os_error()) => Ok(()),
             // A command's work ends with its leader, at any status: what is left of its group
-            // is killed here as at the limit, and where nothing is left the signal reaches no
-            // process.
+            // is killed here as at the limit. The leader, ended and unread, keeps the group's id,
+            // so where nothing else is left the signal reaches that leader alone.
             _ => kill_process_group(group, Signal::KILL),
         };
         let stopped = timer.join().expect("the timer does not panic");

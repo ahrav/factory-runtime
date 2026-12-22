@@ -62,9 +62,10 @@
 //! limit is what is left of the attempt's 60 seconds when the making that starts the command
 //! begins, counted on the runner's own timer from behind the command's start; the time of an
 //! application's take of its hold, ahead of its first making, is not taken off. An application so
-//! stopped ends `unknown`, since it can have changed the target in part. A process of a command's
-//! group takes no step of its own once the signal reaches it, and the worker waits for the
-//! command's own process alone. The syncs behind a command have no bound of their own.
+//! stopped ends `unknown`, since it can have changed the target in part. What that signal reaches
+//! and what the worker waits for, the doc of [`crate::update::run`] states. An install's and an
+//! application's command starts behind the syncs of its instruction, which are part of a making of
+//! the attempt's files. The syncs behind a command have no bound of their own.
 
 mod activities;
 mod allocation;
