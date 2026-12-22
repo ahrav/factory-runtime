@@ -103,8 +103,18 @@ fn a_request_in_a_directory_whose_path_breaks_a_line_is_refused() {
             r#""board""#,
             &format!("{:?}", elsewhere.to_str().unwrap()),
         );
-        fs::write(inner.join("absolute.json"), absolute).expect("write the request");
-        let request = Request::read(&inner.join("absolute.json")).expect(name);
+        fs::write(inner.join("absolute.json"), &absolute).expect("write the request");
+        let error = Request::read(&inner.join("absolute.json")).expect_err(name);
+        assert_refused(error, "result", name);
+        // With an absolute result as well, the directory stays out of the instructions.
+        let out = dir.path().join("result.json");
+        let both = edited(
+            &absolute,
+            r#""out/result.json""#,
+            &format!("{:?}", out.to_str().unwrap()),
+        );
+        fs::write(inner.join("both.json"), both).expect("write the request");
+        let request = Request::read(&inner.join("both.json")).expect(name);
         assert_eq!(request.target(), elsewhere);
     }
 }
@@ -663,7 +673,7 @@ fn the_second_doors_refusals_stand_in_the_reader() {
     read(&edited(REQUEST, r#""deadline_seconds": 30"#, largest)).expect("100 years");
 }
 
-/// `Request::check_paths` holds a read request's paths to the runtime's two directories beside
+/// `Request::check_paths` holds a read request's paths to the runtime's three directories beside
 /// the result, a rule outside the reader.
 #[test]
 fn a_request_that_meets_the_runtimes_directories_is_refused_by_check_paths() {
@@ -673,8 +683,15 @@ fn a_request_that_meets_the_runtimes_directories_is_refused_by_check_paths() {
     let cases = [
         (r#""out/result.json""#, r#""out/runs""#, "result"),
         (r#""out/result.json""#, r#""out/assignments""#, "result"),
+        (r#""out/result.json""#, r#""out/holds""#, "result"),
+        (
+            r#""out/result.json""#,
+            r#""out/holds/result.json""#,
+            "result",
+        ),
         (r#""board""#, r#""out/assignments/mira""#, "target"),
         (r#""board""#, r#""out/runs/update-7/apply""#, "target"),
+        (r#""board""#, r#""out/holds/board""#, "target"),
     ];
     for (from, to, field) in cases {
         let error = read(&edited(REQUEST, from, to))
@@ -963,8 +980,9 @@ fn an_output_through_a_link_into_runs_that_does_not_resolve_yet_is_not_told_outs
 
 /// `out/runs-notes`, a standing directory beside the result whose name begins as `runs` does,
 /// holds no tree: an output there is told outside, `Ok(false)`, and the same file name under
-/// `out/runs`, which does not stand, inside. Rejects a comparison of the paths as text, by which
-/// `out/runs-notes/record.json` begins with `out/runs` (the later round's C12).
+/// `out/runs`, which does not stand, inside, as is one under `out/holds`, which does not stand
+/// either. Rejects a comparison of the paths as text, by which `out/runs-notes/record.json`
+/// begins with `out/runs` (the later round's C12), and one that leaves `holds` out of the trees.
 #[test]
 fn an_output_in_a_directory_named_as_a_tree_begins_is_outside_and_in_the_tree_inside() {
     let dir = TempDir::new();
@@ -973,6 +991,7 @@ fn an_output_in_a_directory_named_as_a_tree_begins_is_outside_and_in_the_tree_in
     let told = |out: &str| request.in_trees(&dir.path().join(out)).expect(out);
     assert!(!told("out/runs-notes/record.json"), "runs-notes is a tree");
     assert!(told("out/runs/record.json"), "runs is no tree");
+    assert!(told("out/holds/record.json"), "holds is no tree");
 }
 
 /// `Request::one_name` with the directory's rule given as a value: `Record.json` is the result
