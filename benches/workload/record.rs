@@ -89,8 +89,8 @@ impl Kind {
 }
 
 /// A run as the driver saw it. `figures` holds those the driver read itself: in `load` each
-/// group's CPU time from the first arrival to the last result, `<group>_cpu_ms`, which the line
-/// divides by the completed updates, and its peak memory.
+/// group's CPU time from 50 ms ahead of the first arrival to the run's sight of the last result,
+/// `<group>_cpu_ms`, which the line divides by the completed updates, and its peak memory.
 pub struct Run {
     pub parameters: Value,
     pub kind: Kind,

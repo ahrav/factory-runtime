@@ -120,7 +120,10 @@ or sets another.
 
 ## What a run reads
 
-Every time of an update is read from its workflow's history, on the server's clock. The
+Every time of an update is read from its workflow's history, on the server's clock, but for two
+that are read from a file's change time: its result's appearance, and its instruction's, which
+the owner's rule, the recovery's settle, the audit of its kill and the start of the idle window
+read. The
 accepted request is the workflow's start event, and the queue delay ends at its first started
 workflow task. The end-to-end latency ends at the completion of the reply, the activity that
 writes the result file, as the history records it, a moment at or behind the result file's

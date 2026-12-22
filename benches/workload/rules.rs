@@ -20,9 +20,10 @@ pub const LOAD_SECONDS: u64 = 60;
 pub const LOAD_ANSWER_MS: u64 = 100;
 /// The runs of a report, and the fewest runs an arm that a comparison judges.
 pub const RUNS: usize = 5;
-/// A send later than this behind its schedule makes the run invalid.
+/// A start that the server accepts later than this behind its moment makes the run invalid.
 pub const LATE_MS: u64 = 100;
-/// How long a run waits for results behind the last request deadline it started.
+/// A result that appears later than this behind its request's deadline, counted from the
+/// request's acceptance, makes the run invalid.
 pub const GRACE_SECONDS: u64 = 60;
 /// The idle scenario's window, counted from its instruction's appearance.
 pub const IDLE_SECONDS: u64 = 60;
@@ -60,23 +61,24 @@ pub fn send_at(k: u64, interval: Duration) -> Duration {
     interval * u32::try_from(k).unwrap_or(u32::MAX)
 }
 
-/// Whether a send made `sent` behind the run's start, scheduled `scheduled` behind it, is later
-/// than the bound.
-pub fn late(scheduled: Duration, sent: Duration, bound: Duration) -> bool {
-    sent.saturating_sub(scheduled) > bound
+/// Whether a start accepted `accepted` behind the run's start, scheduled `scheduled` behind it, is
+/// later than the bound.
+pub fn late(scheduled: Duration, accepted: Duration, bound: Duration) -> bool {
+    accepted.saturating_sub(scheduled) > bound
 }
 
-/// The first late send of a run, by its place in the schedule, with how far it stands behind its
-/// moment: `sent` holds each send's moment behind the run's start, the k-th at its place.
+/// The first late start of a run, by its place in the schedule, with how far its acceptance stands
+/// behind its moment: `accepted` holds the moment the server accepted each start, behind the run's
+/// start, the k-th at its place.
 pub fn first_late(
-    sent: &[Duration],
+    accepted: &[Duration],
     interval: Duration,
     bound: Duration,
 ) -> Option<(usize, Duration)> {
     let found = (0u64..)
-        .zip(sent)
+        .zip(accepted)
         .position(|(k, at)| late(send_at(k, interval), *at, bound))?;
-    Some((found, sent[found] - send_at(found as u64, interval)))
+    Some((found, accepted[found] - send_at(found as u64, interval)))
 }
 
 /// How far the wall clock ran apart from the monotonic clock between two readings of both: its
@@ -97,17 +99,17 @@ pub enum Ended {
     TimedOut,
 }
 
-/// A `failed` result written at or behind its request's deadline, counted from the request's
-/// acceptance, is `timed out`; every other `failed` one is `failed`.
+/// A `failed` result that appeared at or behind its request's deadline, counted from the
+/// request's acceptance, is `timed out`; every other `failed` one is `failed`.
 pub fn ended(
     outcome: Outcome,
-    written: SystemTime,
+    appeared: SystemTime,
     accepted: SystemTime,
     deadline: Duration,
 ) -> Ended {
     match outcome {
         Outcome::Completed => Ended::Completed,
-        Outcome::Failed(_) if written >= accepted + deadline => Ended::TimedOut,
+        Outcome::Failed(_) if appeared >= accepted + deadline => Ended::TimedOut,
         Outcome::Failed(_) => Ended::Failed,
     }
 }
