@@ -508,8 +508,9 @@ file by; a group it cannot give has no more access than others, and the users of
 group are others to the copy then; no ACL is carried (`a_copy_takes_its_file_s_access_bits`; in `src/checkpoint.rs`,
 `a_copy_gives_another_group_no_more_than_others`, by hand, since no run here makes a directory of a
 second group). Where a file carries an extended access ACL, its copy has its owner's bits alone, so
-that of a file of mode 644 has 600, as has the file `record --out`
-writes in place of such a file (`a_copy_of_a_file_with_an_acl_gives_its_group_no_more_than_others`,
+that of a file of mode 644 has 600 (`a_copy_of_a_file_with_an_acl_takes_its_owner_s_bits_alone` in
+`src/checkpoint.rs`), as has the file `record --out` writes in place of such a file. The copy's group
+has no more access than others (`a_copy_of_a_file_with_an_acl_gives_its_group_no_more_than_others`,
 passed over where the file system takes no ACL, and by hand in `src/checkpoint.rs`). Where no
 `/proc` is mounted, no ACL can be asked for, and each copy has its owner's bits alone (there,
 `a_file_whose_acl_cannot_be_asked_for_lends_its_owner_s_bits_alone`). Where the
