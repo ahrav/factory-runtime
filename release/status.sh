@@ -182,7 +182,7 @@ stated_failures() {
             gsub(/^[ \t]+|[ \t]+$/, "", status)
             how = status ~ /^[0-9]+$/ ? "at status" : "with a status that is no bare number:"
             if (++rows == 1) named = status == "Status"
-            else if (named && status != "0" && !(rows == 2 && status ~ /^:?-+:?$/))
+            else if (named && status !~ /^0+$/ && !(rows == 2 && status ~ /^:?-+:?$/))
                 print command, how, status
         }'
 }

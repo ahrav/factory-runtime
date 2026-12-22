@@ -181,9 +181,9 @@ commit of `main` reads `mismatched`, and its own words say at which commit it wa
 cut by step 6 has each of its records at its commit in this sense.
 
 A record reads `failed` where a row of its table under `Commands` states a status other than a
-bare 0, with one fault for each such row that names the command and prints the status as it
-stands. A row inside a fenced block reads as any other. A record with no such table states no
-status to the check.
+bare number whose value is 0, as `0` or `00`, with one fault for each such row that names the
+command and prints the status as it stands. A row inside a fenced block reads as any other. A
+record with no such table states no status to the check.
 
 The check grants no use and changes nothing, and nothing that builds the runtime runs it or reads
 the table. `cargo test --locked --test status_check` holds its status and its last line for each

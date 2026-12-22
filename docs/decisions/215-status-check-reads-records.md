@@ -1,7 +1,8 @@
 ## 2026-12-22: The check of a release's status reads what a record states of its commands
 
 **Decision:** `release/status.sh` opens the record of each kind asked for and
-reads the table under its `Commands`. Each row whose status is not a bare 0
+reads the table under its `Commands`. Each row whose status is not a bare number
+of the value 0
 gives a fault of a fourth word, `failed`, beside `missing`, `withdrawn` and
 `mismatched`, and a record with no such table reads as before. With no kind
 asked for it opens no record, and a target given with no kind is said to be
