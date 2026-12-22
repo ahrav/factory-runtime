@@ -17,20 +17,27 @@ A checkpoint is one directory that holds two entries, `record.json` and `manifes
 
 - `record.json`: the duty's record as `record` writes it, byte for byte, one JSON object of
   `version` 0 whose fields the README's section "The record" lists.
-- `files/`: a copy of each file the record names, each path once: the file of each entry of
-  `instructions`, then the evidence of each entry of `actions` that states one. A checkpoint
-  whose record names no file needs no `files/`
-  (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`).
+- `files/`: a copy of the file of each entry of `instructions`, then of the evidence of each
+  entry of `actions` that states one, each path once, at the place where the record names it
+  first (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). The request's
+  file and the result's have no copy, since `record.json` holds the request's text and the
+  result. A checkpoint whose record names no file needs no `files/`
+  (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`), and what else
+  stands in `files/` is not read.
 - `manifest.json`: one JSON object with the fields `version`, `record` and `files` and no
   other, of `version` 0. `record` holds the `bytes` and the `sha256` of `record.json`; `files`
   holds one entry for each copy, in the order in which the record names the paths, with `path`
-  (as the record names it), `copy` (one file name under `files/`, with no separator), `bytes`
-  and `sha256` (64 lower-case hex digits).
+  (as the record names it), `copy` (one file name under `files/`, with no separator; each entry
+  names a copy of its own), `bytes` (a number) and `sha256` (64 lower-case hex digits). A field
+  of an entry is refused by its place, as ``field `files[2].bytes` ``, and a digest in another
+  form by its field (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).
 
 A set is whole where, checked in this order, the manifest reads, `record.json` has the length
 and the digest the manifest states and reads in as a record, the paths the record names are the
 manifest's paths, once each and in the record's order, and each copy has its entry's length and
-digest; else it is refused in one line that names the first file that fails
+digest; else it is refused in one line that names the first file that fails, and where the
+paths differ the first entry that differs and, for a path given twice, the entry that gives it
+already
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`), with each control
 character of a path or of a file's text escaped
 (`a_refusal_is_one_line_with_each_control_character_escaped`). Each entry is a plain file: a
@@ -101,7 +108,12 @@ holds each entry to the others, and refuses a text by the field where one does n
   at or behind the end of the one before (`each_counted_answer_has_an_application_of_its_own`);
   each action stands under a version that stood at its start, in that version's holder's name,
   in none under the close's. Each later version has its install at its step, and a retry at
-  the end of a failed install or one of unknown end, three under a version at most and one
+  the end of an install of unknown end, or, behind a failed one, in the first task at or behind
+  its due moment, 1 second behind the first failed end of an install under the version and 2
+  seconds behind the second (issue 135), so that no entry of a later millisecond than the due
+  moment's stands ahead of it
+  (`a_retry_behind_a_failed_install_stands_at_its_due_moment_and_its_wait_is_no_safe_pause`),
+  three under a version at most and one
   under the close's (issue 30's D5); a version's `installed_at` is the end of its one
   completed install
   (`an_install_and_its_return_are_held_to_the_versions_and_to_what_they_admit`,
@@ -124,6 +136,12 @@ holds each entry to the others, and refuses a text by the field where one does n
   `resume::each_record_a_resume_builds_is_the_one_written_by_hand`,
   `resume::a_result_behind_a_resume_names_the_answer_that_counted_last_or_nobody`). A read stands behind an
   application, at the end of the entry before it, and the close's behind its install's return;
+  a read behind a failed read that its version counts, and an application behind a read that
+  found the change absent, each stand at the end of the entry before them where that end
+  stands behind their due moment, and else in the first task at or behind that moment, which
+  the latest failed end of their kind under the version gives as an install's is given, an
+  application's from the failed application's end and not from the read behind it
+  (`a_read_and_an_application_behind_a_failed_one_stand_at_their_due_moments`);
   an application that ended by its runner's report, or with none, is read at its end; a version
   takes three reads behind the latest application at most; and a verification that a transfer
   leaves open reads again under the next version once its install returned
@@ -144,7 +162,10 @@ holds each entry to the others, and refuses a text by the field where one does n
   none behind the request's deadline but with the duty's end, under the close's version or on an
   install of the version a resume raised, whose end that deadline waits for
   (`resume::the_request_deadlines_close_waits_for_the_end_of_the_install_behind_the_resume`). A
-  stage that runs keeps an entry open: the application an application or a read, the
+  stage that runs keeps an entry open, or waits for its next attempt behind a failed one, with
+  that attempt's timer in `open`
+  (`a_read_and_an_application_behind_a_failed_one_stand_at_their_due_moments`): the application
+  an application or a read, the
   verification a read or a later version's install, which may spend its attempts and leave the
   duty moving, and the close its own; a closed duty keeps none, since the duty's end ends each
   open entry `unknown`
@@ -192,9 +213,20 @@ record against such an edit is the manifest's digest
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). Every moment reads
 back to the millisecond, the one form the record writes, so a moment that the workflow held
 finer reads in up to one millisecond earlier, and so does each deadline counted from
-`accepted_at`; this is not repaired, since the form states no finer moment (in
+`accepted_at` and the due moment of a next attempt's timer, counted from an entry's end; this
+is not repaired, since the form states no finer moment (in
 `tests/read_out.rs`, `a_moment_reads_as_rfc_3339_in_utc_to_the_millisecond`). The digest is
 SHA-256 (`the_digest_is_nists_for_abc_and_sha256sums_for_a_long_file`).
+
+A checkpoint written ahead of the wait between two attempts (issue 135), whose record holds a
+retry, is not read in by a build with the wait. That build started a retry behind a failed
+install or read at the failed end, and one behind a failed application at the end of the read
+that found the change absent; the read-in holds each to its due moment and takes no second
+form, so it refuses the record with one line that names `actions`
+(`a_checkpoint_written_ahead_of_the_wait_whose_record_holds_a_retry_is_refused`). An
+application's retry reads in where the read behind it ended at or behind the due moment
+(`a_read_and_an_application_behind_a_failed_one_stand_at_their_due_moments`). No
+released build wrote a checkpoint.
 
 A checkpoint directory is the one its caller names, trusted as [TRUST.md](TRUST.md) states.
 Its digests catch an accident, and no party that can write the directory; a checkpoint is not
@@ -232,7 +264,9 @@ Each item that a checkpoint carries stands in `record.json`, in the fields below
   and one engine attempt, three of each kind under a version at most, a read counted behind the
   latest application, and one install and one read under the close's version (issue 30's D5;
   in `tests/transitions.rs`, `every_order_of_the_ends_behind_the_counted_answer_holds_the_rules`;
-  `each_kind_of_issue_30s_entries_reads_in_as_its_history_writes_it`).
+  `each_kind_of_issue_30s_entries_reads_in_as_its_history_writes_it`); behind a failed one the
+  next of its kind waits, and `open` names its due moment as the timer `attempt` (issue 135;
+  `a_retry_behind_a_failed_install_stands_at_its_due_moment_and_its_wait_is_no_safe_pause`).
 - The results: `result` once the reply wrote it, with the effect a read stated of the target
   where the application or the verification failed, and the item `reply` of `open` while a
   fixed result waits for its reply
@@ -270,8 +304,12 @@ It checks the digests alone; `next` checks the set whole
 
 `next` checks the set, reads the record in, and refuses a record outside a safe pause with the
 open item named: a duty that is `closing`, whose close's read is to fix the result, a record
-that keeps open anything but its timers and the awaited answer, the resolution of an unassigned
-duty's address, an install and a read among them, or one that holds an action that reads
+that keeps open anything but its deadlines' timers and the awaited answer, the resolution of
+an unassigned
+duty's address, an install and a read among them, and the timer of a next attempt behind a
+failed one, at any `--at`
+(`a_retry_behind_a_failed_install_stands_at_its_due_moment_and_its_wait_is_no_safe_pause`), or
+one that holds an action that reads
 `open`, or `unknown` with something still owed on it. The parent's D4 passes an `unknown` end
 behind a later read of its effect, and the rule takes the writer's own test of that, the one by
 which a duty that ends over the entry does not close (`Record::owed` in
@@ -303,8 +341,12 @@ task's time has reached. `--at` is a time of the record's form, `YYYY-MM-DDTHH:M
 the present moment where none is given, read behind the check of the set, so a deadline that
 falls due during the check counts (`the_present_moment_is_read_behind_the_check_of_the_set`).
 A moment ahead of the last one the record shows it reached is refused in one line that names
-both, since `next` answers from the record as it stands and not as it stood earlier
-(`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`). That moment
+both and whose the moment is, `--at`'s or this host's clock's, since `next` answers from the
+record as it stands and not as it stood earlier
+(`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`). On a reading
+host whose clock is behind the writing host's, `next` with no `--at` refuses so, and its line
+names `--at` and the clock as the two ways on
+(`the_present_moment_is_read_behind_the_check_of_the_set`). That moment
 is the latest of `accepted_at`, each version's, instruction's and answer's `at`, and each
 action's `started_at` and `ended_at`, and the duty's deadline where a held assignment's `open`
 holds no duty's timer: a task read that deadline, which raises no version where the successor
@@ -314,24 +356,31 @@ reply's end, bounds nothing
 (`a_duty_behind_a_transfer_prints_the_answer_under_the_holder_and_version_that_stand`). It
 prints:
 
+- one line `request: ` with the request's id
+  (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`);
 - one line `next: ` with the next safe action: `answer` with the holder's name and the
-  authority version; `install` with the name the handoff gives the duty to, the install's
-  directory and the authority version the handoff takes, where the duty's deadline is due,
-  since the successor's install comes ahead of
+  authority version, which the holder takes; `install` with the name the handoff gives the duty
+  to, the install's directory and the authority version the handoff takes, where the duty's
+  deadline is due, since the successor's install comes ahead of
   its laying (issue 29); `lay` with the name, the instruction's file and the authority version,
   where a due deadline leaves a laying first, which at this base no deadline does; `reply` with
   the result's path and the failed stage, where the
-  request's deadline is due
+  request's deadline is due, each of the three a worker's task
   (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`); or `none`
-  with the result's path, for a closed duty
+  with how the duty ended, `completed` or `failed at <stage>` where the record holds a result, and
+  the result's path, for a closed duty, which nobody takes
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`). A duty that
-  moves to a version whose install spent its attempts keeps nothing but its timers open; no line
-  states it, and `next` refuses it, naming the version, until a due deadline changes it
-  (`a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open`);
+  moves to a version whose install spent its attempts is at a safe pause and has no action to
+  take: the line reads `moving to` with the holder's name and that version, the failed installs
+  by their numbers in `actions`, and what moves the duty on, a transfer to another name or a
+  deadline with its due moment, the duty's where it hands the duty to the successor, else the
+  request's (`a_duty_whose_installs_are_spent_is_exported_and_next_says_what_moves_it_on`);
 - one line `revision: ` with the target's revision, or `none read`
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`);
 - one line `open: ` for each item the record keeps open, in the order the workflow starts them
   (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`).
+
+A set is read by the build that wrote it, until a release states more.
 
 `none` speaks of the read-out, which is what a checkpoint holds, and never of the disk. A closed
 record with no `result` has three meanings, which its entries tell apart, and the line says which.
@@ -348,7 +397,8 @@ acknowledgement that failed; the operator reads the result's path
 (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`).
 
 `next` ends at status 0 where it printed, at status 1 with one line on the error stream and
-nothing on the output where it refuses, and at status 2 with the usage
+nothing on the output where it refuses, at status 1 with one line where its lines cannot be
+written (`lines_that_cannot_be_written_end_next_at_status_1`), and at status 2 with the usage
 (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`,
 `a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). It calls no
 connection and changes no file
@@ -364,7 +414,8 @@ In this section a case named by its function stands in `tests/checkpoint.rs`, an
 
 ### The predicate
 
-A record is at a safe pause where what it keeps open names its timers and the awaited answer and
+A record is at a safe pause where what it keeps open names its deadlines' timers, the
+request's and the duty's, and the awaited answer and
 nothing else, no laying, application, verification or reply, and no entry of `actions` reads
 `open` (`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`, for a laying and
 an application, by `next`;
@@ -374,7 +425,19 @@ laying, an application, a verification and a reply, by the export's function). T
 duty that the request's deadline closed over its application reads `closed` and keeps that
 entry `open`, and both refuse it with the entry named
 (`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`;
-`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`, by `next`). At this
+`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`, by `next`). A record that
+waits for its next attempt behind a failed one (issue 135) keeps that attempt's timer open and
+no action. A safe pause's timers are the request's deadline and the duty's deadline alone. The
+timer of a next attempt on the target is no deadline's: a record that keeps it open stands at no
+safe pause, and the refusal names that timer, the attempt's kind and its due moment. The kind
+reads `install`, `apply` or
+`verify`; the wait lasts a second or two, and the caller's second call is the retry
+(`a_retry_behind_a_failed_install_stands_at_its_due_moment_and_its_wait_is_no_safe_pause`, by
+`next`;
+`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`, by the
+export's function; `a_wait_for_the_next_attempt_is_no_safe_pause_and_a_spent_install_is_one` in
+`tests/transitions.rs`, for each kind). A duty whose install spent its attempts waits for
+nothing and stays at a safe pause, as the last case holds. Beside it, at this
 base two states pass it:
 
 - an instruction stands and its answer is awaited, with the duty's deadline due or not
@@ -439,7 +502,10 @@ export with `<dir>` named, and the entry stays as it was (in `src/checkpoint.rs`
 `the_rename_replaces_no_empty_directory`); where the file system refuses the rename's flag, the
 export ends with that error named and renames nothing (no case shows it). The cases, and the
 export, need a file system that takes a rename which replaces nothing; on one that does not, the
-export ends at status 1 with its error, as `Invalid argument (os error 22)`. Each copy takes its file's
+export ends at status 1 with its error, as `Invalid argument (os error 22)`. Where the directory
+above `<dir>` does not stand, it ends at status 1 with a line that names that directory and says
+that the export creates none, so the directory above `<dir>` stands already
+(`an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was`). Each copy takes its file's
 access bits and, where the caller may give it, its group, by the function `record --out` gives its
 file by; a group it cannot give has no more access than others, and the users of the file's own
 group are others to the copy then; no ACL is carried (`a_copy_takes_its_file_s_access_bits`; in `src/checkpoint.rs`,
@@ -478,8 +544,10 @@ leaves nothing at `<dir>` and no staging directory; the recorder shows calls, no
 export stopped behind its copies has written `record.json` and every
 copy and no manifest (`an_export_stopped_at_each_point_leaves_no_set_or_a_whole_one`).
 
-`export` ends at status 0 with one line that names `<dir>`
-(`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`). It
+`export` ends at status 0 with one line that names `<dir>`, each control character of it
+shown escaped, as the refusals show it, and so does its line where that one cannot be written
+(`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`; in
+`src/main.rs`, `a_success_line_that_cannot_be_written_says_the_set_stands`). It
 ends at status 1 with one line on the error stream where `<dir>` stands (in `tests/command.rs`,
 `an_export_to_a_directory_that_stands_is_refused_ahead_of_any_connection`), and with one line
 where the record is outside a safe pause, where the server knows no update of that id, and
@@ -598,16 +666,19 @@ where that version is the first its name holds, as behind the handoff
 `resume::the_successor_of_a_resumed_handoff_answers_with_no_version_named`).
 
 A duty that moves to a version whose three installs ended `failed` keeps nothing but its timers
-open and stands at a safe pause. `resume` takes its set as any other: it raises the next version,
-ahead of both deadlines for the same holder, and that version has three installs of its own
+open and stands at a safe pause. `resume` takes its set as any other in the assignment: it raises
+the next version, ahead of both deadlines for the same holder, and that version has three installs of its own
 (`resume::a_duty_whose_installs_are_spent_is_resumed_under_the_next_version_with_installs_of_its_own`,
 `a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else`). Where they end with no
 return as well, the duty is at no safe pause, since the read of what the installation that was left
-may have run is owed, and it ends as "What the raise fences" says.
+may have run is owed, and it ends as "What the raise fences" says. Such a duty can stand in the
+verification, where a transfer came inside the wait between two of its reads. `export` writes that
+set and `next` reads it, and `resume` refuses it, since a resume takes a duty up at its assignment
+(`resume::a_duty_paused_in_the_verification_is_read_by_next_and_not_resumed`).
 
 `resume` refuses by the caller's own files first, at status 1 with one line and nothing started:
-a set that is not whole, a record outside a safe pause, a result that stands at the result's path
-and that the set's record lacks, over an open record or a
+a set that is not whole, a record outside a safe pause, one that stands in the verification, a
+result that stands at the result's path and that the set's record lacks, over an open record or a
 closed one, a set that the duty's own trees show to be behind, with one line for each file, and a
 host whose clock is behind the record's last moment. Behind the pause and ahead of the result it
 holds an open record's request to the check that a laying makes of its paths, and refuses with
@@ -722,8 +793,12 @@ duty's deadline makes is held to the task that reads that return
 the request's deadline an install that is open runs to its own end, 60 seconds from its start at
 most: behind its return the close takes its version, reads the target and fixes the failed result;
 behind any other end the duty ends with a closed record and no result
-(`resume::the_request_deadlines_close_waits_for_the_end_of_the_install_behind_the_resume`). Where
-the three installs of the raised version end with no return, as where the target cannot be
+(`resume::the_request_deadlines_close_waits_for_the_end_of_the_install_behind_the_resume`). A
+failed install waits for its retry, a second and then two, and the refusal of a transfer and the
+held handoff stand in that wait as well; a request's deadline that falls inside it finds no
+install open and ends the duty at once with a closed record and no result, with no further attempt
+(`resume::the_request_deadline_inside_a_resumed_installs_wait_ends_the_duty_with_no_further_attempt`).
+Where the three installs of the raised version end with no return, as where the target cannot be
 reached, the duty keeps its timers alone and ends so at the request's deadline; a duty resumed
 behind that deadline, whose close has one install, ends so at that install's end
 (`resume::a_resume_whose_installs_all_failed_takes_no_further_version_and_ends_with_no_reply`,

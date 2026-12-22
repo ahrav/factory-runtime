@@ -21,6 +21,14 @@ and nothing else and no action owes anything, so it stands at the safe pause tha
 the specification names, `export` writes its set, and the version that the resume
 raises has installs of its own, which the version that stands has no more.
 
+A resume takes a duty up at its assignment, and refuses one that stands in the
+verification. A transfer inside the wait between two reads, whose installs then
+fail three times, leaves a duty there at a safe pause; `export` and `next` take that
+set. The read-in tells the stage by the latest application, and behind a resume that
+is the resume's own, so what such a resumed duty writes would be refused, or read in at
+the assignment. The refusal comes ahead of any connection. To resume such a duty is a later
+change, which carries the verification across the resume in the read-in's rules.
+
 Until a read behind that entry states the change, no instruction is laid and
 no answer counts. A read that finds the change completes the update only where
 the record read in holds a counted answer, in that answer's name; else the
@@ -53,6 +61,14 @@ further version is taken, and the duty ends at the request's deadline, or at the
 end of the close's one install in a set resumed behind it, with a closed record,
 no result and no reply. A result that is wrong for the duty that lives costs more
 than a late duty that says nothing.
+
+This change was joined with the wait between two attempts, which landed ahead of it
+(the entry "A wait between two attempts is no safe pause", issue 135). So a failed
+install of the raised version is tried again a second and then two behind its end,
+and what the paragraph above holds stands inside that wait too. No attempt starts
+behind the request's deadline: where that deadline falls inside the wait, no install
+is open for it to wait for, and the duty ends there with no result and no reply, with
+the attempts that were left not made.
 
 The record tells the two ends with no reply by its entries: behind the resume's
 own entry of unknown end no install reads `completed`, and one reads `refused` or

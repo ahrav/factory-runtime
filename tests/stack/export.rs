@@ -50,8 +50,8 @@ pub(super) async fn export(
     (status, printed)
 }
 
-/// The first line that `next` prints for the checkpoint `dir` of the case's directory, with both
-/// connection variables unset.
+/// The first two lines that `next` prints for the checkpoint `dir` of the case's directory, the
+/// request's and the next safe action's, with both connection variables unset.
 fn next(case: &Case, dir: &str) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
         .args(["next", "--from"])
@@ -62,7 +62,7 @@ fn next(case: &Case, dir: &str) -> String {
         .expect("run next");
     assert!(output.status.success(), "next on {dir}: {output:?}");
     let printed = String::from_utf8(output.stdout).expect("UTF-8 text");
-    printed.lines().next().expect("a line").to_owned()
+    printed.lines().take(2).collect::<Vec<_>>().join("\n")
 }
 
 /// The checkpoint `dir` of the case's directory, read from the disk: its `record.json` as bytes
@@ -141,6 +141,10 @@ async fn an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an
     let (status, printed) = export(&case, id, "awaited", started + duty).await;
     assert!(status.success(), "export ended with {status}: {printed}");
     assert_eq!(printed, format!("request {id}: checkpoint awaited\n"));
+    // A destination whose name holds a line feed: the line shows it escaped (issue 165).
+    let (status, printed) = export(&case, id, "line\nfeed", started + duty).await;
+    assert!(status.success(), "export ended with {status}: {printed}");
+    assert_eq!(printed, format!("request {id}: checkpoint line\\nfeed\n"));
     let (_, bytes) = case.record(id, "at-awaited.json", started + duty).await;
     let (written, awaited) = exported(&case, "awaited", std::slice::from_ref(&file));
     assert_eq!(
@@ -148,7 +152,10 @@ async fn an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an
         bytes,
         "the set's record is not record's read-out"
     );
-    assert_eq!(next(&case, "awaited"), "next: answer ada version 1");
+    assert_eq!(
+        next(&case, "awaited"),
+        format!("request: {id}\nnext: answer ada version 1")
+    );
     let request_file = case.path("request.json");
     let text = fs::read_to_string(&request_file).expect("read the request");
     assert_eq!(awaited["request"]["text"], text);
@@ -213,7 +220,7 @@ async fn an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an
     let result = case.path("result.json");
     assert_eq!(
         next(&case, "closed"),
-        format!("next: none {}", result.display())
+        format!("request: {id}\nnext: none completed {}", result.display())
     );
     let revision = sha256(&case.path("dashboard/dashboard.md"));
     assert_eq!(closed["target_revision"], revision);

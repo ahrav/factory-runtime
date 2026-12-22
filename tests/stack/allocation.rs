@@ -1,0 +1,467 @@
+//! The allocation's two commands on the stack: two competing changes on a worker started last,
+//! an allocation that no worker answers, and one that ended. Each case has a directory and a
+//! namespace of its own; the first two are a `Case` with no request, since the allocation needs no
+//! duty and a change moves none, and the third starts one duty, which starts no allocation. Every
+//! expectation comes from the commands' statuses and printed lines, the read-out's file and its
+//! mode, texts written here by hand and the allocation's history as the client reads it.
+
+use super::transfer::time_of;
+use super::*;
+use factory_runtime::update::rfc3339;
+use factory_runtime::workflow::{send_change, Allocation, Change, ALLOCATION_ID};
+use std::os::unix::fs::MetadataExt;
+use temporalio_client::{WorkflowCancelOptions, WorkflowSignalOptions, WorkflowTerminateOptions};
+use temporalio_common::data_converters::RawValue;
+use temporalio_common::protos::temporal::api::common::v1::Payload;
+
+/// The bound of each case, the stack case's bound of the specification of scaling (R9).
+const BOUND: Duration = Duration::from_secs(30);
+
+/// The line of a change with no outcome, as the ticket words it.
+const NO_OUTCOME: &str =
+    "factory-runtime: no outcome in 15s; the same command again or allocation settles it\n";
+
+/// A limits' file of one key, `reports` and `board`, with its three numbers, and the directory of
+/// its instructions, `leads-<name>`.
+fn limits(name: &str, (leads, held, spare): (u64, u64, u64)) -> String {
+    format!(
+        "{{\"version\": 0, \"instructions\": \"leads-{name}\", \"limits\": [{{\"scope\": \
+         \"reports\", \"responsibility\": \"board\", \"leads_at_most\": {leads}, \
+         \"held_at_most\": {held}, \"spare_seconds\": {spare}}}]}}\n"
+    )
+}
+
+/// The read-out of an allocation that took one change at each moment of `at`, in their order,
+/// and holds the limits of the file `name` with its three numbers, beside an empty actual: D7's
+/// form, written by hand.
+fn read_out(
+    dir: &Path,
+    at: &[String],
+    name: &str,
+    (leads, held, spare): (u64, u64, u64),
+) -> String {
+    let instructions = dir.join(format!("leads-{name}"));
+    let instructions = instructions.to_str().expect("a UTF-8 path");
+    let version = |(n, at): (usize, &String)| {
+        format!(
+            "    {{\n      \"version\": {},\n      \"at\": \"{at}\"\n    }}",
+            n + 1
+        )
+    };
+    let versions: Vec<String> = at.iter().enumerate().map(version).collect();
+    format!(
+        r#"{{
+  "version": 0,
+  "allocation_version": {},
+  "versions": [
+{}
+  ],
+  "requested": {{
+    "instructions": "{instructions}",
+    "limits": [
+      {{
+        "scope": "reports",
+        "responsibility": "board",
+        "leads_at_most": {leads},
+        "held_at_most": {held},
+        "spare_seconds": {spare}
+      }}
+    ]
+  }}
+}}
+"#,
+        at.len(),
+        versions.join(",\n")
+    )
+}
+
+/// The end of a client's `call`, which the case fails where it has not come at `until`.
+async fn within<T>(until: Instant, call: impl std::future::Future<Output = T>) -> T {
+    let ended = tokio::time::timeout_at(until.into(), call).await;
+    ended.unwrap_or_else(|_| panic!("a call of the client did not end in time"))
+}
+
+/// The path that a change's signal carries, where `event` is one.
+fn signalled(event: &HistoryEvent) -> Option<String> {
+    let Some(Attributes::WorkflowExecutionSignaledEventAttributes(signal)) = &event.attributes
+    else {
+        return None;
+    };
+    let payload = signal.input.as_ref()?.payloads.first()?;
+    let change: serde_json::Value = serde_json::from_slice(&payload.data).ok()?;
+    Some(change["path"].as_str()?.to_owned())
+}
+
+/// Whether `event` is a workflow task's start.
+fn started(event: &HistoryEvent) -> bool {
+    event.event_type() == EventType::WorkflowTaskStarted
+}
+
+impl Case {
+    /// A case of the allocation: a directory and a namespace of its own, no request and no
+    /// worker. Its worker's applier, `true`, runs for no duty.
+    async fn allocating(name: &str) -> Case {
+        let namespace = support::namespace(name);
+        let client = support::client(&namespace).await;
+        Case {
+            worker: None,
+            dir: TempDir::new(),
+            namespace,
+            client,
+            applier: "true",
+            server: None,
+        }
+    }
+
+    /// Starts `allocate` on the file `name`, named as it stands in the case's directory, where the
+    /// command runs, that expects `expect`; its lines go to `<log>.out.log` and `<log>.log`.
+    fn allocate(&self, log: &str, name: &str, expect: u64) -> Process {
+        let expect = expect.to_string();
+        self.start(log, &["allocate", "--file", name, "--expect", &expect])
+    }
+
+    /// Runs `allocate` to its end, and returns its status and its lines, as `printed` reads them.
+    async fn allocated(&self, log: &str, name: &str, expect: u64, until: Instant) -> (i32, String) {
+        let status = self.allocate(log, name, expect).wait(until).await;
+        self.printed(log, status)
+    }
+
+    /// Runs `allocation --out out.json` to its end, and returns what `allocated` does.
+    async fn allocation(&self, log: &str, until: Instant) -> (i32, String) {
+        self.allocation_in(&self.namespace, log, until).await
+    }
+
+    /// Runs `allocation` as above, in the namespace `namespace`.
+    async fn allocation_in(&self, namespace: &str, log: &str, until: Instant) -> (i32, String) {
+        let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+        let args = ["allocation", "--out", "out.json"];
+        let mut process = Process::start(head, log, self.dir.path(), namespace, &args);
+        self.printed(log, process.wait(until).await)
+    }
+
+    /// The status of the case's process `name`, which ended at `status`, with its lines: those of
+    /// its standard output at status 0 and of its standard error at any other. The case fails
+    /// where the other stream holds a byte.
+    fn printed(&self, name: &str, status: ExitStatus) -> (i32, String) {
+        let (mut lines, mut other) = (self.out(name), self.log(name));
+        if !status.success() {
+            std::mem::swap(&mut lines, &mut other);
+        }
+        assert_eq!(other, "", "{name} ended at {status}, on the other stream");
+        (status.code().expect("a status"), lines)
+    }
+
+    /// Runs `allocation --out out.json`, which the case fails where it does not end at 0, and
+    /// returns the text of the file it wrote.
+    async fn read_out(&self, log: &str, until: Instant) -> String {
+        let (status, printed) = self.allocation(log, until).await;
+        assert_eq!(status, 0, "{printed}");
+        fs::read_to_string(self.path("out.json")).expect("read the read-out")
+    }
+
+    /// Waits until the worker has completed a task of the allocation, which the case fails where
+    /// none is at `until`, and returns the paths of the changes that stand in the history ahead of
+    /// its first started task, in the history's order, with that task's time.
+    async fn first_task(&self, until: Instant) -> (Vec<String>, String) {
+        let completed = |e: &HistoryEvent| e.event_type() == EventType::WorkflowTaskCompleted;
+        let events = loop {
+            let events = within(until, self.history(ALLOCATION_ID)).await;
+            if events.iter().any(completed) {
+                break events;
+            }
+            assert!(Instant::now() < until, "the worker took no task in time");
+            tokio::time::sleep(POLL).await;
+        };
+        let first = (events.iter().position(started)).expect("a started task");
+        let ahead = events[..first].iter().filter_map(signalled).collect();
+        (ahead, rfc3339(time_of(&events[first])))
+    }
+
+    /// The time of the last task that the allocation's history holds started.
+    async fn last_task(&self, until: Instant) -> String {
+        let events = within(until, self.history(ALLOCATION_ID)).await;
+        let last = events.iter().rfind(|e| started(e)).expect("a started task");
+        rfc3339(time_of(last))
+    }
+
+    /// Holds that no line that the allocation's commands printed and no other file at the top of
+    /// the case's directory, where those commands write, holds the allocation's id, the namespace
+    /// or the task queue's name. The lines of the worker and of `request` are left out: each says
+    /// at its start which namespace it serves or waits in.
+    fn names_none(&self) {
+        let others =
+            ["worker", "request"].map(|name| [format!("{name}.log"), format!("{name}.out.log")]);
+        for entry in fs::read_dir(self.dir.path()).expect("list the case's directory") {
+            let path = entry.expect("an entry").path();
+            let name = path.file_name().and_then(|name| name.to_str());
+            if path.is_dir() || others.iter().flatten().any(|other| name == Some(other)) {
+                continue;
+            }
+            let text = fs::read_to_string(&path).expect("read a file of the case");
+            for name in [ALLOCATION_ID, &self.namespace, TASK_QUEUE] {
+                assert!(
+                    !text.contains(name),
+                    "{} holds {name}: {text}",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+/// Case 1 of ticket 102, two competing changes on a worker started last. Ahead of the first change
+/// `allocation` ends at 1 and writes nothing, also in a namespace that the server does not hold,
+/// with the same one line, and a change that expects version 1 ends at 1 with the allocation at
+/// version 0. With no worker, two changes that expect version 0, with different
+/// limits, run side by side and each ends at 3. The worker starts, and one task judges both, as
+/// the history shows: both signals stand ahead of its start, the case's arrangement, without
+/// which it fails. The first in the history sent again ends at 0 at version 1, and the other sent
+/// again at 1; the read-out equals the text written by hand of the first one's limits at version
+/// 1, taken at that task's time, beside an empty actual, in a new file of mode 600; a further
+/// change that expects 1, with the other's limits, ends at 0 at version 2, and the read-out then
+/// equals the text by hand of the other's limits at version 2, taken at that change's own task's
+/// time, behind version 1 at its time; that file sent again expecting 0 ends at 1. Each change's
+/// file is named as it stands in the command's working directory, and the history's signal holds
+/// its absolute path. No printed line and no file holds the allocation's id, the namespace or the
+/// task queue's name.
+/// Rejects two competing changes both reported at 0, as a record that takes a change whatever
+/// version it expects gives; no allocation read as no outcome; an end at 0 on the limits alone,
+/// with the version left out; an `allocation` that names a namespace the server does not hold;
+/// and a line on the other stream.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn of_two_changes_that_expect_version_0_one_stands_and_the_other_is_refused() {
+    let mut case = Case::allocating("two-changes").await;
+    let until = Instant::now() + BOUND;
+    let numbers = [("first", (2, 2, 60)), ("second", (3, 1, 30))];
+    for (name, held) in numbers {
+        case.dir.write(&format!("{name}.json"), &limits(name, held));
+    }
+    let none = "factory-runtime: no allocation stands\n";
+    assert_eq!(
+        case.allocation("allocation-ahead", until).await,
+        (1, none.into())
+    );
+    let unheld = support::namespace("no-such-namespace");
+    let read = case.allocation_in(&unheld, "allocation-unheld", until);
+    assert_eq!(read.await, (1, none.into()));
+    assert!(!case.path("out.json").exists());
+    let at_0 = "factory-runtime: expected version 1, the allocation stands at version 0\n";
+    let ahead = case.allocated("first-1", "first.json", 1, until).await;
+    assert_eq!(ahead, (1, at_0.into()));
+
+    let mut sent =
+        numbers.map(|(name, _)| case.allocate(&format!("{name}-0"), &format!("{name}.json"), 0));
+    for (process, (name, _)) in sent.iter_mut().zip(numbers) {
+        let status = process.wait(until).await;
+        let ended = case.printed(&format!("{name}-0"), status);
+        assert_eq!(ended, (3, NO_OUTCOME.into()));
+    }
+
+    case.start_worker();
+    let (ahead, at) = case.first_task(until).await;
+    let paths = numbers.map(|(name, _)| {
+        let path = case.path(&format!("{name}.json"));
+        path.to_str().expect("a UTF-8 path").to_owned()
+    });
+    let other_order = [paths[1].clone(), paths[0].clone()];
+    assert!(
+        ahead == paths || ahead == other_order,
+        "both changes do not stand ahead of the first task: {ahead:?}"
+    );
+    let (won, lost) = if ahead[0] == paths[0] {
+        (numbers[0], numbers[1])
+    } else {
+        (numbers[1], numbers[0])
+    };
+    let (won_file, lost_file) = (format!("{}.json", won.0), format!("{}.json", lost.0));
+
+    let again = case.allocated("won-again", &won_file, 0, until).await;
+    assert_eq!(again, (0, "allocation: version 1\n".into()));
+    let refused = "factory-runtime: expected version 0, the allocation stands at version 1\n";
+    let again = case.allocated("lost-again", &lost_file, 0, until).await;
+    assert_eq!(again, (1, refused.into()));
+
+    let written = case.read_out("allocation-behind", until).await;
+    let mut at = vec![at];
+    assert_eq!(written, read_out(case.dir.path(), &at, won.0, won.1));
+    let mode = fs::metadata(case.path("out.json")).expect("the read-out's file");
+    assert_eq!(format!("{:o}", mode.mode() & 0o777), "600", "the new file");
+
+    let rollback = case.allocated("rollback", &lost_file, 1, until).await;
+    assert_eq!(rollback, (0, "allocation: version 2\n".into()));
+    at.push(case.last_task(until).await);
+    let written = case.read_out("allocation-rollback", until).await;
+    assert_eq!(written, read_out(case.dir.path(), &at, lost.0, lost.1));
+    let refused = "factory-runtime: expected version 0, the allocation stands at version 2\n";
+    let behind = case.allocated("lost-behind", &lost_file, 0, until).await;
+    assert_eq!(behind, (1, refused.into()));
+    case.names_none();
+}
+
+/// An allocation that no worker answers: a first change starts it with no worker, and
+/// `allocation` ends at 1 behind its 15 seconds with the line of no worker and writes nothing;
+/// beside it, `allocate` at a listener that takes the connection and answers nothing ends at 3
+/// with the line of no outcome inside 20 seconds, its 15 and 5 for the process's own start and
+/// end. A second change, which expects version 1, then waits beside the first, both ahead of the
+/// first task, as the history shows; the worker, started last, judges both in that one task, and
+/// the read-out equals the text written by hand of the second one's limits at version 2, both
+/// versions taken at that task's time. Rejects an `allocation` whose read has no bound, one that
+/// writes where no read-out came, a connection that stands outside `allocate`'s 15 seconds, which
+/// the client's own deadline of 30 seconds then bounds, a task that applies the first of its
+/// changes alone, and one that applies them in another order than the history's, under which the
+/// second finds version 0.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_allocation_that_no_worker_answers_writes_no_read_out() {
+    let mut case = Case::allocating("unanswered-allocation").await;
+    let until = Instant::now() + BOUND;
+    let numbers = [("first", (2, 2, 60)), ("second", (3, 1, 30))];
+    let changes = [0, 1].map(|expect| {
+        let (name, held) = numbers[expect];
+        let text = limits(name, held);
+        let path = case.dir.write(&format!("{name}.json"), &text);
+        Change {
+            path: path.to_str().expect("a UTF-8 path").to_owned(),
+            text,
+            expect: expect as u64,
+        }
+    });
+    let sent = within(until, send_change(&case.client, &changes[0])).await;
+    assert_eq!(sent, Some(()));
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let address = silent.local_addr().expect("the listener's address");
+    let unheard = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+        .args(["allocate", "--file", "first.json", "--expect", "0"])
+        .current_dir(case.dir.path())
+        .env("TEMPORAL_ADDRESS", address.to_string())
+        .env("TEMPORAL_NAMESPACE", &case.namespace)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start allocate at the listener");
+    let started = Instant::now();
+    let unanswered = "factory-runtime: no worker gave the allocation in 15s\n";
+    let read = case.allocation("allocation", until).await;
+    assert_eq!(read, (1, unanswered.into()));
+    assert!(!case.path("out.json").exists());
+    let unheard = unheard.wait_with_output().expect("wait for allocate");
+    let took = started.elapsed();
+    let printed = [&unheard.stdout, &unheard.stderr].map(|text| String::from_utf8_lossy(text));
+    assert_eq!(unheard.status.code(), Some(3));
+    assert_eq!(printed, ["", NO_OUTCOME]);
+    assert!(took < Duration::from_secs(20), "{took:?}");
+
+    let sent = within(until, send_change(&case.client, &changes[1])).await;
+    assert_eq!(sent, Some(()));
+    case.start_worker();
+    let (ahead, at) = case.first_task(until).await;
+    assert_eq!(ahead, changes.map(|change| change.path));
+    let written = case.read_out("allocation-behind", until).await;
+    let (name, held) = numbers[1];
+    let by_hand = read_out(case.dir.path(), &[at.clone(), at], name, held);
+    assert_eq!(written, by_hand);
+    case.names_none();
+}
+
+/// An allocation that ended. With the worker at work on a duty that `request` started, and no
+/// change sent, `allocation` ends at 1 with no allocation standing; the first change starts the
+/// allocation, whose history opens with that change's signal. Four inputs then reach it from a
+/// client other than `allocate`, the last three holding a change of the present form that expects
+/// version 1 with other limits: a payload that is no JSON, that change with a further field, that
+/// change in a payload of another encoding, and two of it in one input; a cancel request follows
+/// them. None changes anything and none fails a task, so the first file's change that expects
+/// version 1 ends at 0 at version 2. Behind the allocation's end from outside, by a termination,
+/// `allocate` that expects version 0 and one that expects version 2 each end at 1 with the line of
+/// an ended allocation, and `allocation` ends at 1 with that line and writes nothing. Rejects an
+/// allocation started by the worker or by `request`, a signal whose payload fails the task, a
+/// change read from an object with a further field, from a payload of any encoding or from the
+/// first of several, a wait that a cancel request ends, a first change that starts a new
+/// allocation behind an ended one while the engine keeps the closed run, and an ended allocation
+/// read as no allocation or as no outcome.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_ended_allocation_refuses_each_change_and_its_read_out() {
+    let id = "ended-allocation";
+    let case = Case::new(Some(&request(id, 20, 120)), None).await;
+    let until = Instant::now() + BOUND;
+    let file = case.dir.write("limits.json", &limits("first", (2, 2, 60)));
+    let _duty = case.request();
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    let none = "factory-runtime: no allocation stands\n";
+    assert_eq!(
+        case.allocation("allocation-ahead", until).await,
+        (1, none.into())
+    );
+
+    let first = case.allocated("first", "limits.json", 0, until).await;
+    assert_eq!(first, (0, "allocation: version 1\n".into()));
+    let events = within(until, case.history(ALLOCATION_ID)).await;
+    let opened: Vec<EventType> = events
+        .iter()
+        .take(2)
+        .map(HistoryEvent::event_type)
+        .collect();
+    let started = [
+        EventType::WorkflowExecutionStarted,
+        EventType::WorkflowExecutionSignaled,
+    ];
+    assert_eq!(
+        opened, started,
+        "the allocation's run opened with no change"
+    );
+    assert_eq!(signalled(&events[1]).as_deref(), file.to_str());
+
+    let handle = case.client.get_workflow_handle::<Allocation>(ALLOCATION_ID);
+    let payload = |encoding: &str, data: String| Payload {
+        metadata: [("encoding".to_owned(), encoding.as_bytes().to_vec())].into(),
+        data: data.into_bytes(),
+        ..Default::default()
+    };
+    let other = serde_json::json!({
+        "path": file.to_str(), "text": limits("other", (3, 1, 30)), "expect": 1
+    });
+    let mut further = other.clone();
+    further["note"] = "a further field".into();
+    let unread = [
+        vec![payload("json/plain", "no change".into())],
+        vec![payload("json/plain", further.to_string())],
+        vec![payload("binary/plain", other.to_string())],
+        vec![payload("json/plain", other.to_string()); 2],
+    ];
+    for payloads in unread {
+        let options = WorkflowSignalOptions::default();
+        let signal = handle.signal(Allocation::change, RawValue::new(payloads), options);
+        within(until, signal).await.expect("send the payload");
+    }
+    let cancel = handle.cancel(WorkflowCancelOptions::builder().build());
+    within(until, cancel)
+        .await
+        .expect("send the cancel request");
+    let second = case.allocated("second", "limits.json", 1, until).await;
+    assert_eq!(second, (0, "allocation: version 2\n".into()));
+    let failed = |e: &HistoryEvent| e.event_type() == EventType::WorkflowTaskFailed;
+    let events = within(until, case.history(ALLOCATION_ID)).await;
+    assert!(!events.iter().any(failed), "a task failed");
+
+    let reason = "the case ends the allocation from outside";
+    let options = WorkflowTerminateOptions::builder().reason(reason).build();
+    let terminate = handle.terminate(options);
+    within(until, terminate)
+        .await
+        .expect("terminate the allocation");
+    let ended = "factory-runtime: the allocation of this namespace has ended\n";
+    for expect in [0, 2] {
+        let log = format!("ended-{expect}");
+        let refused = case.allocated(&log, "limits.json", expect, until).await;
+        assert_eq!(refused, (1, ended.into()));
+    }
+    assert_eq!(
+        case.allocation("allocation-ended", until).await,
+        (1, ended.into())
+    );
+    assert!(!case.path("out.json").exists());
+    case.names_none();
+}
