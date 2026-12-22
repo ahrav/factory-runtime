@@ -231,7 +231,8 @@ and, where a transfer or the handoff took a version, under `runs/<id>/` that ver
 ### The verifier's two items
 
 The example's verifier reads the dashboard once, into a copy that it makes in its temporary
-directory, `TMPDIR` or else `/tmp`, and removes as it ends, and ends its evidence with the list item
+directory, `TMPDIR` or else `/tmp`, and removes as it ends. It ends its evidence with the list
+item
 `- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with
 `- found: present` where it passes or `- found: absent` where no line of the dashboard ends with
 `(request <id>)`; it states no finding for any other reading, and it copies each line of the
