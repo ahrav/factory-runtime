@@ -11,15 +11,17 @@
 //! from the request's start by the request's own deadlines; the cases set no time bound of their
 //! own, save the 30 seconds of a command in a namespace that the server does not hold, of a
 //! worker stopped with no update and of the README script's runs behind its first, which no
-//! request bounds, the 10 seconds in which the script's processes end behind it, and those that
-//! the cases of the stop (`stack/signals.rs`) name, and the made delays are case 5's, ahead of
+//! request bounds, the 10 seconds in which the script's processes end behind it, those that the
+//! cases of the stop (`stack/signals.rs`) name, and the 30 seconds of each case of the allocation
+//! (`stack/allocation.rs`), which runs no request; and the made delays are case 5's, ahead of
 //! its worker's start, the second that the applier of case 9 and of the hangup case takes, in
 //! which the signal reaches its worker, those that the cases of the stop name, and the two
 //! seconds that each load case gives its read-out's query to reach the server ahead of its
 //! worker's start, and in `stack/threads.rs` the idle 11 seconds and the waits of 3 seconds and
 //! of 1 second, with two bounds of its own: the 10 seconds past its first case's request
 //! deadline and the 20 seconds in which its second request lays its instruction, and the seconds
-//! for which the cases of refused writes close a directory or let the worker open no file.
+//! for which the cases of refused writes close a directory or let the worker open no file, and
+//! the interval cases' faults.
 //! The export's
 //! case holds its applier until it has refused an export over the running application, and ends
 //! with one export that waits out the record's call timeout with its worker stopped.
@@ -32,12 +34,18 @@ mod support;
 
 #[path = "stack/address.rs"]
 mod address;
+#[path = "stack/allocation.rs"]
+mod allocation;
 #[path = "stack/driver.rs"]
 mod driver;
 #[path = "stack/effect.rs"]
 mod effect;
 #[path = "stack/export.rs"]
 mod export;
+#[path = "stack/held_path.rs"]
+mod held_path;
+#[path = "stack/interval.rs"]
+mod interval;
 #[path = "stack/load.rs"]
 mod load;
 #[path = "stack/outage.rs"]
@@ -1999,16 +2007,19 @@ async fn run_readme_script(
 
 /// The README's example script, run as its text stands but for its line that names the server
 /// and the namespace. Its first run completes the example at status 0. A second run of the same
-/// id ends at status 1, where `request` ends first, a run in another namespace whose worker
+/// id ends at status 1, where `request` ends first, a rerun in the first run's namespace under
+/// another id in the script's one line `id=` completes and leaves the tree's example as shipped,
+/// a run in another namespace whose worker
 /// the case ends behind the assignment ends above status 0, a run in a third that the case
 /// sends a TERM behind the assignment ends at status 1, and a run in a fourth whose
 /// worker ends at its start, ahead of the assignment, ends above status 0. Rejects a script
 /// whose waits ask
 /// for the worker and for `request` by one `kill -0`, which succeeds while one of them lives,
 /// one that waits behind the answer for `request` alone, one whose first wait asks for
-/// `request` alone, each of which fails a run at its [`SCRIPT_END`], and one with no trap of
-/// the signals, which a TERM ends by the signal. The
-/// first run is bounded by the shipped request's deadline.
+/// `request` alone, each of which fails a run at its [`SCRIPT_END`], one with no trap of
+/// the signals, which a TERM ends by the signal, and one whose rerun takes its new id in a
+/// tracked file of the tree or in more than the one line. The
+/// first run and the rerun are bounded by the shipped request's deadline.
 ///
 /// The repository's top is a stand-in: the shipped example, the built binary at `target/debug`,
 /// and a `cargo` on the `PATH` that builds nothing, since the binary under test is built. In
@@ -2058,6 +2069,23 @@ async fn the_readmes_script_completes_and_ends_where_either_of_its_processes_end
 
     let (second, _) = run(&scripts[0], "tmp-2", SCRIPT_END, Once::Nothing).await;
     assert_eq!(second.code(), Some(1), "the second run of the id");
+
+    // The rerun the README names: another id in the script's one line, in the same namespace.
+    let text = fs::read_to_string(&scripts[0]).expect("read the first script");
+    let line = "\nid=dashboard-update-1\n";
+    assert_eq!(text.matches(line).count(), 1, "the script's lines `id=`");
+    let another = text.replace(line, "\nid=dashboard-update-2\n");
+    let rerun = dir.write("readme-script-rerun.sh", &another);
+    let (again, demo) = run(&rerun, "tmp-rerun", deadline, Once::Nothing).await;
+    assert_eq!(again.code(), Some(0), "the rerun under another id");
+    let result = UpdateResult::read(&demo.join("result.json")).expect("the rerun's result");
+    assert_eq!(result.id, "dashboard-update-2");
+    assert_eq!(result.outcome, Outcome::Completed);
+    for name in ["request.json", "apply.sh", "verify.sh"] {
+        let shipped = fs::read(example(name)).expect("the shipped example");
+        let stands = fs::read(root.join("examples/dashboard-update").join(name)).expect("its copy");
+        assert_eq!(stands, shipped, "the rerun changed the tree's {name}");
+    }
 
     let (third, _) = run(&scripts[1], "tmp-3", SCRIPT_END, Once::EndTheWorker).await;
     let above_0 = third.code().is_some_and(|code| code > 0);

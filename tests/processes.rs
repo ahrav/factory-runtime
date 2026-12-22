@@ -208,6 +208,42 @@ fn an_owner_only_request_leaves_its_text_in_no_file_another_user_reads() {
     );
 }
 
+/// The runner refuses a handed directory mode short of owner `rwx`, 500 here, and a handed file
+/// mode short of owner read, 200 beside a usable 700, ahead of its first directory: each ends
+/// as `RunError::Io` of kind `PermissionDenied` whose text names the stage's directory, the mode
+/// and the owner bits it lacks, written by hand, and the stage's directory does not stand. The
+/// check judges the mode handed, so it holds at the test's own umask (issue #124, decision 8).
+/// Rejects a runner that creates the stage's directory or the attempt's ahead of the check, one
+/// that checks the directory mode alone, and an error of another kind.
+#[test]
+fn the_runner_refuses_a_mode_short_of_an_owner_bit_ahead_of_its_first_directory() {
+    let dir = TempDir::new();
+    let stage = dir.path().join("runs").join("apply");
+    for (modes, mode, lacks) in [
+        ((0o600, 0o500), "0500", "0200"),
+        ((0o200, 0o700), "0200", "0400"),
+    ] {
+        let ran = update::run(&["true"], "# Stage\n", &stage, LIMIT, modes);
+        let Err(RunError::Io(refused)) = ran else {
+            panic!("{modes:?}: expected a refusal, found {ran:?}");
+        };
+        assert_eq!(
+            refused.kind(),
+            std::io::ErrorKind::PermissionDenied,
+            "{modes:?}"
+        );
+        let text = format!(
+            "{}: refused ahead of its creation: the mode {mode} lacks the owner bits {lacks} under ",
+            stage.display()
+        );
+        assert!(refused.to_string().starts_with(&text), "{refused}");
+        assert!(
+            !dir.path().join("runs").exists(),
+            "{modes:?}: a directory was made"
+        );
+    }
+}
+
 #[test]
 fn the_instructions_give_the_request_the_target_and_the_change() {
     let (dir, request) = shipped_request();
@@ -251,6 +287,8 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
         "passes with `present`",
         "fails with `absent`",
         "a complete read of the target finds no line",
+        "a read that would show a change which an applier of this request handed to the target",
+        "a side of the target that can lag behind an applier's write",
         "for every other reading state no finding",
         "no later line takes its place",
         "behind `> `",
@@ -269,12 +307,14 @@ fn the_assignment_gives_the_request_the_change_the_version_and_the_answer_in_its
             .filter(|line| line.starts_with("- "))
             .collect();
         let authority = format!("- authority: {version}");
+        let result = format!("- result: {}", request.result().display());
         assert_eq!(
             items,
             [
                 "- request: dashboard-update-1",
                 "- change: Show the count of builds that passed this week",
                 &authority,
+                &result,
             ]
         );
         let answer = format!(
@@ -2018,7 +2058,9 @@ fn an_applier_behind_the_kill_of_the_locks_holder_makes_its_change() {
         .arg("-KILL")
         .args(ids.split_whitespace())
         .status();
-    assert!(killed.expect("run kill").success());
+    // The runner kills the group at the leader's end, so the second id can be gone ahead of kill's
+    // signal to it, which ends kill above 0; the holder's own end below says that it was killed.
+    killed.expect("run kill");
     let killed = failure(held.join().expect("the killed run returns"));
     assert_eq!(killed.status.code(), None, "the holder ended by its signal");
 

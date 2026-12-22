@@ -25,13 +25,17 @@ One run of the clean checkout's line of `docs/RELEASING.md`:
 The line of "Behind the landing", step 1, as the document has it at the commit, ran once: the
 clone first, in which the tag's `rev-parse` and the checkout then ran and whose own status was
 not written down, then the rest in one shell, each command gated on the one ahead of it;
-`./check.sh` ran behind `timeout 40m` and ended inside that bound.
+`./check.sh` ran behind `timeout 40m`, ended inside that bound, and printed the last line
+`check.sh: passed`.
 
 | Command | Status | Counts |
 |---|---|---|
-| `git checkout --detach`, by the commit's id, and the three `export`s | 0 each | |
+| `git checkout --detach`, by the commit's id | 0 | |
+| `export CARGO_TARGET_DIR` | 0 | |
+| `export RUSTFLAGS` | 0 | |
+| `export CFLAGS` | 0 | |
 | `cargo build --locked` | 0 | |
-| `./check.sh` | 0, with the last line `check.sh: passed` | plain tests: 247 passed, 0 failed, 52 ignored; stack cases: 52 passed, 0 failed |
+| `./check.sh` | 0 | plain tests: 247 passed, 0 failed, 52 ignored; stack cases: 52 passed, 0 failed |
 | `objcopy`, as the line has it | 0 | |
 | `sha256sum`, as the line has it | 0 | |
 
