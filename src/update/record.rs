@@ -182,8 +182,8 @@ pub enum Event {
     },
     /// A transfer of the duty to `to` that expects the version `expect`.
     Transfer { to: String, expect: u64 },
-    /// The laying of this name's instruction under this version ended: it stands, or its
-    /// attempts are spent.
+    /// The laying of this name's instruction under this version ended: it stands, or it ended
+    /// for good.
     Laid {
         name: String,
         version: u64,
@@ -195,13 +195,13 @@ pub enum Event {
     Applied { number: usize, ended: Acted },
     /// The read of the entry `number` ended.
     Verified { number: usize, ended: Read },
-    /// The reply ended: the result is written, or the reply's attempts are spent.
+    /// The reply ended: the result is written, or the reply failed for good.
     Replied { ok: bool },
     /// The timer of this deadline fired. It wakes the workflow and decides nothing: a deadline
     /// counts by the task's time.
     Due(Deadline),
-    /// The resolution of the request's address ended: the holding it found, or none where the
-    /// file names none or the resolution's attempts are spent.
+    /// The resolution of the request's address ended: the holding it found, or none where it
+    /// failed for good: the file names none, or the reader refused the request.
     Resolved(Option<Holding>),
 }
 
@@ -1421,6 +1421,25 @@ impl Record {
         self.versions.last().map_or(FIRST, |v| v.version)
     }
 
+    /// The due moment that bounds the engine's tries of `action`, an action of the workflow's
+    /// own that the record keeps open: the duty's deadline for a laying while that deadline
+    /// would hand the duty to the successor ([`Record::handoff_due`]), the request's for any
+    /// other laying and for the resolution. The reply, whose equal retry counts as written, the
+    /// actions on the target, each one attempt under bounds of its own, the timers and the
+    /// answer have none.
+    pub fn bound(&self, action: &Open) -> Option<SystemTime> {
+        match action {
+            Open::Lay { .. } if self.handoff_due() => Some(self.due(Deadline::Duty)),
+            Open::Lay { .. } | Open::Resolve => Some(self.due(Deadline::Request)),
+            Open::Install { .. }
+            | Open::Apply { .. }
+            | Open::Verify { .. }
+            | Open::Timer { .. }
+            | Open::Answer
+            | Open::Reply { .. } => None,
+        }
+    }
+
     /// Whether the present version waits for its install: a transfer, the handoff or the close
     /// took it, and its install has not returned.
     fn moving(&self) -> bool {
@@ -1931,7 +1950,7 @@ fn differ(out: &str, text: &str) -> FormatError {
 
 /// Why a transfer cannot give the duty to `to`, or none where it can: a name of more than
 /// `MAX_NAME_BYTES` bytes, which becomes a directory of its instruction's path, or no id.
-fn unnameable(to: &str) -> Option<String> {
+pub(crate) fn unnameable(to: &str) -> Option<String> {
     if to.len() > MAX_NAME_BYTES {
         let bytes = to.len();
         Some(format!(
