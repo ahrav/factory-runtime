@@ -25,8 +25,12 @@
 //! Group 4, leads and moves (issue #105's group 2): a duty moved twice, each move under its own
 //! version; a tell read ahead of its move's end and behind it; the gate held while a moved duty's
 //! summary reads `moving`; a move whose duty closes, passes its `closes_by` or is handed to
-//! another holder; L1's rejections and a number never used twice; repeated answers that leave the
-//! record equal; a lowered bound's mark across a stretch with no entry; a changed limit that binds
+//! another holder, and one whose end is refused or read twice; L1's rejections and a number
+//! never used twice, also across two keys and behind the carried form; repeated answers that
+//! leave the
+//! record equal; an end of a laying that the record does not wait for; a retired lead until its
+//! retire laying ends; a lowered bound's mark across a stretch with no entry; a changed limit
+//! that binds
 //! the next ask and move; the one timer; the read-out of leads and what stands open against a
 //! text written by hand; and M1, the carried form read back equal with a move, a laying and the
 //! timer open.
@@ -919,19 +923,28 @@ fn served() -> (Record, Record) {
 }
 
 /// Group 4: a duty moved twice, each move under its own version. The ask comes where no lead has
-/// room, and names its laying and no timer for a span (point 22); the timer is due at the earliest
+/// room, names its laying and no timer for a span (point 22), and stands open: a task with no
+/// event asks for no second lead. The timer is due at the earliest
 /// `closes_by` (point 20). The move's end and its duty's tell, read in either order, leave one
 /// record: the end alone settles nothing and names the move no more, and the tell that reads the
 /// duty held at the target above the version settles it. When `a-1` closes, `ada` has room for
 /// `lin`'s duty, spare holds and has lasted, and `x-1` moves back under version 2; while its
 /// summary names `ada` and reads `moving` the move alone holds `lin`, and the tell that reads it
-/// held retires `lin`, whose retire laying's end takes it off the record. Rejects a move kept past
-/// its tell, an end that settles a move, a second move under the first move's version, and a
-/// retirement while a moved duty reads `moving`.
+/// held retires `lin`, whose retire laying's end, standing or spent, takes it off the record.
+/// Until that end the
+/// retired lead stands for nothing: a duty of `ada` above its bound goes to no lead and brings
+/// the ask of lead 2, whose answer under `lin`'s name counts for nothing, and `lin`, named by a
+/// duty, enters as a lead the factory named. Rejects a
+/// move kept past its tell, an end that settles a move, a second move under the first move's
+/// version, a retirement while a moved duty reads `moving`, an ask repeated while one is open,
+/// a retired lead given a duty or kept as the holder's entry, a retirement written at another
+/// moment than its task's, and a name on two numbered leads.
 #[test]
 fn a_duty_moved_twice_moves_under_each_version() {
     let (asked, served) = served();
     assert_eq!(record::open(&asked), [closing(), lay(1, false)]);
+    let idle = record::task(asked, vec![], at(2));
+    assert_eq!(record::open(&idle), [closing(), lay(1, false)]);
     assert_eq!(
         record::open(&served),
         [closing(), move_of("x-1", "ada", "lin", 1)]
@@ -942,6 +955,7 @@ fn a_duty_moved_twice_moves_under_each_version() {
     let ended = record::task(served, vec![moved("x-1", 1, Ended::Taken)], at(3));
     assert_eq!(record::open(&ended), [closing()]);
     assert_eq!(moves(&ended), [("x-1".to_owned(), "accepted".to_owned())]);
+    carried(&ended);
     let behind = record::task(ended, vec![tell(&x2)], at(4));
     assert_eq!(ahead, behind);
     assert_eq!(moves(&behind), []);
@@ -973,16 +987,41 @@ fn a_duty_moved_twice_moves_under_each_version() {
         leads(&held),
         states(&[("ada", "serving"), ("1", "retired")])
     );
-    let gone = record::task(held, vec![laid(1, true)], at(8));
+    carried(&held);
+    let retired = &read_out(&held)["leads"][1]["retired_at"];
+    assert_eq!(retired, "2027-01-01T00:00:07.000Z");
+    let waits = record::task(held.clone(), vec![tell(&free("z-1", 1, 1, "ada"))], at(8));
+    assert_eq!(
+        record::open(&waits),
+        [closing(), lay(1, true), lay(2, false)]
+    );
+    let under = record::transition(waits, &answer(2, "lin"), at(9));
+    let one_name = [(1, "lin", "counted"), (2, "lin", "refused")];
+    assert_eq!(answers(&under), verdicts(&one_name));
+    let named = told("l-1", 1, 1, Some("lin"), Some(WorkState::Active));
+    let named = record::task(held.clone(), vec![tell(&named)], at(8));
+    let entered = [("ada", "serving"), ("lin", "serving"), ("1", "retired")];
+    assert_eq!(leads(&named), states(&entered));
+    let gone = record::task(held.clone(), vec![laid(1, true)], at(8));
     assert_eq!(leads(&gone), states(&[("ada", "serving")]));
+    // A retire laying whose attempts are spent has ended too.
+    let spent = Event::Laid {
+        lead: 1,
+        retire: true,
+        ok: false,
+    };
+    assert_eq!(record::task(held, vec![spent], at(8)), gone);
 }
 
 /// Group 4: a move settles where its duty closes, where a task reaches the duty's `closes_by`,
 /// and where its duty's tell names another holder than the target above the version the move
-/// expects (point 13); an end that names no unsettled move leaves the record equal; an unknown end
+/// expects (point 13); an end that names no unsettled move leaves the record equal; a refused end
+/// names the move no more and keeps it unsettled, with its room, until its duty's tell, and a
+/// second end of a move whose end is read changes nothing; an unknown end
 /// names the move open again, unless a change takes the key's entry away in the same task, behind
 /// which no transfer of the key is named while the move stays unsettled (point 17). Rejects a move
-/// that outlives its duty or a handoff, an unknown end read as refused, and a move sent again
+/// that outlives its duty or a handoff, an unknown end read as refused, a refused end that gives
+/// the move's room up so that the duty is sent again, an end read twice, and a move sent again
 /// with no limits.
 #[test]
 fn a_move_settles_with_its_duty_and_an_unknown_end_names_it_again() {
@@ -1001,8 +1040,22 @@ fn a_move_settles_with_its_duty_and_an_unknown_end_names_it_again() {
     );
     let other = moved("x-1", 2, Ended::Taken);
     assert_eq!(record::transition(served.clone(), &other, at(3)), served);
+    let refused = record::task(served.clone(), vec![moved("x-1", 1, Ended::Refused)], at(3));
+    assert_eq!(record::open(&refused), [closing()]);
+    assert_eq!(moves(&refused), [("x-1".to_owned(), "refused".to_owned())]);
+    for again in [Ended::Taken, Ended::Unknown] {
+        let again = moved("x-1", 1, again);
+        assert_eq!(record::transition(refused.clone(), &again, at(4)), refused);
+    }
+    // The handoff that refused it, read behind the end, settles the move.
+    let handed = told("x-1", 2, 2, Some("bo"), Some(WorkState::Active));
+    assert_eq!(
+        moves(&record::task(refused, vec![tell(&handed)], at(4))),
+        []
+    );
 
     let unknown = record::task(served.clone(), vec![moved("x-1", 1, Ended::Unknown)], at(3));
+    carried(&unknown);
     assert_eq!(
         record::open(&unknown),
         [closing(), move_of("x-1", "ada", "lin", 1)]
@@ -1050,12 +1103,18 @@ fn two_asked() -> Record {
 /// Group 4, L1: an answer under a name another lead stands under, under a name no transfer's
 /// target takes, or of a number no lead holds counts for nothing, and two numbered leads answer
 /// under one name once. A repeat of a counted answer keeps it as the latest refused one, and a
-/// second repeat leaves the record as the first left it (G2). Behind a change that takes the
+/// second repeat, in a later task, leaves the record as the first left it (G2). Behind a change
+/// that takes the
 /// key's entry away from another directory, the asked lead that nothing names retires, its retire
-/// instruction under the directory of its ask (point 19); its laying's end takes it off the
-/// record, its answer then changes nothing, and the next ask takes the number 3. Rejects a number
-/// made from the leads on record, a retired lead served again by its repeated answer, a name on
-/// two leads, and a record that grows with repeated answers.
+/// instruction under the directory of its ask (point 19); its answer counts for nothing while its
+/// retire laying is owed; its laying's end takes it off the
+/// record, its answer then changes nothing, and the next ask takes the number 3, its files under
+/// the directory of the change that gave the entry back, also behind the
+/// carried form of the record that the highest-numbered lead has left (M1). Rejects a number
+/// made from the leads on record, on the record or read back from its carried form, a retired
+/// lead served again by its answer, a name on
+/// two leads, a record that grows or changes with repeated answers, and a ruling's retirements
+/// taken one a task.
 #[test]
 fn an_answer_counts_once_under_a_number_used_once() {
     let asked = two_asked();
@@ -1063,6 +1122,11 @@ fn an_answer_counts_once_under_a_number_used_once() {
         record::open(&asked),
         [closing(), lay(1, false), lay(2, false)]
     );
+    // A change that takes the key's entry away retires both asked leads, which nothing names, in
+    // its own task.
+    let none = record::task(asked.clone(), vec![change(&file(&[]), 1)], at(2));
+    let both = [("ada", "serving"), ("1", "retired"), ("2", "retired")];
+    assert_eq!(leads(&none), states(&both));
     let answered = |record: &Record, lead, name| {
         record::transition(record.clone(), &answer(lead, name), at(2))
     };
@@ -1084,7 +1148,8 @@ fn an_answer_counts_once_under_a_number_used_once() {
         (2, "lin", "refused"),
     ];
     assert_eq!(answers(&once), verdicts(&repeated));
-    assert_eq!(answered(&once, 1, "lin"), once);
+    let later = record::transition(once.clone(), &answer(1, "lin"), at(3));
+    assert_eq!(later, once);
 
     let events = vec![laid(1, false), laid(2, false), answer(1, "lin")];
     let served = record::task(asked, events, at(2));
@@ -1096,16 +1161,28 @@ fn an_answer_counts_once_under_a_number_used_once() {
         leads(&removed),
         states(&[leaving[0], leaving[1], ("2", "retired")])
     );
+    carried(&removed);
+    let by_state = serde_json::json!({"asked": 0, "serving": 1, "leaving": 1, "retired": 1});
+    assert_eq!(read_out(&removed)["actual"][0]["leads"], by_state);
+    let late = record::transition(removed.clone(), &answer(2, "noor"), at(4));
+    let late_refused = [(1, "lin", "counted"), (2, "noor", "refused")];
+    assert_eq!(answers(&late), verdicts(&late_refused));
     let gone = record::task(removed, vec![laid(2, true)], at(4));
     assert_eq!(leads(&gone), states(&leaving));
+    carried(&gone);
     assert_eq!(
         record::transition(gone.clone(), &answer(2, "noor"), at(5)),
         gone
     );
-    let back = change(&file(&[("reports", "board", 3, 1, 0)]), 2);
+    let back = change_at(
+        "/other/limits.json",
+        &file(&[("reports", "board", 3, 1, 0)]),
+        2,
+    );
     let back = record::task(gone, vec![back], at(5));
     let x = move_of("x-1", "ada", "lin", 1);
-    assert_eq!(record::open(&back), [closing(), lay(3, false), x]);
+    let third = lay_under("/other/leads", 3, false);
+    assert_eq!(record::open(&back), [closing(), third, x]);
 }
 
 /// The world of two leads that serve: [`two_asked`], lead 1 answering as `lin` and lead 2 as
@@ -1210,8 +1287,15 @@ fn the_one_timer_is_due_at_a_span_s_end_or_the_earliest_closes_by() {
     let span = Open::Timer { due: at(64) };
     assert_eq!(record::open(&spare), std::slice::from_ref(&span));
     let running = record::task(spare, vec![], at(30));
-    assert_eq!(record::open(&running), [span]);
-    let lasted = record::task(running, vec![], at(64));
+    assert_eq!(record::open(&running), std::slice::from_ref(&span));
+    // One second ahead of the span's end the lead still serves.
+    let ahead = record::task(running, vec![], at(63));
+    assert_eq!(record::open(&ahead), [span]);
+    assert_eq!(
+        leads(&ahead),
+        states(&[("ada", "serving"), ("1", "serving")])
+    );
+    let lasted = record::task(ahead, vec![], at(64));
     assert_eq!(record::open(&lasted), [closing()]);
     assert_eq!(
         leads(&lasted),
@@ -1356,8 +1440,11 @@ fn the_read_out_holds_the_leads_answers_and_what_stands_open() {
 
 /// Group 4, M1: the record with a move, a laying and the timer open encodes whole as one value
 /// and reads back equal, with the same open items and the same read-out; so do the record of
-/// [`served`], one whose spare span runs and one that keeps a lowered bound's mark. Rejects a
-/// carried form that drops a lead, a move, a kept evaluation, a spare moment, a mark or the limits.
+/// [`served`], one whose spare span runs and one that keeps a lowered bound's mark, and, in their
+/// own cases, a record whose move's end is read as taken or unknown, one that holds a retired
+/// lead and one that the highest-numbered lead has left. Rejects a
+/// carried form that drops a lead, a move, a move's end, a retirement, the counter of numbers, a
+/// kept evaluation, a spare moment, a mark or the limits.
 #[test]
 fn the_carried_form_reads_back_equal() {
     for record in [read_world(), served().1, two_serving()] {
@@ -1376,8 +1463,11 @@ fn carried(record: &Record) {
 
 /// Group 4: the same events of one task read in two orders leave one record. A tell hands `d-1`
 /// off `lin`, `lin`'s only duty, and another names `lin` holder of `d-3`: `lin` keeps the moment
-/// the record first read it, so `b-4`, which may move off `bo`, goes to the same lead. Rejects a
-/// lead the factory named taken off and entered again between two tells of one task.
+/// the record first read it, so `b-4`, which may move off `bo`, goes to the same lead, and the
+/// read-out lists the leads in joining order: `bo` and `lin`, first read at 1 second, by name,
+/// then `ada`, first read at 2. Rejects a
+/// lead the factory named taken off and entered again between two tells of one task, and leads
+/// listed by name ahead of the moment the record first read each.
 #[test]
 fn the_tells_of_one_task_name_one_record_in_either_order() {
     let active = Some(WorkState::Active);
@@ -1396,6 +1486,8 @@ fn the_tells_of_one_task_name_one_record_in_either_order() {
     );
     let other = record::task(base, vec![named, handed, b4], at(3));
     assert_eq!(one, other);
+    let joined = [("bo", "serving"), ("lin", "serving"), ("ada", "serving")];
+    assert_eq!(leads(&one), states(&joined));
     assert_eq!(moves(&one), [("b-4".to_owned(), "open".to_owned())]);
     assert_eq!(
         record::open(&one),
@@ -1478,11 +1570,71 @@ fn a_lead_the_factory_named_stands_while_a_move_names_it() {
     assert_eq!(record::open(&after), both);
 }
 
+/// Group 4, point 28: toward a lowered `leads_at_most` a lead the factory named counts only
+/// where it holds an open duty that no unsettled move takes off it. `bo` holds `b-1` and takes
+/// `z-1` off `ada`; when `b-1` closes, `bo` stands by the move toward it alone, and a change
+/// that lowers the bound from 3 to 2 marks no lead: `ada` and lead 1 count, and lead 1 serves
+/// on. Rejects a lead that stands by a move alone counted toward the bound, under which the
+/// asked lead leaves with no span.
+#[test]
+fn a_lead_that_stands_by_a_move_alone_counts_nothing_toward_a_lowered_bound() {
+    let limits = |leads| file(&[("reports", "board", leads, 2, 600)]);
+    let active = Some(WorkState::Active);
+    let mut events = vec![change(&limits(3), 0), tell(&free("x-1", 1, 1, "ada"))];
+    events.extend(["a-1", "a-2"].map(|a| tell(&told(a, 1, 1, Some("ada"), active))));
+    let asked = record::task(Record::default(), events, at(1));
+    let served = record::task(asked, vec![laid(1, false), answer(1, "lin")], at(2));
+    let events = vec![
+        tell(&told("x-1", 2, 2, Some("lin"), active)),
+        tell(&told("b-1", 1, 1, Some("bo"), active)),
+    ];
+    let three = record::task(served, events, at(3));
+    let toward = record::task(three, vec![tell(&free("z-1", 1, 1, "ada"))], at(4));
+    assert_eq!(
+        record::open(&toward),
+        [closing(), move_of("z-1", "ada", "bo", 1)]
+    );
+    let closed = told("b-1", 1, 2, Some("bo"), None);
+    let lowered = record::task(toward, vec![tell(&closed), change(&limits(2), 1)], at(5));
+    let all = [("ada", "serving"), ("bo", "serving"), ("1", "serving")];
+    assert_eq!(leads(&lowered), states(&all));
+}
+
+/// Group 4, point 23: as a move's target a lead's room still counts a duty that an unsettled
+/// move takes off it, and the ask credits that place. `x-1` moves off `ada` to lead 1, `noor`,
+/// and `a-1` closes, so `ada` counts one duty and still holds two; of `lin`'s two duties above
+/// its bound, `l-3` goes to `noor`'s one place and `l-4` waits, with no transfer to `ada` and no
+/// ask inside the bound of 4. Rejects a duty sent into a place that a move has not yet freed,
+/// and an ask for a lead beside that place.
+#[test]
+fn a_place_that_a_move_frees_takes_no_duty_until_the_move_settles() {
+    let limits = file(&[("reports", "board", 4, 2, 600)]);
+    let active = Some(WorkState::Active);
+    let held = |request: &str, holder| tell(&told(request, 1, 1, Some(holder), active));
+    let mut events = vec![change(&limits, 0), tell(&free("x-1", 1, 1, "ada"))];
+    events.extend(["a-1", "a-2"].map(|a| held(a, "ada")));
+    events.extend(["l-1", "l-2"].map(|l| held(l, "lin")));
+    let asked = record::task(Record::default(), events, at(1));
+    let served = record::task(asked, vec![laid(1, false), answer(1, "noor")], at(2));
+    let off = move_of("x-1", "ada", "noor", 1);
+    assert_eq!(record::open(&served), [closing(), off.clone()]);
+    let events = vec![
+        tell(&told("a-1", 1, 2, Some("ada"), None)),
+        tell(&free("l-3", 1, 1, "lin")),
+        tell(&free("l-4", 1, 1, "lin")),
+    ];
+    let waits = record::task(served, events, at(3));
+    let placed = move_of("l-3", "lin", "noor", 1);
+    assert_eq!(record::open(&waits), [closing(), off, placed]);
+    assert_eq!(read_out(&waits)["actual"][0]["waiting"], 1);
+}
+
 /// Group 4, point 8: a lead asked for one key answers under a name on no lead; then a duty of
 /// another key names that name as its holder. Behind its own key's last duty the lead leaves but
-/// does not retire while the other key's duty names it; and an answer under a name that a lead of
-/// the other key stands under counts for nothing. Rejects the other keys' names left out of the
-/// gate, and an answer's name judged against its own key alone.
+/// does not retire while the other key's duty names it, nor while an unsettled move of the other
+/// key alone names it; and an answer under a name that a lead of
+/// the other key stands under counts for nothing. Rejects the other keys' names, their duties'
+/// or their moves', left out of the gate, and an answer's name judged against its own key alone.
 #[test]
 fn a_lead_retires_by_the_names_of_every_key() {
     let (_, served) = served();
@@ -1491,12 +1643,43 @@ fn a_lead_retires_by_the_names_of_every_key() {
         responsibility: "ledger".to_owned(),
         ..told("g-1", 1, 1, Some("lin"), Some(WorkState::Active))
     };
-    let named = record::task(served, vec![tell(&x), tell(&other)], at(3));
+    let named = record::task(served.clone(), vec![tell(&x), tell(&other)], at(3));
     let closed = told("x-1", 2, 3, Some("lin"), None);
     let left = record::task(named, vec![tell(&closed)], at(4));
     let leaving = states(&[("ada", "serving"), ("1", "leaving"), ("lin", "serving")]);
     assert_eq!(leads(&left), leaving);
     assert_eq!(record::open(&left), [closing()]);
+
+    // `ledger` gains limits; `noor`'s third duty there moves toward `lin`, which holds `g-1`.
+    // When `g-1` and `x-1` close, the move alone names `lin`.
+    let two = file(&[
+        ("reports", "board", 3, 2, 0),
+        ("reports", "ledger", 3, 2, 0),
+    ]);
+    let ledger = |summary: Summary| Summary {
+        responsibility: "ledger".to_owned(),
+        ..summary
+    };
+    let active = Some(WorkState::Active);
+    let mut events = vec![change(&two, 1), tell(&x), tell(&other)];
+    events.extend(["n-1", "n-2"].map(|n| tell(&ledger(told(n, 1, 1, Some("noor"), active)))));
+    events.push(tell(&ledger(free("n-3", 1, 1, "noor"))));
+    let moving = record::task(served, events, at(3));
+    let toward = move_of("n-3", "noor", "lin", 1);
+    assert_eq!(record::open(&moving), [closing(), toward.clone()]);
+    let closes = vec![
+        tell(&closed),
+        tell(&ledger(told("g-1", 1, 2, Some("lin"), None))),
+    ];
+    let left = record::task(moving, closes, at(4));
+    let held = [
+        ("ada", "serving"),
+        ("1", "leaving"),
+        ("lin", "serving"),
+        ("noor", "serving"),
+    ];
+    assert_eq!(leads(&left), states(&held));
+    assert_eq!(record::open(&left), [closing(), toward]);
 
     let asked = two_asked();
     let noor = Summary {
@@ -1508,9 +1691,36 @@ fn a_lead_retires_by_the_names_of_every_key() {
     assert_eq!(answers(&refused), verdicts(&[(1, "noor", "refused")]));
 }
 
+/// Group 4, point 18 and G2: a key that lost its entry, its last open duty and its leads leaves
+/// nothing on the record. A record that held `board` under limits with a duty of `ada`, and then
+/// read a change without the key and the duty's close, equals one whose limits never named the
+/// key and that read no duty. Rejects a kept `leads_at_most` that outlives the key's last duty
+/// and lead, and a kept evaluation of a key that is evaluated no more.
+#[test]
+fn a_key_that_lost_its_entry_its_duties_and_its_leads_leaves_nothing() {
+    let ledger = ("reports", "ledger", 2, 1, 0);
+    let (both, one) = (
+        file(&[("reports", "board", 3, 2, 0), ledger]),
+        file(&[ledger]),
+    );
+    let bare = record::task(Record::default(), vec![change(&one, 0)], at(1));
+    let bare = record::task(bare, vec![change(&one, 1)], at(3));
+    let open = told("a-1", 1, 1, Some("ada"), Some(WorkState::Active));
+    let closed = told("a-1", 1, 2, Some("ada"), None);
+    let full = record::task(
+        Record::default(),
+        vec![change(&both, 0), tell(&open)],
+        at(1),
+    );
+    let full = record::task(full, vec![change(&one, 1), tell(&closed)], at(3));
+    assert_eq!(full, bare);
+}
+
 /// Group 4, D6: an ask whose laying's attempts are spent stays `asked` and counts in the budget:
-/// its laying is named no more, no instruction of it stands, and no further lead is asked for.
-/// Rejects a spent ask dropped, laid again or asked for again.
+/// its laying is named no more, no instruction of it stands, and no further lead is asked for
+/// where a third duty waits and the two asked leads' room is one short of it, the three leads
+/// standing at `leads_at_most`. Rejects a spent ask dropped, laid again or asked for again, and a
+/// budget over the serving leads alone.
 #[test]
 fn a_spent_ask_stays_asked() {
     let spent = Event::Laid {
@@ -1519,9 +1729,101 @@ fn a_spent_ask_stays_asked() {
         ok: false,
     };
     let record = record::task(two_asked(), vec![spent], at(2));
-    let record = record::task(record, vec![], at(3));
+    let record = record::task(record, vec![tell(&free("z-1", 1, 1, "ada"))], at(3));
     assert_eq!(record::open(&record), [closing(), lay(2, false)]);
     let asked = states(&[("ada", "serving"), ("1", "asked"), ("2", "asked")]);
     assert_eq!(leads(&record), asked);
     assert!(read_out(&record)["instructions"].is_null());
+}
+
+/// Group 4: an end of a laying that the record does not wait for changes nothing and fails no
+/// task: of a number no lead holds, of the retire instruction of a lead that is not retired, and
+/// a second end of an ask's laying that stands. Rejects a lead taken off the record ahead of its
+/// retirement, a standing ask turned spent or laid at another moment, and a task that fails.
+#[test]
+fn an_end_of_a_laying_that_the_record_does_not_wait_for_changes_nothing() {
+    let asked = two_asked();
+    for end in [laid(3, false), laid(3, true), laid(1, true)] {
+        assert_eq!(record::transition(asked.clone(), &end, at(2)), asked);
+    }
+    let stands = record::transition(asked, &laid(1, false), at(2));
+    let spent = Event::Laid {
+        lead: 1,
+        retire: false,
+        ok: false,
+    };
+    for end in [laid(1, false), spent] {
+        assert_eq!(record::transition(stands.clone(), &end, at(3)), stands);
+    }
+}
+
+/// Each asked lead of the read-out: its key's responsibility and its number.
+fn numbers(record: &Record) -> Vec<(String, u64)> {
+    let read = read_out(record);
+    let leads = read["leads"].as_array().cloned().unwrap_or_default();
+    let numbered = |l: &serde_json::Value| {
+        let responsibility = l["responsibility"].as_str()?.to_owned();
+        Some((responsibility, l["number"].as_u64()?))
+    };
+    leads.iter().filter_map(numbered).collect()
+}
+
+/// Group 4, L1: one counter numbers the asked leads of every key. `board` and `ledger` each ask
+/// for a lead in one task, which take 1 and 2, one each, and `board` asks for another in the
+/// next, which takes 3.
+/// Rejects a counter kept by key, under which two keys' leads take one number and an answer or
+/// a laying's end names two leads.
+#[test]
+fn the_leads_of_two_keys_take_their_numbers_from_one_counter() {
+    let limits = file(&[
+        ("reports", "board", 3, 1, 0),
+        ("reports", "ledger", 3, 1, 0),
+    ]);
+    let ledger = |summary: Summary| Summary {
+        responsibility: "ledger".to_owned(),
+        ..summary
+    };
+    let active = Some(WorkState::Active);
+    let events = vec![
+        change(&limits, 0),
+        tell(&told("a-1", 1, 1, Some("ada"), active)),
+        tell(&free("x-1", 1, 1, "ada")),
+        tell(&ledger(told("n-1", 1, 1, Some("noor"), active))),
+        tell(&ledger(free("y-1", 1, 1, "noor"))),
+    ];
+    let asked = record::task(Record::default(), events, at(1));
+    let mut two: Vec<u64> = numbers(&asked).into_iter().map(|(_, n)| n).collect();
+    two.sort_unstable();
+    assert_eq!(two, [1, 2]);
+    let more = record::task(asked, vec![tell(&free("z-1", 1, 1, "ada"))], at(2));
+    let three = numbers(&more);
+    assert_eq!(three.len(), 3, "{three:?}");
+    assert!(three.contains(&("board".to_owned(), 3)), "{three:?}");
+    assert_eq!(numbers(&more), three);
+}
+
+/// Group 4, D6: a lead the factory named stands by the open duties of its own key. When `lin`'s
+/// one duty of `board` closes, `lin` leaves that key, though a duty of `ledger` still names it:
+/// the read-out holds the one lead and the one key. Rejects a lead kept in a key by another key's
+/// duty, a count of leads that no duty's record holds.
+#[test]
+fn a_lead_the_factory_named_leaves_its_key_with_its_last_duty_there() {
+    let active = Some(WorkState::Active);
+    let ledger = Summary {
+        responsibility: "ledger".to_owned(),
+        ..told("g-1", 1, 1, Some("lin"), active)
+    };
+    let events = vec![tell(&told("l-1", 1, 1, Some("lin"), active)), tell(&ledger)];
+    let both = record::task(Record::default(), events, at(1));
+    let closed = told("l-1", 1, 2, Some("lin"), None);
+    let left = record::task(both, vec![tell(&closed)], at(2));
+    let read = read_out(&left);
+    let keys = |field: &str| -> Vec<String> {
+        let entries = read[field].as_array().cloned().unwrap_or_default();
+        let responsibility =
+            |e: &serde_json::Value| e["responsibility"].as_str().map(str::to_owned);
+        entries.iter().filter_map(responsibility).collect()
+    };
+    assert_eq!(keys("leads"), ["ledger"]);
+    assert_eq!(keys("actual"), ["ledger"]);
 }
