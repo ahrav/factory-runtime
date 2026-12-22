@@ -110,7 +110,9 @@ in UTC with the committer:
 
 A record counts as made at the pinned commit where its commit is that one, or where it is an
 ancestor of it and the two trees differ by files under `release/evidence/v<version>/` alone, as
-step 6 of "The cut" lays the records of a release after v0.1.0.
+step 6 of "The cut" lays the records of a release after v0.1.0. A record of v0.1.0 made at a later
+commit of `main` reads `mismatched`, and its own words say at which commit it was made; a release
+cut by step 6 has each of its records at its commit in this sense.
 
 The check grants no use and changes nothing, and nothing that builds the runtime runs it or reads
 the table. `cargo test --locked --test status_check` holds its status and its last line for each
