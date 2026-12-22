@@ -1,0 +1,164 @@
+//! A cancel request on the stack (issue 185): a client of the server asks the engine to cancel an
+//! update, which the runtime takes as the request's deadline. Each case ends with one result
+//! file, a completed workflow and no activity cancelled; the results come from the request's
+//! deadline as D5, D6 and E2 have it, and the activities from the workflow's history.
+
+use super::*;
+use serde_json::{json, Value};
+use temporalio_client::WorkflowCancelOptions;
+
+/// A made applier: at an application it says that it runs and waits for the case's word, at most
+/// 60 seconds, ahead of the shipped applier; an install runs the shipped one at once.
+const HELD_APPLIER: &str = "#!/bin/sh
+if grep -q '^- change: ' \"$1\"; then
+    : >applying
+    n=0
+    while [ ! -e released ] && [ $n -lt 60 ]; do sleep 1; n=$((n + 1)); done
+fi
+exec sh apply.sh \"$@\"
+";
+
+impl Case {
+    async fn cancel(&self, id: &str) {
+        self.client
+            .get_workflow_handle::<DashboardUpdate>(id)
+            .cancel(WorkflowCancelOptions::default())
+            .await
+            .expect("the server takes the cancel request");
+    }
+
+    /// Waits for the end of `request` of the update `id`, which a cancel request ended, and holds
+    /// what each such end has: status 1, a completed workflow whose history holds one cancel
+    /// request, and of the activities the ones of `run` in their order, each ended with none
+    /// cancelled. Returns the result file's text and its object.
+    async fn ended_by_cancel(
+        &self,
+        id: &str,
+        mut request: Process,
+        run: &[&str],
+        until: Instant,
+    ) -> (String, Value) {
+        assert_eq!(request.wait(until).await.code(), Some(1));
+        assert_eq!(self.status(id).await, WorkflowExecutionStatus::Completed);
+        let history = self.history(id).await;
+        let count = |kind| history.iter().filter(|e| e.event_type() == kind).count();
+        assert_eq!(count(EventType::WorkflowExecutionCancelRequested), 1);
+        assert_eq!(count(EventType::ActivityTaskCancelRequested), 0);
+        assert_eq!(count(EventType::ActivityTaskCanceled), 0);
+        let scheduled: Vec<&str> = (history.iter())
+            .filter_map(|event| match &event.attributes {
+                Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled)) => scheduled
+                    .activity_type
+                    .as_ref()
+                    .map(|kind| kind.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(scheduled, run);
+        let text = fs::read_to_string(self.path("result.json")).expect("read the result");
+        let result = serde_json::from_str(&text).expect("the result is JSON");
+        (text, result)
+    }
+}
+
+/// The names of the activities, as the worker registers them.
+fn named(names: &[&str]) -> Vec<&'static str> {
+    (names.iter())
+        .map(|name| match *name {
+            "assign" => ActivityDefinition::name(&Activities::assign),
+            "install" => ActivityDefinition::name(&Activities::install),
+            "apply" => ActivityDefinition::name(&Activities::apply),
+            "verify" => ActivityDefinition::name(&Activities::verify),
+            _ => ActivityDefinition::name(&Activities::reply),
+        })
+        .collect()
+}
+
+/// The result of the update `id` that failed at its assignment.
+fn failed_assignment(id: &str) -> Value {
+    json!({
+        "version": 0, "id": id, "outcome": "failed", "failed_stage": "assignment",
+        "live_adoption": "pending",
+    })
+}
+
+/// A cancel request over an open assignment, its instruction laid: the reply alone follows, and
+/// the result reads `failed` at `assignment`; the target stands. Rejects a reply that takes the
+/// workflow's cancellation, which leaves no result file (issue 90, #49's C27), and a cancel
+/// request that waits for the next event of the update.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_cancel_request_over_an_open_assignment_ends_with_a_failed_result() {
+    let id = "cancel-assigned";
+    let case = Case::new(Some(&request(id, 60, 120)), None).await;
+    let (_, deadline) = case.deadlines();
+    let (request, started, _) = case.request();
+    let until = started + deadline;
+    case.instruction(id, "ada", until).await;
+    case.cancel(id).await;
+    let run = named(&["assign", "reply"]);
+    let (_, result) = case.ended_by_cancel(id, request, &run, until).await;
+    assert_eq!(result, failed_assignment(id));
+    assert!(started.elapsed() < deadline / 2, "it waited for a deadline");
+    assert_eq!(case.dashboard(), DASHBOARD);
+}
+
+/// A cancel request over a running application: the close installs the next version, reads the
+/// target and replies, and the result names `application` with the change absent and the close's
+/// evidence. The application, held until the reply has ended, is then refused at the target.
+/// Rejects a close whose install, read or reply takes the workflow's cancellation (issue 90,
+/// #67's C70), and a reply with no fence ahead of it.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_cancel_request_over_an_open_application_closes_and_states_the_effect() {
+    let id = "cancel-applying";
+    let case = Case::new(Some(&request(id, 60, 120)), Some(HELD_APPLIER)).await;
+    let (_, deadline) = case.deadlines();
+    let (request, started, _) = case.request();
+    let until = started + deadline;
+    case.instruction(id, "ada", until).await;
+    assert!(case.answer(id, "ada", until).await.success());
+    case.wait_for("applying", until).await;
+    case.cancel(id).await;
+    let run = named(&["assign", "apply", "install", "verify", "reply"]);
+    let (text, result) = case.ended_by_cancel(id, request, &run, until).await;
+    let evidence = case.path(&format!("runs/{id}/verify/attempt-1/evidence.md"));
+    let expected = json!({
+        "version": 0, "id": id, "outcome": "failed", "failed_stage": "application",
+        "answered_by": "ada", "effect": "absent", "evidence": evidence,
+        "live_adoption": "pending",
+    });
+    assert_eq!(result, expected);
+    case.dir.write("released", "");
+    let late = format!("runs/{id}/apply/attempt-1/evidence.md");
+    case.wait_for(&late, until).await;
+    let late = fs::read_to_string(case.path(&late)).expect("read the late evidence");
+    assert!(late.contains("- stored: 2\n"), "{late}");
+    assert_eq!(case.dashboard(), DASHBOARD);
+    let behind = fs::read_to_string(case.path("result.json")).expect("read the result");
+    assert_eq!(behind, text);
+}
+
+/// A cancel request that waits with the start: the worker's first task finds it ahead of anything
+/// it starts, so the reply alone is scheduled and no instruction is laid. Rejects a first task
+/// that starts what the acceptance names and then reads the request (issue 41, C35).
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_cancel_request_ahead_of_the_first_task_leaves_the_reply_alone() {
+    let id = "cancel-first";
+    let mut case = Case::without_worker(Some(&request(id, 60, 120)), None).await;
+    let (_, deadline) = case.deadlines();
+    let (request, started, _) = case.request();
+    let until = started + deadline;
+    case.accepted(id, until).await;
+    case.cancel(id).await;
+    case.start_worker();
+    let run = named(&["reply"]);
+    let (_, result) = case.ended_by_cancel(id, request, &run, until).await;
+    assert_eq!(result, failed_assignment(id));
+    assert!(
+        !case.path("assignments").exists(),
+        "an instruction was laid"
+    );
+    assert_eq!(case.dashboard(), DASHBOARD);
+}

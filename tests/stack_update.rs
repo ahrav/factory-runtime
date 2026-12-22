@@ -36,6 +36,8 @@ mod support;
 mod address;
 #[path = "stack/allocation.rs"]
 mod allocation;
+#[path = "stack/cancel.rs"]
+mod cancel;
 #[path = "stack/driver.rs"]
 mod driver;
 #[path = "stack/effect.rs"]

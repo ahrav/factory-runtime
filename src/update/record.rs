@@ -11,8 +11,10 @@
 //! acceptance, and a holder; a transfer that expects the present version raises it by one and
 //! names the holder, and the duty's deadline hands the duty to the successor by the same step,
 //! once. A task reads in this order: the request's deadline and a handoff that is due, both by
-//! the task's time, then the task's answers, its transfers, and last the ends of what the
-//! record keeps open; an end of an action the record no longer names counts for nothing. An
+//! the task's time, then the task's answers, its transfers, a cancel request, and last the ends of
+//! what the record keeps open; an end of an action the record no longer names counts for nothing.
+//! A cancel request is taken as the request's deadline: it fails the stage that is open, as that
+//! deadline does, and changes nothing else. An
 //! answer counts where the assignment is open, it is in the holder's name, and it names the
 //! present version, or names none while that version is the first its name holds; any other
 //! answer changes nothing beyond its own entry.
@@ -214,6 +216,8 @@ pub enum Event {
     /// The resolution of the request's address ended: the holding it found, or none where it
     /// failed for good: the file names none, or the reader refused the request.
     Resolved(Option<Holding>),
+    /// A cancel request reached the update: the open stage fails as at the request's deadline.
+    Cancelled,
 }
 
 impl Event {
@@ -239,16 +243,18 @@ impl Event {
     /// The place of an event among the events of one workflow task, which [`task`] applies in
     /// this order: the end of a laying that stands, ahead of the deadlines that the task's time
     /// reaches, so the record lists that instruction and the control is unchanged; then behind
-    /// those deadlines the answers, the transfers, each in the order of its arrival, and the other
-    /// ends of what the record keeps open. The workflow judges each answer and transfer in its
-    /// handler, in the order the engine hands them over, and the ends behind them, which is this
-    /// order where the engine hands a task's answers over ahead of its transfers.
+    /// those deadlines the answers, the transfers, each in the order of its arrival, a cancel
+    /// request, and the other ends of what the record keeps open. The workflow judges each answer
+    /// and transfer in its handler, in the order the engine hands them over, and a cancel request
+    /// and the ends behind them, which is this order where the engine hands a task's answers over
+    /// ahead of its transfers.
     fn place(&self) -> u8 {
         match self {
             Event::Laid { ok: true, .. } => 0,
             Event::Answer { .. } => 1,
             Event::Transfer { .. } => 2,
-            _ => 3,
+            Event::Cancelled => 3,
+            _ => 4,
         }
     }
 }
@@ -1904,7 +1910,8 @@ impl Record {
     }
 
     /// Ends the duty at `at` with a failure of the open stage, the application where one
-    /// started under an open assignment. A failed assignment is the result at once. Else, where
+    /// started under an open assignment, and the assignment where an answer that counted in this
+    /// task made an application due that has not started. A failed assignment is the result at once. Else, where
     /// an application ended `unknown` with no fence above it, where an action is open, or where
     /// an install, an application or a read ended `unknown` with no read behind it that stated
     /// the change present or absent, the duty closes: the next version with no holder takes its
@@ -1916,6 +1923,7 @@ impl Record {
         self.unname(at);
         let stage = match &self.opened {
             Some(Opened::Assignment { .. }) if self.latest_apply().is_some() => Stage::Application,
+            Some(Opened::Application) if self.latest_apply().is_none() => Stage::Assignment,
             Some(opened) if self.running() => opened.stage(),
             _ => return,
         };
@@ -2146,7 +2154,8 @@ struct Opening {
 
 /// The record behind `event`, which reached it in a task at the workflow's time `at`, read behind
 /// the deadlines that `at` reaches; the end of a laying that stands is read ahead of them, which
-/// lists its instruction and changes no control. An answer is kept with its verdict; a refused
+/// lists its instruction and changes no control, and so is a cancel request, which ends the duty
+/// as the request's deadline does, ahead of a handoff that is due. An answer is kept with its verdict; a refused
 /// one changes nothing else. A transfer that [`Record::refusal`] takes raises the version for its
 /// holder, and a refused one changes nothing. The resolution's return takes its holding under
 /// the first version, or fails the assignment where it found none. Any other event the record
@@ -2154,7 +2163,7 @@ struct Opening {
 /// one to lay, or one laid while the duty moves, the end of an entry that is not open, a timer,
 /// a second reply's end.
 pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
-    if !matches!(event, Event::Laid { ok: true, .. }) {
+    if !matches!(event, Event::Laid { ok: true, .. } | Event::Cancelled) {
         record.reckon(at);
     }
     let opened = record.opened.clone();
@@ -2198,6 +2207,7 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
         (_, Event::Installed { number, ended }) => record.installed(*number, ended, at),
         (_, Event::Applied { number, ended }) => record.applied(*number, ended, at),
         (_, Event::Verified { number, ended }) => record.verified(*number, ended, at),
+        (_, Event::Cancelled) => record.fail(at),
         (None, Event::Replied { ok }) if record.result.is_some() && record.replied.is_none() => {
             record.replied = Some(*ok);
         }
