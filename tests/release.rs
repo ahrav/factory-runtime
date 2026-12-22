@@ -7,6 +7,9 @@
 //! `docs/RELEASING.md` states them; the test reads the tree's own files alone and follows no
 //! path out of the tree.
 
+mod common;
+
+use common::TempDir;
 use serde_json::{Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1120,21 +1123,21 @@ fn the_status_table_states_releases_whose_notes_stand() {
 }
 
 /// Rows inside the rules pass, and one planted row, listing or link against each rule reads its
-/// fault, on a tree in the test's own scratch directory that holds the notes of 0.1.0 alone and a
-/// link in the place of the notes of 0.3.0.
+/// fault, on a scratch tree that holds the notes of 0.1.0 alone and a link in the place of the
+/// notes of 0.3.0.
 #[test]
 fn a_status_table_reads_each_fault_of_a_row() {
     use std::os::unix::fs::symlink;
-    let tree = Path::new(env!("CARGO_TARGET_TMPDIR")).join("release-status");
+    let scratch = TempDir::new();
+    let tree = scratch.path();
     let notes = tree.join(NOTES);
-    let _ = fs::remove_dir_all(&tree);
     fs::create_dir_all(&notes).expect("the scratch directory is made");
-    assert_eq!(status_faults(&tree), Vec::<String>::new(), "no table");
+    assert_eq!(status_faults(tree), Vec::<String>::new(), "no table");
     fs::write(notes.join("v0.1.0.md"), "").expect("the notes are written");
     symlink("v0.1.0.md", notes.join("v0.3.0.md")).expect("the link is made");
     let text = |text: &str| {
         fs::write(tree.join(STATUS), text).expect("the table is written");
-        status_faults(&tree)
+        status_faults(tree)
     };
     let faults = |rows: &[&[&str]]| {
         let lines: Vec<String> = rows.iter().map(|cells| cells.join("\t")).collect();
@@ -1209,7 +1212,7 @@ fn a_status_table_reads_each_fault_of_a_row() {
     assert_eq!(faults(&[&current]), Vec::<String>::new());
     let elsewhere = tree.join("elsewhere");
     fs::rename(&notes, &elsewhere).expect("the notes move");
-    let found = status_faults(&tree);
+    let found = status_faults(tree);
     let unlisted = "release/notes does not list: ";
     assert!(
         found.len() == 1 && found[0].starts_with(unlisted),
@@ -1217,9 +1220,8 @@ fn a_status_table_reads_each_fault_of_a_row() {
     );
     symlink("../elsewhere", &notes).expect("the link is made");
     let due = |at: &str| [format!("{at} is reached through a link")];
-    assert_eq!(status_faults(&tree), due("release/notes"));
+    assert_eq!(status_faults(tree), due("release/notes"));
     fs::rename(tree.join(STATUS), elsewhere.join("status.tsv")).expect("the table moves");
     symlink("../elsewhere/status.tsv", tree.join(STATUS)).expect("the link is made");
-    assert_eq!(status_faults(&tree), due("release/status.tsv"));
-    fs::remove_dir_all(&tree).expect("the scratch directory is removed");
+    assert_eq!(status_faults(tree), due("release/status.tsv"));
 }
