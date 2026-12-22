@@ -290,14 +290,15 @@ fn evidence(tree: &Path) -> Result<Vec<(String, bool)>, String> {
 }
 
 /// The entries of the directory `at`, each by its name and whether it is a directory, in order;
-/// the fault, which names `at`, where the listing or an entry does not read. A link is not
-/// followed.
+/// the fault, which names `at`, where the listing or an entry does not read or a name is no UTF-8.
+/// A link is not followed.
 fn listing(tree: &Path, at: &str) -> Result<Vec<(String, bool)>, String> {
     let fault = |error: std::io::Error| format!("{at} does not list: {error}");
     let mut entries = Vec::new();
     for entry in fs::read_dir(tree.join(at)).map_err(fault)? {
         let entry = entry.map_err(fault)?;
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let name = (entry.file_name().into_string())
+            .map_err(|name| format!("{at} holds {name:?}, a name that is no UTF-8"))?;
         entries.push((name, entry.file_type().map_err(fault)?.is_dir()));
     }
     entries.sort();
@@ -929,5 +930,29 @@ fn a_directory_of_records_reads_each_fault_of_a_row() {
     assert_eq!(faults(&[&checks], "checks.md", ""), [gone]);
     let extra = "release/evidence/v0.1.0/notes.md: no row of records.tsv names it";
     assert_eq!(faults(&[&checks], "", "notes.md"), [extra]);
+    fs::remove_dir_all(&tree).expect("the scratch directory is removed");
+}
+
+/// A name that is no UTF-8, in `release/evidence` or in a version's directory, is a fault that
+/// names its directory; where the file system refuses such a name, the case shows nothing.
+#[test]
+fn a_name_that_is_no_utf_8_is_a_fault_of_its_directory() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let tree = Path::new(env!("CARGO_TARGET_TMPDIR")).join("release-names");
+    let at = tree.join(EVIDENCE).join("v0.1.0");
+    let _ = fs::remove_dir_all(&tree);
+    fs::create_dir_all(&at).expect("the scratch directory is made");
+    fs::write(at.join(TABLE), format!("{COLUMNS}\n")).expect("the table is written");
+    let dir = tree.join(EVIDENCE).join(OsStr::from_bytes(b"v0.2.\xff"));
+    if fs::create_dir(&dir).is_ok() {
+        let due = r#"release/evidence holds "v0.2.\xFF", a name that is no UTF-8"#;
+        assert_eq!(evidence_faults(&tree), [due]);
+        fs::remove_dir(&dir).expect("the directory is removed");
+    }
+    if fs::write(at.join(OsStr::from_bytes(b"\xff.md")), "").is_ok() {
+        let due = r#"release/evidence/v0.1.0 holds "\xFF.md", a name that is no UTF-8"#;
+        assert_eq!(evidence_faults(&tree), [due]);
+    }
     fs::remove_dir_all(&tree).expect("the scratch directory is removed");
 }
