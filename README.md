@@ -468,7 +468,8 @@ name, is tried until its holder's deadline and no further. A reply's system erro
 not cure keeps the update open until it is ended from outside. While a result waits for its
 disk the duty is outside a safe pause. An update that v0.1.0 resolved from a holders file to a
 name of over 200 bytes does not replay on this build: the record holds a resolved pair to the
-holders' rules, and fails the assignment where v0.1.0 laid an instruction, so a worker of v0.1.0
+holders' rules, and fails the assignment where v0.1.0 laid an instruction or installed the
+successor's version, so a worker of v0.1.0
 carries that update on; this build's
 worker refuses such a holders file at its start. An update that v0.1.0 moved by a transfer over
 an open application or an open verification, its install returned, does not replay on this build:
@@ -924,7 +925,8 @@ but `open` the order of its table in part 11:
   result's file.
 - `instructions`: each laying that ended, and a resolution that found no holder: to whom, its
   version, its file, when it ended, `laid` or `failed`, and a failed one's `reason`, the last
-  error cut to 1,024 bytes, a working value; a resolution's entry names no holder and no file.
+  error cut to 1,024 bytes, a working value, or the refusal of the pair that a resolution
+  returned; a resolution's entry names no holder and no file.
   Two entries of one name share its one file, which holds at least the name's last `laid`
   version. A `failed` entry says that the record saw no file laid by the task that listed it;
   such a laying, left to run, can still write its file. A laying that ends behind the task
@@ -935,8 +937,8 @@ but `open` the order of its table in part 11:
   that bounds the laying's tries, it lists the laying as `failed`, as it does a laying whose
   tries the engine ended ahead of that task, with the last try's error. The record tells
   a task by its time, so it reads two tasks at one moment as one (part 11 of the contract).
-- `answers`: each answer the update read: the name and the version it named where it named
-  them, when, and `counted`, or `refused` with the reason.
+- `answers`: each answer the update read: the name and the version it named where the answer is in
+  a name and named one, when, and `counted`, or `refused` with the reason.
 - `actions`: each install, application and read of the verifier the workflow starts, each one
   attempt: its number, `install`, `apply` or `verify`, its holder and version, its start and
   end, `open`, `completed`, `failed`, `refused`, or `unknown` with the `reason` no report of its
@@ -1113,6 +1115,7 @@ states no value.
   the time between two of one kind, and the seconds and the spacing of the tries of a laying, a
   reply and a resolution, which have no count: part 5, "The time and the attempts".
 - The bound of the close's install and read: part 5, "The close".
+- The bytes of a holders file: "The address and the holders file" above.
 - How many activities a worker runs at once: part 5, "How many at once".
 - How many runs a worker serves at once: "The worker and its stop" above.
 - The seconds of one dial of the server: part 6, "The two environment variables".

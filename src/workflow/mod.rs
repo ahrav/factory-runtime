@@ -213,7 +213,8 @@ pub fn capped(text: String) -> Result<String, String> {
 /// One dashboard update. Its id is the request's.
 #[workflow]
 pub struct DashboardUpdate {
-    /// The update's record, or the reader's refusal of the workflow's input.
+    /// The update's record, or the refusal of the workflow's input: the reader's, the id's or the
+    /// acceptance's.
     record: Result<Record, String>,
     /// The record as the acceptance left it, until the first task's driver starts what it
     /// names at that task's time: the actions the acceptance opens start in the first task also
@@ -278,9 +279,9 @@ impl DashboardUpdate {
     }
 
     /// Drives the record until it keeps nothing open: the reply is sent also where the request's
-    /// deadline passed. Where the reader refused the request's file, the workflow fails with the
-    /// reader's message before any activity starts, marked non-retryable: the refusal is the same
-    /// at every run.
+    /// deadline passed. Where the workflow's input was refused, by the reader, by the id's check or
+    /// by the acceptance, the workflow fails with that refusal before any activity starts, marked
+    /// non-retryable: the refusal is the same at every run.
     #[run]
     pub async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<()> {
         let ctx = &*ctx;
@@ -406,7 +407,7 @@ impl DashboardUpdate {
     }
 
     /// The record as it stands, read out whole; it reads the record alone and changes nothing.
-    /// Where the reader refused the request's file, it ends with the reader's message, and where
+    /// Where the workflow's input was refused, it ends with that refusal, and where
     /// [`capped`] refuses the read-out, with that refusal: the query's failure, not the task's,
     /// though on an open task its bytes travel in that task's completion, as an answer's do.
     #[query]

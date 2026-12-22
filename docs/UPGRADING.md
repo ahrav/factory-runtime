@@ -38,11 +38,15 @@ to the successor, and the request's fails the update at its open stage, which a 
 `application` for an assignment behind one. An answer sent meanwhile counts from that task, where
 the duty still waits for it.
 
-Two further updates that a worker of an earlier build carried on do not replay on this one. One
-whose address v0.1.0 resolved from a holders file to a name of over 200 bytes: this build holds
-the resolved pair to the holders' rules and fails the assignment, where the earlier build laid an
-instruction. And one that counted an answer that gives its name or its version twice, which
-`answer` never sends: this build refuses it. The signs and the way back are those above.
+Two further updates of an earlier build do not replay on this one. One whose address v0.1.0
+resolved from a holders file to a name of over 200 bytes: this build holds the resolved pair to
+the holders' rules and fails the assignment, where the earlier build laid the owner's instruction
+or, at or behind the duty's deadline, installed the successor's version. And one whose application
+the earlier build started on an answer that gives its name or its version twice, which `answer`
+never sends: this build refuses that answer. The signs and the way back are those above, by a
+worker of the build that read the resolution or counted the answer. Where this build is the first
+to read such a resolution's return, no task fails: the update fails at `assignment` with its
+result, and no worker brings it back.
 
 An install whose attempts are spent leaves its duty `moving`; under the rule the update fails at
 its request's deadline under the build that started it, unless the duty moves on first. Against
@@ -77,7 +81,9 @@ of v0.1.0 readable only in part: a later build's worker reads out and exports th
 completed or failed at the assignment, one that v0.1.0 moved at its assignment among them, and
 none of these: one that v0.1.0 moved over an open application or an open verification, completed
 or failed; one moved whose install failed at each of its attempts; one closed at a failed
-application or verification; and one whose request the later build's reader refuses, as it
+application or verification; one whose address v0.1.0 resolved from a holders file to a name of
+over 200 bytes; one whose application an earlier build started on an answer that gives its name or
+its version twice; and one whose request the later build's reader refuses, as it
 refuses a result's path of more than one line. For these `record` and `export` end
 at status 1 with the engine's line on a history that does not replay. A worker of v0.1.0 reads
 those out, so the factory takes its read-outs under the build that ran the duties, ahead of the
