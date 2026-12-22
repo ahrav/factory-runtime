@@ -66,8 +66,9 @@ const HOST: &str = "stand-in-host";
 const STAND_IN: &str = r#"#!/usr/bin/env bash
 name=$(basename "$0")
 echo "$name $*" >>"$STAND_IN_WORLD/calls"
-# Each program but flock records it where it holds the cache's lock open.
-[ "$name" = flock ] || ! ls -l "/proc/$$/fd" | grep -q 'replay\.lock$' ||
+# Each program but flock records it where it holds the cache's lock open. ls prints an error
+# for a descriptor that closes between its listing and its look, and the cases read the output.
+[ "$name" = flock ] || ! ls -l "/proc/$$/fd" 2>/dev/null | grep -q 'replay\.lock$' ||
     echo "$name holds the lock" >>"$STAND_IN_WORLD/calls"
 # What a case makes go wrong on the stack, for the ignored tests and for a command in their place.
 on_the_stack() {
