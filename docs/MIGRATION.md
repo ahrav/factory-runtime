@@ -352,8 +352,11 @@ prints:
   with how the duty ended, `completed` or `failed at <stage>` from the record's result, and the
   result's path, for a closed duty, which nobody takes
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`). A duty that
-  moves to a version whose install spent its attempts keeps nothing but its timers open, and is
-  at no safe pause (`a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open`);
+  moves to a version whose install spent its attempts is at a safe pause and has no action to
+  take: the line reads `moving to` with the holder's name and that version, the failed installs
+  by their numbers in `actions`, and what moves the duty on, a transfer to another name or a
+  deadline with its due moment, the duty's where it hands the duty to the successor, else the
+  request's (`a_duty_whose_installs_are_spent_is_exported_and_next_says_what_moves_it_on`);
 - one line `revision: ` with the target's revision, or `none read`
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`);
 - one line `open: ` for each item the record keeps open, in the order the workflow starts them
@@ -407,15 +410,9 @@ reads `install`, `apply` or
 (`a_retry_behind_a_failed_install_stands_at_its_due_moment_and_its_wait_is_no_safe_pause`, by
 `next`;
 `an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`, by the
-export's function; `a_wait_for_the_next_attempt_and_a_spent_install_are_each_no_safe_pause` in
+export's function; `a_wait_for_the_next_attempt_is_no_safe_pause_and_a_spent_install_is_one` in
 `tests/transitions.rs`, for each kind). A duty whose install spent its attempts waits for
-nothing: it moves to that version and keeps nothing but its two deadlines' timers open. It
-passes the predicate neither (issue 165), by a line of its own and not as a wait: both refuse it
-with the failed installs and the two ways on named, a transfer to another name or the deadline
-that moves it with its due moment, the duty's where it hands the duty to the successor, else the
-request's (`a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open`, by `next` and by
-the export's function; the last case of the one in `tests/transitions.rs`, over the record). At
-this
+nothing and stays at a safe pause, as the last case holds. Beside it, at this
 base two states pass it:
 
 - an instruction stands and its answer is awaited, with the duty's deadline due or not
