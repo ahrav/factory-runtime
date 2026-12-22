@@ -559,9 +559,11 @@ fn form_faults(text: &str, name: &str, platform: &str) -> Vec<String> {
             )
     };
     for row in rows {
-        match row.split('|').map(str::trim).collect::<Vec<_>>()[..] {
+        // The blanks of a cell are those that the reader's check takes off it.
+        let cells = row.split('|').map(|cell| cell.trim_matches([' ', '\t']));
+        match cells.collect::<Vec<_>>()[..] {
             ["", command, status, counts, ""]
-                if !command.is_empty()
+                if !command.trim().is_empty()
                     && digits(status)
                     && (counts.is_empty() || counts.split("; ").all(group)) => {}
             _ => faults.push(format!(
