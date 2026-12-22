@@ -1,8 +1,9 @@
 //! What a run that the worker drops behind each task leaves in the worker, and what a cancel
 //! request still reaches. The worker keeps no run between tasks, so each task builds the run anew
-//! from its input, the request's file, and drops it. The other cases handle few tasks of small
-//! requests, so they pass a worker that keeps each dropped run's input for the process's life, and
-//! none sends a cancel request, so they pass a driver whose activities it does not reach.
+//! from its input, the request's file, and drops it. Most other cases handle few tasks and none
+//! reads the worker's memory, so they pass a worker that keeps each dropped run's input for the
+//! process's life, and none sends an update a cancel request, so they pass a driver whose
+//! activities it does not reach.
 
 use super::*;
 use temporalio_client::errors::WorkflowUpdateError;

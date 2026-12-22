@@ -462,8 +462,9 @@ each from the completion of the
 task that starts it, as it counts an activity's timeout, so a timer carries the same lag as an
 attempt's bound above, and a task that completes late can put the duty's wake behind the
 request's deadline, which then closes the assignment with no turn of the successor. An attempt
-blocked in a file call that never returns keeps its activity slot, and a worker whose 100 slots
-are held starts no activity until it is started again. A directory under `runs` that takes no
+blocked in a file call that never returns keeps the activity slot of the room that runs it, and a
+room whose 25 slots are held starts no activity until the worker is started again, while a room
+with a free slot still does. A directory under `runs` that takes no
 name for longer than an action's attempts fails the update at its stage, with the effect that
 the read states, and a command that cannot start is counted as an attempt. An install or a read
 that the record no longer names is left to run: while the update waits for its reply,

@@ -9,8 +9,9 @@ input with it. A cancel request of the update reaches the child from the run's
 token, and so every activity as before, in the same order.
 
 **Reason:** the pinned SDK keeps, at the token an activity takes, a callback
-that holds the run's context until the activity ends, and without a token named
-an activity takes the run's own, which that context holds. So a run dropped
+that holds the run's context until the workflow reads the activity's end, or
+until the token is cancelled or freed, and without a token named an activity
+takes the run's own, which that context holds. So a run dropped
 with an activity open held itself: the worker kept one copy of the update's
 request for each such task, never given back (issue 176). A token with no
 parent, as the timers take, frees the run as well, but no cancel request would
