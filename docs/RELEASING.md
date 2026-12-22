@@ -107,8 +107,8 @@ where `<version>` and `<commit>` are the reader's pin and each `<kind>` is a kin
 its use rests on. It needs `sh`, `git`, `awk` and `sed`. It reads the clone's annotated tag and,
 at one view, the commit at `refs/remotes/origin/main` or at `--ref`, the table, the release's
 `records.tsv` and the records it names, and it reads no working tree and no clock. `--platform` is
-the reader's target in the two words that `uname -s` and `uname -m` print there, `Linux aarch64`
-or `Linux x86_64`, compared byte for byte with the `platform` of the row of each kind asked for;
+the reader's target, spelled as "The records" gives a row's `platform`, and is compared byte for
+byte with the `platform` of the row of each kind asked for;
 with no kind it is compared with nothing. The check prints, each instant as the committer's date
 in UTC with the committer:
 
