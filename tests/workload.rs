@@ -2020,6 +2020,36 @@ fn a_spread_over_a_part_of_an_arms_runs_says_how_many_hold_the_figure() {
     assert_eq!(p95, read);
 }
 
+/// A cell that its count makes wider than its column moves its row and runs into no other: a base
+/// arm of 11 runs, 10 of which hold the figure, writes a cell of 32 characters, two blanks behind
+/// the head's greatest value. Rejects a table that pads each cell to its column alone, whose row
+/// reads `5.0074.934`.
+#[test]
+fn a_cell_wider_than_its_column_stands_apart_from_the_one_ahead_of_it() {
+    let dir = TempDir::new();
+    let lines = |values: [Option<f64>; 11]| {
+        values.map(|value| run_line(1.0, json!({"queue_delay_median_ms": value})))
+    };
+    let (head, base) = (
+        [
+            4.893, 4.9, 4.91, 4.92, 4.93, 4.958, 4.96, 4.97, 4.98, 4.99, 5.007,
+        ]
+        .map(Some),
+        [4.934, 4.94, 4.95, 4.96, 4.962, 4.97, 4.98, 4.99, 5.0, 5.02].map(Some),
+    );
+    let mut holed = [None; 11];
+    holed[..10].copy_from_slice(&base);
+    let head = arm(&dir, "head", &lines(head));
+    let base = arm(&dir, "base", &lines(holed));
+    let base = base.to_str().expect("a path");
+    let args = ["--runs", "11", "--base", "0abc", "--base-run", base];
+    let report = reported(&head, &args).expect("a comparison");
+    let row = report.lines().find(|line| line.starts_with("queue_delay"));
+    let due = "queue_delay_median_ms                        4.893 / 4.958 / 5.007  \
+               4.934 / 4.962 / 5.020 (10 of 11)  inconclusive, a run holds no value";
+    assert_eq!(row, Some(due));
+}
+
 /// A comparison runs its arms by turns, the head first in the odd pairs and the base first in
 /// the even ones, and reads each judged figure over every run of both arms. Over six runs an
 /// arm, latencies of 120 to 125 ms against 100 to 105 read `slower`, equal queue delays

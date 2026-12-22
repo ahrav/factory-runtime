@@ -373,7 +373,7 @@ pub fn reported(head: &Path, options: &Options) -> Result<String, String> {
 /// over the arm's runs that hold it and with their count where a run holds none, and, behind two
 /// arms, its reading.
 fn table(text: &mut String, arms: &[Arm], lines: &[(Arm, Value)]) {
-    let cell = |text: String| format!("{text:>32}");
+    let cell = |text: String| format!("  {text:>30}");
     let heads: Vec<String> = arms
         .iter()
         .map(|arm| cell(format!("{} least / median / greatest", arm.name())))
