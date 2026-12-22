@@ -847,7 +847,8 @@ run on; a monitor that waits for each read to end before it sends the next takes
 operator whose many reads hold a worker's tasks back can set the server's
 dynamic configuration key `matching.useNewMatcher` to `false`, at the cost of the server's
 priority and fairness matching, which no command of the runtime uses; the runtime does not
-require the key, and the local stack does not set it. A record of any length reads out. Where its
+require the key, and the local stack does not set it. A record reads out however many entries it
+keeps. Where its
 answer, the record as one JSON string, would hold more than 1,048,576 bytes, as behind many
 hundreds of transfers, each of which adds an entry to three of the record's lists, or behind
 answers in long names, the lists `versions`, `instructions`, `answers` and `actions` leave out
@@ -976,7 +977,8 @@ open. An update that waits for its next attempt behind
 a failed install, application or read is at none, and the refusal names that wait and its due
 moment, 1 or 2 seconds behind that failure. It takes the record by the query that `record`
 uses, twice, and writes `record.json`, a copy of each instruction and evidence file the record
-names and the manifest in a new directory beside `--to`, which one rename puts in place. It ends at status 0 with one line that names `--to`. Outside a safe pause,
+names and the manifest in a new directory beside `--to`, which one rename puts in place. It
+ends at status 0 with one line that names `--to`. Outside a safe pause,
 where `--to` stands or the directory above it does not, where a file the record names does not
 read, where the read-out leaves entries out under its cap, since a checkpoint needs the whole
 record, or where the record changed between its two reads,

@@ -409,8 +409,8 @@ impl DashboardUpdate {
     /// [`Record::read_out_within`]; it reads the record alone and changes nothing.
     /// Where the reader refused the request's file, it ends with the reader's message, and where
     /// [`capped`] refuses a read-out that keeps no entry, with that refusal: the query's failure,
-    /// not the task's,
-    /// though on an open task its bytes travel in that task's completion, as an answer's do.
+    /// not the task's, though on an open task its bytes travel in that task's completion, as an
+    /// answer's do.
     #[query]
     pub fn record(
         &self,
