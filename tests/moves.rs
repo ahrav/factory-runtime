@@ -157,11 +157,13 @@ fn the_size_is_the_files_as_it_encodes_to_the_byte() {
 /// one is taken, and at 55 it is refused with the count, the engine's bounds, what the record
 /// opened, the version that stays, what still moves the duty and what remains, with the record as
 /// it stood. The door gives that refusal to a move that expects the version and to one that
-/// expects the version a due handoff would take, and to a stale version it gives the record's
-/// own, the version that stands. The record's own step, which a replay runs, takes the 56th.
+/// expects the version a due handoff would take, which below the count it leaves to the
+/// handler, and to any other version it gives the record's own refusal, the version that
+/// stands. The record's own step, which a replay runs, takes the 56th.
 /// Rejects a refusal in the handler's step, which would change what a replayed history gives, a
 /// count off by one, words that ask for the same command again, a door with no count or with
-/// none on either of the two moves, and a count judged ahead of the record.
+/// none on either of the two moves, a count judged ahead of the record, and a door that leaves
+/// to the handler a later version than the next.
 #[test]
 fn a_move_is_refused_at_the_count_at_the_door_alone() {
     let mut record = Record::accept(quote_dense(), at(0));
@@ -169,7 +171,11 @@ fn a_move_is_refused_at_the_count_at_the_door_alone() {
         record = moved(record);
     }
     assert_eq!(room(&record), Ok(()));
-    assert_eq!(door(&record, "zoe", 55), Ok(()));
+    for expect in [55, 56] {
+        assert_eq!(door(&record, "zoe", expect), Ok(()));
+    }
+    let later = "expected version 57, the duty stands at version 55";
+    assert_eq!(door(&record, "zoe", 57), Err(later.to_owned()));
     record = moved(record);
     let stood = record.clone();
     let refused = room(&record).expect_err("the count is reached");
@@ -192,8 +198,10 @@ fn a_move_is_refused_at_the_count_at_the_door_alone() {
 }
 
 /// Behind the handoff no deadline moves the duty on, and the refusal says so, at the door as
-/// well. Rejects a refusal that promises a handoff that was made, a count of the transfers
-/// alone, and a door that holds the count only while a handoff may be due.
+/// well, where the next version is the record's to refuse, since no handoff is due. Rejects a
+/// refusal that promises a handoff that was made, a count of the transfers alone, a door that
+/// holds the count only while a handoff may be due, and one that leaves the next version to the
+/// handler where none can be.
 #[test]
 fn the_refusal_behind_the_handoff_names_no_deadline_that_moves_the_duty() {
     let mut record = Record::accept(quote_dense(), at(0));
@@ -207,15 +215,17 @@ fn the_refusal_behind_the_handoff_names_no_deadline_that_moves_the_duty() {
                  lin or";
     assert!(refused.contains(words), "{refused}");
     assert_eq!(door(&record, "zoe", 56), Err(refused));
+    let next = "expected version 57, the duty stands at version 56";
+    assert_eq!(door(&record, "zoe", 57), Err(next.to_owned()));
 }
 
 /// What the refusal promises is so. At the count the answer of the one who holds the duty still
 /// counts and opens its application, and the deadline of the duty still hands the duty to the
 /// successor: the record's own step reads no count. Over the open application the refusal names
 /// that stage as what remains, where the answer has counted, and gives what the record opened
-/// by its kind, one application and no read. Rejects a count that the record's step reads for
-/// an answer or for the handoff, applications given as reads, and a refusal that names as what
-/// remains an answer that has counted.
+/// by its kind, one application and no read; over the verification behind it, that stage.
+/// Rejects a count that the record's step reads for an answer or for the handoff, applications
+/// given as reads, and a refusal that names as what remains an answer that has counted.
 #[test]
 fn at_the_count_the_answer_still_counts_and_the_deadline_still_hands_the_duty_on() {
     let mut record = Record::accept(quote_dense(), at(0));
@@ -230,6 +240,9 @@ fn at_the_count_the_answer_still_counts_and_the_deadline_still_hands_the_duty_on
     let words = "and the record opened 55 installs, 1 applications and 0 reads; the duty stays at \
                  version 56, no deadline moves it on, and what remains is the application that \
                  is open or the deadline of the request";
+    assert!(refused.ends_with(words), "{refused}");
+    let refused = room(&returned(answered)).expect_err("and over the verification");
+    let words = "what remains is the verification that is open or the deadline of the request";
     assert!(refused.ends_with(words), "{refused}");
     let handed = record::task(record, Vec::new(), at(20));
     assert_eq!((handed.version(), handed.holder()), (57, Some("lin")));
