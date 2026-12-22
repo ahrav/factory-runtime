@@ -41,9 +41,18 @@ done
 [ $# -ge 2 ] || usage
 version=$1 commit=$2
 shift 2
-case $version in '' | *[!0-9.]*) usage ;; esac
+# A pin of another form is named: the usage alone would send a reader back to the same word.
+why() {
+    printf '%s\n' "status.sh: $1" >&2
+    exit 2
+}
+case $version in
+'' | *[!0-9.]*)
+    why "the version is the release's number with no v ahead of it, as 0.1.0, and not $version"
+    ;;
+esac
 is_id() { case $1 in *[!0-9a-f]*) false ;; *) [ ${#1} -eq 40 ] ;; esac; }
-is_id "$commit" || usage
+is_id "$commit" || why "the commit is its full id of 40 hex digits, and not $commit"
 # Where no ref has a full name, git takes the name for the end of another ref's.
 standing() { git show-ref --verify --quiet "$1" 2>/dev/null; }
 case $ref in refs/*) standing "$ref" ;; esac &&
