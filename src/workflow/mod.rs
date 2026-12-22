@@ -265,7 +265,7 @@ impl DashboardUpdate {
             _ if request.id() != ctx.workflow_id() => {
                 Err("field `id`: expected the id the update was started under".to_owned())
             }
-            Some(at) => Ok(Record::accept(request, at)),
+            Some(at) => Record::accept(request, at).map_err(|e| e.to_string()),
             None => Err("the engine recorded no start time for the update".to_owned()),
         };
         let record = Request::parse(file)

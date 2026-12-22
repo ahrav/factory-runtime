@@ -68,6 +68,7 @@ fn accept(text: &str) -> Record {
     let carried = serde_json::json!({ "path": "/updates/request.json", "text": text });
     let file: RequestFile = serde_json::from_value(carried).expect("the carried form decodes");
     Record::accept(Request::parse(file).expect("the request reads"), at(0))
+        .expect("the acceptance reads")
 }
 
 /// `record` behind each event of `course`, each in a task of its own at its moment in
@@ -90,7 +91,7 @@ fn laid(name: &str, version: u64) -> Event {
 /// An answer in `name`, naming `authority` where given.
 fn answer(name: &str, authority: Option<u64>) -> Event {
     Event::Answer {
-        name: Some(name.to_owned()),
+        name: Ok(name.to_owned()),
         authority,
     }
 }
@@ -1070,7 +1071,9 @@ fn a_quote_dense_request_at_the_bound_stays_inside_its_measured_ceilings() {
     let file: RequestFile = serde_json::from_value(carried).expect("the carried form decodes");
     let input = serde_json::to_vec(&file).expect("the carried form encodes");
     let request = Request::parse(file).expect("the reader accepts a text at its bound");
-    let read_out = Record::accept(request, at(0)).read_out();
+    let read_out = Record::accept(request, at(0))
+        .expect("the acceptance reads")
+        .read_out();
     let answer = serde_json::to_vec(&read_out).expect("a string encodes");
     assert_eq!(text.len(), 196_608);
     assert!(

@@ -302,14 +302,26 @@ fn parsed(text: &str) -> Request {
 }
 
 fn accepted() -> Record {
-    Record::accept(request(), at(0))
+    Record::accept(request(), at(0)).expect("the acceptance reads")
 }
 
 /// An answer in `name` that names `authority` where given.
 fn answer_as(name: &str, authority: Option<u64>) -> Event {
     Event::Answer {
-        name: Some(name.to_owned()),
+        name: Ok(name.to_owned()),
         authority,
+    }
+}
+
+/// Why an input that is no answer of the present form is in nobody's name.
+const NO_ANSWER: &str =
+    "the answer is no object with a string name and an optional whole-number authority";
+
+/// An answer in nobody's name, for `reason`.
+fn nobody(reason: &str) -> Event {
+    Event::Answer {
+        name: Err(reason.to_owned()),
+        authority: None,
     }
 }
 
@@ -423,10 +435,7 @@ fn answers() -> Vec<Event> {
         .iter()
         .flat_map(|name| named.map(|authority| answer_as(name, authority)))
         .collect();
-    answers.push(Event::Answer {
-        name: None,
-        authority: None,
-    });
+    answers.push(nobody(NO_ANSWER));
     answers
 }
 
@@ -1016,9 +1025,9 @@ impl Rules {
     }
 
     /// Why the rules refuse an answer in `name` that names `authority`, or none where it counts:
-    /// the duty is closed or closing, it names nobody, the duty is another's, it names another
-    /// version, or it names none under a version that is not the first its name holds, or an
-    /// answer counted.
+    /// the duty is closed or closing, it names nobody, the duty is another's, the version's
+    /// install failed or has not returned, it names another version, or it names none under a
+    /// version that is not the first its name holds, or an answer counted.
     fn reason(&self, name: Option<&str>, authority: Option<u64>) -> Option<String> {
         let version = self.version();
         let holder = self.holds().unwrap_or_default();
@@ -1029,10 +1038,10 @@ impl Rules {
         match (self.running(), name, authority) {
             _ if self.counts(name, authority) => None,
             (None, ..) => Some("the duty is closed".to_owned()),
-            (_, None, _) => Some(
-                "the answer is no object with a string name and an optional whole-number authority"
-                    .to_owned(),
-            ),
+            (_, None, _) => Some(NO_ANSWER.to_owned()),
+            (Some(Stage::Assignment), Some(name), _) if name != holder => {
+                Some(format!("the duty is {holder}'s"))
+            }
             (Some(Stage::Assignment), Some(_), _)
                 if self.kind() == Some("install") && self.attempts("install") >= ATTEMPTS =>
             {
@@ -1044,9 +1053,6 @@ impl Rules {
             (Some(Stage::Assignment), Some(_), _) if !self.held() => Some(format!(
                 "the duty moves to version {version}, whose install has not returned"
             )),
-            (Some(Stage::Assignment), Some(name), _) if name != holder => {
-                Some(format!("the duty is {holder}'s"))
-            }
             (Some(Stage::Assignment), _, Some(named)) => Some(format!(
                 "the answer names version {named}, and the duty stands at version {version}"
             )),
@@ -1169,8 +1175,8 @@ impl Rules {
         let before = self.running();
         let closing = matches!(self.phase, Some(Phase::Closing(_)));
         match event {
-            Event::Answer { name, authority } if self.counts(name.as_deref(), *authority) => {
-                self.counted = name.clone();
+            Event::Answer { name, authority } if self.counts(name.as_deref().ok(), *authority) => {
+                self.counted = name.clone().ok();
                 self.counted_under.push(self.version());
                 self.phase = Some(Phase::Application);
                 self.due = true;
@@ -1603,7 +1609,8 @@ fn hold(
         return Err("an action is open at or behind the bound of its tries, where nothing starts");
     }
     if let Event::Answer { name, authority } = event {
-        let counts = due.counts(name.as_deref(), *authority);
+        let name = name.as_deref().ok();
+        let counts = due.counts(name, *authority);
         if !counts && acting(out_due) != acting(out_after) {
             return Err("A3: an answer that does not count changed more than the answers");
         }
@@ -1613,10 +1620,10 @@ fn hold(
             .filter(|_| read.len() == kept.len() + 1 && read.starts_with(kept));
         let verdict = if counts { "counted" } else { "refused" };
         let named = |field: &str, value: Value| last.is_some_and(|last| last[field] == value);
-        if !(named("name", name.clone().into())
+        if !(named("name", name.into())
             && named("version", (*authority).into())
             && named("verdict", verdict.into())
-            && named("reason", due.reason(name.as_deref(), *authority).into()))
+            && named("reason", due.reason(name, *authority).into()))
         {
             return Err("an answer did not add its one entry, with its verdict, to the answers");
         }
@@ -2505,6 +2512,161 @@ fn a_task_at_the_duty_deadline_hands_the_duty_on_ahead_of_its_answers_and_ends()
     assert!(record::open(&unlaid).contains(&install));
 }
 
+/// Group 2: an answer in a task while the present version's install has not returned is refused
+/// by the first rule that tells its sender the next step. In another name than the holder's it
+/// is refused as the holder's duty, since no return of the install lets it count, and so once the
+/// install's attempts are spent; in the holder's own name it is refused by the install, behind
+/// whose return the same answer counts. Rejects the install's reason given to a former holder,
+/// who reads it, waits for the install and answers again for nothing.
+#[test]
+fn an_answer_while_the_duty_moves_is_refused_by_its_name_ahead_of_the_install() {
+    let moving = record::task(accepted(), vec![transfer(STRANGER, 1)], at(1));
+    assert_eq!(read_out(&moving)["state"], "moving");
+    let spent =
+        [(1, 2), (2, 4), (3, 7)]
+            .into_iter()
+            .fold(moving.clone(), |record, (number, seconds)| {
+                let waited = record::task(record, vec![], at(seconds - 1));
+                let failed = installed(number, Acted::Failed(None));
+                record::task(waited, vec![failed], at(seconds))
+            });
+    let reason = |record: &Record, event: Event| {
+        let judged = record::task(record.clone(), vec![event], at(8));
+        assert_eq!(judged.answered_by(), None);
+        let out = read_out(&judged);
+        answers_of(&out)[0]["reason"].as_str().map(str::to_owned)
+    };
+    let unreturned = "the duty moves to version 2, whose install has not returned";
+    let failed = "the install of version 2 failed; a transfer, the handoff or the request's \
+                  deadline moves the duty on";
+    for (record, own) in [(&moving, unreturned), (&spent, failed)] {
+        for former in [answer_as(OWNER, Some(1)), answer(OWNER)] {
+            assert_eq!(
+                reason(record, former).as_deref(),
+                Some("the duty is noor's")
+            );
+        }
+        assert_eq!(
+            reason(record, answer_as(STRANGER, Some(2))).as_deref(),
+            Some(own)
+        );
+    }
+    let held = record::task(
+        moving,
+        vec![installed(1, Acted::Completed(application()))],
+        at(8),
+    );
+    let counted = record::task(held, vec![answer_as(STRANGER, Some(2))], at(9));
+    assert_eq!(counted.answered_by(), Some(STRANGER));
+}
+
+/// Group 2: an end that names an entry which an earlier event of its own batch opened is passed
+/// over, since the driver starts an entry behind the task that opened it: the application's
+/// passed end opens the read 2, and that read's passed end in the same batch leaves it open,
+/// where the same end in a later batch completes the update. Rejects a batch whose own first end
+/// makes its second one count, which completes an update whose target nothing read.
+#[test]
+fn an_end_of_an_entry_that_its_own_batch_opened_is_passed_over() {
+    let applying = record::task(accepted(), vec![answer(OWNER)], at(1));
+    let applied = Event::Applied {
+        number: 1,
+        ended: Acted::Completed(application()),
+    };
+    let read = verified(2, reads()[0].clone());
+    let batch = record::task(applying.clone(), vec![applied.clone(), read.clone()], at(2));
+    let alone = record::task(applying, vec![applied], at(2));
+    assert_eq!(batch, alone);
+    let open = Open::Verify {
+        number: 2,
+        version: 1,
+        closing: false,
+    };
+    assert_eq!(record::open(&batch)[1..], [open]);
+    let later = record::task(batch, vec![read], at(3));
+    assert_eq!(later.result(), Some(&Ok(evidence("present"))));
+}
+
+/// Group 2: an acceptance whose request's deadline is no moment that the system's time holds is
+/// refused by that field, and the last one that fits is taken, with both timers named at their
+/// due moments; an attempt that fails in the last second of that time is followed at once, since
+/// no moment stands a second behind it. An acceptance at the SDK's default start, 1970, finds the
+/// deadline spent in its first task and fails the assignment with its reply open. Rejects a
+/// record that takes the first acceptance and panics as it names what it keeps open.
+#[test]
+fn an_acceptance_whose_deadline_is_no_moment_is_refused() {
+    let last = UNIX_EPOCH + Duration::new(i64::MAX as u64, 999_999_999);
+    let before = |seconds| last - Duration::from_secs(seconds);
+    assert_eq!(last.checked_add(Duration::from_nanos(1)), None);
+    for seconds in [10, DEADLINE_SECONDS - 1] {
+        let refused =
+            Record::accept(request(), before(seconds)).map(|record| record::open(&record));
+        let refused = refused.expect_err("the deadline is no moment");
+        assert_eq!(refused.field(), Some("deadline_seconds"), "{refused}");
+    }
+    let fits = Record::accept(request(), before(DEADLINE_SECONDS)).expect("the deadline fits");
+    let timer = |deadline, due| Open::Timer { deadline, due };
+    let timers = [
+        timer(Deadline::Request, last),
+        timer(Deadline::Duty, before(DEADLINE_SECONDS - DUTY_SECONDS)),
+    ];
+    assert_eq!(record::open(&fits)[..2], timers);
+    let nearly = last - Duration::from_nanos(1);
+    let moving = record::task(fits, Vec::new(), nearly);
+    let install = record::open(&moving)[1].clone();
+    let Open::Install { number, .. } = install else {
+        panic!("no install is open: {install:?}");
+    };
+    let failed = record::task(moving, vec![installed(number, Acted::Failed(None))], nearly);
+    let retried = matches!(record::open(&failed)[1], Open::Install { .. });
+    assert!(retried, "{:?}", record::open(&failed));
+
+    let default = Record::accept(request(), UNIX_EPOCH).expect("the deadline fits");
+    let spent = record::task(default, vec![answer(OWNER)], at(0));
+    let failed = Err((Stage::Assignment, None));
+    assert_eq!(spent.result(), Some(&failed));
+    let reply = Open::Reply {
+        answered_by: None,
+        ended: failed,
+    };
+    assert_eq!(record::open(&spent), [reply]);
+}
+
+/// Group 2: the record tells one task from the next by its time. Were a second task to carry the
+/// time of the task that named the holder's laying, the entry of that laying, which an answer
+/// of the second task stops naming and which ends in it, is missing from `instructions`, and
+/// nothing of the control: the holder, the version, the counted answer and what stays open are
+/// those of the same task a second later, whose read-out lists the laying. Rejects a control
+/// that turns on two tasks' times being apart, such as an answer passed over at an equal time.
+#[test]
+fn two_tasks_at_one_time_differ_by_a_layings_entry_and_nothing_of_the_control() {
+    let moving = record::task(accepted(), vec![transfer(STRANGER, 1)], at(1));
+    let returned = installed(1, Acted::Completed(application()));
+    let named = record::task(moving, vec![returned], at(2));
+    let second = |seconds| {
+        let answered = answer_as(STRANGER, Some(2));
+        let judged = record::transition(named.clone(), &answered, at(seconds));
+        record::task(judged, vec![laid(STRANGER, 2, true)], at(seconds))
+    };
+    let (equal, later) = (second(2), second(3));
+    assert_eq!(later.answered_by(), Some(STRANGER));
+    let (equal_out, mut later_out) = (read_out(&equal), read_out(&later));
+    let listed = later_out["instructions"].take();
+    assert_eq!(
+        (&listed[0]["to"], listed.as_array().map(Vec::len)),
+        (&json!(STRANGER), Some(1))
+    );
+    later_out
+        .as_object_mut()
+        .expect("an object")
+        .remove("instructions");
+    assert!(
+        same(&equal_out, &later_out, true),
+        "{equal_out}\n{later_out}"
+    );
+    assert_eq!(record::open(&equal), record::open(&later));
+    assert_eq!(equal.answered_by(), later.answered_by());
+}
+
 /// Group 2: the holder's answer in a task at or behind the request's deadline fails the
 /// assignment, and an open application or read there closes the duty, whether or not the
 /// timer's end stands in that task: the entry ends `unknown`, its end in that task counts for
@@ -2560,6 +2722,8 @@ fn a_stages_end_in_a_task_at_the_request_deadline_fails_that_stage() {
     );
     assert_eq!(answered.answered_by(), Some(OWNER));
     assert_eq!(answered.result(), None);
+    let unlaid = record::transition(answered.clone(), &laid(OWNER, 1, false), at(1));
+    assert_eq!(unlaid, answered, "a later task's failed laying changed it");
     let answers = vec![answer(STRANGER), answer(OWNER), answer(SUCCESSOR)];
     assert_eq!(
         record::task(accepted(), answers, at(0)).answered_by(),
@@ -2877,15 +3041,15 @@ fn a_transfer_to_no_name_is_refused_and_changes_nothing() {
 
 /// Group 2: the answer's input in each form: an object with a string `name` and a whole-number
 /// `authority`, or no `authority`, answers in that name, an unknown field of any JSON value
-/// aside; any other input answers in nobody's name. Rejects an answer read by a name alone, one
-/// whose version does not read as a whole number, and one refused for a field it does not know.
+/// aside, repeated or not; any other input answers in nobody's name, and so does an object that
+/// repeats one of its two fields, the first or the last value the holder's own, which the record
+/// keeps `refused` with that reason and no name. Rejects an answer read by a name alone, one
+/// whose version does not read as a whole number, one refused for a field it does not know, and
+/// a repeated field read by its last value, under which each of the three payloads counts.
 #[test]
 fn an_answer_is_an_object_with_a_name_and_an_optional_whole_number_version() {
     let read = |text: &str| Event::answer_of(text.as_bytes());
-    let nobody = Event::Answer {
-        name: None,
-        authority: None,
-    };
+    let nobody = nobody(NO_ANSWER);
     let cases = [
         (
             r#"{"name": "ada", "authority": 2}"#,
@@ -2909,6 +3073,25 @@ fn an_answer_is_an_object_with_a_name_and_an_optional_whole_number_version() {
     for (text, event) in cases {
         assert_eq!(read(text), event, "{text}");
     }
+    for (text, field) in [
+        (r#"{"name": "noor", "name": "ada"}"#, "name"),
+        (
+            r#"{"name": "ada", "authority": 2, "authority": 1}"#,
+            "authority",
+        ),
+        (r#"{"name": 7, "authority": 1, "name": "ada"}"#, "name"),
+    ] {
+        let judged = record::task(accepted(), vec![read(text)], at(1));
+        assert_eq!(judged.answered_by(), None, "{text}");
+        let kept = json!([{
+            "at": rfc3339(at(1)),
+            "verdict": "refused",
+            "reason": format!("the answer repeats its {field}"),
+        }]);
+        assert_eq!(read_out(&judged)["answers"], kept, "{text}");
+    }
+    let spare = r#"{"name": "ada", "spare": 1, "spare": 2}"#;
+    assert_eq!(read(spare), answer(OWNER));
 }
 
 /// The record behind `events` from the owner's counted answer at 0 s, each in a task of its own
@@ -2965,6 +3148,13 @@ fn the_effect_of_each_end_that_no_stack_case_forces() {
     let applied = Stated::Applied(evidence("present"));
     let applied = Some(Err((Stage::Application, Some(applied))));
     assert_eq!(landed.result().cloned(), applied);
+    // The contract promises no cutoff at the close's 5 seconds: an end of its install or its read
+    // that the engine hands on 6 seconds behind its schedule counts as one inside them.
+    let late = course(std::slice::from_ref(&deadline));
+    let returned = installed(2, Acted::Completed(application()));
+    let late = record::transition(late, &returned, at(126));
+    let late = record::transition(late, &verified(3, reads()[0].clone()), at(132));
+    assert_eq!(late.result().cloned(), applied);
 
     let refused = course(&[(
         Event::Applied {
@@ -3336,7 +3526,7 @@ fn unassigned() -> Record {
         "target": "dashboard", "change": "Add a row", "duty_deadline_seconds": {DUTY_SECONDS},
         "deadline_seconds": {DEADLINE_SECONDS}, "result": "result.json"}}"#
     );
-    Record::accept(parsed(&text), at(0))
+    Record::accept(parsed(&text), at(0)).expect("the acceptance reads")
 }
 
 fn resolved(owner: &str, successor: &str) -> Event {
@@ -3457,6 +3647,57 @@ fn an_unassigned_duty_waits_for_its_resolution_alone() {
     }
     // An unassigned duty reads in equal in every field: no task has read the duty's deadline.
     assert_eq!(Record::read_in(&waiting.read_out()).ok(), Some(waiting));
+}
+
+/// Group 3: a resolved pair that the holders' own check refuses is a resolution that found no
+/// holder, whatever the engine carried it from: an empty owner, one that leaves its directory,
+/// one longer than a name may be, and a successor equal to the owner each fail the assignment
+/// at once, with one failed entry that names no holder and gives the check's reason, while a
+/// pair of the longest names is taken. Rejects a pair taken as it was decoded, whose name becomes
+/// a directory of its instruction's path or whose handoff hands the duty to its own holder.
+#[test]
+fn a_resolved_pair_that_fails_the_holders_check_is_no_holder() {
+    let (longest, long) = ("k".repeat(200), "k".repeat(201));
+    let rule = "expected ASCII letters, digits, - and _ alone, found";
+    let cases = [
+        ("", SUCCESSOR, format!("field `owner`: {rule} \"\"")),
+        (
+            "../up",
+            SUCCESSOR,
+            format!("field `owner`: {rule} \"../up\""),
+        ),
+        (
+            OWNER,
+            OWNER,
+            "field `successor`: expected a name other than the owner's".to_owned(),
+        ),
+        (
+            &long,
+            SUCCESSOR,
+            "field `owner`: expected at most 200 bytes".to_owned(),
+        ),
+        (
+            OWNER,
+            &long,
+            "field `successor`: expected at most 200 bytes".to_owned(),
+        ),
+    ];
+    for (owner, successor, reason) in cases {
+        let failed = record::task(unassigned(), vec![resolved(owner, successor)], at(1));
+        assert_eq!(failed.result(), Some(&Err((Stage::Assignment, None))));
+        assert_eq!(failed.holder(), None);
+        let out = read_out(&failed);
+        let entry = json!([{
+            "version": 1,
+            "at": rfc3339(at(1)),
+            "outcome": "failed",
+            "reason": format!("the address's pair: {reason}"),
+        }]);
+        assert_eq!(out["instructions"], entry, "{owner:?}, {successor:?}");
+        read_in_holds(&failed, &out).unwrap_or_else(|rule| panic!("{rule}"));
+    }
+    let held = record::task(unassigned(), vec![resolved(&longest, SUCCESSOR)], at(1));
+    assert_eq!(held.holder(), Some(longest.as_str()));
 }
 
 /// Group 6, the bounds (issue 71): a laying's tries end at the duty's deadline while that
@@ -3747,7 +3988,9 @@ fn a_summary_encodes_as_one_object_of_its_table() {
     // An acceptance a nanosecond off the millisecond, and the request's deadline 120 seconds
     // behind it.
     let odd = UNIX_EPOCH + Duration::new(1_000_000, 250_000_001);
-    let fine = Record::accept(request(), odd).summary(1);
+    let fine = Record::accept(request(), odd)
+        .expect("the acceptance reads")
+        .summary(1);
     let closes_by = UNIX_EPOCH + Duration::new(1_000_120, 250_000_001);
     assert_eq!((fine.accepted_at, fine.closes_by), (odd, closes_by));
     let table = [

@@ -57,18 +57,16 @@
 //! where the engine's end of them came ahead of that task or in it, gives the reason, else the
 //! reason is that the deadline came ahead of its end.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use serde::de::{self, DeserializeOwned};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::value::RawValue;
 use serde_json::Value;
 
 pub(crate) use super::format::shown;
 use super::format::{
-    check_id, parse_rfc3339, refuse, rfc3339, Fields, FormatError, MOMENT_FORM, VERSION,
+    check_id, parse_rfc3339, refuse, rfc3339, Distinct, Fields, FormatError, MOMENT_FORM, VERSION,
 };
 use super::request::{APPLY, INSTALL, MAX_NAME_BYTES, VERIFY};
 use super::{Effect, Holding, Request, RequestFile, Stage, UpdateResult};
@@ -192,10 +190,10 @@ impl Deadline {
 /// What reaches a record: an answer, a transfer, or the end of something it keeps open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// An answer in this name, naming this version where it names one; an answer that is no
-    /// message of the present form is in nobody's name.
+    /// An answer in this name, naming this version where it names one; or, for an answer that is
+    /// no message of the present form, the reason it is in nobody's name.
     Answer {
-        name: Option<String>,
+        name: Result<String, String>,
         authority: Option<u64>,
     },
     /// A transfer of the duty to `to` that expects the version `expect`.
@@ -225,21 +223,36 @@ pub enum Event {
 impl Event {
     /// The answer that the JSON text `input` carries: an object with a string `name` and, where
     /// it holds one, a whole-number `authority` answers in that name. The two known fields alone
-    /// are read, so another field of any JSON value is passed over; any other input is an answer
-    /// in nobody's name.
+    /// are read, so another field of any JSON value is passed over, repeated or not; an object
+    /// that repeats a known one, and any other input, is an answer in nobody's name.
     pub fn answer_of(input: &[u8]) -> Event {
-        type Fields = BTreeMap<String, Box<RawValue>>;
-        let fields = serde_json::from_slice::<Fields>(input).unwrap_or_default();
-        let field = |key: &str| {
-            let raw = fields.get(key)?;
-            Some(serde_json::from_str::<serde_json::Value>(raw.get()).ok())
+        let read = || {
+            let form = "the answer is no object with a string name and an optional whole-number \
+                authority";
+            let object = serde_json::from_slice::<Distinct>(input);
+            let Distinct { fields, repeated } = object.map_err(|_| form)?;
+            let twice = |field: &str| repeated.iter().any(|name| name == field);
+            if twice("name") {
+                return Err("the answer repeats its name");
+            }
+            if twice("authority") {
+                return Err("the answer repeats its authority");
+            }
+            let field = |name: &str| fields.get(name).map(|raw| raw.get());
+            let name = field("name").and_then(|raw| serde_json::from_str::<String>(raw).ok());
+            let authority = field("authority").map(serde_json::from_str::<u64>);
+            Ok((name.ok_or(form)?, authority.transpose().map_err(|_| form)?))
         };
-        let authority = field("authority").map(|value| value.as_ref().and_then(|v| v.as_u64()));
-        let name = field("name").flatten();
-        let name = name.as_ref().and_then(|name| name.as_str());
-        let name = name.filter(|_| authority != Some(None)).map(str::to_owned);
-        let authority = authority.flatten().filter(|_| name.is_some());
-        Event::Answer { name, authority }
+        match read() {
+            Ok((name, authority)) => Event::Answer {
+                name: Ok(name),
+                authority,
+            },
+            Err(nobody) => Event::Answer {
+                name: Err(nobody.to_owned()),
+                authority: None,
+            },
+        }
     }
 
     /// The place of an event among the events of one workflow task, which [`task`] applies in
@@ -628,8 +641,15 @@ pub struct Record {
 impl Record {
     /// The record of `request` as the acceptance leaves it at `accepted_at`: the owner of the
     /// request's pair holds the duty under the first version, with nothing laid; a request that
-    /// names no pair is unassigned until its address resolves.
-    pub fn accept(request: Request, accepted_at: SystemTime) -> Record {
+    /// names no pair is unassigned until its address resolves. An acceptance whose request's
+    /// deadline, the later of the two, is no moment the system's time holds is refused by
+    /// `deadline_seconds`, so each deadline of a record is a moment.
+    pub fn accept(request: Request, accepted_at: SystemTime) -> Result<Record, FormatError> {
+        let seconds = Duration::from_secs(request.deadline_seconds());
+        if accepted_at.checked_add(seconds).is_none() {
+            let problem = "expected a deadline that is a moment of the system's time";
+            return Err(refuse("deadline_seconds", problem));
+        }
         let pair = request.pair().cloned();
         let mut record = Record {
             holder: None,
@@ -653,7 +673,7 @@ impl Record {
         if let Some(pair) = pair {
             record.hold(pair, accepted_at);
         }
-        record
+        Ok(record)
     }
 
     /// Takes `holding` at `at` as the first version's holder and the successor: the request's
@@ -822,7 +842,7 @@ impl Record {
         // at the acceptance, or, for a request that names none, what the resolution of its
         // address returned, at that moment, under the pair's rules. A transfer, the duty's
         // deadline or the close makes each later version, which takes the next number.
-        let mut record = Record::accept(request, accepted_at);
+        let mut record = Record::accept(request, accepted_at)?;
         let resolved = (record.request.pair(), versions.first(), successor);
         if let (None, Some(first), Some(successor)) = resolved {
             let (owner, at) = (first.holder.clone().unwrap_or_default(), first.at.0);
@@ -1688,12 +1708,13 @@ impl Record {
     }
 
     /// The due moment of the next entry of `kind`, [`WAITS`] behind the latest one that counts
-    /// where it ended `failed`, by the count of such ends; none where it opens at once.
+    /// where it ended `failed`, by the count of such ends; none where it opens at once, as where
+    /// the system's time holds no such moment.
     fn resume(&self, kind: &str) -> Option<SystemTime> {
         let failed = |a: &&Action| a.outcome == "failed";
         let last = self.counted(kind).last().filter(failed)?;
         let wait = WAITS[self.counted(kind).filter(failed).count().min(WAITS.len()) - 1];
-        Some(last.ended_at?.0 + wait)
+        last.ended_at?.0.checked_add(wait)
     }
 
     /// The due moment of the next action on the target, while its attempts allow one.
@@ -1852,7 +1873,7 @@ impl Record {
     /// It counts where D3 and D8 let it, and then makes the application due, which [`task`]
     /// opens in the driver's step behind the task's messages; any other answer is refused with
     /// its reason and changes nothing else.
-    fn judge(&mut self, name: Option<&str>, authority: Option<u64>, at: SystemTime) {
+    fn judge(&mut self, name: Result<&str, &str>, authority: Option<u64>, at: SystemTime) {
         let version = self.version();
         let first = |name: &str| {
             self.versions
@@ -1861,14 +1882,15 @@ impl Record {
         };
         let reason = match (&self.opened, self.holder.as_deref(), name, authority) {
             (None | Some(Opened::Closing(_)), ..) => Some("the duty is closed".to_owned()),
-            (_, _, None, _) => Some(
-                "the answer is no object with a string name and an optional whole-number authority"
-                    .to_owned(),
-            ),
+            (_, _, Err(nobody), _) => Some(nobody.to_owned()),
             (Some(Opened::Assignment { .. }), None, ..) => {
                 Some("the duty is unassigned".to_owned())
             }
-            (Some(Opened::Assignment { .. }), _, Some(_), _)
+            // Ahead of the install's reasons: no return of an install lets another's answer count.
+            (Some(Opened::Assignment { .. }), Some(holder), Ok(name), _) if name != holder => {
+                Some(format!("the duty is {holder}'s"))
+            }
+            (Some(Opened::Assignment { .. }), ..)
                 if self.next().is_some() && self.moving() && self.count("install") >= ATTEMPTS =>
             {
                 Some(format!(
@@ -1876,18 +1898,15 @@ impl Record {
                      request's deadline moves the duty on"
                 ))
             }
-            (Some(Opened::Assignment { .. }), _, Some(_), _) if self.moving() => Some(format!(
+            (Some(Opened::Assignment { .. }), ..) if self.moving() => Some(format!(
                 "the duty moves to version {version}, whose install has not returned"
             )),
-            (Some(Opened::Assignment { .. }), Some(holder), Some(name), _) if name != holder => {
-                Some(format!("the duty is {holder}'s"))
-            }
             (Some(Opened::Assignment { .. }), _, _, Some(named)) if named != version => {
                 Some(format!(
                     "the answer names version {named}, and the duty stands at version {version}"
                 ))
             }
-            (Some(Opened::Assignment { .. }), _, Some(name), None)
+            (Some(Opened::Assignment { .. }), _, Ok(name), None)
                 if first(name).is_some_and(|v| v.version != version) =>
             {
                 Some(format!(
@@ -1900,11 +1919,11 @@ impl Record {
         };
         if reason.is_none() {
             self.unname(at);
-            self.answered_by = name.map(str::to_owned);
+            self.answered_by = name.ok().map(str::to_owned);
             self.pass(Opened::Application, at);
         }
         self.answers.push(Answer {
-            name: name.map(str::to_owned),
+            name: name.ok().map(str::to_owned),
             version: authority,
             at: Moment(at),
             verdict: if reason.is_none() {
@@ -2320,7 +2339,8 @@ struct Opening {
 /// lists its instruction and changes no control. An answer is kept with its verdict; a refused
 /// one changes nothing else. A transfer that [`Record::refusal`] takes raises the version for its
 /// holder, and a refused one changes nothing. The resolution's return takes its holding under
-/// the first version, or fails the assignment where it found none. Any other event the record
+/// the first version, or fails the assignment where it found none; a pair that
+/// [`Holding::check`] refuses is a resolution that found none. Any other event the record
 /// does not wait for leaves it equal: the end of a laying of another name or version than the
 /// one to lay, or one laid while the duty moves, the end of an entry that is not open, a timer,
 /// a second reply's end.
@@ -2336,7 +2356,10 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
     }
     let opened = record.opened.clone();
     match (opened, event) {
-        (_, Event::Answer { name, authority }) => record.judge(name.as_deref(), *authority, at),
+        (_, Event::Answer { name, authority }) => {
+            let name = name.as_deref().map_err(String::as_str);
+            record.judge(name, *authority, at)
+        }
         (_, Event::Transfer { to, expect }) => {
             let _ = record.transfer(to, *expect, at);
         }
@@ -2380,9 +2403,14 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
             record.list(name, *version, ended.reason(), at);
         }
         (Some(Opened::Assignment { .. }), Event::Resolved(resolved)) if record.holder.is_none() => {
-            match resolved {
+            // The engine carried the pair, so the record holds it to the holders' check itself.
+            let checked = resolved.clone().and_then(|holding| {
+                let refused = |e| format!("the address's pair: {e}");
+                holding.check().map(|()| holding).map_err(refused)
+            });
+            match checked {
                 Ok(holding) => {
-                    record.hold(holding.clone(), at);
+                    record.hold(holding, at);
                     // The duty's deadline, which an unassigned duty leaves unread, is read now.
                     record.reckon(at);
                 }
@@ -2393,7 +2421,7 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
                         file: None,
                         at: Moment(at),
                         outcome: "failed",
-                        reason: Some(cut(reason)),
+                        reason: Some(cut(&reason)),
                     });
                     record.fail(at);
                 }
@@ -2534,7 +2562,18 @@ pub fn safe_pause(record: &Record) -> Result<(), String> {
 /// names, it opens the action that is due, so an entry stands only for an action the driver
 /// starts: a transfer or the duty's end in the task of an answer that made an application due
 /// finds no entry of it (panel finding C21).
+///
+/// The events reached the task from outside it: answers, transfers, and each end, once, of what
+/// the record named ahead of the task. An end that names an entry which an earlier event of the
+/// same batch opened is passed over, since nothing started that entry yet.
 pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
+    let entries = record.actions.len();
+    events.retain(|event| match event {
+        Event::Installed { number, .. }
+        | Event::Applied { number, .. }
+        | Event::Verified { number, .. } => *number <= entries,
+        _ => true,
+    });
     events.sort_by_key(Event::place);
     let mut record = (events.iter()).fold(record, |record, event| transition(record, event, at));
     record.reckon(at);

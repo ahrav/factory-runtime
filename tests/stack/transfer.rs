@@ -744,13 +744,14 @@ impl Case {
 }
 
 /// A message of the earlier form, an answer that is a name alone, a payload that is no JSON,
-/// an object of the present form in a payload of another encoding, and two such objects in one
-/// input reach the update from a client other than the `answer` command. None is an answer of
-/// the present form: the record keeps an entry in nobody's name for each, `refused` with its
-/// reason, and no workflow task fails; as nobody answers again, the update fails at its
-/// assignment at the request's deadline. Rejects an answer's input that fails to decode, which
-/// fails the task that takes it and every task behind it, so the update writes no result, and an
-/// answer read from a payload of any encoding or from the first of several, which counts in the
+/// an object of the present form in a payload of another encoding, two such objects in one
+/// input, and an object that repeats its name, the owner's last, reach the update from a client
+/// other than the `answer` command. None is an answer of the present form: the record keeps an
+/// entry in nobody's name for each, `refused` with its reason, and no workflow task fails; as
+/// nobody answers again, the update fails at its assignment at the request's deadline. Rejects
+/// an answer's input that fails to decode, which fails the task that takes it and every task
+/// behind it, so the update writes no result, and an answer read from a payload of any encoding,
+/// from the first of several, or by the last value of a repeated name, which counts in the
 /// owner's name.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
@@ -763,11 +764,13 @@ async fn a_message_of_the_earlier_form_is_refused_and_fails_no_task() {
 
     case.instruction(id, "ada", until).await;
     let object = r#"{"name": "ada"}"#;
-    let inputs: [&[(&str, &str)]; 4] = [
+    let twice = r#"{"name": "noor", "name": "ada"}"#;
+    let inputs: [&[(&str, &str)]; 5] = [
         &[("json/plain", "\"ada\"")],
         &[("binary/plain", "ada")],
         &[("binary/plain", object)],
         &[("json/plain", object), ("json/plain", object)],
+        &[("json/plain", twice)],
     ];
     for payloads in inputs {
         case.signal_answer_with(id, payloads).await;
@@ -778,7 +781,14 @@ async fn a_message_of_the_earlier_form_is_refused_and_fails_no_task() {
     assert_eq!(answers(&out), vec![nobody; inputs.len()]);
     let reason =
         "the answer is no object with a string name and an optional whole-number authority";
-    for answer in 0..inputs.len() {
+    let reasons = [
+        reason,
+        reason,
+        reason,
+        reason,
+        "the answer repeats its name",
+    ];
+    for (answer, reason) in reasons.into_iter().enumerate() {
         assert_eq!(out["answers"][answer]["reason"], reason);
     }
     let status = request.wait(until + duty).await;

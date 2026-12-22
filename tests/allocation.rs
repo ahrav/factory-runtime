@@ -447,7 +447,7 @@ fn request(id: &str, paired: bool) -> Request {
 /// The first summary of the real record of a duty accepted at 0 and behind `events`, each in a
 /// task of its own at 1 and on.
 fn real(id: &str, paired: bool, events: &[duty::Event]) -> Summary {
-    let accepted = duty::Record::accept(request(id, paired), at(0));
+    let accepted = duty::Record::accept(request(id, paired), at(0)).expect("the acceptance reads");
     let tasks = events.iter().zip(1..);
     let record = tasks.fold(accepted, |record, (event, k)| {
         duty::task(record, vec![event.clone()], at(k))
@@ -470,7 +470,7 @@ fn group_3() -> Vec<(Summary, Reads)> {
         ended: duty::Laying::Laid,
     };
     let answer = duty::Event::Answer {
-        name: Some("ada".to_owned()),
+        name: Ok("ada".to_owned()),
         authority: None,
     };
     let transfer = duty::Event::Transfer {

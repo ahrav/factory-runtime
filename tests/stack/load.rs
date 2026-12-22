@@ -33,7 +33,7 @@ pub(super) async fn kept_answers(
         assert!(status.success(), "answer ended with {status}");
     }
     let answer = Event::Answer {
-        name: Some(name),
+        name: Ok(name),
         authority: None,
     };
     vec![answer; count]
@@ -42,7 +42,7 @@ pub(super) async fn kept_answers(
 /// The owner's answer as the cases' `answer` sends it: in the name `ada`, naming no version.
 fn owners_answer() -> Event {
     Event::Answer {
-        name: Some("ada".to_owned()),
+        name: Ok("ada".to_owned()),
         authority: None,
     }
 }
@@ -61,7 +61,12 @@ async fn refused_read(
 ) {
     let accepted = Request::read(&case.path("request.json")).expect("the request reads");
     let (id, at) = (accepted.id().to_owned(), SystemTime::UNIX_EPOCH);
-    let read = record::task(Record::accept(accepted, at), events, at).read_out();
+    let read = record::task(
+        Record::accept(accepted, at).expect("the acceptance reads"),
+        events,
+        at,
+    )
+    .read_out();
     let bytes = 2 + read.len() + read.matches(['"', '\\', '\n']).count();
     if let Some(text) = standing {
         case.dir.write("record.json", text);

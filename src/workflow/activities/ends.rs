@@ -891,7 +891,7 @@ fn an_application_with_an_error_behind_its_start_ends_unknown_and_holds_back_ano
 fn holds_back_another(request: Request, ended: Acted, course: &str) {
     let at = |millis: u64| SystemTime::UNIX_EPOCH + Duration::from_millis(1_000_000_000 + millis);
     let answer = |name: &str, authority| Event::Answer {
-        name: Some(name.to_owned()),
+        name: Ok(name.to_owned()),
         authority,
     };
     let absent = |number| Event::Verified {
@@ -912,7 +912,7 @@ fn holds_back_another(request: Request, ended: Acted, course: &str) {
             .collect::<Vec<_>>()
     };
     let applying = record::task(
-        Record::accept(request, at(0)),
+        Record::accept(request, at(0)).expect("the acceptance reads"),
         vec![answer("ada", None)],
         at(0),
     );
