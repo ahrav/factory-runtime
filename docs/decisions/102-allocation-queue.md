@@ -19,7 +19,9 @@ the allocation's worker is stopped, and once it has drained the process ends
 at status 1 with one line. The process awaits each run and not the end that
 the engine's library makes behind one, since behind a failed run that end
 never comes: a worker that awaited it served nothing, said nothing and
-outlived its TERM. A worker of a build that holds no
+outlived its TERM. A panic inside the library that escapes one worker's run
+drops the other without its drain: the process ends as a killed worker does,
+and leaves what the contract states of one. A worker of a build that holds no
 allocation polls the duties' queue alone, so it takes no task of the
 allocation; with such workers alone `allocate` ends at 3, `allocation` at 1
 with the line that no worker gave the allocation, and the duties go on. No
