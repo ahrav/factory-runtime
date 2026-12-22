@@ -564,7 +564,14 @@ version's takes only the bits that both the mode it would take as a new file and
 that stood there hold, and the group that the file system gives it at its creation, a set-group-id
 parent's included; the standing instruction's group is not copied. A default ACL of the
 parent, under which the kernel applies no umask, can narrow an entry further, and equal bits carry
-neither the request file's group nor its ACL. A mode to be handed that lacks owner `rwx` for a
+neither the request file's group nor its ACL. A request file that carries an ACL, or whose ACL
+cannot be asked for, lends its owner's bits alone, so a reader whom the owner named by an ACL on it
+does not read what the runtime creates, and on a host where no ACL can be asked for every entry of a
+request is its owner's alone; an instruction laid in the place of one with such an ACL takes only
+the bits that its mode as a new file and that one's owner bits both hold. To share the entries, the
+owner gives the request file the mode bits to lend and no ACL, or sets the entries' modes
+afterwards; a default ACL on the directories does not widen an entry created at its owner's bits. A
+mode to be handed that lacks owner `rwx` for a
 directory the worker creates in, or owner read for a file it reads back, as the umask 0200, 0100
 or 0400 of its thread leaves it, fails the operation ahead of that entry, with the path, the mode
 and the mask in the failure that the worker reports to the engine at the end of each attempt. An
@@ -907,6 +914,8 @@ written; choose a separate output file` and creates nothing.
 Ahead of any connection `record` and `allocation` refuse with that line an `--out` whose final
 name ends in `.<digits>-<digits>.tmp`, in any ASCII case, the form under which either stages its
 file beside `--out`; one that a command that died left there is the operator's to remove.
+The staging name is cut where it would pass the 255 bytes of a file name. `allocation` refuses a
+name that begins with `.result-staging-` as well, with that line and ahead of any connection.
 Where `--out` ends in the result's name, or in one equal
 to it without regard to case, and it cannot compare the two, as where a parent of either path is
 no directory or its lookup fails, it ends at status 1 with `<out>: not compared with the result:
@@ -976,6 +985,7 @@ that the request file named in the record has on the command's host when `record
 owner read, no execute bit and less the umask's bits, while that file holds the record's request
 text; where no regular file stands at that path, or `record` cannot read it or reads other bytes
 there, it takes 600 less them.
+An ACL on the request file leaves the read-out its owner's bits alone, as above.
 
 ## The export of a checkpoint
 
@@ -995,6 +1005,8 @@ where `--to` stands or the directory above it does not, where a file the record 
 read, or where the record changed between its two reads,
 it ends at status 1 with one line and leaves nothing new at `--to`. It changes nothing in the
 update and neither waits for a pause nor holds the update at one.
+The set's two directories, its `record.json` and its manifest take the request file's bits, as a
+new read-out does.
 
 ## The next safe action of a checkpoint
 

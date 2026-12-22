@@ -528,10 +528,12 @@ the export asked for, and removes its staging directory, while a copy made narro
 with the reading handed in, since no host of the checks has such a mount, and
 `a_copy_whose_bits_read_wider_than_asked_is_refused_and_a_narrower_one_stands`); where it
 refuses the change, the export ends with its error (no case shows it). `record.json`
-and the manifest are created at 0666 less the caller's umask, and where the
-directory above holds a default ACL, that ACL decides in the umask's place
+and the manifest are created at the file mode, and the set's directory and `files/` at the directory
+mode, that the request file named in the record lends for the record's text, 600 and 700 less the
+umask where none does (`a_set_s_own_entries_take_the_bits_that_the_request_file_lends` in
+`src/checkpoint.rs`); a default ACL of the directory above can narrow them further
 (`a_copy_under_a_default_acl_holds_no_entry_of_it` shows `record.json` holding such an ACL's
-entries; no case shows the umask).
+entries).
 
 The export syncs each file as it writes it, `files/` and the staging directory ahead of the
 manifest, the staging directory again ahead of the rename, and the directory of `<dir>`, which

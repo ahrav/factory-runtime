@@ -27,6 +27,14 @@ in, or of owner read for a file it reads back, is refused ahead of that entry. A
 ACL, under which the kernel applies no umask, can narrow an entry further. Equal bits do not copy
 the request file's group, its access lists or the rights to traverse its path, and a shared `runs`
 or `assignments` directory that was created narrower can still restrict a later request.
+A request file that carries an access list, or whose list cannot be asked for, lends its owner's
+bits alone, so a reader whom the owner named by a list on the request file does not read what the
+runtime creates, and on a host where the list cannot be asked for every entry of a request is its
+owner's alone; an instruction laid in the place of one whose list stands or cannot be asked for
+takes only the bits that its mode as a new file and that one's owner bits both hold. To share the
+entries, the owner gives the request file the mode bits to lend and no list, or sets the entries'
+modes afterwards; a default list on the directories does not widen an entry that is created at its
+owner's bits.
 
 A command that the worker starts, an applier or a verifier, runs as the worker's user with the
 worker's environment but for the two connection settings, `TEMPORAL_ADDRESS` and
