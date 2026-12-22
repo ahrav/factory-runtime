@@ -440,44 +440,62 @@ async fn run_behind_a_failed_install(id: &'static str, first: &Path, second: &Pa
     answer(&case, second, id, STRANGER, until).await;
     let ids = [first_id, second_id];
     let ran = ended(&case, id, request, stopped, ids, STRANGER, until).await;
-    let failed = Entry::Event(EventType::ActivityTaskFailed);
-    let failed = ran.list.iter().filter(|entry| **entry == failed).count();
+    let parts: Vec<&str> = attempts(&ran.list).iter().map(|part| part.0).collect();
     let rows = &ran.rows;
     assert_eq!(
-        failed, 2,
-        "{id}: the failed activities, an install ahead of the stop and a read behind it; the \
-         rows:\n{rows:#?}"
+        parts,
+        ["Activities::assign", "Activities::install", "Activities::verify"],
+        "{id}: the update's first activity and the next behind each failed end, an install's ahead \
+         of the stop and a read's behind it; the rows:\n{rows:#?}"
     );
     ran
 }
 
+/// The parts of `list` that its failed ends divide, each as the type of its first activity, which
+/// behind a failed end is the next attempt, and the count of its timers of an attempt.
+fn attempts(list: &[Entry]) -> Vec<(&str, usize)> {
+    let parts = list.split(|entry| *entry == Entry::Event(EventType::ActivityTaskFailed));
+    let part = parts.map(|part| {
+        let activity = part.iter().find_map(|entry| match entry {
+            Entry::Activity(name) => Some(name.as_str()),
+            _ => None,
+        });
+        let timers = part.iter().filter(|e| matches!(e, Entry::Attempt(_)));
+        (activity.unwrap_or_default(), timers.count())
+    });
+    part.collect()
+}
+
 /// Whether the lists of two builds' own runs of the schedule above tell that the earlier build
 /// stands ahead of the wait between two attempts (issue 135) and the head behind it: the earlier
-/// build's holds no timer of an attempt, and the head's both, behind the failed install and
+/// build's holds no timer of an attempt, and the head's one behind the failed install and one
 /// behind the failed read.
 fn parted_by_the_wait(earlier: &[Entry], head: &[Entry]) -> bool {
-    let waits = |list: &[Entry]| {
-        let attempts = list.iter().filter(|e| matches!(e, Entry::Attempt(_)));
-        attempts.count()
-    };
-    waits(earlier) == 0 && waits(head) == 2
+    let timers = |list| -> Vec<usize> { attempts(list).iter().map(|part| part.1).collect() };
+    timers(earlier) == [0, 0, 0] && timers(head) == [0, 1, 1]
 }
 
 /// Rejects a pass-over of an earlier build that holds the wait, in whole or at one of the two
-/// attempts, and one for a head that has taken the wait out: a new break between such two builds
-/// would land unseen.
+/// attempts, one for a head that has taken the wait out at either, and one that counts the timers
+/// wherever they stand: a new break between such two builds would land unseen.
 #[test]
 fn the_wait_parts_two_builds_where_the_head_alone_holds_it() {
-    let failed = || Entry::Event(EventType::ActivityTaskFailed);
-    let none = [failed(), failed()];
-    let install = [failed(), Entry::Attempt(1), failed()];
-    let both = [failed(), Entry::Attempt(1), failed(), Entry::Attempt(1)];
+    // A list with `timers` timers of an attempt ahead of the first failed end and behind each.
+    let list = |timers: [usize; 3]| -> Vec<Entry> {
+        let parts = timers.map(|count| vec![Entry::Attempt(1); count]);
+        parts.join(&Entry::Event(EventType::ActivityTaskFailed))
+    };
+    let (none, both) = (list([0, 0, 0]), list([0, 1, 1]));
     assert!(parted_by_the_wait(&none, &both));
     for (earlier, head) in [
-        (&both[..], &both[..]),
-        (&install, &both),
+        (&both, &both),
+        (&list([0, 1, 0]), &both),
         (&none, &none),
-        (&none, &install),
+        (&none, &list([0, 1, 0])),
+        (&none, &list([0, 0, 1])),
+        (&none, &list([0, 2, 0])),
+        (&none, &list([0, 0, 2])),
+        (&none, &list([2, 0, 0])),
         (&both, &none),
     ] {
         assert!(!parted_by_the_wait(earlier, head), "{earlier:?} {head:?}");
