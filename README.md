@@ -86,7 +86,8 @@ behind the script for the worker's syncs and its report, which have no bound of 
 grace does not lengthen the engine's attempt: its 60 seconds run from the attempt's start, ahead
 of the script's, and hold the dispatch, the syncs and the report as well, so the engine can refuse
 the report of a script that ended in time, and a drained worker can end at status 0 behind an
-application that the engine ended as failed. A signal that reaches a script as well can end that
+application whose attempt the engine ended at its timeout, which the record reads `unknown`, as
+one that passed its bound. A signal that reaches a script as well can end that
 script, which may also handle or ignore it; where the script ends by it, the worker reports the
 failure. A worker killed over an open application loses its outcome. Under systemd that is
 `KillMode=mixed` with `TimeoutStopSec` above 60 seconds, since the default
@@ -239,14 +240,19 @@ worker waits for the leader alone: a system call that a killed process was insid
 behind the report of the script's end. A process that must outlive its script leaves the group.
 Where the host refuses the worker's signal to the group, as a sandbox or a service's policy can,
 the refusal fails the attempt: at the 60 seconds the worker's wait need not end, and where the
-script then ends, the attempt fails as an error of its run, not as stopped; at the leader's end it
-fails also where the script ended at status 0 with valid evidence, which the failure then does not
-name, and its message names the refusal, while an applier that ended at status 3 with evidence
-stays a refusal at the target. Where the worker's look at the leader's end fails by another error
+script then ends, the attempt fails as an error of its run, not as stopped, while a signal at the
+60 seconds that the host took leaves the attempt stopped, whatever the signal at the leader's end
+then gives; at the leader's end it fails also where the script ended at status 0 with valid
+evidence, which the failure then does not name nor call unwritten, and its message names the
+refusal, while an applier that ended at status 3 with evidence stays a refusal at the target. A
+group's signal reads as sent where at least one process of the group, the ended leader among
+them, takes it, so a refusal by a part of the group is not reported, and a process that the host
+keeps from the signal runs on. Where the worker's look at the leader's end fails by another error
 than finding no child, the worker sends the signal ahead of its wait for the leader; where it
 finds no child, it sends none, since the leader's id can then name a later group. An application
-whose run met such an error behind its script's start ends `unknown`, as one stopped at its 60
-seconds does. Behind an
+whose run met such an error behind its script's start, or whose signal at the leader's end was
+refused, ends `unknown`, also where its evidence fails its sync, as one stopped at its 60 seconds
+does, but for a status 3 with evidence. Behind an
 application that failed or ended `unknown`, the next action on the target is the verifier's
 read: a read that finds the change present completes the update with no second application, one
 that finds it absent alone lets a further application start, and one that finds neither is
