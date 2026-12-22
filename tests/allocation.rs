@@ -1397,6 +1397,33 @@ fn the_tells_of_one_task_name_one_record_in_either_order() {
     let other = record::task(base, vec![named, handed, b4], at(3));
     assert_eq!(one, other);
     assert_eq!(moves(&one), [("b-4".to_owned(), "open".to_owned())]);
+    assert_eq!(
+        record::open(&one),
+        [closing(), move_of("b-4", "bo", "lin", 1)]
+    );
+}
+
+/// Group 4: a holder that a tell of a task names stands as a lead ahead of an answer of the same
+/// task in its name, whatever their order in the task's list, so the answer is refused. Rejects a
+/// task that judges its answers ahead of its tells, or reads the record once for the whole task.
+#[test]
+fn a_tell_s_holder_stands_ahead_of_an_answer_of_its_task() {
+    let noor = Summary {
+        responsibility: "ledger".to_owned(),
+        ..told("n-1", 1, 1, Some("noor"), Some(WorkState::Active))
+    };
+    let record = record::task(two_asked(), vec![answer(1, "noor"), tell(&noor)], at(2));
+    assert_eq!(answers(&record), verdicts(&[(1, "noor", "refused")]));
+}
+
+/// Group 4: a key whose open duties name no holder holds no lead, and its `actual` entry leaves
+/// the leads out. Rejects a count of leads written as four zeros.
+#[test]
+fn a_key_with_no_lead_leaves_its_leads_out() {
+    let unassigned = told("u-1", 1, 1, None, Some(WorkState::Queued));
+    let record = record::task(Record::default(), vec![tell(&unassigned)], at(1));
+    assert!(read_out(&record)["actual"][0]["leads"].is_null());
+    assert_eq!(read_out(&record)["actual"][0]["holders"][0]["queued"], 1);
 }
 
 /// Group 4, point 27: a lead the factory named stands while a move of its key names it as its

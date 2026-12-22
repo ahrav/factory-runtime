@@ -1,8 +1,10 @@
 //! The allocation's record (D1 to D8 of the specification of scaling): the limits a factory
 //! requested, under a version; the latest summary of each open duty of the namespace; the leads
 //! on record; the unsettled moves; and what the record keeps of each key's last evaluation of the
-//! rule. It changes by [`transition`] alone, and [`task`] applies the events of one workflow task
-//! in their one written order and then evaluates the rule once, behind them. Neither reads a
+//! rule. It changes by [`transition`], one event at a time, and by [`settle`] and [`task`], which
+//! apply the events of one workflow task in their one written order, read the record once behind
+//! its changes and tells and once behind the rest, and, in [`task`], evaluate the rule once. None
+//! reads a
 //! clock, a file or an engine: the task's time is an argument. [`open`] names what a driver
 //! starts, and [`Record::read_out`] writes the record as one JSON object with the requested limits
 //! beside the actual leads and counts. The record encodes whole by serde as the one value a turn
@@ -97,7 +99,8 @@ pub enum Open {
 }
 
 /// The allocation of one namespace. It starts empty, at version 0 with no limits, no duty, no
-/// lead and no move ([`Record::default`]), and changes by [`transition`] alone. Each moment in
+/// lead and no move ([`Record::default`]), and changes by [`transition`], [`settle`] and [`task`]
+/// alone. Each moment in
 /// it is the time of the task that took it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {

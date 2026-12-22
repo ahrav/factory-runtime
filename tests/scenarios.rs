@@ -19,7 +19,9 @@
 //! end of a move whose install has not returned (P7), and a retirement by spare comes at a task
 //! where the walk's own reading of D5, over the summaries the allocation read, has held for a
 //! whole span since its run began (P8). At each ask every serving lead of the key is full (P2) and
-//! the key's leads stay inside `leads_at_most` (P3).
+//! the key's leads stay inside `leads_at_most` (P3). No retirement follows an ask, nor an ask a
+//! retirement, inside a stretch of a key with no outside event (P9); the scenarios hold it and do
+//! not reach a world that breaks it, which the record's cases of point 27 hold.
 //!
 //! The walk fails where it counts no ask, no retirement by spare, none by a lowered bound, no
 //! refused move, no unknown move, no quiet evaluation, no move over an application that an answer

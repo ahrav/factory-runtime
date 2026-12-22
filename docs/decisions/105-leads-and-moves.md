@@ -4,7 +4,8 @@
 record, the counter of the leads' numbers, the unsettled moves and, for each key, what the rule's
 last evaluation leaves to keep (the spare moment, the `leads_at_most` it used and the marks of a
 lowered bound) with the leaving leads, `waiting` and the end of the spare span that stands.
-`task(record, events, at)` applies the task's events and then evaluates the rule once for each key
+`task(record, events, at)` applies the task's changes and tells, reads the record once, applies its
+answers and ends, reads it again, and then evaluates the rule once for each key
 that has limits, an open duty, a lead or a kept evaluation, every key from the record as the
 events left it, and takes the rulings: each transfer an unsettled move, the ask that many leads
 under the next numbers, each retirement. The events gain a lead's answer (a number and a name), a
