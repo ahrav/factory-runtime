@@ -343,7 +343,7 @@ fn fenced(text: &str) -> impl Iterator<Item = (&str, bool)> {
     let mut fence = None::<(char, usize)>;
     text.lines().map(move |each| {
         let inside = fence.is_some();
-        let mark = each.trim_start();
+        let mark = each.trim_start_matches([' ', '\t']);
         let rest = |c: char| mark.trim_start_matches(c);
         let length = |c: char| mark.len() - rest(c).len();
         match fence {
@@ -1124,7 +1124,12 @@ fn a_records_readers_find_its_private_paths_and_its_first_version_and_commit() {
     }
     // A fence closes only at its own character and length, with nothing behind its run: its
     // `## Run` is no heading.
-    for (fence, inner) in [("````", "```"), ("~~~", "```"), ("```", "```sh")] {
+    for (fence, inner) in [
+        ("````", "```"),
+        ("~~~", "```"),
+        ("```", "```sh"),
+        ("```", "\u{a0}```"),
+    ] {
         let example = |run: &str| {
             format!(
                 "## Release\nv0.1.0\n## Commands\n{fence}\n{inner}\n## Run\n{release}\n{inner}\n\
