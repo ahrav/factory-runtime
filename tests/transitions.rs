@@ -2855,7 +2855,11 @@ fn a_stages_end_in_a_task_at_the_request_deadline_fails_that_stage() {
     let events = vec![Event::Due(Deadline::Request), laid(OWNER, 1, true)];
     let late = record::task(accepted(), events, at(DEADLINE_SECONDS));
     assert_eq!(late.result().cloned(), failed);
-    assert_eq!(read_out(&late)["instructions"][0]["to"], OWNER);
+    let listed = &read_out(&late)["instructions"][0];
+    assert_eq!(
+        (&listed["to"], &listed["outcome"]),
+        (&json!(OWNER), &json!("laid"))
+    );
 }
 
 /// Group 2: the workflow judges a task's messages in their handlers and hands the task's ends
