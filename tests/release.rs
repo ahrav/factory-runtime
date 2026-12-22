@@ -1122,6 +1122,23 @@ fn the_status_table_states_releases_whose_notes_stand() {
     assert_eq!(status_faults(&tree()), Vec::<String>::new());
 }
 
+/// The reader's check holds a table to the column names and the kinds of this file: a kind that
+/// the rules take and the check does not would have each reader's check read `missing`.
+#[test]
+fn the_readers_check_reads_the_columns_and_the_kinds_of_the_rules() {
+    let check = fs::read_to_string(tree().join("release/status.sh")).expect("the check stands");
+    let kinds = KINDS
+        .map(|(kind, file)| format!("{kind}={file}\n"))
+        .concat();
+    let columns = STATUS_COLUMNS;
+    for due in [
+        format!("\nNAMES='{columns}'\n"),
+        format!("\nKINDS='\n{kinds}'\n"),
+    ] {
+        assert!(check.contains(&due), "release/status.sh lacks {due}");
+    }
+}
+
 /// Rows inside the rules pass, and one planted row, listing or link against each rule reads its
 /// fault, on a scratch tree that holds the notes of 0.1.0 and of 0.4.0 alone, a directory in the
 /// place of the notes of 0.2.0 and a link in the place of the notes of 0.3.0.
