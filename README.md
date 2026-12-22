@@ -263,9 +263,10 @@ processor can still execute until it takes it, a store into a shared mapping amo
 worker waits for the leader alone: a system call that a killed process was inside can still finish
 behind the report of the script's end. A process that must outlive its script leaves the group.
 Where the host refuses the worker's signal to the group, as a sandbox or a service's policy can,
-the refusal fails the attempt: at the 60 seconds the worker's wait need not end, and where the
-script then ends, the attempt fails as an error of its run, not as stopped, while a signal at the
-60 seconds that the host took leaves the attempt stopped, whatever the signal at the leader's end
+the attempt does not pass: at the 60 seconds the worker's wait need not end, and where the
+script then ends, the attempt ends `unknown` as one the runner lost, not as one stopped, while a
+signal at the 60 seconds that the host took leaves the attempt stopped, whatever the signal at
+the leader's end
 then gives, where the worker's look at the leader's end and its wait for the leader's status both
 succeed, an error of either coming first; at the leader's end it fails also where the script
 ended at status 0 with valid
@@ -277,10 +278,13 @@ no word on its delivery to each; so a refusal by a part of the group is not repo
 process that the host keeps from the signal runs on. Where the worker's look at the leader's end
 fails by another error
 than finding no child, the worker sends the signal ahead of its wait for the leader; where it
-finds no child, it sends none, since the leader's id can then name a later group. An application
-whose run met such an error behind its script's start, or whose signal at the leader's end was
-refused, ends `unknown`, also where its evidence fails its sync, as one stopped at its 60 seconds
-does, but for a status 3 with evidence. Behind an
+finds no child, it sends none, since the leader's id can then name a later group. An install, an
+application and a read whose run the runner lost behind its script's start, by either such look,
+a limit's timer that does not start, a refused signal at the 60 seconds or a wait that fails, each
+end `unknown`, as one stopped at its 60 seconds does. An application whose signal at the leader's
+end was refused ends `unknown` as well, also where its evidence fails its sync, but for a status 3
+with evidence; an install, but for the same refusal, and a read so ended are `failed`, with the
+evidence that a script ended above status 0 wrote. Behind an
 application that failed or ended `unknown`, the next action on the target is the verifier's
 read: a read that finds the change present completes the update with no second application, one
 that finds it absent alone lets a further application start, and one that finds neither is

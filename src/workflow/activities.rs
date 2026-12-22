@@ -427,8 +427,9 @@ fn stage_end<T: Serialize + Send + Sync + 'static>(
 
 /// The failure of a run whose end the runner did not see: its details are [`Acted::Unknown`],
 /// with the reason, so an install, an application and a read that ended so end `unknown`. The
-/// runner stopped it at its limit, or lost its command behind the start, where the limit's timer
-/// did not start or the wait for its process failed, and that command can still write.
+/// runner stopped it at its limit, or lost its command behind the start, where its look at the
+/// command's end failed, the limit's timer did not start, its signal at the limit was refused or
+/// the wait for its process failed, and that command can still write.
 fn of_unknown_end(ended: RunError) -> ActivityError {
     let reason = match ended {
         RunError::Lost(_) => "the runner lost its command behind the start",

@@ -13,12 +13,25 @@ reads the result of every signal to a group: a refused signal at the limit is
 an error of the run where the command then ends, not a stop at the limit; a
 refused signal at the leader's own end fails the run with the signal's error in
 its message, also behind an exit at 0, which then names no evidence, while an
-exit at 3 with evidence stays a refusal at the target. An error behind the
-command's start (`RunError::Unstopped`) is told from one ahead of it (`Io`),
-and an application that meets it, or whose leader-end signal was refused, ends
-`unknown`, so the record's rule opens no further application behind it unless
-a later version's install fences it. No timer's duration, retry policy or
-attempt count changes, and the stop's handlers stay where they stand, behind
+exit at 3 with evidence stays a refusal at the target. This fix was joined with
+the change that landed ahead of it, whose entry, "An update rides out refused
+writes", ends a run that the runner lost behind its start `unknown`, and one
+variant carries every error behind the start, that change's `RunError::Lost`:
+a failed look, a limit's timer that does not start, a refused signal at the
+limit where the command then ends, and a failed final wait. It is told from an
+error ahead of the start (`Io`, `Unavailable`, `Unstartable`): the activity
+makes a run of the first two again inside its attempt, so an error behind the
+start that read as one of them would start the command twice. An install, an
+application and a read whose run was lost each end `unknown`. Behind a refused
+leader-end signal the run has a status and can have evidence, so there the
+application alone ends `unknown`, but for the refusal at 3, and an install and
+a read end `failed` with their evidence.
+Behind an application of either `unknown` the record's rule opens no further
+one unless a later version's install fences it. The record keeps two reasons:
+that the runner lost its command behind the start, and, for the refused
+leader-end signal, that the group can run on. No timer's duration, retry
+policy or attempt count changes, and the stop's handlers stay where they
+stand, behind
 the connection. The README, the usage text, the comments of `worker`, `run` and
 the workflow's module, and parts 5, 6 and 9 of `docs/contract/v0.md` say
 "sends SIGKILL" where they said "kills" or "stops": the signal ends a process
@@ -42,11 +55,13 @@ not give. The bound of 90 changed production lines decided the form of the
 refusals: a refused signal at the leader's end is a `Failed` run that names
 the signal's error, and an error behind the start a variant of its own, in
 place of a payload carried inside `RunError::Io`, which by a draft's count
-stood above the bound.
+stood above the bound. At the join a lost install and a lost read took the
+application's end, since on each of those courses the command can still write.
 
 **What would change it:** a host on which the runner's look or its signal is
 refused in the ordinary course, which asks for an outcome of its own for such
-a run; a need to tell an install's or a read's error behind its start from one
-ahead of it; a wait for every process of a group, which the earlier entry
+a run; a need to end an install or a read behind a refused leader-end signal
+`unknown`, as behind a lost run; a wait for every process of a group, which
+the earlier entry
 declined; or handlers installed ahead of the connection, which this entry
 leaves where they stand.
