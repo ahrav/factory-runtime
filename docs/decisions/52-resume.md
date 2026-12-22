@@ -44,6 +44,9 @@ further version taken earlier would leave the open install to end `unknown`, its
 refusal lost, and a target two versions ahead would admit the further one as
 equal. For a caller this means that a transfer of a duty that a resume just took
 up is refused, and its handoff held, until the resume's install has returned.
+The update's validator makes that refusal, also ahead of the first task's raise,
+so no such transfer is accepted: an accepted update keeps its first outcome, and
+the same command could never be taken behind the install's return.
 Where the installs end with no return and no refusal, as with a target that
 cannot be reached, the three attempts of the raised version are all it takes: no
 further version is taken, and the duty ends at the request's deadline, or at the

@@ -710,9 +710,12 @@ is tried again (`three_duties_move_between_two_installations`).
 
 Until one install behind the resume has returned, nothing shows that the target admits the
 resumed duty, so the duty takes no further version, writes no result and makes no reply. A
-transfer is refused with the open install named, so a transfer of a duty that was just resumed is
-sent again once that install has returned
-(`resume::a_transfer_waits_for_the_return_of_an_install_behind_the_resume`). The handoff that the
+transfer is refused with the open install named, or in the first task with the version the duty
+resumes from, so a transfer of a duty that was just resumed is sent again once that install has
+returned: the same command is then judged anew, since such a transfer is rejected ahead of the
+update's acceptance (`resume::a_transfer_waits_for_the_return_of_an_install_behind_the_resume`,
+`resume::a_transfer_in_a_resumes_first_task_is_rejected_at_the_door`,
+`a_transfer_that_a_resumes_first_task_rejects_is_taken_when_it_is_sent_again`). The handoff that the
 duty's deadline makes is held to the task that reads that return
 (`resume::the_duty_deadlines_handoff_waits_for_the_return_of_an_install_behind_the_resume`,
 `a_resumes_install_outlasts_the_duty_deadline_and_the_driver_does_not_spin`). At
