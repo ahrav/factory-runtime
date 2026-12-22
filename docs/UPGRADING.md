@@ -122,7 +122,10 @@ From the present build to the next one:
    runtime has no command that lists either; where the factory cannot read both, the move
    waits. Where the read finds an update open, the move goes back to step 2: a worker of the
    present build starts once more, the one exception to the hold above, and carries the update
-   to its end, and this step is taken anew.
+   to its end, and this step is taken anew. Behind the next build's first poll the same act
+   holds: once each update that the next build started has ended, the next build's workers stop,
+   a worker of the present build starts and carries the update to its end, and this step is
+   taken anew.
 4. The workers of the next build start, as the README starts one:
 
        factory-runtime worker --apply "sh apply.sh" --verify "sh verify.sh"
