@@ -516,12 +516,10 @@ async fn stage_and_rename(
         let copy = format!("{}-{name}", place + 1);
         let unread = |e| fault(path, format!("the record names it, and {e}"));
         let source = File::open(path).map_err(|e| unread(Copying::unread(e)))?;
-        let meta = source.metadata().map_err(|e| unread(Copying::unread(e)))?;
         let target = files.join(&copy);
         // The copy is created owner-only and given its file's bits and group ahead of its first byte.
         let mut file = created(&target, 0o600)?;
-        let asked = extended(path).and_then(|list| carry(&file, &meta, list));
-        let asked = asked.map_err(|e| fault(&target, e))?;
+        let asked = carry(&file, &source).map_err(|e| fault(&target, e))?;
         let read = file.metadata().map_err(|e| fault(&target, e))?.mode();
         #[cfg(test)]
         let read = tests::reading(&file).unwrap_or(read);
@@ -605,11 +603,12 @@ impl Read for Copying<'_> {
 
 /// Gives `file` the access bits of `kept`, and its group where the caller may give it; where the
 /// group stays another, that group has no more access than others have. Set-ID and sticky bits
-/// are left off, and an ACL is not carried; the group is held so too where `list` says that `kept`'s
-/// file carries one. The caller reads `list` ahead of `kept` where a replacement may come between.
+/// are left off, and an ACL is not carried; the group is held so too where `kept` carries one.
+/// All three are read from the one file that `kept` holds open, whatever has replaced its name.
 /// An ACL that `file` took from its directory's default ACL is taken off ahead of the bits, which
 /// would be its mask and open its named entries. Returns the access bits it gave `file`.
-pub fn carry(file: &File, kept: &fs::Metadata, list: bool) -> io::Result<u32> {
+pub fn carry(file: &File, kept: &File) -> io::Result<u32> {
+    let (list, kept) = (extended(kept)?, kept.metadata()?);
     if file.metadata()?.gid() != kept.gid() {
         let _ = std::os::unix::fs::fchown(file, None, Some(kept.gid()));
     }
@@ -632,10 +631,14 @@ fn within(target: &Path, asked: u32, read: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `from` carries an extended access ACL; a file system that keeps none gives `false`.
-pub fn extended(from: &Path) -> io::Result<bool> {
-    match rustix::fs::getxattr_query(from, "system.posix_acl_access") {
+/// Whether the open `file` carries an extended access ACL; a file system that keeps none gives
+/// `false`. `/proc` answers for a handle opened with no right to read as well; where it does not
+/// stand this gives `true`, which holds the group to the others' bits.
+fn extended(file: &File) -> io::Result<bool> {
+    let open = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(file));
+    match rustix::fs::getxattr_query(open, "system.posix_acl_access") {
         Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => Ok(false),
+        Err(rustix::io::Errno::NOENT) => Ok(true),
         held => held.map(|_| true).map_err(io::Error::from),
     }
 }
