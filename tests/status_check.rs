@@ -648,6 +648,52 @@ fn a_record_that_states_a_failed_command_does_not_read_current_for_its_kind() {
     }
 }
 
+/// In a shallow clone the history ends at the commits that were fetched, and the commit at its end
+/// reads as the one that last changed each file. "The check prints the table's landing, the commit
+/// on `main`'s first-parent line that last changed the table" ("The status" of
+/// `docs/RELEASING.md`), and a record's window ends at its landing, so a check that runs in a
+/// shallow clone prints the lines of the full clone, or runs no check and says so in one line at
+/// status 2. By hand: the record landed by the merge of 2 December, 23:15 in UTC, and the table
+/// by the commit of 5 December, which is the view; a clone of depth 1 with the tag holds the view
+/// and the pin alone, so a check that walks what it holds reads 5 December as the record's landing.
+#[test]
+fn a_shallow_clone_prints_no_landing_that_the_full_clone_does_not() {
+    let world = World::new();
+    let shallow = TempDir::new();
+    let source = format!("file://{}", world.dir.path().display());
+    for arguments in [
+        &["clone", "-q", "--depth", "1", &source, "."][..],
+        &["fetch", "-q", "--depth", "1", "origin", "tag", "v0.1.0"],
+    ] {
+        let output = command("git", shallow.path()).args(arguments).output();
+        let output = output.expect("git, a prerequisite in the README, runs");
+        assert!(output.status.success(), "git {arguments:?}: {output:?}");
+    }
+    let check = |dir: &Path| {
+        let output = command("sh", dir)
+            .arg(tree().join("release/status.sh"))
+            .args(["0.1.0", &world.pin, "local checks"])
+            .output()
+            .expect("the shell runs");
+        let text = |bytes| String::from_utf8(bytes).expect("the check prints UTF-8");
+        (
+            output.status.code(),
+            text(output.stdout),
+            text(output.stderr),
+        )
+    };
+    let (status, full, errors) = check(world.dir.path());
+    assert_eq!((status, errors.as_str()), (Some(0), ""), "{full}");
+    assert!(full.contains("its landing, 2026-12-02T23:15:00Z by Lin Lander\n"));
+    let (status, printed, errors) = check(shallow.path());
+    if status == Some(2) {
+        assert_eq!(printed, "");
+        assert_eq!(errors.lines().count(), 1, "{errors}");
+    } else {
+        assert_eq!(printed, full, "the shallow clone at status {status:?}");
+    }
+}
+
 /// A call that names no pin or no view, or an option the check lacks or gives no value, prints one
 /// line on its standard error and nothing else.
 #[test]
