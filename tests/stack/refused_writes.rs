@@ -18,7 +18,7 @@ use super::*;
 
 use rustix::process::{getrlimit, prlimit, Resource, Rlimit};
 use std::os::unix::fs::PermissionsExt;
-use temporalio_client::WorkflowTerminateOptions;
+use temporalio_client::{WorkflowCancelOptions, WorkflowTerminateOptions};
 
 /// A directory whose mode a case changed. Dropping it gives the directory back whole, so that
 /// the case reads what the update left and its directory goes with it.
@@ -545,6 +545,34 @@ async fn a_terminated_update_ends_its_request_with_how_the_engine_ended_it() {
         unreplied(id)
     );
     assert_eq!(told, waits(&case, id) + &ended);
+}
+
+/// A cancel request over an open laying, which the owner's closed directory of instructions keeps
+/// open, ends the update with no reply well ahead of its deadline, and the line says so.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_cancelled_update_ends_its_request_with_how_the_engine_ended_it() {
+    let id = "cancelled-update";
+    let case = counting(id, 20, 60).await;
+    let owner = case.path("assignments/ada");
+    fs::create_dir_all(&owner).expect("make the owner's directory");
+    let _closed = Mode::set(owner.clone(), 0o555);
+    if takes_a_name(&owner) {
+        eprintln!("the directory takes a name under mode 555 here: case passed over");
+        return;
+    }
+    let (mut request, started, _) = case.request();
+    let until = started + Duration::from_secs(15);
+    case.worker_log(2, until).await;
+    let handle = case.client.get_workflow_handle::<DashboardUpdate>(id);
+    let asked = handle.cancel(WorkflowCancelOptions::default()).await;
+    asked.expect("the server takes the cancel request");
+    let status = request.wait(until).await;
+
+    let told = told_by(&case, "request");
+    assert_eq!(status.code(), Some(3), "request said {told:?}");
+    let ended = "the engine ended this update with no reply (cancelled); ".to_owned();
+    assert!(told.ends_with(&(ended + &unreplied(id))), "{told}");
 }
 
 /// Group 5, an end no retry cures, at the reply: behind the request's start, which found no

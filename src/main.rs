@@ -627,9 +627,8 @@ fn failed_at(stage: Stage, effect: Option<Effect>) -> String {
 
 /// What the server's word on the update of the request's id adds to a refusal that the files
 /// made: that it is open, with where its result stands or will stand, or how it ended where no
-/// result of its own stands, which the refusal's line tells already where one does. Where the
-/// update's own request named another result's path than this file does, it names that path, since
-/// what stands at this file's tells nothing of that update.
+/// result of its own stands, which the refusal's line tells already where one does, in the words
+/// of [`added`].
 /// `heard` returns `None` where the server gives no word of how the update stands by `by`, or one
 /// that tells neither.
 async fn heard(
@@ -639,15 +638,27 @@ async fn heard(
     by: tokio::time::Instant,
 ) -> Option<String> {
     let (described, named) = word(client, target, request.id(), by).await;
-    let open = open(&described?)?;
-    if let Some(path) = named.filter(|path| path != request.result()) {
+    added(open(&described?)?, named.as_deref(), request)
+}
+
+/// The words that [`heard`] adds for an update that is `open` or has ended. Where `named`, the
+/// path that the update's own request named, is another than this file's as both are written, or
+/// the server gave none and no result of the update's own stands at this file's, what stands at
+/// this file's path tells nothing of that update, and the words are those of [`refused`].
+fn added(open: bool, named: Option<&Path>, request: &Request) -> Option<String> {
+    let (standing, own) = (standing_of(request), request.result().as_os_str());
+    let elsewhere = match named {
+        Some(path) => path.as_os_str() != own,
+        None => !matches!(standing, Standing::Own(_)),
+    };
+    if elsewhere {
         return Some(if open {
-            format!("the update of this id is open, and {}", will_stand(&path))
+            let stands = named.map_or_else(|| stands(request.result()), will_stand);
+            format!("the update of this id is open, and {stands}")
         } else {
-            format!("the update of this id has ended; {}", stood(Some(&path)))
+            format!("the update of this id has ended; {}", stood(named))
         });
     }
-    let standing = standing_of(request);
     match (open, &standing) {
         (true, _) => Some(format!(
             "the update of this id is open, and {}",
@@ -1540,6 +1551,126 @@ mod tests {
                  it is open, {stands}"
             )
         );
+    }
+
+    /// Where the server gave no request of the update's own, the words behind a refusal by the
+    /// files and those of [`refused`] name this file's path under its condition while the update is
+    /// open, and no path once it ended; a result of the update's own at this file's path is told
+    /// as it stands. A path that the update's request spelled with `/./` is another path. Rejects a
+    /// missing answer read as this file's path, which says of an update that wrote its result
+    /// elsewhere that it ended with no result, and paths compared part by part.
+    #[test]
+    fn an_update_whose_own_path_the_server_did_not_give_is_told_with_none() {
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-named-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let text = r#"{"version": 0, "id": "an-id", "scope": "reports", "responsibility": "board",
+            "target": "board", "change": "Add a row", "duty_deadline_seconds": 5,
+            "deadline_seconds": 30, "result": "result.json"}"#;
+        fs::write(dir.join("request.json"), text).unwrap();
+        let request = Request::read(&dir.join("request.json")).unwrap();
+        let path = dir.join("result.json");
+        let (open, ended) = (added(true, None, &request), added(false, None, &request));
+        let spelled = added(false, Some(&dir.join("./result.json")), &request);
+        let result = r#"{"version": 0, "id": "an-id", "outcome": "failed",
+            "failed_stage": "assignment", "live_adoption": "pending"}"#;
+        fs::write(&path, result).unwrap();
+        let own = [true, false].map(|open| added(open, None, &request));
+        fs::remove_dir_all(&dir).unwrap();
+
+        let path = path.display();
+        let stands = format!(
+            "its result will stand at the result's path that its own request named, which is {path} \
+             where that update was started from this file and the file has not changed since"
+        );
+        let stood =
+            "where it wrote a result, that result stands at the `result` of the file it was \
+                     started from";
+        assert_eq!(
+            open,
+            Some(format!("the update of this id is open, and {stands}"))
+        );
+        assert_eq!(
+            ended,
+            Some(format!("the update of this id has ended; {stood}"))
+        );
+        let spelled = spelled.expect("the ended update's words");
+        assert!(
+            spelled.contains(&format!("{}/./result.json, the `result`", dir.display())),
+            "{spelled}"
+        );
+        let stands_now = format!("the update of this id is open, and its result stands at {path}");
+        assert_eq!(own, [Some(stands_now), None]);
+        let refused = |status| {
+            let reply = described(Some(status));
+            refused("ns", "an-id", request.result(), Some(&reply), None)
+        };
+        let begins = "request an-id did not start: the namespace ns holds";
+        assert_eq!(
+            refused(1),
+            format!("{begins} an open update of this id, and an id serves one update; {stands}")
+        );
+        assert_eq!(
+            refused(2),
+            format!(
+                "{begins} an update of this id that has ended, and an id serves one update; {stood}"
+            )
+        );
+    }
+
+    /// How the line of `request` names an end with no reply, each written by hand: a failure's
+    /// innermost cause with its line feed and its escape escaped, as the reply's where an activity
+    /// failed in its causes and as the update's own where none did; and an end at the engine's
+    /// timeout. `tests/stack/refused_writes.rs` holds a termination and a cancel. Rejects a cause
+    /// that reaches the terminal as it came, and a reader's refusal told as a reply that failed.
+    #[test]
+    fn an_end_with_no_reply_names_its_cause_with_no_control_character() {
+        use temporalio_common::data_converters::{
+            DefaultFailureConverter, FailureConverter, SerializationContextData as Context,
+        };
+        use temporalio_common::protos::temporal::api::failure::v1::{
+            failure::FailureInfo, ActivityFailureInfo, Failure,
+        };
+        let cause = Failure::application_failure("/r: no\nfactory-runtime: \x1b[2J".into(), false);
+        let around = |info| Failure {
+            message: "the engine's words".to_owned(),
+            cause: Some(Box::new(cause.clone())),
+            failure_info: Some(info),
+            ..Default::default()
+        };
+        let activity = around(FailureInfo::ActivityFailureInfo(
+            ActivityFailureInfo::default(),
+        ));
+        let own = around(
+            cause
+                .failure_info
+                .clone()
+                .expect("an application's failure"),
+        );
+        let said = |failure: Failure| {
+            let decoded = DefaultFailureConverter::default().to_error(
+                failure,
+                &Default::default(),
+                &Context::None,
+            );
+            let failed = WorkflowGetResultError::Failed(decoded.unwrap().into());
+            unreplied("an-id", &failed)
+        };
+        let line = |how: &str| {
+            Some(format!(
+                "; the engine ended this update with no reply ({how}); a result need not stand \
+                 there, and `factory-runtime record --request an-id --out <file>` shows what the \
+                 update did"
+            ))
+        };
+        let told = "/r: no\\nfactory-runtime: \\u{1b}[2J";
+        assert_eq!(
+            said(activity),
+            line(&format!("its reply's attempts failed: {told}"))
+        );
+        assert_eq!(said(own), line(&format!("failed: {told}")));
+        let timed_out = unreplied("an-id", &WorkflowGetResultError::TimedOut);
+        assert_eq!(timed_out, line("timed out"));
     }
 
     /// The line behind a failed assignment, by hand, for a request that names its pair and for one
