@@ -23,8 +23,9 @@
 //! The worlds of issue #138 state which lead spare that has lasted names. They reject the last
 //! asked lead named while an empty one asked earlier could go, a duty moved or sent to the lead that
 //! goes, a marked lead taken for spare's own, an earlier lead drained where the last asked one is
-//! marked, and spare that stands behind a retirement where it does not hold for the leads that
-//! remain.
+//! marked, spare that stands behind a retirement where it does not hold for the leads that
+//! remain, an empty lead named that another key's duty or an unsettled move holds, and a place left
+//! out of the fit at a lead of the factory's that only a move toward it names.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1204,6 +1205,87 @@ fn spare_retires_the_last_asked_lead_the_gate_lets_go_and_moves_no_duty() {
         leaving: vec![1],
         bound: Some(3),
         ..expected
+    };
+    assert_eq!(world.rule(), expected);
+}
+
+/// A key whose last asked lead, pim, holds d3, and whose earlier two, nia and noor, hold no duty of
+/// it; ada holds d1. A span of 0, `held_at_most` 2.
+fn two_empty_leads_ahead() -> World {
+    let leads = vec![
+        named("ada", 1),
+        asked(1, Some("nia")),
+        asked(2, Some("noor")),
+        asked(3, Some("pim")),
+    ];
+    let duties = vec![duty("d1", 1, "ada", 1), duty("d3", 3, "pim", 2)];
+    World::new(Some(limit(4, 2, 0)), leads, duties)
+}
+
+/// The ruling there where another key's duty or an unsettled move names noor. pim's d3 fits nia's
+/// two places: spare holds and has lasted. The gate holds pim and noor and lets nia go, whom
+/// nothing names: nia retires, and d3 stays at pim. Behind nia d3 still fits, at ada or at noor.
+fn nia_goes() -> Ruling {
+    Ruling {
+        transfers: vec![],
+        ask: 0,
+        retirements: vec![1],
+        spare: true,
+        spare_stands: true,
+        leaving: vec![1],
+        waiting: Some(0),
+        bound: Some(4),
+        marked: vec![],
+    }
+}
+
+#[test]
+fn spare_names_no_empty_lead_that_another_keys_duty_names() {
+    let mut world = two_empty_leads_ahead();
+    world.others = vec!["noor".to_owned()];
+    assert_eq!(world.rule(), nia_goes());
+}
+
+#[test]
+fn spare_names_no_empty_lead_that_an_unsettled_move_names() {
+    // d2 left noor for ada, where its install has not returned: the move names noor as its source,
+    // and noor counts nothing.
+    let mut left = two_empty_leads_ahead();
+    left.duties.push(in_move("d2", 2, "ada", 3));
+    left.moves = vec![moving("d2", "noor", "ada", 2)];
+    assert_eq!(left.rule(), nia_goes());
+    // d2 is on its way from ada to noor, which no summary names yet.
+    let mut coming = two_empty_leads_ahead();
+    coming.duties.push(duty("d2", 2, "ada", 1));
+    coming.moves = vec![moving("d2", "ada", "noor", 1)];
+    assert_eq!(coming.rule(), nia_goes());
+}
+
+#[test]
+fn the_place_beside_a_move_to_a_factory_lead_with_no_duty_counts_for_the_fit() {
+    let leads = vec![named("ada", 1), named("lin", 2), asked(1, Some("nia"))];
+    let duties = vec![
+        duty("d1", 1, "ada", 1),
+        duty("d2", 2, "ada", 1),
+        duty("d3", 3, "ada", 1),
+        duty("d4", 4, "nia", 2),
+    ];
+    let mut world = World::new(Some(limit(3, 2, 0)), leads, duties);
+    world.moves = vec![moving("d3", "ada", "lin", 1)];
+    // ada counts d1 and d2, 2 of 2. lin holds no duty, and d3's move names it as its target: by
+    // point 37 it stands behind that move's end, so its one place beside d3's counts, and nia's d4
+    // fits there. Spare holds and has lasted; d4 names nia, the one asked lead, which leaves, and
+    // d4 goes to lin. Behind that nia counts nothing, which fits.
+    let expected = Ruling {
+        transfers: vec![moving("d4", "nia", "lin", 2)],
+        ask: 0,
+        retirements: vec![],
+        spare: true,
+        spare_stands: true,
+        leaving: vec![1],
+        waiting: Some(0),
+        bound: Some(3),
+        marked: vec![],
     };
     assert_eq!(world.rule(), expected);
 }
