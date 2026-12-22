@@ -86,7 +86,12 @@ stage ends above 0 at the rehearsal's step 12, since the head reads out no duty 
 closed at a failed application, and at its run back, at its step 6, a crossing: the worker of v0.1.0
 that takes the update behind the transfer reads the target ahead of no further application and
 waits for the successor's answer, so `request` ends at no status 0 inside the request's deadline,
-with no failed workflow task; the replay's case passes on that pair.
+with no failed workflow task; the replay's case passes on that pair. A third kind on that pair
+ends with a failed workflow task, and the stage as it stands does not run it: an update that one
+of the two builds moved over an open application or an open verification and that the other then
+took, as above. The stage's two-build case, which is the replay's, moves no update over an open
+stage ahead of its crossing, and in the rehearsal the build that takes the update is the one that
+moves it.
 
 The applier is the target's side and moves with no build: v0.1.0 and every later build lay the
 authority line that the example's applier reads, so no released build stands ahead of that
