@@ -541,6 +541,20 @@ fn a_transfer_that_expects_the_resumes_version_passes_the_validator_in_the_first
     assert!(start.admission("ada", 5).is_some());
 }
 
+#[test]
+fn the_successor_of_a_resumed_handoff_answers_with_no_version_named() {
+    let history = [
+        (None, "25.500"),
+        (Some(installed(2, returned())), "25.750"),
+        (Some(found(3, "absent")), "26"),
+        (Some(laid("lin", 2)), "26.500"),
+        (Some(Event::answer_of(br#"{"name": "lin"}"#)), "27"),
+    ];
+    let answered = resumed(&awaiting(), "25", &history);
+    assert_eq!(answered.answered_by(), Some("lin"));
+    assert_eq!(answered.stage(), Some(Stage::Application));
+}
+
 /// What the read-in holds of the three things a resume writes, each on the text of the refused
 /// resume with one place changed: the cause `resume` names the holder that stood, another cause
 /// keeps no holder, and the application of unknown end states an end at its own start, the

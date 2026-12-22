@@ -584,8 +584,10 @@ read it and another than the successor holds the duty, the handoff's; else its o
 holder kept and the cause `resume` (`resume::each_record_a_resume_builds_is_the_one_written_by_hand`).
 The install of that version runs ahead of anything else, and the read of the target behind it;
 until that read states the change present or absent nothing is applied, no instruction is laid and
-no answer counts, and an answer then counts only where it names the raised version
-(`a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else`).
+no answer counts. An answer then counts only where it names the raised version, or names none
+where that version is the first its name holds, as behind the handoff
+(`a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else`,
+`resume::the_successor_of_a_resumed_handoff_answers_with_no_version_named`).
 
 `resume` refuses by the caller's own files first, at status 1 with one line and nothing started:
 a set that is not whole, a record outside a safe pause or one that waits for its timers alone, a
