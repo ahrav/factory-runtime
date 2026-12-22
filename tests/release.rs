@@ -722,6 +722,8 @@ fn a_records_readers_find_its_private_paths_and_its_first_version_and_commit() {
         "Built in **/home/ada/x**.",
         "Linked with -L/home/ada/lib.",
         "Built in \u{201c}/tmp/build\u{201d}.",
+        "Built in \u{2018}/tmp/build\u{2019}.",
+        "Listens on unix:///tmp/run/worker.sock.",
         "Built in /tmp**.",
         "Built in //tmp/build.",
         "CARGO_TARGET_DIR=/var/tmp/x",
