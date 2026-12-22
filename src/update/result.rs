@@ -4,6 +4,7 @@ use super::durable::{sync, Durable};
 use super::format::{check_id, excerpt, refuse, Fields, FormatError, VERSION};
 use super::record::Ended;
 use super::request::{usable, MAX_TEXT_BYTES};
+use crate::checkpoint::{access, extended};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
@@ -485,12 +486,17 @@ pub(crate) fn publish_once(
 
 /// Puts `text` at `path` in the place of the entry that stands there: staged and synced beside
 /// `path`, renamed into place, and the directory synced before `Ok`. The staging file's create
-/// call takes the bits both `mode` and a regular file there hold, `mode` where none stands, and
-/// the rename keeps them; another entry, or a lookup that fails, fails ahead of staging. The
+/// call takes the bits both `mode` and a regular file there hold, that file's owner bits alone where
+/// it carries an extended ACL or its ACL cannot be asked for, and `mode` where none stands, and the
+/// rename keeps them; another entry, or a lookup that fails, fails ahead of staging. The
 /// lookup and the rename are two steps on the path, and an entry that came between is replaced.
 pub(crate) fn replace(path: &Path, text: &str, mode: u32) -> Result<(), FormatError> {
-    let mode = match fs::symlink_metadata(path) {
-        Ok(standing) if standing.is_file() => standing.mode() & mode,
+    use rustix::fs::{Mode, OFlags};
+    let look = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let held = rustix::fs::open(path, look, Mode::empty()).map(File::from);
+    let asked = |file: File| Ok((extended(&file).unwrap_or(true), file.metadata()?));
+    let mode = match held.map_err(io::Error::from).and_then(asked) {
+        Ok((list, standing)) if standing.is_file() => access(standing.mode(), true, list) & mode,
         Ok(_) => return Err(FormatError::stands(path)),
         Err(error) if error.kind() == ErrorKind::NotFound => mode,
         Err(error) => return Err(FormatError::io(path, error)),

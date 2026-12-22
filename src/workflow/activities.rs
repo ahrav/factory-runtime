@@ -915,7 +915,7 @@ fn holds_directory(request: &Request) -> Result<(), ActivityError> {
 /// lock of its directory, so a late laying of a lower version that read a lower one cannot
 /// rename its file over a later version's. The directory of `path` must stand. The file this
 /// call creates is created at the mode that `mode` gives once the laying holds its turn, and in
-/// the place of a lower version's at the bits that both it and that file hold.
+/// the place of a lower version's at the bits that [`replace`] takes from it and from that file.
 fn lay(
     path: &Path,
     own: &dyn Fn(u64) -> String,
