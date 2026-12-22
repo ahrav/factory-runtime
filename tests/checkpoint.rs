@@ -2940,9 +2940,16 @@ fn a_retry_behind_a_failed_install_stands_at_its_due_moment_and_its_wait_is_no_s
 /// timer; that text reads in, and so does the one behind the timer's task at 4 s, which opens
 /// the application, refused where it is stated at the read's end. Where the read ends at 4.5 s,
 /// behind the due moment, its task opens the application, and that text is refused with the
-/// application stated at 5 s. Rejects a read-in that holds a stage to an open entry alone, one
-/// that counts an application's wait from the read behind it, and one that takes an entry at
-/// any moment behind its due moment where the end before it stands later.
+/// application stated at 5 s. A laying that ends at 4.25 s, while that read runs, lists nothing
+/// behind the counted answer, so nothing stands between, and that text reads in. An application
+/// that failed at 3.0005 s is due at 4.0005 s: its read ends at 4.0002 s, ahead of that moment
+/// inside one millisecond, the timer's task opens the application at 4.5 s, and that text reads
+/// in. A read behind a completed application fails at 4.25 s, and a refused answer's task at 5.5 s,
+/// behind the due moment, opens the next, refused where it is stated at 6 s. Rejects a read-in
+/// that holds a stage to an open entry alone, one that counts an application's wait from the read
+/// behind it, one that takes an entry at any moment behind its due moment where the end before it
+/// stands later, one that takes an end of the due moment's own millisecond for a later one, and
+/// one that takes a read's retry behind a task that would have opened it.
 #[test]
 fn a_read_and_an_application_behind_a_failed_one_stand_at_their_due_moments() {
     let refused_at_actions = |text: &str| {
@@ -2996,9 +3003,118 @@ fn a_read_and_an_application_behind_a_failed_one_stand_at_their_due_moments() {
     let text = task(waiting, &timer).read_out();
     reads_in(&text);
     refused_at_actions(&edited(&text, &started("04.000"), &started("03.250")));
-    let text = task(read, &(absent, "2026-01-01T00:00:04.500Z")).read_out();
+    let text = task(read, &(absent.clone(), "2026-01-01T00:00:04.500Z")).read_out();
     reads_in(&text);
     refused_at_actions(&edited(&text, &started("04.500"), &started("05.000")));
+    let laid = Event::Laid {
+        name: "ada".to_owned(),
+        version: 1,
+        ok: true,
+    };
+    let start = Record::read_in(&unlaid()).expect("the owed laying reads in");
+    let read = failed.iter().fold(start, task);
+    let read = task(read, &(laid, "2026-01-01T00:00:04.250Z"));
+    let text = task(read, &(absent.clone(), "2026-01-01T00:00:04.500Z")).read_out();
+    assert!(!text.contains("\"instructions\"") && text.contains(&started("04.500")));
+    reads_in(&text);
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let finer = |r, (event, t, micros): (&Event, &str, u64)| {
+        let at = moment(t) + std::time::Duration::from_micros(micros);
+        record::task(r, vec![event.clone()], at)
+    };
+    let read = task(start.clone(), &failed[0]);
+    let read = finer(read, (&failed[1].0, failed[1].1, 500));
+    let waiting = finer(read, (&absent, "2026-01-01T00:00:04.000Z", 200));
+    let text = task(waiting, &(timer.0, "2026-01-01T00:00:04.500Z")).read_out();
+    assert!(text.contains(&started("04.500")), "{text}");
+    reads_in(&text);
+    let verifying = [
+        failed[0].clone(),
+        (
+            Event::Applied {
+                number: 1,
+                ended: Acted::Completed(APPLIED_MD.0.into()),
+            },
+            "2026-01-01T00:00:03.000Z",
+        ),
+        (
+            Event::Verified {
+                number: 2,
+                ended: Read::Failed(None),
+            },
+            "2026-01-01T00:00:04.250Z",
+        ),
+        (failed[0].0.clone(), "2026-01-01T00:00:05.500Z"),
+    ];
+    let text = verifying.iter().fold(start, task).read_out();
+    reads_in(&text);
+    refused_at_actions(&edited(&text, &started("05.500"), &started("06.000")));
+}
+
+/// Group 1, issue 135's wait of an application whose due moment has passed when the read that
+/// finds the change absent ends, on histories built by the driver's steps. The owner's application
+/// fails at 3 s, so the next one is due at 4 s. The read that finds the change absent ends at 7 s
+/// behind a read with no finding of 5 s; at 10 s as the third read, the last that an application
+/// takes, behind two with no finding of 5 s and 7 s; at 7 s behind a read of unknown end at 5 s;
+/// and at 7 s with the owner's second answer refused at 5 s, while that one read ran. In each the
+/// task that reads that end opens the application, behind entries of later moments than 4 s, and
+/// the text reads in as itself. Rejects a read-in that holds the application to the first task
+/// behind its own due moment, where the read ahead of it was still open.
+#[test]
+fn an_application_due_ahead_of_the_end_of_its_absent_read_opens_at_that_end() {
+    let answer = || Event::answer_of(br#"{"name": "ada"}"#);
+    let timer = || Event::Due(record::Deadline::Attempt);
+    let read = |number, ended| Event::Verified { number, ended };
+    let absent = |number| {
+        let reading = Reading {
+            evidence: VERIFIED_MD.0.into(),
+            revision: None,
+            found: Some("absent".to_owned()),
+        };
+        read(number, Read::Failed(Some(reading)))
+    };
+    let failed = Event::Applied {
+        number: 1,
+        ended: Acted::Failed(None),
+    };
+    let lost = Read::Unknown("it missed its heartbeat".to_owned());
+    let courses = [
+        vec![
+            (read(2, Read::Failed(None)), "05"),
+            (timer(), "06"),
+            (absent(3), "07"),
+        ],
+        vec![
+            (read(2, Read::Failed(None)), "05"),
+            (timer(), "06"),
+            (read(3, Read::Failed(None)), "07"),
+            (timer(), "09"),
+            (absent(4), "10"),
+        ],
+        vec![(read(2, lost), "05"), (absent(3), "07")],
+        vec![(answer(), "05"), (absent(2), "07")],
+    ];
+    let mut refused = Vec::new();
+    for course in courses {
+        let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+        let events = [(answer(), "02"), (failed.clone(), "03")];
+        let last = course.last().expect("an event").1;
+        let built = (events.into_iter().chain(course.clone())).fold(start, |r, (event, at)| {
+            let at = moment(&format!("2026-01-01T00:00:{at}.000Z"));
+            record::task(r, vec![event], at)
+        });
+        let text = built.read_out();
+        let opened = format!(
+            "\"started_at\": \"2026-01-01T00:00:{last}.000Z\",\n      \"outcome\": \"open\""
+        );
+        assert!(text.contains(&opened), "{text}");
+        assert!(matches!(record::open(&built)[1], Open::Apply { .. }));
+        match Record::read_in(&text) {
+            Ok(read) => assert_eq!(read.read_out(), text),
+            Err(refusal) => refused.push((course, refusal.field().map(str::to_owned))),
+        }
+    }
+    assert!(refused.is_empty(), "refused: {refused:?}");
 }
 
 /// Group 1, the break that issue 135's wait makes in the read-in: a checkpoint written ahead of
