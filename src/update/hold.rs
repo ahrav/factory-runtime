@@ -51,7 +51,8 @@ impl Hold {
     }
 }
 
-/// Takes the hold of `request`'s result path for its id. Where the request's own line does not
+/// Takes the hold of `request`'s result path for its id. Where another request's id stands there
+/// it ends at once, ahead of any directory's making and sync. Where the request's own line does not
 /// stand there yet, it makes `holds` beside the result where it is missing and syncs each
 /// directory from the result's up to the deepest that stood at the start, whether or not this
 /// call made `holds`, so that behind every link of a hold the name `holds` is durable; it then
@@ -65,7 +66,11 @@ impl Hold {
 pub(crate) fn take(request: &Request) -> Result<bool, FormatError> {
     let path = request.hold();
     let line = format!("{}\n", request.id());
-    if Hold::read(&path) != Hold::Of(request.id().to_owned()) {
+    let read = Hold::read(&path);
+    if matches!(&read, Hold::Of(id) if id != request.id()) {
+        return Err(FormatError::stands(&path));
+    }
+    if read != Hold::Of(request.id().to_owned()) {
         let holds = path.parent().unwrap_or(Path::new("/"));
         let beside = request.beside();
         let stood = deepest_standing(beside);
