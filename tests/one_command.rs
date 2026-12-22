@@ -2688,7 +2688,7 @@ fn a_proc_of_another_namespace_or_with_no_nspid_row_ends_the_command_ahead_of_it
 /// own with a second member and is no child of the shell, whose id stands in `other`. Its parent
 /// is a child of the shell that waits for it, so an ended leader leaves its id on every host, also
 /// on one whose first process reaps no adopted child.
-const OTHER: &str = r#"
+const OTHER_LEADER: &str = r#"
 STOP_WAIT_SECONDS=1
 (setsid sh -c 'echo $$ >other; sleep 600 & exec sleep 600' & wait) >/dev/null 2>&1 &
 until [ -s other ] && read -r other <other && kill -0 -- "-$other" 2>/dev/null; do sleep 0.05; done
@@ -2730,7 +2730,7 @@ stop "$job" "-$job" "$job_start"
 ! kill -0 -- "-$other" 2>/dev/null || echo "its group runs on"
 kill -KILL -- "-$other" 2>/dev/null || true
 "#;
-    let (_, output, _) = behind_the_head("handed", &format!("{OTHER}{HANDED}"));
+    let (_, output, _) = behind_the_head("handed", &format!("{OTHER_LEADER}{HANDED}"));
     assert_eq!(
         output,
         "a child's start\nno start\nthe other process runs on\nits group runs on\n"
@@ -2757,7 +2757,7 @@ stop "$other" "-$other" "$((start + 1))"
 ! kill -0 "$other" 2>/dev/null || echo "the process runs on"
 kill -KILL -- "-$other" 2>/dev/null || true
 "#;
-    let (_, output, _) = behind_the_head("hidden", &format!("{OTHER}{HIDDEN}"));
+    let (_, output, _) = behind_the_head("hidden", &format!("{OTHER_LEADER}{HIDDEN}"));
     assert_eq!(output, "a record was hidden\nthe process runs on\n");
 }
 
