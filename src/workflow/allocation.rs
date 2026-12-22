@@ -53,8 +53,9 @@ const TURN: &str = "allocation-turn";
 /// larger than this goes on in its own history.
 const CARRY_CAP: usize = 2_000_000;
 /// The task queue of the allocation alone: a worker that meets a read of a workflow it does not
-/// hold serves nothing more, so no task of the allocation stands on the duties' queue, which a
-/// worker of every build polls.
+/// hold serves nothing more, so a new allocation's tasks stay off the duties' queue, which a
+/// worker of every build polls. The duties' worker holds one registration of the workflow, for a
+/// run that an earlier build of `main` left on that queue.
 pub const ALLOCATION_QUEUE: &str = "factory-runtime-allocation";
 
 /// The allocation of one namespace.

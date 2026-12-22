@@ -28,6 +28,7 @@ use factory_runtime::workflow::{
     self, Activities, Allocation, Change, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT,
     ALLOCATION_QUEUE, HEARTBEAT_INTERVAL, TASK_QUEUE,
 };
+use futures::{FutureExt, TryFutureExt};
 use temporalio_client::errors::{
     WorkflowGetResultError, WorkflowInteractionError, WorkflowQueryError, WorkflowStartError,
     WorkflowUpdateError,
@@ -46,12 +47,13 @@ use temporalio_common::protos::temporal::api::workflowservice::v1::{
     DescribeNamespaceRequest, DescribeWorkflowExecutionResponse, GetWorkflowExecutionHistoryRequest,
 };
 use temporalio_common::worker::WorkerDeploymentOptions;
+use temporalio_sdk::error::WorkerRunError;
 use temporalio_sdk::runtime::worker_tuner::{FixedSizeSlotSupplier, TunerHolder};
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 use tokio::signal::unix::{signal, Signal, SignalKind};
 
-/// A working value: how many runs the worker serves at once. Each is a worker of the SDK on the
-/// one task queue that takes one workflow task or read at a time, so no task waits in its hands
+/// A working value: how many runs the worker serves at once on the duties' task queue. Each is a worker
+/// of the SDK that takes one workflow task or read at a time, so no task waits in its hands
 /// behind further reads of another update; the case of `tests/stack/read_under_way.rs` with more
 /// reads than rooms counts on more reads than this.
 const ROOMS: usize = 4;
@@ -305,9 +307,8 @@ fn usage_fault(args: &[&str]) -> String {
     }
 }
 
-/// Registers the workflow and its activities on the task queue, in each of its rooms, and the
-/// allocation on a queue of its own, each on a worker of the engine's, and runs them all until
-/// SIGTERM, SIGINT or
+/// Registers the workflow and its activities on the task queue, and the allocation on a queue of
+/// its own, each on a worker of the engine's, and runs both until SIGTERM, SIGINT or
 /// SIGHUP reaches that signal's handler, then polls for no new task, though a standing poll
 /// can hand it one, waits for the activities it runs, reports them, which the engine refuses
 /// past an attempt's timeout, and ends at status 0 where that drain completes. The three handlers
@@ -317,6 +318,9 @@ fn usage_fault(args: &[&str]) -> String {
 /// has its allowance, and the syncs behind a command have no bound of their own. It reads the
 /// holders file at `holders` once,
 /// ahead of its connection, and ends above status 0 where the file cannot be read by its rules.
+/// The duties' worker holds one registration of the allocation's workflow as well, for a run that an
+/// earlier build of `main` left there. A failed run of the duties' ends the command above status 0,
+/// once the allocation's has ended.
 /// It says on its standard error that it serves, ahead of its first poll, with the build it is,
 /// its working directory and its two commands, and that it stops, at the signal; its activities
 /// say there why an attempt failed.
@@ -365,6 +369,9 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let options = WorkerOptions::new(TASK_QUEUE)
         .register_workflow::<DashboardUpdate>()
         .map_err(|e| format!("the workflow did not register: {e}"))?
+        // A run that a build of main started on this queue is served here; a new one starts on its own.
+        .register_workflow::<Allocation>()
+        .map_err(|e| format!("the allocation did not register: {e}"))?
         .register_activities(Activities::new(apply, verify, holders))
         // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
         .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
@@ -386,8 +393,9 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
                 .build(),
         )
         .build();
-    // The allocation's worker names the same build and keeps no run between tasks either. It is
-    // no room: it takes the SDK's own slots, and none of the rooms' share of activities.
+    // The allocation's worker names the same build and keeps no run between tasks either. It serves
+    // one run, with the SDK's own slots: with a room's one slot a change's task would wait on the
+    // server behind the run's reads, each of which shows that change at the time of the task before.
     let allocation = WorkerOptions::new(ALLOCATION_QUEUE)
         .register_workflow::<Allocation>()
         .map_err(|e| format!("the allocation did not register: {e}"))?
@@ -404,35 +412,62 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         let worker = Worker::new(&runtime, client, options.clone());
         workers.push(worker.map_err(|e| format!("no worker: {e}"))?);
     }
-    // The allocation's queue is another, so its worker shares the first room's connection.
-    let worker = Worker::new(&runtime, client, allocation);
-    workers.push(worker.map_err(|e| format!("no worker: {e}"))?);
+    let allocation = Worker::new(&runtime, client, allocation);
+    let allocation = allocation.map_err(|e| format!("no worker: {e}"))?;
     lines::say(&line);
     lines::written(LINE_WAIT);
     let halts: Vec<_> = workers.iter().map(Worker::shutdown_handle).collect();
-    let (stop, failed) = (
-        futures::FutureExt::shared(stop),
-        std::cell::RefCell::new(None),
-    );
-    let ends = futures::future::join_all(workers.into_iter().map(|w| {
+    let (stop, failed) = (stop.shared(), std::cell::RefCell::new(None));
+    let rooms = futures::future::join_all(workers.into_iter().map(|w| {
         let (stop, halts, failed) = (stop.clone(), &halts, &failed);
         async move {
-            // One signal stops the rooms and the allocation's worker. One of them that fails
-            // stops the others, which wait for their commands as at a signal, and the worker
-            // reports the first one's error once every one has ended.
-            if let Err(e) = w.run_until(stop).await {
+            // A room that fails stops the others, which wait for their commands as at a signal,
+            // and the worker reports the first room's error once every room has ended.
+            if let Err(e) = run_to_end(w, stop).await {
                 failed.borrow_mut().get_or_insert(e);
                 halts.iter().for_each(|halt| halt());
             }
         }
     }));
-    ends.await;
-    let failed = failed.into_inner();
-    if let Some(e) = &failed {
+    let duties = rooms.map(|_| failed.take().map_or(Ok(()), Err));
+    let end = allocation.shutdown_handle();
+    let ran = both(duties, run_to_end(allocation, stop), end).await;
+    if let Err(e) = &ran {
         lines::say(&format!("the worker stopped: {e}"));
     }
     lines::written(LINE_WAIT);
-    Ok(ExitCode::from(u8::from(failed.is_some())))
+    Ok(ExitCode::from(u8::from(ran.is_err())))
+}
+
+/// Runs `worker` to its own end or, once `stop` comes, through its drain. Not by the library's
+/// `run_until`, which awaits an end that never comes behind a failed run: such a worker is asked
+/// for its shutdown alone, so that it takes no task that nothing would run.
+async fn run_to_end(mut worker: Worker, stop: impl Future) -> Result<(), WorkerRunError> {
+    let shut_down = worker.shutdown_handle();
+    let drained = async {
+        stop.await;
+        shut_down();
+        std::future::pending().await
+    };
+    let ended = tokio::select! { ended = worker.run() => ended, never = drained => never };
+    ended.inspect_err(|_| shut_down())
+}
+
+/// Runs the duties' worker and the allocation's to the end of both, and returns the duties' end,
+/// behind which `end` stops the allocation's. A failure of the allocation's stops no duty: it is
+/// said once its run has returned.
+async fn both<E: std::fmt::Display>(
+    duties: impl Future<Output = Result<(), E>>,
+    allocation: impl Future<Output = Result<(), E>>,
+    end: impl Fn(),
+) -> Result<(), E> {
+    let allocation = allocation.inspect_err(|e| {
+        lines::say(&format!(
+            "the worker serves the allocation no longer, and its duties on: {e}; a worker started \
+             anew serves both"
+        ));
+    });
+    tokio::join!(duties.inspect(|_| end()), allocation).0
 }
 
 /// How long the worker's first poll waits for the line of its start, and its end for its last
@@ -1953,7 +1988,9 @@ async fn allocate(file: &Path, expect: u64) -> Result<ExitCode, String> {
             Err(e @ Connect(..)) => return Ok::<_, String>(Err(e.to_string())),
             connected => connected.map_err(|e| e.to_string())?,
         };
-        refuse_unheld(&target, &client).await?;
+        if let Err(why) = refuse_unheld(&target, &client).await? {
+            return Ok(Err(why));
+        }
         let stood = workflow::read_allocation(&client).await;
         if stood == workflow::Standing::Unknown {
             let why = "the engine gave no read-out ahead of it, and it was not sent";
@@ -2034,26 +2071,31 @@ fn judged(
 /// ends at 0 once the file stands; the read-out names no request file, so a new file is its
 /// owner's alone. Where no allocation stands, where it has ended, where the engine gives no
 /// read-out and where no worker answers within `ALLOCATION_TIMEOUT`, it ends at status 1 with one
-/// line of its own and writes nothing, as it does ahead of the read where the server holds no such
-/// namespace.
+/// line of its own and writes nothing; so it does, inside the same wait, where the server holds no
+/// such namespace.
 async fn allocation(out: &Path) -> Result<ExitCode, String> {
     let name = out.file_name().ok_or("the --out path names no file")?;
     let target = Target::from_env().map_err(|e| e.to_string())?;
     let client = target.connect().await.map_err(|e| e.to_string())?;
-    refuse_unheld(&target, &client).await?;
-    let read = tokio::time::timeout(ALLOCATION_TIMEOUT, workflow::read_allocation(&client));
-    match read.await {
-        Ok(workflow::Standing::Read(text)) => {
+    let read = async {
+        refuse_unheld(&target, &client).await??;
+        Ok::<_, String>(workflow::read_allocation(&client).await)
+    };
+    let read = tokio::time::timeout(ALLOCATION_TIMEOUT, read).await;
+    let unanswered = |_| {
+        Err(format!(
+            "no worker gave the allocation in {ALLOCATION_TIMEOUT:?}"
+        ))
+    };
+    match read.unwrap_or_else(unanswered)? {
+        workflow::Standing::Read(text) => {
             replace(out, name, Path::new(""), &text).map(|()| ExitCode::SUCCESS)
         }
-        Ok(workflow::Standing::Absent) => Err("no allocation stands".to_owned()),
-        Ok(workflow::Standing::Ended) => Err(ENDED.to_owned()),
-        Ok(workflow::Standing::Unknown) => {
+        workflow::Standing::Absent => Err("no allocation stands".to_owned()),
+        workflow::Standing::Ended => Err(ENDED.to_owned()),
+        workflow::Standing::Unknown => {
             Err("the engine gave no read-out of the allocation".to_owned())
         }
-        Err(_) => Err(format!(
-            "no worker gave the allocation in {ALLOCATION_TIMEOUT:?}"
-        )),
     }
 }
 
@@ -2234,11 +2276,15 @@ async fn hold_namespace(target: &Target, client: &Client) -> Result<(), String> 
 }
 
 /// Asks as [`hold_namespace`] does, and refuses a namespace the server does not hold with a line
-/// that names no namespace; any other failure of the question is left to the command's own call.
-async fn refuse_unheld(target: &Target, client: &Client) -> Result<(), String> {
+/// that names no namespace. Another failure of the question is the inner error, by its code alone,
+/// and the command makes no further call: one that found nothing would read as no allocation.
+async fn refuse_unheld(target: &Target, client: &Client) -> Result<Result<(), String>, String> {
     match ask_namespace(target, client).await {
         Err(status) if status.code() == Code::NotFound => Err(NO_NAMESPACE.to_owned()),
-        _ => Ok(()),
+        asked => Ok(asked.map_err(|status| {
+            let why = status.code().description();
+            format!("the question for the namespace failed: {why}")
+        })),
     }
 }
 
@@ -3798,5 +3844,30 @@ mod tests {
             let row = format!("{read:?} expecting {expect}");
             assert_eq!(judged(read, &limits, expect), ended, "{row}");
         }
+    }
+
+    /// The duties are served to their own end behind a failure of the allocation's worker, and
+    /// their end stops an allocation's worker that still serves and is the one returned. Rejects a
+    /// failure of the allocation that ends or stops the duties, or is returned as the worker's own,
+    /// and an allocation's worker that outlives the duties'.
+    #[tokio::test]
+    async fn the_duties_outlive_a_failure_of_the_allocation_and_end_it() {
+        let ended = tokio::sync::Semaphore::new(0);
+        let end = || ended.add_permits(1);
+        let served = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(ended.available_permits(), 0, "the duties were stopped");
+            Ok(())
+        };
+        assert_eq!(
+            both(served, async { Err("the allocation") }, end).await,
+            Ok(())
+        );
+        assert_eq!(ended.available_permits(), 1);
+        ended.forget_permits(1);
+        let serving = async { ended.acquire().await.map(|_| ()).map_err(|_| "closed") };
+        let ran = both(async { Err("the duties") }, serving, end);
+        let ran = tokio::time::timeout(Duration::from_secs(5), ran).await;
+        assert_eq!(ran, Ok(Err("the duties")));
     }
 }

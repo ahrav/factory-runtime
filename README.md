@@ -1070,8 +1070,15 @@ namespace's open duties. It is the state of one workflow of the engine, on a tas
 own, and the first change starts it: neither the worker nor `request` starts one. A `worker` of
 this build or a later one serves it beside the duties, as one process with one stop; a worker of a
 build that holds no allocation, as the release v0.1.0's, takes no task of it and serves its duties
-on, so with such workers alone `allocate` ends at 3 and `allocation` at 1. The limits' file is the
-one part 10 of [docs/contract/v0.md](docs/contract/v0.md) states.
+on, so with such workers alone `allocate` ends at 3 and `allocation` at 1. Where a worker's part
+for the allocation alone fails, the worker says so on its standard error and serves its duties on.
+Where its part for the duties fails, it stops the other and ends at status 1 with one line.
+An allocation that an unreleased build started on the duties' queue is served there by a worker of
+this build, and a read of it that reaches a worker of a build that holds none stops that worker for
+good. It moves to its own queue once each caller of an earlier build's `allocate` has stopped, with
+its retries, the run is then deleted, which loses its record, and the next first change of this build
+or a later one follows; an earlier build's starts it on the duties' queue, also behind a rollback.
+The limits' file is the one part 10 of [docs/contract/v0.md](docs/contract/v0.md) states.
 
 `allocate` reads the file by the limits' reader ahead of any call, as a request is read, and a
 file the reader refuses ends it at status 1 with the reader's words and no connection. It then
@@ -1091,9 +1098,9 @@ duty. `allocate` ends:
   - `the change has no outcome: <cause>; the same command again or allocation settles it`, where
     it ended ahead of them: no connection came, with the connection's own cause, the address and
     that the commands need a server at the address `TEMPORAL_ADDRESS` names; the call that sent
-    the change failed; or the engine gave no read-out, ahead of a change it then did not get or
-    behind one, as for a read it
-    refused as busy beside another that waits for the same task, or as not ready, as while the
+    the change failed, or ahead of it the question for the namespace, and then nothing was sent; or
+    the engine gave no read-out, ahead of a change it then did not get or behind one, as for a read
+    it refused as busy beside another that waits for the same task, or as not ready, as while the
     allocation's task keeps failing, or for a paused allocation;
 - at 1, with `expected version <n>, the allocation stands at version <v>`, otherwise, also at
   n+1 with other limits, and with `the allocation of this namespace has ended` where it has
@@ -1116,7 +1123,7 @@ less the umask's bits. `--out` names a file of the caller's own: the command rea
 request, so a caller names no path that a request's result or the runtime's directories use.
 Where no allocation stands, where it has ended, where the engine gives no read-out, where no
 worker answers within 15 seconds, where no connection comes and where the server holds no
-namespace of that name, it ends at status 1 with one line of its
+namespace of that name or the question for it fails, it ends at status 1 with one line of its
 own and writes nothing, so it ends above 0 ahead of the first change. The read-out is one JSON
 object of `version` 0; a field that holds nothing is left out, and a moment is RFC 3339 in UTC to
 the millisecond, the time of the task that took it:
@@ -1200,8 +1207,7 @@ is counted until its summary next changes.
 Neither command prints the allocation's id in the engine, the namespace or a task queue's name,
 and the read-out holds none of them. The namespace is the one `TEMPORAL_NAMESPACE` names, and it
 stands ahead of the first change: no command creates one. The directories a limits' file names are
-trusted as
-[docs/TRUST.md](docs/TRUST.md) states for those a request names, and no command admits a request
+trusted as [docs/TRUST.md](docs/TRUST.md) states for those a request names, and no command admits a request
 or a change from another party. Who may call `allocate` is the factory's.
 
 ## What the runtime owns
@@ -1259,13 +1265,13 @@ states no value.
   stop" above.
 - The bytes of a result that `request` reads at the result's path: part 6, "`request`".
 - A limits' file's `spare_seconds`: part 10.
+- The events and the signals of the allocation's history, the bytes of its record at a turn and
+  of its read-out, and the call timeout of its two commands: "The allocation" above, which part 7
+  puts outside the contract.
 - The call timeout of `transfer` and the count of transfers of one duty: part 6, "`transfer`",
   and "The authority version and the transfer" above.
 - The call timeout of `record`: part 6, "`record`", and "The record" above.
 - The bytes of the record's read-out: part 11, part 6, "`record`", and "The record" above.
-- The events and the signals of the allocation's history, the bytes of its record at a turn and
-  of its read-out, and the call timeout of its two commands: "The allocation" above, which part 7
-  puts outside the contract.
 - The platforms: "Checks" below and [docs/VERSIONS.md](docs/VERSIONS.md).
 - The ports of the local stack and the characters of its scratch directory's path: "Checks"
   below.
