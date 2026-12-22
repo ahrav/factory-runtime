@@ -1020,11 +1020,14 @@ fn lay(
 }
 
 /// Whether the entry at `path`, which the publication found standing, is a regular file whose
-/// bytes `earlier` takes as this request's earlier instruction; a failed look or read is handed
-/// on as the system error it is.
+/// bytes `earlier` takes as this request's earlier instruction, read no further than the
+/// publication's own check reads one; a failed look or read is handed on as the system error it is.
 fn earlier_stands(path: &Path, earlier: &dyn Fn(&[u8]) -> bool) -> Result<bool, FormatError> {
-    let io = |error| FormatError::io(path, error);
-    Ok(fs::symlink_metadata(path).map_err(io)?.is_file() && earlier(&fs::read(path).map_err(io)?))
+    match crate::update::standing(path, earlier) {
+        Err(FormatError::Stands { .. }) => Ok(false),
+        Ok(None) => Err(FormatError::io(path, std::io::ErrorKind::NotFound.into())),
+        read => read.map(|_| true),
+    }
 }
 
 #[cfg(test)]
@@ -2071,6 +2074,49 @@ mod tests {
             assert!(matches!(refused, FormatError::Stands { .. }), "{refused:?}");
             assert_eq!(standing, kept);
         }
+    }
+
+    /// The laying's look for an earlier instruction reads a standing file no further than the
+    /// writer's own check of it does: a sparse file of 1 TiB whose head is this request's own
+    /// instruction of a lower version ends the laying inside 10 seconds with the file named as
+    /// another's, and stays. The laying runs in a child, whose peak of mapped memory it raises by
+    /// less than 64 MiB. Rejects a look that reads the file to its end or reserves its length,
+    /// and one that takes a longer file for the instruction it begins with (pull request 163,
+    /// round 1's C1).
+    #[test]
+    fn a_laying_leaves_a_sparse_file_of_a_tebibyte_at_its_name_as_anothers() {
+        if let Some(dir) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
+            let request = request_in(Path::new(&dir), "result.json");
+            let path = request.instruction("ada");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, assignment_instruction(&request, "ada", 1)).unwrap();
+            let file = fs::File::options().write(true).open(&path).unwrap();
+            file.set_len(1 << 40).unwrap();
+            let peak = || {
+                let status = fs::read_to_string("/proc/self/status").unwrap();
+                let kib = status.split("VmPeak:").nth(1).unwrap();
+                kib.split_whitespace().next().unwrap().parse::<u64>()
+            };
+            let (sender, receiver) = mpsc::channel();
+            std::thread::spawn(move || {
+                let own = |version| assignment_instruction(&request, "ada", version);
+                let ahead = peak().unwrap();
+                let laid = lay(&path, &own, 2);
+                sender.send((laid, peak().unwrap() - ahead))
+            });
+            let (laid, grown) = receiver
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the laying returns inside 10 seconds");
+            assert!(matches!(laid, Err(FormatError::Stands { .. })), "{laid:?}");
+            assert!(grown < 64 * 1024, "the peak grew by {grown} KiB");
+            assert_eq!(file.metadata().unwrap().len(), 1 << 40, "it stays");
+            return;
+        }
+        let dir = hold_dir("sparse-instruction");
+        let name = "a_laying_leaves_a_sparse_file_of_a_tebibyte_at_its_name_as_anothers";
+        let child = in_child(name, "022", &dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(ran_once(&child), "{child:?}");
     }
 
     /// The instruction names its result's path (the judges' repair of pull request 48's C15): of

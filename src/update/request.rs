@@ -226,6 +226,7 @@ impl Request {
     /// have a distinct name within its resolved parent directory. The resolved `target` must lie
     /// outside the three trees formed by joining that parent with each reserved name. These rules
     /// resolve the paths in the file system, so they stand outside the reader, behind it.
+    /// They tell each name in any ASCII letter case, since a directory can fold its spellings.
     ///
     /// Where `result` holds a `..`, its path up to and including the last `..` must be a
     /// directory that stands: the file system reads `sub/..` as nothing while `sub` does not
@@ -262,26 +263,34 @@ impl Request {
             }
         }
         let beside = resolved(self.beside());
-        if beside.file_name() == Some(HOLDS.as_ref()) {
+        let named = |at: &Path, dir: &Path, name: &str| {
+            let first = at.strip_prefix(dir).ok().and_then(|at| at.iter().next());
+            first.is_some_and(|first| first.eq_ignore_ascii_case(name))
+        };
+        let above = beside.parent().unwrap_or(&beside);
+        if named(&beside, above, HOLDS) {
             return Err(refuse(
                 "result",
-                format!("expected a directory other than {HOLDS}, where the runtime lays holds"),
+                format!("expected a directory other than the runtime's {HOLDS} in any letter case"),
             ));
         }
         let result = beside.join(self.result.file_name().unwrap_or_default());
         let target = resolved(&self.target);
         for name in [ASSIGNMENTS, RUNS, HOLDS] {
             let tree = beside.join(name);
-            if result == tree {
+            if named(&result, &beside, name) {
                 return Err(refuse(
                     "result",
-                    format!("expected a name other than {name}, a directory of the runtime"),
+                    format!("expected a name other than the runtime's {name} in any letter case"),
                 ));
             }
-            if Self::tree_of(&target, &beside) == Some(name) {
+            if named(&target, &beside, name) {
                 return Err(refuse(
                     "target",
-                    format!("expected a path outside {}", tree.display()),
+                    format!(
+                        "expected a path outside {} in any letter case",
+                        tree.display()
+                    ),
                 ));
             }
         }

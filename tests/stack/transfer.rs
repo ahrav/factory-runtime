@@ -799,10 +799,12 @@ pub(super) struct Part {
 }
 
 impl Part {
-    /// A worker of the namespace that takes workflow tasks alone, or, with `commands`, one that
+    /// A worker of the namespace that takes workflow tasks alone, those of an allocation on the
+    /// duties' queue among them, or, with `commands`, one that
     /// takes activity tasks alone and runs the two commands.
     pub(super) fn start(namespace: &str, commands: Option<(&str, &str)>) -> Part {
         use factory_runtime::connection::Target;
+        use factory_runtime::workflow::Allocation;
         use std::sync::atomic::Ordering;
         use temporalio_common::worker::WorkerDeploymentOptions;
         use temporalio_sdk::{Runtime, Worker, WorkerOptions};
@@ -827,7 +829,8 @@ impl Part {
                 let options = match commands {
                     None => options
                         .register_workflow::<DashboardUpdate>()
-                        .expect("the workflow registers"),
+                        .and_then(|options| options.register_workflow::<Allocation>())
+                        .expect("the workflows register"),
                     Some((apply, verify)) => options.register_activities(Activities::new(
                         apply,
                         verify,
