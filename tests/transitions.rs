@@ -72,7 +72,12 @@
 //!
 //! Group 5, in `transitions/model.rs`: the model's own steps, on read-outs written by hand.
 //!
-//! Group 6, the walk across a resume: from every safe pause of the first walk whose duty is open,
+//! Group 6, the bounds (issue 71): the due moment at which the tries of each action that a record
+//! keeps open end. Rejects a laying bound by its holder's name where the handoff that is due
+//! decides, and a bound on the reply. The walk holds beside its rules that no record a task
+//! leaves keeps an action open at or behind that moment, where the driver would start nothing.
+//!
+//! Group 7, the walk across a resume: from every safe pause of the first walk whose duty is open,
 //! what a resume's record keeps, raises, names open and ends with, each held to the note's D8 read
 //! from the pause's own read-out.
 
@@ -1379,6 +1384,14 @@ fn hold(
 ) -> Result<(), &'static str> {
     let open = record::open(after);
     let opens = |action: &Open| open.contains(action);
+    // Issue 71: the driver starts nothing for an action whose bound has come, so the record as
+    // a task leaves it, with its deadlines read behind a laying that stands, keeps no action
+    // open at or behind the moment that ends its tries.
+    let left = record::task(after.clone(), Vec::new(), t);
+    let come = |action: &Open| left.bound(action).is_some_and(|due| due <= t);
+    if record::open(&left).iter().any(come) {
+        return Err("an action is open at or behind the bound of its tries, where nothing starts");
+    }
     if let Event::Answer { name, authority } = event {
         let counts = due.counts(name.as_deref(), *authority);
         if !counts && acting(out_due) != acting(out_after) {
@@ -2240,7 +2253,7 @@ impl Resumption<'_> {
     }
 }
 
-/// Group 6, the walk across a resume (P3 and P6): from every safe pause that the walk of every
+/// Group 7, the walk across a resume (P3 and P6): from every safe pause that the walk of every
 /// order of events reaches with its duty open, the record read out, read in and started as a
 /// resume, with its first task at the pause's own moment, at the duty's deadline and at the
 /// request's. It keeps the set's request, acceptance, successor and entries; raises one version,
@@ -3254,6 +3267,100 @@ fn an_unassigned_duty_waits_for_its_resolution_alone() {
     }
     // An unassigned duty reads in equal in every field: no task has read the duty's deadline.
     assert_eq!(Record::read_in(&waiting.read_out()).ok(), Some(waiting));
+}
+
+/// Group 6, the bounds (issue 71): a laying's tries end at the duty's deadline while that
+/// deadline would hand the duty on, as for the owner at the acceptance and for a third name that
+/// a transfer names ahead of it, and at the request's deadline otherwise: for the successor, by
+/// a transfer or by the handoff, and for every name behind the handoff, the owner's own among
+/// them, whose instruction of the new version is still to lay. Each laying of a later version
+/// is read behind that version's install, which returns a second behind the transfer or the
+/// handoff. The resolution's tries end at the request's deadline; the reply, the actions on the
+/// target (each one attempt under bounds of its own), the timers and the awaited answer have no
+/// bound. Each due moment is the walk's acceptance and the request's own seconds, 20 and 120.
+/// Rejects a laying bound by the first holder's name, under which an owner who takes the duty
+/// back behind the handoff has a bound that has come and gets no instruction; a laying of the
+/// successor's bound to the duty's deadline, which starts nothing behind the handoff; an action
+/// on the target bound by the record; and a reply bound to the request's, which a result's
+/// directory closed past that deadline leaves unwritten.
+#[test]
+fn each_open_action_ends_its_tries_at_the_deadline_that_the_record_names() {
+    let (duty, deadline) = (Some(at(DUTY_SECONDS)), Some(at(DEADLINE_SECONDS)));
+    let bound = |record: &Record, kind: fn(&Open) -> bool| {
+        let open = record::open(record);
+        let action = open.iter().find(|action| kind(action));
+        let action = action.expect("the record keeps the action open");
+        (action.clone(), record.bound(action))
+    };
+    let laying = |record: &Record| bound(record, |action| matches!(action, Open::Lay { .. }));
+    let installed = |moving: Record, expected, seconds| {
+        let (install, unbound) = bound(&moving, |a| matches!(a, Open::Install { .. }));
+        let Open::Install {
+            number, version, ..
+        } = install
+        else {
+            unreachable!("an install")
+        };
+        assert_eq!((version, unbound), (expected, None), "{install:?}");
+        let ended = Acted::Completed(application());
+        let returned = Event::Installed { number, ended };
+        record::task(moving, vec![returned], at(seconds))
+    };
+    let moved = |from: Record, to, expect, seconds| {
+        let moving = record::task(from, vec![transfer(to, expect)], at(seconds));
+        installed(moving, expect + 1, seconds + 1)
+    };
+    let handing = record::task(accepted(), Vec::new(), at(DUTY_SECONDS));
+    let handed = installed(handing, 2, DUTY_SECONDS + 1);
+    let layings = [
+        (accepted(), lay(OWNER, 1), duty),
+        (moved(accepted(), STRANGER, 1, 5), lay(STRANGER, 2), duty),
+        (
+            moved(accepted(), SUCCESSOR, 1, 5),
+            lay(SUCCESSOR, 2),
+            deadline,
+        ),
+        (handed.clone(), lay(SUCCESSOR, 2), deadline),
+        (
+            moved(handed.clone(), STRANGER, 2, DUTY_SECONDS + 2),
+            lay(STRANGER, 3),
+            deadline,
+        ),
+        (
+            moved(handed, OWNER, 2, DUTY_SECONDS + 2),
+            lay(OWNER, 3),
+            deadline,
+        ),
+    ];
+    for (record, action, due) in layings {
+        assert_eq!(laying(&record), (action, due));
+    }
+
+    let applying = record::task(accepted(), vec![answer(OWNER)], at(1));
+    let (apply, unbound) = bound(&applying, |a| matches!(a, Open::Apply { .. }));
+    assert_eq!(unbound, None, "{apply:?}");
+    let Open::Apply { number, .. } = apply else {
+        unreachable!("an application")
+    };
+    let ended = Acted::Completed(application());
+    let verifying = record::task(applying, vec![Event::Applied { number, ended }], at(2));
+    let (verify, unbound) = bound(&verifying, |a| matches!(a, Open::Verify { .. }));
+    assert_eq!(unbound, None, "{verify:?}");
+    let Open::Verify { number, .. } = verify else {
+        unreachable!("a read")
+    };
+    let ended = Read::Passed(reading("attempt-1", Some("present")));
+    let replying = record::task(verifying, vec![Event::Verified { number, ended }], at(3));
+    let resolving = unassigned();
+    assert_eq!(resolving.bound(&Open::Resolve), deadline);
+    assert!(record::open(&resolving).contains(&Open::Resolve));
+    let (reply, unbound) = bound(&replying, |action| matches!(action, Open::Reply { .. }));
+    assert_eq!(unbound, None, "{reply:?}");
+    for action in record::open(&accepted()) {
+        if !matches!(action, Open::Lay { .. }) {
+            assert_eq!(accepted().bound(&action), None, "{action:?}");
+        }
+    }
 }
 
 /// The summary of a duty's `number`th tell as written here by hand from the walk's request: its
