@@ -198,7 +198,10 @@ instruction and replying each have up to 3 attempts of 60 seconds. An attempt th
 no report of its run, past its bound or stopped at it, behind a missed heartbeat, never
 started,
 or left open at a transfer or the update's end, ends `unknown`, and its later report counts for
-nothing. What an applier or a verifier prints stays in `output.log` in its attempt's directory,
+nothing. A start of an attempt that the host refuses, for want of a thread, is a failed attempt
+and runs nothing later, and an attempt whose work begins once the time the engine allowed it
+has passed, counted on the worker's monotonic clock from the work's arrival, starts no command.
+What an applier or a verifier prints stays in `output.log` in its attempt's directory,
 `runs/<id>/apply/attempt-<n>` or `runs/<id>/verify/attempt-<n>` beside the result. Where a
 command ends above status 0 or writes no evidence, its stage's failure in the engine's history
 holds the command's end and that file's path, and no line of the output.
