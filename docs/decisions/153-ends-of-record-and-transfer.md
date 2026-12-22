@@ -24,7 +24,7 @@ times, end at 3, since a repeat can cure them; at status 3 its line tells the
 server's rate limit from an address
 that does not answer, and a call with no outcome in 15 seconds from a
 refusal. Part 6 of the contract's document states both commands with their
-forms, statuses and streams, and part 7 keeps the record's read-out alone
+forms, statuses and streams, and part 7 keeps the record's read-out
 outside the contract.
 
 **Reason:** issue 153, unit (a), and point 1 and the half of point 3 on

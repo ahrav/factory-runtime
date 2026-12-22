@@ -55,12 +55,14 @@ async fn a_hangup_over_an_open_application_loses_no_outcome() {
 
 /// A made applier whose leader is a shell that waits for its child, as a script waits for the
 /// tool it runs. The child records its start; on the first run alone it waits for the case's gate,
-/// ten seconds at most; and it applies as the shipped applier does.
+/// ten seconds at most, and records that it went past it; and it applies as the shipped applier
+/// does.
 const CHILD_APPLIER: &str = "#!/bin/sh
 echo $$ > applier.pid
 sh -c 'echo started >> applications.log
-i=0; [ \"$(wc -l < applications.log)\" -gt 1 ] && i=200
+i=0 first=yes; [ \"$(wc -l < applications.log)\" -gt 1 ] && i=200 first=
 while [ ! -e gate ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
+[ -z \"$first\" ] || echo \"the first child went past its gate\" >> applications.log
 exec sh apply.sh \"$1\" \"$2\"' child \"$1\" \"$2\"
 echo \"the leader went on at status $?\" >> applications.log
 ";
@@ -71,9 +73,11 @@ echo \"the leader went on at status $?\" >> applications.log
 /// with the change once; no process of the first applier's group is left behind the reply.
 /// Rejects a runner that stops a command's group at its limit alone: the leader's end ends the
 /// run and its timer, and the first child runs on with a worker above it and no limit, at its
-/// gate behind the reply. The leader waits for its gated child, and the case sees the leader and
-/// its child in the group just ahead of its signal to the leader's id: a scan that sees no
-/// process fails the case.
+/// gate behind the reply, and records that it went past the gate to the applier, which the case
+/// reads whatever the target holds by then, so a first child that goes on by itself, ahead of the
+/// case's gate on a slow host, fails it as well. The leader waits for its gated child, and the
+/// case sees the leader and its child in the group just ahead of its signal to the leader's id: a
+/// scan that sees no process fails the case.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_applier_ended_by_a_signal_leaves_no_process_to_change_the_target_behind_the_reply() {
@@ -112,6 +116,10 @@ async fn an_applier_ended_by_a_signal_leaves_no_process_to_change_the_target_beh
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Completed);
     let runs = fs::read_to_string(case.path("applications.log")).expect("read the applier's runs");
+    assert!(
+        !runs.contains("the first child went past its gate"),
+        "the first applier's child went past its gate to the applier: {runs:?}"
+    );
     assert_eq!(
         runs, "started\nstarted\nthe leader went on at status 0\n",
         "the first leader ran on behind its signal"
@@ -144,6 +152,28 @@ async fn laying(case: &Case, id: &str) -> Option<(i32, bool)> {
     Some((open.attempt, open.state() == PendingActivityState::Started))
 }
 
+/// The attempt of the update's laying whose report the engine took, as the history holds it: the
+/// attempt of the start that the laying's completion names, or `None` where no laying completed.
+fn reported_laying(events: &[HistoryEvent]) -> Option<i32> {
+    let assign = ActivityDefinition::name(&Activities::assign);
+    let scheduled: Vec<i64> = (events.iter())
+        .filter(|event| schedules(event, assign))
+        .map(|event| event.event_id)
+        .collect();
+    let attempt = |id: i64| match &events.iter().find(|event| event.event_id == id)?.attributes {
+        Some(Attributes::ActivityTaskStartedEventAttributes(started)) => Some(started.attempt),
+        _ => None,
+    };
+    events.iter().find_map(|event| match &event.attributes {
+        Some(Attributes::ActivityTaskCompletedEventAttributes(done))
+            if scheduled.contains(&done.scheduled_event_id) =>
+        {
+            attempt(done.started_event_id)
+        }
+        _ => None,
+    })
+}
+
 /// Whether the case's namespace reports `worker_poll_complete_on_shutdown`: the server's
 /// dynamic configuration key `frontend.enableCancelWorkerPollsOnShutdown`, under which the
 /// server ends a stopped worker's polls itself and the worker does not end them at its signal.
@@ -171,7 +201,11 @@ async fn completes_polls(case: &Case) -> bool {
 /// SIGTERM and then SIGCONT. The case is passed over where the mode binds nothing, as for root.
 /// The attempt reaches the worker ahead of the end of its polls, so
 /// the worker runs it, lays the instruction, reports it and ends at status 0, and the owner's
-/// answer completes the update on a second worker. Rejects a stack whose namespaces do not
+/// answer completes the update on a second worker. Ahead of that worker's start the history
+/// holds the engine's completion of the laying's second attempt, the one it handed the stopped
+/// worker: the record counts an answer while the laying is open, so the update completes also
+/// where the report is lost. Rejects a worker that ends at the signal ahead of its report, and a
+/// stack whose namespaces do not
 /// report `worker_poll_complete_on_shutdown`: there the worker ends its polls at the signal, and
 /// where the handed attempt has not reached it by then, it ends at status 0 over an attempt that
 /// it neither ran nor gave back, which the engine holds as started for its 60 seconds, whatever
@@ -216,6 +250,7 @@ async fn a_worker_stopped_with_an_activity_task_in_its_hands_runs_and_reports_it
     worker.terminate();
     worker.signal(Signal::CONT);
     let ended = worker.wait(until).await;
+    let reported = reported_laying(&case.history(id).await);
     let laid = instruction.is_file();
 
     assert_eq!(
@@ -224,6 +259,12 @@ async fn a_worker_stopped_with_an_activity_task_in_its_hands_runs_and_reports_it
         "the second attempt began ahead of the hold"
     );
     assert!(ended.success(), "the worker ended with {ended}");
+    assert_eq!(
+        reported,
+        Some(2),
+        "behind the stopped worker's end the engine had taken no report of the laying's handed \
+         attempt; its namespace reports worker_poll_complete_on_shutdown: {completes_polls}"
+    );
     assert!(
         laid,
         "the worker ended at status 0 over a laying's attempt that the engine had handed it, and \
