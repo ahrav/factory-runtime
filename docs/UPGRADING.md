@@ -57,7 +57,8 @@ contract.
 From the present build to the next one:
 
 1. The factory starts no further update on the present build: it holds back each `request` it
-   would send.
+   would send, and each other client that starts updates on the workflow's queue in the
+   namespace holds back its own, until step 4 has passed.
 2. Each open update ends under the present build, by its answers or by its request's deadline.
    For each request the factory sent, wait for `request` to end with its result, which it reads
    once the update's workflow has closed. A record whose `state` reads `closed` shows no such
