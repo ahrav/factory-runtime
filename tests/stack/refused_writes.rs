@@ -237,13 +237,15 @@ async fn a_runs_directory_closed_for_2_seconds_behind_the_answer_starts_the_appl
 /// Group 2, a laying refused to the duty's deadline: the owner's directory of instructions takes
 /// no name for the whole update. The engine ends the laying's tries at the duty's deadline, the
 /// timer of that deadline hands the duty on, the successor's instruction is laid, and the
-/// successor's answer completes the update. Rejects the engine's end of the tries handed on as a
-/// failure, which fails the update at `assignment` ahead of the duty's deadline.
+/// successor's answer completes the update, and the record lists the owner's laying as failed
+/// with its path and its reason (issue 154). Rejects the engine's end of the tries read as a
+/// failure ahead of the duty's deadline, which fails the update at `assignment`, and a record
+/// that leaves the failed laying out.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_owners_directory_closed_to_the_duty_deadline_hands_the_duty_to_the_successor() {
     let id = "closed-to-handoff";
-    let case = counting(id, 4, 30).await;
+    let case = counting(id, 6, 30).await;
     let owner = case.path("assignments/ada");
     fs::create_dir_all(&owner).expect("make the owner's directory");
     let _closed = Mode::set(owner.clone(), 0o555);
@@ -261,6 +263,15 @@ async fn an_owners_directory_closed_to_the_duty_deadline_hands_the_duty_to_the_s
         started.elapsed() >= duty,
         "the successor's instruction stood ahead of the duty's deadline"
     );
+    // The successor's laying stands in the record ahead of its answer, so the two entries below
+    // do not turn on which task takes the laying's end (review C33).
+    let laid = |out: &serde_json::Value| {
+        let entries = out["instructions"].as_array().into_iter().flatten();
+        entries
+            .into_iter()
+            .any(|e| e["to"] == "lin" && e["outcome"] == "laid")
+    };
+    read_out(&case, id, laid, until).await;
     assert!(case.answer(id, "lin", until).await.success());
     let status = request.wait(until).await;
 
@@ -274,6 +285,22 @@ async fn an_owners_directory_closed_to_the_duty_deadline_hands_the_duty_to_the_s
     assert_eq!(result.answered_by.as_deref(), Some("lin"));
     assert_eq!(case.assignments(), [format!("lin/{id}.md")]);
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let entries = closed["instructions"].as_array().expect("instructions");
+    let file = case.path(&format!("assignments/ada/{id}.md"));
+    assert_eq!(entries.len(), 2, "{closed}");
+    assert_eq!(entries[0]["to"], "ada");
+    assert_eq!(entries[0]["file"], file.to_str().expect("a UTF-8 path"));
+    assert_eq!(entries[0]["outcome"], "failed");
+    let reason = entries[0]["reason"].as_str().expect("a reason");
+    assert!(
+        reason.contains(&*owner.to_string_lossy()) && reason.contains("os error 13"),
+        "the reason {reason:?}"
+    );
+    assert_eq!(
+        (&entries[1]["to"], &entries[1]["outcome"]),
+        (&"lin".into(), &"laid".into())
+    );
 }
 
 /// Group 2 behind a transfer (issue 28): with the owner's instruction laid, a transfer to a third
@@ -640,6 +667,20 @@ async fn other_bytes_at_an_instructions_name_fail_the_assignment_at_once() {
         "a stage behind the assignment ran"
     );
     assert_eq!(case.dashboard(), DASHBOARD);
+    let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let path = instruction.to_str().expect("a UTF-8 path");
+    let entries = closed["instructions"].as_array().expect("instructions");
+    assert_eq!(entries.len(), 1, "{closed}");
+    let entry = |field: &str| entries[0][field].clone();
+    assert_eq!(
+        [entry("to"), entry("file"), entry("outcome")],
+        ["ada", path, "failed"].map(serde_json::Value::from)
+    );
+    let reason = entries[0]["reason"].as_str().expect("a reason");
+    assert!(
+        reason.contains(path) && reason.contains("another file stands there"),
+        "the reason {reason:?}"
+    );
 }
 
 /// Group 6, the end of `request`: the result's directory takes no name from ahead of the request
