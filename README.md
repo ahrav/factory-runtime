@@ -266,12 +266,15 @@ command's mode. Where the request file's path names no regular file when an entr
 the file there cannot be read or holds other bytes than the accepted text, the entry is its owner's
 alone: 600 or 700, less the umask's bits. An instruction that a laying puts in the place of a lower
 version's takes only the bits that both the mode it would take as a new file and the instruction
-that stood there hold, and the laying worker's group, not the standing one's. A default ACL of the
+that stood there hold, and the group that the file system gives it at its creation, a set-group-id
+parent's included; the standing instruction's group is not copied. A default ACL of the
 parent, under which the kernel applies no umask, can narrow an entry further, and equal bits carry
 neither the request file's group nor its ACL. A mode to be handed that lacks owner `rwx` for a
 directory the worker creates in, or owner read for a file it reads back, as the umask 0200, 0100
 or 0400 of its thread leaves it, fails the operation ahead of that entry, with the path, the mode
-and the mask in the failure, which the engine's history holds; an equal file that stands still
+and the mask in the failure that the worker reports to the engine, whose history holds the failure
+of the last of a laying's or a reply's 3 attempts at most and of each attempt of a stage, which the
+engine runs once; an equal file that stands still
 counts as written.
 
 An update's files are written to survive a killed process. Behind a loss of power the runtime
@@ -506,7 +509,14 @@ its own commands and the transfers that task takes leave that room in the pinned
 message, with one query buffered for an update; `docs/DECISIONS.md` gives the measured sizes. If
 `--out` names this request's result entry, or lies at any depth in `assignments/` or `runs/`
 beside that result, the directories the runtime writes there, `record` exits with status 1
-without writing a snapshot; choose a separate output file. Those directories are told as
+without writing a snapshot; choose a separate output file. The refusal covers that result and
+the two directories beside the result of the request whose record is read; an `--out` inside
+another request's directories is not told. Where `record` cannot tell whether `--out` lies in
+those directories, as where its directory has no absolute path, or lies outside them and does not
+resolve whole, through a link that points to nothing or a directory that does not stand, it ends
+at status 1 ahead of any staging with `<out>: not compared with the directories the runtime
+writes beside the result of request <id>: <error>; no record was written` and creates nothing.
+Those directories are told as
 `request` tells them: `--out`'s directory resolved, so that neither a link in it nor a `..`
 passes, its last name as given, and the names alone where the directories do not stand yet.
 They are told by their resolved paths and not by the directories' identities, so a second
