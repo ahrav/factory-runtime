@@ -18,7 +18,9 @@
 //! seconds that each load case gives its read-out's query to reach the server ahead of its
 //! worker's start, and in `stack/threads.rs` the idle 11 seconds and the waits of 3 seconds and
 //! of 1 second, with two bounds of its own: the 10 seconds past its first case's request
-//! deadline and the 20 seconds in which its second request lays its instruction.
+//! deadline and the 20 seconds in which its second request lays its instruction; in
+//! `stack/rehearsal.rs` the made delay of 2 seconds ahead of its second worker's start, inside its
+//! request's deadline of 30 seconds.
 //! The outage's case of
 //! `stack/outage.rs` is the one that runs alone, in a step of its own behind the others, since it
 //! stops for 18 seconds the cluster they share and a case beside it would fail by that outage.
@@ -56,6 +58,9 @@ mod list;
 
 #[path = "stack/replay.rs"]
 mod replay;
+
+#[path = "stack/rehearsal.rs"]
+mod rehearsal;
 
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -1,0 +1,281 @@
+//! The cutover and the rollback rehearsed across two builds of the worker (docs/VERIFICATION.md,
+//! "The cutover and the rollback rehearsed", which numbers the steps as the messages below do):
+//! one update moves from the first build's worker to the second's by a transfer to its successor,
+//! the first build's late application is refused at the target, and the application whose
+//! acknowledgement was lost is read and not applied again. With the earlier build's program that
+//! `./check.sh` hands the tests the case runs forward, the earlier build first, and back, the head
+//! first, side by side; with none it runs once on the head. Each run has its own id, namespace and
+//! directory, and each wait ends at the latest at the request's deadline from its start.
+
+use super::record::read_out;
+use super::replay::{checked, completed_by, reset, EARLIER};
+use super::transfer::{answers, owned, versions};
+use super::*;
+use serde_json::Value;
+use temporalio_common::protos::temporal::api::enums::v1::TaskQueueKind;
+
+/// The case's applier. It hands the instruction, its change taken out, to the example's applier,
+/// which compares the stated version with the stored one and stores an admitted one, and ends at
+/// that applier's status where it is above 0. Behind status 0 an instruction that holds a change
+/// appends the request's line with no look at the target; behind its first append, which it marks
+/// by the file `appended`, it keeps the instruction as `late.md` and kills the worker whose process
+/// id stands in `worker.pid`. So a second admitted application shows as a second line.
+const APPLIER: &str = r#"#!/bin/sh
+set -eu
+here=$(dirname "$0")
+field() { sed -n "s/^- $1: //p" "$2" | head -n 1; }
+sed '/^- change: /d' "$1" >"$here/install-$$.md"
+status=0
+sh "$here/apply.sh" "$here/install-$$.md" "$2" || status=$?
+[ "$status" -eq 0 ] || exit "$status"
+change=$(field change "$1")
+[ -n "$change" ] || exit 0
+printf -- '- %s (request %s)\n' "$change" "$(field request "$1")" >>"$(field target "$1")/dashboard.md"
+[ ! -e "$here/appended" ] || exit 0
+: >"$here/appended"
+cp -- "$1" "$here/late.md"
+kill -KILL "$(cat "$here/worker.pid")"
+"#;
+
+const WORKER: [&str; 5] = [
+    "worker",
+    "--apply",
+    "sh made-apply.sh",
+    "--verify",
+    "sh verify.sh",
+];
+
+/// The made delay: the transfer reaches the server this long ahead of the second build's worker.
+const AHEAD: Duration = Duration::from_secs(2);
+
+/// Whether `event` ends the activity that the event `scheduled` scheduled.
+fn ends(event: &HistoryEvent, scheduled: i64) -> bool {
+    match &event.attributes {
+        Some(Attributes::ActivityTaskCompletedEventAttributes(end)) => {
+            end.scheduled_event_id == scheduled
+        }
+        Some(Attributes::ActivityTaskFailedEventAttributes(end)) => {
+            end.scheduled_event_id == scheduled
+        }
+        Some(Attributes::ActivityTaskTimedOutEventAttributes(end)) => {
+            end.scheduled_event_id == scheduled
+        }
+        _ => false,
+    }
+}
+
+/// The ids of the events that schedule an application.
+fn applications(events: &[HistoryEvent]) -> Vec<i64> {
+    let apply = ActivityDefinition::name(&Activities::apply);
+    let scheduled = events.iter().filter(|event| schedules(event, apply));
+    scheduled.map(|event| event.event_id).collect()
+}
+
+/// One run: `first` carries the update `id` to the owner's answer and dies in its application,
+/// `second` to its result behind a transfer to the successor.
+async fn run(id: &str, first: &Path, second: &Path) {
+    let case = Case::without_worker(Some(&request(id, 20, 30)), Some(APPLIER)).await;
+    let start = |program: &Path, name: &str, args: &[&str]| {
+        Process::start(program, name, case.dir.path(), &case.namespace, args)
+    };
+    let (_, deadline) = case.deadlines();
+    let file = case.path("request.json");
+    let file = file.to_str().expect("a UTF-8 path");
+
+    // 1. The first build's worker, on the case's applier, and its `request`.
+    let mut worker = start(first, "worker-1", &WORKER);
+    let first_id = worker.child.id().to_string();
+    case.dir.write("worker.pid", &first_id);
+    let started = Instant::now();
+    let mut request = start(first, "request", &["request", file]);
+    let until = started + deadline;
+
+    // 2. Its `answer` to the owner's instruction, under version 1.
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    let args = ["answer", "--request", id, "--as", "ada", "--authority", "1"];
+    let status = start(first, "answer-ada", &args).wait(until).await;
+    assert!(
+        status.success(),
+        "{id}, step 2: the answer ended with {status}"
+    );
+
+    // 3. The applier changes the target and kills its worker.
+    let status = worker.wait(until).await;
+    assert!(
+        !status.success(),
+        "{id}, step 3: the worker ended with {status}"
+    );
+    let once = format!("{DASHBOARD}{}\n", line(id));
+    assert_eq!(case.dashboard(), once, "{id}, step 3: the target");
+    let events = checked(&case, id).await;
+    let stopped = events.len();
+    let applied = applications(&events);
+    let ended = |at: &i64| events.iter().any(|event| ends(event, *at));
+    assert!(
+        applied.len() == 1 && !applied.iter().any(ended),
+        "{id}, step 3: the applications {applied:?} of the history, one with no end; the rows:\n{:#?}",
+        list::rows(&events)
+    );
+
+    // 4. The sticky queue reset, the second build's transfer is sent with no worker running.
+    reset(&case, id).await;
+    let to = ["transfer", "--request", id, "--to", "lin", "--expect", "1"];
+    let mut transfer = start(second, "transfer-lin", &to);
+
+    // 5. Behind the made delay the second build's worker starts and the transfer is taken.
+    tokio::time::sleep(AHEAD).await;
+    let second_worker = start(second, "worker-2", &WORKER);
+    let second_id = second_worker.child.id().to_string();
+    let status = transfer.wait(until).await;
+    let said = case.said("lin");
+    assert!(
+        status.success(),
+        "{id}, step 5: transfer ended with {status}: {said}"
+    );
+    assert!(
+        said.contains("version 2, held by lin"),
+        "{id}, step 5: {said}"
+    );
+
+    // 6. `request` ends at 0, with no failed or timed-out workflow task; the transfer's acceptance
+    // stands in the first task the second worker completed.
+    let status = request.wait(until).await;
+    let events = checked(&case, id).await;
+    let rows = list::rows(&events);
+    assert!(
+        status.success(),
+        "{id}, step 6: request ended with {status}; the rows:\n{rows:#?}"
+    );
+    let completed = |at: &usize| events[*at].event_type() == EventType::WorkflowTaskCompleted;
+    let first_task = (stopped..events.len())
+        .find(completed)
+        .expect("a task behind the stop");
+    let accepted = events[first_task..]
+        .iter()
+        .take_while(|event| event.event_type() != EventType::WorkflowTaskScheduled)
+        .any(|event| event.event_type() == EventType::WorkflowExecutionUpdateAccepted);
+    assert!(
+        accepted,
+        "{id}, step 6: the transfer was not accepted in the second worker's first task; the \
+         rows:\n{rows:#?}"
+    );
+
+    // 7. The target stores version 2.
+    let store = case.path(&format!("dashboard/{id}.authority"));
+    let stored = || fs::read_to_string(&store).unwrap_or_default();
+    assert_eq!(stored(), "2\n", "{id}, step 7: the stored version");
+
+    // 8. The first build's application instruction once more through the case's applier.
+    let late =
+        fs::read_to_string(case.path("late.md")).expect("the first application's instruction");
+    assert!(late.contains("- authority: 1\n"), "{id}, step 8: {late}");
+    let sh = Path::new("sh");
+    let args = ["made-apply.sh", "late.md", "late-evidence.md"];
+    let status = Process::start(sh, "late", case.dir.path(), &case.namespace, &args)
+        .wait(until)
+        .await;
+    assert_eq!(
+        status.code(),
+        Some(3),
+        "{id}, step 8: the late application ended with {status}"
+    );
+    let evidence = fs::read_to_string(case.path("late-evidence.md")).unwrap_or_default();
+    assert!(
+        evidence.contains("- stated: 1\n- stored: 2\n"),
+        "{id}, step 8: the evidence {evidence:?}"
+    );
+    assert_eq!(case.dashboard(), once, "{id}, step 8: the target");
+    assert_eq!(stored(), "2\n", "{id}, step 8: the stored version");
+
+    // 9. The line once, the result in the owner's name, one attempt of the application.
+    assert_eq!(case.dashboard(), once, "{id}, step 9: the target");
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed, "{id}, step 9");
+    assert_eq!(result.answered_by.as_deref(), Some("ada"), "{id}, step 9");
+    let applied = applications(&events);
+    assert_eq!(
+        applied.len(),
+        1,
+        "{id}, step 9: the applications; the rows:\n{rows:#?}"
+    );
+
+    // 10. The closed record.
+    let out = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let moved = owned(&[(1, "ada", "accepted"), (2, "lin", "transfer")]);
+    assert_eq!(versions(&out), moved, "{id}, step 10: {out}");
+    assert!(
+        out["versions"][1]["installed_at"].is_string(),
+        "{id}, step 10: {out}"
+    );
+    let counted = [("ada".to_owned(), "counted".to_owned())];
+    assert_eq!(answers(&out), counted, "{id}, step 10: {out}");
+    let keys = ["kind", "version", "outcome", "found"];
+    let entries = out["actions"].as_array().expect("the actions");
+    let actions: Vec<Value> = (entries.iter())
+        .map(|action| keys.map(|key| action[key].clone()).to_vec().into())
+        .collect();
+    let due = serde_json::json!([
+        ["apply", 1, "unknown", "present"],
+        ["install", 2, "completed", null],
+        ["verify", 2, "completed", "present"],
+    ]);
+    assert_eq!(Value::from(actions), due, "{id}, step 10: {out}");
+
+    // 11. Each workflow task completed by the worker of its side of the stop, the first behind it
+    // on the workflow's own queue.
+    let behind = events[stopped..]
+        .iter()
+        .find_map(|event| match &event.attributes {
+            Some(Attributes::WorkflowTaskScheduledEventAttributes(scheduled)) => {
+                scheduled.task_queue.clone()
+            }
+            _ => None,
+        });
+    let behind = behind
+        .as_ref()
+        .map(|queue| (queue.name.as_str(), queue.kind()));
+    assert_eq!(
+        behind,
+        Some((TASK_QUEUE, TaskQueueKind::Normal)),
+        "{id}, step 11: the first task behind the stop; the rows:\n{rows:#?}"
+    );
+    let ahead = completed_by(&events[..stopped]).len();
+    let workers = completed_by(&events);
+    let side = |task| if task < ahead { &first_id } else { &second_id };
+    let sides: Vec<&str> = (0..workers.len()).map(|task| side(task).as_str()).collect();
+    assert_eq!(
+        workers, sides,
+        "{id}, step 11: the workers of the workflow tasks; the rows:\n{rows:#?}"
+    );
+}
+
+/// P4 to P7 of the parent specification, each way across the two builds: the line once and one
+/// attempt of the application; the raised version stored at the target and the former holder's
+/// late application refused there, with both versions in its evidence and the target unchanged;
+/// the application of lost acknowledgement read and not applied again; one holder for each
+/// version, and each workflow task completed by the worker of its side of the stop, with 0 failed
+/// and 0 timed-out tasks. Rejects an applier that stores no admitted version (step 7), one whose
+/// comparison with the stored version is never true (step 8), and a record that opens no read
+/// where one is due (step 6, where the second worker is the head's).
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_update_moves_between_the_two_builds_each_way_and_applies_once() {
+    let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+    let earlier = std::env::var_os(EARLIER).map(PathBuf::from);
+    let runs = match earlier.as_deref() {
+        Some(earlier) => vec![
+            ("rehearsal-forward", earlier, head),
+            ("rehearsal-back", head, earlier),
+        ],
+        None => vec![("rehearsal-head", head, head)],
+    };
+    for (id, first, second) in &runs {
+        let (first, second) = (first.display(), second.display());
+        println!("{id}: the first worker, request and answer of {first}; the transfer and the second worker of {second}");
+    }
+    let runs = runs
+        .iter()
+        .map(|(id, first, second)| run(id, first, second));
+    futures::future::join_all(runs).await;
+}

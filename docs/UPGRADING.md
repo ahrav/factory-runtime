@@ -1,0 +1,83 @@
+# Upgrading and rolling back
+
+This document says how an installation moves its workers from one pinned release to another
+and back, and what must finish ahead of each move. It grants no use of the runtime:
+[docs/ADOPTION.md](ADOPTION.md) says which evidence each use rests on, and a factory's own check
+decides each one.
+
+## Two builds serve one queue
+
+Every worker of a namespace polls the one task queue of the workflow, and the worker names its
+build to the engine by the package's version with no worker versioning, so the engine hands a
+task to whichever worker polls first, of either build. A worker of one build can then take a task
+of an update that a worker of the other build started, and it replays that update's history
+written by the other build. An update crosses between two builds only where each build replays
+the other's histories, and the commands and the payloads that an open update has met decide that.
+
+So the rule of every move: **every open update ends under the build that started it, ahead of
+the other build's first poll**, in the move and again in its rollback. A worker of the next
+build starts only once no update that a worker of the present build started stands open, and a
+rollback starts a worker of the earlier build only once every update that the next build's
+workers started has ended.
+
+## What the replay's stage shows for a pair
+
+`./check.sh` builds a second build beside the head and carries updates across the two
+([docs/VERIFICATION.md](VERIFICATION.md), "Replay across two builds" and "The cutover and the
+rollback rehearsed"). Run at the tree of the later release with the earlier release named as its
+base,
+
+    FACTORY_RUNTIME_REPLAY_BASE=v<earlier version> ./check.sh
+
+it crosses one schedule at one wait for that pair, and the rehearsal moves one update by a
+transfer at one more place. Read the run by the step that ended it:
+
+- A failure at a crossing shows that the pair does not cross there.
+- A run that ends ahead of any crossing (a cache it refuses, a build that fails, a worker that
+  never polls) compares nothing.
+- Status 0 shows the crossings that passed and no other: other schedules, other waits and the
+  updates of an installation are not shown.
+
+Its pass alone lifts the rule above for no pair. The record of the kind rollback for a release
+states the status of that run and the step it ended at; [docs/ADOPTION.md](ADOPTION.md) names the
+record. For the move from v0.1.0 to a later build the rule holds at either status: the two
+builds differ in what an update reads ahead of a retry, which v0.1.0 does not hold
+([docs/ADOPTION.md](ADOPTION.md), "Steps a factory can remove").
+
+The applier is the target's side and moves with no build: v0.1.0 and every later build lay the
+authority line that the example's applier reads, so no released build stands ahead of that
+contract.
+
+## The order of a move
+
+From the present build to the next one:
+
+1. The factory starts no further update on the present build: it holds back each `request` it
+   would send.
+2. Each open update ends under the present build, by its answers or by its request's deadline.
+   For each request the factory sent, read its record and wait for `state` `closed`, or for
+   `request` to end with its result, as the README has it:
+
+       factory-runtime record --request dashboard-update-1 --out record.json
+
+3. Each worker of the present build is stopped by SIGTERM, with the wait the README states
+   ahead of a kill, and ends at status 0 behind the scripts it runs.
+4. The workers of the next build start, as the README starts one:
+
+       factory-runtime worker --apply "sh apply.sh" --verify "sh verify.sh"
+
+5. Behind it read the first update that the next build carries: its result and its record,
+   whose `versions` and `actions` say who held the duty and what ran at the target.
+
+The rollback is the same order with the two builds' parts exchanged: no update that the next
+build started stands open ahead of the earlier build's first poll, and behind it the first
+update that the earlier build carries is read the same way. A worker that was killed, or that
+ended by another cause, leaves its updates open until a worker of the namespace runs: a worker of
+the build that started them starts again and carries them to their end ahead of the move.
+
+## A factory's own acts
+
+The runtime runs none of these: holding back the assignments of a target and its requests
+across the move; ending each open update, by an answer or its deadline; stopping and starting
+the workers on its hosts; reversing a handoff to its existing path; and the export of a duty at
+a safe pause, whose checkpoint [docs/MIGRATION.md](MIGRATION.md) states.

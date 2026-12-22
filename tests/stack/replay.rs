@@ -15,7 +15,7 @@ use temporalio_common::protos::temporal::api::enums::v1::TaskQueueKind;
 use temporalio_common::protos::temporal::api::workflowservice::v1::ResetStickyTaskQueueRequest;
 
 /// The variable that names the earlier build's program.
-const EARLIER: &str = "FACTORY_RUNTIME_REPLAY_PROGRAM";
+pub(super) const EARLIER: &str = "FACTORY_RUNTIME_REPLAY_PROGRAM";
 
 /// The name of the first answer, neither the owner's nor the successor's.
 const STRANGER: &str = "noor";
@@ -64,7 +64,7 @@ fn failed_task(events: &[HistoryEvent]) -> Option<String> {
 
 /// Reads the update's history once, and fails the run at its first failed or timed-out workflow
 /// task, with the history's rows.
-async fn checked(case: &Case, id: &str) -> Vec<HistoryEvent> {
+pub(super) async fn checked(case: &Case, id: &str) -> Vec<HistoryEvent> {
     let events = history(case, id).await;
     if let Some(failed) = failed_task(&events) {
         panic!("{id}: {failed}; the rows:\n{:#?}", list::rows(&events));
@@ -119,7 +119,7 @@ fn taken(events: &[HistoryEvent]) -> bool {
 /// The process id of the worker that completed each workflow task of `events`, in their order. A
 /// worker names itself to the engine as its process id, `@` and its host. A completed task with no
 /// attributes fails the reading.
-fn completed_by(events: &[HistoryEvent]) -> Vec<&str> {
+pub(super) fn completed_by(events: &[HistoryEvent]) -> Vec<&str> {
     let tasks = events.iter().filter_map(|event| match &event.attributes {
         Some(Attributes::WorkflowTaskCompletedEventAttributes(completed)) => {
             completed.identity.split('@').next()
@@ -151,7 +151,7 @@ fn a_completed_task_with_no_attributes_fails_the_reading() {
 /// Resets the update's sticky task queue through the client, so that the server hands the next
 /// task to the workflow's own queue with the whole history, at once and not behind the timeout
 /// of a task on the killed worker's queue.
-async fn reset(case: &Case, id: &str) {
+pub(super) async fn reset(case: &Case, id: &str) {
     let request = ResetStickyTaskQueueRequest {
         namespace: case.namespace.clone(),
         execution: Some(WorkflowExecution {

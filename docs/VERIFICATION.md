@@ -327,3 +327,76 @@ Where `replay`, `replay/target`, its `debug`, its directory of the host's name o
 stage names it, removes nothing and fails ahead of any open that could wait; so does a commit
 whose tree tracks a symbolic link, by the link's name, and a merge base that git fails to compute
 for another reason than no common commit, by git's own line.
+
+## The cutover and the rollback rehearsed
+
+### The case
+
+The case, `rehearsal::an_update_moves_between_the_two_builds_each_way_and_applies_once` in
+`tests/stack/rehearsal.rs`, is a second user of the two builds that the stage above hands the
+tests: it builds nothing, and it reads the earlier build's program through the replay module's
+constant. With that program it runs one update forward, the earlier build first, and one back,
+the head first, side by side, each with its own id, namespace and directory; with none it runs
+one update on the head alone. One function runs each update over two programs, `first` and
+`second`, with the example's request under its own id and deadlines of 20 seconds for the duty
+and 30 for the request, which bound each wait. Each step's message names its number:
+
+1. `first`'s worker starts on the case's applier, and `first`'s `request` starts the update,
+   with the owner `ada` and the successor `lin`.
+2. `first`'s `answer` in the owner's name under version 1 ends at status 0.
+3. The applier changes the target and kills the worker: the worker ends with no status 0, the
+   request's line stands once in the target, and the history holds one application with no end.
+4. The update's sticky task queue is reset, and `second`'s `transfer` to the successor,
+   expecting version 1, is sent with no worker running.
+5. Behind a made delay of 2 seconds `second`'s worker starts; the transfer ends at status 0 with
+   version 2, held by the successor.
+6. `request` ends at status 0, with no failed or timed-out workflow task in the history, and the
+   transfer's acceptance stands in the first workflow task that the second worker completed.
+7. The target stores version 2.
+8. `first`'s application instruction, which the applier kept, runs once more through the case's
+   applier: status 3, an evidence that states version 1 and the stored 2, and the target and its
+   stored version unchanged.
+9. The line stands once, the result is `completed` in the owner's name, and the history holds
+   one application.
+10. The closed record holds version 1 with the owner and version 2 with the successor,
+    installed; one answer, `counted`; and the application under 1 `unknown`, the install and
+    the read under 2 `completed`, the read finding the change `present`.
+11. The first workflow task behind the stop went to the workflow's own queue, and each workflow
+    task was completed by the worker of its side of the stop, read from the process id by which
+    the history names the worker that completed it.
+
+The case's applier hands the instruction, its change taken out, to the example's applier, which
+compares the stated version with the stored one and stores an admitted one, and ends at that
+applier's status where it is above 0. Behind status 0 an instruction that holds a change appends
+the request's line with no look at the target, and behind its first append, which it marks by a
+file, it keeps the instruction and kills the worker whose process id the case wrote. So a second
+admitted application shows as a second line, and the kill falls behind the change of the target
+and ahead of the acknowledgement.
+
+Both builds of a pair that holds the worker that keeps no run (issue 122) hand no task to a
+queue of a worker's own, so there the reset of step 4 changes nothing and step 11's queue holds
+under any build; the reset serves an earlier build that keeps runs. That each task's worker is
+the one of its side of the stop rests on the worker ids.
+
+### What the case shows
+
+Across the two builds, each way: the line once and one attempt of the application (P4); the
+raised version stored at the target, and the former holder's late application refused there
+with both versions in its evidence and the target's bytes unchanged (P5); the application whose
+acknowledgement was lost read ahead of any application under the raised version and not applied
+again (P6); one holder for each of the two versions, and each workflow task completed by the
+worker of its side of the stop, with 0 failed and 0 timed-out tasks (P7). The pull request that
+brought the case showed it failing against three planted defects, one changed line each: the
+example's applier storing no admitted version, at step 7; its comparison with the stored version
+never true, at step 8; and the record's step opening no read where one is due, where the second
+worker is the head's.
+
+### What the case does not establish
+
+- One update each way, moved by one transfer at one place, the application of the owner's
+  answer; a crossing at any other wait, and a move by the duty's deadline.
+- A pair of two releases: the head's pair holds the duty contract in both builds, and a
+  pair whose `src/` is equal shows the harness alone, as the stage's line says.
+- A crash of the server or of the database, a second engine, and more than one host.
+- Writers at the target that overlap: the case's append runs outside the example applier's
+  lock, and the late application runs once, behind the update's end.
