@@ -1046,14 +1046,14 @@ fn status_faults(tree: &Path) -> Vec<String> {
         .filter(|(name, is_dir)| !is_dir && !linked(tree, &format!("{NOTES}/{name}")))
         .filter_map(|(name, _)| name.strip_prefix('v')?.strip_suffix(".md"))
         .collect();
-    row_faults(&text, &noted)
+    status_row_faults(&text, &noted)
 }
 
 /// The faults of the status table's text, where `noted` are the versions whose notes stand: a
 /// first line that is not the columns' names, and of each row its cells, its version, commit,
 /// subject, state and issues, an earlier row of its subject for its version, and a kind's row that
 /// withdraws nothing or stands beside no row of its release.
-fn row_faults(text: &str, noted: &[&str]) -> Vec<String> {
+fn status_row_faults(text: &str, noted: &[&str]) -> Vec<String> {
     let mut lines = text.split_terminator('\n');
     if lines.next() != Some(STATUS_COLUMNS) {
         return vec![format!(
