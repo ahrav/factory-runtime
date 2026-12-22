@@ -939,17 +939,26 @@ fn no_record(
 ) -> (u8, Option<String>) {
     let absent =
         format!("no record of request {id}: the namespace {namespace} holds no update of this id");
+    let ended = match standing {
+        Standing::Ended { how, at } => format!("; {}", engine_ended(how, *at)),
+        _ => String::new(),
+    };
     match (unread, standing) {
         (Unread::Refused(why), _) => {
             let line = format!("no record of request {id}: {why}; {REFUSED_ALIKE}");
             (1, Some(line))
         }
-        (Unread::Absent, _) | (_, Standing::Absent) => (1, Some(absent)),
-        (Unread::Nothing(why), standing) => {
-            let ended = match standing {
-                Standing::Ended { how, at } => format!("; {}", engine_ended(how, *at)),
-                _ => String::new(),
-            };
+        (Unread::Absent, Standing::Absent | Standing::NoWord(_)) | (_, Standing::Absent) => {
+            (1, Some(absent))
+        }
+        (Unread::Absent, _) => {
+            let line = format!(
+                "request {id}: the query found no update of this id, and the engine's question \
+                 behind it found one; the same command again reads its record{ended}"
+            );
+            (3, Some(line))
+        }
+        (Unread::Nothing(why), _) => {
             let line = format!(
                 "request {id}: {why}; a running worker of the namespace {namespace} returns the \
                  record, of an ended update as well{ended}"
@@ -1337,6 +1346,12 @@ mod tests {
         let line = "no record of request u-1: the namespace ns holds no update of this id";
         let told = no_record("u-1", "ns", absent, &Standing::Absent);
         assert_eq!(told, (1, Some(line.to_owned())));
+        let silent = Standing::NoWord("no answer in 15s".to_owned());
+        assert_eq!(no_record("u-1", "ns", Unread::Absent, &silent).0, 1);
+        let line = "request u-1: the query found no update of this id, and the engine's question \
+                    behind it found one; the same command again reads its record";
+        let told = no_record("u-1", "ns", Unread::Absent, &Standing::Open);
+        assert_eq!(told, (3, Some(line.to_owned())));
         let failed = tonic::Status::new(Code::InvalidArgument, "field `id`:\n\x1b[2J");
         let refused = came(Some(Err(WorkflowQueryError::Rpc(failed)))).unwrap_err();
         let line = r"no record of request u-1: field `id`:\n\u{1b}[2J; the same command again is refused alike";
