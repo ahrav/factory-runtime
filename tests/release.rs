@@ -453,7 +453,10 @@ fn url_rest(text: &str, word: &str) -> bool {
 }
 
 /// `record_faults` validates the record named by a table row in `at`, against the row's version
-/// and commit.
+/// and commit. Its faults: a name that holds a `/` or does not end in `.md`; a record that is no
+/// regular file, a link among them; one that does not read as text; and those of `text_faults`:
+/// each heading it lacks, a first version under `Release` or a first commit under `Run` other
+/// than the row's, each other full commit id under `Run it again`, and each private path.
 fn record_faults(tree: &Path, at: &str, record: &str, version: &str, commit: &str) -> Vec<String> {
     if record.contains('/') || !record.ends_with(".md") {
         return vec![format!("{record:?} is no name of a Markdown file in {at}")];
