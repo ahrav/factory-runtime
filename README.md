@@ -509,6 +509,10 @@ beside that result, the directories the runtime writes there, `record` exits wit
 without writing a snapshot; choose a separate output file. Those directories are told as
 `request` tells them: `--out`'s directory resolved, so that neither a link in it nor a `..`
 passes, its last name as given, and the names alone where the directories do not stand yet.
+They are told by their resolved paths and not by the directories' identities, so a second
+spelling of the same directory that resolves to another path, as on a directory that folds case
+or through a second mount of it, is not told, and the paths are read as the record carries the
+request's and as the `record` process resolves them.
 Where `--out` ends in the result's name, or in one equal
 to it without regard to case, and it cannot compare the two, as where a parent of either path is
 no directory or its lookup fails, it ends at status 1 with `<out>: not compared with the result:

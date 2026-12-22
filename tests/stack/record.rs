@@ -348,11 +348,13 @@ async fn reading_a_duty_does_not_displace_its_pending_result() {
 
 /// `record` writes in neither tree that the runtime lays beside the result. With the owner's
 /// instruction standing for the open duty, `record` at its path, at that path through a link to
-/// `assignments`, and at a new name in `runs/<id>/` through a `..` while `runs` does not stand,
-/// ends at status 1 with the line that names the directory, and the instruction stands byte for
-/// byte with its mode; behind the reply, `record` at a new name in the standing `runs/<id>/`
-/// ends so as well and creates nothing there. Rejects a `record` that replaces the instruction or
-/// lays a file in `runs`, and a refusal that compares the names alone, which the link passes.
+/// `assignments`, at a new name in `runs/<id>/` through a `..` while `runs` does not stand, and
+/// at that name given bare from beside the result while `runs` does not stand, ends at status 1
+/// with the line that names the directory, and the instruction stands byte for byte with its
+/// mode; behind the reply, `record` at a new name in the standing `runs/<id>/` ends so as well
+/// and creates nothing there. Rejects a `record` that replaces the instruction or lays a file in
+/// `runs`, a refusal that compares the names alone, which the link passes, and one that compares
+/// a relative path unanchored, which the bare name passes.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn record_writes_nothing_in_the_trees_beside_the_result() {
@@ -384,6 +386,7 @@ async fn record_writes_nothing_in_the_trees_beside_the_result() {
         &laid,
         &format!("trees/ada/{id}.md"),
         &format!("dashboard/../{run}"),
+        &run,
     ] {
         let (read, _) = case.record(id, out, until).await;
         assert_eq!(read.code(), Some(1), "record at {out}");

@@ -377,10 +377,11 @@ impl Request {
         [ASSIGNMENTS, RUNS].into_iter().find(tree)
     }
 
-    /// Whether `out`, its directory resolved and its last name as given, lies in such a tree.
+    /// Whether `out`, its directory made absolute and resolved, its name as given, is in a tree.
     pub fn in_trees(&self, out: &Path) -> bool {
         let dir = out.parent().filter(|dir| !dir.as_os_str().is_empty());
-        let at = resolved(dir.unwrap_or(Path::new("."))).join(out.file_name().unwrap_or_default());
+        let dir = std::path::absolute(dir.unwrap_or(Path::new("."))).unwrap_or_default();
+        let at = resolved(&dir).join(out.file_name().unwrap_or_default());
         self.tree_of(&at).is_some()
     }
 

@@ -40,8 +40,9 @@ pub enum RunError {
     /// The runner returns `Io` if the command or `dir` is empty, or any of these steps fails:
     /// making `dir` absolute, creating `dir`, reading it, creating the attempt directory,
     /// writing the instruction, creating the output file, starting the process, starting the
-    /// limit's timer, or waiting for the process; and as `PermissionDenied` ahead of all of them
-    /// where a handed mode lacks an owner bit the runner needs.
+    /// limit's timer, or waiting for the process; and as `PermissionDenied` where a handed mode
+    /// lacks an owner bit the runner needs, behind the check of the command's words and the
+    /// making of `dir`'s absolute path, ahead of the first directory, file and process.
     Io(io::Error),
     /// The process ended without a passed run.
     Failed(Failure),
