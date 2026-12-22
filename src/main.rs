@@ -281,12 +281,12 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let worker = Worker::new(&runtime, client, options).map_err(|e| format!("no worker: {e}"))?;
     lines::say(&line);
     lines::written(LINE_WAIT);
-    worker
-        .run_until(stop)
-        .await
-        .map_err(|e| format!("the worker stopped: {e}"))?;
+    let ran = worker.run_until(stop).await;
+    if let Err(e) = &ran {
+        lines::say(&format!("the worker stopped: {e}"));
+    }
     lines::written(LINE_WAIT);
-    Ok(ExitCode::SUCCESS)
+    Ok(ExitCode::from(u8::from(ran.is_err())))
 }
 
 /// How long the worker's first poll waits for the line of its start, and its end for its last
