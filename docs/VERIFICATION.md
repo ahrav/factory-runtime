@@ -388,8 +388,9 @@ again (P6); one holder for each of the two versions, and each workflow task comp
 worker of its side of the stop, with 0 failed and 0 timed-out tasks (P7). The pull request that
 brought the case showed it failing against three planted defects, one changed line each: the
 example's applier storing no admitted version, at step 7; its comparison with the stored version
-never true, at step 8; and the record's step opening no read where one is due, where the second
-worker is the head's.
+never true, at step 8; and the record's step opening no read where one is due, at step 6 of the
+run whose second worker is the head's, where the update waits for the successor's answer behind
+the install and `request` ends at no status 0 inside the request's deadline.
 
 ### What the case does not establish
 

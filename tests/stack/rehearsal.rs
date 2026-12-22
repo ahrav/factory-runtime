@@ -140,7 +140,18 @@ async fn run(id: &str, first: &Path, second: &Path) {
 
     // 6. `request` ends at 0, with no failed or timed-out workflow task; the transfer's acceptance
     // stands in the first task the second worker completed.
-    let status = request.wait(until).await;
+    let status = loop {
+        let events = checked(&case, id).await;
+        if let Some(status) = request.child.try_wait().expect("look at request") {
+            break status;
+        }
+        let rows = list::rows(&events);
+        assert!(
+            Instant::now() < until,
+            "{id}, step 6: request did not end in time; the rows:\n{rows:#?}"
+        );
+        tokio::time::sleep(POLL).await;
+    };
     let events = checked(&case, id).await;
     let rows = list::rows(&events);
     assert!(

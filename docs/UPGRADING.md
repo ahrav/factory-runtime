@@ -42,7 +42,11 @@ Its pass alone lifts the rule above for no pair. The record of the kind rollback
 states the status of that run and the step it ended at; [docs/ADOPTION.md](ADOPTION.md) names the
 record. For the move from v0.1.0 to a later build the rule holds at either status: the two
 builds differ in what an update reads ahead of a retry, which v0.1.0 does not hold
-([docs/ADOPTION.md](ADOPTION.md), "Steps a factory can remove").
+([docs/ADOPTION.md](ADOPTION.md), "Steps a factory can remove"). With v0.1.0 as its base the
+stage ends above 0 at the rehearsal's run back, at its step 6, a crossing: the worker of v0.1.0
+that takes the update behind the transfer reads the target ahead of no further application and
+waits for the successor's answer, so `request` ends at no status 0 inside the request's deadline,
+with no failed workflow task; the replay's case passes on that pair.
 
 The applier is the target's side and moves with no build: v0.1.0 and every later build lay the
 authority line that the example's applier reads, so no released build stands ahead of that
