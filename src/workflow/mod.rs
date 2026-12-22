@@ -433,8 +433,6 @@ impl DashboardUpdate {
         }
     }
 
-    /// Refuses at the door a transfer that the record refuses as the earlier messages of its
-    /// task left it, except one that expects the version a due handoff would take.
     #[update_validator(transfer)]
     pub fn admit(
         &self,
@@ -442,12 +440,9 @@ impl DashboardUpdate {
         input: &Transfer,
     ) -> Result<(), Box<dyn Error + Send + Sync>> {
         let record = self.record.as_ref().map_err(|refused| refused.clone())?;
-        // A handoff that may be due at this task's time, which the validator cannot read, can
-        // still make the expected version stand; the handler judges such a transfer.
-        let behind_handoff = record.handoff_due() && input.expect == record.version() + 1;
-        match record.refusal(&input.to, input.expect) {
-            Some(refused) if !behind_handoff => Err(refused.into()),
-            _ => Ok(()),
+        match record.admission(&input.to, input.expect) {
+            Some(refused) => Err(refused.into()),
+            None => Ok(()),
         }
     }
 

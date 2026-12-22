@@ -1662,7 +1662,7 @@ impl Record {
             }
         }
         // The entry a resume adds stands last until its version's install opens behind it.
-        let owed = self.opened.is_some() && self.actions.last().is_some_and(Action::left);
+        let owed = self.raise_owed();
         if let (true, Some(holder)) = (owed, self.holder.clone()) {
             self.raise(holder, "resume", at);
         }
@@ -1832,6 +1832,19 @@ impl Record {
         matches!(self.opened, Some(Opened::Assignment { .. }))
             && !self.duty_read
             && self.holder != self.successor
+    }
+
+    /// Whether the first task of a resumed duty has yet to raise its version.
+    pub fn raise_owed(&self) -> bool {
+        self.opened.is_some() && self.actions.last().is_some_and(Action::left)
+    }
+
+    /// The transfer validator's answer: `None` when `expect == self.version() + 1` and a handoff
+    /// or a resume can still take that version, otherwise `self.refusal(to, expect)`.
+    pub fn admission(&self, to: &str, expect: u64) -> Option<String> {
+        let raises = self.handoff_due() || self.raise_owed();
+        let next = raises && expect == self.version() + 1;
+        self.refusal(to, expect).filter(|_| !next)
     }
 
     /// Opens an entry of `kind` at `at` under the holder and the present version.

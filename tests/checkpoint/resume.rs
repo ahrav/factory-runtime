@@ -530,6 +530,17 @@ fn a_read_out_with_no_outcome_of_the_raise_is_no_refusal() {
     assert_eq!(record::raised(&done, 2), Some(Ok(moment(&t("10")))));
 }
 
+#[test]
+fn a_transfer_that_expects_the_resumes_version_passes_the_validator_in_the_first_task() {
+    let mut start = resumed(&handed(), "30", &[]);
+    assert!(!start.handoff_due());
+    assert_eq!(start.admission("kai", 3), None);
+    assert!(start.admission("kai", 4).is_some());
+    assert_eq!(start.transfer("kai", 3, moment(&t("30.500"))), Ok(()));
+    assert_eq!((start.version(), start.holder()), (4, Some("kai")));
+    assert!(start.admission("ada", 5).is_some());
+}
+
 /// What the read-in holds of the three things a resume writes, each on the text of the refused
 /// resume with one place changed: the cause `resume` names the holder that stood, another cause
 /// keeps no holder, and the application of unknown end states an end at its own start, the
