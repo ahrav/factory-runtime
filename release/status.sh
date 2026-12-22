@@ -148,8 +148,12 @@ stated() { # <subject> <the subject in words>
         [ "$1" != release ] || fault missing "$STATUS has no row of $2"
         return
         ;;
-    *)
+    2)
         fault mismatched "$STATUS has more than one row of $2"
+        return
+        ;;
+    *)
+        fault missing "the row of $2 breaks the form of $STATUS"
         return
         ;;
     esac
