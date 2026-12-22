@@ -1095,6 +1095,17 @@ fn lay_at(place: &TempDir, file: &str, text: &str) {
     written.expect("set the file's time");
 }
 
+/// The line for the file `file` of the trees beside the result in `place`, which states the
+/// version and the holder `states`, over a set at version 1.
+fn above(place: &TempDir, file: &str, states: &str) -> String {
+    format!(
+        "{}/{file}: it states authority version {states}, above the set's 1; it was last \
+         written at 2026-01-01T00:02:30.000Z, and the set's accepted_at is \
+         2026-01-01T00:00:00.000Z",
+        place.path().display()
+    )
+}
+
 /// The document's hand check of the same, run in the result's directory: the versions that both
 /// trees state, beside the set's.
 const TREES_BY_HAND: &str = "grep -H '^- authority: ' assignments/*/<id>.md \
@@ -1118,14 +1129,7 @@ fn a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_na
     let dir = placed(&place, &awaiting(), &[ADA_MD]);
     let record = fs::read_to_string(dir.path().join("record.json")).expect("read the record");
     let request = record::request_of(&record).expect("the request reads");
-    let line = |file: &str, states: &str| {
-        format!(
-            "{}/{file}: it states authority version {states}, above the set's 1; it was last \
-             written at 2026-01-01T00:02:30.000Z, and the set's accepted_at is \
-             2026-01-01T00:00:00.000Z",
-            place.path().display()
-        )
-    };
+    let line = |file: &str, states: &str| above(&place, file, states);
     let connects = |dir: &TempDir| {
         let output = resume(dir.path());
         let said = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -1284,4 +1288,42 @@ fn an_update_starts_from_one_of_two_objects_and_nothing_else() {
         let refused = read(json).expect_err(json);
         assert!(refused.contains(line), "{json}: {refused}");
     }
+}
+
+/// The holders' tree is shared by every request with a result in the same directory. Among
+/// 2,002 directories that each hold another request's file, two hold the duty's as well: the
+/// one that the listing gives last, and the last by name of the others. `resume` and
+/// `next --trees` name both, in the order of their paths, and no file of the other request.
+/// Rejects a scan that stops at a count of entries and reports what it has, whether it counts
+/// ahead of an ordering by name or behind one, and one that keeps the order of the listing.
+#[test]
+fn a_tree_that_other_requests_share_hides_no_file_of_the_duty() {
+    let place = TempDir::new();
+    let dir = placed(&place, &awaiting(), &[ADA_MD]);
+    // The last name first, so a listing in the order of the laying is not the order of the names.
+    for n in (0..2_002).rev() {
+        let other = format!("assignments/holder-{n:04}/form-2.md");
+        lay_at(&place, &other, "- authority: 9\n");
+    }
+    let listing = fs::read_dir(place.path().join("assignments")).expect("list the tree");
+    let name = |entry: std::io::Result<fs::DirEntry>| entry.expect("an entry").file_name();
+    let mut names: Vec<_> = listing.map(name).collect();
+    let listed_last = names.pop().expect("a last entry");
+    let mut both = [names.into_iter().max().expect("a last name"), listed_last];
+    both.sort();
+    let lines = both.map(|holder| {
+        let holder = holder.to_str().expect("a UTF-8 name");
+        let file = format!("assignments/{holder}/form-1.md");
+        lay_at(&place, &file, "- authority: 2\n");
+        above(&place, &file, &format!("2, for the holder {holder}"))
+    });
+    refused(&resume(dir.path()), &lines.join("\nfactory-runtime: "));
+    let at = ["--at", "2026-01-01T00:00:10.000Z", "--trees"];
+    let lines = format!(
+        "request: form-1\nnext: answer ada version 1\nrevision: none read\n\
+         open: timer request 2026-01-01T00:02:00.000Z\n\
+         open: timer duty 2026-01-01T00:00:20.000Z\nopen: answer ada\n{}\n",
+        lines.join("\n")
+    );
+    printed(&next(dir.path(), &at), &lines);
 }

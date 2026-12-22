@@ -405,19 +405,22 @@ pub fn resumable(dir: &Path) -> Result<Record, String> {
 /// and, for a holder's, the name. It says what the files hold, and not who holds the duty or that
 /// a transfer completed: a file can be an earlier duty's of the same id, or a resume's own. A
 /// tree or a file that does not stand is passed over, and one that does not read is the error.
+/// Other requests can share the holders' tree, so the scan reads the whole listing and keeps
+/// nothing of it but these lines.
 pub fn behind(record: &Record) -> Result<Vec<String>, String> {
     let (request, stands) = (record.request(), record.version());
     let mut lines = Vec::new();
     let mut trees = vec![(request.assignments(), true)];
     trees.extend([INSTALL, APPLY].map(|stage| (request.runs().join(stage), false)));
     for (tree, holders) in trees {
-        let mut entries = match fs::read_dir(&tree) {
-            Ok(entries) => (entries.collect::<Result<Vec<_>, _>>()).map_err(|e| fault(&tree, e))?,
+        let entries = match fs::read_dir(&tree) {
+            Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(fault(&tree, e)),
         };
-        entries.sort_by_key(fs::DirEntry::file_name);
+        let mut stated_above = Vec::new();
         for entry in entries {
+            let entry = entry.map_err(|e| fault(&tree, e))?;
             let file = match holders {
                 true => entry.path().join(format!("{}.md", request.id())),
                 false => entry.path().join(INSTRUCTION),
@@ -442,8 +445,10 @@ pub fn behind(record: &Record) -> Result<Vec<String>, String> {
                 "it states authority version {stated}{holder}, above the set's {stands}; it was \
                  last written at {written}, and the set's accepted_at is {accepted}"
             );
-            lines.push(fault(&file, problem));
+            stated_above.push((entry.file_name(), fault(&file, problem)));
         }
+        stated_above.sort();
+        lines.extend(stated_above.into_iter().map(|(_, line)| line));
     }
     Ok(lines)
 }
