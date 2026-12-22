@@ -161,15 +161,16 @@ async fn a_target_away_for_a_moment_behind_the_application_is_ridden_out() {
     completes_behind("away", AWAY, FAULT, Some(&wrapped(evidence))).await;
 }
 
-/// Behind an application that completed, the verifier reads `- found: absent` once and the
-/// change present a second later (issue 135). The read behind it waits 1 second behind the
-/// failed one, and the update completes. Rejects reads that follow one another with no time
-/// between them: three state the change absent inside a stale view, and the update fails at
-/// `verification`, `absent`, behind a target that holds the change.
+/// Behind an application that completed, the verifier's read of a stale view does not show the
+/// line once and shows it a second later (issue 135). Its side can lag behind the applier's
+/// write, so the first read states no finding, as its instruction asks (issue 139); the read
+/// behind it waits 1 second behind the failed one, and the update completes. Rejects reads that
+/// follow one another with no time between them: the three end inside the stale view, and the
+/// update fails at `verification`, `unread`, behind a target that holds the change.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
-async fn a_verifier_that_reads_absent_once_and_present_a_second_later_completes() {
-    let evidence = "# Verification\\n\\n- found: absent\\n";
+async fn a_verifier_that_does_not_see_the_line_once_and_sees_it_a_second_later_completes() {
+    let evidence = "# Verification\\n\\nFailed: the view read does not show the line yet.\\n";
     let lift = Duration::from_millis(900);
     completes_behind("stale", AWAY, lift, Some(&wrapped(evidence))).await;
 }
