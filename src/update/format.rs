@@ -128,9 +128,9 @@ pub(crate) fn shown(text: &str) -> String {
 }
 
 /// The characters of a refused value that a refusal shows: its first 64, escaped as a field's
-/// name is, and `...` behind them where the value runs on. Every refusal of a value shows it
-/// through this one function, so a refusal is one line of a bounded length whatever the file
-/// holds.
+/// name is, and `...` behind them where the value runs on. The refusals of a value by the
+/// request's, the result's, the holders file's and the limits' file's readers show it through
+/// this one function, so each is one line of a bounded length whatever the file holds.
 pub(crate) fn excerpt(value: &str) -> String {
     const SHOWN: usize = 64;
     let mut chars = value.chars();

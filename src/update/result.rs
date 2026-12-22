@@ -111,9 +111,9 @@ pub(crate) const STAGING: &str = ".result-staging-";
 /// the parser refuses a longer text by `text`, so the writer, which lays only what the parser
 /// accepts, lays no longer text, and the look of `request` at a result that stands, which reads it
 /// by [`UpdateResult::read`], refuses none that the runtime laid. A result the runtime lays stays
-/// under 26 KiB: its evidence path is one the system opened, of at most 4,096 bytes, each escaped
-/// at most six times over, and its id and the name it gives hold letters, digits, `-` and `_`
-/// alone, at most 255 bytes each.
+/// under 26 KiB once a holder's name is held to 200 bytes, as pull request 89 holds it: its
+/// evidence path is one the system opened, of at most 4,096 bytes, each escaped at most six times
+/// over, and its id and the name it gives hold letters, digits, `-` and `_` alone.
 const RESULT_BYTES: usize = 64 * 1024;
 
 /// A working value: the writer's check of a file that stands at its path reads at most 256 KiB,
@@ -122,8 +122,8 @@ const RESULT_BYTES: usize = 64 * 1024;
 /// request's text by the room of the instruction's own lines.
 const STANDING_BYTES: usize = 256 * 1024;
 
-/// The room that an instruction's own lines take beside the request's text: its words, the id
-/// three times, the holder's name and the version.
+/// The room above the request's text bound that the longest instruction may take, beside the
+/// request's text.
 const INSTRUCTION_ROOM: usize = 1024;
 
 const _: () = assert!(STANDING_BYTES >= MAX_TEXT_BYTES + INSTRUCTION_ROOM);
