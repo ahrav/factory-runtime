@@ -534,16 +534,18 @@ fn sum(path: &Path) -> String {
 }
 
 /// The verifier's revision and finding are of the one copy it takes: a stand-in for `cat`, by
-/// which the verifier takes that copy, takes the request's line out of the dashboard behind it,
-/// and the verifier passes with the sum of the bytes that held the line. Rejects a verifier that
-/// sums or scans the dashboard again, whose two items speak of two readings.
+/// which the verifier takes that copy, takes the request's line out of the dashboard behind it
+/// and puts a NUL byte in, and the verifier passes with the sum of the bytes that held the line.
+/// Rejects a verifier that sums or scans the dashboard again, or looks there again for a NUL
+/// byte, whose items speak of two readings.
 #[test]
 fn a_dashboard_changed_behind_the_verifiers_copy_leaves_both_items_on_the_copy() {
     let (dir, request) = shipped_request();
     let path = dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{LINE}\n"));
     let copied = sum(&path);
     let changes = "#!/bin/sh\n\"$REAL_CAT\" \"$@\" || exit 1\n\
-                   exec sed -i '/(request dashboard-update-1)$/d' \"$TARGET\"\n";
+                   sed -i '/(request dashboard-update-1)$/d' \"$TARGET\" || exit 1\n\
+                   printf '\\000\\n' >>\"$TARGET\"\n";
     let bin = stub(&dir, "cat", changes);
     let real_cat = on_path("cat");
     let vars = [("TARGET", path.as_path()), ("REAL_CAT", &real_cat)];
@@ -553,7 +555,8 @@ fn a_dashboard_changed_behind_the_verifiers_copy_leaves_both_items_on_the_copy()
         &dir.path().join("verify"),
     )
     .expect("the verifier passes");
-    assert_eq!(dashboard(&dir), DASHBOARD, "the stand-in took the line out");
+    let changed = format!("{DASHBOARD}\0\n");
+    assert_eq!(dashboard(&dir), changed, "the stand-in changed the target");
     let text = fs::read_to_string(evidence).expect("read the verifier's evidence");
     let items = format!("\n- revision: {copied}\n- found: present\n");
     assert!(text.ends_with(&items), "{text}");
@@ -752,6 +755,44 @@ fn the_removal_of_stage_files_takes_no_option_of_the_shell() {
     }
 }
 
+/// The removal takes the files under the applier's two prefixes in the target directory and no
+/// other entry, on an application as on an install: a caller's hidden file whose name holds
+/// `-stage.` behind another prefix, and a file under a stage prefix in a directory of the target,
+/// stand behind the run with their bytes. A directory under a stage prefix, which the removal
+/// cannot take, stands as well with the file it holds: the run passes and makes its change, and
+/// its log names the directory. Rejects a removal by a wider pattern, one that descends below
+/// the target, one that takes a directory with what it holds, one whose failure ends the run or
+/// reaches no log, and an application that removes nothing.
+#[test]
+fn the_removal_takes_the_files_of_its_two_prefixes_in_the_target_and_no_other_entry() {
+    let (dir, request) = shipped_request();
+    let unremoved = ".authority-stage.kept";
+    for made in ["archive", unremoved] {
+        fs::create_dir(dir.path().join("dashboard").join(made)).expect("create a directory");
+    }
+    let kept = [
+        ".review-stage.notes",
+        "archive/.dashboard-stage.notes",
+        ".authority-stage.kept/notes",
+    ];
+    let left = [".authority-stage.left", ".dashboard-stage.left"];
+    for name in kept.iter().chain(&left) {
+        dir.write(&format!("dashboard/{name}"), "a file\n");
+    }
+    let evidence = apply(&dir, &request, "apply").expect("the applier passes");
+    let version = "dashboard-update-1.authority";
+    let lock = "dashboard.lock";
+    let names = [unremoved, kept[0], "archive", version, lock, "dashboard.md"];
+    assert_eq!(target_names(&dir), names);
+    for name in kept {
+        let text = fs::read_to_string(dir.path().join("dashboard").join(name));
+        assert_eq!(text.ok().as_deref(), Some("a file\n"), "{name}");
+    }
+    assert_eq!(dashboard(&dir), format!("{DASHBOARD}{LINE}\n"));
+    let log = fs::read_to_string(evidence.with_file_name("output.log")).expect("read the log");
+    assert!(log.contains(unremoved), "{log}");
+}
+
 /// A last line with no newline is another writer's whole line, whatever it holds: one that ends
 /// with another request's marker and is a prefix of this request's line stays whole, and both
 /// verifiers pass (the second review round, C3, and the hosted reviewer's run). Rejects an
@@ -922,8 +963,10 @@ fn a_failed_look_at_the_stored_version_fails_with_nothing_written() {
 /// instruction whose version holds a letter, a sign or 19 digits ends at status 2 with no
 /// evidence, and over a stored version that is no whole number, as no run of the applier leaves
 /// it, an application and an install end at status 1 with no evidence; the dashboard's bytes and
-/// what is stored stand as they were. Rejects a compare that fails open on a value it cannot
-/// read, which makes the change under no version, and a stored value read as 0.
+/// what is stored stand as they were. A version of 18 digits, the most one has, is admitted and
+/// stored, and the one below it is then refused at status 3. Rejects a compare that fails open on
+/// a value it cannot read, which makes the change under no version, a stored value read as 0, and
+/// a bound one digit short, which refuses a version the contract admits.
 #[test]
 fn a_version_that_is_no_whole_number_admits_nothing() {
     let (dir, request) = shipped_request();
@@ -939,6 +982,13 @@ fn a_version_that_is_no_whole_number_admits_nothing() {
         assert_eq!(dashboard(&dir), DASHBOARD, "{version}");
         assert_eq!(stored(&dir, id), None, "{version}");
     }
+    let (most, below) = (999_999_999_999_999_999, 999_999_999_999_999_998);
+    let other = other_request(&dir, "dashboard-update-2");
+    act(&dir, &install_instruction(&other, most), "most").expect("the install passes");
+    assert_eq!(stored(&dir, other.id()), Some(format!("{most}\n")));
+    let refused = failure(act(&dir, &install_instruction(&other, below), "below"));
+    assert_eq!(refused.status.code(), Some(3), "{below}");
+    assert_eq!(stored(&dir, other.id()), Some(format!("{most}\n")));
     dir.write(&format!("dashboard/{id}.authority"), "two\n");
     for instruction in [stated, install_instruction(&request, 1)] {
         let failed = failure(act(&dir, &instruction, "stored"));
