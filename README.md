@@ -129,8 +129,13 @@ an INT or a TERM into an exit, since a shell such as dash ends on such a signal 
 trap, and `request`, started in the background, takes no INT. Where the assignment is still open
 when the duty's deadline takes effect in a worker's task, the deadline hands the duty to the
 successor `lin` under the next authority version, with an instruction of its own. Both deadlines
-count from the moment the server accepts the request. One process applies the change, another
-reads the target and verifies it, and
+count from the moment the server accepts the request, by the engine's time, which the host that
+serves the engine keeps: that host's clock is slewed and never stepped while an update is open,
+since a step of it moves both deadlines and the heartbeat's timeout of an action on the target.
+A step moves neither an attempt's latest start, counted on the worker's monotonic clock from the
+time the engine allowed the attempt, nor the worker's stop of a command at its 60 seconds, a
+timer of the worker; [docs/TRUST.md](docs/TRUST.md) states it. One process applies the change,
+another reads the target and verifies it, and
 `request` ends at status 0 once `result.json` reads `completed` with the verifier's evidence, and
 at status 1 where it reads `failed` with the failed stage; a failed result says what
 the target holds in its `effect` alone, which a failed application or verification states,
@@ -558,8 +563,10 @@ once the file stands. A link at `--out` to a file is replaced by a file with its
 link that points to nothing is not replaced, since the writer's link meets its name on each of
 three tries, and `record` ends at status 1 with nothing written; an entry
 that is no regular file is refused. Where the server knows no update of that id it ends above
-status 0 at once; where no worker answers the query within its call timeout of 15 seconds it ends
-above status 0 then; in both cases it writes nothing. The read-out of a closed update replays the
+status 0 at once; where the update refused its request's file, as an update started under
+another id than the request's does, it ends above status 0 with that refusal; where no worker
+answers the query within its call timeout of 15 seconds it ends above status 0 then; in each case
+it writes nothing. The read-out of a closed update replays the
 update's whole history, so its time grows with the answers the update kept. A record whose answer,
 the record as one JSON string, holds more than 1,048,576 bytes cannot be read out: where the refusal
 reaches `record`, it ends at status 1 with that size and the cap and writes nothing. A read that
@@ -578,8 +585,11 @@ case, the result's name lowercased alike; or a name at which a result that stand
 link followed, as one file of one link, which tells a published result and no pending one. Not
 refused: a name that the file system's folding joins to a pending result's and lowercasing does
 not, such as another normal form of a letter, and the entry the worker writes where its process
-reads that path to another directory, as through a per-process link. A field that holds nothing
-is left out,
+reads that path to another directory, as through a per-process link. Part 11 of
+[the contract's document](docs/contract/v0.md) states the read-out in a table for the object and
+one for each list, with each field's type, when it is written and its fixed words, and five
+fixtures under `docs/contract/v0/record` hold one read-out of each state. In short, a field that
+holds nothing is left out,
 every time is RFC 3339 in UTC to the millisecond, and every list keeps the order of its events:
 
 - `request`: the accepted request as the runtime carries it, its file's path and text.
@@ -603,9 +613,11 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
   address, the laying of an instruction with its file, the answer with the holder's name, the
   install, the application or the verification with the directory of its evidence, and the reply
   with the result's file.
-- `instructions`: each instruction that stands: to whom, its version, its file and when it was
-  laid. A laying that ends behind an answer that counted in an earlier task, or behind the
-  handoff or a transfer of an earlier task, is left to run and stands in no entry; one that ends in that task is listed.
+- `instructions`: each laying that ended with its file laid: to whom, its version, its file and
+  when it was laid. Two entries of one name share its one file, which holds the later version. A
+  laying that ends behind the task that stopped naming it, the task of an answer that counted,
+  of the handoff, of a transfer or of the request's deadline, is left to run and stands in no
+  entry; one that ends in that task is listed.
 - `answers`: each answer the update read: the name and the version it named where it named
   them, when, and `counted`, or `refused` with the reason.
 - `actions`: each install, application and read of the verifier the workflow starts, each one
@@ -766,7 +778,8 @@ result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md)
 promises nothing from one release to the next, so a party pins a release. Of the binary's
 commands that contract holds three, `worker`, `request` and `answer`; `transfer`, `record` and
 the worker's holders file stand in this release, and a caller relies on none of their forms,
-statuses or fields until a release of the duty contract states them (part 7 of the contract).
+statuses or fields until a release of the duty contract states them (part 7 of the contract);
+the read-out that `record` writes is stated in part 11.
 The pinned stack and its licenses stand in [docs/VERSIONS.md](docs/VERSIONS.md); the code is
 under the MIT License, in [LICENSE](LICENSE). "What stands today" says what the tree holds.
 

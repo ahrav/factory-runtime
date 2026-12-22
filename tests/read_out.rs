@@ -1,10 +1,21 @@
 //! The record's read-out as a file, and the times it holds. Every expectation is written by hand
-//! here: the JSON texts of a record brought through a scripted course by the transition
-//! function, and the moments as RFC 3339 text, worked from the calendar.
+//! here or read by eye in the contract's fixtures: the JSON texts of a record brought through a
+//! scripted course by the transition function, and the moments as RFC 3339 text, worked from the
+//! calendar.
 //!
-//! Group 1, the file is whole: the read-out at the acceptance, with the application open, with
-//! the reply open and closed, against a text written by hand, byte for byte. Rejects a field left
-//! out, a field written as `null` or as an empty list, and fields in another order.
+//! Group 1, the read-out in the contract: each of the five fixtures under
+//! `docs/contract/v0/record`, one read-out of each state, is byte for byte the read-out of its
+//! scripted course, with no stack; and the tables of part 11 of `docs/contract/v0.md` hold the
+//! read-outs of those five courses and of the courses that reach what the five do not: an awaited
+//! answer with its laying, an open reply, the cause `deadline`, a refusal at the target, spent
+//! installs, two entries of one name and a laying behind the task that stopped naming it. Every
+//! field name and every fixed word that a read-out holds stands in its list's table, in the
+//! table's order, each open entry holds the fields its kind's row names, and every field and every
+//! fixed word a table names stands in one read-out at least. Rejects a fixture edited by hand, a
+//! field added to the read-out and left out of the document, a table that names a field or a word
+//! the read-out does not write, a field left out, written as `null` or as an empty list, and
+//! fields in another order. The courses beside the fixtures hold the part's sentences on an end's
+//! cause, an open reply, spent installs, the instructions and a read behind a due moment.
 //!
 //! Group 2, the times: the formatter against instants worked by hand, leap days, a century that
 //! is no leap year, the first and the last day of each month, the last millisecond of a year and
@@ -16,195 +27,20 @@
 //! paths, names and record state, against ceilings on its carried form and on its read-out at the
 //! acceptance as a query's encoded answer. Rejects a format that grows either.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use factory_runtime::update::record::{self, Acted, Event, Read, Reading, Record};
+use factory_runtime::update::record::{self, Acted, Deadline, Event, Read, Reading, Record};
 use factory_runtime::update::{rfc3339, Request, RequestFile};
 use factory_runtime::workflow::capped;
+use serde_json::Value;
 
 /// The request's text, one line, as its file holds it.
 const TEXT: &str = r#"{"version": 0, "id": "form-1", "scope": "reports", "responsibility": "board", "target": "board", "change": "Add a row", "owner": "ada", "successor": "lin", "duty_deadline_seconds": 20, "deadline_seconds": 120, "result": "result.json"}"#;
-
-/// The read-out with the application open: the owner's instruction laid at 1 s, a stranger's
-/// answer refused at 1.5 s, the owner's counted at 2 s.
-const APPLYING: &str = r#"{
-  "version": 0,
-  "request": {
-    "path": "/updates/request.json",
-    "text": "{\"version\": 0, \"id\": \"form-1\", \"scope\": \"reports\", \"responsibility\": \"board\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 20, \"deadline_seconds\": 120, \"result\": \"result.json\"}"
-  },
-  "accepted_at": "2027-01-01T00:00:00.000Z",
-  "state": "held",
-  "holder": "ada",
-  "authority_version": 1,
-  "versions": [
-    {
-      "version": 1,
-      "holder": "ada",
-      "cause": "accepted",
-      "at": "2027-01-01T00:00:00.000Z"
-    }
-  ],
-  "successor": "lin",
-  "open": [
-    {
-      "kind": "timer",
-      "deadline": "request",
-      "due": "2027-01-01T00:02:00.000Z"
-    },
-    {
-      "kind": "apply",
-      "evidence": "/updates/runs/form-1/apply"
-    }
-  ],
-  "instructions": [
-    {
-      "to": "ada",
-      "version": 1,
-      "file": "/updates/assignments/ada/form-1.md",
-      "at": "2027-01-01T00:00:01.000Z"
-    }
-  ],
-  "answers": [
-    {
-      "name": "noor",
-      "at": "2027-01-01T00:00:01.500Z",
-      "verdict": "refused",
-      "reason": "the duty is ada's"
-    },
-    {
-      "name": "ada",
-      "at": "2027-01-01T00:00:02.000Z",
-      "verdict": "counted"
-    }
-  ],
-  "actions": [
-    {
-      "number": 1,
-      "kind": "apply",
-      "holder": "ada",
-      "version": 1,
-      "started_at": "2027-01-01T00:00:02.000Z",
-      "outcome": "open"
-    }
-  ]
-}
-"#;
-/// The read-out behind the result: the application passed at 3 s, the verification at 4.25 s
-/// with its revision, and the reply wrote the result at 5 s.
-const CLOSED: &str = r#"{
-  "version": 0,
-  "request": {
-    "path": "/updates/request.json",
-    "text": "{\"version\": 0, \"id\": \"form-1\", \"scope\": \"reports\", \"responsibility\": \"board\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 20, \"deadline_seconds\": 120, \"result\": \"result.json\"}"
-  },
-  "accepted_at": "2027-01-01T00:00:00.000Z",
-  "state": "closed",
-  "holder": "ada",
-  "authority_version": 1,
-  "versions": [
-    {
-      "version": 1,
-      "holder": "ada",
-      "cause": "accepted",
-      "at": "2027-01-01T00:00:00.000Z"
-    }
-  ],
-  "successor": "lin",
-  "target_revision": "4f2c",
-  "instructions": [
-    {
-      "to": "ada",
-      "version": 1,
-      "file": "/updates/assignments/ada/form-1.md",
-      "at": "2027-01-01T00:00:01.000Z"
-    }
-  ],
-  "answers": [
-    {
-      "name": "noor",
-      "at": "2027-01-01T00:00:01.500Z",
-      "verdict": "refused",
-      "reason": "the duty is ada's"
-    },
-    {
-      "name": "ada",
-      "at": "2027-01-01T00:00:02.000Z",
-      "verdict": "counted"
-    }
-  ],
-  "actions": [
-    {
-      "number": 1,
-      "kind": "apply",
-      "holder": "ada",
-      "version": 1,
-      "started_at": "2027-01-01T00:00:02.000Z",
-      "ended_at": "2027-01-01T00:00:03.000Z",
-      "outcome": "completed",
-      "evidence": "/updates/runs/form-1/apply/attempt-1/evidence.md",
-      "found": "present"
-    },
-    {
-      "number": 2,
-      "kind": "verify",
-      "holder": "ada",
-      "version": 1,
-      "started_at": "2027-01-01T00:00:03.000Z",
-      "ended_at": "2027-01-01T00:00:04.250Z",
-      "outcome": "completed",
-      "evidence": "/updates/runs/form-1/verify/attempt-1/evidence.md",
-      "found": "present",
-      "revision": "4f2c"
-    }
-  ],
-  "result": {
-    "version": 0,
-    "id": "form-1",
-    "outcome": "completed",
-    "answered_by": "ada",
-    "evidence": "/updates/runs/form-1/verify/attempt-1/evidence.md",
-    "live_adoption": "pending"
-  }
-}
-"#;
-/// What the read-out at the acceptance holds behind `successor`, where [`APPLYING`] holds its
-/// own `open` and its lists: both timers, the laying and the awaited answer, and no list that
-/// holds nothing.
-const ACCEPTED_OPEN: &str = r#"  "open": [
-    {
-      "kind": "timer",
-      "deadline": "request",
-      "due": "2027-01-01T00:02:00.000Z"
-    },
-    {
-      "kind": "timer",
-      "deadline": "duty",
-      "due": "2027-01-01T00:00:20.000Z"
-    },
-    {
-      "kind": "lay",
-      "name": "ada",
-      "evidence": "/updates/assignments/ada/form-1.md"
-    },
-    {
-      "kind": "answer",
-      "name": "ada"
-    }
-  ]
-}
-"#;
-/// What the read-out holds in the place of [`CLOSED`]'s `target_revision` while the reply is
-/// open, behind the verification that passed at 4.25 s: the revision, then the open reply with
-/// the result's file.
-const REPLY_OPEN: &str = r#"  "target_revision": "4f2c",
-  "open": [
-    {
-      "kind": "reply",
-      "evidence": "/updates/result.json"
-    }
-  ],
-"#;
+/// The same request with no pair, whose address a holders file resolves.
+const UNPAIRED: &str = r#"{"version": 0, "id": "form-1", "scope": "reports", "responsibility": "board", "target": "board", "change": "Add a row", "duty_deadline_seconds": 20, "deadline_seconds": 120, "result": "result.json"}"#;
 
 /// The moment `millis` behind the course's acceptance, 2027-01-01T00:00:00.000Z: 20819 days of
 /// 86400 seconds behind 1970-01-01, for 57 years of 365 days and 14 leap days.
@@ -212,42 +48,79 @@ fn at(millis: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(20_819 * 86_400) + Duration::from_millis(millis)
 }
 
-#[test]
-fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
-    let carried = serde_json::json!({ "path": "/updates/request.json", "text": TEXT });
+/// The record of the request `text` as its acceptance at 0 s leaves it, its file at
+/// `/updates/request.json`.
+fn accept(text: &str) -> Record {
+    let carried = serde_json::json!({ "path": "/updates/request.json", "text": text });
     let file: RequestFile = serde_json::from_value(carried).expect("the carried form decodes");
-    let request = Request::parse(file).expect("the request reads");
-    let laid = Event::Laid {
-        name: "ada".to_owned(),
-        version: 1,
-        ok: true,
-    };
-    let answer = |name: &str| Event::Answer {
-        name: Some(name.to_owned()),
-        authority: None,
-    };
-    let course = [(laid, 1000), (answer("noor"), 1500), (answer("ada"), 2000)];
-    let step = |record, (event, millis): &(Event, u64)| {
-        record::task(record, vec![event.clone()], at(*millis))
-    };
-    let accepted = Record::accept(request, at(0));
-    let (head, _) = APPLYING
-        .split_once("  \"open\": [")
-        .expect("the open of APPLYING");
-    assert_eq!(accepted.read_out(), format!("{head}{ACCEPTED_OPEN}"));
-    let applying = course.iter().fold(accepted, step);
-    assert_eq!(applying.read_out(), APPLYING);
+    Record::accept(Request::parse(file).expect("the request reads"), at(0))
+}
 
+/// `record` behind each event of `course`, each in a task of its own at its moment in
+/// milliseconds behind the acceptance.
+fn run(record: Record, course: &[(Event, u64)]) -> Record {
+    course.iter().fold(record, |record, (event, millis)| {
+        record::task(record, vec![event.clone()], at(*millis))
+    })
+}
+
+/// The end of the laying of `name`'s instruction under `version`, with its file laid.
+fn laid(name: &str, version: u64) -> Event {
+    Event::Laid {
+        name: name.to_owned(),
+        version,
+        ok: true,
+    }
+}
+
+/// An answer in `name`, naming `authority` where given.
+fn answer(name: &str, authority: Option<u64>) -> Event {
+    Event::Answer {
+        name: Some(name.to_owned()),
+        authority,
+    }
+}
+
+/// A transfer to `to` that expects the version `expect`.
+fn transfer(to: &str, expect: u64) -> Event {
+    Event::Transfer {
+        to: to.to_owned(),
+        expect,
+    }
+}
+
+/// The evidence of the attempt `attempt` of `stage`, beside the result.
+fn evidence(stage: &str, attempt: u8) -> PathBuf {
+    PathBuf::from(format!(
+        "/updates/runs/form-1/{stage}/attempt-{attempt}/evidence.md"
+    ))
+}
+
+/// The owner's instruction laid at 1 s, a stranger's answer refused at 1.5 s and the owner's
+/// counted at 2 s: the application is open.
+fn held() -> Record {
+    let course = [
+        (laid("ada", 1), 1000),
+        (answer("noor", None), 1500),
+        (answer("ada", None), 2000),
+    ];
+    run(accept(TEXT), &course)
+}
+
+/// Behind [`held`], the application passed at 3 s and the verification at 4.25 s with its
+/// revision: the reply is open.
+fn replying() -> Record {
     let read = Reading {
-        evidence: "/updates/runs/form-1/verify/attempt-1/evidence.md".into(),
+        evidence: evidence("verify", 1),
         revision: Some("4f2c".to_owned()),
         found: Some("present".to_owned()),
     };
+    let applied = Acted::Completed(evidence("apply", 1));
     let course = [
         (
             Event::Applied {
                 number: 1,
-                ended: Acted::Completed("/updates/runs/form-1/apply/attempt-1/evidence.md".into()),
+                ended: applied,
             },
             3000,
         ),
@@ -258,24 +131,496 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
             },
             4250,
         ),
+    ];
+    run(held(), &course)
+}
+
+/// Behind [`replying`], the reply wrote the result at 5 s.
+fn closed() -> Record {
+    run(replying(), &[(Event::Replied { ok: true }, 5000)])
+}
+
+/// The owner's instruction laid at 1 s, then a transfer to the successor at 3 s: version 2
+/// waits for its install.
+fn moving() -> Record {
+    run(
+        accept(TEXT),
+        &[(laid("ada", 1), 1000), (transfer("lin", 1), 3000)],
+    )
+}
+
+/// Behind [`held`], the request's deadline at 120 s over the open application, which the record
+/// ends `unknown`: the close takes version 2 with no holder, its install returns at 121 s, and the
+/// close's read is open.
+fn closing() -> Record {
+    let installed = Acted::Completed(evidence("install", 1));
+    let course = [
+        (Event::Due(Deadline::Request), 120_000),
+        (
+            Event::Installed {
+                number: 2,
+                ended: installed,
+            },
+            121_000,
+        ),
+    ];
+    run(held(), &course)
+}
+
+/// The five fixtures by name, each the state of its read-out, with the record of its course.
+fn fixtures() -> [(&'static str, Record); 5] {
+    [
+        ("unassigned", accept(UNPAIRED)),
+        ("held", held()),
+        ("moving", moving()),
+        ("closing", closing()),
+        ("closed", closed()),
+    ]
+}
+
+/// The owner's instruction laid at 1 s and no answer; the task at the duty's deadline, 20 s,
+/// hands the duty to the successor under version 2, whose answer at 21 s that names it is
+/// refused while its install has not returned.
+fn handed_on() -> Record {
+    let course = [
+        (laid("ada", 1), 1000),
+        (Event::Due(Deadline::Duty), 20_000),
+        (answer("lin", Some(2)), 21_000),
+    ];
+    run(accept(TEXT), &course)
+}
+
+/// Behind [`held`], the application failed at 3 s with evidence, the read behind it at 3.5 s
+/// found the change absent, the second application was refused at the target at 4 s, and the
+/// reply wrote the result at 5 s.
+fn refused() -> Record {
+    let absent = Reading {
+        evidence: evidence("verify", 1),
+        revision: None,
+        found: Some("absent".to_owned()),
+    };
+    let course = [
+        (
+            Event::Applied {
+                number: 1,
+                ended: Acted::Failed(Some(evidence("apply", 1))),
+            },
+            3000,
+        ),
+        (
+            Event::Verified {
+                number: 2,
+                ended: Read::Failed(Some(absent)),
+            },
+            3500,
+        ),
+        (
+            Event::Applied {
+                number: 3,
+                ended: Acted::Refused(Some(evidence("apply", 2))),
+            },
+            4000,
+        ),
         (Event::Replied { ok: true }, 5000),
     ];
-    // While the reply is open the read-out is CLOSED with no result, and with the open reply
-    // behind the revision.
-    let replying = course[..2].iter().fold(applying, step);
-    let (head, _) = CLOSED
-        .split_once(",\n  \"result\": {")
-        .expect("the result of CLOSED");
-    let head = head.replace("  \"target_revision\": \"4f2c\",\n", REPLY_OPEN);
-    assert_eq!(replying.read_out(), format!("{head}\n}}\n"));
-    let closed = step(replying, &course[2]);
-    assert_eq!(closed.read_out(), CLOSED);
+    run(held(), &course)
+}
+
+/// Behind [`moving`], each of the three installs of version 2 failed, at 4, 5 and 6 s.
+fn spent() -> Record {
+    let failed = |number: usize| Event::Installed {
+        number,
+        ended: Acted::Failed(Some(evidence("install", number as u8))),
+    };
+    run(
+        moving(),
+        &[(failed(1), 4000), (failed(2), 5000), (failed(3), 6000)],
+    )
+}
+
+/// The owner's instruction laid at 1 s; a transfer to the successor at 2 s, whose install
+/// returned at 3 s and whose instruction was laid at 4 s; a transfer back to the owner at 5 s,
+/// whose install returned at 6 s and whose instruction was laid at 7 s.
+fn returned() -> Record {
+    let installed = |number: usize| Event::Installed {
+        number,
+        ended: Acted::Completed(evidence("install", number as u8)),
+    };
+    let course = [
+        (laid("ada", 1), 1000),
+        (transfer("lin", 1), 2000),
+        (installed(1), 3000),
+        (laid("lin", 2), 4000),
+        (transfer("ada", 2), 5000),
+        (installed(2), 6000),
+        (laid("ada", 3), 7000),
+    ];
+    run(accept(TEXT), &course)
+}
+
+/// The request's deadline at 120 s ends the assignment ahead of the laying's end, which comes at
+/// 121 s.
+fn late() -> Record {
+    let course = [
+        (Event::Due(Deadline::Request), 120_000),
+        (laid("ada", 1), 121_000),
+    ];
+    run(accept(TEXT), &course)
+}
+
+/// The read-out of `record` as a JSON value.
+fn value(record: &Record) -> Value {
+    serde_json::from_str(&record.read_out()).expect("a read-out is JSON")
+}
+
+/// The fixtures' directory and the contract's document, beside the package.
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/contract/v0/record");
+const CONTRACT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/contract/v0.md");
+
+#[test]
+fn each_fixture_is_the_read_out_of_its_course_byte_for_byte() {
+    let mut names: Vec<String> = fs::read_dir(FIXTURES)
+        .expect("the fixtures' directory reads")
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    let mut expected: Vec<String> = fixtures().map(|(name, _)| format!("{name}.json")).into();
+    expected.sort();
+    assert_eq!(
+        names, expected,
+        "the directory holds the five fixtures alone"
+    );
+    for (name, record) in fixtures() {
+        let path = Path::new(FIXTURES).join(format!("{name}.json"));
+        let fixture = fs::read_to_string(&path).expect("the fixture reads");
+        assert_eq!(record.read_out(), fixture, "{name}: the course's read-out");
+        assert_eq!(
+            value(&record)["state"],
+            name,
+            "{name}: one read-out of each state"
+        );
+    }
     // The request a read-out carries reads to the result beside the carried path, with no file
     // and no working directory read; a read-out that carries no such request is refused.
-    let carried = record::request_of(CLOSED).expect("the read-out carries its request");
+    let closed = closed().read_out();
+    let carried = record::request_of(&closed).expect("the read-out carries its request");
     assert_eq!(carried.result().to_str(), Some("/updates/result.json"));
-    let other = CLOSED.replace("\\\"version\\\": 0", "\\\"version\\\": 1");
+    let other = closed.replace("\\\"version\\\": 0", "\\\"version\\\": 1");
     assert!(record::request_of("{}").is_err() && record::request_of(&other).is_err());
+}
+
+/// A table of the contract's document: for each field in the table's order, its name and the
+/// words of its last column, each between backquotes.
+type Table = Vec<(String, BTreeSet<String>)>;
+
+/// The words between backquotes in `text`.
+fn quoted(text: &str) -> Vec<String> {
+    text.split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The tables of the part of the contract's document whose heading begins `## <number>. `: those
+/// whose first column is headed `Field`, by the list a heading `### ` names between backquotes,
+/// the object's under the empty name; and those headed `Kind`, as one table of each kind with the
+/// fields its second column names.
+fn part_tables(number: u8) -> (BTreeMap<String, Table>, BTreeMap<String, BTreeSet<String>>) {
+    let document = fs::read_to_string(CONTRACT).expect("the contract's document reads");
+    let heading = format!("\n## {number}. ");
+    let (_, part) = document.split_once(&heading).expect("the part stands");
+    let part = part.split("\n## ").next().unwrap_or_default();
+    let (mut fields, mut kinds) = (BTreeMap::<_, Table>::new(), BTreeMap::new());
+    let (mut list, mut header) = (String::new(), "");
+    for line in part.lines() {
+        let cells: Vec<&str> = line.trim_matches('|').split(" | ").map(str::trim).collect();
+        if let Some(title) = line.strip_prefix("### ") {
+            list = quoted(title).into_iter().next().unwrap_or_default();
+        } else if !line.starts_with('|') {
+            header = "";
+        } else if header.is_empty() {
+            header = cells[0];
+        } else if let Some(name) = quoted(cells[0])
+            .first()
+            .filter(|_| cells[0].starts_with('`'))
+        {
+            let words = quoted(cells.last().unwrap()).into_iter().collect();
+            match header {
+                "Field" => fields
+                    .entry(list.clone())
+                    .or_default()
+                    .push((name.clone(), words)),
+                "Kind" => drop(kinds.insert(name.clone(), quoted(cells[1]).into_iter().collect())),
+                _ => {}
+            }
+        }
+    }
+    (fields, kinds)
+}
+
+/// The fields of fixed words, by list, the object's under the empty name.
+const WORDS: [(&str, &str); 9] = [
+    ("", "version"),
+    ("", "state"),
+    ("versions", "cause"),
+    ("answers", "verdict"),
+    ("actions", "kind"),
+    ("actions", "outcome"),
+    ("actions", "found"),
+    ("open", "kind"),
+    ("open", "deadline"),
+];
+
+/// The fields of each object of the read-out `text`, in the order the text holds them, by its
+/// list, the object's under the empty name: the written form puts the object's own fields two
+/// spaces in and each entry of a list, which opens with a brace four spaces in, six.
+fn orders(text: &str) -> Vec<(String, Vec<String>)> {
+    let mut objects = vec![(String::new(), Vec::new())];
+    for line in text.lines() {
+        let indent = line.len() - line.trim_start().len();
+        let key = line
+            .trim_start()
+            .strip_prefix('"')
+            .and_then(|rest| rest.split_once("\":"));
+        match (indent, key) {
+            (2, Some((key, _))) => objects[0].1.push(key.to_owned()),
+            (4, None) if line.trim() == "{" => {
+                let list = objects[0].1.last().cloned().unwrap_or_default();
+                objects.push((list, Vec::new()));
+            }
+            (6, Some((key, _))) => objects.last_mut().unwrap().1.push(key.to_owned()),
+            _ => {}
+        }
+    }
+    objects
+}
+
+/// What the read-out `text` holds that its tables lack, each in one line, and each list's field
+/// and each fixed word it holds, added to `held`: each object's fields stand in its table in the
+/// table's order, each fixed word in its field's row, the request's two fields in its row, each
+/// open entry's fields as its kind's row names them, and the result's fields in part 3's table.
+fn unlisted(
+    text: &str,
+    tables: &BTreeMap<String, Table>,
+    kinds: &BTreeMap<String, BTreeSet<String>>,
+    held: &mut BTreeSet<(String, String, String)>,
+) -> Vec<String> {
+    let out: &Value = &serde_json::from_str(text).expect("a read-out is JSON");
+    let mut faults = Vec::new();
+    for (list, fields) in orders(text) {
+        let table = tables.get(&list).map(Vec::as_slice).unwrap_or_default();
+        let place = |field: &String| table.iter().position(|(name, _)| name == field);
+        let places: Vec<_> = fields.iter().filter_map(place).collect();
+        if places.windows(2).any(|pair| pair[0] >= pair[1]) {
+            faults.push(format!(
+                "{list}: fields {fields:?} out of the table's order"
+            ));
+        }
+    }
+    let mut objects = vec![("", out)];
+    for list in ["versions", "instructions", "answers", "actions", "open"] {
+        let entries = out[list].as_array().map(Vec::as_slice).unwrap_or_default();
+        objects.extend(entries.iter().map(|entry| (list, entry)));
+    }
+    for (list, object) in objects {
+        let table = tables.get(list).map(Vec::as_slice).unwrap_or_default();
+        for (field, value) in object.as_object().expect("an entry is an object") {
+            let Some(place) = table.iter().position(|(name, _)| name == field) else {
+                faults.push(format!("{list}.{field}: in no table"));
+                continue;
+            };
+            held.insert((list.to_owned(), field.clone(), String::new()));
+            let word = value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned);
+            if WORDS.contains(&(list, field.as_str())) {
+                if !table[place].1.contains(&word) {
+                    faults.push(format!("{list}.{field} = {word}: in no row"));
+                }
+                held.insert((list.to_owned(), field.clone(), word));
+            }
+        }
+        if list == "open" {
+            let named = kinds.get(object["kind"].as_str().unwrap_or_default());
+            let fields: BTreeSet<String> = object.as_object().unwrap().keys().cloned().collect();
+            let carried: BTreeSet<String> = fields.into_iter().filter(|f| f != "kind").collect();
+            if named != Some(&carried) {
+                faults.push(format!("open {}: its fields {carried:?}", object["kind"]));
+            }
+        }
+    }
+    let row = |list: &str, name: &str| {
+        let table = tables.get(list).map(Vec::as_slice).unwrap_or_default();
+        let found = table.iter().find(|(field, _)| field == name);
+        found.map(|(_, words)| words.clone()).unwrap_or_default()
+    };
+    let result = part_tables(3).0.remove("").unwrap_or_default();
+    let nested = [
+        ("request", row("", "request")),
+        (
+            "result",
+            result.into_iter().map(|(field, _)| field).collect(),
+        ),
+    ];
+    for (field, names) in nested {
+        let fields = out[field]
+            .as_object()
+            .into_iter()
+            .flat_map(|object| object.keys());
+        for name in fields.filter(|name| !names.contains(*name)) {
+            faults.push(format!("{field}.{name}: in no table"));
+        }
+    }
+    faults
+}
+
+/// The courses beside the fixtures, each named by what it reaches that the five do not.
+fn courses() -> [(&'static str, Record); 7] {
+    [
+        ("an awaited answer with its laying", accept(TEXT)),
+        ("an open reply", replying()),
+        ("the cause deadline", handed_on()),
+        ("a refusal at the target", refused()),
+        ("spent installs", spent()),
+        ("two entries of one name", returned()),
+        ("a laying behind the task that stopped naming it", late()),
+    ]
+}
+
+#[test]
+fn each_name_and_word_of_a_read_out_stands_in_its_table() {
+    let (tables, kinds) = part_tables(11);
+    let mut held = BTreeSet::new();
+    for (name, record) in fixtures().into_iter().chain(courses()) {
+        let faults = unlisted(&record.read_out(), &tables, &kinds, &mut held);
+        assert!(faults.is_empty(), "{name}: {faults:#?}");
+    }
+    // Every field and every fixed word of the tables stands in a read-out.
+    let mut named = BTreeSet::new();
+    for (list, table) in &tables {
+        for (field, words) in table {
+            named.insert((list.clone(), field.clone(), String::new()));
+            if WORDS.contains(&(list.as_str(), field.as_str())) {
+                named.extend(
+                    words
+                        .iter()
+                        .map(|w| (list.clone(), field.clone(), w.clone())),
+                );
+            }
+        }
+    }
+    let unwritten: Vec<_> = named.difference(&held).collect();
+    assert!(
+        unwritten.is_empty(),
+        "named and written by no course: {unwritten:#?}"
+    );
+    assert_eq!(tables.len(), 6, "a table for the object and for each list");
+    assert!(
+        kinds.len() == 8,
+        "a row for each kind of open entry: {kinds:?}"
+    );
+}
+
+/// The kinds that the read-out's `open` names, in its order.
+fn open_kinds(out: &Value) -> Vec<&str> {
+    let open = out["open"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    open.iter()
+        .map(|entry| entry["kind"].as_str().unwrap())
+        .collect()
+}
+
+/// Each sentence of part 11 that a fixture does not show, by the course that reaches it.
+#[test]
+fn the_courses_hold_the_sentences_of_the_part() {
+    // `state` reads `closed` while `open` names `reply`; `result` is written once the reply is.
+    let replying = value(&replying());
+    assert_eq!(
+        (&replying["state"], open_kinds(&replying)),
+        (&"closed".into(), vec!["reply"])
+    );
+    assert_eq!(replying["open"][0]["evidence"], "/updates/result.json");
+    assert!(replying.get("result").is_none() && value(&closed()).get("result").is_some());
+
+    // A cause tells the handoff from a transfer, and an outcome a failed command from a
+    // refusal at the target, whose result reads `unread` with no evidence.
+    let cause = |out: &Value| out["versions"][1]["cause"].clone();
+    assert_eq!(
+        (cause(&value(&handed_on())), cause(&value(&moving()))),
+        ("deadline".into(), "transfer".into())
+    );
+    let refused = value(&refused());
+    let outcome = |n: usize| refused["actions"][n]["outcome"].as_str().unwrap();
+    assert_eq!(
+        (outcome(0), outcome(1), outcome(2)),
+        ("failed", "failed", "refused")
+    );
+    let attempt = evidence("apply", 2);
+    assert_eq!(refused["actions"][2]["evidence"], attempt.to_str().unwrap());
+    assert_eq!(refused["result"]["effect"], "unread");
+    assert!(refused["result"].get("evidence").is_none());
+
+    // A `moving` duty with no `install` in `open` has spent its installs, and waits for a
+    // transfer, the handoff, by the duty's timer, or the request's deadline.
+    let spent = value(&spent());
+    assert_eq!(
+        (&spent["state"], open_kinds(&spent)),
+        (&"moving".into(), vec!["timer", "timer"])
+    );
+    let actions = spent["actions"].as_array().unwrap();
+    assert!(
+        actions.len() == 3
+            && actions
+                .iter()
+                .all(|a| a["kind"] == "install" && a["outcome"] == "failed")
+    );
+
+    // Two entries of one name share one file, the later version last; a laying that ends behind
+    // the task that stopped naming it, here the request's deadline, leaves no entry.
+    let returned = value(&returned());
+    let entries = returned["instructions"].as_array().unwrap();
+    let of = |n: usize| {
+        (
+            entries[n]["to"].clone(),
+            entries[n]["version"].clone(),
+            entries[n]["file"].clone(),
+        )
+    };
+    let file = "/updates/assignments/ada/form-1.md";
+    assert_eq!(entries.len(), 3);
+    assert_eq!(
+        (of(0), of(2)),
+        (
+            ("ada".into(), 1.into(), file.into()),
+            ("ada".into(), 3.into(), file.into())
+        )
+    );
+    let late = value(&late());
+    assert!(late.get("instructions").is_none() && late["state"] == "closed");
+
+    // The duty's timer leaves `open` once an answer counted or a task read the duty's
+    // deadline. A read-out names what the last task left: behind the laying at 1 s it names the
+    // owner and the duty's timer due at 20 s, also for a read behind that moment, until the task
+    // that reads the deadline hands the duty on.
+    let laid = value(&run(accept(TEXT), &[(laid("ada", 1), 1000)]));
+    assert_eq!(
+        (&laid["holder"], &laid["open"][1]["deadline"]),
+        (&"ada".into(), &"duty".into())
+    );
+    assert_eq!(laid["open"][1]["due"], "2027-01-01T00:00:20.000Z");
+    let duty = |out: &Value| open_kinds(out).iter().filter(|k| **k == "timer").count();
+    assert_eq!(
+        (
+            duty(&laid),
+            duty(&value(&held())),
+            duty(&value(&handed_on()))
+        ),
+        (2, 1, 1)
+    );
+    assert_eq!(value(&handed_on())["holder"], "lin");
 }
 
 /// Group 4: the request of [`TEXT`] with a change of one `x` and 98,191 quote characters, each
