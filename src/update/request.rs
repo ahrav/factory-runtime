@@ -2,7 +2,7 @@
 
 use super::format::{check_id, holds_string, refuse, Fields, FormatError};
 use super::holders::Holding;
-use super::result::holds_result;
+use super::result::{holds_result, STAGING};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
@@ -20,8 +20,9 @@ pub(crate) const APPLY: &str = "apply";
 pub(crate) const VERIFY: &str = "verify";
 /// The name of the installs' directory under `runs/<id>/`, numbered as the application's.
 pub(crate) const INSTALL: &str = "install";
-/// The reader refuses `deadline_seconds` values above 100 years of 365 days each.
-const MAX_DEADLINE_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
+/// The readers refuse a request's `deadline_seconds` and a limit's `spare_seconds` above 100 years
+/// of 365 days each.
+pub(crate) const MAX_DEADLINE_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
 pub(crate) const MAX_NAME_BYTES: usize = 200;
 /// The reader refuses a request whose text holds more than 192 KiB, counted in UTF-8 bytes: the
 /// engine refuses a payload above its limit, and each carried form escapes the text again.
@@ -34,9 +35,15 @@ const MAX_TEXT_BYTES: usize = 192 * 1024;
 /// makes a payload larger than its limit whatever the text holds.
 const MAX_PATH_BYTES: usize = 4096;
 
-/// The rule of the request's `result` field, which a refusal states.
-const RESULT_RULE: &str =
-    "expected a path that ends with a file name outside the writer's staging names";
+/// The rule of the request's `result` field, which a refusal states with the writer's own
+/// staging prefix.
+fn result_rule() -> String {
+    format!(
+        "expected the path of a file whose name does not begin with `{STAGING}`, the prefix of \
+         the names the runtime stages a result under; a path that ends with `/` or `/.` names a \
+         directory"
+    )
+}
 
 /// A request as the runtime hands it between its processes: the request file's absolute path
 /// and its text, as the file gave them. The text keeps its `version`, and [`Request::parse`]
@@ -212,7 +219,7 @@ impl Request {
             ));
         }
         if !holds_result(&self.result) {
-            return Err(refuse("result", RESULT_RULE));
+            return Err(refuse("result", result_rule()));
         }
         let pair = self.pair.as_ref();
         let named = [
@@ -369,10 +376,14 @@ impl Request {
         self.beside().join(RUNS).join(&self.id)
     }
 
+    /// `assignments` beside the result file: the directory of the owners' instructions.
+    pub fn assignments(&self) -> PathBuf {
+        self.beside().join(ASSIGNMENTS)
+    }
+
     /// `assignments/<name>/<id>.md` beside the result file: the instruction laid for `name`.
     pub fn instruction(&self, name: &str) -> PathBuf {
-        self.beside()
-            .join(ASSIGNMENTS)
+        self.assignments()
             .join(name)
             .join(format!("{}.md", self.id))
     }

@@ -1,24 +1,35 @@
 //! The binary `factory-runtime`: the worker, the request, the answer, the transfer and the record
-//! of one dashboard update.
+//! of one dashboard update, and the reader of a checkpoint.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{ErrorKind, Write};
+use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
+use factory_runtime::checkpoint;
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
-use factory_runtime::update::{modes, FormatError, Holders, Outcome, Request, UpdateResult};
-use factory_runtime::workflow::{
-    self, Activities, DashboardUpdate, Transfer, Transferred, HEARTBEAT_INTERVAL, TASK_QUEUE,
+use factory_runtime::update::{
+    modes, parse_rfc3339, FormatError, Holders, Outcome, Request, Stage, UpdateResult, MOMENT_FORM,
 };
-use temporalio_client::errors::{WorkflowQueryError, WorkflowUpdateError};
+use factory_runtime::workflow::{
+    self, Activities, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT, HEARTBEAT_INTERVAL,
+    TASK_QUEUE,
+};
+use temporalio_client::errors::{
+    WorkflowInteractionError, WorkflowQueryError, WorkflowStartError, WorkflowUpdateError,
+};
+use temporalio_client::grpc::WorkflowService;
 use temporalio_client::tonic::Code;
 use temporalio_client::{
-    Client, WorkflowExecuteUpdateOptions, WorkflowGetResultOptions, WorkflowQueryOptions,
+    tonic, Client, WorkflowDescribeOptions, WorkflowExecuteUpdateOptions, WorkflowExecutionStatus,
+    WorkflowGetResultOptions, WorkflowQueryOptions,
+};
+use temporalio_common::protos::temporal::api::workflowservice::v1::{
+    DescribeNamespaceRequest, DescribeWorkflowExecutionResponse,
 };
 use temporalio_common::worker::WorkerDeploymentOptions;
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
@@ -31,76 +42,148 @@ const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 /// default, and no lower bound on every call.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// `RESULT_BYTES` limits the size of an existing result that `request` reads to report an
+/// earlier outcome; of a larger entry it reads one byte more and gives the plain refusal.
+const RESULT_BYTES: u64 = 64 * 1024;
+
 const USAGE: &str = "usage:
   factory-runtime worker --apply <command> --verify <command> [--holders <file>]
   factory-runtime request <file>
   factory-runtime answer --request <id> --as <name> [--authority <n>]
   factory-runtime transfer --request <id> --to <name> --expect <n>
   factory-runtime record --request <id> --out <file>
-The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names. Each
-command of the worker is split into words at blank space and started with no shell. Each run of
-the applier or the verifier is one attempt of up to 60 seconds with a heartbeat each second and
-a heartbeat timeout of 3 seconds, and the update counts up to 3 runs of each under an authority
-version; the worker kills the process group of a run that reaches its 60 seconds. Behind an
+  factory-runtime next --from <dir> [--at <time>]
+  factory-runtime --help
+The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
+server holds the namespace already, since no command creates one. The two options of worker
+and of answer go in either order, ahead of the optional one.
+worker: each command is split into words at blank space and started with no shell, so no word
+of it holds a blank: name a script by a path free of blanks. The update counts up to 3 runs of
+the applier and up to 3 of the verifier under an authority version, each run one attempt with a
+heartbeat each second and a heartbeat timeout of 3 seconds, each run for up to 60 seconds; the
+worker kills the process group of a run that reaches its 60 seconds and of a run whose command
+ends, and waits for the command's own process alone, SIGCHLD ignored or not. Behind an
 application that failed or whose end the update did not see, the verifier reads the target once
 any install that is due has run and ahead of any further application, which runs only behind a
 read that found the change absent, and not at all behind an application of unknown end that no
-install fenced. On
-SIGTERM or SIGINT the worker takes no new task, waits for its running activities and ends at
-status 0. `transfer` ends at 0 where the record took the next version and its holder, at 1
-where the update refused it, and at 3 with no connection or no outcome in 15 seconds. `record`
-writes the update's record as a worker returns it, and waits up to 15 seconds for one. The worker
-reads the holders file once, at its start, and resolves from it the address of a request that
-names no owner and successor. A mode handed to a create call short of an owner bit the worker
-needs, by the umask its thread reports, fails the operation ahead of the entry.";
+install fenced. On SIGTERM, SIGINT or SIGHUP the worker takes no new task, waits for the commands
+it runs and ends at status 0. The worker reads the holders file once, at its start, and resolves
+from it the address of a request that names no owner and successor. A mode handed to a create
+call short of an owner bit the worker needs, by the umask its thread reports, fails the operation
+ahead of the entry.
+request: waits for the update's reply and prints its outcome with the result's path. Beside
+the result, the files of a failed application or verification stand under runs/<id>/, and any
+instruction that a failed assignment laid under assignments/.
+answer: prints that the server took the answer; the result's answered_by names whose answer
+counted.
+transfer: ends at 0 where the record took the next version and its holder, at 1 where the
+update refused it, and at 3 with no connection or no outcome in 15 seconds.
+record: writes the update's record as a worker returns it, and waits up to 15 seconds for one.
+next: reads the checkpoint directory --from names with no server and prints the next safe
+action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.";
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let Some(args) = std::env::args_os()
         .skip(1)
         .map(|arg| arg.into_string().ok())
         .collect::<Option<Vec<String>>>()
     else {
-        eprintln!("factory-runtime: an argument is not UTF-8 text\n{USAGE}");
-        return ExitCode::from(2);
+        return refuse_usage("an argument is not UTF-8 text");
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let version = |n: &str| n.parse::<u64>().ok();
-    let ran = match (args.as_slice(), args.last().and_then(|n| version(n))) {
-        (["worker", "--apply", apply, "--verify", verify], _) => worker(apply, verify, None).await,
-        (["worker", "--apply", apply, "--verify", verify, "--holders", holders], _) => {
-            worker(apply, verify, Some(Path::new(holders))).await
-        }
-        (["request", file], _) => request(Path::new(file)).await,
-        (["answer", "--request", id, "--as", name], _) => answer(id, name, None).await,
-        (["answer", "--request", id, "--as", name, "--authority", _], Some(n)) => {
-            answer(id, name, Some(n)).await
-        }
-        (["transfer", "--request", id, "--to", name, "--expect", _], Some(n)) => {
-            transfer(id, name, n).await
-        }
-        (["record", "--request", id, "--out", out], _) => record(id, Path::new(out)).await,
-        _ => {
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
-        }
+    // `next` reads a directory alone, so it is dispatched ahead of the runtime's start: no
+    // setting of the runtime bears on it, and its usage error keeps status 2.
+    let ran = match args.as_slice() {
+        ["next", "--from", dir] => next(Path::new(dir), None),
+        ["next", "--from", dir, "--at", at] => next(Path::new(dir), Some(at)),
+        ["next", ..] => return refuse_usage(&usage_fault(&args)),
+        _ => serve(&args),
     };
     match ran {
         Ok(code) => code,
         Err(message) => {
-            eprintln!("factory-runtime: {message}");
+            say(io::stderr(), &format!("factory-runtime: {message}"));
             ExitCode::FAILURE
         }
     }
 }
 
-/// Registers the workflow and its activities on the task queue and runs until SIGTERM or SIGINT
-/// reaches it. It then polls for no new task, waits for the activities it runs, each of which
-/// ends inside its attempt's timeout, reports them and ends at status 0, so a stopped worker
+/// Runs every command but `next` on the runtime, with the call for help and the usage's refusal.
+#[tokio::main]
+async fn serve(args: &[&str]) -> Result<ExitCode, String> {
+    let version = |n: &str| n.parse::<u64>().ok();
+    match (args, args.last().and_then(|n| version(n))) {
+        (["--help" | "-h" | "help"], _) => {
+            say(io::stdout(), USAGE);
+            Ok(ExitCode::SUCCESS)
+        }
+        (
+            ["worker", "--apply", apply, "--verify", verify]
+            | ["worker", "--verify", verify, "--apply", apply],
+            _,
+        ) => worker(apply, verify, None).await,
+        (
+            ["worker", "--apply", apply, "--verify", verify, "--holders", holders]
+            | ["worker", "--verify", verify, "--apply", apply, "--holders", holders],
+            _,
+        ) => worker(apply, verify, Some(Path::new(holders))).await,
+        (["request", file], _) => request(Path::new(file)).await,
+        (
+            ["answer", "--request", id, "--as", name] | ["answer", "--as", name, "--request", id],
+            _,
+        ) => answer(id, name, None).await,
+        (
+            ["answer", "--request", id, "--as", name, "--authority", _]
+            | ["answer", "--as", name, "--request", id, "--authority", _],
+            Some(n),
+        ) => answer(id, name, Some(n)).await,
+        (["transfer", "--request", id, "--to", name, "--expect", _], Some(n)) => {
+            transfer(id, name, n).await
+        }
+        (["record", "--request", id, "--out", out], _) => record(id, Path::new(out)).await,
+        (other, _) => Ok(refuse_usage(&usage_fault(other))),
+    }
+}
+
+/// Writes `line` and a newline to `out`. A line that cannot be written, as to a full device, is
+/// lost and changes no status: the command ends at the status its work gave.
+fn say(mut out: impl Write, line: &str) {
+    let _ = writeln!(out, "{line}").and_then(|()| out.flush());
+}
+
+/// Prints the usage and then, last, where the caller's eye lands, the line that names `fault`.
+fn refuse_usage(fault: &str) -> ExitCode {
+    say(io::stderr(), &format!("{USAGE}\nfactory-runtime: {fault}"));
+    ExitCode::from(2)
+}
+
+/// What was wrong with arguments that are none of the usage's forms.
+fn usage_fault(args: &[&str]) -> String {
+    match args {
+        [] => "no command was given".to_owned(),
+        ["--help" | "-h" | "help", ..] => "the call for help takes no argument".to_owned(),
+        ["worker", ..] => "worker takes --apply <command> --verify <command> [--holders \
+                           <file>], with each command quoted as one argument"
+            .to_owned(),
+        ["request", ..] => "request takes one argument, the request file".to_owned(),
+        ["answer", ..] => "answer takes --request <id> --as <name> [--authority <n>]".to_owned(),
+        ["transfer", ..] => "transfer takes --request <id> --to <name> --expect <n>".to_owned(),
+        ["record", ..] => "record takes --request <id> --out <file>".to_owned(),
+        ["next", ..] => "next takes --from <dir> [--at <time>]".to_owned(),
+        [other, ..] => format!(
+            "`{}` is none of the commands worker, request, answer, transfer, record and next",
+            other.escape_debug()
+        ),
+    }
+}
+
+/// Registers the workflow and its activities on the task queue and runs until SIGTERM, SIGINT or
+/// SIGHUP reaches it. It then polls for no new task, waits for the activities it runs, each of
+/// which ends inside its attempt's timeout, reports them and ends at status 0, so a stopped worker
 /// loses the outcome of no command it started. It reads the holders file at `holders` once,
 /// ahead of its connection, and ends above status 0 where the file cannot be read by its rules.
-/// Where the namespace is missing it ends with the worker's message: the runtime creates no
-/// namespace.
+/// It says on its standard error that it serves, ahead of its first poll, and that it stops, at
+/// the signal.
 async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<ExitCode, String> {
     let apply = words("--apply", apply)?;
     let verify = words("--verify", verify)?;
@@ -108,15 +191,37 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         Some(file) => Holders::read(file).map_err(|e| located(file, e))?,
         None => Holders::default(),
     };
-    let client = connect().await?;
+    let (target, client) = connect().await?;
     let mut terminate = stop_signal(SignalKind::terminate())?;
     let mut interrupt = stop_signal(SignalKind::interrupt())?;
+    let mut hangup = stop_signal(SignalKind::hangup())?;
+    // A handler in place of an inherited ignore of SIGCHLD, under which the kernel would reap
+    // each command's leader ahead of the runner's wait; it stays for the process's life.
+    let _ = signal(SignalKind::child()).map_err(|e| format!("no handler of SIGCHLD: {e}"))?;
+    let (stopping, stopped) = std::sync::mpsc::channel();
     let stop = async move {
         tokio::select! {
             _ = terminate.recv() => {}
             _ = interrupt.recv() => {}
+            _ = hangup.recv() => {}
         }
+        let _ = stopping.send(());
     };
+    // The stop's line is written apart, so that a stream that takes no byte holds back no stop.
+    let (said, written) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let Ok(()) = stopped.recv() else { return };
+        // The wait for a running command can last its attempt's limit.
+        say(
+            io::stderr(),
+            &format!(
+                "factory-runtime: the worker stops: it takes no new task and waits for the \
+                 commands it runs, each of which it stops at its {} seconds",
+                ACTIVITY_TIMEOUT.as_secs()
+            ),
+        );
+        let _ = said.send(());
+    });
     let runtime = Runtime::from_current_tokio(Default::default())
         .map_err(|e| format!("no worker runtime: {e}"))?;
     let options = WorkerOptions::new(TASK_QUEUE)
@@ -130,23 +235,39 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
             env!("CARGO_PKG_VERSION").to_owned(),
         ))
         .build();
-    Worker::new(&runtime, client, options)
-        .map_err(|e| format!("no worker: {e}"))?
+    let worker = Worker::new(&runtime, client, options).map_err(|e| format!("no worker: {e}"))?;
+    // The start's line, like the stop's, is written apart; the first poll waits up to a second.
+    let line = format!(
+        "factory-runtime: the worker serves the namespace {} of the server at {}; SIGTERM, \
+         SIGINT or SIGHUP stops it",
+        target.namespace, target.address
+    );
+    let (served, serving) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || (say(io::stderr(), &line), drop(served)));
+    let _ = serving.recv_timeout(Duration::from_secs(1));
+    worker
         .run_until(stop)
         .await
         .map_err(|e| format!("the worker stopped: {e}"))?;
+    // The end waits a second at most for the stop's line, and leaves a line it cannot write.
+    let _ = written.recv_timeout(Duration::from_secs(1));
     Ok(ExitCode::SUCCESS)
 }
 
-/// Takes the signal `kind` from its default, which ends the process at once.
+/// Takes the signal `kind` from the disposition the worker was started with: the default, which
+/// ends the process at once, or an ignore, as `nohup` leaves it for SIGHUP.
 fn stop_signal(kind: SignalKind) -> Result<Signal, String> {
     signal(kind).map_err(|e| format!("no handler of a stop signal: {e}"))
 }
 
 /// `request` reads the file once, holds its paths to the runtime's directories and rejects an
-/// occupied result path before it starts the workflow with the file's path and text. After the
+/// occupied result path before it starts the workflow with the file's path and text. Once the
+/// server took the start, it says so on its standard error. After the
 /// workflow closes, `request` returns status 0 if the result id matches the request id and the
-/// outcome is `completed`.
+/// outcome is `completed`; behind a failed stage it names on its standard error where that
+/// stage's files stand. An update goes on where its `request` ends ahead of the reply, so no
+/// refusal of a second `request` tells the caller to take a new `id` while the first update may
+/// be open.
 async fn request(file: &Path) -> Result<ExitCode, String> {
     let request = Request::read(file)
         .and_then(|request| request.check_paths().map(|()| request))
@@ -154,11 +275,9 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
     let path = request.result();
     match path.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Ok(_) => {
-            return Err(format!(
-                "{}: a file stands at the result's path",
-                path.display()
-            ))
+        Ok(entry) => {
+            let readable = entry.is_file();
+            return Err(standing(path, readable, file, request.id()));
         }
         Err(e) => return Err(format!("{}: {e}", path.display())),
     }
@@ -172,16 +291,53 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
             return Err(format!("{}: the runs directory is a link", tree.display()));
         }
     }
-    if runs.symlink_metadata().is_ok() {
+    // Absence alone lets the start go on, as at the result's path.
+    let looked = runs.symlink_metadata();
+    if let Some(e) = looked
+        .as_ref()
+        .err()
+        .filter(|e| e.kind() != ErrorKind::NotFound)
+    {
+        return Err(format!("{}: {e}", runs.display()));
+    }
+    if looked.is_ok() {
+        // Made from the files ahead of the connection, so it states no more than they show.
         return Err(format!(
-            "{}: the runs of this id stand beside the result",
-            runs.display()
+            "{}: the runs of this id stand beside the result: an update of this id ran or runs \
+             from this directory, open or ended, and an id serves one update; where it is open, \
+             {}",
+            runs.display(),
+            stands(path)
         ));
     }
-    let client = connect().await?;
-    let handle = workflow::start(&client, request.clone())
-        .await
-        .map_err(|e| format!("request {} did not start: {e}", request.id()))?;
+    let (target, client) = connect().await?;
+    let handle = match workflow::start(&client, request.clone()).await {
+        Ok(handle) => handle,
+        Err(WorkflowStartError::AlreadyStarted { .. }) => {
+            return Err(seen(&client, &target, &request).await)
+        }
+        Err(e) => return Err(format!("request {} did not start: {e}", request.id())),
+    };
+    let laid = match request.pair() {
+        Some(pair) => format!(
+            "it stands at {}",
+            request.instruction(&pair.owner).display()
+        ),
+        None => format!(
+            "it stands under {}, in the directory of the owner that a worker resolves for the \
+             request's address",
+            request.assignments().display()
+        ),
+    };
+    say(
+        io::stderr(),
+        &format!(
+            "factory-runtime: request {} started; it waits for its reply from a worker of the \
+             namespace {}, and where the owner's instruction is laid, {laid}",
+            request.id(),
+            target.namespace,
+        ),
+    );
     handle
         .get_result(WorkflowGetResultOptions::default())
         .await
@@ -196,35 +352,194 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
     }
     match result.outcome {
         Outcome::Completed => {
-            println!(
-                "request {}: completed; result {}",
-                result.id,
-                path.display()
+            say(
+                io::stdout(),
+                &format!(
+                    "request {}: completed; result {}",
+                    result.id,
+                    path.display()
+                ),
             );
             Ok(ExitCode::SUCCESS)
         }
         Outcome::Failed(stage) => {
             let effect = result.effect.map(|e| format!(", effect {}", e.name()));
-            println!(
-                "request {}: failed at {}{}; result {}",
-                result.id,
-                stage.name(),
-                effect.unwrap_or_default(),
-                path.display()
+            say(
+                io::stdout(),
+                &format!(
+                    "request {}: failed at {}{}; result {}",
+                    result.id,
+                    stage.name(),
+                    effect.unwrap_or_default(),
+                    path.display()
+                ),
+            );
+            say(
+                io::stderr(),
+                &format!("factory-runtime: {}", reasons(&request, stage)),
             );
             Ok(ExitCode::FAILURE)
         }
     }
 }
 
+/// `standing` formats the refusal for an occupied result path. The caller sets `readable` for a
+/// regular file; when at most [`RESULT_BYTES`] of it, read from the open file, read as the
+/// result of the request's own id, the refusal says how that update ended.
+fn standing(path: &Path, readable: bool, file: &Path, id: &str) -> String {
+    let earlier = readable
+        .then(|| io::read_to_string(io::Read::take(File::open(path).ok()?, RESULT_BYTES + 1)).ok())
+        .flatten()
+        .filter(|text| text.len() as u64 <= RESULT_BYTES)
+        .and_then(|text| UpdateResult::parse(text.as_bytes()).ok())
+        .filter(|result| result.id == id);
+    match earlier {
+        Some(result) => {
+            let ended = match result.outcome {
+                Outcome::Completed => "completed".to_owned(),
+                Outcome::Failed(stage) => format!("failed at {}", stage.name()),
+            };
+            format!(
+                "{}: a file stands at the result's path: the result of request {id}, which \
+                 {ended}",
+                path.display()
+            )
+        }
+        None => format!(
+            "{}: a file stands at the result's path, and the runtime replaces no result: move \
+             it away, or name another `result` in {}",
+            path.display(),
+            file.display()
+        ),
+    }
+}
+
+/// The refusal of a request whose id the namespace has seen. The server refuses the start alike
+/// for an open update and an ended one, so one question asks which; where it gets no answer, the
+/// refusal says open or ended.
+async fn seen(client: &Client, target: &Target, request: &Request) -> String {
+    let id = request.id();
+    let described = client
+        .get_workflow_handle::<DashboardUpdate>(id)
+        .describe(WorkflowDescribeOptions::default())
+        .await
+        .ok();
+    let reply = described.as_ref().map(|described| described.raw());
+    refused(&target.namespace, id, request.result(), reply)
+}
+
+/// The line of that refusal for the server's `reply` to the question, and for none: open,
+/// ended, or open or ended where the reply tells neither. `result` is the path the file names.
+fn refused(
+    namespace: &str,
+    id: &str,
+    result: &Path,
+    reply: Option<&DescribeWorkflowExecutionResponse>,
+) -> String {
+    let refused = format!("request {id} did not start: the namespace {namespace} holds");
+    let stands = stands(result);
+    match reply.and_then(open) {
+        Some(true) => {
+            format!("{refused} an open update of this id, and an id serves one update; {stands}")
+        }
+        Some(false) => format!(
+            "{refused} an update of this id that has ended, and an id serves one update; where \
+             it wrote a result, that result stands at the `result` of the file it was started \
+             from"
+        ),
+        None => format!(
+            "{refused} an update of this id, open or ended, and an id serves one update; where \
+             it is open, {stands}"
+        ),
+    }
+}
+
+/// Whether the update that the server's `reply` describes is open. A reply is input from outside
+/// the process: one that holds no execution info, or a status that tells neither, reads as
+/// `None`, and the library's own reading of the status panics on the first.
+fn open(reply: &DescribeWorkflowExecutionResponse) -> Option<bool> {
+    use WorkflowExecutionStatus as Status;
+    match Status::from(reply.workflow_execution_info.as_ref()?.status()) {
+        Status::Running | Status::Paused => Some(true),
+        Status::Completed
+        | Status::Failed
+        | Status::Canceled
+        | Status::Terminated
+        | Status::TimedOut
+        | Status::ContinuedAsNew => Some(false),
+        _ => None,
+    }
+}
+
+/// Where the result of an open update will stand. The command knows the id, and of the path
+/// that the update's own request named only what this file reads now: `result`.
+fn stands(result: &Path) -> String {
+    format!(
+        "its result will stand at the result's path that its own request named, which is {} \
+         where that update was started from this file and the file has not changed since",
+        result.display()
+    )
+}
+
+/// Where the files of an update that failed at `stage` stand, since the result names the stage
+/// alone. A failed assignment can leave no instruction, and a failed application or
+/// verification no evidence.
+fn reasons(request: &Request, stage: Stage) -> String {
+    let wrote = |stages: &str| {
+        format!(
+            "the files that the runs of {stages} wrote, their instructions, their output and any \
+             evidence, stand under {}",
+            request.runs().display()
+        )
+    };
+    match stage {
+        Stage::Assignment => {
+            let cause = match request.pair() {
+                Some(pair) => format!(
+                    "no answer in the name of {} or of {} counted inside the request's deadlines",
+                    pair.owner, pair.successor
+                ),
+                None => "no answer of a holder that a worker resolved for the request's address \
+                          counted inside the request's deadlines, no holder was resolved for it"
+                    .to_owned(),
+            };
+            format!(
+                "{cause}, or an instruction was not laid; an instruction that was laid stands \
+                 under {}",
+                request.assignments().display()
+            )
+        }
+        Stage::Application => wrote("the applier"),
+        Stage::Verification => wrote("the applier and of the verifier"),
+    }
+}
+
 /// Sends one answer in the name `name`, naming the authority version `authority` where given, to
 /// the update of the request `id`. The server's taking it completes nothing: the record judges
-/// it, and the result's `answered_by` names whose answer counted.
+/// it, the result's `answered_by` names whose answer counted, and the line this prints on its
+/// standard output says so.
 async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode, String> {
-    let client = connect().await?;
+    let (target, client) = connect().await?;
     workflow::answer(&client, id, name.to_owned(), authority)
         .await
-        .map_err(|e| format!("no answer was delivered to request {id}: {e}"))?;
+        .map_err(|e| match e {
+            WorkflowInteractionError::NotFound(_) => format!(
+                "no answer was delivered to request {id}: the namespace {} holds no open update \
+                 of this id; it has not started there, or it has ended",
+                target.namespace
+            ),
+            e => format!("no answer was delivered to request {id}: {e}"),
+        })?;
+    let first = "the first version that it held";
+    let at = authority.map_or(first.into(), |n| format!("version {n}"));
+    say(
+        io::stdout(),
+        &format!(
+            "request {id}: the server took the answer of {name}; it counts where {name} is the \
+             duty's present holder at {at} and its assignment is open when a worker's task \
+             reads it, and the result's answered_by names whose answer counted"
+        ),
+    );
     Ok(ExitCode::SUCCESS)
 }
 
@@ -245,8 +560,11 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
         .update_id(format!("transfer-{expect}-{to}"))
         .build();
     let unknown = |why: String| {
-        eprintln!(
-            "factory-runtime: request {id}: {why}; the same command again or record settles it"
+        say(
+            io::stderr(),
+            &format!(
+                "factory-runtime: request {id}: {why}; the same command again or record settles it"
+            ),
         );
         Ok(ExitCode::from(3))
     };
@@ -258,20 +576,35 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
     let sent = handle.execute_update(DashboardUpdate::transfer, input, options);
     let reason = match tokio::time::timeout(TRANSFER_TIMEOUT, sent).await {
         Ok(Ok(Transferred::Accepted { version, holder })) => {
-            println!("request {id}: version {version}, held by {holder}");
+            say(
+                io::stdout(),
+                &format!("request {id}: version {version}, held by {holder}"),
+            );
             return Ok(ExitCode::SUCCESS);
         }
         Ok(Ok(Transferred::Refused { reason })) => reason,
-        Ok(Err(WorkflowUpdateError::Failed(failure))) => failure.message,
-        Ok(Err(WorkflowUpdateError::NotFound(status))) => status.message().to_owned(),
-        Ok(Err(WorkflowUpdateError::Rpc(status))) if status.code() == Code::InvalidArgument => {
-            status.message().to_owned()
-        }
-        Ok(Err(e)) => return unknown(format!("the transfer has no outcome: {e}")),
+        Ok(Err(e)) => match refusal(e) {
+            Ok(reason) => reason,
+            Err(e) => return unknown(format!("the transfer has no outcome: {e}")),
+        },
         Err(_) => return unknown(format!("no outcome in {TRANSFER_TIMEOUT:?}")),
     };
-    eprintln!("factory-runtime: request {id}: {reason}");
+    say(
+        io::stderr(),
+        &format!("factory-runtime: request {id}: {reason}"),
+    );
     Ok(ExitCode::FAILURE)
+}
+
+/// The server's refusal of a transfer, its control characters escaped; another error stays.
+fn refusal(e: WorkflowUpdateError) -> Result<String, WorkflowUpdateError> {
+    let message = match &e {
+        WorkflowUpdateError::Failed(failure) => &failure.message,
+        WorkflowUpdateError::NotFound(s) => s.message(),
+        WorkflowUpdateError::Rpc(s) if s.code() == Code::InvalidArgument => s.message(),
+        _ => return Err(e),
+    };
+    Ok(message.escape_debug().to_string())
 }
 
 /// Writes the record of the request `id`, as a query of its workflow returns it, whole at `out`:
@@ -285,7 +618,7 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
 /// request's result, which the reply lays once, it ends at status 1 ahead of any staging.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let name = out.file_name().ok_or("the --out path names no file")?;
-    let client = connect().await?;
+    let (_, client) = connect().await?;
     let handle = client.get_workflow_handle::<DashboardUpdate>(id);
     let query = handle.query(DashboardUpdate::record, (), WorkflowQueryOptions::default());
     let text = tokio::time::timeout(RECORD_TIMEOUT, query)
@@ -397,6 +730,23 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
     written
 }
 
+/// Prints the next safe action of the checkpoint at `dir` at the moment `at`, the present moment
+/// where none is given, read behind the check of the set. It reads the directory alone: it calls
+/// no connection, starts nothing and changes no file.
+fn next(dir: &Path, at: Option<&str>) -> Result<ExitCode, String> {
+    let parsed = |text: &str| {
+        parse_rfc3339(text).ok_or_else(|| {
+            format!("--at: expected a time of the form {MOMENT_FORM}, found {text:?}")
+        })
+    };
+    let at = at.map(parsed).transpose()?;
+    print!(
+        "{}",
+        checkpoint::next(dir, || at.unwrap_or_else(SystemTime::now))?
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 /// Gives the staged `file` the access bits of `kept`, the file it replaces, and its group where
 /// the caller may give it; where the group stays another, that group has no more access than
 /// others have. Set-ID and sticky bits are left off, and an ACL is not carried.
@@ -418,9 +768,57 @@ fn access(mode: u32, carried: bool) -> u32 {
     }
 }
 
-async fn connect() -> Result<Client, String> {
+/// Connects to the server that the environment names and asks it for the namespace, and
+/// returns the target with the client, so that a message names the address and the namespace.
+async fn connect() -> Result<(Target, Client), String> {
     let target = Target::from_env().map_err(|e| e.to_string())?;
-    target.connect().await.map_err(|e| e.to_string())
+    let client = target.connect().await.map_err(|e| e.to_string())?;
+    hold_namespace(&target, &client).await?;
+    Ok((target, client))
+}
+
+/// Asks the server once for the namespace, ahead of the command's own call, and refuses by its
+/// name one the server does not hold: the runtime creates no namespace, the engine's worker
+/// started in such a namespace was silent for 60 seconds and outlasted a SIGTERM by 20, and the
+/// server's refusals of the other calls there name it in the engine's words. Its limits: a
+/// frontend asked for a name ahead of its registration answers that it is not found for about a
+/// second behind it, so a command started in that second is refused once; and a later failure
+/// of the engine library's own validation of the namespace is not covered.
+async fn hold_namespace(target: &Target, client: &Client) -> Result<(), String> {
+    let asked = DescribeNamespaceRequest {
+        namespace: target.namespace.clone(),
+        ..Default::default()
+    };
+    let answered = client
+        .clone()
+        .describe_namespace(tonic::Request::new(asked))
+        .await;
+    held(target, answered.map(|_| ()))
+}
+
+/// What the server's answer to that question makes of the command: it goes on where the server
+/// holds the namespace, and is refused by the namespace's name where the server holds none, and
+/// with the server's answer behind any other failure.
+fn held(target: &Target, answered: Result<(), tonic::Status>) -> Result<(), String> {
+    let Err(status) = answered else {
+        return Ok(());
+    };
+    if status.code() == tonic::Code::NotFound {
+        return Err(format!(
+            "the server at {} holds no namespace {}, and the runtime creates none: register the \
+             namespace on the server, or name one it holds in TEMPORAL_NAMESPACE",
+            target.address, target.namespace
+        ));
+    }
+    // A server's message is outside input: no control character of it reaches the terminal.
+    let answer = match status.message() {
+        "" => status.code().description().to_owned(),
+        message => message.escape_debug().to_string(),
+    };
+    Err(format!(
+        "the server at {} did not confirm the namespace {}: {answer}",
+        target.address, target.namespace
+    ))
 }
 
 /// `located` relies on `FormatError::Io`'s `Display` implementation for path context.
@@ -447,6 +845,119 @@ mod tests {
 
     thread_local!(static RIVAL: Cell<Option<u32>> = const { Cell::new(None) });
     thread_local!(static WATCHED: Cell<Option<std::path::PathBuf>> = const { Cell::new(None) });
+
+    /// The usage names the limit of a run that the worker holds it to. Rejects a usage left at
+    /// its old figure where the limit changes.
+    #[test]
+    fn the_usage_names_the_limit_of_a_run() {
+        let secs = ACTIVITY_TIMEOUT.as_secs();
+        assert!(USAGE.contains(&format!("each run for up to {secs} seconds")));
+        assert!(USAGE.contains(&format!("a run that reaches its {secs} seconds")));
+    }
+
+    /// A transfer that the server refuses names the server's message with its line break and
+    /// escape escaped, on one line; another error is no outcome. Rejects the message printed as
+    /// it came (the merge's read, finding 4).
+    #[test]
+    fn a_refused_transfer_names_the_servers_message_with_no_control_character() {
+        let status = |code| tonic::Status::new(code, "busy\nfactory-runtime: \x1b[2J");
+        for error in [
+            WorkflowUpdateError::NotFound(status(Code::NotFound)),
+            WorkflowUpdateError::Rpc(status(Code::InvalidArgument)),
+        ] {
+            let told = refusal(error).ok();
+            assert_eq!(told.as_deref(), Some(r"busy\nfactory-runtime: \u{1b}[2J"));
+        }
+        assert!(refusal(WorkflowUpdateError::Rpc(status(Code::Unavailable))).is_err());
+    }
+
+    /// A describe reply with the server's own number `status` for its update, or with no
+    /// execution info.
+    fn described(status: Option<i32>) -> DescribeWorkflowExecutionResponse {
+        use temporalio_common::protos::temporal::api::workflow::v1::WorkflowExecutionInfo;
+        DescribeWorkflowExecutionResponse {
+            workflow_execution_info: status.map(|status| WorkflowExecutionInfo {
+                status,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// A describe reply that holds no execution info tells neither open nor ended, and one that
+    /// holds a status tells it by the server's own numbers, each written here from the server's
+    /// API: 1 running and 8 paused are open; 2 completed, 3 failed, 4 canceled, 5 terminated,
+    /// 6 continued as new and 7 timed out are ended; 0, unspecified, and a number the API does
+    /// not hold tell neither. Rejects the library's reading of the status, which panics on a
+    /// reply with no execution info (panel finding C17), and a status read as the other state.
+    #[test]
+    fn a_describe_reply_with_no_execution_info_tells_neither_open_nor_ended() {
+        assert_eq!(open(&described(None)), None);
+        let told = [
+            (0, None),
+            (1, Some(true)),
+            (2, Some(false)),
+            (3, Some(false)),
+            (4, Some(false)),
+            (5, Some(false)),
+            (6, Some(false)),
+            (7, Some(false)),
+            (8, Some(true)),
+            (99, None),
+        ];
+        for (status, state) in told {
+            assert_eq!(open(&described(Some(status))), state, "status {status}");
+        }
+    }
+
+    /// A second request whose question for the update's state got no reply, or a reply that
+    /// tells neither, is told that the update is open or ended and where an open one's result
+    /// will stand; it is told to take no new `id`. Rejects an unanswered question read as an
+    /// ended update, and a line that sends the caller to start the same change twice.
+    #[test]
+    fn a_second_request_with_no_answer_on_the_update_is_told_open_or_ended() {
+        let result = Path::new("/requests/result.json");
+        let told = "request an-id did not start: the namespace ns holds an update of this id, \
+                    open or ended, and an id serves one update; where it is open, its result \
+                    will stand at the result's path that its own request named, which is \
+                    /requests/result.json where that update was started from this file and the \
+                    file has not changed since";
+        for reply in [None, Some(&described(None)), Some(&described(Some(0)))] {
+            assert_eq!(refused("ns", "an-id", result, reply), told);
+        }
+    }
+
+    /// The question for the namespace lets the command go on where the server holds the
+    /// namespace. A failure other than a missing namespace refuses the command with the
+    /// server's answer, and with the code's description where the answer's message is empty;
+    /// the description is the client library's, written here by hand. Rejects a command that
+    /// goes on behind such a failure, one that reads it as a missing namespace, a line with
+    /// nothing behind its colon, and a server's line break or escape that reaches the terminal.
+    #[test]
+    fn the_question_for_the_namespace_refuses_each_failure_by_its_own_line() {
+        let target = Target {
+            address: "127.0.0.1:7233".to_owned(),
+            namespace: "ns".to_owned(),
+        };
+        assert_eq!(held(&target, Ok(())), Ok(()));
+        let missing = tonic::Status::new(tonic::Code::NotFound, "Namespace ns is not found.");
+        let told = "the server at 127.0.0.1:7233 holds no namespace ns, and the runtime creates \
+                    none: register the namespace on the server, or name one it holds in \
+                    TEMPORAL_NAMESPACE";
+        assert_eq!(held(&target, Err(missing)), Err(told.to_owned()));
+        let busy = tonic::Status::new(tonic::Code::Unavailable, "the frontend is busy");
+        let told = "the server at 127.0.0.1:7233 did not confirm the namespace ns: the frontend \
+                    is busy";
+        assert_eq!(held(&target, Err(busy)), Err(told.to_owned()));
+        let wordless = tonic::Status::new(tonic::Code::Unavailable, "");
+        let told = "the server at 127.0.0.1:7233 did not confirm the namespace ns: The service \
+                    is currently unavailable";
+        assert_eq!(held(&target, Err(wordless)), Err(told.to_owned()));
+        let forged = tonic::Status::new(tonic::Code::Unavailable, "busy\nfactory-runtime: \x1b[2J");
+        let told = "the server at 127.0.0.1:7233 did not confirm the namespace ns: \
+                    busy\\nfactory-runtime: \\u{1b}[2J";
+        assert_eq!(held(&target, Err(forged)), Err(told.to_owned()));
+    }
 
     /// Lays another call's record at `out`, at the mode a test set for it, once.
     /// Holds, once, that no entry stands at the path a test watches.

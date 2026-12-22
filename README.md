@@ -65,10 +65,44 @@ them:
 
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
 it starts the scripts in its own working directory. It splits each command into words at blank
-space, so a script is named by a path free of blanks. On SIGTERM or SIGINT it takes no new task,
-waits for the scripts it runs, reports them and ends at status 0. A worker that ends by another
-cause than SIGTERM or SIGINT starts nothing again by itself: until a worker of the namespace runs,
-the update stays open. `request` starts the update and
+space, so a script is named by a path free of blanks. On SIGTERM, SIGINT or SIGHUP it takes no new
+task, waits for the scripts it runs, reports them and ends at status 0, also where it was started
+with that signal ignored, as `nohup` starts it with SIGHUP, and it takes SIGCHLD from an inherited
+ignore, so that each script's process is left to its wait: a worker that is to outlive its
+terminal is started in a session of its own, as `setsid` starts it, where no hangup of the
+terminal reaches it. The stop goes to the worker's process alone, and whoever sends it waits
+longer than a script's 60 seconds before it kills, with time behind the script for the worker's
+syncs and its report, which have no bound of their own: a signal that reaches a script as well
+ends that script, whose failure the worker then reports, and a worker killed over an open
+application loses its outcome. Under systemd that is `KillMode=mixed` with `TimeoutStopSec` above
+60 seconds, since the default `KillMode=control-group` signals the scripts with the worker; a
+container runtime's default of 10 seconds ahead of its kill is too short. The tree ships no unit
+file. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts nothing again
+by itself: until a worker of the namespace runs, the update stays open.
+
+The stop relies on the server's dynamic configuration key
+`frontend.enableCancelWorkerPollsOnShutdown`, which the local stack sets. A worker reads it once,
+at its start, as a capability of its namespace, so the key stands ahead of the workers' start.
+Without the key the worker ends its polls at the signal, and an activity task that the engine
+handed to one of them in that moment can be lost: the worker ends at status 0 with the task
+neither run nor given back, and the engine holds the attempt as started for its timeout, 60
+seconds for a script; behind it a verification takes its next attempt where one is left, and an
+application, which has one attempt, fails the update with no applier run. With the key the
+server ends the worker's polls, and the worker runs and reports a task that reached it through
+one of them. A task handed out in the moment in which the server ends the polls can still be
+lost, since the SDK takes the first poll that the server ended as the end of them all. With the
+key the worker ends once the server has ended its polls, which the worker asks for in one call
+that the SDK does not repeat: where the server does not take that call, the polls stand until
+they expire by themselves, and a task handed to one of them meanwhile is run; and while the
+server does not answer at all, a stopped worker does not end by itself, where without the key
+one that runs no script ends in half a minute. The stopper's kill ends such a worker. The key
+does not reach a workflow task: one that the engine handed the worker in the moment of the signal
+is neither run nor given back, and the update stands until that task's timeout, 10 seconds by the
+server's default, which the runtime does not set, and a worker's next poll behind it, so an
+answer sent inside a duty can be read behind the duty's deadline, where it counts for nothing and
+the duty goes to the successor.
+
+`request` starts the update and
 waits for its reply; an update whose history the engine's limit ended has no reply (issue 127).
 It refuses, ahead of any start, a request file whose text is larger than
 196,608 bytes (192 KiB) of UTF-8, since each carried form escapes the text again and the engine
@@ -76,7 +110,10 @@ refuses a payload above its limit: measured on a quote-dense request, at 256 KiB
 encoded read-out at acceptance already exceeded 1 MiB, the cap on it, and at 192 KiB it
 was 786,757 bytes, leaving 261,819 bytes of that 1 MiB for other record data. An update goes on
 where its `request` ends ahead of the reply, and its result
-stands at the request's `result` path once a worker has replied. The owner `ada` finds an
+stands at the request's `result` path once a worker has replied, save where the reply's own
+writing failed in each of its 3 attempts: a `request` that waited ends then at status 1 with a
+line that begins `factory-runtime: request <id> ended with no reply`, and a result need not
+stand at the path. The owner `ada` finds an
 instruction in `assignments/ada/dashboard-update-1.md` and answers with the third command once it
 stands. While it waits for the instruction and while it waits for the reply, the script ends where
 the worker or `request` ends first: it asks for each of the two by a `kill -0` of its own, since a
@@ -116,7 +153,9 @@ effect and ahead of its acknowledgement, the request's deadline over an applier 
 behind it, an application that runs past the heartbeat timeout, and a transfer taken while the
 verifier runs. Beside them stand the cases of the
 address: a request with no pair, resolved from a holders file and scanned for the engine's names,
-a pair that the file contradicts, and an address that the file lacks; each case runs in
+a pair that the file contradicts, and an address that the file lacks, and the cases of the stop:
+a hangup over an open application, an applier whose leader a signal ends while its child works,
+and an activity task in the worker's hands at the stop; each case runs in
 namespaces of its own, and the cases run side by side. One more case
 runs the script above as its text stands, but for the line that names the server and the
 namespace: its first run completes the example, a second run of the same id ends at status 1
@@ -160,7 +199,12 @@ command ends above status 0 or writes no evidence, its stage's failure in the en
 holds the command's end and that file's path, and no line of the output.
 The worker kills the process group of an applier or a verifier that reaches its 60
 seconds, so a hung script holds the worker no longer; an applier stopped there can leave the
-target changed in part, and a process that left the script's group runs on. Behind an
+target changed in part, and a process that left the script's group runs on. A script's work ends
+with its leader, the process the worker started: at the leader's end, by an exit at any status
+or by a signal, the worker kills the rest of the group as it does at the 60 seconds, so no
+process of the group takes a step of its own behind the report of the script's end. The worker
+waits for the leader alone: a system call that a killed process was inside can still finish
+behind that report. A process that must outlive its script leaves the group. Behind an
 application that failed or ended `unknown`, the next action on the target is the verifier's
 read: a read that finds the change present completes the update with no second application, one
 that finds it absent alone lets a further application start, and one that finds neither is
@@ -187,9 +231,11 @@ and in the `answer` command. A rerun meets
 three refusals: the server refuses an id that the namespace has seen, for as long as the
 namespace keeps the closed update, and `request` refuses a result that stands at the request's
 `result` path and an id whose `runs/<id>` its lookup finds beside the result; a lookup that fails
-other than on a missing entry does not refuse, so `runs` must be searchable by the user that runs
+other than on a missing entry refuses as well, so `runs` must be searchable by the user that runs
 `request`. So a rerun in the directory of an earlier run takes, beside the new id, another
-`result`, or the earlier result moved away.
+`result`, or the earlier result moved away. A second `request` of the file starts nothing and
+says how the update of its id stands, while the server's namespace still holds that update or its
+result or its `runs/<id>` still stands.
 
 The example's applier holds an exclusive `flock` of `dashboard.lock` beside the dashboard over
 its check and its write, as "The authority version and the transfer" says, so two updates of one
@@ -431,9 +477,11 @@ namespace's retention, which the party that makes the namespace sets. The record
 workflow's own state in Temporal, which a query of the workflow returns as it stands: the command
 keeps no copy, and
 reading a record changes nothing in the record and grants no use of the runtime. It writes a new
-file beside `--out` and renames it into place, so it replaces a file that stands there and keeps
-that file's access bits and, where the caller may give it, its group; a group it cannot give has
-no more access than others, and neither set-ID bits nor an ACL are carried. It ends at status 0
+file beside `--out`. Where no file stands at `--out` it links the new file there, and looks up
+again where an entry came to stand there meanwhile, 3 lookups at most. Where a file stands there
+it renames the new file over it and keeps that file's access bits and, where the caller may give
+it, its group; a group it cannot give has no more access than others, and neither set-ID bits,
+nor the sticky bit, nor an ACL are carried. It ends at status 0
 once the file stands. A link at `--out` to a file is replaced by a file with its target's bits; a
 link that points to nothing is not replaced, since the writer's link meets its name on each of
 three tries, and `record` ends at status 1 with nothing written; an entry
@@ -501,6 +549,22 @@ owner read, no execute bit and less the umask's bits, while that file holds the 
 text; where no regular file stands at that path, or `record` cannot read it or reads other bytes
 there, it takes 600 less them.
 
+## The next safe action of a checkpoint
+
+    factory-runtime next --from checkpoint
+
+`next` reads a checkpoint directory with no server standing and needs neither
+`TEMPORAL_ADDRESS` nor `TEMPORAL_NAMESPACE`. It checks that the directory is whole, reads the
+record in, and prints the next safe action at `--at`, the present moment by default: the
+answer awaited, the install of the successor's version where the duty's deadline is due, the
+reply where
+the request's deadline is due, or `none` for a closed duty, with the target's revision or that
+none was read, and each item the record keeps open. It refuses a set with a file missing or
+changed with that file named, and a record outside a safe pause with the open item named, a
+closing duty and an action of unknown end that no read behind it settled among them. It
+starts nothing and changes no file. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
+what a checkpoint carries, and each line.
+
 ## What the runtime owns
 
 - Durable execution.
@@ -541,19 +605,21 @@ One command runs the checks and the tests on a local stack, from the top directo
     ./check.sh
 
 It runs the three plain checks, holds the tree's pins to [docs/VERSIONS.md](docs/VERSIONS.md),
-starts the pinned Temporal server on a PostgreSQL cluster of its own, runs every test marked
-`#[ignore]` on them and then, in a step of its own, the one case that stops and starts that
-cluster, and stops and removes what it started. Every listener binds the loopback
-address. What the runtime trusts on its host stands in [docs/TRUST.md](docs/TRUST.md). It ends at
-status 0 where every step passed, and above status 0 with the failed step named. Where a process
-of a step's job stands behind the stop's KILL, it names the job, keeps its scratch and tests'
-directories and ends above 0; a process that has ended, which no signal reaches, counts as
-stopped. With the pins and ahead of the three checks and of every build, it checks the
-toolchain's version, the programs of the last three of the prerequisites below, the PostgreSQL
-major and `btree_gin`, and that its ports are free, so a missing one or a taken port is named
-first. With the word `stack` it runs none of the three plain checks and no test, and serves the
-stack of the example above until a HUP, an INT or a TERM. The three plain checks run alone with
-no stack:
+builds the head's base commit beside the head, starts the pinned Temporal server on a
+PostgreSQL cluster of its own, runs every test marked `#[ignore]` on them, among them the case
+that carries an update across the two builds both ways
+([docs/VERIFICATION.md](docs/VERIFICATION.md)), and then, in a step of its own, the one case
+that stops and starts that cluster, and stops and removes what it started. Every
+listener binds the loopback address. What the runtime trusts on its host stands in
+[docs/TRUST.md](docs/TRUST.md). It ends at status 0 where every step passed, and above status 0
+with the failed step named. Where a process of a step's job stands behind the stop's KILL, it
+names the job, keeps its scratch and tests' directories and ends above 0; a process that has
+ended, which no signal reaches, counts as stopped. With the pins and ahead of the three checks
+and of every build, it checks the toolchain's version, the programs of the last three of the
+prerequisites below, the PostgreSQL major and `btree_gin`, and that its ports are free, so a
+missing one or a taken port is named first. With the word `stack` it runs none of the three
+plain checks, no earlier build and no test, and serves the stack of the example above until a
+HUP, an INT or a TERM. The three plain checks run alone with no stack:
 
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -565,9 +631,10 @@ the commit hook on a scratch repository, so it needs `git`. Enable the commit ho
 
     git config core.hooksPath hooks
 
-Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of the PostgreSQL
-programs, of `strace` and of the server. For these it needs the programs of the last two of the
-prerequisites below and `mkfifo`, and neither PostgreSQL, Temporal nor `strace`.
+Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of `git`, of
+`flock`, of `rustc`, of the PostgreSQL programs, of `strace` and of the server. For these it
+needs the programs of the last two of the prerequisites below, `mkfifo` and `setpriv`
+(util-linux), and neither PostgreSQL, Temporal nor `strace`.
 
 One stack case checks what a loss of power leaves of an update: it records the file system calls
 of one dashboard update under `strace`, builds the states that the least `fsync(2)` promises
@@ -583,11 +650,16 @@ The prerequisites of `./check.sh`:
   trace its children, for the stack case of a loss of power: where it is absent, older or cannot
   trace a child, `./check.sh` fails at its step "the tracer", naming it; where it traces a
   child and refuses the case's filter of calls alone, the case fails.
+- `setpriv` (util-linux), for the two-build runs, which fail ahead of the earlier build on a
+  host with no `flock` or no `setpriv`; and for those runs the earlier commit in the clone: a
+  clone of depth 1 or a tree with no repository passes over them with one line. The stage checks
+  for `git` once more ahead of the build, a second guard behind the prerequisites.
 - The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql17-server` and `postgresql17-contrib`).
-- `git`, for the test that the tree holds no Python and the test of the commit hook.
-- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `sync` (GNU coreutils 8.24 or later, the first
+- `git`, for the test that the tree holds no Python, the test of the commit hook and the
+  two-build runs.
+- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `jq`, `sync` (GNU coreutils 8.24 or later, the first
   release whose `sync FILE` syncs the named file and reports its failure; the example's verifier
   runs it; an older `sync` ignores its operand: a run of a distribution's build of 8.22 on Linux
   arm64 printed `ignoring all arguments`, called `sync(2)`, a sync of every file system, and no
@@ -601,14 +673,26 @@ The prerequisites of `./check.sh`:
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
 runtime and no system service. It reads `TMPDIR` for its scratch directory, a path that, with its
-links resolved, holds the characters `A-Z a-z 0-9 / . _ + -` alone. Two variables move what it
+links resolved, holds the characters `A-Z a-z 0-9 / . _ + -` alone. Three variables move what it
 uses:
 
 - `FACTORY_RUNTIME_PORT_BASE`: the first of its 10 ports on 127.0.0.1, default 17230, from 1024
   to 32758, since the server keeps each membership port in a column of PostgreSQL's `smallint`.
-- `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive and, under `bench/`, of
-  the trees that `./bench.sh --against` lays, a directory of the caller's own outside the tree;
-  default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
+- `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, of the earlier build and,
+  under `bench/`, of the trees that `./bench.sh --against` lays, a directory of the caller's own
+  outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
+  The earlier build takes one directory there,
+  `replay`, beside its lock `replay.lock`; a `replay` that the stage did not make, with no `mark`
+  of the stage's in it, or one that is a link, fails the command and stands as it is, as does a
+  lock, mark or record that is a link or no plain file, or a target, or a directory of cargo's
+  output in it, that is a link. The directory holds about 2.2 GB behind its first build, which
+  took 79 seconds with the dependencies on an arm64 host, and more where commits of other
+  dependencies were built there. A build behind a changed commit rebuilds the package alone (16
+  seconds), and the dependencies where they changed (24 seconds where one dependency's features
+  did); one of the same commit, machine and compiler is kept.
+- `FACTORY_RUNTIME_REPLAY_BASE`: the commit of the earlier build, default HEAD's merge base with
+  `refs/remotes/origin/main` where it is not HEAD, else `HEAD^1`; empty reads as unset. A value
+  that names no commit fails the command.
 
 The platforms: Linux on arm64 or amd64; no run of the checks stands on amd64, as the notes and
 [docs/VERSIONS.md](docs/VERSIONS.md) have it.
