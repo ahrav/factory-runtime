@@ -18,6 +18,7 @@ use std::time::Duration;
 use rustix::io::Errno;
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 
+use super::usable;
 use crate::connection::{ADDRESS_VAR, NAMESPACE_VAR};
 
 const ATTEMPT: &str = "attempt-";
@@ -38,7 +39,10 @@ const EVIDENCE_BYTES: usize = 64 * 1024;
 pub enum RunError {
     /// The runner returns `Io` if the command or `dir` is empty, or any of these steps fails:
     /// making `dir` absolute, creating `dir`, reading it, creating the attempt directory,
-    /// writing the instruction, creating the output file or starting the process.
+    /// writing the instruction, creating the output file or starting the process; and as
+    /// `PermissionDenied` where a handed mode lacks an owner bit the runner needs, behind the
+    /// check of the command's words and the making of `dir`'s absolute path, ahead of the first
+    /// directory, file and process.
     Io(io::Error),
     /// The process started, and then the runner's look at its end, the start of the limit's
     /// timer, its signal at the limit or its wait failed: the group can run on.
@@ -146,7 +150,8 @@ impl std::error::Error for RunError {}
 /// `output.log` the mode `files`, in the create call and as the caller hands them: the kernel
 /// masks them by the umask, but not under a default ACL of the parent, so a caller hands modes
 /// with no bit it masks, as [`modes`](super::modes) gives a request's. The runner creates in
-/// its directories and reads its files back, so `dirs` keeps owner `rwx` and `files` owner read.
+/// its directories and reads its files back, so `dirs` keeps owner `rwx` and `files` owner read:
+/// a mode that lacks one is refused ahead of the first directory.
 ///
 /// The command starts with the caller's environment but for `TEMPORAL_ADDRESS` and
 /// `TEMPORAL_NAMESPACE`, the caller's connection to the engine, which no command receives.
@@ -198,6 +203,8 @@ pub fn run<S: AsRef<OsStr>>(
         ))
     })?;
     let dir = std::path::absolute(dir).map_err(RunError::Io)?;
+    let checked = usable(&dir, dirs, 0o700).and_then(|()| usable(&dir, files, 0o400));
+    checked.map_err(|e| RunError::Io(io::Error::new(ErrorKind::PermissionDenied, e)))?;
     let made = DirBuilder::new().mode(dirs).recursive(true).create(&dir);
     made.map_err(RunError::Io)?;
     let attempt = create_attempt(&dir, dirs).map_err(RunError::Io)?;

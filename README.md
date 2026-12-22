@@ -306,10 +306,18 @@ The mode of the request file decides who else on the host reads what the runtime
 request, and only while that file holds the accepted request's bytes: a new file takes the
 request file's read and write bits with owner read and no execute bit, and a new directory takes
 its access bits with owner `rwx` and with search where read stands, each less what the creating
-process's umask masks; a file that a command writes keeps the command's mode. Where the request
-file's path names no regular file when an entry is created, or the file there cannot be read or
-holds other bytes than the accepted text, the entry is its owner's alone: 600 or 700, less the
-umask's bits.
+thread's umask masks, or 077 where the thread reports none; a file that a command writes keeps the
+command's mode. Where the request file's path names no regular file when an entry is created, or
+the file there cannot be read or holds other bytes than the accepted text, the entry is its owner's
+alone: 600 or 700, less the umask's bits. An instruction that a laying puts in the place of a lower
+version's takes only the bits that both the mode it would take as a new file and the instruction
+that stood there hold, and the laying worker's group, not the standing one's. A default ACL of the
+parent, under which the kernel applies no umask, can narrow an entry further, and equal bits carry
+neither the request file's group nor its ACL. A mode to be handed that lacks owner `rwx` for a
+directory the worker creates in, or owner read for a file it reads back, as the umask 0200, 0100
+or 0400 of its thread leaves it, fails the operation ahead of that entry, with the path, the mode
+and the mask in the failure, which the engine's history holds; an equal file that stands still
+counts as written.
 
 An update's files are written to survive a killed process. Behind a loss of power the runtime
 holds to the least that `fsync(2)` promises: a file's content is durable once the file was synced,
@@ -541,8 +549,16 @@ reaches `record`, it ends at status 1 with that size and the cap and writes noth
 meets an open task travels, answer or refusal, in that task's message, and the update goes on where
 its own commands and the transfers that task takes leave that room in the pinned stack's 4 MiB a
 message, with one query buffered for an update; `docs/DECISIONS.md` gives the measured sizes. If
-`--out` names this request's result entry, `record` exits with status 1 without writing a
-snapshot; choose a separate output file. Where `--out` ends in the result's name, or in one equal
+`--out` names this request's result entry, or lies at any depth in `assignments/` or `runs/`
+beside that result, the directories the runtime writes there, `record` exits with status 1
+without writing a snapshot; choose a separate output file. Those directories are told as
+`request` tells them: `--out`'s directory resolved, so that neither a link in it nor a `..`
+passes, its last name as given, and the names alone where the directories do not stand yet.
+They are told by their resolved paths and not by the directories' identities, so a second
+spelling of the same directory that resolves to another path, as on a directory that folds case
+or through a second mount of it, is not told, and the paths are read as the record carries the
+request's and as the `record` process resolves them.
+Where `--out` ends in the result's name, or in one equal
 to it without regard to case, and it cannot compare the two, as where a parent of either path is
 no directory or its lookup fails, it ends at status 1 with `<out>: not compared with the result:
 <error>` and writes nothing, but for a result's directory that plainly does not stand yet: its
@@ -596,6 +612,22 @@ owner read, no execute bit and less the umask's bits, while that file holds the 
 text; where no regular file stands at that path, or `record` cannot read it or reads other bytes
 there, it takes 600 less them.
 
+## The next safe action of a checkpoint
+
+    factory-runtime next --from checkpoint
+
+`next` reads a checkpoint directory with no server standing and needs neither
+`TEMPORAL_ADDRESS` nor `TEMPORAL_NAMESPACE`. It checks that the directory is whole, reads the
+record in, and prints the next safe action at `--at`, the present moment by default: the
+answer awaited, the install of the successor's version where the duty's deadline is due, the
+reply where
+the request's deadline is due, or `none` for a closed duty, with the target's revision or that
+none was read, and each item the record keeps open. It refuses a set with a file missing or
+changed with that file named, and a record outside a safe pause with the open item named, a
+closing duty and an action of unknown end that no read behind it settled among them. It
+starts nothing and changes no file. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
+what a checkpoint carries, and each line.
+
 ## What the runtime owns
 
 - Durable execution.
@@ -636,19 +668,21 @@ One command runs the checks and the tests on a local stack, from the top directo
     ./check.sh
 
 It runs the three plain checks, holds the tree's pins to [docs/VERSIONS.md](docs/VERSIONS.md),
-starts the pinned Temporal server on a PostgreSQL cluster of its own, runs every test marked
-`#[ignore]` on them and then, in a step of its own, the one case that stops and starts that
-cluster, and stops and removes what it started. Every listener binds the loopback
-address. What the runtime trusts on its host stands in [docs/TRUST.md](docs/TRUST.md). It ends at
-status 0 where every step passed, and above status 0 with the failed step named. Where a process
-of a step's job stands behind the stop's KILL, it names the job, keeps its scratch and tests'
-directories and ends above 0; a process that has ended, which no signal reaches, counts as
-stopped. With the pins and ahead of the three checks and of every build, it checks the
-toolchain's version, the programs of the last three of the prerequisites below, the PostgreSQL
-major and `btree_gin`, and that its ports are free, so a missing one or a taken port is named
-first. With the word `stack` it runs none of the three plain checks and no test, and serves the
-stack of the example above until a HUP, an INT or a TERM. The three plain checks run alone with
-no stack:
+builds the head's base commit beside the head, starts the pinned Temporal server on a
+PostgreSQL cluster of its own, runs every test marked `#[ignore]` on them, among them the case
+that carries an update across the two builds both ways
+([docs/VERIFICATION.md](docs/VERIFICATION.md)), and then, in a step of its own, the one case
+that stops and starts that cluster, and stops and removes what it started. Every
+listener binds the loopback address. What the runtime trusts on its host stands in
+[docs/TRUST.md](docs/TRUST.md). It ends at status 0 where every step passed, and above status 0
+with the failed step named. Where a process of a step's job stands behind the stop's KILL, it
+names the job, keeps its scratch and tests' directories and ends above 0; a process that has
+ended, which no signal reaches, counts as stopped. With the pins and ahead of the three checks
+and of every build, it checks the toolchain's version, the programs of the last three of the
+prerequisites below, the PostgreSQL major and `btree_gin`, and that its ports are free, so a
+missing one or a taken port is named first. With the word `stack` it runs none of the three
+plain checks, no earlier build and no test, and serves the stack of the example above until a
+HUP, an INT or a TERM. The three plain checks run alone with no stack:
 
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -660,9 +694,10 @@ the commit hook on a scratch repository, so it needs `git`. Enable the commit ho
 
     git config core.hooksPath hooks
 
-Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of the PostgreSQL
-programs, of `strace` and of the server. For these it needs the programs of the last two of the
-prerequisites below and `mkfifo`, and neither PostgreSQL, Temporal nor `strace`.
+Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of `git`, of
+`flock`, of `rustc`, of the PostgreSQL programs, of `strace` and of the server. For these it
+needs the programs of the last two of the prerequisites below, `mkfifo` and `setpriv`
+(util-linux), and neither PostgreSQL, Temporal nor `strace`.
 
 One stack case checks what a loss of power leaves of an update: it records the file system calls
 of one dashboard update under `strace`, builds the states that the least `fsync(2)` promises
@@ -678,11 +713,16 @@ The prerequisites of `./check.sh`:
   trace its children, for the stack case of a loss of power: where it is absent, older or cannot
   trace a child, `./check.sh` fails at its step "the tracer", naming it; where it traces a
   child and refuses the case's filter of calls alone, the case fails.
+- `setpriv` (util-linux), for the two-build runs, which fail ahead of the earlier build on a
+  host with no `flock` or no `setpriv`; and for those runs the earlier commit in the clone: a
+  clone of depth 1 or a tree with no repository passes over them with one line. The stage checks
+  for `git` once more ahead of the build, a second guard behind the prerequisites.
 - The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql17-server` and `postgresql17-contrib`).
-- `git`, for the test that the tree holds no Python and the test of the commit hook.
-- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `sync` (GNU coreutils 8.24 or later, the first
+- `git`, for the test that the tree holds no Python, the test of the commit hook and the
+  two-build runs.
+- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `jq`, `sync` (GNU coreutils 8.24 or later, the first
   release whose `sync FILE` syncs the named file and reports its failure; the example's verifier
   runs it; an older `sync` ignores its operand: a run of a distribution's build of 8.22 on Linux
   arm64 printed `ignoring all arguments`, called `sync(2)`, a sync of every file system, and no
@@ -696,14 +736,26 @@ The prerequisites of `./check.sh`:
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
 runtime and no system service. It reads `TMPDIR` for its scratch directory, a path that, with its
-links resolved, holds the characters `A-Z a-z 0-9 / . _ + -` alone. Two variables move what it
+links resolved, holds the characters `A-Z a-z 0-9 / . _ + -` alone. Three variables move what it
 uses:
 
 - `FACTORY_RUNTIME_PORT_BASE`: the first of its 10 ports on 127.0.0.1, default 17230, from 1024
   to 32758, since the server keeps each membership port in a column of PostgreSQL's `smallint`.
-- `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive and, under `bench/`, of
-  the trees that `./bench.sh --against` lays, a directory of the caller's own outside the tree;
-  default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
+- `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, of the earlier build and,
+  under `bench/`, of the trees that `./bench.sh --against` lays, a directory of the caller's own
+  outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
+  The earlier build takes one directory there,
+  `replay`, beside its lock `replay.lock`; a `replay` that the stage did not make, with no `mark`
+  of the stage's in it, or one that is a link, fails the command and stands as it is, as does a
+  lock, mark or record that is a link or no plain file, or a target, or a directory of cargo's
+  output in it, that is a link. The directory holds about 2.2 GB behind its first build, which
+  took 79 seconds with the dependencies on an arm64 host, and more where commits of other
+  dependencies were built there. A build behind a changed commit rebuilds the package alone (16
+  seconds), and the dependencies where they changed (24 seconds where one dependency's features
+  did); one of the same commit, machine and compiler is kept.
+- `FACTORY_RUNTIME_REPLAY_BASE`: the commit of the earlier build, default HEAD's merge base with
+  `refs/remotes/origin/main` where it is not HEAD, else `HEAD^1`; empty reads as unset. A value
+  that names no commit fails the command.
 
 The platforms: Linux on arm64 or amd64; no run of the checks stands on amd64, as the notes and
 [docs/VERSIONS.md](docs/VERSIONS.md) have it.
@@ -712,7 +764,11 @@ The platforms: Linux on arm64 or amd64; no run of the checks stands on amd64, as
 
 The package's version, `0.1.0`, names the release `v0.1.0`, whose tag a maintainer makes behind
 its landing and whose notes stand in [release/notes/v0.1.0.md](release/notes/v0.1.0.md);
-[docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked. The request and
+[docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked. A release's
+evidence is written as records under `release/evidence/v<version>/`, which `cargo test` holds to
+their table where they stand, and [docs/ADOPTION.md](docs/ADOPTION.md) says which kinds of
+evidence each use rests on, which record stands for each kind, and which steps a factory can
+remove. The request and
 result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
 promises nothing from one release to the next, so a party pins a release. Of the binary's
 commands that contract holds three, `worker`, `request` and `answer`; `transfer`, `record` and
@@ -739,4 +795,8 @@ lays and builds its own again.
 ## Public text
 
 Every text of this repository is public. Commits, issues, logs and release artifacts hold 0
-credentials, internal identifiers, raw traces and run records.
+credentials, internal identifiers, raw traces and run records. A release's record under
+`release/evidence/` is no such run record but a statement written for publication from a run: its
+commit, platform, commands, statuses and counts, and no output as it was printed, no name of a
+host, an account or a session, no path under a home or a temporary directory and no measured
+figure.

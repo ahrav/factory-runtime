@@ -273,7 +273,7 @@ impl Request {
                     format!("expected a name other than {name}, a directory of the runtime"),
                 ));
             }
-            if target.starts_with(&tree) {
+            if self.tree_of(&target) == Some(name) {
                 return Err(refuse(
                     "target",
                     format!("expected a path outside {}", tree.display()),
@@ -371,6 +371,20 @@ impl Request {
         self.result.parent().unwrap_or(Path::new("/"))
     }
 
+    /// The tree beside the result, `ASSIGNMENTS` or `RUNS`, in which the resolved `at` lies.
+    fn tree_of(&self, at: &Path) -> Option<&'static str> {
+        let tree = |name: &&str| at.starts_with(resolved(self.beside()).join(name));
+        [ASSIGNMENTS, RUNS].into_iter().find(tree)
+    }
+
+    /// Whether `out`, its directory made absolute and resolved, its name as given, is in a tree.
+    pub fn in_trees(&self, out: &Path) -> bool {
+        let dir = out.parent().filter(|dir| !dir.as_os_str().is_empty());
+        let dir = std::path::absolute(dir.unwrap_or(Path::new("."))).unwrap_or_default();
+        let at = resolved(&dir).join(out.file_name().unwrap_or_default());
+        self.tree_of(&at).is_some()
+    }
+
     /// `runs/<id>` beside the result file groups attempts by stage.
     pub fn runs(&self) -> PathBuf {
         self.beside().join(RUNS).join(&self.id)
@@ -430,6 +444,25 @@ pub(crate) fn handed(file: Option<fs::File>, text: Option<&str>) -> (u32, u32) {
     let kept = !umask_in(&status).unwrap_or(0o077);
     let dirs = 0o700 | bits & 0o077 | (bits & 0o044) >> 2;
     (bits & 0o666 & kept, dirs & kept)
+}
+
+/// Refuses `mode`, of a new entry at `path` that the calling thread creates, where it lacks a bit
+/// of `owner`: `rwx` of a directory the runtime creates in, read of a file it reads back. It
+/// judges the mode handed, and names the mask that [`modes`] took, the umask or the fallback.
+pub(crate) fn usable(path: &Path, mode: u32, owner: u32) -> Result<(), FormatError> {
+    if mode & owner == owner {
+        return Ok(());
+    }
+    let status = fs::read("/proc/thread-self/status").unwrap_or_default();
+    let mask = umask_in(&status).map_or("the fallback mask 0077".into(), |umask| {
+        format!("the creating thread's umask {umask:04o}")
+    });
+    let problem = format!(
+        "refused ahead of its creation: the mode {mode:04o} lacks the owner bits {:04o} under {mask}",
+        owner & !mode
+    );
+    let denied = io::Error::new(io::ErrorKind::PermissionDenied, problem);
+    Err(FormatError::io(path, denied))
 }
 
 /// The umask that the text of a task's `/proc` status states, read as bytes, since the task's

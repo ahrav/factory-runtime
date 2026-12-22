@@ -1,5 +1,5 @@
 //! The binary `factory-runtime`: the worker, the request, the answer, the transfer and the record
-//! of one dashboard update.
+//! of one dashboard update, and the reader of a checkpoint.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -7,11 +7,14 @@ use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
+use factory_runtime::checkpoint;
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
-use factory_runtime::update::{modes, FormatError, Holders, Outcome, Request, Stage, UpdateResult};
+use factory_runtime::update::{
+    modes, parse_rfc3339, FormatError, Holders, Outcome, Request, Stage, UpdateResult, MOMENT_FORM,
+};
 use factory_runtime::workflow::{
     self, Activities, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT, HEARTBEAT_INTERVAL,
     TASK_QUEUE,
@@ -49,6 +52,7 @@ const USAGE: &str = "usage:
   factory-runtime answer --request <id> --as <name> [--authority <n>]
   factory-runtime transfer --request <id> --to <name> --expect <n>
   factory-runtime record --request <id> --out <file>
+  factory-runtime next --from <dir> [--at <time>]
   factory-runtime --help
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
 server holds the namespace already, since no command creates one. The two options of worker
@@ -66,7 +70,9 @@ install fenced. Behind its connection, SIGTERM, SIGINT or SIGHUP drains the work
 it each keeps its inherited disposition: the worker polls for no new task, though a standing poll
 can hand it one, waits for the commands
 it runs and ends at status 0. The worker reads the holders file once, at its start, and resolves
-from it the address of a request that names no owner and successor.
+from it the address of a request that names no owner and successor. A mode handed to a create
+call short of an owner bit the worker needs, by the umask its thread reports, fails the operation
+ahead of the entry.
 request: waits for the update's reply and prints its outcome with the result's path. Beside
 the result, the files of a failed application or verification stand under runs/<id>/, and any
 instruction that a failed assignment laid under assignments/.
@@ -74,10 +80,11 @@ answer: prints that the server took the answer; the result's answered_by names w
 counted.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
 update refused it, and at 3 with no connection or no outcome in 15 seconds.
-record: writes the update's record as a worker returns it, and waits up to 15 seconds for one.";
+record: writes the update's record as a worker returns it, and waits up to 15 seconds for one.
+next: reads the checkpoint directory --from names with no server and prints the next safe
+action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.";
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let Some(args) = std::env::args_os()
         .skip(1)
         .map(|arg| arg.into_string().ok())
@@ -86,11 +93,31 @@ async fn main() -> ExitCode {
         return refuse_usage("an argument is not UTF-8 text");
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // `next` reads a directory alone, so it is dispatched ahead of the runtime's start: no
+    // setting of the runtime bears on it, and its usage error keeps status 2.
+    let ran = match args.as_slice() {
+        ["next", "--from", dir] => next(Path::new(dir), None),
+        ["next", "--from", dir, "--at", at] => next(Path::new(dir), Some(at)),
+        ["next", ..] => return refuse_usage(&usage_fault(&args)),
+        _ => serve(&args),
+    };
+    match ran {
+        Ok(code) => code,
+        Err(message) => {
+            say(io::stderr(), &format!("factory-runtime: {message}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Runs every command but `next` on the runtime, with the call for help and the usage's refusal.
+#[tokio::main]
+async fn serve(args: &[&str]) -> Result<ExitCode, String> {
     let version = |n: &str| n.parse::<u64>().ok();
-    let ran = match (args.as_slice(), args.last().and_then(|n| version(n))) {
+    match (args, args.last().and_then(|n| version(n))) {
         (["--help" | "-h" | "help"], _) => {
             say(io::stdout(), USAGE);
-            return ExitCode::SUCCESS;
+            Ok(ExitCode::SUCCESS)
         }
         (
             ["worker", "--apply", apply, "--verify", verify]
@@ -116,14 +143,7 @@ async fn main() -> ExitCode {
             transfer(id, name, n).await
         }
         (["record", "--request", id, "--out", out], _) => record(id, Path::new(out)).await,
-        (other, _) => return refuse_usage(&usage_fault(other)),
-    };
-    match ran {
-        Ok(code) => code,
-        Err(message) => {
-            say(io::stderr(), &format!("factory-runtime: {message}"));
-            ExitCode::FAILURE
-        }
+        (other, _) => Ok(refuse_usage(&usage_fault(other))),
     }
 }
 
@@ -151,8 +171,9 @@ fn usage_fault(args: &[&str]) -> String {
         ["answer", ..] => "answer takes --request <id> --as <name> [--authority <n>]".to_owned(),
         ["transfer", ..] => "transfer takes --request <id> --to <name> --expect <n>".to_owned(),
         ["record", ..] => "record takes --request <id> --out <file>".to_owned(),
+        ["next", ..] => "next takes --from <dir> [--at <time>]".to_owned(),
         [other, ..] => format!(
-            "`{}` is none of the commands worker, request, answer, transfer and record",
+            "`{}` is none of the commands worker, request, answer, transfer, record and next",
             other.escape_debug()
         ),
     }
@@ -601,6 +622,7 @@ fn refusal(e: WorkflowUpdateError) -> Result<String, WorkflowUpdateError> {
 /// handler's refusal where the query failed, is printed as it stands.
 /// Where the record carries no request that reads, or `Request::is_result` tells `out` as that
 /// request's result, which the reply lays once, it ends at status 1 ahead of any staging.
+/// So it does where `Request::in_trees` places `out` in the runtime's trees beside that result.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let name = out.file_name().ok_or("the --out path names no file")?;
     let (_, client) = connect().await?;
@@ -624,6 +646,13 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
         return Err(format!(
             "{}: --out names the result of request {id}; no record was written; \
              choose a separate output file",
+            out.display()
+        ));
+    }
+    if request.in_trees(out) {
+        return Err(format!(
+            "{}: --out lies in a directory the runtime writes beside the result of request \
+             {id}; no record was written; choose a separate output file",
             out.display()
         ));
     }
@@ -713,6 +742,23 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
         let _ = fs::remove_file(&staged);
     }
     written
+}
+
+/// Prints the next safe action of the checkpoint at `dir` at the moment `at`, the present moment
+/// where none is given, read behind the check of the set. It reads the directory alone: it calls
+/// no connection, starts nothing and changes no file.
+fn next(dir: &Path, at: Option<&str>) -> Result<ExitCode, String> {
+    let parsed = |text: &str| {
+        parse_rfc3339(text).ok_or_else(|| {
+            format!("--at: expected a time of the form {MOMENT_FORM}, found {text:?}")
+        })
+    };
+    let at = at.map(parsed).transpose()?;
+    print!(
+        "{}",
+        checkpoint::next(dir, || at.unwrap_or_else(SystemTime::now))?
+    );
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Gives the staged `file` the access bits of `kept`, the file it replaces, and its group where

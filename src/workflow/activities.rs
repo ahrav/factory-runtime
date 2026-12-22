@@ -263,6 +263,7 @@ fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), Fo
     let path = request.instruction(name);
     let owner = path.parent().unwrap_or(Path::new("/"));
     let (_, dirs) = request.modes();
+    fs::metadata(owner).map_or_else(|_| crate::update::usable(owner, dirs, 0o700), |_| Ok(()))?;
     let made = DirBuilder::new().mode(dirs).recursive(true).create(owner);
     made.map_err(|e| FormatError::io(owner, e))?;
     let assignments = owner.parent().unwrap_or(owner);
@@ -283,6 +284,7 @@ fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatEr
     let beside = request.beside();
     let stood = deepest_standing(beside);
     let (_, dirs) = request.modes();
+    fs::metadata(beside).map_or_else(|_| crate::update::usable(beside, dirs, 0o700), |_| Ok(()))?;
     let made = DirBuilder::new().mode(dirs).recursive(true).create(beside);
     made.map_err(|e| FormatError::io(beside, e))?;
     if let Some(above) = beside.parent().filter(|_| stood != beside) {
@@ -573,8 +575,8 @@ fn stage_directory(request: &Request, stage: &str) -> Result<PathBuf, ActivityEr
 /// file and its directory are synced before `Ok(())`. The layings of one name take turns under a
 /// lock of its directory, so a late laying of a lower version that read a lower one cannot
 /// rename its file over a later version's. The directory of `path` must stand. The file this
-/// call creates, at `path` or in the place of a lower version's, is created at the mode that
-/// `mode` gives once the laying holds its turn.
+/// call creates is created at the mode that `mode` gives once the laying holds its turn, and in
+/// the place of a lower version's at the bits that both it and that file hold.
 fn lay(
     path: &Path,
     own: &dyn Fn(u64) -> String,
@@ -1138,6 +1140,250 @@ mod tests {
             assert!(matches!(refused, FormatError::Stands { .. }), "{refused:?}");
             assert_eq!(standing, kept);
         }
+    }
+
+    /// The output of this test binary run again for the case `name` alone, in a child at
+    /// `umask`, with `dir` in the variable `FACTORY_RUNTIME_CHILD`: a case that sets a umask sets
+    /// it there, never in the process the other cases share.
+    fn in_child(name: &str, umask: &str, dir: &Path) -> std::process::Output {
+        std::process::Command::new("sh")
+            .args(["-c", &format!(r#"umask {umask} && exec "$@""#), "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("workflow::activities::tests::{name}")])
+            .env("FACTORY_RUNTIME_CHILD", dir)
+            .output()
+            .unwrap()
+    }
+
+    /// Whether `child`, a run of [`in_child`], passed and ran one case: a name that matches no
+    /// case runs none and passes.
+    fn ran_once(child: &std::process::Output) -> bool {
+        let report = String::from_utf8_lossy(&child.stdout);
+        child.status.success() && report.contains("test result: ok. 1 passed")
+    }
+
+    /// A laying that replaces a lower version's instruction gives the new one the bits that
+    /// both the standing instruction and the handed mode hold, at umask 022 in a child, each row
+    /// by hand (issue #124, decision 6): 600 under 644 is 600, which fails where the handed mode
+    /// alone counts; 644 under 600 is 600, which rejects a repair that carries the standing
+    /// file's mode over; and the crossed 640 under 604 is 600, which rejects the smaller of the
+    /// two numbers, 604. A fourth row, 444 under 640, is 440: it keeps the group read bit that
+    /// both hold and asks no owner write, which rejects a replacement that keeps owner bits alone.
+    /// Each row holds the higher version's bytes at the path as well, so a
+    /// standing file left as it was is no replacement.
+    #[test]
+    fn a_replaced_instruction_takes_the_bits_the_standing_one_and_the_handed_mode_both_hold() {
+        use std::os::unix::fs::PermissionsExt;
+        let rows = [
+            (0o600, 0o644, 0o600),
+            (0o644, 0o600, 0o600),
+            (0o640, 0o604, 0o600),
+            (0o444, 0o640, 0o440),
+        ];
+        if let Some(dir) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
+            let request = request_in(Path::new(&dir), "result.json");
+            let own = |version| assignment_instruction(&request, "ada", version);
+            let path = request.instruction("ada");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let found: Vec<String> = rows
+                .iter()
+                .map(|&(standing, handed, _)| {
+                    fs::write(&path, own(1)).unwrap();
+                    fs::set_permissions(&path, fs::Permissions::from_mode(standing)).unwrap();
+                    super::lay(&path, &own, 2, &|| handed).unwrap();
+                    let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+                    let laid = fs::read_to_string(&path).unwrap() == own(2);
+                    fs::remove_file(&path).unwrap();
+                    format!("{standing:o} under {handed:o}: {mode:o}, version 2: {laid}")
+                })
+                .collect();
+            fs::write(Path::new(&dir).join("found"), found.join("\n")).unwrap();
+            return;
+        }
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-replaced-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let name =
+            "a_replaced_instruction_takes_the_bits_the_standing_one_and_the_handed_mode_both_hold";
+        let child = in_child(name, "022", &dir);
+        let found = fs::read_to_string(dir.join("found"));
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(ran_once(&child), "{child:?}");
+        let expected = rows.map(|(standing, handed, mode)| {
+            format!("{standing:o} under {handed:o}: {mode:o}, version 2: true")
+        });
+        assert_eq!(found.unwrap(), expected.join("\n"));
+    }
+
+    /// Under umasks 0200, 0100 and 0400, each in a child, the reply, the laying and a stage each
+    /// refuse the directory mode that the request at 600 gives, 500, 600 and 300, ahead of their
+    /// first directory: the diagnostic names the directory, the mode, the owner bit it lacks and
+    /// the thread's umask, each written by hand, and `x`, the first directory that is missing,
+    /// does not stand (issue #124, decision 8). Beside it, where the directories stand, the
+    /// laying and the reply create their files at the file mode, 400 and 600 by hand, with no
+    /// refusal for the directory mode they leave unused; at 0400 that file mode, 200, lacks owner
+    /// read and each is refused at its file's path. Rejects a refusal behind the first creation,
+    /// which leaves `x` for the retry, as the bare `PermissionDenied` of a recursive creation
+    /// does; a check of the owner write bit alone, which passes 0100 and 0400; and a directory
+    /// check that also runs where the directories stand.
+    #[test]
+    fn a_directory_mode_short_of_an_owner_bit_is_refused_ahead_of_the_first_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(root) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
+            let root = Path::new(&root);
+            let [missing, standing] = ["missing", "standing"].map(|side| {
+                let request = request_in(&root.join(side), "x/y/result.json");
+                fs::set_permissions(
+                    root.join(side).join("request.json"),
+                    fs::Permissions::from_mode(0o600),
+                )
+                .unwrap();
+                request
+            });
+            let result = UpdateResult::of("update-7", Some("ada".into()), Ok("/e.md".into()));
+            let command = ["sh", "-c", "echo evidence >\"$1\""].map(String::from);
+            let (text, limit) = ("# Stage\n", ACTIVITY_TIMEOUT);
+            let stage = run_stage(&command, &missing, APPLY, None, text, limit, identity);
+            let mut found = vec![
+                write_result(&missing, &result).map_err(|e| e.to_string()),
+                lay_instruction(&missing, "ada", 1).map_err(|e| e.to_string()),
+                stage.map(drop).map_err(|e| match e {
+                    ActivityError::Application(failure) => failure.source_error().to_string(),
+                    other => format!("{other:?}"),
+                }),
+            ]
+            .into_iter()
+            .map(|end| end.err().unwrap_or_else(|| "no refusal".into()))
+            .collect::<Vec<_>>();
+            found.push(format!("x stands: {}", root.join("missing/x").exists()));
+            let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+            let laid = lay_instruction(&standing, "ada", 1).map(|()| {
+                let path = standing.instruction("ada");
+                let own = fs::read(&path).unwrap()
+                    == assignment_instruction(&standing, "ada", 1).as_bytes();
+                format!("laid at {:o}, its own: {own}", mode(&path))
+            });
+            let replied = write_result(&standing, &result)
+                .map(|()| format!("replied at {:o}", mode(standing.result())));
+            found.extend([laid, replied].map(|end| end.unwrap_or_else(|e| e.to_string())));
+            fs::write(root.join("found"), found.join("\n")).unwrap();
+            // Its owner reads it: umask 0400 leaves a new file at 266.
+            fs::set_permissions(root.join("found"), fs::Permissions::from_mode(0o600)).unwrap();
+            return;
+        }
+        let name = "a_directory_mode_short_of_an_owner_bit_is_refused_ahead_of_the_first_directory";
+        let rows = [
+            ("0200", 0o500, 0o200),
+            ("0100", 0o600, 0o100),
+            ("0400", 0o300, 0o400),
+        ];
+        for (umask, dirs, lacks) in rows {
+            let base = std::path::absolute(std::env::temp_dir()).unwrap();
+            let root = base.join(format!(
+                "factory-runtime-owner-bits-{}-{umask}",
+                std::process::id()
+            ));
+            // The root is this case's own, made here; the request files stand ahead of the
+            // child, which at umask 0400 could not read a file it made.
+            fs::create_dir(&root).unwrap();
+            for side in ["missing", "standing"] {
+                fs::create_dir(root.join(side)).unwrap();
+                fs::write(root.join(side).join("request.json"), "").unwrap();
+            }
+            fs::create_dir_all(root.join("standing/x/y/assignments/ada")).unwrap();
+            let child = in_child(name, umask, &root);
+            let found = fs::read_to_string(root.join("found"));
+            fs::remove_dir_all(&root).unwrap();
+            assert!(ran_once(&child), "{umask}: {child:?}");
+            let refused = |place: &str, mode: u32, lacks: u32| {
+                format!(
+                    "{}: refused ahead of its creation: the mode {mode:04o} lacks the owner bits \
+                     {lacks:04o} under the creating thread's umask {umask}",
+                    root.join(place).display()
+                )
+            };
+            let file = 0o600 & !u32::from_str_radix(umask, 8).unwrap();
+            let standing = if file & 0o400 == 0 {
+                [
+                    refused("standing/x/y/assignments/ada/update-7.md", file, 0o400),
+                    refused("standing/x/y/result.json", file, 0o400),
+                ]
+            } else {
+                [
+                    format!("laid at {file:o}, its own: true"),
+                    format!("replied at {file:o}"),
+                ]
+            };
+            let expected = [
+                refused("missing/x/y", dirs, lacks),
+                refused("missing/x/y/assignments/ada", dirs, lacks),
+                format!(
+                    "the run failed: {}",
+                    refused("missing/x/y/runs/update-7/apply", dirs, lacks)
+                ),
+                "x stands: false".into(),
+            ]
+            .into_iter()
+            .chain(standing)
+            .collect::<Vec<_>>();
+            assert_eq!(found.unwrap(), expected.join("\n"), "{umask}");
+        }
+    }
+
+    /// Under umask 0400, in a child, with the result's directories standing and usable, a reply
+    /// refuses the file mode 200 that the request at 600 gives ahead of its staging file: the
+    /// diagnostic names the result's path, the mode, the owner read bit it lacks and the umask,
+    /// written by hand, and no result and no staging entry stands; where an equal result that
+    /// its owner reads stands already, the same reply settles it (issue #124, decision 8).
+    /// Rejects a reply that publishes a result its owner cannot read, and a refusal of a file-only
+    /// operation for its unused directory mode, 300, or of a settlement that creates nothing.
+    #[test]
+    fn a_file_mode_short_of_owner_read_is_refused_ahead_of_its_staging_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let result = UpdateResult::of("update-7", Some("ada".into()), Ok("/e.md".into()));
+        if let Some(dir) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
+            let dir = Path::new(&dir);
+            let fresh = request_in(&dir.join("fresh"), "x/y/result.json");
+            let equal = request_in(&dir.join("equal"), "x/y/result.json");
+            let ends = [&fresh, &equal].map(|request| {
+                let end = write_result(request, &result)
+                    .map_or_else(|e| e.to_string(), |()| "written".into());
+                let beside = request.result().parent().unwrap();
+                let left = fs::read_dir(beside).unwrap().count();
+                format!("{end}; entries: {left}")
+            });
+            fs::write(dir.join("found"), ends.join("\n")).unwrap();
+            // Its owner reads it: umask 0400 leaves a new file at 266.
+            fs::set_permissions(dir.join("found"), fs::Permissions::from_mode(0o600)).unwrap();
+            return;
+        }
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-owner-read-{}", std::process::id()));
+        // The root is this case's own, made here, and no tree that stood at its name.
+        fs::create_dir(&dir).unwrap();
+        for side in ["fresh", "equal"] {
+            fs::create_dir_all(dir.join(side).join("x/y")).unwrap();
+            let file = dir.join(side).join("request.json");
+            fs::write(&file, "").unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        result.write(&dir.join("equal/x/y/result.json")).unwrap();
+        let name = "a_file_mode_short_of_owner_read_is_refused_ahead_of_its_staging_file";
+        let child = in_child(name, "0400", &dir);
+        let found = fs::read_to_string(dir.join("found"));
+        let path = dir.join("fresh/x/y/result.json");
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(ran_once(&child), "{child:?}");
+        let refused = format!(
+            "{}: refused ahead of its creation: the mode 0200 lacks the owner bits 0400 \
+             under the creating thread's umask 0400",
+            path.display()
+        );
+        let expected = [
+            format!("{refused}; entries: 0"),
+            "written; entries: 1".into(),
+        ];
+        assert_eq!(found.unwrap(), expected.join("\n"));
     }
 
     /// The layings of one name take turns: while another holds the lock of the instruction's
