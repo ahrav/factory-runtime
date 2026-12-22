@@ -35,6 +35,15 @@ isolation from other processes of the same user. An operator who wants a command
 starts the worker with its required connection settings plus only the variables its commands
 need. What a command prints stays in the attempt's directory.
 
+The clock of the host that serves the engine is slewed and never stepped while an update is open.
+A request's and a duty's deadlines count by the engine's time, read at a workflow task, so a step
+of that clock moves them, and it moves the heartbeat's timeout of an install, an application or a
+read: a forward step of a few seconds can end an attempt whose command heartbeats each second. A
+step of it moves neither an attempt's latest start, which the worker counts on its monotonic
+clock from the time the engine allowed the attempt, its deadline less its start as the engine
+stamped both, nor the worker's stop of a command at its 60 seconds, a timer of the worker that
+started the command. The operator sees to that clock as the caller sees to the directories.
+
 Inside that boundary the runtime keeps its own names apart from the caller's, refuses a request
 that is spelled wrongly, compares paths as they resolve, and writes each file so that its own
 crash, retry, second process or second request leaves no half state and loses no data of the
