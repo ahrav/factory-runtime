@@ -143,9 +143,9 @@ fn a_move_is_refused_at_the_count_at_the_door_alone() {
     let refused = room(&record).expect_err("the count is reached");
     assert_eq!(
         refused,
-        "no further move: under this request a duty has 55 moves, two applications or reads \
-         counted as one, which keep room for the reply inside the bounds of the engine, 52428800 \
-         bytes and 51200 events of history and 2000 updates, and the record opened 55 installs, \
+        "no further move: under this request a history holds 55 moves with room for the reply, two \
+         applications or reads counted as one, inside the bounds of the engine, 52428800 bytes \
+         and 51200 events, and the record opened 55 installs, \
          0 applications and 0 reads; the duty stays at version 56, the deadline of the duty alone \
          still moves it, to the successor, and what remains is the answer of kai or the deadline \
          of the request"
@@ -205,7 +205,8 @@ fn a_holder_that_answers_ahead_of_each_move_spends_the_count_in_half_the_moves()
     record = moved(record);
     assert_eq!(record.opened_actions(), [28, 27, 27]);
     let refused = room(&record).expect_err("the inputs are spent");
-    let words = "a duty has 55 moves, two applications or reads counted as one,";
+    let words = "a history holds 55 moves with room for the reply, two applications or reads \
+                 counted as one,";
     assert!(refused.contains(words), "{refused}");
     let opened = "the record opened 28 installs, 27 applications and 27 reads;";
     assert!(refused.contains(opened), "{refused}");
@@ -224,4 +225,32 @@ fn the_bound_of_updates_counts_the_installs_alone() {
     assert_eq!(record.opened_actions(), [1_999, 1, 1]);
     assert_eq!(room(&record), Ok(()));
     assert!(room(&moved(record)).is_err());
+}
+
+/// The refusal names the limit that refused it. The request encodes to under 8,146 bytes, where
+/// the events hold 2,510 moves and the updates 2,000: a holder that answered ahead of each of
+/// 1,255 moves has 1,255 installs, applications and reads, twice 1,255 and 2,510 more, the 5,020
+/// inputs of 2,510 moves, and its refusal says 2,510; a duty of 2,000 installs with none of the
+/// others is refused by the updates and its refusal says 2,000. Rejects a line that gives the
+/// lesser of the two whichever refused, whose figure the opened counts do not reach.
+#[test]
+fn the_refusal_names_the_limit_that_refused_it() {
+    let accepted = || Record::accept(request(&text("x")), at(0));
+    let mut answering = accepted();
+    for _ in 0..1_255 {
+        assert_eq!(room(&answering), Ok(()));
+        answering = returned(returned(moved(answered(answering))));
+    }
+    assert_eq!(answering.opened_actions(), [1_255, 1_255, 1_255]);
+    let refused = room(&answering).expect_err("the events are spent");
+    assert!(refused.contains("a history holds 2510 moves"), "{refused}");
+    assert!(!refused.contains("2000"), "{refused}");
+    let mut moving = accepted();
+    for _ in 0..2_000 {
+        moving = moved(moving);
+    }
+    let refused = room(&moving).expect_err("the updates are spent");
+    let words = "no further move: a duty has 2000 moves, the updates that the engine takes of it, \
+                 and the record opened 2000 installs, 0 applications and 0 reads;";
+    assert!(refused.starts_with(words), "{refused}");
 }

@@ -615,11 +615,12 @@ update is then taken when a worker returns, unless the server lost it, and the s
 again or `record` settles it. The engine's bounds limit how often one duty moves. Each step's
 input carries the request's text, and the engine ends an update, with no reply, whose history
 passes 52,428,800 bytes or 51,200 events, so `transfer` refuses a move that would leave the
-update no room for its reply: at status 1, with the count of moves the request's size leaves,
-what the record opened, the version the duty stays at, what still moves it and what remains. The
-count is some 1,380 moves under a text that the history carries in 16 KiB, 119 at 192 KiB, and 55
-under a text of quotes at the reader's bound, whose carried form is twice its bytes; a move is
-refused where twice the installs that the record opened, each further try among them, plus its
+update no room for its reply: at status 1, with the limit that refused it, the count of
+moves the request's size leaves or the 2,000 updates below, what the record opened, the version
+the duty stays at, what still moves it and what remains. That count is some 1,380 moves
+under a text that the history carries in 16 KiB, 119 at 192 KiB, and 55 under a text of quotes at
+the reader's bound, whose carried form is twice its bytes; a move is refused where twice the
+installs that the record opened, each further try among them, plus its
 applications and its reads reach twice that count, so a holder that answers ahead of each move
 leaves about half as many. The duty's deadline still hands such a duty to the successor, and the
 holder's answer completes it. Under a small request the count is the server's bound of 2,000
