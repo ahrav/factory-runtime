@@ -79,4 +79,45 @@ mod tests {
         let line = "factory-runtime: /r/a'b\\c/é: no\\nfactory-runtime: \\u{1b}[2J\n";
         assert_eq!(physical(text), line);
     }
+
+    /// Tells this test binary, run again as a child, to say its lines.
+    const SAYS: &str = "FACTORY_RUNTIME_TEST_SAYS_LINES";
+
+    /// At a stream that takes no byte a line past the 256 that wait is lost, and saying it waits
+    /// for nothing: a child whose standard error is a full pipe with no reader says 300 lines and
+    /// ends at its status 3, inside the case's own wait of 30 seconds. Rejects a line that waits
+    /// for room among the waiting ones, on the thread of the activity whose report it holds back.
+    #[test]
+    fn a_line_past_the_waiting_ones_is_lost_and_waits_for_nothing() {
+        if std::env::var_os(SAYS).is_some() {
+            open().expect("the thread of the lines");
+            (0..300).for_each(|n| say(&format!("line {n}")));
+            std::process::exit(3);
+        }
+        let (reader, mut writer) = io::pipe().expect("a pipe");
+        let stderr = writer.try_clone().expect("a copy of its end");
+        let size = rustix::pipe::fcntl_getpipe_size(&reader).expect("the pipe's size");
+        writer.write_all(&vec![0; size]).expect("fill the pipe");
+        let name = "lines::tests::a_line_past_the_waiting_ones_is_lost_and_waits_for_nothing";
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env(SAYS, "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(stderr)
+            .spawn()
+            .expect("run this test again as a child");
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        let ended = loop {
+            match child.try_wait().expect("look at the child") {
+                None if std::time::Instant::now() < until => {
+                    thread::sleep(Duration::from_millis(50))
+                }
+                ended => break ended,
+            }
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(ended.and_then(|status| status.code()), Some(3));
+        drop(reader);
+    }
 }

@@ -1143,6 +1143,98 @@ async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
     );
 }
 
+/// A worker whose applier's program does not stand (issue #156): each application ends with no
+/// command started, in a directory of its own whose log holds the runner's line and, behind it,
+/// the program and the reason, and the worker says each in one line by that directory's number;
+/// each read behind it finds the change absent, and the update fails at its application. The
+/// lines are written by hand. Rejects a worker that says nothing of an attempt that its own code
+/// ended outside the command's run, as one whose program cannot start.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_applier_that_cannot_start_is_told_by_its_attempts_directory() {
+    let id = "absent-applier";
+    let mut case = Case::without_worker(Some(&request(id, 20, 60)), None).await;
+    let program = case.path("no-applier");
+    let program = program.to_str().expect("a UTF-8 path");
+    let args = ["worker", "--apply", program, "--verify", "sh verify.sh"];
+    case.worker = Some(case.start("worker", &args));
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = request.wait(until).await;
+
+    assert_eq!(status.code(), Some(1), "request ended with {status}");
+    let outcome = case.result(id).outcome;
+    assert_eq!(outcome, Outcome::Failed(Stage::Application));
+    let runs = case.path(&format!("runs/{id}"));
+    let worker = case.worker.as_ref().expect("the case's worker").child.id();
+    let cause = "No such file or directory (os error 2)";
+    let lines = [1, 2, 3].map(|n| {
+        let log = runs.join(format!("apply/attempt-{n}/output.log"));
+        let printed = fs::read_to_string(log).expect("read the attempt's log");
+        let runner = format!(
+            "the runner: the worker's process {worker}, in the working directory {}\n\
+             the runner did not start {program}: {cause}\n",
+            case.dir.path().display()
+        );
+        assert_eq!(printed, runner);
+        format!(
+            "factory-runtime: request {id}: apply failed at attempt {n}: the process cannot \
+             start: {cause}\n\
+             factory-runtime: request {id}: verify failed at attempt {n}: the process ended with \
+             exit status: 1; its output stands in {}\n",
+            runs.join(format!("verify/attempt-{n}/output.log"))
+                .display()
+        )
+    });
+    let serves = serves(&case).replace("`sh apply.sh`", &format!("`{program}`"));
+    assert_eq!(case.worker_log(7, until).await, serves + &lines.concat());
+}
+
+/// An application whose request the worker's reader refuses, here since the directory that the
+/// request's `result` names through `..` went behind the laying, ends with no directory of its
+/// own: the worker says it in one line with no number, which names the directory to make, and
+/// once the case has made it again the update completes with the change once (issue #156).
+/// Rejects a worker that says nothing of an action it refused ahead of its attempt's directory.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_application_whose_request_is_refused_is_told_and_completes_once_repaired() {
+    let id = "gone-directory";
+    let text = request(id, 20, 60).replace("\"result.json\"", "\"sub/../result.json\"");
+    let mut case = Case::without_worker(Some(&text), None).await;
+    let sub = case.path("sub");
+    fs::create_dir(&sub).expect("make the directory");
+    case.start_worker();
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    fs::remove_dir(&sub).expect("remove the directory");
+    assert!(case.answer(id, "ada", until).await.success());
+    let lines = case.worker_log(2, until).await;
+    fs::create_dir(&sub).expect("make the directory again");
+    let status = request.wait(until).await;
+
+    let refused = format!(
+        "factory-runtime: request {id}: apply failed: field `result`: expected {}/.. to be a \
+         directory that stands: No such file or directory (os error 2); the attempt left no \
+         directory",
+        sub.display()
+    );
+    let behind = lines.strip_prefix(&serves(&case));
+    assert_eq!(
+        behind.and_then(|lines| lines.lines().next()),
+        Some(&*refused)
+    );
+    assert_eq!(status.code(), Some(0), "request ended with {status}");
+    assert_eq!(case.result(id).outcome, Outcome::Completed);
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+}
+
 /// Case 4, neither the owner nor the successor answers: the update fails at its assignment,
 /// with its result written no earlier than the request's deadline and earlier than the duty's
 /// deadline added to it. Rejects a handoff that sets the request's deadline again.

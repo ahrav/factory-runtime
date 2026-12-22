@@ -1508,6 +1508,63 @@ mod tests {
         assert_eq!(stands, Some(2));
     }
 
+    /// Tells this test binary, run again as a child, the stage's directory of a making under a
+    /// limit of 0 processes.
+    const NO_PROCESS: &str = "FACTORY_RUNTIME_TEST_NO_PROCESS";
+
+    /// A making whose start the kernel refuses for want of a resource leaves no directory, so the
+    /// number stays that of the earlier making whose directory stands, 2 here by hand. A child
+    /// makes it, since the limit is the process's: with the soft limit of the user's processes at
+    /// 0 the kernel refuses the command's start. Rejects a runner that keeps the number of the
+    /// directory it removed, by which the worker's line names an attempt whose files are gone. A
+    /// limit that binds nothing, as that of processes for root, is passed over.
+    #[test]
+    fn a_start_that_the_kernel_refuses_leaves_the_number_that_stood() {
+        use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+        if let Some(stage) = std::env::var_os(NO_PROCESS) {
+            let maximum = getrlimit(Resource::Nproc).maximum;
+            let none = Some(0);
+            let lowered = Rlimit {
+                current: none,
+                maximum,
+            };
+            setrlimit(Resource::Nproc, lowered).expect("lower the soft limit");
+            let (mut stands, limit) = (Some(2), ACTIVITY_TIMEOUT);
+            let command = ["sh", "-c", "printf '# Ran\\n' >\"$2\"", "stage"];
+            let made = run_numbered(
+                &command,
+                "",
+                Path::new(&stage),
+                limit,
+                (0o600, 0o700),
+                &mut stands,
+            );
+            std::process::exit(match (made, stands) {
+                (Err(RunError::Unavailable(_)), Some(2)) => 3,
+                (Err(RunError::Unavailable(_)), _) => 4,
+                (Ok(_), _) => 5,
+                _ => 6,
+            });
+        }
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-refused-{}", std::process::id()));
+        let name = "workflow::activities::tests::\
+                    a_start_that_the_kernel_refuses_leaves_the_number_that_stood";
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env(NO_PROCESS, dir.join("stage"))
+            .output()
+            .expect("run this test again as a child");
+        let left = dir.join("stage/attempt-1").exists();
+        let _ = fs::remove_dir_all(&dir);
+        if child.status.code() == Some(5) {
+            eprintln!("a start passes under a limit of 0 processes here: passed over");
+            return;
+        }
+        assert_eq!(child.status.code(), Some(3), "{child:?}");
+        assert!(!left, "the refused making's directory stands");
+    }
+
     /// A stage whose deadline has passed where its work begins, as one at the case's start has,
     /// starts no command and makes no directory of its runs, and its failure says so; one whose
     /// deadline lies ahead runs its command once (issue 130). The deadlines are made on the

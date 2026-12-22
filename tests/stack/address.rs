@@ -312,6 +312,14 @@ async fn an_address_the_file_lacks_fails_the_assignment_at_once() {
         events.iter().any(tried_no_more),
         "the resolution that found no holder was left to be tried again"
     );
+    // The worker says that resolution in one line, as the write it is and tried no more (issue
+    // #156), by hand from the address that the case's request names. Rejects a failed resolution
+    // that the worker does not say, or says as a laying's.
+    let resolved = format!(
+        "factory-runtime: request {id}: resolve failed at attempt 1, tried no more: the worker's \
+         holders file names no holder of scope reports and responsibility monthly-board\n"
+    );
+    assert_eq!(case.worker_log(2, until).await, serves(&case) + &resolved);
 }
 
 #[tokio::test]
