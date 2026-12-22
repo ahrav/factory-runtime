@@ -345,7 +345,10 @@ name, is tried until its holder's deadline and no further. A reply's system erro
 not cure keeps the update open until it is ended from outside. While a result waits for its
 disk the duty is outside a safe pause. Read in the engine's source and not run: an update that
 an earlier build started with an owner's or a successor's name of over 200 bytes does not replay
-on this build, whose reader refuses it. The record's timers are relative: the server counts
+on this build, whose reader refuses it. An update that v0.1.0 moved by a transfer over an open
+application or an open verification, its install ended, does not replay on this build either:
+[docs/UPGRADING.md](docs/UPGRADING.md) gives its signs and the way back. The record's timers are
+relative: the server counts
 each from the completion of the
 task that starts it, as it counts an activity's timeout, so a timer carries the same lag as an
 attempt's bound above, and a task that completes late can put the duty's wake behind the
