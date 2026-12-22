@@ -119,7 +119,9 @@ From the present build to the next one:
    stays open past its deadline until the error is cured or the update is ended from outside, and
    the move waits for it.
 
-3. Each worker of the present build is stopped by SIGTERM, with the wait the README states
+3. Ahead of this stop the factory takes each read-out of a closed duty that it needs under the
+   present build, by `record`, or by `export` where that build has it, which v0.1.0 has not.
+   Each worker of the present build is stopped by SIGTERM, with the wait the README states
    ahead of a kill, and ends at status 0 behind the scripts it runs, and the factory keeps each
    worker it stopped from starting again and starts no further worker of the present build
    until the move back. The factory then reads at its engine, by its own
@@ -137,8 +139,9 @@ From the present build to the next one:
 
        factory-runtime worker --apply "sh apply.sh" --verify "sh verify.sh"
 
-   The factory's own `request`, `answer`, `transfer` and `record` move to the next build with
-   them, and so does each reader of its result files: those files carry `version` 0, which
+   The factory's own `request`, `answer`, `transfer`, `record` and `export` move to the next
+   build with them, and so do each other client that step 1 held back and each reader of the
+   factory's result files: those files carry `version` 0, which
    promises nothing from one release to the next (README, "Releases"), so a client of one build
    can refuse a result that a worker of the other writes.
 
