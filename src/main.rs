@@ -605,18 +605,9 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
             let standing = ask_standing(&client, id, TRANSFER_TIMEOUT).await;
             unmoved(&target.namespace, &standing)
         }
-        Ok(Err(e)) => match refusal(e) {
-            Ok(reason) => reason,
-            Err(WorkflowUpdateError::Rpc(status)) => {
-                return unknown(unanswered(&target.address, &status))
-            }
-            Err(e) => {
-                let e = e.to_string();
-                return unknown(format!(
-                    "the transfer has no outcome: {}; {AGAIN}",
-                    e.escape_debug()
-                ));
-            }
+        Ok(Err(e)) => match failed_transfer(&target.address, e) {
+            (3, why) => return unknown(why),
+            (_, reason) => reason,
         },
         Err(_) => {
             return unknown(format!(
@@ -673,6 +664,20 @@ fn unmoved(namespace: &str, standing: &Standing) -> String {
             "the namespace {namespace} holds no open update of this id that took the transfer: it \
              has not started there, or it has ended"
         ),
+    }
+}
+
+/// `failed_transfer` returns a status and reason: 1 where [`refusal`] gives a reason, and 3 for
+/// a call with no outcome.
+fn failed_transfer(address: &str, e: WorkflowUpdateError) -> (u8, String) {
+    match refusal(e) {
+        Ok(reason) => (1, reason),
+        Err(WorkflowUpdateError::Rpc(status)) => (3, unanswered(address, &status)),
+        Err(e) => {
+            let e = e.to_string();
+            let why = format!("the transfer has no outcome: {}; {AGAIN}", e.escape_debug());
+            (3, why)
+        }
     }
 }
 
@@ -1246,6 +1251,39 @@ mod tests {
                       outcome once it answers";
         let gone = tonic::Status::new(Code::Unavailable, "");
         assert_eq!(unanswered(address, &gone), silent);
+    }
+
+    #[test]
+    fn a_failed_precondition_ends_a_transfer_at_1_at_the_bound_and_at_3_otherwise() {
+        let address = "127.0.0.1:7233";
+        let blocked = |message| {
+            let status = tonic::Status::new(Code::FailedPrecondition, message);
+            failed_transfer(address, WorkflowUpdateError::Rpc(status))
+        };
+        let bound = "the server refused the transfer ahead of the record (The limit on the total \
+                     number of distinct updates in this workflow has been reached (2000).), as it \
+                     refuses each update of one duty behind its bound of updates, 2000 by its \
+                     default; the duty stands as the record shows it, and its holder's answer and \
+                     its deadlines still move it";
+        let told = blocked(
+            "The limit on the total number of distinct updates in this workflow has been reached \
+             (2000).",
+        );
+        assert_eq!(told, (1, bound.to_owned()));
+        let paused =
+            "the transfer has no outcome: the server at 127.0.0.1:7233 answered: Workflow \
+                      is paused. Cannot update the workflow.; the same command again returns its \
+                      outcome, and record shows the version only where it was taken";
+        let told = blocked("Workflow is paused. Cannot update the workflow.");
+        assert_eq!(told, (3, paused.to_owned()));
+        let failing = "the transfer has no outcome: the server at 127.0.0.1:7233 answered: Unable \
+                       to perform workflow execution update due to Workflow Task in failed \
+                       state.; the same command again returns its outcome, and record shows the \
+                       version only where it was taken";
+        let told = blocked(
+            "Unable to perform workflow execution update due to Workflow Task in failed state.",
+        );
+        assert_eq!(told, (3, failing.to_owned()));
     }
 
     /// A describe reply of an update with the server's number `status` and the close time
