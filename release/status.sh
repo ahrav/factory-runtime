@@ -50,6 +50,12 @@ case $ref in refs/*) standing "$ref" ;; esac &&
     printf '%s\n' "status.sh: no commit stands at $ref in this directory's repository" >&2
     exit 2
 }
+# A shallow clone's history ends at the commits that were fetched, and the commit at its end would
+# read as the landing of each file that an earlier one changed.
+if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
+    echo "status.sh: this clone is shallow, and the check reads a full one: git fetch --unshallow" >&2
+    exit 2
+fi
 
 STATUS=release/status.tsv
 NAMES='version	commit	subject	state	issues'

@@ -113,6 +113,9 @@ byte with the `platform` of the row of each kind asked for;
 with no kind it is compared with nothing. The check reads the repository that git names for the
 reader's directory, as the reader's git is configured, and takes no replacement object. A full ref
 name, one that begins with `refs/`, is read exactly, and a short one by git's rules.
+In a shallow clone, whose history ends at the commits that were fetched, no check runs, since the
+commit at that end would read as each file's landing: the check ends at status 2, and
+`git fetch --unshallow` makes the clone full.
 The check prints, each instant as the committer's date
 in UTC with the committer:
 
