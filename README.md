@@ -542,7 +542,8 @@ the file there cannot be read or holds other bytes than the accepted text, the e
 alone: 600 or 700, less the umask's bits. So is each entry of a request whose path passes a link
 of a process's own, `/proc/self`, `/proc/thread-self` or any link below them, as `/dev/fd`,
 `/dev/stdin`, `/dev/stdout` and `/dev/stderr` do: in the process that creates the entry such a
-link can name another file than the submitter's, and a wider one, so it lends no bits. An
+link can name another file than the submitter's, and a wider one, so it lends no bits. A path with a
+link that cannot be read, or whose file system cannot be told, lends none either. An
 instruction that a laying puts in the place of a lower
 version's takes only the bits that both the mode it would take as a new file and the instruction
 that stood there hold, and the group that the file system gives it at its creation, a set-group-id
@@ -891,9 +892,10 @@ to it without regard to case, and it cannot compare the two, as where a parent o
 no directory or its lookup fails, or, for a name that differs by case alone, where the file system
 does not tell whether the directory folds case, it ends at status 1 with `<out>: not compared with
 the result: <error>` and writes nothing, but for a result's directory that plainly does not stand
-yet: its first component that does not resolve is no entry at all, with no `..` behind it. So on a
-file system that does not support that question `record` writes at no name that differs from the
-result's by case alone, whether or not its directories fold case.
+yet: its first component that does not resolve is no entry at all, with no `..` behind it. A clear
+case-folding attribute tells that a directory does not fold case on ext4, F2FS, tmpfs and Btrfs
+alone. So on any other file system, XFS among them, `record` writes at no name in the result's
+directory that differs from the result's by case alone, whether or not that directory folds case.
 The entry is told by its directory, as the `record`
 process reads the result's path, and by its name: the same bytes; in a directory set to fold
 case, the result's name lowercased alike; or a name at which a result that stands is found, no

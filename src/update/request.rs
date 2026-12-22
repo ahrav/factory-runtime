@@ -3,6 +3,7 @@
 use super::format::{check_id, holds_string, refuse, Fields, FormatError};
 use super::holders::Holding;
 use super::result::{holds_result, names_a_file, STAGING};
+use rustix::fs::{FsWord, PROC_SUPER_MAGIC};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -481,13 +482,25 @@ pub fn modes(request: &Path, text: Option<&str>) -> (u32, u32) {
 /// Whether `path`, an absolute path that resolves, passes a link that a proc file system holds,
 /// itself or through another link's target: `/proc/self`, `/proc/thread-self` and each link below
 /// a process's directory there, and so `/dev/fd`, `/dev/stdin`, `/dev/stdout` and `/dev/stderr`.
-/// Such a link can name another file in each process.
+/// A procfs link can resolve to a different file in each process.
 fn of_a_process(path: &Path) -> bool {
-    use rustix::fs::{statfs, PROC_SUPER_MAGIC};
-    let in_proc = |dir: &Path| statfs(dir).is_ok_and(|at| at.f_type == PROC_SUPER_MAGIC);
-    path.ancestors().any(|link| {
+    passes_proc(path, &|dir| Ok(rustix::fs::statfs(dir)?.f_type))
+}
+
+/// `passes_proc` also returns `true` if `read_link` fails with an error other than `EINVAL`, or if
+/// `type_of` or `canonicalize` fails on a link's parent. The walk resolves a relative target
+/// against the link's canonical parent.
+fn passes_proc(path: &Path, type_of: &dyn Fn(&Path) -> io::Result<FsWord>) -> bool {
+    // `components` drops a trailing separator, behind which the kernel would follow the last link.
+    path.components().as_path().ancestors().any(|link| {
         let dir = link.parent().unwrap_or(link);
-        fs::read_link(link).is_ok_and(|to| in_proc(dir) || of_a_process(&dir.join(to)))
+        let to = match fs::read_link(link) {
+            Err(e) => return e.kind() != io::ErrorKind::InvalidInput,
+            Ok(to) => to,
+        };
+        let plain = type_of(dir).is_ok_and(|held_by| held_by != PROC_SUPER_MAGIC);
+        let through = |dir: PathBuf| passes_proc(&dir.join(to), type_of);
+        !plain || dir.canonicalize().map_or(true, through)
     })
 }
 
@@ -556,17 +569,28 @@ fn absent(dir: &Path) -> bool {
     false
 }
 
-/// Whether directory `dir` folds case: its attribute `FS_CASEFOLD_FL` (`0x4000_0000` in the
-/// kernel's `linux/fs.h`, unnamed in `rustix`) by `FS_IOC_GETFLAGS`. A file system that does not
-/// support the call can still fold case, so that answer is an error as any other failure is.
+/// `folds` returns `Err` if opening `dir`, `FS_IOC_GETFLAGS`, or `fstatfs` fails, or if
+/// [`folding`] returns `None`.
 fn folds(dir: &Path) -> io::Result<bool> {
-    let flags = rustix::fs::ioctl_getflags(fs::File::open(dir)?);
-    let flags = flags.map_err(|e| {
+    let open = fs::File::open(dir)?;
+    let told = rustix::fs::ioctl_getflags(&open).and_then(|flags| {
+        let told = folding(flags.bits(), rustix::fs::fstatfs(&open)?.f_type);
+        told.ok_or(rustix::io::Errno::OPNOTSUPP)
+    });
+    told.map_err(|e| {
         let e = io::Error::from(e);
         let problem = format!("whether {} folds case is not told: {e}", dir.display());
         io::Error::new(e.kind(), problem)
-    })?;
-    Ok(flags.bits() & 0x4000_0000 != 0)
+    })
+}
+
+/// The kernel's `linux/fs.h` defines the directory case-folding flag `FS_CASEFOLD_FL` as
+/// `0x4000_0000`. `folding` treats a clear flag as conclusive on ext4, F2FS, tmpfs and Btrfs, by
+/// their type numbers in `linux/magic.h`. `None` signals that the directory's rule is unknown.
+fn folding(flags: u32, held_by: FsWord) -> Option<bool> {
+    let folds = flags & 0x4000_0000 != 0;
+    let told = folds || matches!(held_by, 0xef53 | 0xf2f5_2010 | 0x0102_1994 | 0x9123_683e);
+    told.then_some(folds)
 }
 
 /// The refusal of a text above [`MAX_TEXT_BYTES`], by the field `text`, with the size `found`.
@@ -630,7 +654,10 @@ fn resolved(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{folds, handed, modes, umask, umask_in, usable, Request, RequestFile};
+    use super::{
+        folding, folds, handed, modes, of_a_process, passes_proc, umask, umask_in, usable, Request,
+        RequestFile,
+    };
     use crate::update::child;
     use std::fs;
     use std::io::{Error, ErrorKind};
@@ -678,6 +705,19 @@ mod tests {
         let unsupported = folds(Path::new("/proc")).unwrap_err().to_string();
         let named = "whether /proc folds case is not told: ";
         assert!(unsupported.starts_with(named), "{unsupported}");
+        // A clear case-folding bit means case folding is off for ext4, F2FS, tmpfs, and Btrfs; it
+        // leaves the status unknown for XFS and NTFS3.
+        for (held_by, clear) in [
+            (0xef53, Some(false)),
+            (0xf2f5_2010, Some(false)),
+            (0x0102_1994, Some(false)),
+            (0x9123_683e, Some(false)),
+            (0x5846_5342, None),
+            (0x7366_746e, None),
+        ] {
+            let told = [0, 0x4000_0000].map(|flags| folding(flags, held_by));
+            assert_eq!(told, [clear, Some(true)], "{held_by:#x}");
+        }
     }
 
     /// A request at 644 that is reached through a link of a process's own gives 600 and 700, by
@@ -700,6 +740,15 @@ mod tests {
         let [own, plain] = ["own", "plain"].map(|link| dir.join(link));
         symlink("/proc/self/fd/0", &own).unwrap();
         symlink("stdin", &plain).unwrap();
+        symlink("/proc/self/cwd", dir.join("cwd")).unwrap();
+        symlink("cwd/", dir.join("slashed")).unwrap();
+        symlink("cwd/.", dir.join("dotted")).unwrap();
+        let numbered = format!("/proc/{}/cwd/", std::process::id());
+        symlink(numbered, dir.join("numbered")).unwrap();
+        fs::create_dir(dir.join("sub")).unwrap();
+        symlink("sub/../", dir.join("back")).unwrap();
+        // The kernel follows at most 40 links in one path.
+        let chain = dir.join("back/".repeat(30)).join("stdin");
         for (path, given) in [
             (Path::new("/dev/stdin"), (0o600, 0o700)),
             (Path::new("/dev/fd/0"), (0o600, 0o700)),
@@ -707,12 +756,23 @@ mod tests {
             (Path::new("/proc/thread-self/fd/0"), (0o600, 0o700)),
             (Path::new("/proc/self/cwd/stdin"), (0o600, 0o700)),
             (&own, (0o600, 0o700)),
+            (&dir.join("slashed/stdin"), (0o600, 0o700)),
+            (&dir.join("dotted/stdin"), (0o600, 0o700)),
+            (&dir.join("numbered/stdin"), (0o600, 0o700)),
             (&request, (0o644, 0o755)),
             (&plain, (0o644, 0o755)),
+            (&chain, (0o644, 0o755)),
         ] {
             assert_eq!(fs::read_to_string(path).unwrap(), "{}\n", "{path:?}");
             assert_eq!(modes(path, Some("{}\n")), given, "{path:?}");
         }
+        // On a host that refuses `statfs`, `passes_proc` returns `true` through the plain link and
+        // `false` for the direct path to `stdin`.
+        let refused = |_: &Path| Err(Error::from(ErrorKind::PermissionDenied));
+        let dir = dir.canonicalize().unwrap();
+        assert!(passes_proc(&dir.join("plain"), &refused));
+        assert!(!passes_proc(&dir.join("stdin"), &refused));
+        assert!(of_a_process(&dir.join("gone")), "a failed `read_link`");
     }
 
     /// The mask is the calling thread's own: in a process at umask 022 a request at 644 gives 644
