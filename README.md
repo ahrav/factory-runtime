@@ -48,10 +48,12 @@ stop at the first one that fails and stop the worker and `request` on exit, an i
 them:
 
     set -e
+    id=dashboard-update-1
     cargo build
     export PATH="$PWD/target/debug:$PATH"
     demo=$(mktemp -d)
     cp -R examples/dashboard-update/. "$demo"
+    sed "s/dashboard-update-1/$id/" examples/dashboard-update/request.json > "$demo/request.json"
     cd "$demo"
     mkdir dashboard
     printf '# Dashboard\n' > dashboard/dashboard.md
@@ -60,8 +62,8 @@ them:
     factory-runtime request request.json & request=$!
     trap 'kill $worker $request 2>/dev/null || true' EXIT
     trap 'exit 1' HUP INT TERM
-    until [ -f assignments/ada/dashboard-update-1.md ]; do kill -0 $worker; kill -0 $request; sleep 1; done
-    factory-runtime answer --request dashboard-update-1 --as ada
+    until [ -f "assignments/ada/$id.md" ]; do kill -0 $worker; kill -0 $request; sleep 1; done
+    factory-runtime answer --request "$id" --as ada
     while kill -0 $request 2>/dev/null; do kill -0 $worker; sleep 1; done
     wait $request
 
@@ -208,8 +210,9 @@ refuses it once a later version is installed. Where the request's deadline takes
 open install, application or verification, the attempt's script runs on until it ends or reaches
 its 60 seconds: where no application started, the reply names `assignment` at once, and behind
 an application the update closes, as above, ahead of its reply. A rerun of the example in the same
-namespace takes a new id in `request.json`, in the instruction's path that the script waits for
-and in the `answer` command. A rerun meets
+namespace takes a new id in the script's line `id=`, which the script writes into its own copy
+of the request and names in the instruction's path it waits for and in the `answer` command; the
+tree's example stays as shipped. A rerun meets
 three refusals: the server refuses an id that the namespace has seen, for as long as the
 namespace keeps the closed update, and `request` refuses a result that stands at the request's
 `result` path and an id whose `runs/<id>` its lookup finds beside the result; a lookup that fails
@@ -661,8 +664,10 @@ Each case runs in namespaces of its own, and the cases run side by side.
 
 One more case runs the script above as its text stands, but for the line that names the server
 and the namespace: its first run completes the example, a second run of the same id ends at
-status 1 where `request` ends first, a run whose worker the case ends behind the assignment ends
-above status 0, a run that the case sends a TERM behind the assignment ends at status 1, and a
+status 1 where `request` ends first, a rerun in the same namespace under another id in the
+script's line `id=` completes and leaves the tree's example as shipped, a run whose worker the
+case ends behind the assignment ends above status 0, a run that the case sends a TERM behind the
+assignment ends at status 1, and a
 run whose worker ends ahead of the assignment ends above status 0; behind each run the worker
 and `request` have ended. One case more runs alone behind them, since it stops the stack's
 database once a made applier has started and starts it again 18 seconds later, a working value,

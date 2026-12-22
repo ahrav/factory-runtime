@@ -1857,16 +1857,19 @@ async fn run_readme_script(
 
 /// The README's example script, run as its text stands but for its line that names the server
 /// and the namespace. Its first run completes the example at status 0. A second run of the same
-/// id ends at status 1, where `request` ends first, a run in another namespace whose worker
+/// id ends at status 1, where `request` ends first, a rerun in the first run's namespace under
+/// another id in the script's one line `id=` completes and leaves the tree's example as shipped,
+/// a run in another namespace whose worker
 /// the case ends behind the assignment ends above status 0, a run in a third that the case
 /// sends a TERM behind the assignment ends at status 1, and a run in a fourth whose
 /// worker ends at its start, ahead of the assignment, ends above status 0. Rejects a script
 /// whose waits ask
 /// for the worker and for `request` by one `kill -0`, which succeeds while one of them lives,
 /// one that waits behind the answer for `request` alone, one whose first wait asks for
-/// `request` alone, each of which fails a run at its [`SCRIPT_END`], and one with no trap of
-/// the signals, which a TERM ends by the signal. The
-/// first run is bounded by the shipped request's deadline.
+/// `request` alone, each of which fails a run at its [`SCRIPT_END`], one with no trap of
+/// the signals, which a TERM ends by the signal, and one whose rerun takes its new id in a
+/// tracked file of the tree or in more than the one line. The
+/// first run and the rerun are bounded by the shipped request's deadline.
 ///
 /// The repository's top is a stand-in: the shipped example, the built binary at `target/debug`,
 /// and a `cargo` on the `PATH` that builds nothing, since the binary under test is built. In
@@ -1916,6 +1919,23 @@ async fn the_readmes_script_completes_and_ends_where_either_of_its_processes_end
 
     let (second, _) = run(&scripts[0], "tmp-2", SCRIPT_END, Once::Nothing).await;
     assert_eq!(second.code(), Some(1), "the second run of the id");
+
+    // The rerun the README names: another id in the script's one line, in the same namespace.
+    let text = fs::read_to_string(&scripts[0]).expect("read the first script");
+    let line = "\nid=dashboard-update-1\n";
+    assert_eq!(text.matches(line).count(), 1, "the script's lines `id=`");
+    let another = text.replace(line, "\nid=dashboard-update-2\n");
+    let rerun = dir.write("readme-script-rerun.sh", &another);
+    let (again, demo) = run(&rerun, "tmp-rerun", deadline, Once::Nothing).await;
+    assert_eq!(again.code(), Some(0), "the rerun under another id");
+    let result = UpdateResult::read(&demo.join("result.json")).expect("the rerun's result");
+    assert_eq!(result.id, "dashboard-update-2");
+    assert_eq!(result.outcome, Outcome::Completed);
+    for name in ["request.json", "apply.sh", "verify.sh"] {
+        let shipped = fs::read(example(name)).expect("the shipped example");
+        let stands = fs::read(root.join("examples/dashboard-update").join(name)).expect("its copy");
+        assert_eq!(stands, shipped, "the rerun changed the tree's {name}");
+    }
 
     let (third, _) = run(&scripts[1], "tmp-3", SCRIPT_END, Once::EndTheWorker).await;
     let above_0 = third.code().is_some_and(|code| code > 0);
