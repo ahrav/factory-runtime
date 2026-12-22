@@ -27,7 +27,10 @@ file the runtime lays and no line it prints holds the queue's name.
 
 Both commands ask the server for the namespace ahead of their own call. Where
 it holds none of that name they end at 1 with a line that names the variable
-and not the namespace, and nothing was sent. `allocate` says `no outcome in
+and not the namespace, and nothing was sent. Where that question fails
+otherwise, each names the failure and makes no further call, which could read
+a namespace the server does not hold as version 0: `allocate` ends at 3 and
+`allocation` at 1. `allocate` says `no outcome in
 15s` where the 15 seconds were spent, and otherwise that the change has no
 outcome with its cause: the failed connection's, the failed call's by the
 description of the server's code, or that the engine gave no read-out that

@@ -104,8 +104,9 @@ async fn within<T>(until: Instant, call: impl std::future::Future<Output = T>) -
 
 /// The address of a relay to the stack's server that takes one connection and hands on what the
 /// client sends, and of the server's frames those of the connection and of its first call alone, so
-/// the client connects and no later call of it is answered.
-fn first_answer_alone() -> std::net::SocketAddr {
+/// the client connects and no later call of it is answered; where `refuses`, the second one, the
+/// question for the namespace, is answered by the status CANCELLED.
+fn first_answer_alone(refuses: bool) -> std::net::SocketAddr {
     use std::io::{copy, Read, Write};
     let server = factory_runtime::connection::Target::from_env().expect("the server's variables");
     let relay = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
@@ -122,7 +123,12 @@ fn first_answer_alone() -> std::net::SocketAddr {
             let mut frame = head.to_vec();
             let body = u32::from_be_bytes([0, head[0], head[1], head[2]]);
             let _ = (&mut server).take(body.into()).read_to_end(&mut frame);
-            if head[5..] <= [0, 0, 0, 1][..] && client.write_all(&frame).is_err() {
+            // The headers that end the call's stream become `:status: 200` and `grpc-status: 1`.
+            let ends = refuses && head[3..] == [1, 5, 0, 0, 0, 3];
+            if ends {
+                frame = [b"\0\0\x10", &head[3..], b"\x88\0\x0bgrpc-status\x011"].concat();
+            }
+            if (ends || head[5..] <= [0, 0, 0, 1][..]) && client.write_all(&frame).is_err() {
                 return;
             }
         }
@@ -365,13 +371,15 @@ async fn of_two_changes_that_expect_version_0_one_stands_and_the_other_is_refuse
 /// beside it, `allocate` at a listener that takes the connection and answers nothing ends at 3
 /// with the line of no outcome inside 20 seconds, its 15 and 5 for the process's own start and
 /// end, and so does `allocation`, at 1 with the line of no worker, behind a relay that hands on the
-/// server's answer to the connection's first call and none to the question for the namespace.
+/// server's answer to the connection's first call and none to the question for the namespace. Where
+/// that question is refused, `allocate` ends at 3 and `allocation` at 1 with that cause, and the
+/// history holds no change of that `allocate`.
 /// A second change, which expects version 1, then waits beside the first, both ahead of the
 /// first task, as the history shows; the worker, started last, judges both in that one task, and
 /// the read-out equals the text written by hand of the second one's limits at version 2, both
 /// versions taken at that task's time. Rejects an `allocation` whose read has no bound, one that
 /// writes where no read-out came, a question for the namespace outside `allocation`'s 15 seconds,
-/// which then ends at 45, a connection that stands outside `allocate`'s 15 seconds, which
+/// which then ends at 45, a failed question passed over, a connection outside `allocate`'s 15, which
 /// the client's own deadline of 30 seconds then bounds, a task that applies the first of its
 /// changes alone, and one that applies them in another order than the history's, under which the
 /// second finds version 0.
@@ -409,12 +417,20 @@ async fn an_allocation_that_no_worker_answers_writes_no_read_out() {
     };
     let change = ["allocate", "--file", "first.json", "--expect", "0"];
     let unheard = at(address, &change);
-    let unconfirmed = at(first_answer_alone(), &["allocation", "--out", "out.json"]);
+    let read = ["allocation", "--out", "out.json"];
+    let unconfirmed = at(first_answer_alone(false), &read);
+    let [sent, asked] = [&change[..], &read].map(|args| at(first_answer_alone(true), args));
     let started = Instant::now();
     let read = case.allocation("allocation", until).await;
     assert_eq!(read, (1, NO_WORKER.into()));
     assert!(!case.path("out.json").exists());
-    for (process, code, line) in [(unheard, 3, NO_OUTCOME), (unconfirmed, 1, NO_WORKER)] {
+    let why = "the question for the namespace failed: The operation was cancelled";
+    let settles = "; the same command again or allocation settles it\n";
+    let unsent = format!("factory-runtime: the change has no outcome: {why}{settles}");
+    let unread = format!("factory-runtime: {why}\n");
+    let silent = [(unheard, 3, NO_OUTCOME), (unconfirmed, 1, NO_WORKER)];
+    let refused = [(sent, 3, &*unsent), (asked, 1, &*unread)];
+    for (process, code, line) in silent.into_iter().chain(refused) {
         let ended = process.wait_with_output().expect("wait for the command");
         let printed = [&ended.stdout, &ended.stderr].map(|text| String::from_utf8_lossy(text));
         assert_eq!(

@@ -1005,7 +1005,8 @@ duty. `allocate` ends:
   - `the change has no outcome: <cause>; the same command again or allocation settles it`, where
     it ended ahead of them: no connection came, with the connection's own cause, the address and
     that the commands need a server at the address `TEMPORAL_ADDRESS` names; the call that sent
-    the change failed; or the engine gave no read-out that shows its end, as for a read it
+    the change failed, or ahead of it the question for the namespace, and then nothing was sent; or
+    the engine gave no read-out that shows its end, as for a read it
     refused as busy beside another that waits for the same task, or as not ready, as while the
     allocation's task keeps failing, or for a paused allocation;
 - at 1, with `expected version <n>, the allocation stands at version <v>`, otherwise, also at
@@ -1027,7 +1028,7 @@ less the umask's bits. `--out` names a file of the caller's own: the command rea
 request, so a caller names no path that a request's result or the runtime's directories use.
 Where no allocation stands, where it has ended, where the engine gives no read-out, where no
 worker answers within 15 seconds, where no connection comes and where the server holds no
-namespace of that name, it ends at status 1 with one line of its
+namespace of that name or the question for it fails, it ends at status 1 with one line of its
 own and writes nothing, so it ends above 0 ahead of the first change. The read-out is one JSON
 object of `version` 0; a field that holds nothing is left out, and a moment is RFC 3339 in UTC to
 the millisecond, the time of the task that took it:

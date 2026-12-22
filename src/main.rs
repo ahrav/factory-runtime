@@ -1727,7 +1727,9 @@ async fn allocate(file: &Path, expect: u64) -> Result<ExitCode, String> {
             Err(e @ Connect(..)) => return Ok::<_, String>(Err(e.to_string())),
             connected => connected.map_err(|e| e.to_string())?,
         };
-        refuse_unheld(&target, &client).await?;
+        if let Err(why) = refuse_unheld(&target, &client).await? {
+            return Ok(Err(why));
+        }
         if let Err(why) = workflow::send_change(&client, &change).await {
             return Ok(Err(format!("the call that sent it failed: {why}")));
         }
@@ -1804,7 +1806,7 @@ async fn allocation(out: &Path) -> Result<ExitCode, String> {
     let target = Target::from_env().map_err(|e| e.to_string())?;
     let client = target.connect().await.map_err(|e| e.to_string())?;
     let read = async {
-        refuse_unheld(&target, &client).await?;
+        refuse_unheld(&target, &client).await??;
         Ok::<_, String>(workflow::read_allocation(&client).await)
     };
     let read = tokio::time::timeout(ALLOCATION_TIMEOUT, read).await;
@@ -2002,11 +2004,15 @@ async fn hold_namespace(target: &Target, client: &Client) -> Result<(), String> 
 }
 
 /// Asks as [`hold_namespace`] does, and refuses a namespace the server does not hold with a line
-/// that names no namespace; any other failure of the question is left to the command's own call.
-async fn refuse_unheld(target: &Target, client: &Client) -> Result<(), String> {
+/// that names no namespace. Another failure of the question is the inner error, by its code alone,
+/// and the command makes no further call: one that found nothing would read as no allocation.
+async fn refuse_unheld(target: &Target, client: &Client) -> Result<Result<(), String>, String> {
     match ask_namespace(target, client).await {
         Err(status) if status.code() == Code::NotFound => Err(NO_NAMESPACE.to_owned()),
-        _ => Ok(()),
+        asked => Ok(asked.map_err(|status| {
+            let why = status.code().description();
+            format!("the question for the namespace failed: {why}")
+        })),
     }
 }
 
