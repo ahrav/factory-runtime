@@ -2224,6 +2224,33 @@ mod tests {
         );
     }
 
+    /// A take that reads another request's id ends as held by that id ahead of any sync: the
+    /// recorder fails the first sync, the laying's, the application's and the reply's takes each
+    /// end at once with the holder named, and no sync was called. Rejects a take that makes and
+    /// syncs its directories first, under which a directory's fault wins over the conflict that
+    /// the take has read, and the activity is tried again (issue 147, C1).
+    #[test]
+    fn a_take_that_reads_another_requests_id_ends_as_held_ahead_of_any_sync() {
+        let dir = hold_dir("held-first");
+        let request = request_in(&dir, "result.json");
+        fs::create_dir(dir.join("holds")).unwrap();
+        fs::write(request.hold(), "update-9\n").unwrap();
+        let takes: [&dyn Fn() -> Result<(), ActivityError>; 3] = [
+            &|| assigned(&request, "ada", 1),
+            &|| take_path(&request),
+            &|| replied(&request, &completed()),
+        ];
+        let ends = takes.map(|take| {
+            recorder::start(Some(0), None);
+            let end = take().expect_err("another's hold");
+            let syncs = recorder::take().len();
+            let named = format!("{end:?}").contains("request update-9 holds the result's path");
+            (named, handed(end), syncs)
+        });
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(ends, [(true, false, 0); 3]);
+    }
+
     /// A laying under another's hold, and one that finds an entry at the result's path behind
     /// its take, end at once and lay nothing, and the second leaves no hold that it took. Rejects
     /// a laying with no take, one with no look at the result's path, under which a request whose
