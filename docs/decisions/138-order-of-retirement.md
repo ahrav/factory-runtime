@@ -8,13 +8,15 @@ independent duties then move into room, or no lead where that one is marked. Whe
 still judged on the last asked lead of all, and one span brings one retirement for spare.
 
 The rule's ruling states beside `spare` a second reading, `spare_stands`: spare holds at the task,
-and, on the same inputs, it still holds for the leads that remain behind the ruling's retirements.
+and it still holds for the leads that remain behind the ruling's retirements, with each duty of
+its transfers counted at the target.
 The record keeps a moment of spare only where it does. In the place of the sentence on the spare
 moment of the entry "The allocation's record carries the leads and the moves, and evaluates the
 rule once a task", which begins "The spare moment follows the rule's ruling of spare at the task",
-this holds: no moment stands behind a task where spare does not hold, or holds no more for the
-leads that remain behind its retirements; behind an ask or a retirement where it does, the moment
-is the task's own; and else it is the one that stood. The record gains no field.
+this holds: no moment stands behind a task where spare does not hold, or holds no more behind the
+ruling's transfers for the leads that remain; behind an ask or a retirement where it does, the
+moment is the task's own; and else it is the one that stood, or the task's own where none stood.
+The record gains no field.
 
 **Reason:** points 30 to 32 of the comments of issue #73. While the last asked lead alone could
 leave for spare, one duty that may not move there kept every lead asked before it on the record,

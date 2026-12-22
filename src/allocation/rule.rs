@@ -93,8 +93,9 @@ pub struct Ruling {
     pub retirements: Vec<u64>,
     /// Whether spare holds at this task.
     pub spare: bool,
-    /// Whether spare holds at this task and still holds, on the same inputs, for the leads that
-    /// remain behind `retirements`: only then does a moment of spare stand behind the task.
+    /// Whether spare holds at this task and still holds for the leads that remain behind
+    /// `retirements`, with each duty of `transfers` counted at its target: only then does a moment
+    /// of spare stand behind the task.
     pub spare_stands: bool,
     /// The asked leads that are leaving, by number.
     pub leaving: Vec<u64>,
@@ -220,8 +221,11 @@ pub fn rule(
     marked.retain(|n| above(n));
     let mut leaving = marked.clone();
 
-    // D5's spare for the leads `order`, in joining order.
-    let spare_for = |order: &[&Lead]| {
+    // D5's spare for the leads `order`, in joining order, with the duties of `sent` counted at
+    // their targets.
+    let spare_for = |order: &[&Lead], sent: &[Move]| {
+        let sent = |test: &dyn Fn(&Move) -> bool| sent.iter().filter(|m| test(m)).count() as u64;
+        let load = |name: &str| load(name) + sent(&|m| m.to == name) - sent(&|m| m.from == name);
         let Some(last) = order.iter().rposition(|l| l.number().is_some()) else {
             return false;
         };
@@ -239,7 +243,7 @@ pub fn rule(
         ahead.iter().filter_map(|l| l.name()).all(within)
             && order[last].name().map_or(0, load) <= fit
     };
-    let spare = spare_for(&order);
+    let spare = spare_for(&order, &[]);
     // A moment that the span takes past what a moment holds is one no task reaches.
     let lasted = spare
         && kept.spare_since.map_or(limit.spare_seconds == 0, |since| {
@@ -311,11 +315,11 @@ pub fn rule(
     let mut remain = order.clone();
     remain.retain(|l| l.number().is_none_or(|n| !retirements.contains(&n)));
     Ruling {
+        spare_stands: spare && spare_for(&remain, &transfers),
         transfers,
         ask: short.div_ceil(h).min(budget),
         retirements,
         spare,
-        spare_stands: spare && spare_for(&remain),
         leaving: leaving.iter().copied().collect(),
         waiting: Some(unplaced),
         bound: Some(bound),

@@ -1409,6 +1409,48 @@ fn a_retirement_starts_the_span_again_only_where_spare_holds_for_the_leads_that_
     assert_eq!(leads(&record::task(ahead, vec![], at(130))), gone);
 }
 
+/// Group 4, D5's moment behind a retirement whose ruling also moves a duty (`held_at_most` 1, a span
+/// of 60 seconds). `ada` and leads 1 to 4 hold one duty each. One task, at 10 seconds, reads lead
+/// 1's and lead 4's duties closed and `leads_at_most` lowered to 2, which marks leads 2 to 4: lead 4
+/// retires, and `x-2` moves off lead 2 into the one free place, at lead 1. Lead 3's duty, which may
+/// not move, then fits nowhere, so no moment stands. The next task, at 70, reads `x-2` closed: spare
+/// starts there and lead 1, which no bound marks, serves on. Rejects a moment kept on room that the
+/// ruling's own transfer takes, which retires lead 1 at 70.
+#[test]
+fn a_retirement_beside_a_transfer_starts_no_span_on_the_room_the_transfer_takes() {
+    let limits = |leads| file(&[("reports", "board", leads, 1, 60)]);
+    let active = Some(WorkState::Active);
+    let names = ["lin", "noor", "pim", "rue"];
+    let duties = ["x-1", "x-2", "x-3", "x-4"];
+    let mut events = vec![change(&limits(5), 0)];
+    events.push(tell(&told("a-1", 1, 1, Some("ada"), active)));
+    events.extend(duties.map(|x| tell(&free(x, 1, 1, "ada"))));
+    let asked = record::task(Record::default(), events, at(1));
+    let answers = (1..)
+        .zip(names)
+        .flat_map(|(k, n)| [laid(k, false), answer(k, n)]);
+    let served = record::task(asked, answers.collect(), at(2));
+    let mut landed: Vec<Event> = (duties.iter().zip(names))
+        .map(|(x, lead)| tell(&free(x, 2, 2, lead)))
+        .collect();
+    landed.push(tell(&told("x-3", 2, 3, Some("pim"), active)));
+    let full = record::task(served, landed, at(3));
+    let end = |x, lead| tell(&told(x, 2, 9, Some(lead), None));
+    let events = vec![change(&limits(2), 1), end("x-1", "lin"), end("x-4", "rue")];
+    let lowered = record::task(full, events, at(10));
+    let open = [closing(), lay(4, true), move_of("x-2", "noor", "lin", 2)];
+    assert_eq!(record::open(&lowered), open);
+    let events = vec![laid(4, true), end("x-2", "noor")];
+    let starts = record::task(lowered, events, at(70));
+    let expected = [
+        ("ada", "serving"),
+        ("1", "serving"),
+        ("2", "retired"),
+        ("3", "leaving"),
+    ];
+    assert_eq!(leads(&starts), states(&expected));
+}
+
 /// Group 4, D8: a span's end that does not fit a moment names no timer. Lead 1 serves, and one task
 /// with no event drops every duty, so no `closes_by` stands and spare holds from that task on: at
 /// 600 seconds the timer is due a span of 60 seconds later, and at the greatest whole second the

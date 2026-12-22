@@ -600,9 +600,9 @@ impl Record {
     /// Takes `ruling` of `key` at `at`: each transfer an unsettled move; the ask that many leads
     /// under the next numbers, each owing its ask's laying under the standing `instructions`; each
     /// retirement; and D5's moment of spare, none behind a task where spare does not hold or holds
-    /// no more for the leads that remain behind its retirements, this task's behind an ask or a
-    /// retirement where it does, and else the one that stood, with the end of its span where that is
-    /// later than `at` and fits a moment; and the rest of the ruling as it is.
+    /// no more behind the ruling's transfers for the leads that remain, this task's behind an ask or
+    /// a retirement where it does, and else the one that stood, with the end of its span where that
+    /// is later than `at` and fits a moment; and the rest of the ruling as it is.
     fn take(&mut self, key: Key, ruling: Ruling, at: SystemTime) {
         let (scope, responsibility) = key.clone();
         for change in ruling.transfers {

@@ -397,7 +397,8 @@ fn who(name: &str) -> Who {
 #[derive(Clone, Debug)]
 struct Expected {
     spare: bool,
-    /// Spare read over the leads that remain behind the retirements as well.
+    /// Spare read as well over the leads that remain behind the retirements, each placed duty at its
+    /// target.
     stands: bool,
     lasted: bool,
     leaving: BTreeSet<u32>,
@@ -519,21 +520,24 @@ fn checker(w: &World, key: u8) -> Expected {
     }
     marks.retain(|&n| above(n));
 
-    let spare_of = |leads: &[Who]| {
+    // D5's spare over `leads`, each duty of `placed` counted at its target.
+    let spare_of = |leads: &[Who], placed: &[(u8, Who)]| {
+        let at = |d: &Duty| placed.iter().find(|p| p.0 == d.id).map(|p| p.1);
+        let count = |l: Who| t.tally(|d| at(d).unwrap_or(t.counts_at(d)) == l);
         let Some(i) = leads.iter().rposition(|l| number(l).is_some()) else {
             return false;
         };
         let ahead = &leads[..i];
         let crowded = ahead
             .iter()
-            .any(|&l| t.count(l) > h && t.count(l) != t.staying(l));
+            .any(|&l| count(l) > h && count(l) != t.staying(l));
         let open: u64 = (ahead.iter())
             .filter(|&&l| w.serves(l) && !number(&l).is_some_and(|n| marks.contains(&n)))
-            .map(|&l| h.saturating_sub(t.count(l)))
+            .map(|&l| h.saturating_sub(count(l)))
             .sum();
-        !crowded && t.count(leads[i]) <= open
+        !crowded && count(leads[i]) <= open
     };
-    let spare = spare_of(&leads);
+    let spare = spare_of(&leads, &[]);
     let lasted = spare
         && memory
             .since
@@ -587,7 +591,7 @@ fn checker(w: &World, key: u8) -> Expected {
     let remain: Vec<Who> = leads.iter().copied().filter(stays).collect();
     Expected {
         spare,
-        stands: spare && spare_of(&remain),
+        stands: spare && spare_of(&remain, &placed),
         lasted,
         bound: Some(bound),
         waiting: Some(unplaced.len() as u64),
