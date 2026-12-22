@@ -28,6 +28,6 @@ pub use request::{modes, read_text, Request, RequestFile};
 pub(crate) use request::{usable, APPLY, INSTALL, MAX_DEADLINE_SECONDS, VERIFY};
 pub use result::staging_name;
 pub(crate) use result::{publish_once, replace, sync_directory};
-pub use result::{Effect, Outcome, Stage, UpdateResult};
+pub use result::{Effect, Outcome, Stage, UpdateResult, RESULT_BYTES};
 pub(crate) use runner::run_numbered;
 pub use runner::{run, Failure, RunError};

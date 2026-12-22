@@ -17,9 +17,10 @@ use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::lines;
 use factory_runtime::update::hold::Hold;
+use factory_runtime::update::shown;
 use factory_runtime::update::{
-    check_id, modes, parse_rfc3339, read_text, shown, Effect, FormatError, Holders, Outcome,
-    Request, RequestFile, Stage, UpdateResult, MOMENT_FORM,
+    check_id, modes, parse_rfc3339, read_text, Effect, FormatError, Holders, Outcome, Request,
+    RequestFile, Stage, UpdateResult, MOMENT_FORM, RESULT_BYTES,
 };
 use factory_runtime::workflow::{
     self, Activities, Allocation, Change, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT,
@@ -59,9 +60,6 @@ const ALLOCATION_TIMEOUT: Duration = Duration::from_secs(15);
 /// The line of an allocation that ended: its run closed, and while the engine keeps that run no
 /// change starts the allocation again.
 const ENDED: &str = "the allocation of this namespace has ended";
-/// `RESULT_BYTES` limits the size of an existing result that `request` reads to report an
-/// earlier outcome; of a larger entry it reads one byte more and gives the plain refusal.
-const RESULT_BYTES: u64 = 64 * 1024;
 /// Behind an effect `applied` or `unread`, which licenses no request of the change by itself.
 const READ: &str = "; the result says nothing more of the target than its effect states, and the \
     application's entry in `record` names its outcome and any evidence: read the target, once no \
@@ -90,24 +88,28 @@ and of answer go in either order, ahead of the optional one.
 worker: each command is split into words at blank space and started with no shell, so no word
 of it holds a blank: name a script by a path free of blanks. The update counts up to 3 runs of
 the applier and up to 3 of the verifier under an authority version, each run one attempt with a
-heartbeat each second and a heartbeat timeout of 3 seconds, each run for up to 60 seconds; the
-worker kills the process group of a run that reaches its 60 seconds and of a run whose command
-ends, and waits for the command's own process alone, SIGCHLD ignored or not. Behind a run
-that failed, the next of its kind starts 1 second later, and 2 seconds behind the second such
-failure; a read that states no finding counts as failed, so an update over a target that shows a
-change up to about 3 seconds late completes on a later read. Behind an
-application that failed or whose end the update did not see, the verifier reads the target once
-any install that is due has run and ahead of any further application, which runs only behind a
-read that found the change absent, and not at all behind an application of unknown end that no
-install fenced. Inside a run's attempt, a making of its files that the file system refuses for a
-while, or a start refused for want of a resource, is made again 1 second later while the
-attempt's allowance stands. A laying of an instruction, a resolution of an address or a reply
-that fails for a while, as where the file system refuses its write, is tried again until the
-deadline that bounds it, the reply's with no bound. On SIGTERM, SIGINT or SIGHUP the worker
-takes no new task, waits for the commands it runs and ends at status 0. The worker reads the
-holders file once, at its start, and resolves from it the address of a request that names no
-owner and successor. A mode handed to a create call short of an owner bit the worker needs, by
-the umask its thread reports, fails the operation ahead of the entry.
+heartbeat each second and a heartbeat timeout, counted from the last heartbeat that the engine
+recorded, of 30 seconds for an application and of 3 for an install or a read,
+each run for up to 60 seconds; the
+worker sends SIGKILL to the process group of a run that reaches its 60 seconds, less what earlier
+makings of its attempt took, and of a run whose command ends, and waits with no deadline for its own
+process alone, SIGCHLD ignored or not. Behind a run that failed, the next of its kind starts 1 second
+later, and 2 seconds behind the second such failure; a read that states no finding counts as failed,
+so an update over a target that shows a change up to about 3 seconds late completes on a later read.
+Behind an application that failed or whose end the update did
+not see, the verifier reads the target once any install that is due has run and ahead of any further
+application, which runs only behind a read that found the change absent, and not at all behind an
+application of unknown end that no install fenced. Inside a run's attempt, a making of its files that
+the file system refuses for a while, or a start refused for want of a resource, is made again 1
+second later while the attempt's allowance stands. A laying of an instruction, a resolution of an
+address or a reply that fails for a while, as where the file system refuses its write, is tried again
+until the deadline that bounds it, the reply's with no bound. SIGTERM, SIGINT and SIGHUP each keep an
+inherited disposition until their own handler stands, behind the connection; then each drains the
+worker: it polls for no new task, though a standing poll can hand it one, waits for the commands it
+runs, however long that wait stays open, and ends at status 0 where the drain completes. The worker
+reads the holders file once, at its start, and resolves from it the address of a request that names
+no owner and successor. A mode handed to a create call short of an owner bit the worker needs, by the
+umask its thread reports, fails the operation ahead of the entry.
 request: waits for the update's end up to the request's deadline and 12 seconds more and prints
 its outcome with the result's path: it ends at 0 where the result reads completed, at 1 where it
 reads failed, and at 3, no outcome of this run, where it started nothing, its start got no
@@ -277,10 +279,14 @@ fn usage_fault(args: &[&str]) -> String {
 }
 
 /// Registers the workflow and its activities on the task queue and runs until SIGTERM, SIGINT or
-/// SIGHUP reaches it. It then polls for no new task, waits for the activities it runs, reports
-/// them and ends at status 0, so a stopped worker loses the outcome of no command it started. The
-/// limit bounds each command, an attempt has its allowance, and the syncs behind a command have no
-/// bound of their own. It reads the holders file at `holders` once,
+/// SIGHUP reaches that signal's handler, then polls for no new task, though a standing poll
+/// can hand it one, waits for the activities it runs, reports them, which the engine refuses
+/// past an attempt's timeout, and ends at status 0 where that drain completes. The three handlers
+/// are installed one by one behind the connection, and each signal keeps its inherited disposition
+/// until its own stands. The runner sends SIGKILL to a command's group where the command's limit
+/// ends, and a command whose wait stays open keeps the drain open; an attempt
+/// has its allowance, and the syncs behind a command have no bound of their own. It reads the
+/// holders file at `holders` once,
 /// ahead of its connection, and ends above status 0 where the file cannot be read by its rules.
 /// It says on its standard error that it serves, ahead of its first poll, with the build it is,
 /// its working directory and its two commands, and that it stops, at the signal; its activities
@@ -649,13 +655,12 @@ enum Standing {
     Nothing(Option<String>),
 }
 
-/// What stands at the result's path of `request`, read as `request` reads a result, and through
-/// the bound of [`RESULT_BYTES`]: of a regular file past it the read stops one byte behind the
-/// bound, and the file reads as no result.
+/// What stands at the result's path of `request`, read by [`UpdateResult::read`], whose bound is
+/// [`RESULT_BYTES`]: a regular file past it reads as no result.
 fn standing_of(request: &Request) -> Standing {
     let path = request.result();
-    match path.symlink_metadata() {
-        Ok(entry) if entry.is_file() => {}
+    let length = match path.symlink_metadata() {
+        Ok(entry) if entry.is_file() => entry.len(),
         Ok(_) => return Standing::Entry("is not a regular file".to_owned()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Standing::Nothing(match Hold::read(&request.hold()) {
@@ -664,23 +669,14 @@ fn standing_of(request: &Request) -> Standing {
             })
         }
         Err(e) => return Standing::Entry(format!("cannot be read: {e}")),
-    }
-    let mut bytes = Vec::new();
-    let read = File::open(path).and_then(|file| {
-        io::Read::read_to_end(&mut io::Read::take(file, RESULT_BYTES + 1), &mut bytes)
-    });
-    match read {
-        Ok(_) if bytes.len() as u64 > RESULT_BYTES => {
-            return Standing::Entry(format!(
-                "reads as no result: it holds more than {RESULT_BYTES} bytes"
-            ));
-        }
-        Ok(_) => {}
-        Err(e) => return Standing::Entry(format!("cannot be read: {e}")),
-    }
-    match UpdateResult::parse(&bytes) {
+    };
+    match UpdateResult::read(path) {
         Ok(result) if result.id == request.id() => Standing::Own(result),
         Ok(result) => Standing::Other(result.id),
+        Err(FormatError::Io { source, .. }) => Standing::Entry(format!("cannot be read: {source}")),
+        Err(_) if length > RESULT_BYTES as u64 => Standing::Entry(format!(
+            "reads as no result: it holds more than {RESULT_BYTES} bytes"
+        )),
         Err(_) => Standing::Entry("reads as no result".to_owned()),
     }
 }
@@ -853,16 +849,14 @@ fn later(refused: String, held: Option<String>) -> String {
 }
 
 /// `standing` formats the refusal for an occupied result path. The caller sets `readable` for a
-/// regular file; when at most [`RESULT_BYTES`] of it, read from the open file, read as the
-/// result of the request's own id, the refusal says how that update ended. Behind a failed
+/// regular file; when it reads by [`UpdateResult::read`], inside the bound of a result's text,
+/// as the result of the request's own id, the refusal says how that update ended. Behind a failed
 /// result, `applied` and `unread` add what the target holds or can hold, and [`READ`]. The
 /// second value is the step to a further update, which the caller adds where the server says nothing.
 fn standing(path: &Path, readable: bool, file: &Path, id: &str) -> (String, Option<String>) {
     let earlier = readable
-        .then(|| io::read_to_string(io::Read::take(File::open(path).ok()?, RESULT_BYTES + 1)).ok())
+        .then(|| UpdateResult::read(path).ok())
         .flatten()
-        .filter(|text| text.len() as u64 <= RESULT_BYTES)
-        .and_then(|text| UpdateResult::parse(text.as_bytes()).ok())
         .filter(|result| result.id == id);
     let (ended, next) = match earlier.map(|result| (result.outcome, result.effect)) {
         Some((Outcome::Completed, _)) => ("completed".to_owned(), None),
@@ -1372,7 +1366,7 @@ async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
         record_text(client.as_ref().expect("a connection"), id).await
     };
     checkpoint::export(&resolved, &staging, read, |_| false).await?;
-    let line = format!("request {id}: checkpoint {}", to.display());
+    let line = shown(&format!("request {id}: checkpoint {}", to.display()));
     announce(std::io::stdout().lock(), &line, &resolved)?;
     Ok(ExitCode::SUCCESS)
 }
@@ -1381,7 +1375,7 @@ async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
 fn announce(mut out: impl Write, line: &str, to: &Path) -> Result<(), String> {
     let failed = "the set stands whole, and its line could not be written";
     let written = writeln!(out, "{line}").and_then(|()| out.flush());
-    written.map_err(|e| format!("{}: {failed}: {e}", to.display()))
+    written.map_err(|e| shown(&format!("{}: {failed}: {e}", to.display())))
 }
 
 /// How many lookups [`replace`] makes of `out`, where an entry comes to stand behind each.
@@ -1481,10 +1475,10 @@ fn next(dir: &Path, at: Option<&str>) -> Result<ExitCode, String> {
         })
     };
     let at = at.map(parsed).transpose()?;
-    print!(
-        "{}",
-        checkpoint::next(dir, || at.unwrap_or_else(SystemTime::now))?
-    );
+    let lines = checkpoint::next(dir, at, SystemTime::now)?;
+    let mut out = io::stdout().lock();
+    let written = out.write_all(lines.as_bytes()).and_then(|()| out.flush());
+    written.map_err(|e| format!("the lines could not be written: {e}"))?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -2488,6 +2482,14 @@ mod tests {
             let failed = announce(Closed(writes), "request a: checkpoint d", Path::new("/x/d"));
             assert_eq!(failed, Err(line.to_owned()));
         }
+        // A destination whose name holds a line feed shows it escaped (issue 165).
+        let failed = announce(
+            Closed(false),
+            "request a: checkpoint d",
+            Path::new("/x/d\ne"),
+        );
+        let line = "/x/d\\ne: the set stands whole, and its line could not be written: broken pipe";
+        assert_eq!(failed, Err(line.to_owned()));
     }
 
     /// How `allocate` ends on each read, for a file of an empty list of limits under
