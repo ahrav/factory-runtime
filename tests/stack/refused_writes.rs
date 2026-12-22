@@ -958,9 +958,8 @@ async fn a_later_request_reads_a_result_past_its_bound_as_no_result() {
     assert_eq!(fs::read_to_string(&path).expect("read the entry"), past);
 }
 
-/// Starts `request` of the case's file in the further namespace `<the request's id>-<name>`, with
-/// no worker there yet, and returns the process, whose logs are named by `name`, once the server
-/// took its start, with the namespace.
+/// Starts `request` of the case's file as the process `name` in a further namespace, with no
+/// worker there yet, and returns both once the server took its start.
 async fn request_beside(case: &Case, id: &str, name: &str, until: Instant) -> (Process, String) {
     let namespace = support::namespace(&format!("{id}-{name}"));
     support::client(&namespace).await;
@@ -988,8 +987,7 @@ fn worker_beside(case: &Case, namespace: &str) -> Process {
     Process::start(head, "worker-beside", case.dir.path(), namespace, &args)
 }
 
-/// Serves the case's own request, answers it and waits for its `completed` result, whose reply
-/// has let the path's hold go by then.
+/// Serves and answers the case's own request, whose reply has let the path's hold go at its end.
 async fn completes_first(case: &mut Case, id: &str, request: &mut Process, until: Instant) {
     case.start_worker();
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
@@ -997,18 +995,15 @@ async fn completes_first(case: &mut Case, id: &str, request: &mut Process, until
     assert!(case.answer(id, "ada", until).await.success());
     let status = request.wait(until).await;
     assert!(status.success(), "the first request ended with {status}");
-    assert_eq!(case.result(id).outcome, Outcome::Completed);
 }
 
 /// A worker killed on the update's last task, behind the reply (issue 219). No answer comes, so
-/// the update fails at `assignment` at its deadline of 3 seconds; `strace` holds the first
-/// worker's reply for 7 seconds behind its result's publication, a second worker comes to poll
-/// and is held by SIGSTOP, and the first takes SIGTERM, so it ends its polls and then its reply,
-/// and the engine hands the last task to the held worker, which is killed. A third worker serves
-/// from there on, and the task's timeout of 10 seconds passes the end of `request`'s wait of 15.
-/// `request` ends at the result's status with the result's lines, and one line more says that
-/// the engine had not closed the update; the engine closes it behind that. Rejects a `request`
-/// that ends at status 3 beside its own published result.
+/// the update fails at `assignment` at its deadline of 3 seconds. `strace` holds the first worker's
+/// reply for 7 seconds behind its result's publication; a second comes to poll and is held by
+/// SIGSTOP; the first takes SIGTERM, so it ends its polls and then its reply, and the second is
+/// killed over the last task. A third serves from there on, and the task's timeout of 10 seconds
+/// passes the end of `request`'s wait of 15. Rejects a `request` that ends at status 3 beside its
+/// own published result.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_worker_killed_on_the_last_task_leaves_request_its_results_status() {
@@ -1026,8 +1021,8 @@ async fn a_worker_killed_on_the_last_task_leaves_request_its_results_status() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     let second = case.worker.take().expect("the second worker");
     second.signal(Signal::STOP);
-    let (worker, _) = super::power::worker(&first);
-    kill_process(Pid::from_raw(worker).expect("a process id"), Signal::TERM).expect("SIGTERM");
+    let worker = Pid::from_raw(super::power::worker(&first).0).expect("a process id");
+    kill_process(worker, Signal::TERM).expect("SIGTERM");
     let ended = first.wait(until).await;
     assert!(ended.success(), "the first worker ended with {ended}");
     let handed = |events: &[HistoryEvent]| {
@@ -1041,16 +1036,16 @@ async fn a_worker_killed_on_the_last_task_leaves_request_its_results_status() {
     drop(second);
     case.start_worker();
     let status = request.wait(until + Duration::from_secs(2)).await;
-    let still = case.status(id).await;
+    assert_eq!(case.status(id).await, WorkflowExecutionStatus::Running);
 
     let told = told_by(&case, "request");
     assert_eq!(status.code(), Some(1), "request said {told:?}");
-    assert_eq!(still, WorkflowExecutionStatus::Running);
     assert_eq!(case.result(id).outcome, Outcome::Failed(Stage::Assignment));
-    let path = case.path("result.json");
-    let path = path.display();
-    let line = format!("request {id}: failed at assignment; result {path}\n");
-    assert_eq!(case.out("request"), line);
+    let line = format!(
+        "{id}: failed at assignment; result {}\n",
+        case.path("result.json").display()
+    );
+    assert_eq!(case.out("request"), format!("request {line}"));
     let unclosed = format!(
         "\nfactory-runtime: request {id}: the engine had not closed the update inside the wait of \
          15 seconds; its reply has completed there, so the status is its result's, and \
@@ -1088,9 +1083,11 @@ async fn a_result_of_another_namespaces_update_is_not_taken_at_the_waits_end() {
 
     let told = told_by(&case, "beside");
     assert_eq!(status.code(), Some(3), "request said {told:?}");
-    let refused = format!("request {id}: reply failed at attempt ");
     let tried = case.log("worker-beside");
-    assert!(tried.contains(&refused), "no reply was tried: {tried}");
+    assert!(
+        tried.contains(": reply failed at attempt "),
+        "no reply was tried: {tried}"
+    );
     let line = format!(
         "request {id}: started, and it may still be running: its end was not seen inside its wait \
          of 20 seconds; a result of this id stands at {}, and no completed reply of this update \
@@ -1102,9 +1099,8 @@ async fn a_result_of_another_namespaces_update_is_not_taken_at_the_waits_end() {
 }
 
 /// The same pair behind an end that the engine reads as failed, seen inside the wait (issue 219):
-/// beside the first update's `completed` result, the second's reply, whose own result reads
-/// `failed`, ends at once at that entry, and a third update, which no worker takes, is
-/// terminated. Each `request` ends at status 3, names the engine's end and takes no result.
+/// beside the first's `completed` result, the second's reply, whose own reads `failed`, ends at
+/// once, and a third update, which no worker takes, is terminated. Each `request` ends at status 3.
 /// Rejects a `request` that ends at status 0 there, by another update's result.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]

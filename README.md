@@ -231,14 +231,13 @@ below. It ends at status 3, no outcome of its run, where the update ended with n
 own at that path or the engine ended it with no reply, whatever result stands there, and then it
 says what stands there; where it saw no end of it inside its wait or the server gave no answer to
 the wait, and then it says where the result will stand; and where it started no update or its
-start got no answer. Where a result of its `id` stands at the path
-when that wait ends with no end seen, `request` reads its own update's history at the engine once,
-for 12 seconds at the most: once the reply has completed there, the result is this run's, and
-`request` ends at its status, 0 or 1, and says on standard error that the engine had not closed
-the update inside the wait; else it ends at status 3 and does not take the result as this run's,
-since the same file started in another namespace writes at the same path. An update that is
-terminated behind its result and behind that wait was reported by its result's status, so a script
-that must know the engine's own end reads it at the engine. The same
+start got no answer. Where a result of its `id` stands at the path when that wait ends with no end
+seen, `request` reads its own update's history at the engine once, for 12 seconds at the most: once
+the reply has completed there, the result is this run's, and `request` ends at its status, 0 or 1,
+and says on standard error that the engine had not closed the update inside the wait; else it ends
+at status 3 and does not take the result as this run's, since the same file started in another
+namespace writes at the same path. A termination behind that wait changes nothing of the status that
+a result gave: a script that must know the engine's own end reads it at the engine. The same
 file asks again: a later `request` of it starts nothing, ends at status 3, and says whether the
 update of its id is open or how it ended, behind a failed assignment or an `effect` of `absent`
 also what a further update of the change takes once this one has ended, a new `id` among it,
@@ -1080,7 +1079,7 @@ what a checkpoint carries, each line, and what a safe pause is.
    while an answer or an install is awaited, the update ends once an answer counts and else at the
    request's deadline, since no action runs behind that request. Neither
    stops a script that runs, so the target can still change behind it, and `request` ends at
-   status 3 unless a result of its own id stands at its path.
+   status 3, also beside a result of its own id, where its wait sees that end.
 7. **The engine's own view.** An update is the workflow of type `DashboardUpdate` whose id is the
    request's, on the task queue `factory-runtime-dashboard-update`; a worker's identity there is
    `<process id>@<host name>`, and its build id is the one above. The engine ends an update with

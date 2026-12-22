@@ -684,9 +684,9 @@ async fn report(
         format!("`factory-runtime record --request {id} --out <file>` shows how it stands");
     let standing = standing_of(request);
     let own = matches!(standing, Standing::Own(_));
-    let unseen = end
-        .as_ref()
-        .is_none_or(|end| matches!(end, Err(e) if !e.is_workflow_outcome()));
+    // An end whose payload cannot be read was seen all the same.
+    use WorkflowGetResultError::{NotFound, Other, Rpc};
+    let unseen = matches!(end, None | Some(Err(NotFound(_) | Rpc(_) | Other(_))));
     let replied = own && unseen && replied.await;
     let stands = match own {
         true => format!(
@@ -697,11 +697,8 @@ async fn report(
     };
     match end {
         None if !replied => {
-            let next = if own {
-                format!("; {record}")
-            } else {
-                String::new()
-            };
+            let next = format!("; {record}");
+            let next = if own { next.as_str() } else { "" };
             say(
                 io::stdout(),
                 &format!(
@@ -799,6 +796,7 @@ fn unreplied(id: &str, end: &WorkflowGetResultError) -> Option<String> {
         WorkflowGetResultError::Terminated { .. } => "terminated".to_owned(),
         WorkflowGetResultError::Cancelled { .. } => "cancelled".to_owned(),
         WorkflowGetResultError::TimedOut => "timed out".to_owned(),
+        WorkflowGetResultError::PayloadConversion(_) => "its details cannot be read".to_owned(),
         WorkflowGetResultError::Failed(failed) => {
             let causes = || std::iter::successors(Some(&**failed), |failure| failure.cause());
             // Only the reply's activity fails an update; one that a reader refuses holds none.
@@ -2483,9 +2481,8 @@ mod tests {
     /// the result's path: no result there, or another request's result with its id, ends it at 3
     /// by `failed`, its own result behind its reply at 0 or 1 by the outcome, and any result
     /// behind a failed end at 3. Behind a transport error of the wait, and at the wait's limit, it
-    /// ends at 3, the outcome not known, whatever stands at the path, but for its own result once
-    /// the engine gives its reply as completed (issue 219), which it asks for beside such a
-    /// result alone.
+    /// ends at 3, the outcome not known, but for its own result once the engine gives its reply as
+    /// completed (issue 219), which it asks for beside a result of its id alone.
     /// Rejects a `request` that reads the server's silence as an end with no reply, which an
     /// outside reader's run showed while the update went on to complete (issue 33's row C31), one
     /// that takes another update's result of its id, and a read where no result stands.
@@ -2539,9 +2536,12 @@ mod tests {
         let other_unobserved = report(&request, silent(), wait);
         result("update-7", "completed");
         let completed = asked(Some(Ok(())), None);
-        // An update whose workflow failed beside a completed result of its own id, as where the
-        // reply ended at once at another update's result there, takes none.
         let failed_workflow = asked(ended(), None).expect_err("a failed end");
+        // As a termination whose details name a storage that this client does not have.
+        let details = temporalio_common::data_converters::PayloadConversionError::WrongEncoding;
+        let unread = Some(Err(WorkflowGetResultError::PayloadConversion(details)));
+        let unread = asked(unread, None).expect_err("an end with unread details");
+        assert!(unread.contains("not taken as this run's; "), "{unread}");
         let untaken = [asked(silent(), Some(false)), asked(None, Some(false))];
         let replied = [asked(silent(), Some(true)), asked(None, Some(true))];
         result("update-7", "failed");
