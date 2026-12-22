@@ -297,23 +297,21 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
     assert_eq!(read.code(), Some(1), "a read-out at the result");
     names_the_result(&case, id);
 
-    // With no worker, `record` ends above status 0 at its call timeout, which its message
-    // names as the README states it, and writes nothing: the directory stands as it stood.
+    // With no worker, `record` ends at status 3 at its call timeout, which its message names
+    // as the README states it, and writes nothing: the directory stands as it stood.
     case.worker = None;
     let standing = entries(&case);
     let (status, bytes) = case.record(id, "stopped.json", until).await;
-    assert!(
-        !status.success(),
-        "record ended with {status} with no worker"
-    );
+    assert_eq!(status.code(), Some(3), "record with no worker");
     assert_eq!(bytes, None, "a record was written with no worker");
     assert_eq!(entries(&case), standing, "a file was laid with no worker");
     let log = fs::read_to_string(case.path("record.log")).expect("read the record's log");
-    assert!(
-        log.trim_end()
-            .ends_with("no worker gave the record of request read-out in 15s"),
-        "{log}"
+    let line = format!(
+        "factory-runtime: request read-out: no worker gave the record in 15s; a running worker \
+         of the namespace {} returns the record, of an ended update as well\n",
+        case.namespace
     );
+    assert!(log.ends_with(&line), "{log}");
 }
 
 /// A result may itself be named `record.json`, the example destination for a read-out.

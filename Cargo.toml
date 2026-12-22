@@ -40,6 +40,11 @@ opt-level = 3
 [profile.dev.package.factory-runtime]
 opt-level = 2
 
+# The client library's core checks its slots by a debug assertion that ended a worker stopped in
+# the seconds behind an outage of the engine's server at status 101, with nothing lost.
+[profile.dev.package.temporalio-sdk-core]
+debug-assertions = false
+
 # The end-to-end workload of ./bench.sh, which cargo test does not run.
 [[bench]]
 name = "workload"
