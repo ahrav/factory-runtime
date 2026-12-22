@@ -32,15 +32,24 @@ ends a run whose turn carries more than 2 MiB.
 
 Two bounds stand on a run between two turns. The server refuses a run's 10,001st signal, so a run
 meets that where 10,000 signals arrive with no task of the allocation completed between them, and
-the next completed task reads them all and turns, or where its record is too large to turn, and
-then no task makes room; `allocate` ends at 1 with a line of its own, and a tell fails in its
-duty's history. The server ends a history at 51,200 events or 50 MiB, which a run whose tasks
+the next completed task reads them all and turns; where its record is too large to turn, and
+then no task makes room; or where a build with no turn filled it, and then no signal brings a
+task. A tell fails in its duty's history. `allocate` reads ahead of its change, so with no task
+completed it ends at 3 at its read and sends nothing; it ends at 1 with a line of its own only
+where a worker answers that read at the expected version on a run that holds 10,000 signals, as
+in the last two cases. The server ends a history at 51,200 events or 50 MiB, which a run whose tasks
 complete and turn does not near; one with no task completed, or whose record is too large to turn,
 goes on toward them, and its record is lost where it reaches one.
 
 The turn stands under a patch whose name ends with the history's length at its task. A build with
 no turn may have driven a run past the suggestion; its tasks replay with no marker and so with no
 turn, and the task in progress, which asks a name that no earlier task asked, turns.
+
+The turn names the allocation's own task queue. A run that a build of `main` started on the duties'
+queue, which the duties' worker of this build serves where it stands, so moves to its own queue at
+its next turn, with its record whole, and not at once. The deletion by which the entry on that
+queue has the steward move such a run stands for a move ahead of the turn, and for a run that
+cannot turn.
 
 A query refused for a run that continued as new reads as no read-out and not as an ended
 allocation: the server resolves the id to its current run ahead of its look at that run's status,

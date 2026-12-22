@@ -1075,9 +1075,11 @@ for the allocation alone fails, the worker says so on its standard error and ser
 Where its part for the duties fails, it stops the other and ends at status 1 with one line.
 An allocation that an unreleased build started on the duties' queue is served there by a worker of
 this build, and a read of it that reaches a worker of a build that holds none stops that worker for
-good. It moves to its own queue once each caller of an earlier build's `allocate` has stopped, with
-its retries, the run is then deleted, which loses its record, and the next first change of this build
-or a later one follows; an earlier build's starts it on the duties' queue, also behind a rollback.
+good. It moves to its own queue, its record whole, at the next turn of its history (below) and not
+at once. A deletion of the run moves it sooner and loses its record: each caller of an earlier
+build's `allocate` stops first, with its retries, and behind the deletion the next first change of
+this build or a later one starts it on its own queue; an earlier build's starts it on the duties'
+queue, also behind a rollback.
 The limits' file is the one part 10 of [docs/contract/v0.md](docs/contract/v0.md) states.
 
 `allocate` reads the file by the limits' reader ahead of any call, as a request is read, and a
@@ -1109,7 +1111,8 @@ duty. `allocate` ends:
   variable, and nothing was sent; so it does with an unset or empty `TEMPORAL_ADDRESS` or
   `TEMPORAL_NAMESPACE`, or an address that is no `host:port`. The engine's limit of signals,
   below, ends it at 1 too, with a line that says that the change was not taken and what makes
-  room for it.
+  room for it, where a worker answers the read ahead of the change and the run holds its 10,000
+  signals already; where no task of the allocation completes, `allocate` ends at 3 at that read.
 
 The first change comes ahead of the requests it is to count. A repeat of `allocate`, or
 `allocation`, settles a change only while no further change was accepted behind it: the
@@ -1169,8 +1172,11 @@ service first, the sooner the more keys it holds: the worker keeps no run betwee
 replays the history, and one that passes the engine's 10 seconds does not complete, nor turn. The
 server's limit of 10,000 signals of one history is met where that many arrive and the history does
 not turn: with no task of the allocation completed between them, where the next completed task
-reads every signal that waits and turns, and with a record too large to turn, where no task makes
-room. A further tell then fails in its duty's history, and a change is not taken. A record of more
+reads every signal that waits and turns; with a record too large to turn, where no task makes
+room; and in a run that an earlier build with no turn filled, which no further signal, and so no
+task, reaches. A further tell then fails in its duty's history, and a change is not taken:
+`allocate` sends none and ends at 3 in the first case, and at 1 with its line in the other two,
+where a worker answers its read. A record of more
 than 2,000,000 bytes in the form a turn carries, near 5,000 open duties of 350 bytes each, does not
 turn, since the server ends a history whose turn carries more than 2 MiB. And the server ends a
 history above 50 MiB, as its source reads and no check runs, so where no task of the allocation
@@ -1188,7 +1194,8 @@ that `allocate` takes, between the 7,848th, where the file holds as many keys as
 10,034th, where it holds one.
 
 A worker of a build that has no turn cannot serve an allocation whose history turned: its tasks
-fail, `allocate` and `allocation` give no value, and the record waits, inside the server's 50 MiB,
+fail, or reach no worker of a build that polls the duties' queue alone, `allocate` and
+`allocation` give no value, and the record waits, inside the server's 50 MiB,
 for a worker of a build with the turn. A build that does not know `tell`, the release v0.1.0 among
 them, refuses a request that holds it, and so does its worker: where that worker takes such a
 duty's first task it fails the update for good, and one that takes an activity of it can fail it;
