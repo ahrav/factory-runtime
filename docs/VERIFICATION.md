@@ -250,13 +250,14 @@ first run of each at status 1 with no evidence:
    duty deadline of 20 seconds from its start.
 
 Each run shows what a run of the first case does, with a `completed` result in the third name's
-name, and its history holds two failed activities. The four results are equal but for id and
-directory, and the four lists are equal. So a crossing replays the failed install and what the
-first build did behind it, and the lists compare what each build does behind the failed read. The
-case rejects two builds that give other commands behind a failed end: behind the install by a
-failed workflow task in a crossing, behind the read by the lists. The read fails behind the stop
-since an update that has its answer takes no message until its result, so nothing holds it still
-there for a stop.
+name, and its history holds two failed activities. On every pair but one that the pass-over below
+passes over ("The engine's rule, and what a contributor keeps"), the four results are equal but
+for id and directory, and the four lists are equal. So there a crossing replays the failed install
+and what the first build did behind it, and the lists compare what each build does behind the
+failed read, and the case rejects two builds that give other commands behind a failed end: behind
+the install by a failed workflow task in a crossing, behind the read by the lists. The read fails
+behind the stop since an update that has its answer takes no message until its result, so nothing
+holds it still there for a stop.
 
 ### The list
 
@@ -265,12 +266,14 @@ signal's name, and a timer's deadline in whole seconds, which is the timer's sta
 plus the started time of the workflow task whose completion wrote it, less the time of the
 history's first event. A timer whose sum is no whole number of seconds, to the nanosecond, fails
 the reading with the timer named, but for the timer of a next install or a next read. That one
-starts in the task that read the failed end before it, for a wait of whole seconds from that task's
-start, and the engine names a timer by a number alone, so its own times tell it: a timer whose
-deadline is no whole number of seconds and whose start-to-fire time is one reads as an attempt's,
-by that wait in seconds. A next application's timer starts behind the read between, for what is left
-of its wait, so neither of its times is whole and it fails the reading; neither schedule reaches
-one. The list names no timer by its id or its order and compares no
+starts in the task that read the failed end before it, for one of the runtime's waits, 1 or 2
+seconds (`WAITS` of `src/update/record.rs`), from that task's start, and the engine names a timer
+by a number alone, so its start-to-fire time tells it: a timer of exactly 1 or 2 seconds reads as an
+attempt's, by that wait, also where its deadline falls on a whole second. So a deadline's timer that
+a task starts exactly 1 or 2 seconds ahead of its deadline reads as an attempt's too. A next
+application's timer starts behind the read between, for what is left of its wait: where that is
+neither 1 nor 2 seconds and its deadline is off the second, it fails the reading as any other timer
+does; neither schedule reaches one. The list names no timer by its id or its order and compares no
 start-to-fire time of a deadline's timer: two runs whose tasks start at other moments, and whose
 start-to-fire times differ by as much, read one deadline's timer equal, and two such timers started
 in the other order read apart.
