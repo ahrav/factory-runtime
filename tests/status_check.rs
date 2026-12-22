@@ -405,7 +405,7 @@ fn a_withdrawal_that_breaks_the_tables_form_reads_missing() {
 #[test]
 fn what_does_not_stand_reads_missing() {
     type Plant = fn(&World);
-    let cases: [(&str, &[&str], Plant); 19] = [
+    let cases: [(&str, &[&str], Plant); 20] = [
         ("no table", &[], |world| {
             let table = world.dir.path().join("release/status.tsv");
             fs::remove_file(table).expect("the table is removed");
@@ -483,6 +483,10 @@ fn what_does_not_stand_reads_missing() {
         }),
         ("a commit the clone lacks", &["local checks"], |world| {
             world.record("local checks", &"c".repeat(40));
+            world.land(ANYONE);
+        }),
+        ("a tag's id for a commit", &["local checks"], |world| {
+            world.record("local checks", &world.git(ANYONE, &["rev-parse", "v0.1.0"]));
             world.land(ANYONE);
         }),
         ("a tag that is not annotated", &[], |world| {

@@ -205,11 +205,12 @@ ROW
         fault missing "the row of $kind of v$version names $made_at, which is no full commit id"
         continue
     fi
-    ran=$(committed "$made_at^{commit}")
-    if [ -z "$ran" ]; then
-        fault missing "the record of $kind names $made_at, a commit this clone does not hold"
+    # Git takes a tag's id for the commit that the tag names, and the cell then names no commit.
+    if [ "$(git rev-parse --verify --quiet "$made_at^{commit}" 2>/dev/null)" != "$made_at" ]; then
+        fault missing "the record of $kind names $made_at, which is no commit of this clone"
         continue
     fi
+    ran=$(committed "$made_at")
     printf '%s\n' "$kind: $file, on $made_on; its run is no older than its commit, $ran, and no younger than its landing, $(landing "$file")"
     at_pin "$made_at" ||
         fault mismatched "the record of $kind was made at $made_at, and the pin is $commit"
