@@ -44,6 +44,12 @@ verification with evidence names it as a bare path, which the reply's decoder in
 refuses at each attempt. One for a failed application, or for a failed verification with no
 evidence, decodes, and the result's writer refuses it at once for want of `effect`.
 
+An update that a later build started or moved holds its result's path by a file under `holds/`
+beside the result; where a worker of v0.1.0 ends that update, the file stays, and the later
+build's `request` on that path starts nothing until the file is removed, as its line says. An
+instruction that one of the two builds laid is another entry to the other, so a duty moved back to
+a name that held it under the other build fails at `assignment`.
+
 A worker reads a duty out in the form of its own build, so while workers of v0.1.0 and of a later
 build serve one namespace, `record --out` gives one of two texts for one completed duty, by which
 worker answers, and `export` refuses that duty as a record that changed between its two reads
