@@ -4,16 +4,20 @@
 runs as one workflow a namespace, changed by `allocate` and read out by
 `allocation`": the one that registers the allocation "on the duties' worker
 and task queue", and the one that ends `allocate` at 3 with one line for
-every course with no outcome. The rest of that entry stands.
+every course with no outcome. The rest of that entry stands. It repairs
+issue 192.
 
 The allocation runs on `ALLOCATION_QUEUE`, a task queue of its own. The
 process `worker` runs one worker of the engine on the duties' queue and one
 on the allocation's, on one connection; one TERM, INT or HUP stops both, and
-the process ends once both have. A worker of a build that holds no allocation
-polls the duties' queue alone, so it takes no task of the allocation; with
-such workers alone `allocate` ends at 3, `allocation` at 1 with the line that
-no worker gave the allocation, and the duties go on. No file the runtime lays
-and no line it prints holds the queue's name.
+the process ends once both have. A failure of the allocation's worker alone
+stops no duty: the process says so on its standard error and serves its
+duties on, and a worker started anew serves the allocation again; the end of
+the duties' worker by itself stops the allocation's. A worker of a build that
+holds no allocation polls the duties' queue alone, so it takes no task of the
+allocation; with such workers alone `allocate` ends at 3, `allocation` at 1
+with the line that no worker gave the allocation, and the duties go on. No
+file the runtime lays and no line it prints holds the queue's name.
 
 Both commands ask the server for the namespace ahead of their own call. Where
 it holds none of that name they end at 1 with a line that names the variable
@@ -21,8 +25,8 @@ and not the namespace, and nothing was sent. `allocate` says `no outcome in
 15s` where the 15 seconds were spent, and otherwise that the change has no
 outcome with its cause: the failed connection's, the failed call's by the
 description of the server's code, or that the engine gave no read-out that
-shows the change's end. The server's own message is not printed, since it can
-name the run.
+shows the change's end. A failed call's line leaves the server's message out,
+since it can name the run.
 
 An allocation that a build of `main` started on the duties' queue ahead of
 this entry has no path here. No worker of this build holds its workflow, and
@@ -33,8 +37,10 @@ build a change ends at 3 with the same line, and a read behind it at 1 with
 `the engine gave no read-out of the allocation`, with the duties at work; but
 a read with no change ahead of it ends at 1 with that same line and stops the
 worker for good, as it stops an earlier build's: it lays no further
-instruction and does not end at its TERM. So the steward deletes that run
-ahead of the first read, by the engine's own act
+instruction and does not end at its TERM. So the steward stops the callers
+of both commands, discards each `allocate` that ended at 3 and waits to be
+sent again, since its version can match one of the new allocation, and
+deletes that run ahead of the first read, by the engine's own act
 `DeleteWorkflowExecution` on the id `factory-runtime.allocation`, as
 `temporal workflow delete` calls it. Behind the deletion `allocation` says
 that no allocation stands, and the next `allocate --expect 0` starts the

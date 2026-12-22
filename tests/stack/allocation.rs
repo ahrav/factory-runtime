@@ -391,17 +391,19 @@ async fn an_allocation_that_no_worker_answers_writes_no_read_out() {
 
 /// An allocation that ended. With the worker at work on a duty that `request` started, and no
 /// change sent, `allocation` ends at 1 with no allocation standing; the first change starts the
-/// allocation, whose history opens with that change's signal. Four inputs then reach it from a
-/// client other than `allocate`, the last three holding a change of the present form that expects
-/// version 1 with other limits: a payload that is no JSON, that change with a further field, that
-/// change in a payload of another encoding, and two of it in one input; a cancel request follows
-/// them. None changes anything and none fails a task, so the first file's change that expects
+/// allocation, whose history opens with that change's signal on a queue other than the duties'.
+/// Four inputs then reach it from a client other than `allocate`, the last three holding a change
+/// of the present form that expects version 1 with other limits: a payload that is no JSON, that
+/// change with a further field, that change in a payload of another encoding, and two of it in one
+/// input; a cancel request follows them. None changes anything and none fails a task, so the first
+/// file's change that expects
 /// version 1 ends at 0 at version 2. Behind the allocation's end from outside, by a termination,
 /// `allocate` that expects version 0 and one that expects version 2 each end at 1 with the line of
 /// an ended allocation, and `allocation` ends at 1 with that line and writes nothing. Rejects an
-/// allocation started by the worker or by `request`, a signal whose payload fails the task, a
-/// change read from an object with a further field, from a payload of any encoding or from the
-/// first of several, a wait that a cancel request ends, a first change that starts a new
+/// allocation started by the worker or by `request`, one started on the duties' queue, whatever
+/// build the two-build stage hands, a signal whose payload fails the task, a change read from an
+/// object with a further field, from a payload of any encoding or from the first of several, a wait
+/// that a cancel request ends, a first change that starts a new
 /// allocation behind an ended one while the engine keeps the closed run, and an ended allocation
 /// read as no allocation or as no outcome.
 #[tokio::test]
@@ -437,6 +439,12 @@ async fn an_ended_allocation_refuses_each_change_and_its_read_out() {
         "the allocation's run opened with no change"
     );
     assert_eq!(signalled(&events[1]).as_deref(), file.to_str());
+    let queue = match &events[0].attributes {
+        Some(Attributes::WorkflowExecutionStartedEventAttributes(run)) => run.task_queue.as_ref(),
+        _ => None,
+    };
+    let queue = &queue.expect("the run's task queue").name;
+    assert_ne!(queue, TASK_QUEUE, "the run stands on the duties' queue");
 
     let handle = case.client.get_workflow_handle::<Allocation>(ALLOCATION_ID);
     let payload = |encoding: &str, data: String| Payload {
