@@ -128,17 +128,18 @@ async fn completes_behind(name: &str, fault: &str, verifier: Option<&str>) {
     assert_eq!(lines, 1, "the line stands other than once");
     assert_eq!(
         result["outcome"], "completed",
-        "a fault of {FAULT} seconds behind the application failed the update: {result}"
+        "the case {name} failed the update: {result}"
     );
     assert!(status.success(), "request ended with {status}");
 }
 
 /// The worker's `runs/<id>` takes no new directory for a second and a half behind an
 /// application that changed the target and reported it, so a read's attempt can make no
-/// directory of its own. At the base the verification's third attempt, 3 seconds on, finds the
-/// tree open, and the update completes. Rejects attempts that follow one another with no time
-/// between them: they are spent inside the fault, and the update fails at `verification`,
-/// `unread`, behind a target that holds the change.
+/// directory of its own. Its one attempt makes its directory again a second later (issue 71),
+/// and the update completes; at `5e57bd6` the verification's third attempt, 3 seconds on, found
+/// the tree open. Rejects a read that ends at the fault with no riding-out and no wait: the reads
+/// are spent inside it, and the update fails at `verification`, `unread`, behind a target that
+/// holds the change.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_runs_tree_closed_for_a_moment_behind_the_application_is_ridden_out() {
@@ -147,7 +148,7 @@ async fn a_runs_tree_closed_for_a_moment_behind_the_application_is_ridden_out() 
 
 /// The verifier reports the target away, with evidence and no finding, for a second and a half
 /// behind an application that changed the target and reported it. Rejects reads that follow
-/// one another with no time between them, as the case above does, for a command that ran.
+/// one another with no time between them, for a command that ran.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_target_away_for_a_moment_behind_the_application_is_ridden_out() {
@@ -169,10 +170,11 @@ async fn a_verifier_that_reads_absent_once_and_present_a_second_later_completes(
 
 /// The duty's deadline of 4 seconds hands the duty to the successor, whose version is installed
 /// at the target first. The worker's `runs/<id>` takes no new directory from 3.4 to 5.6 seconds
-/// behind the update's start, around that install's first attempt. At the base the install's
-/// third attempt returns, the successor's instruction is laid and its answer completes the
-/// update. Rejects attempts that follow one another with no time between them: they are spent
-/// inside the fault, no instruction is laid for the successor, and the duty stays `moving` to
+/// behind the update's start, around that install's first attempt. Its one attempt makes its
+/// directory again a second later (issue 71), the successor's instruction is laid and its answer
+/// completes the update; at `5e57bd6` the install's third attempt returned. Rejects an install
+/// that ends at the fault with no riding-out and no wait: no instruction is laid for the
+/// successor, and the duty stays `moving` to
 /// the request's deadline, 11 seconds on in this case.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
