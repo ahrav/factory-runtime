@@ -278,6 +278,36 @@ mod tests {
         );
     }
 
+    /// A renewal of A's line leaves the hold of a later request: at the renewal's sync of its
+    /// staged line, behind its look at the hold, another thread releases A's hold, as A's reply
+    /// does, and takes the path for B; once both have ended, B holds the path. A hold that cannot
+    /// be read is the renewal's error. Rejects a rename over whatever stands at the path by then,
+    /// and a failed read taken for no hold of A's, behind which the take counts the old line.
+    #[test]
+    fn a_renewal_leaves_a_later_requests_hold_and_fails_where_it_cannot_read_its_own() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = unit_dir("renewal");
+        let (north, south) = (request(&dir, "update-north"), request(&dir, "update-south"));
+        take(&north).unwrap();
+        let (freed, later) = (north.clone(), south.clone());
+        let (sent, moving) = std::sync::mpsc::channel();
+        recorder::start(None, None);
+        recorder::on(0, move || {
+            let moved = std::thread::spawn(move || release(&freed).and_then(|()| take(&later)));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            sent.send(moved).unwrap();
+        });
+        renew(&north).unwrap();
+        recorder::take();
+        moving.recv().unwrap().join().unwrap().unwrap();
+        let stands = Hold::read(&south.hold());
+        fs::set_permissions(south.hold(), fs::Permissions::from_mode(0)).unwrap();
+        let (bound, unread) = (fs::read(south.hold()).is_err(), renew(&south));
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(stands, Hold::Of("update-south".to_owned()));
+        assert!(!bound || unread.is_err(), "a failed read passed for none");
+    }
+
     /// A hold reads as the id of its one line, also an id of the 200 bytes that a request's id
     /// may hold; a line with no end, an id of another form, two lines, a directory, a name under
     /// a regular file and a line of an id of over 200 bytes read as no hold. Rejects a bound one

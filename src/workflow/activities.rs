@@ -2514,6 +2514,67 @@ mod tests {
         assert_eq!((quick, started), (true, 0));
     }
 
+    /// Four ends of an application's take behind a fault at its sync of index `at`, each with what
+    /// the case does at that sync. An entry seen at the result's path ends the application though
+    /// its sync failed and the entry goes ahead of a further try; an attempt that the engine lets
+    /// go inside its take starts nothing behind it; a link that came to stand at `holds` ends the
+    /// further try with nothing written behind it; and where the take made `x/y`, a further try
+    /// behind the failed sync of `x` syncs `x` again ahead of the applier. Rejects a riding-out
+    /// that forgets what its earlier try saw or made, and one that asks the engine at waits alone.
+    #[test]
+    fn a_further_take_keeps_what_the_first_one_saw_and_made() {
+        let cases = [
+            ("occupied", "result.json", Some(2), 0),
+            ("let-go", "result.json", None, 0),
+            ("linked", "result.json", Some(1), 0),
+            ("above", "x/y/result.json", Some(1), 1),
+        ];
+        for (case, result, at, due) in cases {
+            let dir = hold_dir(&format!("take-{case}"));
+            let request = request_in(&dir, result);
+            let command = noted(&dir, 0);
+            if case != "above" {
+                hold::take(&request).unwrap();
+            }
+            if case == "occupied" {
+                fs::write(request.result(), "another entry\n").unwrap();
+            }
+            let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (root, letting) = (dir.clone(), gone.clone());
+            recorder::start(at, None);
+            recorder::on(at.unwrap_or(0), move || match case {
+                "occupied" => drop(std::thread::spawn(move || {
+                    std::thread::sleep(MAKING_AGAIN / 2);
+                    fs::remove_file(root.join("result.json")).unwrap();
+                })),
+                "let-go" => letting.store(true, std::sync::atomic::Ordering::SeqCst),
+                "linked" => {
+                    fs::rename(root.join("holds"), root.join("elsewhere")).unwrap();
+                    std::os::unix::fs::symlink("elsewhere", root.join("holds")).unwrap();
+                }
+                _ => {}
+            });
+            let let_go = || gone.load(std::sync::atomic::Ordering::SeqCst);
+            let until = Instant::now() + Duration::from_secs(10);
+            let bound = Some(Bound {
+                until,
+                gone: &let_go,
+            });
+            let ended = application_in(&command, &request, bound);
+            let calls = recorder::take();
+            let started = starts(&dir);
+            // The occupied case's thread ends ahead of the directory's removal.
+            std::thread::sleep(MAKING_AGAIN);
+            fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(started, due, "{case}: {ended:?}");
+            let staged = |c: &recorder::Call| c.path.starts_with(dir.join("holds")) && c.held;
+            let written = calls.iter().skip(2).filter(|c| staged(c)).count();
+            assert!(case != "linked" || written == 0, "a line behind the link");
+            let above = calls.iter().filter(|c| c.path == dir.join("x")).count();
+            assert!(case != "above" || above == 2, "{above} syncs of x");
+        }
+    }
+
     /// A take ridden out for a second leaves the command that second less of its attempt's 60:
     /// the first sync fails once, and the take is made again 1 second later. Rejects a take that
     /// leaves the whole limit, by which the applier runs on past its attempt's bound.
