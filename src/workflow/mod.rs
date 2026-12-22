@@ -201,6 +201,16 @@ impl Input {
         };
         fields.finish().map(|()| input)
     }
+
+    /// The request of the update that started from the JSON text `bytes`, by the one reader of
+    /// each form: the request of a request's file, or the one that a record's read-out carries,
+    /// where the read-out reads in. `None` for bytes that a start does not read.
+    pub fn request(bytes: &[u8]) -> Option<Request> {
+        match Input::read(bytes).ok()? {
+            Input::Request(file) => Request::parse(file).ok(),
+            Input::Record(text) => Some(Record::read_in(&text).ok()?.request().clone()),
+        }
+    }
 }
 
 impl TemporalSerializable for Input {

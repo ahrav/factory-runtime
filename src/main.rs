@@ -22,11 +22,11 @@ use factory_runtime::update::hold::Hold;
 use factory_runtime::update::shown;
 use factory_runtime::update::{
     check_id, modes, parse_rfc3339, read_text, rfc3339, Effect, FormatError, Holders, Outcome,
-    Request, RequestFile, Stage, UpdateResult, MOMENT_FORM, RESULT_BYTES,
+    Request, Stage, UpdateResult, MOMENT_FORM, RESULT_BYTES,
 };
 use factory_runtime::workflow::{
-    self, Activities, Allocation, Change, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT,
-    HEARTBEAT_INTERVAL, TASK_QUEUE,
+    self, Activities, Allocation, Change, DashboardUpdate, Input, Transfer, Transferred,
+    ACTIVITY_TIMEOUT, HEARTBEAT_INTERVAL, TASK_QUEUE,
 };
 use temporalio_client::errors::{
     WorkflowGetResultError, WorkflowInteractionError, WorkflowQueryError, WorkflowStartError,
@@ -1026,7 +1026,8 @@ async fn both_by<A, B>(
 }
 
 /// The result's path that the update of `id` named in its own request: the first event of its
-/// history holds the file it was started from. `None` where the server gives no such event.
+/// history holds what it was started from, the request's file or, for a duty that a resume took
+/// up, the record that carries it. `None` where the server gives no such event.
 async fn named(client: &Client, target: &Target, id: &str) -> Option<PathBuf> {
     let asked = GetWorkflowExecutionHistoryRequest {
         namespace: target.namespace.clone(),
@@ -1051,11 +1052,11 @@ async fn named(client: &Client, target: &Target, id: &str) -> Option<PathBuf> {
     }
 }
 
-/// The `result` of the request that `input` holds, the JSON of a start's request file, where the
-/// one reader takes it as a request of `id`: the bytes come from outside the process.
+/// The `result` of the request that `input` holds, the JSON of a start's request file or of a
+/// resume's record, where the start's one reader takes it as a request of `id`: the bytes come
+/// from outside the process.
 fn started_from(input: &[u8], id: &str) -> Option<PathBuf> {
-    let file: RequestFile = serde_json::from_slice(input).ok()?;
-    let request = Request::parse(file).ok()?;
+    let request = Input::request(input)?;
     (request.id() == id).then(|| request.result().to_owned())
 }
 
@@ -2323,6 +2324,7 @@ fn words(flag: &str, command: &str) -> Result<Vec<String>, String> {
 mod tests {
     use super::*;
     use factory_runtime::checkpoint::access;
+    use factory_runtime::update::record::Record;
     use std::cell::Cell;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::time::UNIX_EPOCH;
@@ -3389,7 +3391,10 @@ mod tests {
     /// The input of an update's start, written here by hand as one JSON object of `path` and
     /// `text`, gives the `result` of a request of the id, resolved against the directory of the
     /// file it was started from, and nothing for a request of another id, for bytes that are no
-    /// request file and for none.
+    /// request file and for none. The input of a resumed update's start, the object with the one
+    /// field `record`, gives the `result` of the request that the record carries, by the same
+    /// rule. Rejects a reader that takes a start from a request file alone, which names no path
+    /// for a duty that a resume took up.
     #[test]
     fn the_starts_input_gives_the_result_path_of_a_request_of_the_id() {
         let text = r#"{\"version\": 0, \"id\": \"an-id\", \"scope\": \"reports\", \"responsibility\": \"board\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 5, \"deadline_seconds\": 30, \"result\": \"out/result.json\"}"#;
@@ -3400,6 +3405,14 @@ mod tests {
         let no_text = br#"{"path": "/first/request.json"}"#;
         assert_eq!(started_from(no_text, "an-id"), None);
         assert_eq!(started_from(b"", "an-id"), None);
+        let request = Request::parse(serde_json::from_str(&input).unwrap()).unwrap();
+        let record = Record::accept(request, UNIX_EPOCH + Duration::from_secs(1)).read_out();
+        let resumed = serde_json::json!({ "record": record }).to_string();
+        let read = |id| started_from(resumed.as_bytes(), id);
+        assert_eq!(read("an-id"), Some(PathBuf::from("/first/out/result.json")));
+        assert_eq!(read("another-id"), None);
+        let no_record = br#"{"record": "{}"}"#;
+        assert_eq!(started_from(no_record, "an-id"), None);
     }
 
     /// Of two questions asked at once, the one with no answer is passed over at the moment
