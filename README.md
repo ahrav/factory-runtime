@@ -807,7 +807,8 @@ adapter boundaries.
 
     factory-runtime record --request dashboard-update-1 --out record.json
 
-`record` writes the update's record whole at the file `--out` names, as one JSON object of
+`record` writes the update's record at the file `--out` names, whole or, above the cap on its
+answer, with the oldest entries of its lists left out and counted, as one JSON object of
 `version` 0, while the update runs and after it ends. How long an ended update can be read is the
 namespace's retention, which the party that makes the namespace sets. The record is the
 workflow's own state in Temporal, which a query of the workflow returns as it stands: the command
@@ -921,9 +922,9 @@ but `open` the order of its table in part 11:
   named, also in a duty closed with none.
 - `left_out`: where the whole record would pass the cap on its answer, how many of their oldest
   entries the lists `versions`, `instructions`, `answers` and `actions` left out, each by its name.
-- `versions`: each version with its holder, its cause (`accepted`, `transfer`, `deadline` or
-  `close`), when the record took it and, for each version but the first, when its install
-  returned.
+- `versions`: each version, less the oldest that `left_out` counts, with its holder, its cause
+  (`accepted`, `transfer`, `deadline` or `close`), when the record took it and, for each version
+  but the first, when its install returned.
 - `successor`: whom the duty's deadline hands the duty to.
 - `target_revision`: the target's revision as the latest read of the verifier that stated one read it.
 - `open`: what the update waits for: its timers with their due moments, `request`, `duty`, and
@@ -932,8 +933,9 @@ but `open` the order of its table in part 11:
   its tries ahead of their bound, the answer with the holder's name, the install, the
   application or the verification with the directory of its evidence, and the reply with the
   result's file.
-- `instructions`: each laying that ended, and a resolution that found no holder: to whom, its
-  version, its file, when it ended, `laid` or `failed`, and a failed one's `reason`, the last
+- `instructions`: each laying that ended, and a resolution that found no holder, less the oldest
+  entries that `left_out` counts: to whom, its version, its file, when it ended, `laid` or
+  `failed`, and a failed one's `reason`, the last
   error cut to 1,024 bytes, a working value; a resolution's entry names no holder and no file.
   Two entries of one name share its one file, which holds at least the name's last `laid`
   version. A `failed` entry says that the record saw no file laid by the task that listed it;
@@ -945,10 +947,11 @@ but `open` the order of its table in part 11:
   that bounds the laying's tries, it lists the laying as `failed`, as it does a laying whose
   tries the engine ended ahead of that task, with the last try's error. The record tells
   a task by its time, so it reads two tasks at one moment as one (part 11 of the contract).
-- `answers`: each answer the update read: the name and the version it named where it named
-  them, when, and `counted`, or `refused` with the reason.
+- `answers`: each answer the update read, less the oldest that `left_out` counts: the name and
+  the version it named where it named them, when, and `counted`, or `refused` with the reason.
 - `actions`: each install, application and read of the verifier the workflow starts, each one
-  attempt: its number, `install`, `apply` or `verify`, its holder and version, its start and
+  attempt, less the oldest that `left_out` counts: its number, its place in the whole list,
+  `install`, `apply` or `verify`, its holder and version, its start and
   end, `open`, `completed`, `failed`, `refused`, or `unknown` with the `reason` no report of its
   run came, its evidence, `found` with what a read found of the change and, on an application,
   what a read behind it found, and, on a read, the revision.

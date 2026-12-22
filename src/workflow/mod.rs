@@ -14,7 +14,9 @@
 //! is an entry the record opens: each wait is a timer or an activity that the record names, and
 //! only the methods of [`Activities`] touch files and processes; inside one attempt of an action
 //! on the target, the activity itself waits a second between two makings of the attempt's files.
-//! A query, `record`, reads the record out whole and changes nothing.
+//! The read-only query `record` returns the whole record up to [`READ_OUT_CAP`]. When the whole
+//! record exceeds the cap, the query omits the oldest list entries and reports each list's omitted
+//! count in `left_out`.
 //!
 //! Both deadlines run from the workflow's start as the engine recorded it, so they include the
 //! wait for a worker to take the first task. A deadline counts by the task's time: a timer wakes
