@@ -9,11 +9,10 @@ the parts of the runtime built so far, and each release is cut as
 
 ## What stands today
 
-The tree holds these parts of the runtime: the seven commands of one dashboard update with its
-record, its transfer, and its checkpoint's export and reader, the two commands of a namespace's
-allocation, the request, result, record, holders and limits' files, the checkpoint's layout, the
-local process runner, and the local stack with its checks; no command resumes a duty from a
-checkpoint yet. The sections
+The tree holds these parts of the runtime: the eight commands of one dashboard update with its
+record, its transfer, and its checkpoint's export, reader and resume, the two commands of a
+namespace's allocation, the request, result, record, holders and limits' files, the checkpoint's
+layout, the local process runner, and the local stack with its checks. The sections
 "What the runtime owns" and "Design" state what the runtime is built toward, and
 [docs/DECISIONS.md](docs/DECISIONS.md) gives the order in which the rest follows.
 
@@ -578,8 +577,9 @@ and names the holder in one step, so of two transfers that expect the same versi
 taken. It ends at status 0 once the record took the version and its holder, and the same command
 again returns that outcome; at status 1 with the reason in one line where the update refused it:
 another version stands, the duty is closed, the duty is unassigned, `--to` holds the duty already or is no name of a
-request's form; and at status 3 where no outcome came: no connection to the server was made, its
-call timeout of 15 seconds, a working value, passed, or the call ended with another error. A sent
+request's form, or a resume took the duty up and no install behind that resume has returned, also
+while a failed one waits for its retry; and at status 3 where no outcome came: no connection to the
+server was made, its call timeout of 15 seconds, a working value, passed, or the call ended with another error. A sent
 update is then taken when a worker returns, unless the server lost it, and the same command
 again or `record` settles it; behind 2,000 transfers of one duty the server refuses each further
 one, and the command still ends at status 3 (issue 127). A read of the record of an open update
@@ -1248,6 +1248,7 @@ result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md)
 promises nothing from one release to the next, so a party pins a release. Of the binary's
 commands that contract holds three, `worker`, `request` and `answer`; `transfer`, `record`,
 `export`, `next`, the checkpoint's layout and the worker's holders file stand in this release,
+`resume` stands at this head and in no release,
 and a caller relies on none of their forms,
 statuses or fields until a release of the duty contract states them (part 7 of the contract).
 The pinned stack and its licenses stand in [docs/VERSIONS.md](docs/VERSIONS.md); the code is

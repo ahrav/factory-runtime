@@ -21,8 +21,9 @@
 //! the wait for a worker to take the first task. A deadline counts by the task's time: a timer
 //! wakes the workflow where its duration ends as the server counts it, from the completion of the
 //! task that starts it, behind its due moment, and decides nothing by itself. A timer takes no
-//! cancellation, so a cancel request leaves both deadlines standing. A deadline that passes ahead
-//! of the return of a resume's install is read behind that install's end.
+//! cancellation, so a cancel request leaves both deadlines standing. While no install of a resume
+//! has returned, the duty's deadline is read behind that return, and the request's behind the end
+//! of an install that is open.
 //!
 //! A transfer is one update with no wait inside it. Its validator refuses at the door what the
 //! record refuses as the earlier messages of its task left it, and every transfer ahead of the

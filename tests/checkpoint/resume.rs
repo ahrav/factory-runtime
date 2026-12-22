@@ -633,9 +633,8 @@ fn the_request_deadlines_close_waits_for_the_end_of_the_install_behind_the_resum
 /// moment, 12 s, leave version 2 standing with its timers alone: neither a transfer nor the duty's
 /// deadline takes a further version, an answer is refused since the install has not returned, and
 /// the request's deadline ends the duty with no reply. No end of the three says that the target
-/// would have admitted it, and
-/// version 3 could be admitted as equal. Rejects a further version behind spent attempts, and a
-/// result where nothing showed that the duty lives here.
+/// would have admitted it, and version 3 could be admitted as equal. Rejects a further version behind
+/// spent attempts, and a result where nothing showed that the duty lives here.
 #[test]
 fn a_resume_whose_installs_all_failed_takes_no_further_version_and_ends_with_no_reply() {
     let course = [

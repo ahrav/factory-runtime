@@ -11,5 +11,6 @@ failed installs, and a transfer or the deadline that moves the duty. Weighed and
 predicate that refuses such a duty, which would hold back a checkpoint of a duty with nothing
 under way at the target.
 
-**What would change it:** a resume that takes such a duty up under the next authority version
-(issue 52), whose action the line would then name.
+**What has changed since:** the resume of issue 52 takes such a duty up in its assignment, under the
+next authority version. The line still names what moves the duty in its own course, since a resume
+is a start on another installation, whose own lines say whether it takes the set.

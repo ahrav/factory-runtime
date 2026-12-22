@@ -667,16 +667,19 @@ where that version is the first its name holds, as behind the handoff
 `resume::the_successor_of_a_resumed_handoff_answers_with_no_version_named`).
 
 A duty that moves to a version whose three installs ended `failed` keeps nothing but its timers
-open and stands at a safe pause. `resume` takes its set as any other: it raises the next version,
-ahead of both deadlines for the same holder, and that version has three installs of its own
+open and stands at a safe pause. `resume` takes its set as any other in the assignment: it raises
+the next version, ahead of both deadlines for the same holder, and that version has three installs of its own
 (`resume::a_duty_whose_installs_are_spent_is_resumed_under_the_next_version_with_installs_of_its_own`,
 `a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else`). Where they end with no
 return as well, the duty is at no safe pause, since the read of what the installation that was left
-may have run is owed, and it ends as "What the raise fences" says.
+may have run is owed, and it ends as "What the raise fences" says. Such a duty can stand in the
+verification, where a transfer came inside the wait between two of its reads. `export` writes that
+set and `next` reads it, and `resume` refuses it, since a resume takes a duty up at its assignment
+(`resume::a_duty_paused_in_the_verification_is_read_by_next_and_not_resumed`).
 
 `resume` refuses by the caller's own files first, at status 1 with one line and nothing started:
-a set that is not whole, a record outside a safe pause, a result that stands at the result's path
-and that the set's record lacks, over an open record or a closed one, and a host whose clock is
+a set that is not whole, a record outside a safe pause, one that stands in the verification, a
+result that stands at the result's path and that the set's record lacks, over an open record or a closed one, and a host whose clock is
 behind the record's last moment. Behind the pause and ahead of the result it holds an open
 record's request to the check that a laying makes of its paths, and refuses with that check's line
 a path that leads through a link into the runtime's own trees on this host: the id is not spent,
@@ -738,8 +741,12 @@ duty's deadline makes is held to the task that reads that return
 the request's deadline an install that is open runs to its own end, 60 seconds from its start at
 most: behind its return the close takes its version, reads the target and fixes the failed result;
 behind any other end the duty ends with a closed record and no result
-(`resume::the_request_deadlines_close_waits_for_the_end_of_the_install_behind_the_resume`). Where
-the three installs of the raised version end with no return, as where the target cannot be
+(`resume::the_request_deadlines_close_waits_for_the_end_of_the_install_behind_the_resume`). A
+failed install waits for its retry, a second and then two, and the refusal of a transfer and the
+held handoff stand in that wait as well; a request's deadline that falls inside it finds no
+install open and ends the duty at once with a closed record and no result, with no further attempt
+(`resume::the_request_deadline_inside_a_resumed_installs_wait_ends_the_duty_with_no_further_attempt`).
+Where the three installs of the raised version end with no return, as where the target cannot be
 reached, the duty keeps its timers alone and ends so at the request's deadline; a duty resumed
 behind that deadline, whose close has one install, ends so at that install's end
 (`resume::a_resume_whose_installs_all_failed_takes_no_further_version_and_ends_with_no_reply`,
