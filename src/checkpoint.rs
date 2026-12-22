@@ -445,25 +445,32 @@ pub fn resolved(to: &Path) -> Result<PathBuf, String> {
     Ok(here.join(to))
 }
 
+/// The absolute `path` below its parent as that one resolves now, its last name joined as given and
+/// not resolved; `path` itself where the parent does not resolve.
+fn bound(path: &Path) -> PathBuf {
+    let at = || Some((path.parent()?.canonicalize().ok()?).join(path.components().next_back()?));
+    at().unwrap_or_else(|| path.to_owned())
+}
+
 /// Refuses a `path` that the duty of `request` needs: its result, by [`Request::is_result`], and a
 /// place in a tree that the runtime writes beside it, by [`Request::in_trees`], as `record --out`
 /// refuses them; so it does where either cannot tell, and names the directory above `path` where
-/// neither can since that one does not stand.
-fn apart(request: &Request, path: &Path) -> Result<(), String> {
+/// neither can since that one does not stand, or did not at the export's entry, by `stood`. It
+/// compares `at`, the path as [`bound`] there, and its lines show `path`.
+fn apart(request: &Request, at: &Path, path: &Path, stood: bool) -> Result<(), String> {
     let id = request.id();
+    let absent = "no directory stands there, and the export creates none";
     let needed = |place: &str| {
         let way = "no set was written; choose another directory";
         Err(fault(path, format!("it {place} of request {id}; {way}")))
     };
-    match (request.is_result(path)).and_then(|result| Ok((result, request.in_trees(path)?))) {
-        Ok((false, false)) => Ok(()),
+    match (request.is_result(at)).and_then(|result| Ok((result, request.in_trees(at)?))) {
+        Ok((false, false)) if stood => Ok(()),
+        Ok((false, false)) => Err(fault(path.parent().unwrap_or(path), absent)),
         Ok((true, _)) => needed("is the result"),
         Ok(_) => needed("lies in a directory the runtime writes beside the result"),
         Err(e) => Err(match path.parent() {
-            Some(above) if !above.exists() => fault(
-                above,
-                "no directory stands there, and the export creates none",
-            ),
+            Some(above) if !above.exists() => fault(above, absent),
             _ => fault(
                 path,
                 format!(
@@ -476,9 +483,10 @@ fn apart(request: &Request, path: &Path) -> Result<(), String> {
 }
 
 /// Writes the checkpoint of the record that `read` gives at `to` (the parent's D5), in this
-/// order. It binds a relative `to` and a relative `staging` to the working directory at its entry,
-/// so a callback that enters another directory moves neither; an absolute path is looked up at each
-/// step as it stands. It refuses a `staging` that is no other name beside `to`, and a `to` that
+/// order. It binds the parents of `to` and `staging` once, at its entry, as they resolve then, each
+/// last name joined as given: no callback that enters another directory or changes a link moves a
+/// later step. It does not hold against a directory, or a name in it, being renamed or replaced
+/// between two steps. It refuses a `staging` that is no other name beside `to`, and a `to` that
 /// stands, whatever it
 /// is, and leaves it as it is. It takes the record by `read`, reads it in, and refuses it outside a
 /// safe pause by [`record::safe_pause`], with the open item or entry named, and a `to` or a
@@ -506,12 +514,14 @@ pub async fn export(
     mut stop: impl FnMut(Point) -> bool,
 ) -> Result<(), String> {
     let (to, staging) = (&resolved(to)?, &resolved(staging)?);
+    let (at, staged) = (&bound(to), &bound(staging));
+    let stood = to.parent().is_some_and(Path::exists);
     // One directory holds both, so the one sync behind the rename keeps both names.
     if staging == to || staging.parent() != to.parent() {
         let problem = "expected the staging directory under another name beside the destination";
         return Err(fault(staging, problem));
     }
-    match to.symlink_metadata() {
+    match at.symlink_metadata() {
         Ok(_) => {
             return Err(fault(
                 to,
@@ -526,10 +536,10 @@ pub async fn export(
         Record::read_in(&text).map_err(|e| format!("the record as read does not read in: {e}"))?;
     // The open item's path is the request's text: its control characters show escaped.
     record::safe_pause(&record).map_err(|problem| shown(&format!("no safe pause: {problem}")))?;
-    apart(record.request(), to)?;
-    apart(record.request(), staging)?;
-    fs::create_dir(staging).map_err(|e| fault(staging, e))?;
-    match stage_and_rename(to, staging, &text, &record, &mut read, &mut stop).await {
+    apart(record.request(), at, to, stood)?;
+    apart(record.request(), staged, staging, stood)?;
+    fs::create_dir(staged).map_err(|e| fault(staging, e))?;
+    match stage_and_rename(at, to, staged, &text, &record, &mut read, &mut stop).await {
         Ok(()) => Ok(()),
         Err(halt) => {
             let removes = halt.removes_staging();
@@ -537,7 +547,10 @@ pub async fn export(
                 Halt::Stopped(point) => format!("stopped at {point:?}"),
                 Halt::Failed(problem) | Halt::Published(problem) => problem,
             };
-            match removes.then(|| fs::remove_dir_all(staging)) {
+            // The steps name what they do in `staged`; the line shows it below `staging`, as given.
+            let [by, given] = [staged, staging].map(|path| shown(&path.display().to_string()));
+            let problem = problem.replace(&by, &given);
+            match removes.then(|| fs::remove_dir_all(staged)) {
                 Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => {
                     let left = fault(staging, format!("not removed: {e}"));
                     Err(format!("{problem}; {left}"))
@@ -551,6 +564,7 @@ pub async fn export(
 /// The steps of [`export`] in the staging directory it created: the copies, the manifest, the
 /// check and the second read, the rename and the sync behind it.
 async fn stage_and_rename(
+    at: &Path,
     to: &Path,
     staging: &Path,
     text: &str,
@@ -630,9 +644,9 @@ async fn stage_and_rename(
     synced(staging)?;
     // `to` is absolute, and its name does not stand, so it is no root.
     let parent = to.parent().unwrap_or(Path::new("/"));
-    let opened = File::open(parent).map_err(|e| fault(parent, e))?;
+    let opened = File::open(at.parent().unwrap_or(parent)).map_err(|e| fault(parent, e))?;
     stop_at(Point::Renaming)?;
-    publish(staging, to)?;
+    publish(staging, at, to)?;
     stop_at(Point::Renamed)?;
     let (path, handle) = (parent, Some(&opened));
     sync(Durable::File { path, handle }).map_err(|e| unsynced(to, e))
@@ -742,12 +756,12 @@ fn kept(path: &Path, file: &File) -> Result<(), String> {
     sync(Durable::File { path, handle }).map_err(|e| shown(&e.to_string()))
 }
 
-/// Renames `staging` to `to` by a rename that replaces nothing: an entry that stands at `to`, an
+/// Renames `staging` to `at`, the bound `to`, and replaces nothing: an entry that stands there, an
 /// empty directory among them, ends it with `to` named, and both stay as they were. Where the file
 /// system refuses the flag, the error is named, and no rename that replaces follows.
-fn publish(staging: &Path, to: &Path) -> Result<(), String> {
+fn publish(staging: &Path, at: &Path, to: &Path) -> Result<(), String> {
     use rustix::fs::{renameat_with, RenameFlags, CWD};
-    renameat_with(CWD, staging, CWD, to, RenameFlags::NOREPLACE)
+    renameat_with(CWD, staging, CWD, at, RenameFlags::NOREPLACE)
         .map_err(|e| fault(to, io::Error::from(e)))
 }
 
@@ -832,6 +846,7 @@ mod tests {
         let id = std::process::id();
         let work = std::env::temp_dir().join(format!("factory-runtime-syncs-{id}-{tag}"));
         fs::create_dir(&work).unwrap();
+        let work = work.canonicalize().unwrap();
         let (to, staging) = (work.join("set"), work.join(".set.export"));
         let (text, watched) = (laid(&work), work.join(watched));
         let ran = std::thread::spawn(move || {
@@ -891,17 +906,19 @@ mod tests {
         assert_eq!((calls.len(), left), (8, [false, false]));
     }
 
-    /// A failed sync of a file through its handle and one of a directory each end the export with
-    /// one line where the name of `<dir>`, and so the staging path, holds a line feed: it shows
-    /// escaped. Rejects a line that prints the staging path as it stands.
+    /// A failed sync of a file, of a directory and behind the rename each end the export with one line
+    /// that shows the line feed in the paths escaped, below the link they were given through. Rejects
+    /// a line that prints the staging path as it stands and one that shows the path as bound.
     #[test]
     fn a_failed_sync_s_line_shows_the_staging_path_escaped() {
         let id = std::process::id();
         let work = std::env::temp_dir().join(format!("factory-runtime-feed-{id}"));
         fs::create_dir(&work).unwrap();
-        let (to, staging) = (work.join("a\nset"), work.join(".a\nset.export"));
+        let link = work.join("link");
+        std::os::unix::fs::symlink(&work, &link).unwrap();
+        let (to, staging) = (link.join("a\nset"), link.join(".a\nset.export"));
         let text = laid(&work);
-        let failed = [0, 4].map(|fail| {
+        let failed = [0, 4, 8].map(|fail| {
             recorder::start(Some(fail), None);
             let read = async || Ok::<_, String>(text.clone());
             let ended = futures::executor::block_on(export(&to, &staging, read, |_| false));
@@ -909,8 +926,10 @@ mod tests {
             ended
         });
         fs::remove_dir_all(&work).unwrap();
-        let line = |name| Err(format!("{}/.a\\nset.export/{name}{EIO}", work.display()));
-        assert_eq!(failed, [line("record.json"), line("files")]);
+        let line = |name| Err(format!("{}/.a\\nset.export/{name}{EIO}", link.display()));
+        let behind = "the set stands whole, and the sync of its name failed";
+        let behind = Err(format!("{0}/a\\nset: {behind}: {0}{EIO}", link.display()));
+        assert_eq!(failed, [line("record.json"), line("files"), behind]);
     }
 
     /// A failed sync of the directory of `<dir>` behind the rename ends the export with the line
@@ -1026,13 +1045,13 @@ mod tests {
         fs::create_dir(&staging).unwrap();
         fs::write(staging.join("record.json"), "{}\n").unwrap();
         fs::create_dir(&to).unwrap();
-        let refused = publish(&staging, &to);
+        let refused = publish(&staging, &to, &to);
         let kept = (
             fs::read_dir(&to).unwrap().count(),
             fs::read_to_string(staging.join("record.json")).ok(),
         );
         fs::remove_dir(&to).unwrap();
-        let published = publish(&staging, &to);
+        let published = publish(&staging, &to, &to);
         let placed = fs::read_to_string(to.join("record.json")).ok();
         let left = staging.exists();
         fs::remove_dir_all(&dir).unwrap();

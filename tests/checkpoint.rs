@@ -1177,9 +1177,10 @@ fn manifest(dir: &Path, change: impl FnOnce(&mut serde_json::Value)) {
     fs::write(&path, format!("{manifest:#}\n")).expect("write the manifest");
 }
 
+type Contents = Vec<(String, Option<Vec<u8>>)>;
 /// Each entry under `dir`, a file with its bytes and a directory with none, in the order of their
 /// paths.
-fn contents(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+fn contents(dir: &Path) -> Contents {
     let mut entries = Vec::new();
     for entry in fs::read_dir(dir).expect("list the directory") {
         let path = entry.expect("an entry").path();
@@ -2068,8 +2069,16 @@ async fn an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was() {
         "{}: no directory stands there, and the export creates none",
         work.path().join("nowhere").display()
     );
-    assert_eq!(refusal, Err(line));
+    assert_eq!(refusal, Err(line.clone()));
     assert_eq!(contents(work.path()), before);
+    // So it is where the first read lays that directory: the paths were bound ahead of it.
+    let laying = async || {
+        fs::create_dir_all(work.path().join("nowhere")).expect("lay the directory");
+        Ok::<_, String>(text.clone())
+    };
+    let refusal = checkpoint::export(&below, &at_below, laying, |_| false).await;
+    assert_eq!(refusal, Err(line));
+    fs::remove_dir(work.path().join("nowhere")).expect("the directory is empty");
 
     fs::create_dir(&staging).expect("lay the staging name");
     fs::write(staging.join("kept.md"), "Another export's.\n").expect("lay a file");
@@ -4818,6 +4827,38 @@ async fn an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging() {
 
 /// Tells this test binary, run again as a child, the directory of the case below.
 const BOUND: &str = "FACTORY_RUNTIME_TEST_BOUND";
+/// A destination and a staging path that follow the working directory, though both are absolute.
+const BY_CWD: [&str; 2] = ["/proc/self/cwd/set", "/proc/self/cwd/.set.export"];
+
+/// `None` once a child process that ran the case `name` alone has passed; in that child, a directory
+/// that holds the awaited answer's files, which it enters, and the read-out laid there.
+fn child_of(name: &str) -> Option<(PathBuf, String)> {
+    if let Some(work) = std::env::var_os(BOUND).map(PathBuf::from) {
+        std::env::set_current_dir(&work).expect("enter the directory");
+        let text = fs::read_to_string(work.join("read-out.json")).expect("read the read-out");
+        return Some((work, text));
+    }
+    let work = TempDir::new();
+    let text = lay(&work, &awaiting(), &[ADA_MD]);
+    work.write("read-out.json", &text);
+    let output = Command::new(std::env::current_exe().expect("this test binary"))
+        .args(["--exact", name])
+        .env(BOUND, work.path())
+        .output()
+        .expect("run this test again as a child");
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{printed}");
+    assert!(printed.contains("1 passed"), "{printed}");
+    None
+}
+
+/// Lays `other` in `work` with a directory `.set.export` that holds a file; its path and contents.
+fn other_in(work: &Path) -> (PathBuf, Contents) {
+    let other = work.join("other");
+    fs::create_dir_all(other.join(".set.export")).expect("lay the other directory");
+    fs::write(other.join(".set.export/kept.md"), "Another's.\n").expect("lay a file");
+    (other.clone(), contents(&other))
+}
 
 /// Group 4, in a process of its own, since it changes the working directory: an export of
 /// relative paths whose callback enters `other` just ahead of the rename puts the set at the
@@ -4829,29 +4870,11 @@ const BOUND: &str = "FACTORY_RUNTIME_TEST_BOUND";
 /// and one that asks for the working directory where neither path needs it.
 #[tokio::test]
 async fn an_export_keeps_to_its_paths_as_bound_at_its_entry() {
-    let Some(work) = std::env::var_os(BOUND).map(PathBuf::from) else {
-        let work = TempDir::new();
-        let text = lay(&work, &awaiting(), &[ADA_MD]);
-        work.write("read-out.json", &text);
-        let output = Command::new(std::env::current_exe().expect("this test binary"))
-            .args([
-                "--exact",
-                "an_export_keeps_to_its_paths_as_bound_at_its_entry",
-            ])
-            .env(BOUND, work.path())
-            .output()
-            .expect("run this test again as a child");
-        let printed = String::from_utf8_lossy(&output.stdout);
-        assert!(output.status.success(), "{printed}");
-        assert!(printed.contains("1 passed"), "{printed}");
+    let Some((work, text)) = child_of("an_export_keeps_to_its_paths_as_bound_at_its_entry") else {
         return;
     };
-    let text = fs::read_to_string(work.join("read-out.json")).expect("read the read-out");
-    let (other, gone) = (work.join("other"), work.join("gone"));
-    fs::create_dir_all(other.join(".set.export")).expect("lay the other directory");
-    fs::write(other.join(".set.export/kept.md"), "Another's.\n").expect("lay a file");
+    let ((other, before), gone) = (other_in(&work), work.join("gone"));
     fs::create_dir(&gone).expect("lay a directory");
-    let before = contents(&other);
     let enter = |dir: &Path| std::env::set_current_dir(dir).expect("enter a directory");
     let entering = |at| {
         let other = &other;
@@ -4889,6 +4912,11 @@ async fn an_export_keeps_to_its_paths_as_bound_at_its_entry() {
     assert_eq!(ended, Ok(()));
     assert_eq!(contents(&other), before);
     fs::remove_dir_all(work.join("set")).expect("the set stands at the bound destination");
+    enter(&work);
+    let [by_cwd, beside] = BY_CWD.map(Path::new);
+    let ended = checkpoint::export(by_cwd, beside, entering, |_| false).await;
+    assert_eq!((ended, contents(&other)), (Ok(()), before));
+    fs::remove_dir_all(work.join("set")).expect("the set stands at the bound destination");
 
     enter(&gone);
     fs::remove_dir(&gone).expect("remove the working directory");
@@ -4899,4 +4927,69 @@ async fn an_export_keeps_to_its_paths_as_bound_at_its_entry() {
     let (to, staging) = (work.join(to), work.join(staging));
     let ended = checkpoint::export(&to, &staging, twice(), |_| false).await;
     assert_eq!(ended, Ok(()));
+}
+
+/// Group 4, in a process of its own: the paths lead through `/proc/self/cwd`, and the second read
+/// enters `other` and fails. The entry of the staging name there stands with its file, and the
+/// export's own is gone. Rejects a cleanup that looks an absolute path up again.
+#[tokio::test]
+async fn a_failed_export_removes_what_it_staged_and_no_other() {
+    let Some((work, text)) = child_of("a_failed_export_removes_what_it_staged_and_no_other") else {
+        return;
+    };
+    let (other, before) = other_in(&work);
+    let mut first = Some(text);
+    let read = async || {
+        first.take().ok_or_else(|| {
+            std::env::set_current_dir(&other).expect("enter a directory");
+            "the read failed".to_owned()
+        })
+    };
+    let [to, staging] = BY_CWD.map(Path::new);
+    let ended = checkpoint::export(to, staging, read, |_| false).await;
+    assert_eq!(ended, Err("the read failed".to_owned()));
+    assert_eq!(contents(&other), before);
+    assert!(!work.join("set").exists() && !work.join(".set.export").exists());
+}
+
+/// Group 4, in a process of its own: with the same paths, a callback that enters `other` just ahead
+/// of the rename leaves the set in the directory checked at the entry, and `other` as it was.
+/// Rejects a rename that looks an absolute path up again: `Ok`, with the entry of `other` as the set.
+#[tokio::test]
+async fn an_export_publishes_in_the_directory_of_its_entry() {
+    let Some((work, text)) = child_of("an_export_publishes_in_the_directory_of_its_entry") else {
+        return;
+    };
+    let (other, before) = other_in(&work);
+    let entering =
+        |p| p == checkpoint::Point::Renaming && std::env::set_current_dir(&other).is_err();
+    let [to, staging] = BY_CWD.map(Path::new);
+    let reads = scripted(vec![text.clone(), text]);
+    let ended = checkpoint::export(to, staging, reads, entering).await;
+    assert_eq!(ended, Ok(()));
+    assert_eq!(contents(&other), before);
+    checkpoint::check(&work.join("set")).expect("the set stands in the directory of the entry");
+}
+
+/// Group 4: as above, where the parent of both paths is a link that the callback points at `other`.
+/// Rejects an export that binds the working directory alone.
+#[tokio::test]
+async fn an_export_keeps_to_the_directory_a_link_gave_at_its_entry() {
+    use std::os::unix::fs::symlink;
+    let work = TempDir::new();
+    let text = lay(&work, &awaiting(), &[ADA_MD]);
+    let (here, link) = (work.path().join("here"), work.path().join("current"));
+    let (other, before) = other_in(work.path());
+    fs::create_dir(&here).expect("lay a directory");
+    symlink(&here, &link).expect("link it");
+    let changing = |at| {
+        let change = || fs::remove_file(&link).and_then(|()| symlink(&other, &link));
+        at == checkpoint::Point::Renaming && change().is_err()
+    };
+    let (to, staging) = (link.join("set"), link.join(".set.export"));
+    let reads = scripted(vec![text.clone(), text]);
+    let ended = checkpoint::export(&to, &staging, reads, changing).await;
+    assert_eq!(ended, Ok(()));
+    assert_eq!(contents(&other), before);
+    checkpoint::check(&here.join("set")).expect("the set stands in the directory of the entry");
 }

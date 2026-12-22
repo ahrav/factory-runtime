@@ -474,6 +474,8 @@ later path from that, so its error lines name the resolved path (in `src/checkpo
 destination and its staging path so at its entry, and refuses a relative one where the working
 directory has no absolute name (`an_export_keeps_to_its_paths_as_bound_at_its_entry`). It takes a
 staging path beside `<dir>` alone, under another name.
+The directory of both is the one their parent resolved to at that entry, whatever link changes later
+(`an_export_keeps_to_the_directory_a_link_gave_at_its_entry`); one renamed or replaced is not held.
 The path is the caller's to choose outside the duty's own paths: once the record is read, and
 ahead of the staging directory, the export refuses at status 1 with one line a `<dir>` that is
 the request's result, or that lies in one of the three trees the runtime writes beside it,
