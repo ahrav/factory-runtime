@@ -6,7 +6,8 @@ the application and the reply each take it ahead of their work by the writer's o
 publication, so that of two takers one links and the other reads what stands: an equal line
 counts as taken, another line ends the activity at once, and a laying or an application that
 finds an entry at the result's path behind its take ends at once as well, removing the hold
-where its own take linked it and leaving one that it found to the activity that linked it. A
+where its own take linked it or where that entry is its request's own result, by what stands on
+disk with no memory across attempts, and leaving any other equal hold to its update's reply. A
 reply under another's hold writes nothing, unless its own equal result stands; behind its
 result's link, and behind an end at once at another entry at the path, it removes its own hold.
 Each removal re-reads the line and removes the file where the line it read is its own; an

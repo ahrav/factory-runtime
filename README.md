@@ -220,8 +220,9 @@ A result's path is held by one update at a time. An update takes the path's hold
 its laying, its application and its reply, each by the writer's once-only publication, so that of
 two takers one links and the other reads the line that stands; an equal line counts as taken.
 A laying or an application that reads another's line, or that finds an entry at the result's path
-behind its take, ends at once; one that finds such an entry first removes the hold where its own
-take linked it, and leaves an equal hold that stood to the activity that linked it. A laying that
+behind its take, ends at once; one that finds such an entry first syncs the result's directory
+and removes the hold where its own take linked it or where that entry is its request's own
+result, and leaves any other equal hold to its update's reply. A laying that
 ends so fails the
 update at `assignment` with nothing laid, or at `application` where an answer counted ahead of its
 end, and an application that ends so starts no command, and the update goes on behind it as
@@ -247,12 +248,13 @@ looks at one moment the link decides: the other's activities end at once, its up
 its `request` says that the update ended with no result and who holds the path, read from the
 hold's file where it still stands.
 
-What frees a path is its own update: a reply, behind its result's publication and behind an end
-at once at another entry at the result's path, and a laying or an application that ends at an
-entry at that path behind a take that linked the hold, in that attempt or in an earlier attempt
-of its activity that ended tried again with the hold kept, as behind a failed sync, which its
-heartbeat tells the next, each removes the hold where the line is its
-own. An update that
+What frees a path is its own update, by what stands on disk and with no memory across attempts:
+a reply, behind its result's publication and behind an end at once at another entry at the
+result's path, and a laying or an application that ends at an entry at that path, behind the
+sync of the result's directory, where its own take linked the hold in that attempt or where that
+entry is its request's own result, each removes the hold where the line is its own. An equal
+hold beside another entry, as one that an attempt linked ahead of a failed sync, stays for the
+update's reply, which frees it. An update that
 was ended from outside, or that failed ahead of its reply, leaves the hold it took; that file is
 the operator's to remove once no update writes at the path, and `request` names it. One result
 directory is served by one namespace: a hold of another namespace is read by what this one knows
@@ -307,8 +309,8 @@ such an attempt can still make its files and start its command once a refused di
 inside its bound. A write that hangs has these limits at the hold, read and not run: an attempt
 of a reply that hangs past its attempt's timeout, between its read of the hold and its removal,
 can remove the hold of a later request once its own result was moved away, and so can an
-attempt of a laying or an application that hangs between those two steps for a hold that it
-linked, behind a reply of its update that ran again; an attempt of a reply that hangs between
+attempt of a laying or an application that hangs between those two steps, behind its update's
+reply; an attempt of a reply that hangs between
 its take and its result's link can link its result at the path of a later holder; an attempt of
 a laying or an application that hangs ahead of its take until behind its update's reply can,
 once the path is free again, take the hold, lay its instruction or start its applier behind an
@@ -318,8 +320,9 @@ moved away, it can publish that result again at a path where `request` has since
 another id, whose laying then ends at that entry, or end at once under that id's hold and fail
 its update behind the result it delivered. A laying whose end the engine did not record runs
 again behind that end: ahead of its update's reply it takes its equal hold and goes on as
-before, and behind that reply, once the result was moved away, it takes the freed hold, lays its
-instruction and leaves that hold, or ends at once under the hold of an id that `request` has
+before; behind that reply, while the result stands, it ends at once at it and frees a hold of
+its own id, and once the result was moved away it takes the freed hold, lays its instruction
+and leaves that hold, or ends at once under the hold of an id that `request` has
 since admitted. An update that this build did not start, open across the change of build, and a
 duty resumed past its application hold nothing until their next laying, application or reply,
 so a second request can be admitted beside them; where an earlier build laid its instruction,
