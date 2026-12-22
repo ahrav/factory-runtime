@@ -61,9 +61,12 @@ case $ref in refs/*) standing "$ref" ;; esac &&
     why "no commit stands at $ref in this directory's repository"
 # A shallow clone's history ends at the commits that were fetched, and the commit at its end would
 # read as the landing of each file that an earlier one changed. Git older than 2.15 prints the
-# question back, and the check then goes on: there a reader sees to a full clone itself.
-[ "$(git rev-parse --is-shallow-repository 2>/dev/null)" != true ] ||
-    why "this clone is shallow, and the check reads a full one: git fetch --unshallow"
+# question back, which is no word that the clone is full.
+case $(git rev-parse --is-shallow-repository 2>/dev/null || echo failed) in
+false) ;;
+true) why "this clone is shallow, and the check reads a full one: git fetch --unshallow" ;;
+*) why "git does not say whether this clone is shallow, and git from 2.15 on does" ;;
+esac
 
 STATUS=release/status.tsv
 NAMES='version	commit	subject	state	issues'
@@ -80,7 +83,8 @@ budgets=budgets.md
 rollback rehearsal=rehearsal.md
 '
 # A word that is none of these kinds names no record that could stand at the view, and would read
-# as a record that was taken out: the call names it, and no check runs.
+# as a record that was taken out: the call names it, and no check runs. A word of two lines could
+# meet the end of one kind's line and the start of the next.
 for kind in "$@"; do
     case $kind in
     *"$NEWLINE"*) ;;

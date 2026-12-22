@@ -61,7 +61,7 @@ this run, as of a restated record or of a case's subject, stands outside that ta
 at a blank line or the section's end, and no other line of the section begins with `|`. A record
 of a run that failed is a true record, and a reader takes it as the kind's failure.
 
-A reader sums the counts of its own run from the run's log, the standard output and the standard
+A reader sums the counts of one run from that run's own log, the standard output and the standard
 error kept together, in the form of a row's cell, by:
 
     awk 'BEGIN { s = 0 } /^check.sh: the ignored tests on/ { s = 1 }
@@ -112,7 +112,7 @@ holds. No two releases have one commit, so two rows of `release` that name one b
 stands, and how old a release's evidence may be is the reader's to judge. A reader that holds
 evidence to an age takes the two instants of a kind's window in seconds, at the top of a full clone,
 with the commit that the check printed as `view:`, and the commit and the record that the kind's
-row of `records.tsv` names:
+row of `records.tsv` names there:
 
     git --no-replace-objects log -1 --format=%ct <the row's commit>
     git --no-replace-objects log -1 --first-parent --format=%ct <the view> -- \
@@ -143,7 +143,8 @@ tree: in a checkout of a pin whose tree holds none, as that of v0.1.0, a reader 
         sh "$copy" <version> <commit> [<kind>]...
 
 which writes over no file of the reader's and runs nothing where the copy fails, since `sh` ends
-an empty file at status 0. The check takes the five kinds alone: a factory holds the
+an empty file at status 0; its own read of the copy comes ahead of the `sh`. The check takes the
+five kinds alone: a factory holds the
 kinds that it supplies to its own records, a kind left out of the call is not met by that, and
 any other word, `target compatibility` among them, of which this repository writes no record yet,
 ends the call at status 2. It needs `sh`, `git`, `awk` and `sed`. It reads the clone's annotated
@@ -156,8 +157,8 @@ git names for the reader's directory, as the reader's git is configured, and tak
 object. A full ref name, one that begins with `refs/`, is read exactly, and a short one by git's
 rules. In a shallow clone, whose history ends at the commits that were fetched, no check runs,
 since the commit at that end would read as each file's landing: the check ends at status 2, and
-`git fetch --unshallow` makes the clone full. Git older than 2.15 does not tell a shallow clone,
-and there a reader sees to a full one itself.
+`git fetch --unshallow` makes the clone full. Git older than 2.15 does not say whether a clone is
+shallow, and the check ends at status 2 there as well.
 The check prints, each instant as the committer's date
 in UTC with the committer:
 

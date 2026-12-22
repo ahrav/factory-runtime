@@ -38,7 +38,8 @@ ahead of it:
 - one live target and wider use: the same with `'rollback rehearsal'` behind `budgets`.
 
 The check ends at status 0 only where the project has not withdrawn the release and each kind
-asked for has a record that stands, was made at the pinned commit and states no failed command.
+asked for has a record that stands, was made at the pinned commit and states no failed command. It
+reads no line of a budget: one that reads over is the factory's to weigh.
 It takes the five kinds alone whose records this repository writes. A factory holds the kinds that
 it supplies to its own records, target compatibility has no record of this repository yet, and a
 kind left out of the call is not met by that. For v0.1.0 the check ends at status 1 with
