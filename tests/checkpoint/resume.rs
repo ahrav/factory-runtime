@@ -718,18 +718,49 @@ fn a_read_out_with_no_outcome_of_the_raise_is_no_refusal() {
     assert_eq!(record::raised(&done, 2), Some(Ok(moment(&t("10")))));
 }
 
+/// The door ahead of the first task's raise, by each cause the raise can have: the resume's own
+/// over a handed duty and over the owner's, the handoff's and the close's. It rejects a transfer
+/// that expects the version that stands and one that expects the version the raise takes. The
+/// handler would raise first and refuse either by value, and an accepted update keeps its first
+/// outcome, so the same command could never be taken. Rejects a door that lets either through.
 #[test]
-fn a_transfer_that_expects_the_resumes_version_passes_the_validator_in_the_first_task() {
-    let mut start = resumed(&handed(), "30", &[]);
-    assert!(!start.handoff_due());
-    assert_eq!(start.admission("kai", 3), None);
-    assert!(start.admission("kai", 4).is_some());
+fn a_transfer_in_a_resumes_first_task_is_rejected_at_the_door() {
+    let sets = [
+        (handed(), "30", 2),
+        (awaiting(), "10", 1),
+        (awaiting(), "25", 1),
+        (awaiting(), "125", 1),
+    ];
+    for (set, at, version) in sets {
+        let start = resumed(&set, at, &[]);
+        let line = format!(
+            "the duty resumes from version {version} and takes no transfer until its install \
+             returns"
+        );
+        for expect in [version, version + 1] {
+            let said = start.admission("kai", expect);
+            assert_eq!(said.as_ref(), Some(&line), "{at} s, expecting {expect}");
+        }
+    }
+}
+
+/// The transfer that the first task rejected, made again. The handler, which raises first, would
+/// have refused it in that task too; while the install is open the door gives the same line, and
+/// behind its return both take the transfer. Rejects a door that stays shut behind the return.
+#[test]
+fn the_transfer_that_a_resumes_first_task_rejects_is_taken_behind_the_installs_return() {
+    let course = [(None, "30.500"), (Some(installed(3, returned())), "30.750")];
+    let mut open = resumed(&handed(), "30", &[]);
     let line = "the duty resumes at version 3 and takes no other until its install returns: \
         action 3 (install) reads open";
-    let refused = start.transfer("kai", 3, moment(&t("30.500")));
+    let refused = open.transfer("kai", 3, moment(&t("30.500")));
     assert_eq!(refused, Err(line.to_owned()));
-    assert_eq!((start.version(), start.holder()), (3, Some("lin")));
-    assert_eq!(start.admission("ada", 4).as_deref(), Some(line));
+    assert_eq!(open.admission("kai", 3).as_deref(), Some(line));
+
+    let mut back = resumed(&handed(), "30", &course);
+    assert_eq!(back.admission("kai", 3), None);
+    assert_eq!(back.transfer("kai", 3, moment(&t("31"))), Ok(()));
+    stands(&back, 4, Some("kai"), &[install(5, 4, false)]);
 }
 
 #[test]

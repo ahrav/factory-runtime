@@ -2,7 +2,8 @@
 //! the awaited answer from an installation of the case's own, which is then removed with its
 //! databases, and each resumed on a second one that never saw them; a resume that no worker
 //! answers, behind the request's deadline; a start that the update refuses by the engine's clock;
-//! and a duty's deadline that passes over the open install of a resume. Every expected value
+//! a duty's deadline that passes over the open install of a resume; and a transfer sent ahead of
+//! the resumed duty's first task and again behind its install. Every expected value
 //! comes from the checkpoint's files, the target's bytes, the version stored beside it, the
 //! result as its reader reads it and the published rules.
 
@@ -10,6 +11,7 @@ use super::export::export;
 use super::installation::Installation;
 use super::record::{laid, read_out};
 use super::refusal::actions;
+use super::transfer::{owned, versions, AHEAD};
 use super::*;
 use factory_runtime::update::record::{transition, Event, Record};
 use factory_runtime::update::{applier_instruction, install_instruction, rfc3339};
@@ -372,4 +374,41 @@ async fn a_resumes_install_outlasts_the_duty_deadline_and_the_driver_does_not_sp
     let tasks = super::driver::count(&history, EventType::WorkflowTaskCompleted);
     eprintln!("{tasks} workflow tasks");
     assert!(tasks <= 7, "{tasks} workflow tasks");
+}
+
+/// A transfer that waits for the resumed duty's first task is rejected ahead of its acceptance,
+/// so the same command, which sends the same update id, is taken once the resume's install has
+/// returned. Rejects a door that lets the transfer through to a handler that refuses it by
+/// value: the server then answers the second command with the first one's refusal.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_transfer_that_a_resumes_first_task_rejects_is_taken_when_it_is_sent_again() {
+    let id = "transfer-again";
+    let case = Case::without_worker(Some(&request(id, 60, 120)), None).await;
+    let duty = exported(case, id).await;
+    let (mut case, until) = (duty.case, duty.until);
+    case.namespace = support::namespace("transfer-again-fresh");
+    case.move_to(&address()).await;
+    let mut resume = case.start("resume", &["resume", "--from", "set"]);
+    case.accepted(id, until).await;
+    let mut early = case.transfer(id, "kai", 2);
+    tokio::time::sleep(AHEAD).await;
+    case.start_worker();
+    assert_eq!(early.wait(until).await.code(), Some(1));
+    let first = case.said("kai");
+    assert!(resume.wait(until).await.success());
+    let again = case.transfer(id, "kai", 2).wait(until).await;
+    assert!(again.success(), "{}", case.said("kai"));
+    let line = format!(
+        "factory-runtime: request {id}: the duty resumes from version 1 and takes no transfer \
+         until its install returns\n"
+    );
+    assert_eq!(first, line);
+    let out = read_out(&case, id, |out| laid(out, "kai"), until).await;
+    let taken = [
+        (1, "ada", "accepted"),
+        (2, "ada", "resume"),
+        (3, "kai", "transfer"),
+    ];
+    assert_eq!(versions(&out), owned(&taken));
 }

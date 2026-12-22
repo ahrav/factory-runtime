@@ -24,9 +24,9 @@
 //! of the return of a resume's install is read behind that install's end.
 //!
 //! A transfer is one update with no wait inside it. Its validator refuses at the door what the
-//! record refuses as the earlier messages of its task left it, which leaves no event; its handler
-//! compares again behind its own task's deadlines, and raises the version in the same step or
-//! refuses it by value.
+//! record refuses as the earlier messages of its task left it, and every transfer ahead of the
+//! version that a resume owes, which leaves no event; its handler compares again behind its own
+//! task's deadlines, and raises the version in the same step or refuses it by value.
 //!
 //! Install, apply and verify are actions on the target, and each runs as one engine attempt under
 //! the start-to-close bound and a heartbeat timeout, with no retry of the engine's: the record

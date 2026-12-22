@@ -1874,11 +1874,18 @@ impl Record {
         self.opened.is_some() && self.actions.last().is_some_and(Action::left)
     }
 
-    /// The transfer validator's answer: `None` when `expect == self.version() + 1` and a handoff
-    /// or a resume can still take that version, otherwise `self.refusal(to, expect)`.
+    /// The transfer validator's answer: a refusal of every transfer while a resume owes its
+    /// raise, since the handler would raise the version, open its install and refuse by value,
+    /// which spends the update's id; `None` when `expect == self.version() + 1` and a handoff can
+    /// still take that version; otherwise `self.refusal(to, expect)`.
     pub fn admission(&self, to: &str, expect: u64) -> Option<String> {
-        let raises = self.handoff_due() || self.raise_owed();
-        let next = raises && expect == self.version() + 1;
+        if self.raise_owed() {
+            return Some(format!(
+                "the duty resumes from version {} and takes no transfer until its install returns",
+                self.version()
+            ));
+        }
+        let next = self.handoff_due() && expect == self.version() + 1;
         self.refusal(to, expect).filter(|_| !next)
     }
 
