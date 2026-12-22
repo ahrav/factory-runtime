@@ -785,6 +785,24 @@ fn a_shallow_clone_runs_no_check() {
     }
 }
 
+/// A graft gives a commit other parents than its own, and git walks them: with the view grafted to
+/// no parent, the view reads as the landing of the record, which the merge below it landed. By hand:
+/// no check runs where the clone's grafts file holds a line, one line says why, and an empty file
+/// grafts nothing.
+#[test]
+fn a_grafted_history_runs_no_check() {
+    let world = World::new();
+    let kinds = ["0.1.0", world.pin.as_str(), "local checks"];
+    let view = world.git(ANYONE, &["rev-parse", "HEAD"]);
+    world.write(".git/info/grafts", &format!("{view}\n"));
+    let due = "status.sh: .git/info/grafts holds a line, and the check reads no grafted history\n";
+    for (output, errors) in world.runs("", &kinds, 2) {
+        assert_eq!((output.as_str(), errors.as_str()), ("", due));
+    }
+    world.write(".git/info/grafts", "");
+    world.holds("no graft", &[], &kinds[2..], 0, &world.current());
+}
+
 /// Each `<kind>` of a call names a record that the repository writes, one of the five kinds of
 /// "The records" in `docs/RELEASING.md`, and a fault reads `missing` for what does not stand at
 /// the view. A word that is none of the five names nothing that could stand there: a record's
