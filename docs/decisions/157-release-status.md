@@ -12,7 +12,13 @@ kind's record was made at that commit and on the reader's platform, and between
 which two commits its run stands. It ends at 0 for `current` alone, reads no
 clock and grants no use. The fifth act behind a landing adds a release's row,
 and no cut does. Two cases of `tests/release.rs` hold the table's form, and
-`tests/status_check.rs` runs the check on repositories that it makes.
+`tests/status_check.rs` runs the check on repositories that it makes. A short
+`--ref` is the remote-tracking branch of that name alone, since by git's rules
+a tag of the name would give another view. The check words each bound on a run
+or a withdrawal as one by the dates that the commits state. Each change of the
+table runs `release/withdrawals.sh` at its head ahead of its landing, which
+ends above 0 where a row that `main` reads `withdrawn` is not held there byte
+for byte.
 
 The column is `issues` and not `cause`, under which the issues of a current row
 would read as the cause of its being current. The table types no day: the bound

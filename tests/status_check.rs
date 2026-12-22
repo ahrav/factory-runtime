@@ -1,6 +1,7 @@
 //! The reader's check of a pinned release, `release/status.sh`, run on repositories that each case
 //! makes: the status it ends at and its line `result:`, for a release that the table states as
-//! current and for each fault that `docs/RELEASING.md` names under "The status". Each expected
+//! current and for each fault that `docs/RELEASING.md` names under "The status"; and the
+//! maintainers' check of a change of the table, `release/withdrawals.sh`. Each expected
 //! line is written by hand from the rules there and from the instants and committers that the case
 //! gives its commits. Every check runs under `sh` and under each shell of another family that
 //! stands on the `PATH`.
@@ -136,11 +137,22 @@ impl World {
         self.table(&[self.release("current", "-")], ANYONE);
     }
 
-    /// Runs the check of the tree under test with `arguments` in `dir` of the repository, under
+    /// [`World::script`] of the reader's check.
+    fn runs(&self, dir: &str, arguments: &[&str], status: i32) -> Vec<(String, String)> {
+        self.script("release/status.sh", dir, arguments, status)
+    }
+
+    /// Runs `script` of the tree under test with `arguments` in `dir` of the repository, under
     /// each shell, holds each run to `status`, and returns what each printed on its two streams.
     /// The caller's zone is nine hours ahead of UTC, and no instant of the check follows it. The
     /// caller also has git read each path by each of three other rules, and no path follows one.
-    fn runs(&self, dir: &str, arguments: &[&str], status: i32) -> Vec<(String, String)> {
+    fn script(
+        &self,
+        script: &str,
+        dir: &str,
+        arguments: &[&str],
+        status: i32,
+    ) -> Vec<(String, String)> {
         let dirs = std::env::var_os("PATH").expect("a PATH stands");
         let stands = |name: &str| std::env::split_paths(&dirs).any(|dir| dir.join(name).is_file());
         let shells = SHELLS.iter().filter(|(shell, _)| stands(shell));
@@ -152,7 +164,7 @@ impl World {
                 .env("TZ", "JST-9")
                 .env(format!("GIT_{path}_PATHSPECS"), "1")
                 .args(*options)
-                .arg(tree().join("release/status.sh"))
+                .arg(tree().join(script))
                 .args(arguments)
                 .output()
                 .expect("the shell runs");
@@ -236,11 +248,13 @@ fn a_current_release_prints_each_line_whole() {
          release: the tag v0.1.0 names the pinned commit {pin}\n\
          status: current; its limits stand in issue 7, issue 12; the table last changed \
          2027-01-01T01:00:00Z by Tess Table\n\
-         local checks: release/evidence/v0.1.0/checks.md, on Linux aarch64; its run is no older \
-         than its commit, 2026-12-02T04:30:05Z by Ada Author, and no younger than its landing, \
+         local checks: release/evidence/v0.1.0/checks.md, on Linux aarch64; by the dates its \
+         commits state, its run is no older than its commit, 2026-12-02T04:30:05Z by Ada Author, \
+         and no younger than its landing, \
          2026-12-02T23:15:00Z by Lin Lander\n\
-         recovery: release/evidence/v0.1.0/recovery.md, on Linux x86_64; its run is no older \
-         than its commit, 2026-12-02T04:30:05Z by Ada Author, and no younger than its landing, \
+         recovery: release/evidence/v0.1.0/recovery.md, on Linux x86_64; by the dates its \
+         commits state, its run is no older than its commit, 2026-12-02T04:30:05Z by Ada Author, \
+         and no younger than its landing, \
          2026-12-04T03:00:00Z by Rae Recorder\n\
          {}\n",
         world.current()
@@ -272,8 +286,9 @@ fn a_release_cut_with_its_record_prints_each_line_whole() {
         "view: {view}, the commit at {topic}, committed 2026-12-05T09:00:00Z by Anyone\n\
          release: the tag v0.1.0 names the pinned commit {pin}\n\
          status: current; the table last changed 2026-12-05T09:00:00Z by Anyone\n\
-         local checks: release/evidence/v0.1.0/checks.md, on Linux aarch64; its run is no older \
-         than its commit, 2026-12-05T09:00:00Z by Anyone, and no younger than its landing, \
+         local checks: release/evidence/v0.1.0/checks.md, on Linux aarch64; by the dates its \
+         commits state, its run is no older than its commit, 2026-12-05T09:00:00Z by Anyone, \
+         and no younger than its landing, \
          2026-12-06T10:00:00Z by Cy Cutter\n\
          {}\n",
         world.current()
@@ -285,6 +300,93 @@ fn a_release_cut_with_its_record_prints_each_line_whole() {
     // Git would take a tag that ends in the full name of the `main` that does not stand.
     world.git(ANYONE, &["tag", main]);
     world.runs("", &call[2..], 2);
+}
+
+/// The record's landing states an instant ahead of the one that the commit its row names states,
+/// 04:30:05 on 2 December by hand: the line gives no window and the result stays `current`. A
+/// landing at that same instant, by a committer whose name sorts ahead of the other's, gives one.
+#[test]
+fn a_landing_dated_ahead_of_its_records_commit_prints_no_window() {
+    let world = World::new();
+    let begins = "local checks: release/evidence/v0.1.0/checks.md, on Linux aarch64; ";
+    let commit = "2026-12-02T04:30:05Z by Ada Author";
+    let ahead = format!(
+        "the dates its commits state bound no run: its landing, 2026-12-02T04:30:04Z by Zoe \
+         Early, is dated ahead of its commit, {commit}"
+    );
+    let level = format!(
+        "by the dates its commits state, its run is no older than its commit, {commit}, and no \
+         younger than its landing, 2026-12-02T04:30:05Z by Abe Level"
+    );
+    for (by, due) in [
+        (("Zoe Early", "2026-12-02T04:30:04Z"), ahead),
+        (("Abe Level", "2026-12-02T04:30:05Z"), level),
+    ] {
+        world.write("release/evidence/v0.1.0/checks.md", by.0);
+        world.land(by);
+        for (output, _) in world.runs("", &["0.1.0", &world.pin, "local checks"], 0) {
+            let line = output.lines().find(|line| line.starts_with(begins));
+            assert_eq!(line, Some(format!("{begins}{due}").as_str()), "{output}");
+            assert_eq!(output.lines().last(), Some(world.current().as_str()));
+        }
+    }
+}
+
+/// The clone holds two views: `main` as fetched, which reads the release `withdrawn`, and the
+/// commit below it, which reads it `current` and which a tag and a branch of the short name
+/// `origin/main` name. A short `--ref` is the remote-tracking branch of that name, and one with no
+/// such branch ends at status 2 and names the ref looked for, though a tag of the name stands.
+#[test]
+fn a_short_ref_is_read_as_the_remote_tracking_branch_alone() {
+    let world = World::new();
+    let view = world.table(&[world.release("withdrawn", "issue 7")], ANYONE);
+    for name in ["origin/main", "v-next"] {
+        world.git(ANYONE, &["tag", name, "HEAD~1"]);
+        world.git(ANYONE, &["branch", name, "HEAD~1"]);
+    }
+    let first = format!(
+        "view: {view}, the commit at refs/remotes/origin/main, committed 2026-12-05T09:00:00Z by \
+         Anyone"
+    );
+    let call = ["--ref", "origin/main", "0.1.0", &world.pin];
+    for (output, _) in world.runs("", &call, 1) {
+        assert_eq!(output.lines().next(), Some(first.as_str()));
+    }
+    let due = "status.sh: no commit stands at refs/remotes/v-next in this directory's repository\n";
+    for (output, errors) in world.runs("", &["--ref", "v-next", "0.1.0", &world.pin], 2) {
+        assert_eq!((output.as_str(), errors.as_str()), ("", due));
+    }
+}
+
+/// `main` as fetched reads the release and one record `withdrawn`, and the table at the change's
+/// head is each of these: those rows in another order beside a current row that changed; the
+/// release's row `current` again; that row with one digit more at its end; the record's row taken
+/// out; and no table. Each withdrawn row that the head does not hold is printed as `main` holds it.
+#[test]
+fn a_change_that_drops_a_withdrawn_row_prints_it_and_ends_above_0() {
+    let world = World::new();
+    let release = world.release("withdrawn", "issue 7");
+    let record = format!("0.1.0\t{}\tlocal checks\twithdrawn\tissue 9", world.pin);
+    let next = |issues| format!("0.2.0\t{}\trelease\tcurrent\t{issues}", "a".repeat(40));
+    let main = world.table(&[release.clone(), record.clone(), next("-")], ANYONE);
+    let holds = |rows: &[String], status: i32, due: &[&String]| {
+        world.table(rows, ANYONE);
+        world.git(ANYONE, &["update-ref", "refs/remotes/origin/main", &main]);
+        let due: String = due.iter().map(|row| format!("{row}\n")).collect();
+        for printed in world.script("release/withdrawals.sh", "release", &[], status) {
+            assert_eq!(printed, (due.clone(), String::new()), "{rows:?}");
+        }
+    };
+    holds(&[record.clone(), next("issue 8"), release.clone()], 0, &[]);
+    let current = world.release("current", "-");
+    holds(&[current, record.clone()], 1, &[&release]);
+    holds(&[format!("{release}1"), record.clone()], 1, &[&release]);
+    holds(std::slice::from_ref(&release), 1, &[&record]);
+    world.git(ANYONE, &["rm", "-q", "release/status.tsv"]);
+    world.git(ANYONE, &["commit", "-q", "-m", "No table"]);
+    for (output, _) in world.script("release/withdrawals.sh", "release", &[], 2) {
+        assert_eq!(output, "");
+    }
 }
 
 /// By hand: 23:59:59 on 6 December one hour behind UTC is 00:59:59 on 7 December. The view is a
@@ -299,7 +401,8 @@ fn a_withdrawal_prints_its_issue_and_its_bound_whole() {
     world.write("docs/later.md", "A later change.\n");
     world.land(ANYONE);
     world.git(ANYONE, &["reset", "-q", "--hard", &world.pin]);
-    let bound = "no later than the table's last change, 2026-12-07T00:59:59Z by Wim Warden";
+    let bound = "by the date its commit states, no later than the table's last change, \
+                 2026-12-07T00:59:59Z by Wim Warden";
     let due = [
         format!("fault: withdrawn: the release v0.1.0, by issue 7; {bound}"),
         format!("fault: withdrawn: the record of local checks of v0.1.0, by issue 9; {bound}"),
