@@ -39,7 +39,8 @@ pub enum RunError {
     /// The runner returns `Io` if the command or `dir` is empty, or any of these steps fails:
     /// making `dir` absolute, creating `dir`, reading it, creating the attempt directory,
     /// writing the instruction, creating the output file, starting the process, starting the
-    /// limit's timer, or waiting for the process.
+    /// limit's timer, or waiting for the process; and as `PermissionDenied` ahead of all of them
+    /// where a handed mode lacks an owner bit the runner needs.
     Io(io::Error),
     /// The process ended without a passed run.
     Failed(Failure),
@@ -176,7 +177,7 @@ pub fn run<S: AsRef<OsStr>>(
     })?;
     let dir = std::path::absolute(dir).map_err(RunError::Io)?;
     let checked = usable(&dir, dirs, 0o700).and_then(|()| usable(&dir, files, 0o400));
-    checked.map_err(|e| RunError::Io(io::Error::other(e)))?;
+    checked.map_err(|e| RunError::Io(io::Error::new(ErrorKind::PermissionDenied, e)))?;
     let made = DirBuilder::new().mode(dirs).recursive(true).create(&dir);
     made.map_err(RunError::Io)?;
     let attempt = create_attempt(&dir, dirs).map_err(RunError::Io)?;

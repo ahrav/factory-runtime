@@ -279,7 +279,8 @@ impl UpdateResult {
     /// [`UpdateResult::write`] with a new file created at `mode`, which goes to the create call
     /// as it is: the kernel masks it by the umask, but not under a default ACL of the directory,
     /// so a caller hands a mode with no bit it masks, as [`modes`](super::modes) gives a
-    /// request's. An equal retry reads the file that stands, so `mode` keeps owner read.
+    /// request's. An equal retry reads the file that stands, so a `mode` short of owner read is
+    /// refused ahead of the staging file, where no equal result stands to settle.
     pub fn write_as(&self, path: &Path, mode: u32) -> Result<(), FormatError> {
         if !holds_result(path) {
             return Err(no_result_name(path));
@@ -390,7 +391,8 @@ pub(crate) fn publish_once(
 /// Puts `text` at `path` in the place of the entry that stands there: staged and synced beside
 /// `path`, renamed into place, and the directory synced before `Ok`. The staging file's create
 /// call takes the bits both `mode` and a regular file there hold, `mode` where none stands, and
-/// the rename keeps them; another entry, or a lookup that fails, fails ahead of staging.
+/// the rename keeps them; another entry, or a lookup that fails, fails ahead of staging. The
+/// lookup and the rename are two steps on the path, and an entry that came between is replaced.
 pub(crate) fn replace(path: &Path, text: &str, mode: u32) -> Result<(), FormatError> {
     let mode = match fs::symlink_metadata(path) {
         Ok(standing) if standing.is_file() => standing.mode() & mode,
@@ -666,5 +668,74 @@ mod tests {
             stale.len() + 1,
             "the writer's own staging name is gone"
         );
+    }
+
+    /// `replace` by each entry that its lookup can meet, each expected value by hand (issue
+    /// #124, decision 5): a directory and a link to a regular file stand, are refused as
+    /// `Stands` and stay, the link's target with its bytes; a path below a regular file is
+    /// reported as the lookup's I/O error at that path; a missing path takes the text at the
+    /// handed 600, which no usual umask narrows; and a regular file at 200 under a handed 600
+    /// gives 200, which lacks owner read and is refused ahead of staging, the file kept at 200
+    /// with its bytes. No row leaves a staging entry. Rejects a lookup that follows the link,
+    /// one that takes a lookup error for a missing entry, and a check of the handed mode alone,
+    /// which stages the 200 file's replacement.
+    #[test]
+    fn replace_bounds_its_mode_by_a_regular_file_and_refuses_any_other_entry() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = unit_dir("replace");
+        let mode = |path: &Path| fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
+        fs::create_dir(dir.join("held")).unwrap();
+        fs::write(dir.join("target.md"), "# Target\n").unwrap();
+        std::os::unix::fs::symlink(dir.join("target.md"), dir.join("link.md")).unwrap();
+        fs::write(dir.join("file"), "").unwrap();
+        fs::write(dir.join("narrow.md"), "# Narrow\n").unwrap();
+        fs::set_permissions(dir.join("narrow.md"), fs::Permissions::from_mode(0o200)).unwrap();
+        let ends = [
+            "held",
+            "link.md",
+            "file/below.md",
+            "missing.md",
+            "narrow.md",
+        ]
+        .map(|name| replace(&dir.join(name), "# New\n", 0o600));
+        let narrow = mode(&dir.join("narrow.md"));
+        fs::set_permissions(dir.join("narrow.md"), fs::Permissions::from_mode(0o600)).unwrap();
+        let kept = ["target.md", "narrow.md"].map(|name| fs::read_to_string(dir.join(name)));
+        let (missing, count) = (
+            mode(&dir.join("missing.md")),
+            fs::read_dir(&dir).unwrap().count(),
+        );
+        let link = fs::symlink_metadata(dir.join("link.md"))
+            .unwrap()
+            .file_type()
+            .is_symlink();
+        let added = fs::read_to_string(dir.join("missing.md"));
+        fs::remove_dir_all(&dir).unwrap();
+        let [held, linked, below, made, refused] = ends;
+        assert!(matches!(held, Err(FormatError::Stands { .. })), "{held:?}");
+        assert!(
+            matches!(linked, Err(FormatError::Stands { .. })),
+            "{linked:?}"
+        );
+        assert!(link, "the link stays");
+        let below_path = dir.join("file/below.md");
+        assert!(
+            matches!(&below, Err(FormatError::Io { path, .. }) if *path == below_path),
+            "{below:?}"
+        );
+        made.unwrap();
+        assert_eq!((added.unwrap(), missing), ("# New\n".into(), 0o600));
+        let text = format!(
+            "{}: refused ahead of its creation: the mode 0200 lacks the owner bits 0400 under ",
+            dir.join("narrow.md").display()
+        );
+        let refused = refused
+            .expect_err("a mode that lacks owner read")
+            .to_string();
+        assert!(refused.starts_with(&text), "{refused}");
+        assert_eq!(narrow, 0o200, "the narrow file keeps its mode");
+        assert_eq!(kept.map(Result::unwrap), ["# Target\n", "# Narrow\n"]);
+        // held, target.md, link.md, file, narrow.md and missing.md: no staging entry.
+        assert_eq!(count, 6);
     }
 }
