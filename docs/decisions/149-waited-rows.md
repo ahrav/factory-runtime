@@ -16,10 +16,17 @@ case". It is so in every directory, one that tells case apart among them, as
 for the staging prefix. The names are the runtime's own three; the directories
 above them compare as they resolve.
 
-This is a declared break of replay: a request whose `result` or `target` takes
-one of these names in another letter case was read before and is refused now,
-also on replay, and no path for the earlier reading stays. v0.1.0 promises
-replay only on the build that wrote the history.
+This is a declared break of replay across two builds: a request that an earlier
+build took is refused now where its `result` or `target` takes one of these
+names in another letter case or its `result` stands in a directory so named as
+`holds`. `request` refuses it, and so does each activity that this build runs
+but the resolution of an address; no path for the earlier check stays. The
+workflow's reader takes it as
+before, so its history replays with the outcomes it recorded; an update open
+across the change of build is then refused at its next activity and at its
+reply, and ends with no result, with what an application changed at the target
+and the hold it took left standing. Such an update ends on the earlier build
+first. v0.1.0 promises replay only on the build that wrote the history.
 
 The refusal of `record --out` in one of the three trees keeps its comparison
 by the resolved path, whose limit on a directory that folds case the
@@ -32,6 +39,7 @@ whether it folds would give one request two answers on two hosts, and the
 staging prefix beside these names is told with no such look.
 
 **What would change it:** a caller that needs a result or a target named as
-one of the three in another letter case; or a file system whose folding joins
-a letter outside ASCII to one of the names, such as `ſ` to `s`, which the
-check does not tell.
+one of the three in another letter case; or a request met in use that the check
+does not tell, as the contract's part 2 states: a directory that folds case on
+ext4 or f2fs joins `ſ` to `s` today and can drop an ignorable code point, and
+the result's own directory has a second spelling there.
