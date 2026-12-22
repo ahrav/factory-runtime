@@ -38,9 +38,11 @@ to the successor, and the request's fails the update at its open stage, which a 
 `application` for an assignment behind one. An answer sent meanwhile counts from that task, where
 the duty still waits for it.
 
-A reply that v0.1.0 scheduled for a failed verification names the evidence as a bare path, which
-the reply's decoder in a later build refuses at each attempt, so an update left open across the
-move at that reply gets no result file from a later build's worker.
+A reply that v0.1.0 scheduled for a failed application or a failed verification, and that is
+left open across the move, gets no result file from a later build's worker. One for a failed
+verification with evidence names it as a bare path, which the reply's decoder in a later build
+refuses at each attempt. One for a failed application, or for a failed verification with no
+evidence, decodes, and the result's writer refuses it at once for want of `effect`.
 
 A worker reads a duty out in the form of its own build, so while workers of v0.1.0 and of a later
 build serve one namespace, `record --out` gives one of two texts for one completed duty, by which
