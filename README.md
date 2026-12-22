@@ -848,8 +848,11 @@ there, it takes 600 less them.
 `export` writes the update's checkpoint at the directory `--to` names, which must not stand, in
 a directory that stands already,
 while the update is at a safe pause: its instruction stands and its answer is awaited, it moves
-to a version whose install spent its attempts, or it is closed with its reply ended and no action
-open. An update that waits for its next attempt behind
+to a version whose installs are spent and each ended `failed`, or it is closed with its reply
+ended, whatever an earlier attempt read. An open update is at none while an attempt that ended
+`unknown` still owes a read that states the change present or absent or, for an application, a
+later version's install that fences it ("A safe pause" in [docs/MIGRATION.md](docs/MIGRATION.md)).
+An update that waits for its next attempt behind
 a failed install, application or read is at none, and the refusal names that wait and its due
 moment, 1 or 2 seconds behind that failure. It takes the record by the query that `record`
 uses, twice, so a worker of the namespace runs while the export does, also for a closed update.

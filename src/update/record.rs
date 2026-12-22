@@ -2286,7 +2286,8 @@ pub fn open(record: &Record) -> Vec<Open> {
 /// a next attempt on the target is no deadline's: a record that keeps it open stands at no safe
 /// pause, and the refusal names that timer, the attempt's kind and its due moment (issue 135).
 /// An install that spent its attempts waits for nothing. The refusal names the close, the first
-/// other item the record keeps open, or the first action that reads `open` or owes.
+/// other item the record keeps open, or the first action that reads `open` or owes, with the
+/// fence it owes, which comes ahead of the read, or the read.
 pub fn safe_pause(record: &Record) -> Result<(), String> {
     if let Some(Opened::Closing(stage)) = &record.opened {
         let stage = stage.name();
@@ -2312,7 +2313,12 @@ pub fn safe_pause(record: &Record) -> Result<(), String> {
     let unsettled = |a: &&Action| a.outcome == "open" || record.opened.is_some() && record.owed(a);
     if let Some(action) = record.actions.iter().find(unsettled) {
         let (number, kind, outcome) = (action.number, action.kind, action.outcome);
-        return Err(format!("action {number} ({kind}) reads {outcome}"));
+        let owes = match kind {
+            _ if outcome == "open" => "",
+            "apply" if !record.fenced(action) => ": no later version's install fences it",
+            _ => ": no read behind it stated the change present or absent",
+        };
+        return Err(format!("action {number} ({kind}) reads {outcome}{owes}"));
     }
     Ok(())
 }

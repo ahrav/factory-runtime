@@ -367,7 +367,7 @@ prints:
   with how the duty ended, `completed` or `failed at <stage>` from the record's result, and the
   result's path, for a closed duty, which nobody takes
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`). A duty that
-  moves to a version whose install spent its attempts is at a safe pause and has no action to
+  moves to a version whose installs are spent and each failed is at a safe pause and has no action to
   take: the line reads `moving to` with the holder's name and that version, the failed installs
   by their numbers in `actions`, and what moves the duty on, a transfer to another name or a
   deadline with its due moment, the duty's where it hands the duty to the successor, else the
@@ -429,8 +429,12 @@ reads `install`, `apply` or
 `next`;
 `an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`, by the
 export's function; `a_wait_for_the_next_attempt_is_no_safe_pause_and_a_spent_install_is_one` in
-`tests/transitions.rs`, for each kind). A duty whose install spent its attempts waits for
-nothing and stays at a safe pause, as the last case holds. Beside it, at this
+`tests/transitions.rs`, for each kind). A duty whose installs are spent and each ended
+`failed` waits for nothing and stays at a safe pause, as the last case holds, but at none where one
+ended `unknown` or an earlier entry of unknown end still owes; the refusal says what is owed, an
+application's fence ahead of a read
+(`a_spent_install_is_no_safe_pause_over_an_unknown_end_and_the_line_says_what_it_owes`).
+Beside it, at this
 base two states pass it:
 
 - an instruction stands and its answer is awaited, with the duty's deadline due or not
