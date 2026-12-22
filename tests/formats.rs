@@ -608,19 +608,20 @@ fn a_refused_values_text_is_shown_on_one_line_by_its_first_64_characters() {
     }
 }
 
-/// A field under the JSON library's reserved key for a raw value is a field like any other: the
-/// request and the result refuse it as unknown, by its name. Rejects a reader that takes the
-/// object as one raw value of the library, which reads that key as its own and refuses the file
-/// as no JSON object (issue #17, round 2's C16).
+/// A field under the JSON library's reserved key for a raw value is a field like any other, also
+/// as the object's first field: the request and the result refuse it as unknown, by its name.
+/// Rejects a reader that reads the file as one value tree of the library, which takes an object
+/// whose first key is that one for a raw value and refuses the file as no JSON object (issue #17,
+/// round 2's C16).
 #[test]
 fn a_field_under_the_json_librarys_reserved_key_is_refused_as_unknown() {
     let dir = TempDir::new();
     let key = "$serde_json::private::RawValue";
-    let field = format!("\"version\": 0,\n  \"{key}\": 1,");
-    let request = edited(REQUEST, r#""version": 0,"#, &field);
+    let field = format!("{{\n  \"{key}\": 1,\n  \"version\": 0,");
+    let request = edited(REQUEST, "{\n  \"version\": 0,", &field);
     let error = Request::read(&dir.write("request.json", &request)).expect_err("the request");
     assert_eq!(error.to_string(), format!("field `{key}`: unknown field"));
-    let result = edited(RESULT, r#""version": 0,"#, &field);
+    let result = edited(RESULT, "{\n  \"version\": 0,", &field);
     let error = UpdateResult::read(&dir.write("result.json", &result)).expect_err("the result");
     assert_eq!(error.to_string(), format!("field `{key}`: unknown field"));
 }
