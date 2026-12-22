@@ -1426,6 +1426,8 @@ fn an_answer_at_a_closes_by_reads_alike_through_transition_and_a_task() {
     let named = record::task(two_asked(), vec![tell(&lin)], at(2));
     let one = record::transition(named.clone(), &answer(1, "lin"), at(CLOSES));
     assert_eq!(answers(&one), verdicts(&[(1, "lin", "counted")]));
+    let in_task = record::task(named.clone(), vec![answer(1, "lin")], at(CLOSES));
+    assert_eq!(answers(&in_task), answers(&one));
     assert_eq!(
         one,
         record::settle(named, vec![answer(1, "lin")], at(CLOSES))
