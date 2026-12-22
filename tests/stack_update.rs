@@ -11,15 +11,17 @@
 //! from the request's start by the request's own deadlines; the cases set no time bound of their
 //! own, save the 30 seconds of a command in a namespace that the server does not hold, of a
 //! worker stopped with no update and of the README script's runs behind its first, which no
-//! request bounds, the 10 seconds in which the script's processes end behind it, and those that
-//! the cases of the stop (`stack/signals.rs`) name, and the made delays are case 5's, ahead of
+//! request bounds, the 10 seconds in which the script's processes end behind it, those that the
+//! cases of the stop (`stack/signals.rs`) name, and the 30 seconds of each case of the allocation
+//! (`stack/allocation.rs`), which runs no request; and the made delays are case 5's, ahead of
 //! its worker's start, the second that the applier of case 9 and of the hangup case takes, in
 //! which the signal reaches its worker, those that the cases of the stop name, and the two
 //! seconds that each load case gives its read-out's query to reach the server ahead of its
 //! worker's start, and in `stack/threads.rs` the idle 11 seconds and the waits of 3 seconds and
 //! of 1 second, with two bounds of its own: the 10 seconds past its first case's request
 //! deadline and the 20 seconds in which its second request lays its instruction, and the seconds
-//! for which the cases of refused writes close a directory or let the worker open no file.
+//! for which the cases of refused writes close a directory or let the worker open no file, and
+//! the interval cases' faults.
 //! The export's
 //! case holds its applier until it has refused an export over the running application, and ends
 //! with one export that waits out the record's call timeout with its worker stopped.
@@ -32,6 +34,8 @@ mod support;
 
 #[path = "stack/address.rs"]
 mod address;
+#[path = "stack/allocation.rs"]
+mod allocation;
 #[path = "stack/driver.rs"]
 mod driver;
 #[path = "stack/effect.rs"]
@@ -40,6 +44,8 @@ mod effect;
 mod export;
 #[path = "stack/held_path.rs"]
 mod held_path;
+#[path = "stack/interval.rs"]
+mod interval;
 #[path = "stack/load.rs"]
 mod load;
 #[path = "stack/outage.rs"]

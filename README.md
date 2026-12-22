@@ -10,8 +10,9 @@ the parts of the runtime built so far, and each release is cut as
 ## What stands today
 
 The tree holds these parts of the runtime: the five commands of one dashboard update with its
-record and its transfer, the request, result, record and holders files, the local process runner,
-and the local stack with its checks. The sections
+record and its transfer, the two commands of a namespace's allocation, the request, result,
+record, holders and limits' files, the local process runner, and the local stack with its checks.
+The sections
 "What the runtime owns" and "Design" state what the runtime is built toward, and
 [docs/DECISIONS.md](docs/DECISIONS.md) gives the order in which the rest follows.
 
@@ -187,7 +188,10 @@ The example's verifier reads the dashboard once and ends its evidence with the l
 dashboard behind `> `. Over a dashboard that it may not read it writes its evidence, which states
 no finding, and ends at status 1. The worker's instruction to the
 verifier asks any `--verify` command for the same two items: `- found: absent` only where a
-complete read of the target finds no line that ends with `(request <id>)`, for every other
+complete read of the target finds no line that ends with `(request <id>)`, on a side of the
+target that would show a change which an applier of this request handed to it; over a side that
+can lag behind an applier's write, no finding and a status above 0 while the read does not show
+the line; for every other
 reading no finding at all and a status above 0, and a revision only where the read gave one;
 and each line copied from the target behind `> `, since a line of the evidence that begins
 `- revision: ` or `- found: ` is read as that item.
@@ -203,15 +207,25 @@ line takes its place.
 Each run of the applier or the verifier is one attempt of up to 60 seconds, with a heartbeat
 each second and a heartbeat timeout of 3 seconds, and the engine retries none of them: the
 update counts up to 3 attempts of an install, of an application and of a read under each
-authority version, a read's behind the latest application; these are working values. Inside its
+authority version, a read's behind the latest application; these are working values. Behind an
+install, an application or a read that ended `failed` by the runner's report, the next attempt
+of its kind starts 1 second behind that end, and 2 seconds behind the second such end, working
+values, at a timer the record names, `attempt` in its `open`; an attempt that ended `unknown` is
+followed at once, and so is the read behind a failed application. A read that states no finding
+ends `failed`, so the wait stands between such reads: behind a completed application an update
+over a target that shows a change up to about 3 seconds late completes on a later read, and fails
+at `verification` with `effect` `unread` only once its reads are spent. Inside its
 attempt, a making of the attempt's directory or files that the file system refuses for a while,
 as a directory under `runs` that takes no name, or a start that the system refuses for want of a
 resource, is made again 1 second later, a working value, while the attempt's allowance stands,
 the time the engine allowed it on the worker's monotonic clock from the hand-over of its work to
-a thread, which the stage's entry checks, and the engine holds the attempt, each asked ahead of
-each further making and behind each wait: no command started, so nothing is repeated, no command
-starts behind an update that ended or behind the allowance, and where the allowance ends first
-the attempt fails as one whose command did not start. Ended at once, with the runner's report: a
+a thread, which the stage's entry checks, and the engine, by its last word, holds the attempt: no
+command started, so nothing is repeated, no command starts behind the allowance, and where the
+allowance ends first the attempt fails as one whose command did not start. Ahead of each further
+making, and behind each wait, the worker reads its own allowance and the word of the engine that
+its last heartbeat's answer brought, one heartbeat a second; so a command can start about a
+second, and more where that answer is late, behind its update's end, and a result that reads
+`unread` covers it. Ended at once, with the runner's report: a
 name too long for
 the file system, a link where the runtime expects its directory, and a program that does not
 stand or may not be run, with its reason in the attempt's `output.log`. An attempt that ends with
@@ -236,7 +250,10 @@ behind that report. A process that must outlive its script leaves the group. Beh
 application that failed or ended `unknown`, the next action on the target is the verifier's
 read: a read that finds the change present completes the update with no second application, one
 that finds it absent alone lets a further application start, and one that finds neither is
-read again. An application of unknown end that no later version's install fences can still
+read again. The runtime takes a verifier's `- found: absent` as true and does not bound how late
+the target shows a change, so a verifier states it only of a side that would show what an
+applier handed over, and over a side that lags states no finding until the line shows. An
+application of unknown end that no later version's install fences can still
 write, so no further application starts behind it: the update closes. Where the update ends, at
 the request's deadline or otherwise, behind such an application, over an action that is open,
 or over an action of unknown end with no read behind it that found the change present or
@@ -743,7 +760,8 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
   returned.
 - `successor`: whom the duty's deadline hands the duty to.
 - `target_revision`: the target's revision as the latest read of the verifier that stated one read it.
-- `open`: what the update waits for: its timers with their due moments, the resolution of the
+- `open`: what the update waits for: its timers with their due moments, `request`, `duty`, and
+  `attempt` while the next attempt on the target waits behind a failed one, the resolution of the
   address, the laying of an instruction with its file, the answer with the holder's name, the
   install, the application or the verification with the directory of its evidence, and the reply
   with the result's file.
@@ -774,7 +792,9 @@ there, it takes 600 less them.
 
 `export` writes the update's checkpoint at the directory `--to` names, which must not stand,
 while the update is at a safe pause: its instruction stands and its answer is awaited, or it is
-closed with its reply ended and no action open. It takes the record by the query that `record`
+closed with its reply ended and no action open. An update that waits for its next attempt behind
+a failed install, application or read is at none, and the refusal names that wait and its due
+moment, 1 or 2 seconds behind that failure. It takes the record by the query that `record`
 uses, twice, and writes `record.json`, a copy of each instruction and evidence file the record
 names and the manifest in a new directory beside `--to`, which one rename puts in place. It
 ends at status 0 with one line that names `--to`. Outside a safe pause, where `--to` stands,
@@ -794,9 +814,86 @@ reply where
 the request's deadline is due, or `none` for a closed duty, with the target's revision or that
 none was read, and each item the record keeps open. It refuses a set with a file missing or
 changed with that file named, and a record outside a safe pause with the open item named, a
-closing duty and an action of unknown end that no read behind it settled among them. It
+closing duty, an action of unknown end that no read behind it settled and the wait for a next
+attempt behind a failed one among them. It
 starts nothing and changes no file. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
 what a checkpoint carries, each line, and what a safe pause is.
+
+## The allocation
+
+    factory-runtime allocate --file limits.json --expect 0
+    factory-runtime allocation --out allocation.json
+
+A namespace holds one allocation: the limits a factory requested, under a version, beside the
+namespace's open duties. It is the state of one workflow of the engine, on the duties' worker and
+task queue, and the first change starts it: neither the worker nor `request` starts one. The
+limits' file is the one part 10 of [docs/contract/v0.md](docs/contract/v0.md) states.
+
+`allocate` reads the file by the limits' reader ahead of any call, as a request is read, and a
+file the reader refuses ends it at status 1 with the reader's words and no connection. It then
+sends the file's path and text as a change that expects the version `--expect` names, which
+starts the allocation where the change expects version 0 and none runs, and reads the allocation
+once, all inside 15 seconds. The allocation takes a change that expects its standing version at
+the next version with the file's limits, and any other change changes nothing; a change moves no
+duty. `allocate` ends:
+
+- at 0, printing `allocation: version <v>`, where the allocation stands at n+1 with limits equal
+  to the file's, whichever caller set them, so the same command again returns the version it
+  set;
+- at 3, with `no outcome in 15s; the same command again or allocation settles it`, where it still
+  stands at n or no value came: no worker, no connection, the 15 seconds spent, or a read the
+  engine refused as busy, as one read beside another that waits for the same task is, or as not
+  ready, as while the allocation's task keeps failing, or rejected for a paused allocation;
+- at 1, with `expected version <n>, the allocation stands at version <v>`, otherwise, also at
+  n+1 with other limits, and with `the allocation of this namespace has ended` where it has
+  ended. No allocation reads as version 0. An unset or empty `TEMPORAL_ADDRESS` or
+  `TEMPORAL_NAMESPACE`, or an address that is no `host:port`, ends it at 1 as well.
+
+The first change comes ahead of the requests it is to count. A repeat of `allocate`, or
+`allocation`, settles a change only while no further change was accepted behind it: the
+allocation keeps each version's number and moment and no earlier limits, so a change whose end is
+read behind a further accepted one reads refused though it stood. A rollback is a further change,
+at a higher version.
+
+`allocation` writes the allocation's read-out whole at the file `--out` names, as `record` writes
+a duty's record, and ends at status 0 once the file stands; a new file is its owner's alone, 600
+less the umask's bits. `--out` names a file of the caller's own: the command reads no hold and no
+request, so a caller names no path that a request's result or the runtime's directories use.
+Where no allocation stands, where it has ended, where the engine gives no read-out and where no
+worker answers within 15 seconds, it ends at status 1 with one line of its
+own and writes nothing, so it ends above 0 ahead of the first change. The read-out is one JSON
+object of `version` 0; a field that holds nothing is left out, and a moment is RFC 3339 in UTC to
+the millisecond, the time of the task that took it:
+
+- `allocation_version`: the standing version, 0 ahead of the first change.
+- `versions`: each version's number with the moment the allocation took it.
+- `requested`: the standing limits, the resolved `instructions` and each key's entry.
+- `actual`: for each key with an open duty, each holder's open duties counted as `active`,
+  `queued`, `idle` and `blocked`. No duty tells the allocation of itself yet, so the read-out
+  holds no `actual` and no duty is counted; a later version adds the tells.
+
+The record can carry leads and moves as well, which a read-out names in `actual`, as each key's
+leads by state and `waiting`, and in the fields `leads`, `instructions`, `answers` and `open`.
+The allocation takes a change and nothing else yet, so the read-out holds none of them.
+
+The allocation never ends by itself, and its history grows by one signal a change, a repeat and
+a refused change among them: behind 10,000 signals the pinned server refuses each further one,
+and `allocate` ends at 3 each time, which no repeat settles; and a history past the server's size
+limit, near 260 changes of the largest files, the server ends, as its source reads and no check
+runs. One ended from outside, as by a termination, refuses each
+change and its read-out with the line of an ended allocation while the engine keeps the closed
+run, as long as the namespace's retention. Behind that, a first change starts a new allocation
+with an empty record, which the engine's source shows and no check runs, with three limits: the
+version starts again at 1; the leads' numbers start again at 1, so the factory gives a new
+`instructions` directory and ends the earlier leads' sessions itself; and no duty accepted earlier
+is counted until its summary next changes.
+
+Neither command prints the allocation's id in the engine, the namespace or a task queue's name,
+and the read-out holds none of them. The namespace is the one `TEMPORAL_NAMESPACE` names, and it
+stands ahead of the first change: no command creates one, and in a namespace the server does not
+hold no allocation stands. The directories a limits' file names are trusted as
+[docs/TRUST.md](docs/TRUST.md) states for those a request names, and no command admits a request
+or a change from another party. Who may call `allocate` is the factory's.
 
 ## What the runtime owns
 
@@ -842,9 +939,9 @@ states no value.
   `deadline_seconds`.
 - The bytes of a verifier's item `- revision: ` or `- found: `: part 4, the verifier's
   instruction.
-- A command's seconds, its heartbeat, the attempts of an install, an application and a read, and
-  the seconds and the spacing of the tries of a laying, a reply and a resolution, which have no
-  count: part 5, "The time and the attempts".
+- A command's seconds, its heartbeat, the attempts of an install, an application and a read and
+  the time between two of one kind, and the seconds and the spacing of the tries of a laying, a
+  reply and a resolution, which have no count: part 5, "The time and the attempts".
 - The bound of the close's install and read: part 5, "The close".
 - How many activities a worker runs at once: part 5, "How many at once".
 - The seconds of one dial of the server: part 6, "The two environment variables".
