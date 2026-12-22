@@ -694,6 +694,27 @@ fn a_shallow_clone_prints_no_landing_that_the_full_clone_does_not() {
     }
 }
 
+/// Each `<kind>` of a call names a record that the repository writes, one of the five kinds of
+/// "The records" in `docs/RELEASING.md`, and a fault reads `missing` for what does not stand at
+/// the view. A word that is none of the five names nothing that could stand there: a record's
+/// file name without its ending, a kind in another letter case, the first word of a kind of two,
+/// and a kind that `docs/ADOPTION.md` gives to the factory. It is a fault of the call and not of
+/// the release: no check runs, which is status 2 with one line that names the word and nothing on
+/// the standard output. A check that looks the word up among the rows prints the line of a record
+/// that was taken out, at status 1.
+#[test]
+fn a_word_that_is_no_kind_of_the_records_runs_no_check() {
+    let world = World::new();
+    let pin = world.pin.as_str();
+    for word in ["checks", "Local checks", "local", "observation"] {
+        for (output, errors) in world.runs("", &["0.1.0", pin, "local checks", word], 2) {
+            assert_eq!(output, "", "{word}");
+            assert_eq!(errors.lines().count(), 1, "{word}: {errors}");
+            assert!(errors.contains(word), "{word}: {errors}");
+        }
+    }
+}
+
 /// A call that names no pin or no view, or an option the check lacks or gives no value, prints one
 /// line on its standard error and nothing else.
 #[test]
