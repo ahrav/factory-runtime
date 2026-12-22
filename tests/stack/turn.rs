@@ -219,9 +219,10 @@ async fn a_run_past_the_suggestion_turns_at_its_next_task_and_a_refused_turn_los
 /// carried form under version 1, as a later build's turn would. The head's worker fails the
 /// run's task by a message that names both versions, and the run stays open with its input as it
 /// was; the same worker then lays the instruction of a duty. The engine gives no read-out of such a
-/// run, so `allocate` ends at 3 with the line that says so, and the history holds no signal. Rejects
-/// a build that starts such a run anew from an empty record or ends it, a worker that ends by it,
-/// and a change sent behind a read that gave no read-out.
+/// run, so `allocate` ends at 3 with the line that says so, for a change that expects version 0
+/// and for one that expects version 1, and the history holds no signal. Rejects a build that
+/// starts such a run anew from an empty record or ends it, a worker that ends by it, and a change
+/// sent behind a read that gave no read-out, a first one or a later one.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_run_whose_carried_record_does_not_read_stays_open_with_its_input() {
@@ -274,10 +275,17 @@ async fn a_run_whose_carried_record_does_not_read_stays_open_with_its_input() {
             drop(case.worker.take());
         }
     }
-    let unread = case.allocated("allocate", "limits.json", 0, until).await;
     let line = "factory-runtime: the change has no outcome: the engine gave no read-out ahead of \
                 it, and it was not sent; the same command again or allocation settles it\n";
-    let events = within(until, case.history(ALLOCATION_ID)).await;
-    let signals = count(&events, EventType::WorkflowExecutionSignaled);
-    assert_eq!((unread, signals), ((3, line.into()), 0));
+    for expect in [0, 1] {
+        let log = format!("allocate-{expect}");
+        let unread = case.allocated(&log, "limits.json", expect, until).await;
+        let events = within(until, case.history(ALLOCATION_ID)).await;
+        let signals = count(&events, EventType::WorkflowExecutionSignaled);
+        assert_eq!(
+            (unread, signals),
+            ((3, line.into()), 0),
+            "expecting {expect}"
+        );
+    }
 }
