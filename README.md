@@ -878,7 +878,8 @@ there, it takes 600 less them.
 `updates` prints one JSON object a line for each open update of the namespace, from the engine's
 own record alone: it asks no worker, so it answers with every worker stopped, and it changes
 nothing. With `--prefix` the engine lists only the updates whose id begins with `<text>`. A line
-holds the update's `id`, its `accepted_at` as the record gives it, and `pending`, what the engine
+holds the update's `id`, its `accepted_at` as the record gives it, which is the update's first start
+also behind a reset through the engine's own tools, and `pending`, what the engine
 holds for the update that is not done. An item of `pending` has:
 
 - `kind`: `task` for the update's own next step, which reads its answers and its timers, or the

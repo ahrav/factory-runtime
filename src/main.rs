@@ -1501,9 +1501,13 @@ fn update_line(reply: &DescribeWorkflowExecutionResponse) -> Option<serde_json::
     });
     let info = reply.workflow_execution_info.as_ref();
     let execution = info.and_then(|info| info.execution.as_ref());
+    // A reset through the engine starts a new run, whose record keeps the first run's start.
+    let first = reply.workflow_extended_info.as_ref();
+    let first = first.and_then(|extended| extended.original_start_time);
+    let accepted = first.or_else(|| info.and_then(|info| info.start_time));
     Some(serde_json::json!({
         "id": execution.map(|execution| &execution.workflow_id),
-        "accepted_at": info.and_then(|info| info.start_time).and_then(moment),
+        "accepted_at": accepted.and_then(moment),
         "pending": task.into_iter().chain(activities).collect::<Vec<_>>(),
     }))
 }
@@ -1599,7 +1603,8 @@ mod tests {
     use temporalio_common::protos::temporal::api::common::v1::{ActivityType, WorkflowType};
     use temporalio_common::protos::temporal::api::failure::v1::Failure;
     use temporalio_common::protos::temporal::api::workflow::v1::{
-        PendingActivityInfo, PendingWorkflowTaskInfo, WorkflowExecutionInfo,
+        PendingActivityInfo, PendingWorkflowTaskInfo, WorkflowExecutionExtendedInfo,
+        WorkflowExecutionInfo,
     };
 
     /// Which update is open, by the status a client reads: one that runs or is paused is open,
@@ -1934,7 +1939,7 @@ mod tests {
     /// queue, workflow type and activity types, the failure's message and the worker's identity
     /// nowhere. A closed update has no line. Rejects a line that carries the engine's names or a
     /// failure's words, one that counts an activity from its first schedule while a worker holds
-    /// it, and a closed update listed as open.
+    /// it, a reset's moment read as the acceptance, and a closed update listed as open.
     #[test]
     fn a_line_of_updates_names_what_is_pending_and_none_of_the_engines_names() {
         let at = |millis| {
@@ -1983,6 +1988,15 @@ mod tests {
                 ],
             })
         );
+        // Behind a reset, 4 seconds later, the engine gives the first run's start beside the new
+        // run's; the acceptance stays the first, as the record has it.
+        let info = reply.workflow_execution_info.as_mut().unwrap();
+        info.start_time = at(4_000);
+        reply.workflow_extended_info = Some(WorkflowExecutionExtendedInfo {
+            original_start_time: at(0),
+            ..Default::default()
+        });
+        assert_eq!(update_line(&reply), Some(line));
         let info = reply.workflow_execution_info.as_mut().unwrap();
         info.status = WorkflowExecutionStatus::Completed as i32;
         assert_eq!(update_line(&reply), None);
