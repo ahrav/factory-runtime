@@ -481,15 +481,20 @@ fn request_refuses_a_result_through_a_directory_that_does_not_stand_beside_a_lin
     assert!(!dir.path().join("sub").exists());
 }
 
+/// A request file that does not stand is named once, at status 3. A file named as the call for
+/// help is a file where a path names it (issue #156). Rejects a `request` that takes
+/// `<directory>/--help` for the call for help, which ends at status 2 with the usage.
 #[test]
 fn a_missing_request_file_is_named_once() {
     let dir = TempDir::new();
-    let file = dir.path().join("missing.json");
-    let file = file.to_str().expect("a UTF-8 path");
-    let output = run(&["request", file]);
-    assert_eq!(output.status.code(), Some(3));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(stderr.matches(file).count(), 1, "{stderr}");
+    for name in ["missing.json", "--help", "-h"] {
+        let file = dir.path().join(name);
+        let file = file.to_str().expect("a UTF-8 path");
+        let output = run(&["request", file]);
+        assert_eq!(output.status.code(), Some(3), "{name}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stderr.matches(file).count(), 1, "{stderr}");
+    }
 }
 
 /// Each misuse prints the usage on the standard error and then, last, the one line that names

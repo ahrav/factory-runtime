@@ -1141,6 +1141,23 @@ async fn a_failed_application_fails_the_update_with_the_change_read_absent() {
     );
     let said = format!("{}{failed}", waits(&case, id));
     assert_eq!(case.log("request"), said);
+    // A second request of the file, behind the failed result, while the server holds the update
+    // as ended and adds no word: the refusal names the effect that the result states and what a
+    // further update of the change takes, written by hand. Rejects a line that names the step
+    // only where no server answers, as the plain case has it, and one that puts the server's
+    // word on an ended update in the step's place.
+    let file = case.path("request.json");
+    let file = file.to_str().expect("a UTF-8 path");
+    let again = case.start("rerun", &["request", file]).wait(until).await;
+    assert_eq!(again.code(), Some(3));
+    let stands = format!(
+        "factory-runtime: {}: a file stands at the result's path: the result of request {id}, \
+         which failed at application, effect absent; an id serves one update and the runtime \
+         replaces no result: once the update of this id has ended, a further update of the \
+         change takes a new `id` in {file}, and another `result` there or this one moved away\n",
+        case.path("result.json").display()
+    );
+    assert_eq!(case.log("rerun"), stands);
 }
 
 const TALKING_APPLIER: &str = "#!/bin/sh

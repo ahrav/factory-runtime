@@ -925,15 +925,26 @@ async fn word(
 ) -> (Option<DescribeWorkflowExecutionResponse>, Option<PathBuf>) {
     let handle = client.get_workflow_handle::<DashboardUpdate>(id);
     let described = handle.describe(WorkflowDescribeOptions::default());
-    let (described, named) = tokio::join!(
-        tokio::time::timeout_at(by, described),
-        tokio::time::timeout_at(by, named(client, target, id)),
-    );
-    let described = described.ok().and_then(Result::ok);
+    let (described, named) = both_by(by, described, named(client, target, id)).await;
+    let described = described.and_then(Result::ok);
     (
         described.map(WorkflowExecutionDescription::into_raw),
-        named.ok().flatten(),
+        named.flatten(),
     )
+}
+
+/// The answers to two questions asked at once, each its own by `by` and `None` behind it, so a
+/// question that the server leaves open holds back neither the other's answer nor the command.
+async fn both_by<A, B>(
+    by: tokio::time::Instant,
+    first: impl std::future::Future<Output = A>,
+    second: impl std::future::Future<Output = B>,
+) -> (Option<A>, Option<B>) {
+    let (first, second) = tokio::join!(
+        tokio::time::timeout_at(by, first),
+        tokio::time::timeout_at(by, second),
+    );
+    (first.ok(), second.ok())
 }
 
 /// The result's path that the update of `id` named in its own request: the first event of its
@@ -2079,6 +2090,22 @@ mod tests {
         let no_text = br#"{"path": "/first/request.json"}"#;
         assert_eq!(started_from(no_text, "an-id"), None);
         assert_eq!(started_from(b"", "an-id"), None);
+    }
+
+    /// Of two questions asked at once, the one with no answer is passed over at the moment
+    /// given, a made 50 milliseconds on, and the other's answer stands, whichever of the two it
+    /// is; the case itself waits 5 seconds at most. Rejects a question asked with no bound of its
+    /// own, behind which a refused `request` waits for a server that answers the other alone.
+    #[tokio::test]
+    async fn a_question_with_no_answer_holds_back_neither_the_other_nor_the_command() {
+        let by = tokio::time::Instant::now() + Duration::from_millis(50);
+        let never = std::future::pending::<u8>;
+        let asked = async {
+            let first = both_by(by, never(), async { 7 }).await;
+            (first, both_by(by, async { 7 }, never()).await)
+        };
+        let answered = tokio::time::timeout(Duration::from_secs(5), asked).await;
+        assert_eq!(answered.ok(), Some(((None, Some(7)), (Some(7), None))));
     }
 
     /// The question for the namespace lets the command go on where the server holds the
