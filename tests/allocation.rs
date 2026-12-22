@@ -732,8 +732,9 @@ fn the_read_out_holds_the_requested_limits_beside_the_tally() {
     assert_eq!(apart.read_out(), GROUP_3);
 }
 
-/// Group 3: `actual` holds each key with an open duty and no other. A key that the limits name
-/// with no open duty is left out, a duty of a key that the limits do not name is counted, and
+/// Group 3: `actual` holds each key with an open duty or a lead and no other. A key that the
+/// limits name with no open duty is left out, a duty of a key that the limits do not name is
+/// counted, and
 /// the keys of one scope stand by responsibility, whatever their duties' ids. Rejects `actual`
 /// listed from the limits' keys, a duty left uncounted where its key has no limits, and the keys
 /// of one scope in another order than by responsibility.
@@ -1137,6 +1138,7 @@ fn a_lowered_bound_marks_one_lead_across_a_stretch_with_no_entry() {
     let (none, two) = (file(&[]), file(&[("reports", "board", 2, 1, 0)]));
     let events = vec![change(&none, 1), change(&two, 2)];
     let one_task = record::task(serving.clone(), events, at(4));
+    carried(&one_task);
     let removed = record::task(serving, vec![change(&none, 1)], at(4));
     let away = states(&[("ada", "serving"), ("1", "leaving"), ("2", "leaving")]);
     assert_eq!(leads(&removed), away);
@@ -1204,6 +1206,7 @@ fn the_one_timer_is_due_at_a_span_s_end_or_the_earliest_closes_by() {
     assert_eq!(record::open(&held), [closing()]);
     let closed = told("a-1", 1, 2, Some("ada"), None);
     let spare = record::task(held, vec![tell(&closed)], at(4));
+    carried(&spare);
     let span = Open::Timer { due: at(64) };
     assert_eq!(record::open(&spare), std::slice::from_ref(&span));
     let running = record::task(spare, vec![], at(30));
@@ -1352,15 +1355,128 @@ fn the_read_out_holds_the_leads_answers_and_what_stands_open() {
 }
 
 /// Group 4, M1: the record with a move, a laying and the timer open encodes whole as one value
-/// and reads back equal, with the same open items and the same read-out; so does the record of
-/// [`served`]. Rejects a carried form that drops a lead, a move, a kept evaluation or the limits.
+/// and reads back equal, with the same open items and the same read-out; so do the record of
+/// [`served`], one whose spare span runs and one that keeps a lowered bound's mark. Rejects a
+/// carried form that drops a lead, a move, a kept evaluation, a spare moment, a mark or the limits.
 #[test]
 fn the_carried_form_reads_back_equal() {
     for record in [read_world(), served().1, two_serving()] {
-        let carried = serde_json::to_value(&record).expect("the record encodes");
-        let back: Record = serde_json::from_value(carried).expect("the carried form decodes");
-        assert_eq!(back, record);
-        assert_eq!(record::open(&back), record::open(&record));
-        assert_eq!(back.read_out(), record.read_out());
+        carried(&record);
     }
+}
+
+/// The record read back from its carried form equals it, with the same open items and read-out.
+fn carried(record: &Record) {
+    let carried = serde_json::to_value(record).expect("the record encodes");
+    let back: Record = serde_json::from_value(carried).expect("the carried form decodes");
+    assert_eq!(&back, record);
+    assert_eq!(record::open(&back), record::open(record));
+    assert_eq!(back.read_out(), record.read_out());
+}
+
+/// Group 4: the same events of one task read in two orders leave one record. A tell hands `d-1`
+/// off `lin`, `lin`'s only duty, and another names `lin` holder of `d-3`: `lin` keeps the moment
+/// the record first read it, so `b-4`, which may move off `bo`, goes to the same lead. Rejects a
+/// lead the factory named taken off and entered again between two tells of one task.
+#[test]
+fn the_tells_of_one_task_name_one_record_in_either_order() {
+    let active = Some(WorkState::Active);
+    let held = |request: &str, version, holder| told(request, version, 1, Some(holder), active);
+    let limits = file(&[("reports", "board", 9, 3, 0)]);
+    let mut first = vec![change(&limits, 0), tell(&held("d-1", 1, "lin"))];
+    first.extend(["b-1", "b-2", "b-3"].map(|b| tell(&held(b, 1, "bo"))));
+    let base = record::task(Record::default(), first, at(1));
+    let base = record::task(base, vec![tell(&held("d-2", 1, "ada"))], at(2));
+    let (handed, named) = (tell(&held("d-1", 2, "ada")), tell(&held("d-3", 1, "lin")));
+    let b4 = tell(&free("b-4", 1, 1, "bo"));
+    let one = record::task(
+        base.clone(),
+        vec![handed.clone(), named.clone(), b4.clone()],
+        at(3),
+    );
+    let other = record::task(base, vec![named, handed, b4], at(3));
+    assert_eq!(one, other);
+    assert_eq!(moves(&one), [("b-4".to_owned(), "open".to_owned())]);
+}
+
+/// Group 4, point 27: a lead the factory named stands while a move of its key names it as its
+/// target. `lin`'s own duty closes while `x-1` moves toward it, and `ada`'s new duty `z-1` goes to
+/// `lin`'s one place; no lead is asked for. Rejects a lead taken off the record under a move
+/// toward it, behind which an ask and a retirement follow with no outside event.
+#[test]
+fn a_lead_the_factory_named_stands_while_a_move_names_it() {
+    let limits = file(&[("reports", "board", 3, 2, 0)]);
+    let active = Some(WorkState::Active);
+    let mut events = vec![
+        change(&limits, 0),
+        tell(&told("l-1", 1, 1, Some("lin"), active)),
+    ];
+    events.extend(["a-1", "a-2"].map(|a| tell(&told(a, 1, 1, Some("ada"), active))));
+    events.push(tell(&free("x-1", 1, 1, "ada")));
+    let moving = record::task(Record::default(), events, at(1));
+    assert_eq!(
+        record::open(&moving),
+        [closing(), move_of("x-1", "ada", "lin", 1)]
+    );
+    let closed = tell(&told("l-1", 1, 2, Some("lin"), None));
+    let events = vec![closed, tell(&free("z-1", 1, 1, "ada"))];
+    let after = record::task(moving, events, at(2));
+    assert_eq!(
+        leads(&after),
+        states(&[("ada", "serving"), ("lin", "serving")])
+    );
+    let both = [
+        closing(),
+        move_of("x-1", "ada", "lin", 1),
+        move_of("z-1", "ada", "lin", 1),
+    ];
+    assert_eq!(record::open(&after), both);
+}
+
+/// Group 4, point 8: a lead asked for one key answers under a name on no lead; then a duty of
+/// another key names that name as its holder. Behind its own key's last duty the lead leaves but
+/// does not retire while the other key's duty names it; and an answer under a name that a lead of
+/// the other key stands under counts for nothing. Rejects the other keys' names left out of the
+/// gate, and an answer's name judged against its own key alone.
+#[test]
+fn a_lead_retires_by_the_names_of_every_key() {
+    let (_, served) = served();
+    let x = told("x-1", 2, 2, Some("lin"), Some(WorkState::Active));
+    let other = Summary {
+        responsibility: "ledger".to_owned(),
+        ..told("g-1", 1, 1, Some("lin"), Some(WorkState::Active))
+    };
+    let named = record::task(served, vec![tell(&x), tell(&other)], at(3));
+    let closed = told("x-1", 2, 3, Some("lin"), None);
+    let left = record::task(named, vec![tell(&closed)], at(4));
+    let leaving = states(&[("ada", "serving"), ("1", "leaving"), ("lin", "serving")]);
+    assert_eq!(leads(&left), leaving);
+    assert_eq!(record::open(&left), [closing()]);
+
+    let asked = two_asked();
+    let noor = Summary {
+        responsibility: "ledger".to_owned(),
+        ..told("g-1", 1, 1, Some("noor"), Some(WorkState::Active))
+    };
+    let named = record::task(asked, vec![tell(&noor)], at(2));
+    let refused = record::task(named, vec![answer(1, "noor")], at(3));
+    assert_eq!(answers(&refused), verdicts(&[(1, "noor", "refused")]));
+}
+
+/// Group 4, D6: an ask whose laying's attempts are spent stays `asked` and counts in the budget:
+/// its laying is named no more, no instruction of it stands, and no further lead is asked for.
+/// Rejects a spent ask dropped, laid again or asked for again.
+#[test]
+fn a_spent_ask_stays_asked() {
+    let spent = Event::Laid {
+        lead: 1,
+        retire: false,
+        ok: false,
+    };
+    let record = record::task(two_asked(), vec![spent], at(2));
+    let record = record::task(record, vec![], at(3));
+    assert_eq!(record::open(&record), [closing(), lay(2, false)]);
+    let asked = states(&[("ada", "serving"), ("1", "asked"), ("2", "asked")]);
+    assert_eq!(leads(&record), asked);
+    assert!(read_out(&record)["instructions"].is_null());
 }

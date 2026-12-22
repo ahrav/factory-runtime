@@ -122,6 +122,8 @@ struct Counts {
     broke: u64,
     whole: u64,
     quiet: u64,
+    /// The moves taken on a second attempt or later.
+    resent: u64,
 }
 
 /// A duty of the walk: its own record, the summary it last told, and its scripted target: the
@@ -155,6 +157,8 @@ struct Walk {
     /// The asked leads met retired, by number, and the leads a taken move left.
     retired: BTreeSet<u64>,
     left: BTreeSet<String>,
+    /// For each key, whether an ask and a retirement stand since its last outside event.
+    stretch: BTreeMap<String, (bool, bool)>,
     counts: Counts,
 }
 
@@ -236,6 +240,7 @@ impl Walk {
             spare: BTreeMap::new(),
             retired: BTreeSet::new(),
             left: BTreeSet::new(),
+            stretch: BTreeMap::new(),
             counts: Counts::default(),
         }
     }
@@ -296,7 +301,7 @@ impl Walk {
     /// written, and each lead answers its oldest duty of a key where it works none of that key, as
     /// the records stood at the tick's start.
     fn work(&mut self, t: u64) {
-        let busy: BTreeSet<(String, String)> = (self.duties.values())
+        let mut busy: BTreeSet<(String, String)> = (self.duties.values())
             .filter(|d| d.record.result().is_none())
             .filter_map(|d| {
                 let holder = d.record.holder()?;
@@ -304,7 +309,6 @@ impl Walk {
                 working.then(|| (holder.to_owned(), d.record.request().scope().to_owned()))
             })
             .collect();
-        let mut busy = busy;
         let early = self.script.early.map(|(n, when)| (id(0, n), when));
         let ids: Vec<String> = self.duties.keys().cloned().collect();
         let mut waiting: Vec<(SystemTime, String)> = Vec::new();
@@ -462,6 +466,7 @@ impl Walk {
                     }
                     let attempt = self.attempts.entry(key).or_default();
                     *attempt += 1;
+                    let again = *attempt > 1;
                     let ended = |ended| Event::Moved {
                         request: m.request.clone(),
                         expect: m.expect,
@@ -496,6 +501,7 @@ impl Walk {
                     let taken =
                         record.version() == m.expect + 1 && record.holder() == Some(&m.to[..]);
                     if taken {
+                        self.counts.resent += u64::from(again);
                         self.counts.moved.insert(m.request.clone());
                         self.left.insert(m.from.clone());
                         let moving = (
@@ -562,10 +568,11 @@ impl Walk {
                 self.flight.remove(&(request.clone(), *expect));
             }
         }
-        // The record as the task's events leave it, ahead of the rule: the inputs of D5.
-        let pre = (events.iter()).fold(self.alloc.clone(), |r, e| {
-            allocation::transition(r, e, at(t))
-        });
+        // The record as the task's events leave it, ahead of the rule: the inputs of D5. A task's
+        // outside events end each key's stretch of P9: an acceptance, an answer or a deadline
+        // that leaves a duty that could move unable to, a close, and a change.
+        let outside = self.outside(&events);
+        let pre = allocation::settle(self.alloc.clone(), events.clone(), at(t));
         let before = json(&pre);
         self.alloc = allocation::task(self.alloc.clone(), events, at(t));
         let after = json(&self.alloc);
@@ -660,7 +667,7 @@ impl Walk {
                     .filter(mine)
                     .filter(|l| l["state"] != "retired");
                 assert!(
-                    standing.count() as u64 <= self.script.leads_at_most,
+                    standing.count() as u64 <= bound.unwrap_or(self.script.leads_at_most),
                     "{}: an ask past the bound",
                     self.script.name
                 );
@@ -675,6 +682,13 @@ impl Walk {
             for (number, lead, _) in retiring.iter().filter(|(.., s)| *s == key) {
                 self.retire(*number, lead, t);
                 if bound.is_some() {
+                    // By the lowered bound's mark, with no span of spare behind it.
+                    let lasted = stood.is_some_and(|m| t >= m + SPAN);
+                    assert!(
+                        !lasted,
+                        "{}: lead {number} retired by spare",
+                        self.script.name
+                    );
                     self.counts.by_bound += 1;
                 } else {
                     let lasted = stood.is_some_and(|m| t >= m + SPAN);
@@ -695,7 +709,22 @@ impl Walk {
             }
             // D5's moment, as the walk keeps it: none behind a task without spare or with no asked
             // lead left, this task's behind an ask or a retirement, else the one that stood.
-            let again = !asked.is_empty() || !retiring.is_empty();
+            let asked_here = (asked.iter())
+                .any(|n| list(&after, "leads").any(|l| l["number"] == *n && mine(&l)));
+            let retired_here = retiring.iter().any(|(.., s)| *s == key);
+            let again = asked_here || retired_here;
+            // P9: no retirement follows an ask, nor an ask a retirement, inside one stretch.
+            let stretch = self.stretch.entry(key.clone()).or_default();
+            if outside.contains(&key) {
+                *stretch = (false, false);
+            }
+            stretch.0 |= asked_here;
+            stretch.1 |= retired_here;
+            let name = self.script.name;
+            assert!(
+                *stretch != (true, true),
+                "{name}: an ask and a retirement at {t}"
+            );
             let stands = standing.iter().any(|l| l["number"].is_u64());
             let next = match (spare && stands, again) {
                 (false, _) => None,
@@ -734,6 +763,33 @@ impl Walk {
                 self.counts.first_served = Some((waiting, free.collect()));
             }
         }
+    }
+
+    /// The keys whose stretch of P9 an event of the task ends: every key behind a change, and the
+    /// key of a duty whose tell is the first the allocation reads, closes it, or reads it unable
+    /// to move where the allocation held it able to, by an answer or by its own deadline and not
+    /// by a transfer.
+    fn outside(&self, events: &[Event]) -> BTreeSet<String> {
+        let mut keys = BTreeSet::new();
+        for event in events {
+            match event {
+                Event::Change { .. } => keys.extend((0..self.script.scopes).map(scope)),
+                Event::Tell(s) => {
+                    let held = self.alloc.duties().find(|d| d.request == s.request);
+                    let stops = |h: &Summary| {
+                        let deadline = s.cause.as_deref() == Some("deadline");
+                        h.may_move
+                            && !s.may_move
+                            && (s.authority_version == h.authority_version || deadline)
+                    };
+                    if held.is_none_or(|h| s.work_state.is_none() || stops(h)) {
+                        keys.insert(s.scope.clone());
+                    }
+                }
+                Event::Answer { .. } | Event::Laid { .. } | Event::Moved { .. } => {}
+            }
+        }
+        keys
     }
 
     /// Checks the retirement of lead `number`, `lead`, at `t` by each duty's own record read
@@ -939,7 +995,8 @@ fn the_five_scenarios_end_as_the_ticket_states() {
     ended("5 times", &alloc, &duties);
     assert_eq!(counts.asked, 4);
     assert_eq!(counts.moved, ids(2..10).into_iter().collect());
-    assert_eq!((counts.unknown, counts.refused), (1, 0));
+    assert_eq!((counts.unknown, counts.resent, counts.refused), (1, 1, 0));
+    assert_eq!(counts.ruled, 8);
     assert_eq!(counts.over_application, 1);
     all.push(counts);
 
