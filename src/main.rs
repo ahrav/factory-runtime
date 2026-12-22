@@ -41,9 +41,20 @@ use temporalio_common::protos::temporal::api::workflowservice::v1::{
     DescribeNamespaceRequest, DescribeWorkflowExecutionResponse,
 };
 use temporalio_common::worker::WorkerDeploymentOptions;
+use temporalio_sdk::runtime::worker_tuner::{FixedSizeSlotSupplier, TunerHolder};
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 use tokio::signal::unix::{signal, Signal, SignalKind};
 
+/// A working value: how many runs the worker serves at once. Each is a worker of the SDK on the
+/// one task queue that takes one workflow task or read at a time, so no task waits in its hands
+/// behind further reads of another update; the case of `tests/stack/read_under_way.rs` with more
+/// reads than rooms counts on more reads than this.
+const ROOMS: usize = 4;
+/// How many activities the worker runs at once, split among its rooms, 25 each: the number of the
+/// SDK's default, set here. The workflow starts no local activity and the worker serves no Nexus
+/// task; their slots take the same share.
+const ACTIVITY_SLOTS: usize = 100;
+const _: () = assert!(ROOMS > 0 && ACTIVITY_SLOTS.is_multiple_of(ROOMS));
 /// A working value: how long `record` and `export` wait for a worker to answer each query.
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 /// A working value: how long `transfer` waits for its outcome. A workflow task that a killed
@@ -301,6 +312,7 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         );
         let _ = said.send(());
     });
+    let share = FixedSizeSlotSupplier::new(ACTIVITY_SLOTS / ROOMS);
     let runtime = Runtime::from_current_tokio(Default::default())
         .map_err(|e| format!("no worker runtime: {e}"))?;
     let options = WorkerOptions::new(TASK_QUEUE)
@@ -319,8 +331,28 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         // workflow's code events ahead of their task, at the earlier task's time; with no kept
         // run that pass is thrown away and each task replays its history at the tasks' own times.
         .max_cached_workflows(0_usize)
+        // A room polls for its next workflow task once its task is done (issue #155): the slot
+        // frees as the room reports, ahead of the run's eviction, so a task taken in that moment
+        // waits in the room for the eviction alone, and the others on the server.
+        .tuner(
+            TunerHolder::builder()
+                .workflow_task_slot_supplier(FixedSizeSlotSupplier::new(1))
+                .activity_task_slot_supplier(share)
+                .local_activity_task_slot_supplier(share)
+                .nexus_task_slot_supplier(share)
+                .build(),
+        )
         .build();
-    let worker = Worker::new(&runtime, client, options).map_err(|e| format!("no worker: {e}"))?;
+    let mut workers = Vec::new();
+    for room in 0..ROOMS {
+        // The SDK takes one worker of a task queue on a connection.
+        let client = match room {
+            0 => client.clone(),
+            _ => target.connect().await.map_err(|e| e.to_string())?,
+        };
+        let worker = Worker::new(&runtime, client, options.clone());
+        workers.push(worker.map_err(|e| format!("no worker: {e}"))?);
+    }
     // The start's line, like the stop's, is written apart; the first poll waits up to a second.
     let line = format!(
         "factory-runtime: the worker serves the namespace {} of the server at {}; SIGTERM, \
@@ -330,10 +362,26 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let (served, serving) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || (say(io::stderr(), &line), drop(served)));
     let _ = serving.recv_timeout(Duration::from_secs(1));
-    worker
-        .run_until(stop)
-        .await
-        .map_err(|e| format!("the worker stopped: {e}"))?;
+    let halts: Vec<_> = workers.iter().map(Worker::shutdown_handle).collect();
+    let (stop, failed) = (
+        futures::FutureExt::shared(stop),
+        std::cell::RefCell::new(None),
+    );
+    let ends = futures::future::join_all(workers.into_iter().map(|w| {
+        let (stop, halts, failed) = (stop.clone(), &halts, &failed);
+        async move {
+            // A room that fails stops the others, which wait for their commands as at a signal,
+            // and the worker reports the first room's error once every room has ended.
+            if let Err(e) = w.run_until(stop).await {
+                failed.borrow_mut().get_or_insert(e);
+                halts.iter().for_each(|halt| halt());
+            }
+        }
+    }));
+    ends.await;
+    if let Some(e) = failed.into_inner() {
+        return Err(format!("the worker stopped: {e}"));
+    }
     // The end waits a second at most for the stop's line, and leaves a line it cannot write.
     let _ = written.recv_timeout(Duration::from_secs(1));
     Ok(ExitCode::SUCCESS)
