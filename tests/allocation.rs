@@ -477,11 +477,22 @@ fn group_3() -> Vec<(Summary, Reads)> {
         to: "lin".to_owned(),
         expect: 1,
     };
-    // The transfer's install, failed until its attempts under the version are spent.
-    let spent = (1..=duty::ATTEMPTS).map(|number| duty::Event::Installed {
+    // The transfer's install, failed until its attempts under the version are spent. Each next
+    // attempt opens in the task of its wait's timer, a second behind the first failure and two
+    // behind the second (issue 135), so the timer's task at 5 opens nothing.
+    let failed = |number| duty::Event::Installed {
         number,
         ended: Acted::Failed(None),
-    });
+    };
+    let timer = duty::Event::Due(duty::Deadline::Attempt);
+    let spent = [
+        failed(1),
+        timer.clone(),
+        failed(2),
+        timer.clone(),
+        timer,
+        failed(duty::ATTEMPTS),
+    ];
     let moved_and_spent: Vec<_> = std::iter::once(transfer).chain(spent).collect();
     let ledger = |summary: Summary| Summary {
         scope: "billing".to_owned(),
@@ -798,6 +809,47 @@ fn a_field_that_holds_nothing_is_left_out() {
 }
 "#;
     assert_eq!(no_limits.read_out(), text);
+}
+
+/// Group 3: what `allocate` reads back from a read-out, by `read_back`: the standing version and
+/// whether its limits are a file's. A record that took a file of two keys reads at version 1 with
+/// the limits of that file, also as the file is written with its entries in the other order and
+/// its directory as `./leads`, and with other limits of the same keys, of another directory or of
+/// an empty list as other ones; an empty record reads at version 0 with no limits; a text that is
+/// no read-out reads as none. Rejects a compare of the file's text, which takes the reordered file
+/// for other limits, and one of the entries alone, which takes another directory for the same
+/// limits.
+#[test]
+fn a_read_out_states_its_version_and_whether_its_limits_are_a_file_s() {
+    let two = [
+        ("reports", "board", 3, 2, 600),
+        ("reports", "audit", 1, 1, 0),
+    ];
+    let took = record::transition(Record::default(), &change(&file(&two), 0), at(5));
+    let text = took.read_out();
+    let same = file(&[two[1], two[0]]).replacen("\"leads\"", "\"./leads\"", 1);
+    let other = file(&[("reports", "board", 3, 2, 60), two[1]]);
+    let elsewhere = file(&two).replacen("\"leads\"", "\"others\"", 1);
+    let read = |file: &str| {
+        let limits =
+            factory_runtime::allocation::Limits::parse(PATH, file).expect("the file reads");
+        (
+            record::read_back(&text, &limits),
+            record::read_back(&Record::default().read_out(), &limits),
+        )
+    };
+    assert_eq!(read(&same), (Some((1, true)), Some((0, false))));
+    for file in [other, elsewhere, file(&[])] {
+        assert_eq!(read(&file), (Some((1, false)), Some((0, false))), "{file}");
+    }
+    let limits = factory_runtime::allocation::Limits::parse(PATH, &file(&two)).expect("reads");
+    for no_read_out in ["", "{}", "[1]", "{\"allocation_version\": \"1\"}"] {
+        assert_eq!(
+            record::read_back(no_read_out, &limits),
+            None,
+            "{no_read_out}"
+        );
+    }
 }
 
 /// A summary written by hand of a duty that may move: held by `holder` under `version`, idle, no
