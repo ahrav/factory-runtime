@@ -298,8 +298,8 @@ What an applier or a verifier prints stays in `output.log` in its attempt's dire
 command does not end at status 0 or writes no evidence, its stage's failure in the engine's history
 holds the command's end and that file's path, and no line of the output.
 The log has a bound: while a script runs, the worker reads the log's length every 100
-milliseconds, and above 16,777,216 bytes, both working values, it stops the script as at its
-limit. A script can write past the bound until the next look.
+milliseconds, and above 16,777,216 bytes, both working values, it sends SIGKILL to the script's
+group as at its limit. A script can write past the bound until the next look.
 When a script has run to its limit, the worker sends SIGKILL to the process group of the applier or
 the verifier. The limit is what is left of the attempt's 60 seconds when the making that starts the
 script begins, the time that earlier makings of the same attempt rode out taken off, and the worker

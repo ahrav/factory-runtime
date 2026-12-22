@@ -1,14 +1,8 @@
-## 2026-12-22: Evidence that cannot be read fails its attempt, a command's output has a bound, and the open rows on the runner and an update's course each have an end
+## 2026-12-22: A command's output has a bound, and the open rows on the runner and an update's course each have an end
 
-**Decision:** the stage's read of the evidence, behind the syncs, returns the
-error of an open or a read that fails, with the evidence's path. A passed run
-then ends its attempt with that error, as a failed sync does, and its entry
-states nothing, so no verification completes on evidence that the worker did
-not read; a failed run keeps its own failure, with no evidence named.
-
-While a command runs, the runner reads the length of its `output.log` every 100
-milliseconds and, above 16,777,216 bytes (16 MiB), sends SIGKILL to the
-command's group as at the limit. The run ends by an error of its own,
+**Decision:** while a command runs, the runner reads the length of its
+`output.log` every 100 milliseconds and, above 16,777,216 bytes (16 MiB), sends
+SIGKILL to the command's group as at the limit. The run ends by an error of its own,
 `RunError::Overran`, and the attempt ends `unknown`, as one stopped at its
 limit, for the reason "it was stopped at its output's bound": the target is
 read before any retry. Both numbers are working values, for the maintainers to
@@ -33,7 +27,8 @@ Eight rows end as limits, stated here:
 - Issue 17, round 1's C56: the applier's look goes on to the dashboard's end
   behind the first match.
 - Issue 17, round 2's C55: each run lists its stage's directory to number its
-  attempt, one entry an attempt of one stage of one update.
+  attempt, at most 3 attempts of a kind under each authority version of the
+  update.
 - Issue 17, round 2's C62: a failure's tail splits its whole window of 16 KiB
   into lines to give the last 20.
 - Issue 33, round 1's C19 and round 2's C34, one limit: every
@@ -76,17 +71,13 @@ Each of these shapes and sentences stays as it is:
   moment ahead of its start.
 - Issue 33, round 2's C74: the harness copies the shipped request also for a
   case that writes its own over it.
-- Issue 33, round 2's C33: the usage text states the seconds of a run and of a
-  read-out's wait, which the contract's parts 5 and 6 state too.
-- Issue 33, round 2's C41: the README says of a run that outlives its attempt
-  that it runs on, in the paragraph on the close and not beside the count of
-  attempts.
+- Issue 33, round 2's C33: the usage text states a run's 60 seconds as the
+  contract's part 5 does: "A command's limit is what is left of the attempt's
+  60 seconds when the making that starts the command begins".
 
-**Reason:** a passed read completes a verification whatever it states, so a
-read that failed behind the syncs, at a worker's limit of open files or by a
-device's error, completed an update on evidence that nobody had read. A command
-that prints in a loop fills the file system that every update of the host
-writes to, inside the 60 seconds of its limit. The attempt's directories stay:
+**Reason:** a command that prints in a loop fills the file system that every
+update of the host writes to, inside the 60 seconds of its limit. The attempt's
+directories stay:
 the contract's part 4 has the runtime remove none whose command started.
 
 **What would change it:** an applier or a verifier of a user that prints more

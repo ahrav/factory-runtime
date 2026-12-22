@@ -135,7 +135,7 @@ fn stage_within(
     let read_behind = std::cell::Cell::new(None);
     let read = |evidence| {
         read_behind.set(Some(recorder::noted()));
-        Ok(evidence)
+        evidence
     };
     let ended = run_stage(command, request, stage, None, "# Stage\n", limit, read);
     let calls = recorder::take();
@@ -267,9 +267,9 @@ const STAGE_LISTS: [StageLists; 3] = [
 /// syncs. A failed run's details are the path of its evidence. A run that wrote no evidence, at
 /// status 0 or 1, one that the runner stopped behind evidence it wrote, whose details are the stop
 /// in the place of the evidence, and one whose program does not stand sync nothing and read
-/// nothing. Rejects the syncs in the reply alone, a walk
-/// that ends below the result's directory, a reading taken ahead of the syncs, details of
-/// another value than the evidence's path, and syncs behind every run that ended.
+/// nothing. Rejects the syncs in the reply alone, a walk that ends below the result's directory, a
+/// reading taken ahead of the syncs, details of another value than the evidence's path, and syncs
+/// behind every run that ended.
 ///
 /// When the evidence path names a symbolic link, the stage reports the path and fails before the
 /// first sync for statuses 0 and 1.

@@ -22,8 +22,7 @@
 #
 # An instruction that names no request, target or version, a request id outside ASCII letters,
 # digits, - and _, a version that is no whole number of at most 18 digits, a target with no
-# dashboard.md or with one that is a symbolic link, or an application over a dashboard.md that
-# holds a NUL byte or cannot be read ends it at status 2
+# dashboard.md, or an application over a dashboard.md that holds a NUL byte ends it at status 2
 # with no evidence, and a stored version that is no whole number, a failed read of it or listing
 # of the target, or a listing that names it where its path names none, ends it at status 1 with
 # nothing written. It calls no model and reaches no network. A marker immediately before a
@@ -126,9 +125,8 @@ if [ -z "$change" ]; then
 fi
 
 # The shell drops a NUL byte from a command's output, so a dashboard that holds one is refused
-# ahead of any reading of its text. The comparison streams, and cmp alone decides it: a tr that
-# fails short of the dashboard's end refuses as well, and one that fails behind its last byte
-# does not.
+# ahead of any reading of its text. The comparison streams, and a failed tr or cmp refuses as
+# well.
 # shellcheck disable=SC2094 # tr and cmp both only read the dashboard.
 if ! tr -d '\000' <"$dashboard" | cmp -s - "$dashboard"; then
     echo "apply.sh: the dashboard at $dashboard holds a NUL byte, or could not be read" >&2
