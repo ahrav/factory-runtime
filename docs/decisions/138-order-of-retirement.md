@@ -16,7 +16,8 @@ ask's credit do not read it. The rest of points 33 to 37 is another change.
 
 The rule's ruling states beside `spare` a second reading, `spare_stands`: spare holds at the task,
 and it still holds for the leads that remain behind the ruling's retirements, with each duty of
-its transfers counted at the target.
+its transfers counted at the target. The second reading keeps the marks of the task:
+where a retirement clears one, a span can start one task late, at the next task.
 The record keeps a moment of spare only where it does. In the place of the sentence on the spare
 moment of the entry "The allocation's record carries the leads and the moves, and evaluates the
 rule once a task", which begins "The spare moment follows the rule's ruling of spare at the task",

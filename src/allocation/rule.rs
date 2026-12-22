@@ -95,7 +95,8 @@ pub struct Ruling {
     pub spare: bool,
     /// Whether spare holds at this task and still holds for the leads that remain behind
     /// `retirements`, with each duty of `transfers` counted at its target: only then does a moment
-    /// of spare stand behind the task.
+    /// of spare stand behind the task. The second reading keeps the task's marks: where a retirement
+    /// clears one, a span can start one task late, at the next task.
     pub spare_stands: bool,
     /// The asked leads that are leaving, by number.
     pub leaving: Vec<u64>,
