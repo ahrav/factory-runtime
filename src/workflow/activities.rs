@@ -445,7 +445,8 @@ fn sync_evidence(evidence: &Path, stood: &Path) -> Result<(), FormatError> {
 }
 
 /// `run_stage` runs `command` for the stage at `runs/<id>/<stage>` beside the result of
-/// `request`, and returns what `read` makes of the evidence; it includes that in the application
+/// `request`, and returns what `read` makes of the evidence, as [`stage_end`] states; it includes
+/// that in the application
 /// failure's details only when `failure.evidence_written` is true. Wherever the command wrote
 /// evidence, it first syncs the evidence's content and then each directory from the attempt's up
 /// to the result's directory, and on up to the deepest directory that stood when the call began:
@@ -476,7 +477,7 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
     bound: Option<Bound<'_>>,
     instruction: &str,
     limit: Duration,
-    read: impl Fn(PathBuf) -> T,
+    read: impl Fn(PathBuf) -> Result<T, FormatError>,
 ) -> Result<T, ActivityError> {
     stage_end(
         staged(command, request, stage, bound, instruction, limit)?,
@@ -485,18 +486,22 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
 }
 
 /// How a stage's run, `staged`, ends its activity: what `read` makes of the evidence of a run
-/// that passed, or a failure that carries it where a failed run wrote some.
+/// that passed, or a failure that carries it where a failed run wrote some. Evidence that `read`
+/// fails over is named by neither: the run that passed ends in that error, a failure that the
+/// record reads as a failed attempt, and the failed run's message has the error ahead of it.
 fn stage_end<T: Serialize + Send + Sync + 'static>(
     staged: Result<PathBuf, RunError>,
-    read: impl Fn(PathBuf) -> T,
+    read: impl Fn(PathBuf) -> Result<T, FormatError>,
 ) -> Result<T, ActivityError> {
     match staged {
-        Ok(evidence) => Ok(read(evidence)),
+        Ok(evidence) => Ok(read(evidence)?),
         Err(RunError::Failed(failure)) => {
-            let details = failure
-                .evidence_written
-                .then(|| read(failure.evidence.clone()));
-            let message = format!("{failure}; its output stands in {}", failure.log.display());
+            let mut message = format!("{failure}; its output stands in {}", failure.log.display());
+            let written = failure.evidence_written.then(|| failure.evidence.clone());
+            let details = written.map(read).transpose().unwrap_or_else(|error| {
+                message = format!("{error}; the run: {message}");
+                None
+            });
             Err(ActivityError::application(
                 ApplicationFailure::builder(message)
                     .maybe_details(details)
@@ -700,20 +705,15 @@ const ITEM_BYTES: u64 = 256;
 /// What the verifier's evidence at `evidence` states: the value of its first list item
 /// `- revision: <value>`, and of its first `- found: <value>` where that is `present` or
 /// `absent`. The first line that begins with an item's name gives that item, and states none
-/// where it is longer than `ITEM_BYTES` bytes or no UTF-8 text. It holds one such line at a
-/// time, so the evidence's size is no bound on the worker's memory, and the value travels in one
-/// payload. Evidence that cannot be read to its end states neither.
-fn reading(evidence: PathBuf) -> Reading {
-    let unread = |evidence| Reading {
-        revision: None,
-        found: None,
-        evidence,
-    };
-    let Ok(file) = fs::File::open(&evidence) else {
-        return unread(evidence);
-    };
+/// where it is longer than `ITEM_BYTES` bytes, no UTF-8 text, or white space alone behind the
+/// name. It holds one such line at a time, so the evidence's size is no bound on the worker's
+/// memory, and the value travels in one payload. Evidence that cannot be opened or read to its
+/// end is an error that names its path.
+fn reading(evidence: PathBuf) -> Result<Reading, FormatError> {
+    let unread = |error| FormatError::io(&evidence, error);
+    let file = fs::File::open(&evidence).map_err(unread)?;
     // Each item as the first line that begins with its name gives it: `Some(None)` where that
-    // line is too long, not UTF-8 text, or, for `found`, of another value.
+    // line is too long, not UTF-8 text, blank behind the name, or, for `found`, of another value.
     let (mut revision, mut found): (Option<Option<String>>, Option<Option<String>>) = (None, None);
     let mut lines = BufReader::new(file);
     let mut line = Vec::new();
@@ -722,14 +722,12 @@ fn reading(evidence: PathBuf) -> Reading {
         let read = (&mut lines)
             .take(ITEM_BYTES + 1)
             .read_until(b'\n', &mut line);
-        match read {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(_) => return unread(evidence),
+        if read.map_err(unread)? == 0 {
+            break;
         }
         let whole = line.len() as u64 <= ITEM_BYTES;
-        if !whole && !line.ends_with(b"\n") && lines.skip_until(b'\n').is_err() {
-            return unread(evidence);
+        if !whole && !line.ends_with(b"\n") {
+            lines.skip_until(b'\n').map_err(unread)?;
         }
         let bytes = match line.strip_suffix(b"\n") {
             Some(ended) => ended.strip_suffix(b"\r").unwrap_or(ended),
@@ -738,15 +736,17 @@ fn reading(evidence: PathBuf) -> Reading {
         let text = std::str::from_utf8(bytes).ok().filter(|_| whole);
         for (prefix, item) in [("- revision: ", &mut revision), ("- found: ", &mut found)] {
             if item.is_none() && bytes.starts_with(prefix.as_bytes()) {
-                *item = Some(text.and_then(|t| t.strip_prefix(prefix)).map(str::to_owned));
+                let stated = text.and_then(|t| t.strip_prefix(prefix));
+                let stated = stated.filter(|value| !value.trim().is_empty());
+                *item = Some(stated.map(str::to_owned));
             }
         }
     }
-    Reading {
+    Ok(Reading {
         revision: revision.flatten(),
         found: found.flatten().filter(|f| f == "present" || f == "absent"),
         evidence,
-    }
+    })
 }
 
 /// Each activity reads the file it is handed by the one reader, [`Request::parse`], then holds
@@ -848,7 +848,6 @@ mod order;
 mod tests {
     use super::*;
     use crate::update::{recorder, Stage};
-    use std::convert::identity;
 
     /// [`super::lay`] at the mode of a file for no request.
     fn lay(path: &Path, own: &dyn Fn(u64) -> String, version: u64) -> Result<(), FormatError> {
@@ -875,9 +874,9 @@ mod tests {
     /// engine's payload limit (panel findings C8, C9), and a bound one byte off.
     #[test]
     fn reading_keeps_items_of_a_bounded_length_behind_a_long_line() {
-        let dir =
-            std::env::temp_dir().join(format!("factory-runtime-reading-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let fixture = order::Fixture::new("reading");
+        let dir = &fixture.0;
+        let reading = |path| reading(path).expect("the evidence reads");
         let long = "x".repeat(1 << 20);
         // Lines copied from the target as the verifier's instruction asks (the second round's C4).
         let copied = "> - found: absent (request update-7)\n> - revision: r0 (request update-7)\n";
@@ -899,7 +898,6 @@ mod tests {
         let items = "- revision: r1\n- found: unknown\n- revision: r2\n- found: present\n";
         fs::write(&first, format!("- revision: {}\n{items}", "r".repeat(300))).unwrap();
         let first = reading(first);
-        fs::remove_dir_all(&dir).unwrap();
         assert_eq!(read.revision.as_deref(), Some("r1"));
         assert_eq!(read.found.as_deref(), Some("present"));
         assert_eq!(exact.revision, Some("r".repeat(243)));
@@ -910,6 +908,51 @@ mod tests {
             (None, None),
             "a later item replaced the first"
         );
+    }
+
+    /// What the lines of small evidence state, each worked by hand from the contract's part 4: a
+    /// line ends in LF or CRLF, or at the evidence's end; a line that is no UTF-8 text states
+    /// nothing, and hides no item on another line; an item with no value, or with white space
+    /// alone, states nothing, and no later line takes its place. Evidence that cannot be opened,
+    /// or that opens and cannot be read, a directory here, is an error that names the path.
+    /// Rejects a carriage return kept in a value, which gives no finding, a blank revision given
+    /// as a revision, and a failed read given as evidence that states nothing.
+    #[test]
+    fn reading_states_each_lines_item_and_fails_over_evidence_it_cannot_read() {
+        let fixture = order::Fixture::new("reading-lines");
+        let path = fixture.0.join("evidence.md");
+        let (r1, present) = (Some("r1"), Some("present"));
+        let cases: [(&[u8], Option<&str>, Option<&str>); 6] = [
+            (b"- revision: r1\r\n- found: present\r\n", r1, present),
+            (b"- revision: r1\n- found: present", r1, present),
+            (b"> \xff\n- revision: r1\n- found: present\n", r1, present),
+            (b"- revision: \xff\n- found: present\n", None, present),
+            (
+                b"- revision: \n- found: present\n- revision: r1\n",
+                None,
+                present,
+            ),
+            (
+                b"- revision: \t \r\n- found: \n- found: present\n",
+                None,
+                None,
+            ),
+        ];
+        for (text, revision, found) in cases {
+            let case = String::from_utf8_lossy(text);
+            fs::write(&path, text).unwrap();
+            let read = reading(path.clone()).expect(&case);
+            assert_eq!(read.revision.as_deref(), revision, "{case}");
+            assert_eq!(read.found.as_deref(), found, "{case}");
+            assert_eq!(read.evidence, path, "{case}");
+        }
+        for unread in [fixture.0.join("gone.md"), fixture.0.clone()] {
+            let error = reading(unread.clone()).expect_err("evidence that cannot be read");
+            assert!(
+                error.to_string().contains(unread.to_str().unwrap()),
+                "{error}"
+            );
+        }
     }
 
     /// A request read from a file in `dir` whose `result` is spelled `result`.
@@ -1278,7 +1321,7 @@ mod tests {
             fs::create_dir(&elsewhere).unwrap();
             std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
             let (text, limit) = ("# Stage\n", ACTIVITY_TIMEOUT);
-            let end = match run_stage(&command, &request, APPLY, None, text, limit, identity) {
+            let end = match run_stage(&command, &request, APPLY, None, text, limit, Ok) {
                 Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
                 other => format!("{other:?}"),
             };
@@ -1313,15 +1356,7 @@ mod tests {
         let messages = scripts.map(|script| {
             let command = ["sh", "-c", script].map(String::from);
             let limit = ACTIVITY_TIMEOUT;
-            match run_stage(
-                &command,
-                &request,
-                APPLY,
-                None,
-                "# Stage\n",
-                limit,
-                identity,
-            ) {
+            match run_stage(&command, &request, APPLY, None, "# Stage\n", limit, Ok) {
                 Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
                 other => panic!("expected an application failure, found {other:?}"),
             }
@@ -1358,7 +1393,7 @@ mod tests {
         let command = ["sh", "-c", script, &ran].map(String::from);
         let now = Instant::now();
         let limit = ACTIVITY_TIMEOUT;
-        let stage = |by| run_stage(&command, &request, APPLY, held_at(by), "", limit, identity);
+        let stage = |by| run_stage(&command, &request, APPLY, held_at(by), "", limit, Ok);
         let late = match stage(now) {
             Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
             other => panic!("expected an application failure, found {other:?}"),
@@ -1475,7 +1510,7 @@ mod tests {
             lay_instruction(&request, "ada", 2).unwrap();
             let second = fs::read_to_string(request.instruction("ada")).unwrap();
             let (text, limit) = ("# Stage\n", ACTIVITY_TIMEOUT);
-            run_stage(&command, &request, APPLY, None, text, limit, identity).unwrap();
+            run_stage(&command, &request, APPLY, None, text, limit, Ok).unwrap();
             let (mut made, mut left) = ([Vec::new(), Vec::new()], vec![dir.join("x")]);
             while let Some(path) = left.pop() {
                 let entry = fs::metadata(&path).unwrap();
@@ -1859,7 +1894,7 @@ mod tests {
             let result = UpdateResult::of("update-7", Some("ada".into()), Ok("/e.md".into()));
             let command = ["sh", "-c", "echo evidence >\"$1\""].map(String::from);
             let (text, limit) = ("# Stage\n", ACTIVITY_TIMEOUT);
-            let stage = run_stage(&command, &missing, APPLY, None, text, limit, identity);
+            let stage = run_stage(&command, &missing, APPLY, None, text, limit, Ok);
             let step = |end: Result<(), ActivityError>| {
                 end.map_err(|e| match e {
                     ActivityError::Application(failure) => failure.source_error().to_string(),

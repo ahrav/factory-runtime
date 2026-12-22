@@ -191,6 +191,39 @@ fn a_run_the_runner_lost_ends_unknown() {
     );
 }
 
+/// A read whose evidence cannot be read ends as a failed attempt that states nothing, behind the
+/// verifier's pass (status 0) and behind its failure (status 1) alike: the evidence passed the
+/// runner's check and its syncs, and is gone once the stage reads it. The message names its path.
+/// Where it stands, the failure's details decode as the reading. Rejects a pass over evidence
+/// that the worker did not read, which completes the update behind a completed application, and
+/// details of another form, over which an `absent` allows no further application.
+#[test]
+fn a_read_whose_evidence_cannot_be_read_ends_failed_with_no_items() {
+    let gone = |evidence: PathBuf| {
+        fs::remove_file(&evidence).unwrap();
+        reading(evidence)
+    };
+    let script = "printf -- '- revision: r1\\n- found: absent\\n' >\"$2\"; exit ";
+    for (status, stands) in [(0, false), (1, false), (1, true)] {
+        let fixture = order::Fixture::new("unread");
+        let request = fixture.request("result.json");
+        let command = ["sh", "-c", &format!("{script}{status}"), "verify"].map(str::to_owned);
+        let read_by = if stands { reading } else { gone };
+        let (text, limit) = ("# Verify\n", ACTIVITY_TIMEOUT);
+        let ended = run_stage(&command, &request, VERIFY, None, text, limit, read_by);
+        let failed = reported_by(ended.expect_err("the read failed"));
+        let evidence = request.runs().join(VERIFY).join("attempt-1/evidence.md");
+        let names = why(&failed).starts_with(evidence.to_str().unwrap());
+        assert_eq!(names, !stands, "{status}: {}", why(&failed));
+        let stated = stands.then(|| Reading {
+            revision: Some("r1".to_owned()),
+            found: Some("absent".to_owned()),
+            evidence,
+        });
+        assert_eq!(read(Err(failed)), Read::Failed(stated), "{status}");
+    }
+}
+
 /// At the bound, a laying's reason is the application failure's message under the timeout, or the
 /// timeout's message when the application failure's message is empty.
 #[test]

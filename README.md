@@ -236,8 +236,10 @@ Behind an application that ended `failed` or `unknown`, and in the update's clos
 states `- found: present` and a failure that states `- found: absent` are the reads that count,
 and any other is inconclusive; a verification behind a completed application completes the
 update on any pass. The first line that begins with each item's name counts, up to 256 bytes
-with the name and the line's end; a first line longer than that states nothing, and no later
-line takes its place.
+with the name and the line's end; a first line longer than that, or with no value but white space,
+states nothing, and no later
+line takes its place. A read whose evidence the worker cannot open or read to its end ends
+`failed`, also where the verifier passed, and states nothing.
 
 ### Attempts, the close and a rerun
 
@@ -723,11 +725,16 @@ line of the request stands, and ends at status 0. It replaces the dashboard by o
 bytes and the line, a newline ahead of the line where the last line has none, go into a file of
 its own with the dashboard's mode, synced, renamed onto `dashboard.md`, and the name synced. A
 reader sees the dashboard whole as it was or whole with the line, never a part of it, and the
-file's identity changes at each application. An instruction with no version, or with no request
+file's identity changes at each application. The new file keeps the dashboard's mode bits, and no
+access list, owner or group: where the old one had an access list, the group's bits are that list's
+mask, which can give the owning group more than the list gave it. An instruction with no version,
+one of more than 18 digits, or with no request
 or target, ends it at status 2 with no evidence. The names `dashboard.lock`, `<id>.authority`
 and those that begin `.authority-stage.` or `.dashboard-stage.` in the target directory are the
 applier's own: a request, its
-result and a file `record --out` writes take none of them. The example needs `flock` of
+result and a file `record --out` writes take none of them, and once an applier holds the lock it
+removes each file at a name of the last two kinds, a stopped applier's or a result laid there.
+The example needs `flock` of
 util-linux beside the programs it used before: its `mktemp`, `dd`, `sync`, `mv` and
 `chmod` are of coreutils, as its `cat` and `tail` are.
 
