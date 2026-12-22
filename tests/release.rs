@@ -987,6 +987,9 @@ fn a_records_platform_and_commands_read_in_one_form() {
         ]
         .map(|rows| record("Linux, aarch64", rows)),
     );
+    // A cell's blanks are the check's own, a space and a tab: a no-break space behind a status is
+    // read there as a part of it.
+    texts.push(record("Linux, aarch64", "| `./check.sh` | 0\u{a0} | |"));
     for text in texts {
         assert_eq!(faults(&text, "Linux aarch64").len(), 1, "{text:?}");
     }

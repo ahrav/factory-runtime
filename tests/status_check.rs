@@ -652,7 +652,7 @@ fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
     let odd = "`./check.sh` with a status that is no bare number:";
     let two =
         format!("{head}\n| `cargo build` | 0 | |\n{failed}\n| `sum`, as the line has it | 127 | |");
-    let cases: [(String, &[&str]); 10] = [
+    let cases: [(String, &[&str]); 11] = [
         (two, &[one, "`sum`, as the line has it at status 127"]),
         (
             format!("{head}\n| `./check.sh` | 0 each | |"),
@@ -672,6 +672,11 @@ fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
         (
             format!("~~~ sh\n```\n~~~ sh\n~~~\n\n{head}\n{failed}"),
             &[one],
+        ),
+        // The value of a bare number counts and not its digits: 00 is 0, and 01 is not.
+        (
+            format!("{head}\n| `cargo build` | 00 | |\n| `./check.sh` | 01 | |"),
+            &["`./check.sh` at status 01"],
         ),
         // A row of a fenced block is a row: the record's one table may stand in one.
         (format!("```text\n{head}\n{failed}\n\n```"), &[one]),
