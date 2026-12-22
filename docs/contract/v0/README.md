@@ -17,8 +17,8 @@ A file's place says how it reads:
   limits' file of part 10, held by `each_limits_fixture_of_the_contract_reads_as_its_place_says`;
   a field of an entry is named as `limits[<n>].<field>`, the first entry's `n` being 0.
 
-`request/accepted/` holds a request with its `owner` and `successor` and one with neither, whose
-address a holders file resolves.
+`request/accepted/` holds a request with its `owner` and `successor`, one with neither, whose
+address a holders file resolves, and one whose duty tells the allocation of its namespace.
 
 `result/accepted/` holds the shapes that the runtime writes, with each value of `effect` once at
 least: `completed`, in the owner's name and
@@ -40,8 +40,8 @@ one, is held to the results from this directory by:
         your-reader "$file" && echo "taken, where the contract refuses it: $file"
     done
 
-Four files, each named `repeated.json`, hold a repeated field. Many JSON parsers keep one value of
-a repeated name, and a reader built on one takes these four where the runtime's refuses them; a
+Five files, each named `repeated.json`, hold a repeated field. Many JSON parsers keep one value of
+a repeated name, and a reader built on one takes these five where the runtime's refuses them; a
 parser that reports each occurrence, as `jq --stream` does, can refuse them. The files hold none
 of the rules that need a file system or a server: the paths against the runtime's directories
 (part 2), the files beside the result (part 4) and the commands (part 6).
