@@ -54,7 +54,9 @@ once the kernel delivers it, and neither the leader's end, the release of an
 activity's slot nor a stopping worker has a deadline. They tell the engine's
 bound of an attempt from the command's limit, which is what is left of the
 attempt's 60 seconds when the making that starts the command begins, counted on
-the runner's own timer from behind the command's start. They state
+the runner's own timer from behind the command's start; the time of an
+application's take of its hold on the result's path (issue 77), ahead of its
+first making, is not taken off. They state
 the stop's boundary as part 6 does (each of the three signals keeps its
 inherited disposition until its own handler is installed, one by one behind the
 connection; a command whose wait stays open keeps the drain open; and status 0

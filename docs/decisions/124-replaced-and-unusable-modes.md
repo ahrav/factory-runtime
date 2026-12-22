@@ -17,9 +17,12 @@ directories and files, and the writer of the result and of the instruction
 ahead of its staging file. The refusal names the path, the mode, the owner
 bits it lacks and the mask, the creating thread's umask or the fallback 077.
 It judges the mode handed, not the permissions that result; an equal file
-that needs no creation still settles, a file-only operation takes no refusal
-for its unused directory mode, and `record --out`, whose file the runtime
-does not read back, keeps its rules.
+that needs no creation still settles, but for a reply whose `holds`, or the
+hold in it, would be made at such a mode: it is refused at its take of the
+hold (issue 77), writes nothing and is tried again with no bound, until the
+first attempt of a worker whose umask leaves the owner's bits; a file-only
+operation takes no refusal for its unused directory mode, and `record --out`,
+whose file the runtime does not read back, keeps its rules.
 
 **Reason:** an instruction that a worker at umask 077 laid at 600 came back
 at 644 when a later worker at umask 022 replaced it across a transfer, with

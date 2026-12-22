@@ -664,7 +664,8 @@ struct Bound<'a> {
 /// are the stage's: an error that no further try changes, as a name too long for the file system or
 /// a command that cannot start, ends the attempt at once with the runner's report. `run` takes
 /// the command's limit, `limit` less the time ridden out: what is left of the attempt's 60 seconds
-/// when this making starts. The runner counts it on its own timer from behind the command's start
+/// when this making starts, with the time of an application's take of its hold, ahead of this
+/// call, not taken off. The runner counts it on its own timer from behind the command's start
 /// and, where it ends, sends SIGKILL to the command's group.
 fn ridden(
     bound: Option<Bound<'_>>,

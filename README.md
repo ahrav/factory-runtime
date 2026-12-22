@@ -86,12 +86,13 @@ alone, and whoever sends it waits longer than 60 seconds, the most that a script
 can be, before it kills, with time behind the script for the worker's syncs and its report, which
 have no bound of their own. That
 grace does not lengthen the engine's attempt: its 60 seconds run from the attempt's start, ahead
-of the script's, and hold the dispatch, the syncs and the report as well, so the engine can refuse
-the report of a script that ended in time, and a drained worker can end at status 0 behind an
-application whose attempt the engine ended at its timeout, which the record reads `unknown`, as
-one that passed its bound. A signal that reaches a script as well can end that
-script, which may also handle or ignore it; where the script ends by it, the worker reports the
-failure. A worker killed over an open application loses its outcome. Under systemd that is
+of the script's, and hold the dispatch, an application's take of its hold on the result's path
+(below), the syncs and the report as well, so the engine can refuse the report of a script that
+ended in time, and a drained worker can end at status 0 behind an application whose attempt the
+engine ended at its timeout, which the record reads `unknown`, as one that passed its bound. A
+signal that reaches a script as well can end that script, which may also handle or ignore it; where
+the script ends by it, the worker reports the failure. A worker killed over an open application
+loses its outcome. Under systemd that is
 `KillMode=mixed` with `TimeoutStopSec` above 60 seconds, since the default
 `KillMode=control-group` signals the scripts with the worker; a container runtime's default of 10
 seconds ahead of its kill is too short. The worker reaps its scripts' leaders alone, and not a
@@ -260,7 +261,8 @@ holds the command's end and that file's path, and no line of the output.
 When a script has run to its limit, the worker sends SIGKILL to the process group of the applier or
 the verifier. The limit is what is left of the attempt's 60 seconds when the making that starts the
 script begins, the time that earlier makings of the same attempt rode out taken off, and the worker
-counts it on a timer of its own from behind the script's start. A process ends once the kernel
+counts it on a timer of its own from behind the script's start. The time of an application's take
+of its hold (below), ahead of its first making, is not taken off. A process ends once the kernel
 delivers that signal, and a leader inside a kernel
 wait that takes no kill, an unanswered NFS or FUSE request, a stalled sync or a frozen file
 system, does not end at it: neither the leader's end, the release of the activity's slot nor a
@@ -481,11 +483,16 @@ directory the worker creates in, or owner read for a file it reads back, as the 
 or 0400 of its thread leaves it, fails the operation ahead of that entry, with the path, the mode
 and the mask in the failure that the worker reports to the engine at the end of each attempt. An
 attempt of a stage, which the engine runs once, meets the refusal again each second while its
-allowance stands, as above, and the engine's history holds its failure; a laying so refused is
+allowance stands, as above, and the engine's history holds its failure, but an application so
+refused at its take of the hold, as where `holds` went missing behind the laying, ends its attempt
+at once; a laying so refused is
 tried again until the deadline that bounds it, and the history holds its failure where that
 deadline ended the tries; a reply so refused is tried again with no bound, so the history holds
 no end of it while it is tried. An equal file that stands still
-counts as written.
+counts as written, but a reply takes its hold first: where `holds`, or the hold in it, would be
+made at such a mode, the reply is refused at its take, writes nothing and is tried again with no
+bound, so the first attempt of a worker whose umask leaves the owner's bits writes the result, or
+settles the equal one.
 
 An update's files are written to survive a killed process. Behind a loss of power the runtime
 holds to the least that `fsync(2)` promises: a file's content is durable once the file was synced,

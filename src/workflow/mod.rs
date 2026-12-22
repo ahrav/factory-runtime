@@ -57,7 +57,8 @@
 //! The worker sends SIGKILL to the process group of an applier or a verifier at the command's
 //! end and where the command's limit ends, also behind a close's step that ended at its bound: the
 //! limit is what is left of the attempt's 60 seconds when the making that starts the command
-//! begins, counted on the runner's own timer from behind the command's start. An application so
+//! begins, counted on the runner's own timer from behind the command's start; the time of an
+//! application's take of its hold, ahead of its first making, is not taken off. An application so
 //! stopped ends `unknown`, since it can have changed the target in part. A process of a command's
 //! group takes no step of its own once the signal reaches it, and the worker waits for the
 //! command's own process alone. The syncs behind a command have no bound of their own.
@@ -142,8 +143,9 @@ pub async fn answer(
 
 /// A working value: how long one attempt of an activity may run. `Activities::install`,
 /// `Activities::apply` and `Activities::verify` have the runner signal their command's group at
-/// what is left of it when the making that starts the command begins, counted from behind the
-/// command's start; the command line names it to its caller.
+/// what is left of it when the making that starts the command begins, the time of an application's
+/// take of its hold not taken off, counted from behind the command's start; the command line names
+/// it to its caller.
 pub const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
 /// A working value: how long an install, an application or a read may go with no heartbeat.
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
