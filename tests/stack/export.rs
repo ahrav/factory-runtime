@@ -146,7 +146,10 @@ async fn an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an
         bytes,
         "the set's record is not record's read-out"
     );
-    assert_eq!(next(&case, "awaited"), format!("request: {id}\nnext: answer ada version 1"));
+    assert_eq!(
+        next(&case, "awaited"),
+        format!("request: {id}\nnext: answer ada version 1")
+    );
     let request_file = case.path("request.json");
     let text = fs::read_to_string(&request_file).expect("read the request");
     assert_eq!(awaited["request"]["text"], text);

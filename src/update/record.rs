@@ -2140,8 +2140,9 @@ pub fn open(record: &Record) -> Vec<Open> {
 /// open names timers and the awaited answer and nothing else, no action reads `open`, and each
 /// action that reads `unknown` owes nothing by the writer's own test, `Record::owed`, by which
 /// a duty that ends over it does not close: a read behind it stated the change present or
-/// absent, and a later version's install fences it where it is an application. The refusal names
-/// the close, the first other item it keeps open, or the first action that reads `open` or owes.
+/// absent, and a later version's install fences it where it is an application; and an open stage
+/// keeps more than its timers open. The refusal names the close, the first other item it keeps
+/// open, the first action that reads `open` or owes, or the failed installs and the ways on.
 pub fn safe_pause(record: &Record) -> Result<(), String> {
     if let Some(Opened::Closing(stage)) = &record.opened {
         let stage = stage.name();
@@ -2158,6 +2159,23 @@ pub fn safe_pause(record: &Record) -> Result<(), String> {
     if let Some(action) = record.actions.iter().find(unsettled) {
         let (number, kind, outcome) = (action.number, action.kind, action.outcome);
         return Err(format!("action {number} ({kind}) reads {outcome}"));
+    }
+    // An open stage with nothing but timers open: its version's installs spent their attempts.
+    if record.opened.is_some() && open.iter().all(|item| matches!(item, Open::Timer { .. })) {
+        let version = record.version();
+        let installs =
+            (record.actions.iter()).filter(|a| a.kind == "install" && a.version == version);
+        let numbers: Vec<String> = installs.map(|a| a.number.to_string()).collect();
+        let way = open.iter().rev().find_map(|item| match item {
+            Open::Timer { deadline, due } => Some((deadline.name(), rfc3339(*due))),
+            _ => None,
+        });
+        let ((deadline, due), numbers) = (way.unwrap_or_default(), numbers.join(", "));
+        return Err(format!(
+            "the duty moves to version {version}, whose install failed in actions {numbers}, and \
+             keeps open nothing but its timers; a transfer to another name or the {deadline}'s \
+             deadline at {due} moves it on"
+        ));
     }
     Ok(())
 }
