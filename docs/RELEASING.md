@@ -108,7 +108,14 @@ no record. That a withdrawn row stays is the maintainers' rule for their own act
 holds. No two releases have one commit, so two rows of `release` that name one break the form too.
 
 `current` says that the project has not withdrawn the release. It names no day until which that
-stands, and how old a release's evidence may be is the reader's to judge.
+stands, and how old a release's evidence may be is the reader's to judge. A reader that holds
+evidence to an age takes the two instants of a kind's window in seconds, in a full clone behind a
+fetch, with the commit and the record that the kind's row of `records.tsv` names:
+
+    git log -1 --format=%ct <commit>
+    git log -1 --first-parent --format=%ct origin/main -- release/evidence/v<version>/<record>
+
+The first is the instant its run is no older than, and the second the one it is no younger than.
 
 **The withdrawal.** A change on `main` that does nothing else sets the release's row to
 `withdrawn`, or adds a kind's row, with the issue that holds the reason. The tag stays where it
