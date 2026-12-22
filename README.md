@@ -36,8 +36,10 @@ root,
 
     ./check.sh stack
 
-starts the stack of the checks, registers the namespace `default` and serves until an interrupt,
-which stops and removes the stack. Its one line on the standard output names the server and the
+starts the stack of the checks, registers the namespace `default` and serves until a TERM, a HUP
+or an interrupt of its terminal, which stops and removes the stack however it was started; a
+command started with `&` from a script takes no INT, as `request` in the script below takes none,
+so such a script stops it with a TERM. Its one line on the standard output names the server and the
 namespace to a second shell; with `FACTORY_RUNTIME_PORT_BASE` unset it reads
 
     export TEMPORAL_ADDRESS=127.0.0.1:17231 TEMPORAL_NAMESPACE=default
@@ -76,12 +78,18 @@ each workflow task replays the update's history whole, at the tasks' own times, 
 timer's end or an activity's end is judged in the task that reads it also where a read of the
 record reached a worker ahead of that task. The price is time on a long history, and the worker
 holds one update's run at a time, so its updates' tasks and reads take turns. A turn costs the
-update's whole history, and an answer waits for its turn inside the duty's deadline, so an
-operator who moves many duties under large requests starts more workers. One host's figures:
-with 100 open updates whose duty was moved 60 times under a request of 192 KiB, histories of
-about 24 MiB, one worker ended about 12 tasks a second, a task waited 7 to 8 seconds at the
-median for its turn, and the example beside them failed at `assignment`; eight workers completed
-it in 13.6 seconds. On SIGTERM, SIGINT or
+update's whole history, which the worker replays for each task, and the history grows with each
+move of the duty and with the request's text, which the input of each step carries. One task's
+time grows faster than the history's events do; inside the engine's bound of 2,000 transfers of
+one duty an update still completes and no task is handed out twice. An answer waits for its turn
+inside the duty's deadline, so on a worker that many long updates share an answer given in time
+can be read behind the deadline, where it counts for nothing; an operator who moves many duties
+under large requests starts more workers. A read of an update costs the worker a replay of the
+whole history, as a task does, so each `record` of a long update costs what one of its tasks
+costs, and a server with its default matcher serves waiting reads ahead of queued tasks: many
+loops of `record` on long updates can hold a worker's tasks back past a duty's deadline, so a
+monitor reads one record at a time. One host's runs of these costs stand on issue 122.
+On SIGTERM, SIGINT or
 SIGHUP it takes no new task, waits for the scripts it runs, reports them and ends at status 0, also
 where it was started with that signal ignored, as `nohup` starts it with SIGHUP, and it takes
 SIGCHLD from an inherited ignore, so that each script's process is left to its wait: a worker that
@@ -489,10 +497,19 @@ link that points to nothing is not replaced, since the writer's link meets its n
 three tries, and `record` ends at status 1 with nothing written; an entry
 that is no regular file is refused. Where the server knows no update of that id it ends above
 status 0 at once; where no worker answers the query within its call timeout of 15 seconds it ends
-above status 0 then; in both cases it writes nothing. The read-out of a closed update replays the
-update's whole history, so its time grows with the answers the update kept. A record whose answer,
+above status 0 then; in both cases it writes nothing. A read of an update, open or closed, costs
+the worker a replay of the update's whole history, as a task does, so its time grows with the
+history, and it takes its turn with the worker's tasks within the call timeout of 15 seconds ("The
+worker and its stop"). An operator whose many reads hold a worker's tasks back can set the server's
+dynamic configuration key `matching.useNewMatcher` to `false`, at the cost of the server's
+priority and fairness matching, which no command of the runtime uses; the runtime does not
+require the key, and the local stack does not set it. A record whose answer,
 the record as one JSON string, holds more than 1,048,576 bytes cannot be read out: where the refusal
-reaches `record`, it ends at status 1 with that size and the cap and writes nothing. A read that
+reaches `record`, it ends at status 1 with that size and the cap and writes nothing. Each transfer
+adds an entry to three of the record's lists, so the read-out of a duty moved many hundreds of
+times passes that cap, and `record` then ends at status 1 while the update itself goes on and
+completes, a limit of this build that a later change lifts; one host's runs stand on issue 127.
+A read that
 meets an open task travels, answer or refusal, in that task's message, and the update goes on where
 its own commands and the transfers that task takes leave that room in the pinned stack's 4 MiB a
 message, with one query buffered for an update; `docs/DECISIONS.md` gives the measured sizes. If
@@ -649,7 +666,8 @@ and of every build, it checks the toolchain's version, the programs of the last 
 prerequisites below, the PostgreSQL major and `btree_gin`, and that its ports are free, so a
 missing one or a taken port is named first. With the word `stack` it runs none of the three
 plain checks, no earlier build and no test, and serves the stack of the example above until a
-HUP, an INT or a TERM. The three plain checks run alone with no stack:
+HUP, an INT or a TERM, whichever way it was started; started with `&` from a script it takes no
+INT, so such a script stops it with a TERM. The three plain checks run alone with no stack:
 
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
