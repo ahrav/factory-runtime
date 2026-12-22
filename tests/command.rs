@@ -319,6 +319,60 @@ fn request_refuses_an_id_whose_instruction_stands_beside_the_result() {
     assert!(stderr.contains(&named), "{stderr}");
 }
 
+/// Where `request` cannot look for a standing instruction of its id, it ends at 3 ahead of any
+/// connection, with the path and the system's error, and starts nothing: at `assignments` where
+/// the directory cannot be listed, and at the candidate where an owner's directory in it takes no
+/// search. A tree that does not stand and a regular file beside the owners' directories, under
+/// which no instruction can stand, pass that look: the command goes on to its connection and
+/// names the variable that is not set. Rejects a failed look read as no instruction, behind which
+/// `request` starts an update of an id whose earlier instruction would have an owner answer for
+/// this change (issue 147, C19), and a look that refuses every tree but a whole one.
+#[test]
+fn request_refuses_an_id_whose_instructions_cannot_be_looked_up() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, file) = request(r#""ada""#, r#""ada""#);
+    let assignments = dir.path().join("assignments");
+    let owner = assignments.join("noor");
+    let unset = |case: &str| {
+        let output = run(&["request", &file]);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(3), "{case}");
+        assert!(stderr.contains("TEMPORAL_ADDRESS"), "{case}: {stderr}");
+    };
+    unset("no tree");
+    fs::create_dir_all(&owner).expect("lay an owner's directory");
+    dir.write("assignments/notes", "a file of the operator's\n");
+    unset("a file beside the owners'");
+    let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    server
+        .set_nonblocking(true)
+        .expect("a listener that does not wait");
+    let address = server.local_addr().expect("its address").to_string();
+    let candidate = owner.join("dashboard-update-1.md");
+    for (closed, mode, named) in [
+        (&assignments, 0o300, &assignments),
+        (&owner, 0o600, &candidate),
+    ] {
+        fs::set_permissions(closed, fs::Permissions::from_mode(mode)).expect("close it");
+        let denied = match mode {
+            0o300 => fs::read_dir(closed).map(drop),
+            _ => candidate.symlink_metadata().map(drop),
+        };
+        let denied = denied.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+        let output = denied.then(|| run_at(&address, &["request", &file]));
+        fs::set_permissions(closed, fs::Permissions::from_mode(0o700)).expect("open it");
+        let Some(output) = output else {
+            eprintln!("mode {mode:o} binds nothing here: case passed over");
+            return;
+        };
+        assert!(server.accept().is_err(), "request connected to the server");
+        assert_eq!(output.status.code(), Some(3));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let line = format!("factory-runtime: {}: Permission denied", named.display());
+        assert!(stderr.starts_with(&line), "{stderr}");
+    }
+}
+
 /// An entry at the hold's path that reads as no hold is named, with what it is not, ahead of any
 /// connection: a file of other bytes, and another request's result under `holds/result.json/`,
 /// which stays. Rejects advice to remove the entry whatever it is.
