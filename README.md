@@ -819,6 +819,9 @@ this build or a later one serves it beside the duties, as one process with one s
 build that holds no allocation, as the release v0.1.0's, takes no task of it and serves its duties
 on, so with such workers alone `allocate` ends at 3 and `allocation` at 1. Where a worker's part
 for the allocation alone fails, the worker says so on its standard error and serves its duties on.
+An allocation that an unreleased build started on the duties' queue is served there by a worker of
+this build, and a read of it that reaches a worker of a build that holds none stops that worker for
+good, until the run is deleted and the next first change starts the allocation on its own queue.
 The limits' file is the one part 10 of [docs/contract/v0.md](docs/contract/v0.md) states.
 
 `allocate` reads the file by the limits' reader ahead of any call, as a request is read, and a

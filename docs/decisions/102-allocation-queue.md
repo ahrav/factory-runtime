@@ -32,24 +32,24 @@ shows the change's end. A failed call's line leaves the server's message out,
 since it can name the run.
 
 An allocation that a build of `main` started on the duties' queue ahead of
-this entry has no path here. No worker of this build holds its workflow, and
-a worker of this build still polls that queue. Read from runs on the stack:
-with no worker `allocation` ends at 1 with the line of no worker and
-`allocate --expect 1` at 3 with `no outcome in 15s`; with a worker of this
-build a change ends at 3 with the same line, and a read behind it at 1 with
-`the engine gave no read-out of the allocation`, with the duties at work; but
-a read with no change ahead of it ends at 1 with that same line and stops the
-worker for good, as it stops an earlier build's: it lays no further
-instruction and does not end at its TERM. So the steward stops the callers
-of both commands, discards each `allocate` that ended at 3 and waits to be
-sent again, since its version can match one of the new allocation, and
-deletes that run ahead of the first read, by the engine's own act
+this entry stays on that queue, since the engine moves no standing run. The
+duties' worker of this build holds the allocation's workflow as well, so the
+run is served where it stands: both commands work on it as on any other. It
+is the one case in which a task of the allocation takes a turn of the duties'
+worker, and it stays a hazard for a worker of a build that holds no
+allocation, as before: a read that reaches such a worker stops it for good.
+Without that registration a read stopped a worker of this build in the same
+way. The steward moves the allocation to its own queue by ending that run:
+the steward stops the callers of both commands, discards each `allocate` that
+ended at 3 and waits to be sent again, since its version can match one of the
+new allocation, and deletes the run by the engine's own act
 `DeleteWorkflowExecution` on the id `factory-runtime.allocation`, as
 `temporal workflow delete` calls it. Behind the deletion `allocation` says
 that no allocation stands, and the next `allocate --expect 0` starts the
-allocation anew at version 1. A termination alone does not do: the engine
-keeps the closed run, and each change is refused as to an ended allocation.
-No release holds the two commands, so no released build started such a run.
+allocation anew at version 1, on its own queue. A termination alone does not
+do: the engine keeps the closed run, and each change is refused as to an
+ended allocation. No release holds the two commands, so no released build
+started such a run.
 
 This entry adds one row to the roadmap that "Where the roadmap stands" names,
 for a build to come: a worker that meets a workflow it does not hold says so
@@ -67,5 +67,6 @@ no server, or with a namespace the server does not hold, to a repeat that
 settles nothing.
 
 **What would change it:** a library that answers a query of an unknown
-workflow and serves on; or a cost of the second queue's polls that a budget
-does not hold.
+workflow and serves on; a cost of the second queue's polls that a budget does
+not hold; or, for the registration on the duties' worker, no namespace left
+whose allocation stands on the duties' queue.

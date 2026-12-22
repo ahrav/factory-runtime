@@ -3,7 +3,7 @@
 //! and each workflow task that brings a change applies its changes by `task`, at the task's time,
 //! in the order of the task's signals; nothing else changes the record. It runs on a task queue
 //! of its own, [`ALLOCATION_QUEUE`], which the worker polls beside the duties' queue, so a worker
-//! of a build that holds no allocation takes no task of it; and under one id a namespace,
+//! of a build that holds no allocation takes no task of it, and under one id a namespace,
 //! [`ALLOCATION_ID`]. The first change starts it, sent as a signal with start, and nothing else
 //! does: neither the worker nor a request starts it.
 //!
