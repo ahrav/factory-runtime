@@ -26,14 +26,22 @@ exec sh apply.sh \"$1\" \"$2\"
 ";
 
 /// Runs `export` for the request `id` to `to` in the case's directory, and returns how it ended
-/// with what it printed.
+/// with what it printed: its standard output where it ended at 0, else its standard error, the
+/// other stream held empty, as the base's driver keeps each stream in a log of its own.
 async fn export(case: &Case, id: &str, to: &str, until: Instant) -> (ExitStatus, String) {
     let name = format!("export-{to}");
     let status = case
         .start(&name, &["export", "--request", id, "--to", to])
         .wait(until)
         .await;
-    let printed = fs::read_to_string(case.path(&format!("{name}.log"))).expect("read the log");
+    let read = |log: String| fs::read_to_string(case.path(&log)).expect("read the log");
+    let (out, err) = (read(format!("{name}.out.log")), read(format!("{name}.log")));
+    let (printed, other) = if status.success() {
+        (out, err)
+    } else {
+        (err, out)
+    };
+    assert_eq!(other, "", "the export to {to} wrote on its other stream");
     (status, printed)
 }
 
@@ -97,12 +105,14 @@ fn names(case: &Case) -> Vec<String> {
     names
 }
 
-/// The case's directory holds the names of `before` and the log of the export to `to`, and so
+/// The case's directory holds the names of `before` and the two logs of the export to `to`, and so
 /// nothing at `to` and nothing of that export beside it.
 #[track_caller]
 fn nothing_new(case: &Case, before: &[String], to: &str) {
     let mut after = names(case);
-    after.retain(|name| *name != format!("export-{to}.log"));
+    after.retain(|name| {
+        ![format!("export-{to}.log"), format!("export-{to}.out.log")].contains(name)
+    });
     assert_eq!(after, before, "the export to {to} left an entry");
 }
 
