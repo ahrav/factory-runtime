@@ -260,15 +260,20 @@ const PRIVATE: [&str; 4] = ["home", "Users", "root", "tmp"];
 /// The document of uses, which names records by their paths.
 const ADOPTION: &str = "docs/ADOPTION.md";
 
+/// Whether `path` of `tree`, or a directory on the way to it, is a link.
+fn linked(tree: &Path, path: &str) -> bool {
+    let ways = path.match_indices('/').map(|(end, _)| &path[..end]);
+    ways.chain([path]).any(|part| {
+        let entry = tree.join(part).symlink_metadata();
+        entry.is_ok_and(|entry| entry.file_type().is_symlink())
+    })
+}
+
 /// Where `release/evidence` stands as anything but a directory reached through no link, its
 /// fault: a link at `release` or at `release/evidence`, or an entry that is no directory. No
 /// read follows a link.
 fn evidence_fault(tree: &Path) -> Option<String> {
-    let linked = ["release", EVIDENCE].into_iter().any(|path| {
-        let entry = tree.join(path).symlink_metadata();
-        entry.is_ok_and(|entry| entry.file_type().is_symlink())
-    });
-    if linked {
+    if linked(tree, EVIDENCE) {
         return Some(format!("{EVIDENCE} is reached through a link"));
     }
     let entry = tree.join(EVIDENCE).symlink_metadata().ok()?;
@@ -276,22 +281,33 @@ fn evidence_fault(tree: &Path) -> Option<String> {
 }
 
 /// The entries of `release/evidence`, each by its name and whether it is a directory, in order;
-/// none where it does not stand or has a fault. A link is not followed.
-fn evidence(tree: &Path) -> Vec<(String, bool)> {
-    if evidence_fault(tree).is_some() {
-        return Vec::new();
+/// none where it does not stand or has a fault, and the fault of [`listing`]. A link is not
+/// followed.
+fn evidence(tree: &Path) -> Result<Vec<(String, bool)>, String> {
+    let absent = tree
+        .join(EVIDENCE)
+        .symlink_metadata()
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    if absent || evidence_fault(tree).is_some() {
+        return Ok(Vec::new());
     }
-    let mut entries: Vec<(String, bool)> = fs::read_dir(tree.join(EVIDENCE))
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            (name, entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        })
-        .collect();
+    listing(tree, EVIDENCE)
+}
+
+/// The entries of the directory `at`, each by its name and whether it is a directory, in order;
+/// the fault, which names `at`, where the listing or an entry does not read or a name is no UTF-8.
+/// A link is not followed.
+fn listing(tree: &Path, at: &str) -> Result<Vec<(String, bool)>, String> {
+    let fault = |error: std::io::Error| format!("{at} does not list: {error}");
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(tree.join(at)).map_err(fault)? {
+        let entry = entry.map_err(fault)?;
+        let name = (entry.file_name().into_string())
+            .map_err(|name| format!("{at} holds {name:?}, a name that is no UTF-8"))?;
+        entries.push((name, entry.file_type().map_err(fault)?.is_dir()));
+    }
     entries.sort();
-    entries
+    Ok(entries)
 }
 
 /// The rows of the table of the directory `at`, each as its cells, behind its first line; the
@@ -316,14 +332,30 @@ fn table(tree: &Path, at: &str) -> Result<Vec<Vec<String>>, String> {
         .collect())
 }
 /// The text under the line `## <heading>`, up to the next heading of that level, where it stands.
-/// A line inside a fenced code block, between two lines that begin with three backquotes or three
-/// tildes, is no heading.
+/// A line inside a fenced code block is no heading: a fence opens at a line that begins, behind
+/// its indent, with three or more backquotes or tildes, a run of backquotes with no backquote
+/// behind it, and closes at a line that holds, behind its indent, the same character at least as
+/// many times and nothing behind them but spaces or tabs.
 fn section(text: &str, heading: &str) -> Option<String> {
     let line = format!("## {heading}");
-    let (mut fenced, mut found) = (false, None::<Vec<&str>>);
+    let (mut fence, mut found) = (None::<(char, usize)>, None::<Vec<&str>>);
     for each in text.lines() {
-        let is_heading = !fenced && each.starts_with("## ");
-        fenced ^= each.trim_start().starts_with("```") || each.trim_start().starts_with("~~~");
+        let is_heading = fence.is_none() && each.starts_with("## ");
+        let mark = each.trim_start();
+        let rest = |c: char| mark.trim_start_matches(c);
+        let length = |c: char| mark.len() - rest(c).len();
+        match fence {
+            Some((c, open))
+                if length(c) >= open && rest(c).trim_matches([' ', '\t']).is_empty() =>
+            {
+                fence = None
+            }
+            None if length('`') >= 3 && !rest('`').contains('`') => {
+                fence = Some(('`', length('`')))
+            }
+            None if length('~') >= 3 => fence = Some(('~', length('~'))),
+            _ => {}
+        }
         match &mut found {
             Some(_) if is_heading => break,
             Some(lines) => lines.push(each),
@@ -374,8 +406,13 @@ fn first_version(text: &str) -> Option<&str> {
 /// are not ASCII alphanumeric, so an id in a link or in rev syntax counts, and one in upper case
 /// is read and fails a row's lower-case id.
 fn first_commit(text: &str) -> Option<&str> {
+    commits(text).next()
+}
+
+/// `commits` reads each run of 40 hex digits in `text`, in order, as `first_commit` reads one.
+fn commits(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_ascii_alphanumeric())
-        .find(|piece| piece.len() == 40 && piece.bytes().all(|b| b.is_ascii_hexdigit()))
+        .filter(|piece| piece.len() == 40 && piece.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// `private_paths` returns the absolute paths among the words of `text` with a slash-delimited
@@ -424,7 +461,10 @@ fn url_rest(text: &str, word: &str) -> bool {
 }
 
 /// `record_faults` validates the record named by a table row in `at`, against the row's version
-/// and commit.
+/// and commit. Its faults: a name that holds a `/` or does not end in `.md`; a record that is no
+/// regular file, a link among them; one that does not read as text; and those of `text_faults`:
+/// each heading it lacks, a first version under `Release` or a first commit under `Run` other
+/// than the row's, each other full commit id under `Run it again`, and each private path.
 fn record_faults(tree: &Path, at: &str, record: &str, version: &str, commit: &str) -> Vec<String> {
     if record.contains('/') || !record.ends_with(".md") {
         return vec![format!("{record:?} is no name of a Markdown file in {at}")];
@@ -464,7 +504,7 @@ fn text_faults(text: &str, name: &str, version: &str, commit: &str) -> Vec<Strin
         .filter(|(_, found)| found.is_none())
         .map(|(heading, _)| format!("{name} lacks the heading \"## {heading}\""))
         .collect();
-    let [release, run, ..] = &sections;
+    let [release, run, _, again, _] = &sections;
     if release
         .as_deref()
         .is_some_and(|text| first_version(text) != Some(version))
@@ -481,6 +521,12 @@ fn text_faults(text: &str, name: &str, version: &str, commit: &str) -> Vec<Strin
             "{name}: the first commit under Run is not {commit}"
         ));
     }
+    let again = again.as_deref().unwrap_or_default();
+    for other in commits(again).filter(|id| *id != commit) {
+        faults.push(format!(
+            "{name}: the commit {other} under Run it again is not {commit}"
+        ));
+    }
     for private in private_paths(text) {
         faults.push(format!(
             "{name} holds {private:?}, a path under a home or a temporary directory"
@@ -492,9 +538,10 @@ fn text_faults(text: &str, name: &str, version: &str, commit: &str) -> Vec<Strin
 /// most once, with that kind's file as its record, the directory's version, a commit of 40
 /// lower-case hex digits and no private path; its record is a regular Markdown file beside it
 /// with the five headings, the row's version first under `Release`, the row's commit first under
-/// `Run`, and no private path; each other entry of the directory is a record that a row names;
-/// and `release/evidence` holds directories alone and is reached through no link. A tree with no
-/// directory of records, such as a cut's head whose version has moved, passes.
+/// `Run` and as each full commit id under `Run it again`, and no private path; each other entry
+/// of the directory is a record that a row names; and `release/evidence` holds directories alone
+/// and is reached through no link. A tree with no directory of records, such as a cut's head
+/// whose version has moved, passes.
 #[test]
 fn each_table_of_records_names_records_that_stand_with_its_version_and_commit() {
     let faults = evidence_faults(&tree());
@@ -508,7 +555,11 @@ fn each_table_of_records_names_records_that_stand_with_its_version_and_commit() 
 /// The faults of the records under `release/evidence` of `tree`, as the first case reads them.
 fn evidence_faults(tree: &Path) -> Vec<String> {
     let mut faults: Vec<String> = evidence_fault(tree).into_iter().collect();
-    for (dir, is_dir) in evidence(tree) {
+    let dirs = evidence(tree).unwrap_or_else(|fault| {
+        faults.push(fault);
+        Vec::new()
+    });
+    for (dir, is_dir) in dirs {
         let at = format!("{EVIDENCE}/{dir}");
         if !is_dir {
             faults.push(format!("{at} is no directory of records"));
@@ -569,40 +620,106 @@ fn evidence_faults(tree: &Path) -> Vec<String> {
             let found = record_faults(tree, &at, record, version, commit);
             faults.extend(found.into_iter().map(|fault| format!("{row}: {fault}")));
         }
-        for entry in fs::read_dir(tree.join(&at)).into_iter().flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !named.contains(&name.as_str()) {
-                faults.push(format!("{at}/{name}: no row of {TABLE} names it"));
-            }
+        match listing(tree, &at) {
+            Ok(entries) => faults.extend(
+                entries
+                    .into_iter()
+                    .filter(|(name, _)| !named.contains(&name.as_str()))
+                    .map(|(name, _)| format!("{at}/{name}: no row of {TABLE} names it")),
+            ),
+            Err(fault) => faults.push(fault),
         }
     }
     faults
 }
 
 /// Each path under `release/evidence` ending in `.md` that `docs/ADOPTION.md` names is a record
-/// that a row of its directory's table names, so the document names no record that has left.
+/// that a row of its directory's table names, so the document names no record that has left; and
+/// each full commit id on a line that names a record is the commit of that record's row.
 #[test]
 fn each_record_the_document_of_uses_names_is_one_a_table_names() {
     let tree = tree();
-    let text = fs::read_to_string(tree.join(ADOPTION)).expect("docs/ADOPTION.md reads");
-    let named: Vec<String> = evidence(&tree)
+    let text = adoption(&tree).unwrap_or_else(|fault| panic!("{fault}"));
+    let rows: Vec<(String, String)> = evidence(&tree)
+        .unwrap_or_else(|fault| panic!("{fault}"))
         .into_iter()
         .filter(|(_, is_dir)| *is_dir)
         .flat_map(|(dir, _)| {
             let at = format!("{EVIDENCE}/{dir}");
             let rows = table(&tree, &at).unwrap_or_default();
             rows.into_iter()
-                .filter_map(|cells| cells.get(4).map(|record| format!("{at}/{record}")))
+                .filter_map(|cells| Some((format!("{at}/{}", cells.get(4)?), cells[2].clone())))
                 .collect::<Vec<_>>()
         })
         .collect();
-    let unnamed: Vec<&str> = record_paths(&text)
-        .into_iter()
-        .filter(|path| !named.iter().any(|record| record == path))
-        .collect();
+    let faults = document_faults(&text, &rows);
     assert!(
-        unnamed.is_empty(),
-        "{ADOPTION} names records that no row of a table under {EVIDENCE} names: {unnamed:?}"
+        faults.is_empty(),
+        "{ADOPTION} breaks the rules of the records it names:\n{}",
+        faults.join("\n")
+    );
+}
+
+/// The text of `docs/ADOPTION.md` of `tree`, or its fault: a link at `docs` or at the document,
+/// or a document that does not read. No read follows a link.
+fn adoption(tree: &Path) -> Result<String, String> {
+    if linked(tree, ADOPTION) {
+        return Err(format!("{ADOPTION} is reached through a link"));
+    }
+    fs::read_to_string(tree.join(ADOPTION)).map_err(|error| format!("{ADOPTION}: {error}"))
+}
+
+/// The faults of `text`, a document that names records, against `rows`, each a record's path
+/// with its row's commit: a record that no row names, and on a line that names a record, a full
+/// commit id other than that record's row's.
+fn document_faults(text: &str, rows: &[(String, String)]) -> Vec<String> {
+    let mut faults = Vec::new();
+    for line in text.lines() {
+        for path in record_paths(line) {
+            let Some((_, commit)) = rows.iter().find(|(record, _)| record == path) else {
+                faults.push(format!(
+                    "{path}: no row of a table under {EVIDENCE} names it"
+                ));
+                continue;
+            };
+            for other in commits(line).filter(|id| *id != commit.as_str()) {
+                faults.push(format!(
+                    "{path}: the line names {other}, where its table's row names {commit}"
+                ));
+            }
+        }
+    }
+    faults
+}
+
+/// A line that names a record with its row's commit or with no commit passes; one that names it
+/// with another full commit id fails by the record and both ids.
+#[test]
+fn the_document_of_uses_names_each_record_with_the_commit_of_its_row() {
+    let checks = "release/evidence/v0.1.0/checks.md";
+    let rows = [(
+        checks.to_owned(),
+        "521b75be2114ac6b7b60acac5163492b9ddc075e".to_owned(),
+    )];
+    for text in [
+        "| local checks | `release/evidence/v0.1.0/checks.md`, from one run at \
+         521b75be2114ac6b7b60acac5163492b9ddc075e |",
+        "| A watch kept by hand | the timers | wider use | local checks, \
+         `release/evidence/v0.1.0/checks.md` |\n521b75be2114ac6b7b60acac5163492b9ddc075f",
+    ] {
+        assert_eq!(
+            document_faults(text, &rows),
+            Vec::<String>::new(),
+            "{text:?}"
+        );
+    }
+    let text = "| local checks | `release/evidence/v0.1.0/checks.md`, from one run at \
+                521b75be2114ac6b7b60acac5163492b9ddc075f |";
+    assert_eq!(
+        document_faults(text, &rows),
+        ["release/evidence/v0.1.0/checks.md: the line names \
+             521b75be2114ac6b7b60acac5163492b9ddc075f, where its table's row names \
+             521b75be2114ac6b7b60acac5163492b9ddc075e"]
     );
 }
 
@@ -613,6 +730,8 @@ fn a_records_readers_find_its_private_paths_and_its_first_version_and_commit() {
         "Built in **/home/ada/x**.",
         "Linked with -L/home/ada/lib.",
         "Built in \u{201c}/tmp/build\u{201d}.",
+        "Built in \u{2018}/tmp\u{2019}.",
+        "Listens on unix:///tmp/run/worker.sock.",
         "Built in /tmp**.",
         "Built in //tmp/build.",
         "CARGO_TARGET_DIR=/var/tmp/x",
@@ -698,6 +817,44 @@ fn a_records_readers_find_its_private_paths_and_its_first_version_and_commit() {
     ] {
         assert_eq!(faults(&text).len(), 1, "{text:?} fails the record once");
     }
+    // A fence closes only at its own character and length, with nothing behind its run: its
+    // `## Run` is no heading.
+    for (fence, inner) in [("````", "```"), ("~~~", "```"), ("```", "```sh")] {
+        let example = |run: &str| {
+            format!(
+                "## Release\nv0.1.0\n## Commands\n{fence}\n{inner}\n## Run\n{release}\n{inner}\n\
+                 {fence}\n## Run\n{run}\n## Run it again\n## What this record does not show\n"
+            )
+        };
+        assert_eq!(faults(&example(&row)), Vec::<String>::new(), "{fence}");
+        let other = format!("checks.md: the first commit under Run is not {row}");
+        assert_eq!(faults(&example(&release)), [other]);
+    }
+    // A line that begins with a span of three backquotes, closed on it, opens no fence.
+    let span = format!("```cargo``` runs it.\n{}", record("v0.1.0", &row, ""));
+    assert_eq!(faults(&span), Vec::<String>::new());
+    // Each full commit id under `Run it again` is the row's; a command with no id passes.
+    let again = |line: &str| {
+        let tag = "521b75be2114ac6b7b60acac5163492b9ddc075e";
+        let text = format!(
+            "## Release\nv0.1.0\n## Run\n{tag}\n## Commands\n## Run it again\n    {line}\n\
+             ## What this record does not show\n"
+        );
+        text_faults(&text, "checks.md", "0.1.0", tag)
+    };
+    for line in [
+        "git checkout --detach 521b75be2114ac6b7b60acac5163492b9ddc075e",
+        "git checkout --detach <commit>",
+    ] {
+        assert_eq!(again(line), Vec::<String>::new(), "{line:?}");
+    }
+    assert_eq!(
+        again("git checkout --detach 521b75be2114ac6b7b60acac5163492b9ddc075f"),
+        [
+            "checks.md: the commit 521b75be2114ac6b7b60acac5163492b9ddc075f under Run it again \
+          is not 521b75be2114ac6b7b60acac5163492b9ddc075e"
+        ]
+    );
 }
 
 #[test]
@@ -804,5 +961,52 @@ fn a_directory_of_records_reads_each_fault_of_a_row() {
     assert_eq!(faults(&[&checks], "checks.md", ""), [gone]);
     let extra = "release/evidence/v0.1.0/notes.md: no row of records.tsv names it";
     assert_eq!(faults(&[&checks], "", "notes.md"), [extra]);
+    fs::remove_dir_all(&tree).expect("the scratch directory is removed");
+}
+
+/// A name that is no UTF-8, in `release/evidence` or in a version's directory, is a fault that
+/// names its directory; where the file system refuses such a name, the case shows nothing.
+#[test]
+fn a_name_that_is_no_utf_8_is_a_fault_of_its_directory() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let tree = Path::new(env!("CARGO_TARGET_TMPDIR")).join("release-names");
+    let at = tree.join(EVIDENCE).join("v0.1.0");
+    let _ = fs::remove_dir_all(&tree);
+    fs::create_dir_all(&at).expect("the scratch directory is made");
+    fs::write(at.join(TABLE), format!("{COLUMNS}\n")).expect("the table is written");
+    let dir = tree.join(EVIDENCE).join(OsStr::from_bytes(b"v0.2.\xff"));
+    if fs::create_dir(&dir).is_ok() {
+        let due = r#"release/evidence holds "v0.2.\xFF", a name that is no UTF-8"#;
+        assert_eq!(evidence_faults(&tree), [due]);
+        fs::remove_dir(&dir).expect("the directory is removed");
+    }
+    if fs::write(at.join(OsStr::from_bytes(b"\xff.md")), "").is_ok() {
+        let due = r#"release/evidence/v0.1.0 holds "\xFF.md", a name that is no UTF-8"#;
+        assert_eq!(evidence_faults(&tree), [due]);
+    }
+    fs::remove_dir_all(&tree).expect("the scratch directory is removed");
+}
+
+/// The document of uses is read through no link: a link at `docs` or at the document is its
+/// fault, as one at `release` or at `release/evidence` is the records'.
+#[test]
+fn the_document_of_uses_is_read_through_no_link() {
+    use std::os::unix::fs::symlink;
+    let tree = Path::new(env!("CARGO_TARGET_TMPDIR")).join("release-links");
+    let (elsewhere, docs) = (tree.join("elsewhere"), tree.join("docs"));
+    let _ = fs::remove_dir_all(&tree);
+    fs::create_dir_all(&elsewhere).expect("the scratch directory is made");
+    fs::write(elsewhere.join("ADOPTION.md"), "# Adoption\n").expect("the document is written");
+    let due = Err("docs/ADOPTION.md is reached through a link".to_owned());
+    symlink("elsewhere", &docs).expect("the link is made");
+    assert_eq!(adoption(&tree), due);
+    fs::remove_file(&docs).expect("the link is removed");
+    fs::create_dir(&docs).expect("the directory is made");
+    symlink("../elsewhere/ADOPTION.md", tree.join(ADOPTION)).expect("the link is made");
+    assert_eq!(adoption(&tree), due);
+    fs::remove_file(tree.join(ADOPTION)).expect("the link is removed");
+    fs::rename(elsewhere.join("ADOPTION.md"), tree.join(ADOPTION)).expect("the document moves");
+    assert_eq!(adoption(&tree), Ok("# Adoption\n".to_owned()));
     fs::remove_dir_all(&tree).expect("the scratch directory is removed");
 }

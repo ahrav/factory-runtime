@@ -1,21 +1,27 @@
-//! The reading rules that the request, the holders file, the limits' file and the result share:
-//! one JSON object whose `version` is 0, read field by field so that every refusal names its
-//! field; and the RFC 3339 form of a moment.
+//! The reading rules that the request, the holders file, the limits' file, the result, the
+//! record's read-out and a checkpoint's manifest share: one JSON object whose `version` is 0,
+//! read field by field so that every refusal names its field; and the RFC 3339 form of a moment.
 
-use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
+use serde::de::{Deserialize, DeserializeOwned, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 use std::collections::btree_map::{BTreeMap, Entry};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{error, fmt, io};
 
-/// The one version of the request, the holders file, the limits' file, the result and the record. commentlint: allow(JUDGE)
-/// The value 0 names what a release states in `docs/contract/v0.md` for the request, the result commentlint: allow(JUDGE)
-/// and the limits' file; the holders file and the record's read-out stand outside that contract. commentlint: allow(JUDGE)
-/// The value promises nothing from one release to the next. commentlint: allow(JUDGE)
+/// The one version of the request, the holders file, the limits' file, the result, the record commentlint: allow(JUDGE)
+/// and a checkpoint's layout. The value 0 names what a release states in `docs/contract/v0.md` commentlint: allow(JUDGE)
+/// for the request, the result and the limits' file; the holders file, the record's read-out and commentlint: allow(JUDGE)
+/// a checkpoint's layout stand outside that contract. The value promises nothing from one commentlint: allow(JUDGE)
+/// release to the next. commentlint: allow(JUDGE)
 pub(crate) const VERSION: u64 = 0;
 
-/// Why a request, holders, limits' or result file was refused, or could not be read or written.
+/// The one form of a moment that [`rfc3339`] writes and [`parse_rfc3339`] reads, as a refusal
+/// names it.
+pub const MOMENT_FORM: &str = "YYYY-MM-DDTHH:MM:SS.mmmZ";
+
+/// Why a request, a holders file, a limits' file, a result, a record's read-out or a manifest
+/// was refused, or could not be read or written.
 #[derive(Debug)]
 pub enum FormatError {
     /// The file could not be read or written, or its path names no result: a path that ends
@@ -30,6 +36,9 @@ pub enum FormatError {
     /// reads as no result, or an entry other than a regular file, such as a symbolic link, a
     /// directory or a pipe. This writer leaves it in place; its durability is its own writer's.
     Stands { path: PathBuf },
+    /// A text that the record's read-in refused: the record it gives reads out otherwise from
+    /// this line on, ahead of its first member or at the end of the text.
+    ReadOut { line: usize },
 }
 
 impl FormatError {
@@ -78,6 +87,9 @@ impl fmt::Display for FormatError {
             FormatError::Field { field, problem } => {
                 write!(f, "field `{}`: {problem}", field.escape_debug())
             }
+            FormatError::ReadOut { line } => {
+                write!(f, "the record read in reads out otherwise at line {line}")
+            }
             FormatError::Stands { path } => {
                 write!(
                     f,
@@ -99,6 +111,20 @@ pub(crate) fn refuse(field: &str, problem: impl Into<String>) -> FormatError {
         field: field.to_owned(),
         problem: problem.into(),
     }
+}
+
+/// `text` with each control character escaped, so that a text from a file opens no line in what
+/// prints it and reaches no terminal as a control; any other character stands as it is.
+pub(crate) fn shown(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// The fields of one file, each held as its JSON text until a rule takes it by name. Fields
@@ -164,6 +190,25 @@ impl Fields {
                 format!("expected whole seconds, found {}", found.get()),
             )
         })
+    }
+
+    /// Takes a field and reads its value as a `T`, where the field stands. The reader's message
+    /// can quote a key of the file, so its control characters are escaped: a refusal is one line.
+    pub(crate) fn take<T: DeserializeOwned>(
+        &mut self,
+        name: &str,
+    ) -> Result<Option<T>, FormatError> {
+        let Some(found) = self.0.remove(name) else {
+            return Ok(None);
+        };
+        serde_json::from_str(found.get())
+            .map(Some)
+            .map_err(|e| refuse(name, shown(&e.to_string())))
+    }
+
+    /// Takes a field that must stand and reads its value as a `T`.
+    pub(crate) fn require<T: DeserializeOwned>(&mut self, name: &str) -> Result<T, FormatError> {
+        self.take(name)?.ok_or_else(|| refuse(name, "missing"))
     }
 
     /// Takes a field that must hold a whole number of 1 or more.
@@ -246,6 +291,39 @@ pub fn rfc3339(at: SystemTime) -> String {
         of_day / 1000 % 60,
         of_day % 1000
     )
+}
+
+/// The moment that `text` gives in the one form [`rfc3339`] writes, `YYYY-MM-DDTHH:MM:SS.mmmZ`,
+/// or `None` for any other text: an offset in place of `Z`, a fraction of another length, or a
+/// date or a time outside the calendar, which [`rfc3339`] would write otherwise.
+pub fn parse_rfc3339(text: &str) -> Option<SystemTime> {
+    let form = b"0000-00-00T00:00:00.000Z";
+    let shaped = text.len() == form.len()
+        && text.bytes().zip(form).all(|(c, f)| match f {
+            b'0' => c.is_ascii_digit(),
+            f => c == *f,
+        });
+    if !shaped {
+        return None;
+    }
+    let n = |from: usize, to: usize| text[from..to].parse::<i128>().unwrap_or_default();
+    let (year, month, day) = (n(0, 4), n(5, 7), n(8, 10));
+    let of_day = ((n(11, 13) * 60 + n(14, 16)) * 60 + n(17, 19)) * 1000 + n(20, 23);
+    // The day count of a civil date, in years that begin on 1 March: the inverse of `rfc3339`'s.
+    let shifted = year - i128::from(month <= 2);
+    let (era, year_of_era) = (shifted.div_euclid(400), shifted.rem_euclid(400));
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let days = era * 146_097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100
+        + day_of_year
+        - 719_468;
+    let millis = days * 86_400_000 + of_day;
+    let since = Duration::from_millis(u64::try_from(millis.unsigned_abs()).ok()?);
+    let at = if millis < 0 {
+        UNIX_EPOCH.checked_sub(since)?
+    } else {
+        UNIX_EPOCH.checked_add(since)?
+    };
+    (rfc3339(at) == text).then_some(at)
 }
 
 pub(crate) fn check_id(field: &str, value: &str) -> Result<(), FormatError> {
