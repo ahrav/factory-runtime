@@ -80,6 +80,11 @@ From the present build to the next one:
 
        factory-runtime worker --apply "sh apply.sh" --verify "sh verify.sh"
 
+   The factory's own `request`, `answer`, `transfer` and `record` move to the next build with
+   them, and so does each reader of its result files: those files carry `version` 0, which
+   promises nothing from one release to the next (README, "Releases"), so a client of one build
+   can refuse a result that a worker of the other writes.
+
 5. Behind it read the first update that the next build carries: its result and its record,
    whose `versions` and `actions` say who held the duty and what ran at the target.
 
