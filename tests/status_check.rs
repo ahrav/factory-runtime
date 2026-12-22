@@ -417,7 +417,7 @@ fn a_withdrawal_that_breaks_the_tables_form_reads_missing() {
 #[test]
 fn what_does_not_stand_reads_missing() {
     type Plant = fn(&World);
-    let cases: [(&str, &[&str], Plant); 22] = [
+    let cases: [(&str, &[&str], Plant); 23] = [
         ("no table", &[], |world| {
             let table = world.dir.path().join("release/status.tsv");
             fs::remove_file(table).expect("the table is removed");
@@ -490,6 +490,16 @@ fn what_does_not_stand_reads_missing() {
             fs::remove_file(record).expect("the record is removed");
             world.land(ANYONE);
         }),
+        (
+            "a record whose text the clone lacks",
+            &["local checks"],
+            |world| {
+                let blob = "HEAD:release/evidence/v0.1.0/checks.md";
+                let blob = world.git(ANYONE, &["rev-parse", blob]);
+                let object = format!(".git/objects/{}/{}", &blob[..2], &blob[2..]);
+                fs::remove_file(world.dir.path().join(object)).expect("the text is removed");
+            },
+        ),
         ("a link in the record's place", &["local checks"], |world| {
             let record = world.dir.path().join("release/evidence/v0.1.0/checks.md");
             fs::remove_file(&record).expect("the record is removed");
@@ -612,39 +622,79 @@ fn what_differs_from_the_readers_pin_reads_mismatched() {
     }
 }
 
-/// A record in the form of "The records" of `docs/RELEASING.md` whose run failed: the second row
-/// of its table of commands states status 1, with one failed test in its counts.
-const A_FAILED_RUN: &str = "\
-# The local checks\n\n\
-## Release\n\n0.1.0\n\n\
-## Run\n\nOne run. The platform: Linux aarch64.\n\n\
-## Commands\n\n\
-| Command | Status | Counts |\n\
-|---|---|---|\n\
-| `cargo build --locked` | 0 | |\n\
-| `./check.sh` | 1 | plain tests: 246 passed, 1 failed, 52 ignored |\n\n\
-## Run it again\n\nThe same two commands.\n\n\
-## What this record does not show\n\nA second run.\n";
+/// A record in the form of "The records" of `docs/RELEASING.md` whose section `Commands` holds
+/// `commands`, behind a run that quotes another record's table in a fence and ahead of a table of
+/// another run: neither of the two is the record's own, and each states a command at status 1.
+fn stating(commands: &str) -> String {
+    let other = "| Command | Status | Counts |\n|---|---|---|\n| `other` | 1 | |";
+    format!(
+        "# The local checks\n\n## Release\n\n0.1.0\n\n\
+         ## Run\n\nOne run. The platform: Linux aarch64.\n\n```\n## Commands\n{other}\n```\n\n\
+         ## Commands\n\n{commands}\n\n## Run it again\n\nThe same commands.\n\n\
+         ## What this record does not show\n\n{other}\n"
+    )
+}
 
 /// "A record of a run that failed is a true record, and a reader takes it as the kind's failure"
-/// ("The records" of `docs/RELEASING.md`), and the check's status 0 says `current` and nothing
-/// else. By hand: the record of local checks states `./check.sh` at status 1, so a check asked
-/// for that kind ends at status 1 with a line `fault:` that names the command and its status, and
-/// a check asked for no kind, which reads no record, still ends at 0. A check that reads whether
-/// the record stands, and not what it states, ends at 0 for both.
+/// ("The records" of `docs/RELEASING.md`). By hand: each row under `Commands` whose status is not
+/// 0 gives one line `fault: failed` with the kind, the command and the cell, whether the cell is a
+/// number or not, and the check ends at status 1. A record that states no such row, or that holds
+/// no table with a status, reads `current`, and so does each record where no kind is asked for,
+/// since the check then opens none.
 #[test]
-fn a_record_that_states_a_failed_command_does_not_read_current_for_its_kind() {
+fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
     let world = World::new();
-    world.write("release/evidence/v0.1.0/checks.md", A_FAILED_RUN);
-    world.land(ANYONE);
-    world.holds("no kind is asked for", &[], &[], 0, &world.current());
-    let asked = ["0.1.0", world.pin.as_str(), "local checks"];
-    for (output, errors) in world.runs("", &asked, 1) {
-        let named = |line: &str| {
-            line.starts_with("fault: ") && line.contains("`./check.sh`") && line.contains(" 1")
+    let head = "| Command | Status | Counts |\n|---|---|---|";
+    let failed = "| `./check.sh` | 1 | plain tests: 246 passed, 1 failed, 52 ignored |";
+    let one = "`./check.sh` at status 1";
+    let odd = "`./check.sh` with a status that is no bare number:";
+    let two =
+        format!("{head}\n| `cargo build` | 0 | |\n{failed}\n| `sum`, as the line has it | 127 | |");
+    let cases: [(String, &[&str]); 8] = [
+        (
+            two.clone(),
+            &[one, "`sum`, as the line has it at status 127"],
+        ),
+        (
+            two.replace('\n', "\r\n"),
+            &[one, "`sum`, as the line has it at status 127"],
+        ),
+        (
+            format!("{head}\n| `./check.sh` | 0 each | |"),
+            &[&format!("{odd} 0 each")],
+        ),
+        (
+            format!("{head}\n| `./check.sh` | | |"),
+            &[&format!("{odd} ")],
+        ),
+        // A line of a fenced block is no heading, and the section goes on behind it.
+        (format!("```\n## The run\n```\n\n{head}\n{failed}"), &[one]),
+        (
+            format!("{head}\n| `./check.sh` |\t0\t| |\n\nThe case's subject ended at status 1."),
+            &[],
+        ),
+        (
+            "| Command | Seconds |\n|---|---|\n| `./check.sh` | 1 |".to_owned(),
+            &[],
+        ),
+        ("- `./check.sh`: status 1.".to_owned(), &[]),
+    ];
+    for (commands, stated) in &cases {
+        world.write("release/evidence/v0.1.0/checks.md", &stating(commands));
+        world.land(ANYONE);
+        world.holds(commands, &[], &[], 0, &world.current());
+        let (status, last) = match stated.len() {
+            0 => (0, world.current()),
+            _ => (1, "result: failed. It grants no use.".to_owned()),
         };
-        assert!(output.lines().any(named), "{output}");
-        assert_eq!(errors, "");
+        world.holds(commands, &[], &["local checks"], status, &last);
+        let fault = |row| format!("fault: failed: the record of local checks states {row}");
+        let due: Vec<String> = stated.iter().map(fault).collect();
+        let asked = ["0.1.0", world.pin.as_str(), "local checks"];
+        for (output, _) in world.runs("", &asked, status) {
+            let found = output.lines().filter(|line| line.starts_with("fault: "));
+            assert_eq!(found.collect::<Vec<_>>(), due, "{commands}");
+        }
     }
 }
 
