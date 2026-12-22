@@ -655,6 +655,22 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     );
     assert_eq!(said, open);
     drop(elsewhere);
+    // A request of the id beside the first whose `result` names an entry that stands: the entry
+    // refuses it, and the server's word names the path of the open update's own result. Rejects
+    // a word that calls the update ended, or reads the second file's path as the update's.
+    let text = fs::read_to_string(case.path("request.json")).expect("read the request");
+    let named = |result: &str| text.replace("\"result.json\"", &format!("\"{result}\""));
+    let early = case.dir.write("early-request.json", &named("verify.sh"));
+    let early = early.to_str().expect("a UTF-8 path");
+    let again = case.start("early", &["request", early]).wait(until).await;
+    assert_eq!(again.code(), Some(3));
+    let stands = format!(
+        "; the update of this id is open, and its result will stand at {}, the result's path that \
+         its own request named\n",
+        case.path("result.json").display()
+    );
+    let said = case.log("early");
+    assert!(said.ends_with(&stands), "{said}");
 
     // The options of `answer` in the order other than the usage's.
     let answered = case
@@ -758,9 +774,7 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     // stands: the runs of the id refuse it, and the server's word names the path where the
     // update's result stands. Rejects a line that reads the second file's path as the update's,
     // which says of a completed update that it ended with no result.
-    let text = fs::read_to_string(case.path("request.json")).expect("read the request");
-    let text = text.replace("\"result.json\"", "\"other.json\"");
-    let other = case.dir.write("other-request.json", &text);
+    let other = case.dir.write("other-request.json", &named("other.json"));
     let other = other.to_str().expect("a UTF-8 path");
     let again = case.start("other", &["request", other]).wait(until).await;
     assert_eq!(again.code(), Some(3));

@@ -14,8 +14,8 @@ use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::lines;
 use factory_runtime::update::{
-    modes, parse_rfc3339, Effect, FormatError, Holders, Outcome, Request, RequestFile, Stage,
-    UpdateResult, MOMENT_FORM,
+    modes, parse_rfc3339, shown, Effect, FormatError, Holders, Outcome, Request, RequestFile,
+    Stage, UpdateResult, MOMENT_FORM,
 };
 use factory_runtime::workflow::{
     self, Activities, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT, HEARTBEAT_INTERVAL,
@@ -360,16 +360,14 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         },
     };
     if let Some(refused) = standing {
-        // The connection and the look behind it end inside one wait, so a server that stalls
-        // holds no refusal: behind the wait the refusal has no word of the update.
-        let look = async {
-            let (target, client) = connect().await.ok()?;
-            heard(&client, &target, &request).await
+        // The connection and the look behind it end at one moment, so a server that stalls holds
+        // no refusal: where no word came by then, the refusal has none of the update.
+        let by = tokio::time::Instant::now() + REPLY_MARGIN;
+        let connected = tokio::time::timeout_at(by, connect()).await;
+        let held = match connected {
+            Ok(Ok((target, client))) => heard(&client, &target, &request, by).await,
+            _ => None,
         };
-        let held = tokio::time::timeout(REPLY_MARGIN, look)
-            .await
-            .ok()
-            .flatten();
         return Err(later(refused, held));
     }
     let (target, client) = connect().await?;
@@ -540,7 +538,7 @@ fn unreplied(id: &str, end: &WorkflowGetResultError) -> Option<String> {
                 "failed"
             };
             let cause = causes().last().map(ToString::to_string);
-            format!("{how}: {}", lines::one_line(&cause.unwrap_or_default()))
+            format!("{how}: {}", shown(&cause.unwrap_or_default()))
         }
         _ => return None,
     };
@@ -600,9 +598,7 @@ impl Standing {
             Standing::Own(result) => match result.outcome {
                 Outcome::Completed => format!("completed; result {path}"),
                 Outcome::Failed(stage) => {
-                    let effect = result.effect.map(|e| format!(", effect {}", e.name()));
-                    let effect = effect.unwrap_or_default();
-                    format!("failed at {}{effect}; result {path}", stage.name())
+                    format!("{}; result {path}", failed_at(stage, result.effect))
                 }
             },
             Standing::Other(other) => {
@@ -625,15 +621,26 @@ impl Standing {
     }
 }
 
+/// The failed stage of a result with the effect it states, where it states one.
+fn failed_at(stage: Stage, effect: Option<Effect>) -> String {
+    let effect = effect.map(|effect| format!(", effect {}", effect.name()));
+    format!("failed at {}{}", stage.name(), effect.unwrap_or_default())
+}
+
 /// What the server's word on the update of the request's id adds to a refusal that the files
 /// made: that it is open, with where its result stands or will stand, or how it ended where no
 /// result of its own stands, which the refusal's line tells already where one does. Where the
 /// update's own request named another result's path than this file does, it names that path, since
 /// what stands at this file's tells nothing of that update.
-/// `heard` returns `None` where the server gives no word inside `REPLY_MARGIN` or one that tells
-/// neither.
-async fn heard(client: &Client, target: &Target, request: &Request) -> Option<String> {
-    let (described, named) = word(client, target, request.id()).await;
+/// `heard` returns `None` where the server gives no word of how the update stands by `by`, or one
+/// that tells neither.
+async fn heard(
+    client: &Client,
+    target: &Target,
+    request: &Request,
+    by: tokio::time::Instant,
+) -> Option<String> {
+    let (described, named) = word(client, target, request.id(), by).await;
     let open = open(&described?)?;
     if let Some(path) = named.filter(|path| path != request.result()) {
         return Some(if open {
@@ -666,7 +673,8 @@ fn later(refused: String, held: Option<String>) -> String {
 /// regular file; when at most [`RESULT_BYTES`] of it, read from the open file, read as the
 /// result of the request's own id, the refusal says how that update ended. Behind a failed
 /// result, which that update wrote, it also says what a further update of the change takes, or,
-/// where the result states the change `applied`, that the target holds it.
+/// where the result states the change `applied`, that the target holds it; where the result reads
+/// `unread`, it says first that the target can hold it.
 fn standing(path: &Path, readable: bool, file: &Path, id: &str) -> String {
     let earlier = readable
         .then(|| io::read_to_string(io::Read::take(File::open(path).ok()?, RESULT_BYTES + 1)).ok())
@@ -679,14 +687,18 @@ fn standing(path: &Path, readable: bool, file: &Path, id: &str) -> String {
             let ended = match result.outcome {
                 Outcome::Completed => "completed".to_owned(),
                 Outcome::Failed(stage) => {
-                    let effect = result.effect.map(|e| format!(", effect {}", e.name()));
-                    let failed =
-                        format!("failed at {}{}", stage.name(), effect.unwrap_or_default());
+                    let failed = failed_at(stage, result.effect);
+                    let unread = match result.effect {
+                        Some(Effect::Unread) => {
+                            ": the target can hold the change, whole or in part, so read it first"
+                        }
+                        _ => "",
+                    };
                     match result.effect {
                         Some(Effect::Applied) => format!("{failed}: the target holds the change"),
                         _ => format!(
-                            "{failed}; an id serves one update and the runtime replaces no \
-                             result: a further update of the change takes a new `id` in {}, and \
+                            "{failed}{unread}; an id serves one update and the runtime replaces \
+                             no result: a further update of the change takes a new `id` in {}, and \
                              another `result` there or this one moved away",
                             file.display()
                         ),
@@ -713,7 +725,8 @@ fn standing(path: &Path, readable: bool, file: &Path, id: &str) -> String {
 /// where it gets no answer in that time, the refusal says open or ended.
 async fn seen(client: &Client, target: &Target, request: &Request) -> String {
     let id = request.id();
-    let (reply, named) = word(client, target, id).await;
+    let by = tokio::time::Instant::now() + REPLY_MARGIN;
+    let (reply, named) = word(client, target, id, by).await;
     let named = named.as_deref();
     refused(
         &target.namespace,
@@ -724,18 +737,19 @@ async fn seen(client: &Client, target: &Target, request: &Request) -> String {
     )
 }
 
-/// The server's word on the update of `id`, by two questions asked at once, each inside
-/// `REPLY_MARGIN`: how it stands, and the result's path that its own request named.
+/// The server's word on the update of `id`, by two questions asked at once, each answered by `by`
+/// or passed over: how it stands, and the result's path that its own request named.
 async fn word(
     client: &Client,
     target: &Target,
     id: &str,
+    by: tokio::time::Instant,
 ) -> (Option<DescribeWorkflowExecutionResponse>, Option<PathBuf>) {
     let handle = client.get_workflow_handle::<DashboardUpdate>(id);
     let described = handle.describe(WorkflowDescribeOptions::default());
     let (described, named) = tokio::join!(
-        tokio::time::timeout(REPLY_MARGIN, described),
-        tokio::time::timeout(REPLY_MARGIN, named(client, target, id)),
+        tokio::time::timeout_at(by, described),
+        tokio::time::timeout_at(by, named(client, target, id)),
     );
     let described = described.ok().and_then(Result::ok);
     (
@@ -826,14 +840,14 @@ fn open(reply: &DescribeWorkflowExecutionResponse) -> Option<bool> {
 /// Where the result of an open update will stand, whose own request named `path`. The path comes
 /// from the server, so no control character of it reaches the terminal.
 fn will_stand(path: &Path) -> String {
-    let path = lines::one_line(&path.display().to_string());
+    let path = shown(&path.display().to_string());
     format!("its result will stand at {path}, the result's path that its own request named")
 }
 
 /// Where the result of an ended update stands, where it wrote one, by the path that its own
 /// request named, where the server gave that; escaped as [`will_stand`] escapes it.
 fn stood(named: Option<&Path>) -> String {
-    let named = named.map(|path| lines::one_line(&path.display().to_string()) + ", ");
+    let named = named.map(|path| shown(&path.display().to_string()) + ", ");
     format!(
         "where it wrote a result, that result stands at {}the `result` of the file it was started \
          from",
@@ -842,8 +856,8 @@ fn stood(named: Option<&Path>) -> String {
 }
 
 /// Where the result of an open update will stand, where the server gave no request of its own.
-/// The command knows the id, and of the path
-/// that the update's own request named only what this file reads now: `result`.
+/// The command knows the id, and of the path that the update's own request named only what this
+/// file reads now: `result`.
 fn stands(result: &Path) -> String {
     format!(
         "its result will stand at the result's path that its own request named, which is {} \

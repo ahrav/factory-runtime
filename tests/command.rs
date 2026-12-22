@@ -152,8 +152,9 @@ fn request_refuses_a_file_that_stands_at_the_result_path() {
 /// behind an update that ran from this directory: the entry at the result's path is looked at
 /// first. Rejects a bound that leaves a file of exactly 64 KiB unread, a look at the runs
 /// ahead of the result, which tells the caller of a completed update that it may be open, a
-/// refusal behind a failed update that names no next step, and one that names a further update
-/// over a change the target holds.
+/// refusal behind a failed update that names no next step, one that names a further update
+/// over a change the target holds, and one that names it behind an effect nobody read with no
+/// word that the target can hold the change.
 #[test]
 fn request_tells_how_the_update_of_its_id_ended_where_its_result_stands() {
     let completed = r#"{"version": 0, "id": "dashboard-update-1", "outcome": "completed",
@@ -162,6 +163,9 @@ fn request_tells_how_the_update_of_its_id_ended_where_its_result_stands() {
         "failed_stage": "application", "answered_by": "ada", "effect": "absent",
         "evidence": "/runs/evidence.md", "live_adoption": "pending"}"#;
     let applied = failed.replace("absent", "applied");
+    let unread = r#"{"version": 0, "id": "dashboard-update-1", "outcome": "failed",
+        "failed_stage": "application", "answered_by": "ada", "effect": "unread",
+        "live_adoption": "pending"}"#;
     let unanswered = r#"{"version": 0, "id": "dashboard-update-1", "outcome": "failed",
         "failed_stage": "assignment", "live_adoption": "pending"}"#;
     let other = completed.replace("dashboard-update-1", "another-update");
@@ -171,11 +175,14 @@ fn request_tells_how_the_update_of_its_id_ended_where_its_result_stands() {
     assert_eq!((bound.len(), past.len()), (65536, 65537));
     // What stands behind the result's id, and whether the line says what a further update takes.
     let absent = "failed at application, effect absent";
+    let unknown = "failed at application, effect unread: the target can hold the change, whole or \
+                   in part, so read it first";
     let held = "failed at application, effect applied: the target holds the change";
     let cases = [
         (completed, false, Some(("completed", false))),
         (failed, false, Some((absent, true))),
         (applied.as_str(), false, Some((held, false))),
+        (unread, false, Some((unknown, true))),
         (unanswered, false, Some(("failed at assignment", true))),
         (other.as_str(), false, None),
         (completed, true, None),

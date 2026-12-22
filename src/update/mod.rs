@@ -16,8 +16,8 @@ mod runner;
 #[cfg(test)]
 pub(crate) use durable::recorder;
 pub(crate) use durable::{deepest_standing, sync, Durable};
-pub(crate) use format::{check_id, holds_string, refuse, shown, Fields, VERSION};
-pub use format::{parse_rfc3339, rfc3339, FormatError, MOMENT_FORM};
+pub(crate) use format::{check_id, holds_string, refuse, Fields, VERSION};
+pub use format::{parse_rfc3339, rfc3339, shown, FormatError, MOMENT_FORM};
 pub use holders::{Holders, Holding};
 pub(crate) use instruction::stated_authority;
 pub use instruction::{
