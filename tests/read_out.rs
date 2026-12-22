@@ -737,6 +737,15 @@ fn a_closed_duty_says_why_it_failed_by_its_entries() {
     assert_eq!(ahead["state"], "held");
     assert!(ahead.get("instructions").is_none() && ahead["open"][2]["kind"] == "lay");
     assert_eq!(value(&overtaken())["holder"], "lin");
+    for stop in [transfer("lin", 1), answer("ada", None)] {
+        let later = run(
+            accept(TEXT),
+            &[(outlasted(), 15_000), (stop.clone(), 17_000)],
+        );
+        let together = record::task(accept(TEXT), vec![outlasted(), stop], at(15_000));
+        assert_eq!(entries(&later), [laying(REFUSED)]);
+        assert_eq!(entries(&together), [laying(REFUSED)]);
+    }
     // A later end of the overtaken laying counts for nothing.
     let again = run(first_behind, &[(outlasted(), 21_000)]);
     assert_eq!(entries(&again), [laying(came)]);

@@ -623,7 +623,8 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
   laying that ends behind the task that stopped naming it, the task of an answer that counted,
   of the handoff, of a transfer or of the request's deadline, is left to run and its end stands
   in no entry; one that ends in that task is listed, and where that task read the deadline that
-  bounds the laying's tries, it lists the laying as `failed`.
+  bounds the laying's tries, it lists the laying as `failed`, as it does a laying whose tries the
+  engine ended ahead of that task, with the last try's error.
 - `answers`: each answer the update read: the name and the version it named where it named
   them, when, and `counted`, or `refused` with the reason.
 - `actions`: each install, application and read of the verifier the workflow starts, each one

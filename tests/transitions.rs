@@ -980,8 +980,9 @@ impl Rules {
             self.unnamed = named.clone().map(|(name, version)| (name, version, t));
             // The task reads the bound's deadline ahead of its other events.
             let came = format!("the {} deadline came ahead of its end", bound.1);
+            let kept = tried.is_some();
             let reason = tried.map_or(came, |_| OUTLASTED.to_owned());
-            self.overtaken = (t >= bound.0).then_some(reason);
+            self.overtaken = (t >= bound.0 || kept).then_some(reason);
         }
         // The laying's own end with no file laid, in the task whose deadline stopped naming it,
         // lists it with the end's reason.

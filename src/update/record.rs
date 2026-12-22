@@ -1520,8 +1520,8 @@ pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
     events.sort_by_key(Event::place);
     let mut record = (events.iter()).fold(record, |record, event| transition(record, event, at));
     record.reckon(at);
-    let overtaken = |u: &Unnamed| u.at == at && u.overtaken.is_some();
-    if let Some(unnamed) = record.unnamed.take_if(|u| overtaken(u)) {
+    let ended = |u: &Unnamed| u.at == at && (u.overtaken.is_some() || u.tried.is_some());
+    if let Some(unnamed) = record.unnamed.take_if(|u| ended(u)) {
         let deadline = match unnamed.overtaken {
             Some(Deadline::Duty) => "duty's",
             _ => "request's",
