@@ -709,13 +709,17 @@ fn entries(record: &Record) -> Vec<[Value; 4]> {
 fn a_closed_duty_says_why_it_failed_by_its_entries() {
     let resolution =
         "the worker's holders file names no holder of scope reports and responsibility board";
-    let unresolved_at_deadline = run(accept(UNPAIRED), &[(Event::Due(Deadline::Request), 5000)]);
+    let unresolved_at_deadline = run(
+        accept(UNPAIRED),
+        &[(Event::Due(Deadline::Request), 120_000)],
+    );
     let ended = Value::from("failed");
     assert_eq!(
         entries(&unresolved()),
         [[Value::Null, Value::Null, ended.clone(), resolution.into()]]
     );
     assert_eq!(entries(&unresolved_at_deadline), Vec::<[Value; 4]>::new());
+    assert_eq!(value(&unresolved_at_deadline)["state"], "closed");
     assert_eq!(value(&unresolved())["state"], "closed");
 
     let file = Value::from("/updates/assignments/ada/form-1.md");
