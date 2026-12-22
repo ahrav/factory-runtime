@@ -175,8 +175,14 @@ tag and no release.
 
    Each build and test of this section names a new, empty target directory, so that Cargo runs
    binaries built from the cloned source. From the cut after v0.1.0, where `<commit>` is the
-   landing's merge commit, the same clone also holds the records to it ahead of the tag, once for
-   each commit that a row of the cut's table names, as `<the commit the records name>`:
+   landing's merge commit, the same clone first holds that the cut's table stands with a row, the
+   hold's first command:
+
+       awk 'NR > 1 { rows++ } END { exit !rows }' release/evidence/v<version>/records.tsv
+
+   which ends at status 0 only where the table stands and holds a line behind its first. It then
+   holds the records to `<commit>` ahead of the tag, once for each commit that a row of the cut's
+   table names, as `<the commit the records name>`:
 
        git merge-base --is-ancestor <the commit the records name> <commit> &&
            git merge-base --is-ancestor <commit> origin/main &&
@@ -187,8 +193,9 @@ tag and no release.
    `<commit>` is an ancestor of `main` as the clone fetched it, and the diff of paths prints at
    least one path and every path under `release/evidence/v<version>/`: the same commit on both
    sides prints none and fails. The tag of step 2 is made only behind a run that passed and, from
-   the cut after v0.1.0, a status 0 of this hold. A run that fails is repaired on `main` and
-   repeated at the repaired commit. From the cut after v0.1.0, where the run or the hold fails,
+   the cut after v0.1.0, a status 0 of the hold's first command and of the hold for each commit.
+   A run that fails is repaired on `main` and repeated at the repaired commit. From the cut after
+   v0.1.0, where the run or the hold fails,
    the repair lands on `main`; the records are written again at the repaired head and land by
    steps 6 to 8 of the cut; the clean checkout runs again at that landing, the hold runs at it,
    and the tag takes that landing.

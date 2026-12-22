@@ -51,8 +51,10 @@ async fn overlapping_reads_of_a_moved_duty_leave_another_update_its_tasks() {
     let instruction = shipped
         .path()
         .join(format!("assignments/ada/{example_id}.md"));
-    let shipped_start =
-        |name: &str, args: &[&str]| Process::start(name, shipped.path(), &case.namespace, args);
+    let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+    let shipped_start = |name: &str, args: &[&str]| {
+        Process::start(head, name, shipped.path(), &case.namespace, args)
+    };
     let read = |k: usize| {
         let out = format!("read-{k}.json");
         case.start(
