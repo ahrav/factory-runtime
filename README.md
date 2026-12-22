@@ -277,9 +277,11 @@ read did not end inside its bound or no read found either; a result that reads `
 nothing of the target. A change found behind the deadline leaves the result `failed`, with
 `applied`. A run that outlives its attempt keeps running to its 60 seconds, and the target
 refuses it once a later version is installed. A worker killed just behind a heartbeat leaves its
-applier running: a write that the applier makes inside the application's 30 seconds lands as
-that attempt's own, and the read behind the timeout states it present. Where the request's
-deadline takes effect over an
+applier running. While no later version is installed, a write that the applier makes then, as
+inside the application's 30 seconds, can land as that attempt's own, and a read behind the
+attempt's end that states it present ahead of the request's deadline completes the update with no
+second application; the heartbeat timeout puts off neither that deadline, nor a transfer, nor the
+attempt's 60 seconds. Where the request's deadline takes effect over an
 open install, application or verification, the attempt's script runs on until it ends or reaches
 its 60 seconds: where no application started, the reply names `assignment` at once, and behind
 an application the update closes, as above, ahead of its reply. A rerun of the example in the same
