@@ -1,7 +1,7 @@
 # Upgrading and rolling back
 
-This document says how an installation moves its workers from one pinned release to another
-and back, and what must finish ahead of each move. It grants no use of the runtime:
+This document says how an installation moves its workers and its clients from one pinned release
+to another and back, and what must finish ahead of each move. It grants no use of the runtime:
 [docs/ADOPTION.md](ADOPTION.md) says which evidence each use rests on, and a factory's own check
 decides each one.
 
@@ -101,6 +101,6 @@ the build that started them starts again and carries them to their end ahead of 
 The runtime runs none of these: holding back the assignments of a target and its requests
 across the move; ending each open update, by an answer or its deadline; reading at its engine
 that no update stands open on the workflow's queue and that no worker of the build it leaves
-polls it; stopping and starting the workers on its hosts; reversing a handoff to its existing
-path; and the export of a duty at a safe pause, whose checkpoint [docs/MIGRATION.md](MIGRATION.md)
-states.
+polls it; stopping and starting the workers on its hosts, and moving its clients and the readers
+of its result files with them; reversing a handoff to its existing path; and the export of a
+duty at a safe pause, whose checkpoint [docs/MIGRATION.md](MIGRATION.md) states.

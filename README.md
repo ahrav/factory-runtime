@@ -704,8 +704,8 @@ The platforms: Linux on arm64 or amd64; no run of the checks stands on amd64, as
 The package's version, `0.1.0`, names the release `v0.1.0`, whose tag a maintainer makes behind
 its landing and whose notes stand in [release/notes/v0.1.0.md](release/notes/v0.1.0.md);
 [docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked, and
-[docs/UPGRADING.md](docs/UPGRADING.md) how an installation moves its workers between two pinned
-releases and back, and what must finish ahead of each move. A release's
+[docs/UPGRADING.md](docs/UPGRADING.md) how an installation moves its workers and its clients
+between two pinned releases and back, and what must finish ahead of each move. A release's
 evidence is written as records under `release/evidence/v<version>/`, which `cargo test` holds to
 their table where they stand, and [docs/ADOPTION.md](docs/ADOPTION.md) says which kinds of
 evidence each use rests on, which record stands for each kind, and which steps a factory can
