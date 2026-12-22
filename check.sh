@@ -101,10 +101,18 @@ signal=
 removed=
 standing=
 
-# now counts hundredths of a second from /proc/uptime, which counts from boot, so wall-clock
-# adjustments leave each deadline unchanged; its two digits behind the point hold each wait to its
-# whole interval within a hundredth of a second.
+# now uses whole seconds from /proc/uptime, so wall-clock adjustments leave each deadline
+# unchanged.
 now() {
+    local uptime
+    read -r uptime _ </proc/uptime
+    echo "${uptime%.*}"
+}
+
+# now_hundredths counts hundredths of a second from the same clock, which counts from boot; the
+# stop's and the readiness wait's deadlines read it, and its two digits behind the point hold each
+# wait to its whole interval within a hundredth of a second.
+now_hundredths() {
     local uptime
     read -r uptime _ </proc/uptime
     echo $((10#${uptime/./}))
@@ -229,8 +237,8 @@ stop() {
             ! running "$1" "$3" || kill -"$name" -- "$1" 2>/dev/null || true
         grace=$STOP_WAIT_SECONDS
         [ "$name" = TERM ] || grace=$KILL_WAIT_SECONDS
-        deadline=$(($(now) + grace * 100))
-        while [ "$(now)" -lt "$deadline" ]; do
+        deadline=$(($(now_hundredths) + grace * 100))
+        while [ "$(now_hundredths)" -lt "$deadline" ]; do
             stands "$1" "$2" "$3" || break 2
             sleep 0.5
         done
@@ -787,10 +795,11 @@ server_ended() {
     fail_log $((server_status ? server_status : 1)) "$scratch/server.log" "the server ended"
 }
 # A probe that succeeds behind the deadline ends as a frontend that did not serve.
-deadline=$(($(now) + FRONTEND_WAIT_SECONDS * 100))
-until server_listens "$STACK_FRONTEND_PORT" && frontend_serves && [ "$(now)" -lt "$deadline" ]; do
+deadline=$(($(now_hundredths) + FRONTEND_WAIT_SECONDS * 100))
+until server_listens "$STACK_FRONTEND_PORT" && frontend_serves &&
+    [ "$(now_hundredths)" -lt "$deadline" ]; do
     running "$server_pid" "$server_pid_start" || server_ended
-    [ "$(now)" -lt "$deadline" ] ||
+    [ "$(now_hundredths)" -lt "$deadline" ] ||
         fail_log 1 "$scratch/server.log" "the frontend did not serve in ${FRONTEND_WAIT_SECONDS}s"
     sleep 0.5
 done

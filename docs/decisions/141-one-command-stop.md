@@ -13,9 +13,11 @@ process that the caller may signal holds it; its limit is that a job whose leade
 with a record that cannot be read counts as stopped, with its group and its session, and none of
 them is signalled. A `postmaster.pid` that holds bytes and whose first line cannot be read or is
 no process id counts as a cluster that runs, so its directory stays; an empty or absent record
-behind the wait reads as before. `now` counts hundredths of a second, and the readiness loop
-reads the clock behind a successful probe as well: a probe that succeeds behind the deadline ends
-as a frontend that did not serve. A stop's scan whose `awk` fails counts as a member that stands.
+behind the wait reads as before. The stop's and the readiness wait's deadlines count by a clock of
+hundredths of a second, `now_hundredths`, beside `now`, which keeps the whole seconds that the
+line of the earlier build's time prints, and the readiness loop reads the clock behind a
+successful probe as well: a probe that succeeds behind the deadline ends as a frontend that did
+not serve. A stop's scan whose `awk` fails counts as a member that stands.
 `grep`'s status stays passed over: it ends at 2 where a process's record goes between the list
 and its read, and at 0 where a process ends during the scan behind the read of its record. At the
 prerequisites a `sync` that ends at status 0 for a file that does not stand is refused by a line

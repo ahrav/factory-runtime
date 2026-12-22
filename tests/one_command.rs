@@ -1023,12 +1023,12 @@ fn lay(world: &mut World, case: &str) {
             world.vars.push(("BASH_ENV", shadow.into()));
         }
         "clock" => {
-            // The world's read answers the clock of the readiness wait, the reads of now at the
-            // script's top level: the first, which sets the deadline, as the kernel gives it, and
-            // each later one 1.99 s behind the first, marked in the calls.
+            // The world's read answers the clock of the readiness wait, the reads of
+            // now_hundredths at the script's top level: the first, which sets the deadline, as the
+            // kernel gives it, and each later one 1.99 s behind the first, marked in the calls.
             let read = r#"read() {
     builtin read "$@" || return
-    [ "${FUNCNAME[1]-}" = now ] && [ "${FUNCNAME[2]-}" = main ] || return 0
+    [ "${FUNCNAME[1]-}" = now_hundredths ] && [ "${FUNCNAME[2]-}" = main ] || return 0
     if [ -e "$STAND_IN_WORLD/clock" ]; then
         builtin read -r uptime <"$STAND_IN_WORLD/clock"
         echo "the clock stands 1.99 s into the wait" >>"$STAND_IN_WORLD/calls"
@@ -2877,19 +2877,19 @@ fn the_cleanup_reads_a_postmaster_s_record_by_its_first_line_and_its_process_s_d
     }
 }
 
-/// `now` counted whole seconds, so two reads inside one second were one, and a wait could end up
-/// to a second short of its interval. The case reads first just behind a second's edge, by the
-/// kernel's clock of `/proc/uptime`, and again 0.3 s later, inside that second: the two reads
-/// differ. Rejects a `now` of whole seconds.
+/// The waits read the clock `now_hundredths`. Where they read `now`, of whole seconds, two reads
+/// inside one second were one, and a wait could end up to a second short of its interval. The case
+/// reads first just behind a second's edge, by the kernel's clock of `/proc/uptime`, and again
+/// 0.3 s later, inside that second: the two reads differ. Rejects a waits' clock of whole seconds.
 #[test]
-fn two_reads_of_now_0_3_seconds_apart_differ() {
+fn two_reads_of_the_waits_clock_0_3_seconds_apart_differ() {
     const READS: &str = r#"
 read -r up _ </proc/uptime
 edge=${up%.*}
 until read -r up _ </proc/uptime && [ "${up%.*}" != "$edge" ]; do :; done
-first=$(now)
+first=$(now_hundredths)
 sleep 0.3
-[ "$(now)" = "$first" ] || echo "the two reads differ"
+[ "$(now_hundredths)" = "$first" ] || echo "the two reads differ"
 "#;
     let (_, output, _) = behind_the_head("now", READS);
     assert_eq!(output, "the two reads differ\n");
@@ -2921,7 +2921,7 @@ until builtin read -r up _ </proc/uptime && hundredths=${up#*.} &&
 started=${up/./}
 ahead=$((10 ** ${#started} - 50 - 10#$started))
 read() {
-    [ "${FUNCNAME[1]-}" = now ] || { builtin read "$@"; return; }
+    [ "${FUNCNAME[1]-}" = now_hundredths ] || { builtin read "$@"; return; }
     local at
     builtin read -r at _ || return
     at=$((10#${at/./} + ahead))
