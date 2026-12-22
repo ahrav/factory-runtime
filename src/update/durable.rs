@@ -4,7 +4,8 @@
 //! was synced, and a name once the directory that holds it was synced behind the name's creation.
 //! A sync that returned 0 is taken as kept. A sync that fails ends its caller with an error that
 //! names the path: the caller tries no later sync of that call, and the helper repeats no sync
-//! in place.
+//! in place. The standard library's `sync_all`, which the helper calls, repeats in place a sync
+//! that a signal interrupted (`EINTR`), and only that one.
 
 use super::format::FormatError;
 use std::fs::File;
@@ -53,7 +54,9 @@ pub(crate) fn deepest_standing(dir: &Path) -> PathBuf {
         .to_path_buf()
 }
 
-/// The runtime's one call of `sync_all`; in the crate's tests the recorder stands in for it.
+/// The runtime's one call of `sync_all`; in the crate's tests the recorder stands in for it. A
+/// failed open of `path`, where the caller holds no handle, says that the open failed, and a
+/// failed sync that the sync failed.
 fn sync_one(path: &Path, handle: Option<&File>) -> Result<(), FormatError> {
     let synced = |file: &File| {
         #[cfg(test)]
@@ -62,14 +65,19 @@ fn sync_one(path: &Path, handle: Option<&File>) -> Result<(), FormatError> {
         }
         file.sync_all()
     };
-    match handle {
-        Some(file) => synced(file),
-        None => File::open(path).and_then(|file| synced(&file)),
-    }
-    .map_err(|error| {
-        let failed = io::Error::new(error.kind(), format!("the sync failed: {error}"));
+    let failed = |what: &str, error: io::Error| {
+        let failed = io::Error::new(error.kind(), format!("the {what} failed: {error}"));
         FormatError::io(path, failed)
-    })
+    };
+    let opened;
+    let file = match handle {
+        Some(file) => file,
+        None => {
+            opened = File::open(path).map_err(|error| failed("open for the sync", error))?;
+            &opened
+        }
+    };
+    synced(file).map_err(|error| failed("sync", error))
 }
 
 /// The stand-in for the sync in the crate's own tests: set by a test for its thread, it notes
@@ -191,5 +199,95 @@ mod tests {
             assert_eq!(source.kind(), ErrorKind::InvalidInput, "{source}");
             assert!(source.to_string().starts_with("the sync failed: "));
         }
+    }
+
+    /// A file of its own under the system's temporary directory, written with `text`.
+    fn scratch(name: &str, text: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "factory-runtime-durable-{}-{name}",
+            std::process::id()
+        ));
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// The helper syncs through the handle its caller holds: a handle of `/dev/null`, which the
+    /// kernel refuses to sync, with a regular file's path fails and names that path, and a
+    /// regular file's handle with the path `/dev/null` passes. Rejects a helper that opens the
+    /// path again in place of the handle it was given (issue #70, C7 and Y3).
+    #[test]
+    fn a_sync_goes_through_the_handle_the_caller_holds() {
+        let (null, file) = (Path::new("/dev/null"), scratch("handle", "text\n"));
+        let held = File::open(null).unwrap();
+        let refused = sync(Durable::File {
+            path: &file,
+            handle: Some(&held),
+        });
+        let synced = sync(Durable::File {
+            path: null,
+            handle: Some(&File::open(&file).unwrap()),
+        });
+        std::fs::remove_file(&file).unwrap();
+        assert!(
+            matches!(&refused, Err(FormatError::Io { path, .. }) if *path == file),
+            "{refused:?}"
+        );
+        assert!(synced.is_ok(), "{synced:?}");
+    }
+
+    /// A sync of a path that does not stand, with no handle held, fails at the open, and the
+    /// error says so and names the path. Rejects an error that names a failed open as a failed
+    /// sync (issue #70, Y2).
+    #[test]
+    fn a_sync_of_a_path_that_does_not_stand_names_the_open() {
+        let missing = std::env::temp_dir().join(format!(
+            "factory-runtime-durable-{}-missing/file",
+            std::process::id()
+        ));
+        let failed = sync(Durable::File {
+            path: &missing,
+            handle: None,
+        });
+        let Err(FormatError::Io { path, source }) = &failed else {
+            panic!("{failed:?}");
+        };
+        assert_eq!(path, &missing);
+        assert_eq!(source.kind(), ErrorKind::NotFound, "{source}");
+        assert!(
+            source
+                .to_string()
+                .starts_with("the open for the sync failed: "),
+            "{source}"
+        );
+    }
+
+    /// Every sync of the runtime goes through this helper: the tree's `src/` holds one call of
+    /// `sync_all`, this module's, and no call of `sync_data` or of a system call of the sync,
+    /// outside comments. Rejects a second call anywhere in `src/`, which this helper's recorder
+    /// and its order tests would not see (issue #70, C20).
+    #[test]
+    fn one_call_of_sync_all_stands_under_src() {
+        fn walk(dir: &Path, found: &mut Vec<(PathBuf, String)>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, found);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let code = text.lines().filter(|line| !line.trim().starts_with("//"));
+                    for line in code {
+                        let calls = ["sync_all", "sync_data", "fsync", "fdatasync"];
+                        if calls.iter().any(|call| line.contains(&format!("{call}("))) {
+                            found.push((path.clone(), line.trim().to_owned()));
+                        }
+                    }
+                }
+            }
+        }
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        walk(&src, &mut found);
+        let here = src.join("update/durable.rs");
+        assert_eq!(found, [(here, format!("file.{}()", "sync_all"))]);
     }
 }

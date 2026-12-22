@@ -42,10 +42,6 @@ const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 /// build keeps no run between tasks, so no task waits on a sticky queue of its own.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// `RESULT_BYTES` limits the size of an existing result that `request` reads to report an
-/// earlier outcome; of a larger entry it reads one byte more and gives the plain refusal.
-const RESULT_BYTES: u64 = 64 * 1024;
-
 const USAGE: &str = "usage:
   factory-runtime worker --apply <command> --verify <command> [--holders <file>]
   factory-runtime request <file>
@@ -386,14 +382,12 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
 }
 
 /// `standing` formats the refusal for an occupied result path. The caller sets `readable` for a
-/// regular file; when at most [`RESULT_BYTES`] of it, read from the open file, read as the
-/// result of the request's own id, the refusal says how that update ended.
+/// regular file; when it reads by [`UpdateResult::read`], inside the bound of a result's text,
+/// as the result of the request's own id, the refusal says how that update ended.
 fn standing(path: &Path, readable: bool, file: &Path, id: &str) -> String {
     let earlier = readable
-        .then(|| io::read_to_string(io::Read::take(File::open(path).ok()?, RESULT_BYTES + 1)).ok())
+        .then(|| UpdateResult::read(path).ok())
         .flatten()
-        .filter(|text| text.len() as u64 <= RESULT_BYTES)
-        .and_then(|text| UpdateResult::parse(text.as_bytes()).ok())
         .filter(|result| result.id == id);
     match earlier {
         Some(result) => {
