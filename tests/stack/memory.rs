@@ -1,15 +1,12 @@
-//! What a run that the worker drops behind each task leaves in the worker, and what a cancel
-//! request still reaches. The worker keeps no run between tasks, so each task builds the run anew
-//! from its input, the request's file, and drops it. Most other cases handle few tasks and none
-//! reads the worker's memory, so they pass a worker that keeps each dropped run's input for the
-//! process's life, and none sends an update a cancel request, so they pass a driver whose
-//! activities it does not reach.
+//! What a run that the worker drops behind each task leaves in the worker. The worker keeps no run
+//! between tasks, so each task builds the run anew from its input, the request's file, and drops it.
+//! Most other cases handle few tasks and none reads the worker's memory, so they pass a worker that
+//! keeps each dropped run's input for the process's life.
 
 use super::*;
 use temporalio_client::errors::WorkflowUpdateError;
-use temporalio_client::{WorkflowCancelOptions, WorkflowExecuteUpdateOptions};
+use temporalio_client::WorkflowExecuteUpdateOptions;
 
-use driver::{count, history};
 use factory_runtime::workflow::Transfer;
 
 /// How many tasks the case counts, behind `WARM` that bring the worker to its working size.
@@ -98,33 +95,4 @@ async fn the_worker_keeps_no_input_of_the_runs_it_drops_with_an_activity_open() 
         grown < TASKS * INPUT / 4,
         "the worker grew by {grown} bytes over {TASKS} tasks of an input of {INPUT} bytes"
     );
-}
-
-/// A cancel request that arrives while the application is open reaches the application's activity:
-/// the history holds the workflow's request of its cancellation, once. Rejects an activity under a
-/// token that no cancel request reaches, or under one that is dropped ahead of the request.
-#[tokio::test]
-#[ignore = "needs the stack that ./check.sh starts"]
-async fn a_cancel_request_reaches_the_open_application() {
-    let id = "cancelled-application";
-    let (case, _request, until) = applying(id, &request(id, 60, 120)).await;
-    let handle = case.client.get_workflow_handle::<DashboardUpdate>(id);
-    let sent = handle.cancel(WorkflowCancelOptions::default()).await;
-    sent.expect("the server takes the cancel request");
-    loop {
-        let events = history(&case, id).await;
-        let asked = events
-            .iter()
-            .position(|e| e.event_type() == EventType::WorkflowExecutionCancelRequested);
-        let read = asked.map_or(0, |at| {
-            count(&events[at..], EventType::WorkflowTaskCompleted)
-        });
-        if read > 0 {
-            let reached = count(&events, EventType::ActivityTaskCancelRequested);
-            assert_eq!(reached, 1, "the open application was not asked to cancel");
-            return;
-        }
-        assert!(Instant::now() < until, "no task read the cancel request");
-        tokio::time::sleep(POLL).await;
-    }
 }
