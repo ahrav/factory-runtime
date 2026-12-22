@@ -55,8 +55,10 @@ resolved=$(cd -P -- "$TMPDIR" 2>/dev/null && pwd -P) || {
 TMPDIR=$resolved
 # running and owns read each job's parent and start in /proc, which must be of this shell's pid
 # namespace from the first job on. The row NSpid of the shell's status lists its id in the mount's
-# namespace and in each namespace below it: one id, the shell's, is a mount of its own namespace,
-# and a kernel older than 4.1 writes no such row.
+# namespace and in each namespace below it, so a mount of an ancestor's namespace gives two ids
+# where the shell's number is the same in both: one id, the shell's, is a mount of its own
+# namespace. A kernel older than 4.1, one built without pid namespaces, or a sandbox that writes
+# no such row is refused as well.
 { while read -r key ids && [ "$key" != NSpid: ]; do :; done; } 2>/dev/null </proc/self/status &&
     [ "$key" = NSpid: ] && [ "$ids" = "$$" ] || {
     echo "check.sh: /proc is not of this shell's pid namespace" >&2
@@ -92,12 +94,13 @@ signal=
 removed=
 standing=
 
-# now counts hundredths of a second from /proc/uptime, which writes two digits behind the point,
-# so wall-clock adjustments leave each deadline unchanged and each wait stands its whole interval.
+# now counts hundredths of a second from /proc/uptime, which counts from boot, so wall-clock
+# adjustments leave each deadline unchanged; its two digits behind the point hold each wait to its
+# whole interval within a hundredth of a second.
 now() {
     local uptime
     read -r uptime _ </proc/uptime
-    echo $((10#${uptime%.*}${uptime#*.}))
+    echo $((10#${uptime/./}))
 }
 
 # record sets stat to the process $1's record in /proc, read whole, so that a name with a line
@@ -122,6 +125,7 @@ start_of() {
     record "$1" 20 || return 1
     # shellcheck disable=SC2086 # the fields behind the command's name split into words
     set -- "$2" ${stat##*) }
+    # $1 is the variable's name, $3 the record's parent and ${21} its start.
     [[ -z $parent || $3 = "$parent" ]] || return 0
     printf -v "$1" %s "${21}"
 }
@@ -143,8 +147,8 @@ running() {
 # the id, it is that job; where none does, a group of that id is the job's, since the kernel gives
 # no new process an id that names a group. Where the record cannot be read, it asks the kernel by a
 # signal 0 and takes the id as the job's where no process that the caller may signal holds it. Its
-# limit: a process of the job's own whose record cannot be read is not signalled, and counts as
-# stopped.
+# limit: a job whose leader holds its id with a record that cannot be read counts as stopped, with
+# its group and its session, and none of them is signalled.
 owns() {
     local start
     start_of "$1" start || { ! kill -0 -- "$1" 2>/dev/null; return $?; }

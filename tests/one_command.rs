@@ -267,8 +267,6 @@ case "$name $*" in
     esac
     PATH=${PATH#*:} exec awk "$@"
     ;;
-# The case's sync ends at 0 for every operand, as one older than GNU coreutils 8.24 does.
-"sync "*) ;;
 esac
 "#;
 
@@ -276,7 +274,7 @@ esac
 /// listens on the frontend's two ports and answers each HTTP request. Under `cargo test` the
 /// ports are unset and it returns at once. The registration is the one POST: the case
 /// `namespace` refuses it, `redirect` redirects it, and in `ended` the server ends behind it. In
-/// `late` it opens its ports 1.2 s late and answers each request 1 s late.
+/// `late` it opens its ports 0.6 s late and answers each request 1.6 s late.
 #[test]
 fn stand_in_server() {
     let port = |name| std::env::var(name).ok().and_then(|port| port.parse().ok());
@@ -292,14 +290,14 @@ fn stand_in_server() {
             std::thread::sleep(Duration::from_millis(millis));
         }
     };
-    late(1200);
+    late(600);
     let listen = |port: u16| TcpListener::bind(("127.0.0.1", port)).expect("a free port");
     let _frontend = listen(grpc);
     for stream in listen(http).incoming() {
         let mut stream = stream.expect("a connection");
         let mut request = [0; 1024];
         let _ = stream.read(&mut request);
-        late(1000);
+        late(1600);
         let registration = request.starts_with(b"POST");
         let answer: &[u8] = if registration && case == "namespace" {
             b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 2\r\n\r\n{}"
@@ -467,6 +465,8 @@ fn world(case: &str) -> World {
         "race" | "race-other" | "unhashed" => &["sha256sum"],
         "find-lname" | "find-quit" => &["find"],
         "scan" => &["awk"],
+        // The case's sync matches no arm of the stand-in, which then ends at 0 for every
+        // operand, as a sync older than GNU coreutils 8.24 does.
         "sync" => &["sync"],
         _ => &[],
     };
@@ -823,13 +823,13 @@ fn lay(world: &mut World, case: &str) {
         }
         "nspid-two" | "nspid-none" => {
             // The world's read, a function that the command's shell takes ahead of its builtin,
-            // answers the read of the row NSpid as a mount of an ancestor's namespace does, with
-            // that namespace's id ahead of the shell's, or as a kernel older than 4.1, with no
-            // such row.
+            // answers the read of the row NSpid as a mount of an ancestor's namespace does where
+            // the shell's number is the same in both, with that number twice, or as a kernel older
+            // than 4.1, with no such row.
             let read = r#"read() {
     builtin read "$@" || return
     [ "${2-}" = key ] && [ "$key" = NSpid: ] || return 0
-    if [ "$STAND_IN_CASE" = nspid-two ]; then ids="4194303"$'\t'"$ids"; else key=Other:; fi
+    if [ "$STAND_IN_CASE" = nspid-two ]; then ids="$ids"$'\t'"$ids"; else key=Other:; fi
 }
 "#;
             let shadow = world.dir.join("read.sh");
@@ -2021,10 +2021,11 @@ fn the_teardown_reads_a_name_outside_the_callers_locale_as_mounted() {
 
 /// The guard on `/proc` reads the row NSpid of the shell's status, which lists the shell's id in
 /// the pid namespace of the mount and then in each namespace below it, a row that Linux writes
-/// since 4.1. The world's read answers it with two ids, the shell's behind an ancestor's, as a
-/// mount of an ancestor's namespace gives, and with no such row, as an older kernel gives: the
-/// command ends at status 1 on the guard's line, ahead of its first job, with no call. Rejects a
-/// guard that compares the id of `/proc/self/stat` with the shell's, which are equal in both.
+/// since 4.1. The world's read answers it with two ids, the shell's number in an ancestor's
+/// namespace and in its own, the same in both, as a mount of the ancestor's namespace gives where
+/// the numbers coincide, and with no such row, as an older kernel gives: the command ends at
+/// status 1 on the guard's line, ahead of its first job, with no call. Rejects a guard that
+/// compares the id of `/proc/self/stat` with the shell's, or either id of the row alone.
 #[test]
 fn a_proc_of_another_namespace_or_with_no_nspid_row_ends_the_command_ahead_of_its_jobs() {
     for case in ["nspid-two", "nspid-none"] {
@@ -2035,8 +2036,8 @@ fn a_proc_of_another_namespace_or_with_no_nspid_row_ends_the_command_ahead_of_it
     }
 }
 
-/// The head of the cases below: a process that leads a group of its own and is no child of the
-/// shell, whose id stands in `other`.
+/// The head of the next two cases: a stop's wait of 1 s, and a process that leads a group of its
+/// own and is no child of the shell, whose id stands in `other`.
 const OTHER: &str = r#"
 STOP_WAIT_SECONDS=1
 (setsid sh -c 'echo $$ >other; exec sleep 600' >/dev/null 2>&1 &)
@@ -2047,11 +2048,15 @@ until [ -s other ] && read -r other <other && kill -0 -- "-$other" 2>/dev/null; 
 /// start can read the record of the process that took the id. The world's read hands that read
 /// the record of a group's leader that is no child of the shell; the job then ends, and its id
 /// stands for the leader's: spawn records no start, and the stop of the job sends the leader
-/// nothing. Rejects a spawn that takes the start of a process whose parent is not the shell, with
-/// which the stop takes the leader for the job and ends its group.
+/// nothing. A child of the shell still has its start taken. Rejects a spawn that takes the start
+/// of a process whose parent is not the shell, with which the stop takes the leader for the job
+/// and ends its group, and one that takes no start at all.
 #[test]
 fn a_spawn_handed_a_process_that_is_no_child_records_no_start_and_the_stop_spares_it() {
     const HANDED: &str = r#"
+spawn mine sleep 0.2
+[ -z "$mine_start" ] || echo "a child's start"
+wait "$mine"
 read() {
     if [ -n "${handed:-}" ]; then
         handed=
@@ -2061,7 +2066,7 @@ read() {
     builtin read "$@"
 }
 handed=1
-spawn job true
+spawn job sleep 0.2
 [ -n "$job_start" ] || echo "no start"
 wait "$job"
 job=$other
@@ -2070,11 +2075,15 @@ stop "$job" "-$job" "$job_start"
 kill -KILL "$other" 2>/dev/null || true
 "#;
     let (_, output, _) = behind_the_head("handed", &format!("{OTHER}{HANDED}"));
-    assert_eq!(output, "no start\nthe other process runs on\n");
+    assert_eq!(
+        output,
+        "a child's start\nno start\nthe other process runs on\n"
+    );
 }
 
-/// A record that cannot be read, as under a `/proc` that hides other users' processes, was taken
-/// for no process at the id, and the stop then signalled the group of the process that held it.
+/// A record that cannot be read, as under a `/proc` mounted with `hidepid` that hides a process
+/// the caller may still signal, such as a set-user-id program it started, was taken for no
+/// process at the id, and the stop then signalled the group of the process that held it.
 /// Here the id names a group's leader whose start is not the job's, and the world's read fails
 /// each read of a process's record: a signal 0 finds a process at the id, and the stop sends it
 /// nothing. Rejects an ownership check that takes a record it cannot read for no process.
@@ -2103,6 +2112,11 @@ fn a_postmaster_pid_whose_first_line_is_no_process_id_keeps_the_scratch_director
     let run = run("pidword", false);
     assert_eq!(run.status.code(), Some(1), "{}", run.output);
     ends_with_line("pidword", &run, "did not stop; its directory stays");
+    // The cleanup's stop is the last call of pg_ctl, behind the outage's stop and start.
+    let pg_ctl = |line: &&str| line.starts_with("pg_ctl -D ");
+    let last = run.calls.lines().rfind(pg_ctl);
+    let stopped = last.is_some_and(|line| line.ends_with(" -m fast -w stop"));
+    assert!(stopped, "{}", run.calls);
     let scratch = |left: &String| left.contains("/factory-runtime-check.");
     assert!(run.left.iter().any(scratch), "{:?}", run.left);
 }
@@ -2125,15 +2139,47 @@ sleep 0.3
     assert_eq!(output, "the two reads differ\n");
 }
 
-/// Under a wait of 2 s the server's stand-in opens its ports 1.2 s late and answers 1 s late, so
-/// the first probe that succeeds ends behind the deadline: the command ends at status 1 on the
-/// wait's line and leaves nothing. Rejects a readiness loop that reads the clock behind a failed
-/// probe alone, which takes the late success for a frontend that serves.
+/// The stop of a job that ignores its TERM sends the KILL once `STOP_WAIT_SECONDS`, here 1 s,
+/// have passed, by the kernel's clock of `/proc/uptime`, read around the stop by a world's kill
+/// that marks the KILL. The stop starts past the middle of a second, where whole seconds would
+/// end its wait at the next second's edge. Rejects a stop's deadline of whole seconds, and one
+/// that counts the wait in hundredths without its factor of 100.
+#[test]
+fn a_stop_sends_the_kill_once_its_whole_wait_has_passed() {
+    const WAITS: &str = r#"
+STOP_WAIT_SECONDS=1
+KILL_WAIT_SECONDS=1
+spawn job setsid sh -c 'trap "" TERM; : >ignoring; exec sleep 600'
+until [ -e ignoring ]; do sleep 0.05; done
+kill() {
+    [ "$1" != -KILL ] || { builtin read -r up _ </proc/uptime; killed=${up/./}; }
+    builtin kill "$@"
+}
+until builtin read -r up _ </proc/uptime && hundredths=${up#*.} &&
+    [ "${hundredths#0}" -ge 55 ] && [ "${hundredths#0}" -lt 90 ]; do :; done
+started=${up/./}
+# The shell's word on the job that the KILL ends goes where the output does not.
+exec 2>/dev/null
+stop "$job" "-$job" "$job_start"
+[ $((10#$killed - 10#$started)) -lt 100 ] || echo "the KILL came behind the whole wait"
+"#;
+    let (_, output, _) = behind_the_head("waits", WAITS);
+    assert_eq!(output, "the KILL came behind the whole wait\n");
+}
+
+/// Under a wait of 2 s the server's stand-in opens its ports 0.6 s late and answers 1.6 s late,
+/// so the first probe that succeeds ends behind the deadline: the command ends at status 1 on the
+/// wait's line, no sooner than the wait, and leaves nothing. Rejects a readiness loop that reads
+/// the clock behind a failed probe alone, which takes the late success for a frontend that
+/// serves, and a deadline that counts the wait in hundredths without its factor of 100.
 #[test]
 fn a_frontend_that_answers_behind_the_deadline_did_not_serve() {
+    let started = Instant::now();
     let run = run("late", false);
+    let took = started.elapsed();
     assert_eq!(run.status.code(), Some(1), "{}", run.output);
     ends_with_line("late", &run, "the frontend did not serve in 2s");
+    assert!(took >= Duration::from_secs(2), "it gave up after {took:?}");
     left_nothing("late", &run, 1);
 }
 
