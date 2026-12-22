@@ -20,8 +20,9 @@ pub(crate) const APPLY: &str = "apply";
 pub(crate) const VERIFY: &str = "verify";
 /// The name of the installs' directory under `runs/<id>/`, numbered as the application's.
 pub(crate) const INSTALL: &str = "install";
-/// The reader refuses `deadline_seconds` values above 100 years of 365 days each.
-const MAX_DEADLINE_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
+/// The readers refuse a request's `deadline_seconds` and a limit's `spare_seconds` above 100 years
+/// of 365 days each.
+pub(crate) const MAX_DEADLINE_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
 pub(crate) const MAX_NAME_BYTES: usize = 200;
 /// The reader refuses a request whose text holds more than 192 KiB, counted in UTF-8 bytes: the
 /// engine refuses a payload above its limit, and each carried form escapes the text again.
