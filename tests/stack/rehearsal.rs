@@ -4,14 +4,17 @@
 //! the first build's late application is refused at the target, and the application whose
 //! acknowledgement was lost is read and not applied again. With the earlier build's program that
 //! `./check.sh` hands the tests the case runs forward, the earlier build first, and back, the head
-//! first, side by side; with none it runs once on the head. Each run has its own id, namespace and
+//! first, side by side; with none it runs once on the head. Beside them step 12 reads out
+//! under each build a duty that the earlier one closed. Each run has its own id, namespace and
 //! directory, and each wait ends at the latest at the request's deadline from its start.
 
 use super::record::read_out;
-use super::replay::{checked, completed_by, reset, EARLIER};
+use super::replay::{answer, checked, completed_by, reset, EARLIER};
 use super::transfer::{answers, owned, versions};
 use super::*;
+use futures::FutureExt;
 use serde_json::Value;
+use std::panic::AssertUnwindSafe;
 use temporalio_common::protos::temporal::api::enums::v1::TaskQueueKind;
 
 /// The case's applier. It hands the instruction, its change taken out, to the example's applier,
@@ -294,6 +297,36 @@ async fn run(id: &str, first: &Path, second: &Path) {
     );
 }
 
+/// Step 12: one duty that `earlier` closes at a failed application, read out by `earlier`'s worker
+/// and `record` and then, with that worker gone, by `head`'s, to equal bytes. Rejects a build that
+/// does not replay such a duty, and one that reads it out in another form.
+async fn closed(id: &str, earlier: &Path, head: &Path) {
+    let case = Case::without_worker(Some(&request(id, 20, 30)), Some("exit 1\n")).await;
+    let start = |program: &Path, name: &str, args: &[&str]| {
+        Process::start(program, name, case.dir.path(), &case.namespace, args)
+    };
+    let until = Instant::now() + case.deadlines().1;
+    let worker = start(earlier, "worker-1", &WORKER);
+    let mut request = start(earlier, "request", &["request", "request.json"]);
+    let laid = format!("assignments/ada/{id}.md");
+    case.wait_for(&laid, until).await;
+    answer(&case, earlier, id, "ada", until).await;
+    request.wait(until).await;
+    let read = async |program: &Path, out: &str| {
+        let args = ["record", "--request", id, "--out", out];
+        let status = start(program, out, &args).wait(until).await;
+        assert!(status.success(), "{id}, step 12: {out}: {status}");
+        fs::read_to_string(case.path(out)).expect("the read-out")
+    };
+    let first = read(earlier, "earlier.json").await;
+    let failed = first.contains("\"failed_stage\": \"application\"");
+    assert!(failed, "{id}, step 12: {first}");
+    drop(worker);
+    let _worker = start(head, "worker-2", &WORKER);
+    let second = read(head, "head.json").await;
+    assert_eq!(second, first, "{id}, step 12: the read-outs");
+}
+
 /// P4 to P7 of the parent specification, each way across the two builds: the line once and one
 /// attempt of the application; the raised version stored at the target and the former holder's
 /// late application refused there, with both versions in its evidence and the target unchanged;
@@ -322,8 +355,12 @@ async fn an_update_moves_between_the_two_builds_each_way_and_applies_once() {
         let (first, second) = (first.display(), second.display());
         println!("{id}: the first worker, request and answer of {first}; the transfer and the second worker of {second}");
     }
-    let runs = runs
-        .iter()
-        .map(|(id, first, second)| run(id, first, second));
-    futures::future::join_all(runs).await;
+    let runs = (runs.iter())
+        .map(|(id, first, second)| AssertUnwindSafe(run(id, first, second)).catch_unwind());
+    let closed = closed("rehearsal-closed", earlier.as_deref().unwrap_or(head), head);
+    let closed = AssertUnwindSafe(closed).catch_unwind();
+    // Each goes on to its own end, so a pair that fails in two of them names both steps.
+    let (runs, closed) = tokio::join!(futures::future::join_all(runs), closed);
+    let passed = closed.is_ok() && runs.iter().all(Result::is_ok);
+    assert!(passed, "a run failed, at the step its message names");
 }

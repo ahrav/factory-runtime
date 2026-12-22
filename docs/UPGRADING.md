@@ -30,6 +30,13 @@ worker answers, and `export` refuses that duty as a record that changed between 
 where each build answers one of them; a duty held ahead of its answer reads the same under both
 builds.
 
+A worker reads a closed duty out by a replay of its history, so the rule leaves the closed duties
+of v0.1.0 readable only in part: a later build's worker reads out and exports those that
+completed, a moved one among them, or failed at the assignment, and none that v0.1.0 closed at a
+failed application or verification, where `record` and `export` end at status 1 with the engine's
+line on a history that does not replay. A worker of v0.1.0 reads those out, so the factory takes
+its read-outs under the build that ran the duties, ahead of the move.
+
 ## What the replay's stage shows for a pair
 
 `./check.sh` builds a second build beside the head and carries updates across the two
@@ -53,7 +60,8 @@ states the status of that run and the step it ended at; [docs/ADOPTION.md](ADOPT
 record. For the move from v0.1.0 to a later build the rule holds at either status: the two
 builds differ in what an update reads ahead of a retry, which v0.1.0 does not hold
 ([docs/ADOPTION.md](ADOPTION.md), "Steps a factory can remove"). With v0.1.0 as its base the
-stage ends above 0 at the rehearsal's run back, at its step 6, a crossing: the worker of v0.1.0
+stage ends above 0 at the rehearsal's step 12, since the head reads out no duty that v0.1.0
+closed at a failed application, and at its run back, at its step 6, a crossing: the worker of v0.1.0
 that takes the update behind the transfer reads the target ahead of no further application and
 waits for the successor's answer, so `request` ends at no status 0 inside the request's deadline,
 with no failed workflow task; the replay's case passes on that pair.

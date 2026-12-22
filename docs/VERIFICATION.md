@@ -369,6 +369,9 @@ and 30 for the request, which bound each wait. Each step's message names its num
 11. The first workflow task behind the stop went to the workflow's own queue, and each workflow
     task was completed by the worker of its side of the stop, read from the process id by which
     the history names the worker that completed it.
+12. Beside those runs one duty closes at a failed application under the earlier build, with
+    none under the head; that build's worker and `record`, and then the head's, read it out to
+    equal bytes.
 
 The case's applier hands the instruction, its change taken out, to the example's applier, which
 compares the stated version with the stored one and stores an admitted one, and ends at that

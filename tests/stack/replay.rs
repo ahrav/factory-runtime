@@ -168,7 +168,7 @@ pub(super) async fn reset(case: &Case, id: &str) {
 
 /// Runs `program`'s `answer` once in the name `name`, and fails the run where it does not end at
 /// status 0 by `until`.
-async fn answer(case: &Case, program: &Path, id: &str, name: &str, until: Instant) {
+pub(super) async fn answer(case: &Case, program: &Path, id: &str, name: &str, until: Instant) {
     let args = ["answer", "--request", id, "--as", name];
     let log = format!("answer-{name}");
     let mut answer = Process::start(program, &log, case.dir.path(), &case.namespace, &args);
