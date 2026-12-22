@@ -32,7 +32,9 @@ namespace, here on a copy of the shipped example in a fresh directory, whose das
 the file `dashboard/dashboard.md` beside its request, which the request names by its directory
 `dashboard`. The commands need a server that listens at
 the address `TEMPORAL_ADDRESS` names and holds the namespace `TEMPORAL_NAMESPACE` names, and no
-command of the runtime starts a server or registers a namespace. The prerequisites of
+command of the runtime starts a server or registers a namespace. A worker's stop relies on one key
+of that server's dynamic configuration, which "The worker and its stop" below names. The
+prerequisites of
 `./check.sh` under "Checks" below are the example's as well. In one shell, from the repository's
 root,
 
@@ -423,9 +425,12 @@ resolution of an address, spaced 1 second with no growth since the repair of iss
 tried to within one second of it. A refusal that names the path itself, as a directory that takes no
 name, is tried until its holder's deadline and no further. A reply's system error that time does
 not cure keeps the update open until it is ended from outside. While a result waits for its
-disk the duty is outside a safe pause. Read in the engine's source and not run: an update that
-an earlier build started with an owner's or a successor's name of over 200 bytes does not replay
-on this build, whose reader refuses it. The record's timers are relative: the server counts
+disk the duty is outside a safe pause. An update that v0.1.0 resolved from a holders file to a
+name of over 200 bytes replays on this build, as one run between the two showed; this build's
+worker refuses such a holders file at its start. An update that v0.1.0 moved by a transfer over
+an open application or an open verification, its install returned, does not replay on this build:
+[docs/UPGRADING.md](docs/UPGRADING.md) gives its signs and the way back. The record's timers are
+relative: the server counts
 each from the completion of the
 task that starts it, as it counts an activity's timeout, so a timer carries the same lag as an
 attempt's bound above, and a task that completes late can put the duty's wake behind the
@@ -455,9 +460,12 @@ its own id, and once the result was moved away it takes the freed hold, lays its
 and leaves that hold, or ends at once under the hold of an id that `request` has
 since admitted. An update that this build did not start, open across the change of build, and a
 duty resumed past its application hold nothing until their next laying, application or reply,
-so a second request can be admitted beside them; where an earlier build laid its instruction,
-which names no result, that next laying reads it as another entry and fails the update at
-`assignment`.
+so a second request can be admitted beside them. Where an earlier build laid the instruction of
+a name, which names no result, a later laying for that name reads it as another entry and fails
+the update at `assignment`, or at `application` where one had started, so a holder who returns
+behind the change of build ends the update; a laying for a name with no such instruction takes
+the hold and goes on. A second request that is admitted beside such an update takes the hold,
+and the earlier build's update then fails each application at that hold and ends with no result.
 
 ### Two updates of one dashboard
 
@@ -1217,7 +1225,9 @@ The platforms: Linux on arm64 or amd64; no run of the checks stands on amd64, as
 
 The package's version, `0.1.0`, names the release `v0.1.0`, whose tag a maintainer makes behind
 its landing and whose notes stand in [release/notes/v0.1.0.md](release/notes/v0.1.0.md);
-[docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked. A release's
+[docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked, and
+[docs/UPGRADING.md](docs/UPGRADING.md) how an installation moves its workers and its clients
+between two pinned releases and back, and what must finish ahead of each move. A release's
 evidence is written as records under `release/evidence/v<version>/`, which `cargo test` holds to
 their table where they stand, and [docs/ADOPTION.md](docs/ADOPTION.md) says which kinds of
 evidence each use rests on, which record stands for each kind, and which steps a factory can
