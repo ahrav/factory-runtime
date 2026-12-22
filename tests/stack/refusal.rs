@@ -238,4 +238,18 @@ async fn an_install_that_fails_to_its_attempts_end_fails_the_update_at_the_origi
     assert!(closed["versions"][1]["installed_at"].is_null(), "{closed}");
     assert_eq!(case.dashboard(), DASHBOARD);
     assert_eq!(case.stored(id), None);
+    // The worker says each failed install in one line, as an install and by the number of its
+    // attempt's directory (issue #156), written by hand. Rejects an install told as an
+    // application, whose directory holds no such attempt, and one numbered by the engine's
+    // attempt, which is 1 for all three.
+    let runs = case.path(&format!("runs/{id}/install"));
+    let lines = (1..=3).map(|n| {
+        format!(
+            "factory-runtime: request {id}: install failed at attempt {n}: the process ended with \
+             exit status: 1 and wrote no evidence; its output stands in {}/attempt-{n}/output.log\n",
+            runs.display()
+        )
+    });
+    let said = serves(&case) + &lines.collect::<String>();
+    assert_eq!(case.worker_log(4, until).await, said);
 }

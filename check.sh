@@ -708,7 +708,9 @@ if [ -n "$earlier" ]; then
         run "${tied[@]}" git archive --format=tar --output="$tree.tar" "$earlier" {lock}>&-
         run "${tied[@]}" tar -xmf "$tree.tar" -C "$tree" {lock}>&-
         rm -f -- "$tree.tar"
-        CARGO_BUILD_BUILD_DIR=$replay/target run "${tied[@]}" cargo build --locked --manifest-path \
+        # The variable names the build's commit to it; the head's builds keep the caller's value.
+        FACTORY_RUNTIME_COMMIT=$earlier \
+            CARGO_BUILD_BUILD_DIR=$replay/target run "${tied[@]}" cargo build --locked --manifest-path \
             "$tree/Cargo.toml" --target-dir "$replay/target" --target "$host" \
             --bin factory-runtime {lock}>&- &&
             [ -f "$program" ] ||
