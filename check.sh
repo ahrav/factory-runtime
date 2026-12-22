@@ -112,6 +112,8 @@ now() {
 # now_hundredths counts hundredths of a second from the same clock, which counts from boot; the
 # stop's and the readiness wait's deadlines read it, and its two digits behind the point hold each
 # wait to its whole interval within a hundredth of a second.
+# Both waits require a readable `/proc/uptime` whose first field advances in hundredths; a failed
+# read, a different scale or whole-second resolution can invalidate their deadlines.
 now_hundredths() {
     local uptime
     read -r uptime _ </proc/uptime
@@ -163,7 +165,9 @@ running() {
 # the id, it is that job; where none does, a group of that id is the job's, since the kernel gives
 # no new process an id that names a group. A start of - is another's: no process and no group of
 # the id is the job's. Where the record cannot be read, it asks the kernel by a
-# signal 0 and takes the id as the job's where no process that the caller may signal holds it. Its
+# signal 0 and takes the id as the job's where no process that the caller may signal holds it.
+# If the leader's record is unreadable and permission to probe it is denied, the stop can signal
+# members of a group or session it does not own. Its
 # limit: a job whose leader holds its id with a record that cannot be read counts as stopped, with
 # its group and its session, and none of them is signalled.
 owns() {
@@ -187,11 +191,15 @@ stands() {
 # whole: grep puts the record's path ahead of each of its lines, so a name with a line break cuts
 # none short, and awk takes the fields behind its last ') '. It passes each record that is gone or
 # holds too few fields and each that has ended: no signal reaches an ended one, and it works in no
-# directory. Two processes read the host's records, where a read of each in this shell took over
+# directory. The scan assumes canonical PID names and complete stat records; a short record can hide
+# the last live member and let the stop pass.
+# Two processes read the host's records, where a read of each in this shell took over
 # a second at 3,000 processes. It tells if any. With $2 2 it reads the group $1. grep's status is
 # passed over: it ends at 2 where a process's record goes between the list and its read, and at 0
 # where a process ends during the scan behind the read of its record. A scan whose awk fails tells
-# that a member stands, with none to signal, so the next probe scans again.
+# that a member stands, with none to signal, so the next probe scans again. If the first
+# scan of a signal phase fails, later polls do not send that phase's signal, even when they find a
+# member.
 members_of() {
     local list
     list=$({ LC_ALL=C grep -aH '' /proc/[0-9]*/stat 2>/dev/null || true; } |
@@ -248,8 +256,12 @@ stop() {
 }
 
 # A postmaster runs in its data directory, so postmaster_running rejects a stale process id whose
-# new holder works outside $cluster. A record that holds bytes and whose first line cannot be read
+# new holder works outside $cluster. If the live postmaster's working-directory link cannot be read,
+# cleanup can count the cluster as stopped and remove its directory.
+# A record that holds bytes and whose first line cannot be read
 # or is no process id counts as a cluster that runs; an empty or absent one as a stopped cluster.
+# If the size of the PID file cannot be read, cleanup treats it as absent and can skip a live
+# cluster.
 postmaster_running() {
     local pid
     [ -s "$cluster/postmaster.pid" ] || return 1

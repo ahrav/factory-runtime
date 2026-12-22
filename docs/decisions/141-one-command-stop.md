@@ -19,7 +19,9 @@ line of the earlier build's time prints, and the readiness loop reads the clock 
 successful probe as well: a probe that succeeds behind the deadline ends as a frontend that did
 not serve. A stop's scan whose `awk` fails counts as a member that stands.
 `grep`'s status stays passed over: it ends at 2 where a process's record goes between the list
-and its read, and at 0 where a process ends during the scan behind the read of its record. At the
+and its read, and at 0 where a process ends during the scan behind the read of its record. If
+`grep` cannot start or is interrupted, the stop can take an incomplete scan for an empty one and
+remove directories while a member still runs. At the
 prerequisites a `sync` that ends at status 0 for a file that does not stand is refused by a line
 that names GNU coreutils 8.24.
 
@@ -35,7 +37,9 @@ make of `sync` stands on the hosts the gate runs on, and no case holds another. 
 it refuses a `sync` that passes a file that does not stand, and a make that refuses such a file
 but syncs every file system in place of the named one passes it. The ownership
 check keeps its limit, as issue #112 allows: no signal goes to a process the command cannot
-identify, and `kill -0` also ends above 0 for a process that the caller may not signal. A success
+identify, and `kill -0` also ends above 0 for a process that the caller may not signal. The two
+`OTHER_LEADER` cases signal a saved PID or group number; if the helper ends early and the number is
+reused, that signal can reach an unrelated process. A success
 behind the deadline is a failure: the other rule, that a probe in flight at the deadline counts
 for its own 2 seconds, would leave the deadline's row open.
 
