@@ -931,6 +931,20 @@ fn an_output_through_a_link_into_runs_that_does_not_resolve_yet_is_not_told_outs
     assert!(request.in_trees(&out).unwrap(), "once the directory stands");
 }
 
+/// `out/runs-notes`, a standing directory beside the result whose name begins as `runs` does,
+/// holds no tree: an output there is told outside, `Ok(false)`, and the same file name under
+/// `out/runs`, which does not stand, inside. Rejects a comparison of the paths as text, by which
+/// `out/runs-notes/record.json` begins with `out/runs` (the later round's C12).
+#[test]
+fn an_output_in_a_directory_named_as_a_tree_begins_is_outside_and_in_the_tree_inside() {
+    let dir = TempDir::new();
+    fs::create_dir_all(dir.path().join("out/runs-notes")).expect("lay out/runs-notes");
+    let request = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
+    let told = |out: &str| request.in_trees(&dir.path().join(out)).expect(out);
+    assert!(!told("out/runs-notes/record.json"), "runs-notes is a tree");
+    assert!(told("out/runs/record.json"), "runs is no tree");
+}
+
 /// `Request::one_name` with the directory's rule given as a value: `Record.json` is the result
 /// `record.json` under a rule that folds case and another name under one that does not, and a
 /// name that differs by more than case is another under both. On a directory, a second hard link
