@@ -137,7 +137,8 @@ One pull request cuts a release, on `main`:
 8. The landing, by a merge commit, so that the commit the records name stands in `main`'s history
    below the landing; a squash or a rebase leaves it out of that history.
 
-**The notes** hold what the release holds by path; what was not run; where the figures of its
+**The notes** hold what the release holds by path; each change of a file under `version` 0 since
+the last tag, as part 1 of the contract asks; what was not run; where the figures of its
 performance stand, a pull request's body or the release's text on the review host, or "not
 measured at this revision" with the pull request that brings the first baseline; each condition
 of a release that its capability does not meet, with what brings it; what else is no part of
