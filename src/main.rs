@@ -917,12 +917,11 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
         }
         connected => connected.map_err(|e| e.to_string())?,
     };
-    match ask_namespace(&target, &client).await {
-        Err(status) if status.code() != Code::NotFound => {
-            return unknown(unanswered(&target.address, &status))
-        }
-        asked => held(&target, asked)?,
+    let asked = ask_namespace(&target, &client).await;
+    if let Some(why) = unconfirmed(&target.address, &asked) {
+        return unknown(why);
     }
+    held(&target, asked)?;
     let handle = client.get_workflow_handle::<DashboardUpdate>(id);
     let sent = handle.execute_update(DashboardUpdate::transfer, input, options);
     let reason = match tokio::time::timeout(TRANSFER_TIMEOUT, sent).await {
@@ -1039,6 +1038,16 @@ fn refusal(e: WorkflowUpdateError) -> Result<String, WorkflowUpdateError> {
     }
 }
 
+/// The line of a `transfer` whose question for the namespace failed with another status than a
+/// not-found, by [`unanswered`]: no call was made, so the transfer has no outcome. It is `None`
+/// where the server holds the namespace or says that it holds none, which [`held`] reads.
+fn unconfirmed(address: &str, asked: &Result<(), tonic::Status>) -> Option<String> {
+    match asked {
+        Err(status) if status.code() != Code::NotFound => Some(unanswered(address, status)),
+        _ => None,
+    }
+}
+
 /// Why a call that the server answered with `status` has no outcome: its rate limit held the
 /// call back, the address does not answer, or another answer.
 fn unanswered(address: &str, status: &tonic::Status) -> String {
@@ -1091,11 +1100,23 @@ enum UpdateStanding {
 async fn ask_standing(client: &Client, id: &str, bound: Duration) -> UpdateStanding {
     let handle = client.get_workflow_handle::<DashboardUpdate>(id);
     let described = handle.describe(WorkflowDescribeOptions::default());
-    match tokio::time::timeout(bound, described).await {
-        Err(_) => UpdateStanding::NoWord(format!("no answer in {bound:?}")),
-        Ok(Err(WorkflowInteractionError::NotFound(_))) => UpdateStanding::Absent,
-        Ok(Err(e)) => UpdateStanding::NoWord(e.to_string().escape_debug().to_string()),
-        Ok(Ok(described)) => update_standing_of(described.raw()),
+    let answer = tokio::time::timeout(bound, described).await.ok();
+    let answer = answer.map(|told| told.map(|described| update_standing_of(described.raw())));
+    word_of(bound, answer)
+}
+
+/// What the engine's `answer` to the question for an update's standing tells, `None` where none
+/// came in `bound`: no answer and a failed question are no word of the update, never an open
+/// one, and a not-found is an id that the namespace does not hold.
+fn word_of(
+    bound: Duration,
+    answer: Option<Result<UpdateStanding, WorkflowInteractionError>>,
+) -> UpdateStanding {
+    match answer {
+        None => UpdateStanding::NoWord(format!("no answer in {bound:?}")),
+        Some(Err(WorkflowInteractionError::NotFound(_))) => UpdateStanding::Absent,
+        Some(Err(e)) => UpdateStanding::NoWord(e.to_string().escape_debug().to_string()),
+        Some(Ok(standing)) => standing,
     }
 }
 
@@ -1804,9 +1825,12 @@ mod tests {
     /// escape escaped, on one line: the update's reason, the server's refusal of the arguments
     /// and a `Code::FailedPrecondition` whose message starts with `BOUND_OF_UPDATES`, each with the
     /// runtime's words behind the server's message and no word of a repeat on the bound. A rate
-    /// limit and an address that does not answer are no outcome, each with its own words. Rejects
+    /// limit and an address that does not answer are no outcome, each with its own words, of the
+    /// call and of its question for the namespace alike; a namespace that the server holds, and
+    /// one that it says it does not hold, are left to the other commands' line. Rejects
     /// a message printed as it came (the merge's read, finding 4), a refusal at the bound read as
-    /// no outcome (issue 127, point 1), and a rate limit told as a lost server.
+    /// no outcome (issue 127, point 1), a rate limit told as a lost server, and a question for
+    /// the namespace that the rate limit held back told as the other commands' refusal.
     /// For a `Code::FailedPrecondition` RPC error, `refusal` recognizes an update-limit refusal
     /// when the server message starts with `BOUND_OF_UPDATES`; otherwise, `refusal` returns `Err`.
     #[test]
@@ -1860,6 +1884,11 @@ mod tests {
                       outcome once it answers";
         let gone = tonic::Status::new(Code::Unavailable, "");
         assert_eq!(unanswered(address, &gone), silent);
+        assert_eq!(unconfirmed(address, &Err(rate)).as_deref(), Some(limited));
+        assert_eq!(unconfirmed(address, &Err(gone)).as_deref(), Some(silent));
+        let missing = tonic::Status::new(Code::NotFound, "Namespace ns is not found.");
+        assert_eq!(unconfirmed(address, &Err(missing)), None);
+        assert_eq!(unconfirmed(address, &Ok(())), None);
     }
 
     #[test]
@@ -1893,6 +1922,14 @@ mod tests {
             "Unable to perform workflow execution update due to Workflow Task in failed state.",
         );
         assert_eq!(told, (3, failing.to_owned()));
+        // A failed call that is neither a refusal nor a server's status, as an outcome that does
+        // not decode, is no outcome, its text escaped: rejects such a failure told at status 1,
+        // as a refusal.
+        let unread =
+            "the transfer has no outcome: an outcome of\\nno form; the same command again \
+                      returns its outcome, and record shows the version only where it was taken";
+        let other = WorkflowUpdateError::Other("an outcome of\nno form".into());
+        assert_eq!(failed_transfer(address, other), (3, unread.to_owned()));
     }
 
     /// A describe reply of an update with the server's number `status` and the close time
@@ -1909,10 +1946,12 @@ mod tests {
 
     /// The engine's word of an update by the server's own numbers: 1 running and 8 paused are
     /// open, 2 completed ended by its reply, and 3 failed, 4 canceled, 5 terminated and 7 timed
-    /// out ended by the engine, each with its close time; a reply that tells neither is no word.
+    /// out ended by the engine, each with its close time; a reply that tells neither is no word,
+    /// and so are an engine that gave no answer in the bound and a question that failed, while a
+    /// not-found is an id that the namespace does not hold.
     /// Rejects an ended update read as open, which `record` would end at 0 (the ticket's plausible
-    /// failure), and an update that failed at a stage, which the engine holds as completed, read
-    /// as ended by the engine.
+    /// failure), an update that failed at a stage, which the engine holds as completed, read
+    /// as ended by the engine, and an engine with no answer read as an open update.
     #[test]
     fn the_engines_word_of_an_update_tells_open_ended_by_its_reply_and_ended_by_the_engine() {
         let at = Some(UNIX_EPOCH + Duration::new(1_797_847_200, 123_000_000));
@@ -1948,13 +1987,33 @@ mod tests {
         assert_eq!(engine_ended("terminated", at), line);
         let line = "the engine ended this update with no reply (cancelled)";
         assert_eq!(engine_ended("cancelled", None), line);
+        let bound = Duration::from_secs(15);
+        let silent = UpdateStanding::NoWord("no answer in 15s".to_owned());
+        assert_eq!(word_of(bound, None), silent);
+        let missing = tonic::Status::new(Code::NotFound, "workflow not found for ID: u-1");
+        let absent = word_of(
+            bound,
+            Some(Err(WorkflowInteractionError::NotFound(missing))),
+        );
+        assert_eq!(absent, UpdateStanding::Absent);
+        let busy = tonic::Status::new(Code::Unavailable, "busy\n");
+        let failed = word_of(bound, Some(Err(WorkflowInteractionError::Rpc(busy))));
+        let escaped = |why: &str| why.contains("busy") && !why.contains('\n');
+        assert!(
+            matches!(&failed, UpdateStanding::NoWord(why) if escaped(why)),
+            "{failed:?}"
+        );
+        let open = word_of(bound, Some(Ok(UpdateStanding::Open)));
+        assert_eq!(open, UpdateStanding::Open);
     }
 
     /// `record`'s ends behind a record it wrote, each line written here by hand from the ticket's
     /// table: 0 with no line where the update is open or ended by its reply; 1 where the engine
     /// ended it, with how, when and that nothing the record names open is waited for; 3 where the
-    /// engine gave no word. Rejects an update the engine ended read as `held` at status 0 (the
-    /// ticket's plausible failure) and a missing word told as a settled end.
+    /// engine gave no word, or its question found no update of the id whose record came. Rejects
+    /// an update the engine ended read as `held` at status 0 (the ticket's plausible failure), a
+    /// missing word told as a settled end, and a record that the engine's question found no
+    /// update for ended at 0.
     #[test]
     fn a_written_record_ends_by_the_engines_word_of_its_update() {
         let at = Some(UNIX_EPOCH + Duration::new(1_797_847_200, 123_000_000));
@@ -1984,12 +2043,19 @@ mod tests {
         let silent = UpdateStanding::NoWord("no answer in 15s".to_owned());
         let told = ended_by_engine("u-1", "on standard output", &silent);
         assert_eq!(told, (3, Some(line.to_owned())));
+        let line = "request u-1: the record stands at /requests/record.json, and the engine gave \
+                    no word of whether the update is open or ended (the engine's question found \
+                    no update of this id); the same command again asks both";
+        let told = ended_by_engine("u-1", place, &UpdateStanding::Absent);
+        assert_eq!(told, (3, Some(line.to_owned())));
     }
 
     /// `record`'s ends where no record came: 1 for the update's refusal, escaped, and for an id
-    /// the namespace does not hold; 3 where none came in the bound, with the engine's end where
-    /// it ended the update. Rejects a read of an update the engine ended with no worker told as a
-    /// settled refusal, and a line at status 1 that ends in the engine's words.
+    /// the namespace does not hold, by the query's not-found also where the engine gave no word,
+    /// and by the engine's where no record came; 3 where none came in the bound, with the
+    /// engine's end where it ended the update. Rejects a read of an update the engine ended with
+    /// no worker told as a settled refusal, a line at status 1 that ends in the engine's words,
+    /// and a not-found of the query read as a record that has not come yet.
     #[test]
     fn a_read_with_no_record_ends_at_1_for_a_refusal_and_at_3_where_none_came() {
         let at = Some(UNIX_EPOCH + Duration::new(1_797_847_200, 123_000_000));
@@ -2010,13 +2076,17 @@ mod tests {
                     namespace ns returns the record, of an ended update as well";
         let told = no_record("u-1", "ns", none, &UpdateStanding::Replied);
         assert_eq!(told, (3, Some(line.to_owned())));
-        let missing = tonic::Status::new(Code::NotFound, "workflow not found for ID: u-1");
-        let absent = came(Some(Err(WorkflowQueryError::NotFound(missing)))).unwrap_err();
+        let missing = || tonic::Status::new(Code::NotFound, "workflow not found for ID: u-1");
+        let absent = || came(Some(Err(WorkflowQueryError::NotFound(missing())))).unwrap_err();
         let line = "no record of request u-1: the namespace ns holds no update of this id";
-        let told = no_record("u-1", "ns", absent, &UpdateStanding::Absent);
+        let told = no_record("u-1", "ns", absent(), &UpdateStanding::Absent);
+        assert_eq!(told, (1, Some(line.to_owned())));
+        let none = came(None).unwrap_err();
+        let told = no_record("u-1", "ns", none, &UpdateStanding::Absent);
         assert_eq!(told, (1, Some(line.to_owned())));
         let silent = UpdateStanding::NoWord("no answer in 15s".to_owned());
-        assert_eq!(no_record("u-1", "ns", Unread::Absent, &silent).0, 1);
+        let told = no_record("u-1", "ns", absent(), &silent);
+        assert_eq!(told, (1, Some(line.to_owned())));
         let line = "request u-1: the query found no update of this id, and the engine's question \
                     behind it found one; the same command again reads its record";
         let told = no_record("u-1", "ns", Unread::Absent, &UpdateStanding::Open);
@@ -2097,6 +2167,19 @@ mod tests {
             (
                 UpdateStanding::Absent,
                 "the namespace ns holds no update of this id, and the transfer moved nothing",
+            ),
+            // With no word of the engine, or its word of an open update behind the call's
+            // not-found, the line says none of the three: rejects no word of the engine told as
+            // an update that ended by its reply.
+            (
+                UpdateStanding::NoWord("no answer in 15s".to_owned()),
+                "the namespace ns holds no open update of this id that took the transfer: it \
+                 has not started there, or it has ended",
+            ),
+            (
+                UpdateStanding::Open,
+                "the namespace ns holds no open update of this id that took the transfer: it \
+                 has not started there, or it has ended",
             ),
         ];
         for (standing, line) in told {
