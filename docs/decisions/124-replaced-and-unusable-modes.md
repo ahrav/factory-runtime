@@ -4,7 +4,8 @@
 its own lower version's, `replace` looks the standing entry up with no link
 followed ahead of staging and creates the staging file at the bits that both
 the mode handed and the standing instruction's access bits hold, and the
-laying worker's group, not the standing one's; another
+group that the file system gives it at its creation, a set-group-id
+parent's included, with the standing instruction's group not copied; another
 entry at the name is refused, a lookup error other than `NotFound` is
 reported, and a missing one takes the mode handed. An instruction that
 already holds this version's bytes settles with no staging and keeps its

@@ -25,6 +25,7 @@ pub use instruction::{
 };
 pub use request::{modes, Request, RequestFile};
 pub(crate) use request::{usable, APPLY, INSTALL, MAX_DEADLINE_SECONDS, VERIFY};
+pub use result::staging_name;
 pub(crate) use result::{publish_once, replace};
 pub use result::{Effect, Outcome, Stage, UpdateResult};
 pub use runner::{run, Failure, RunError};
