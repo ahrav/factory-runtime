@@ -260,7 +260,8 @@ fn usage_fault(args: &[&str]) -> String {
 }
 
 /// Registers the workflow and its activities on the task queue, and the allocation on a queue of
-/// its own, each on a worker of the engine's, and runs both until SIGTERM, SIGINT or
+/// its own, each on a worker of the engine's, the first of which holds the allocation's workflow as
+/// well for a run that an earlier build of `main` left there, and runs both until SIGTERM, SIGINT or
 /// SIGHUP reaches that signal's handler, then polls for no new task, though a standing poll
 /// can hand it one, waits for the activities it runs, reports them, which the engine refuses
 /// past an attempt's timeout, and ends at status 0 where that drain completes; it ends above 0 where
