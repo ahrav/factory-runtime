@@ -100,10 +100,9 @@ impl Activities {
     /// Lays the instruction of the holder the record names: the owner, the successor, or another
     /// name a transfer took.
     #[activity]
-    pub fn assign(ctx: ActivityContext, input: Assignment) -> Result<(), ActivityError> {
+    pub fn assign(_ctx: ActivityContext, input: Assignment) -> Result<(), ActivityError> {
         let request = &admit(input.file).map_err(classified)?;
-        let tries = Tries::of(&ctx);
-        tries.carry(&ctx, assigned(request, &input.name, input.version, &tries))
+        assigned(request, &input.name, input.version)
     }
 
     /// Installs the version at the target by the applier's command, on an instruction with no
@@ -142,15 +141,14 @@ impl Activities {
         input: Act,
     ) -> Result<PathBuf, ActivityError> {
         let request = admit(input.file)?;
-        let tries = Tries::of(&ctx);
         let instruction = applier_instruction(&request, input.version);
         let gone = || ctx.is_cancelled();
         let bound = ctx
             .info()
             .deadline
             .map(|until| Bound { until, gone: &gone });
-        let end = heartbeating(&ctx, || {
-            take_path(&request, &tries)?;
+        heartbeating(&ctx, || {
+            take_path(&request)?;
             run_applier(
                 &self.apply,
                 &request,
@@ -159,8 +157,7 @@ impl Activities {
                 ACTIVITY_TIMEOUT,
                 bound,
             )
-        });
-        tries.carry(&ctx, end)
+        })
     }
 
     /// Returns what the verifier's evidence states, which a failure carries as well where the
@@ -203,41 +200,10 @@ impl Activities {
 /// The laying's steps for `name` at `version`: a link at the instructions' directories ends it
 /// at once; then it takes the hold and looks at the result's path by [`take_path`], and lays the
 /// instruction.
-fn assigned(request: &Request, name: &str, version: u64, t: &Tries) -> Result<(), ActivityError> {
+fn assigned(request: &Request, name: &str, version: u64) -> Result<(), ActivityError> {
     holder_directory(&request.instruction(name))?;
-    take_path(request, t)?;
+    take_path(request)?;
     lay_instruction(request, name, version).map_err(classified)
-}
-
-/// What an attempt of a laying or an application knows across the attempts of its activity:
-/// whether an earlier one's own take linked the hold, from its last heartbeat, which the engine
-/// hands the attempt behind a failed one, and whether this one's take linked it, which it records.
-#[derive(Default)]
-struct Tries {
-    linked: bool,
-    kept: std::cell::Cell<bool>,
-}
-
-impl Tries {
-    fn of(ctx: &ActivityContext) -> Tries {
-        let linked = ctx.heartbeat_details().deserialize::<bool>().ok().flatten();
-        Tries {
-            linked: linked.unwrap_or(false),
-            ..Tries::default()
-        }
-    }
-
-    /// Records a hold that this attempt's take linked ahead of its failed `end`.
-    fn carry<T>(
-        &self,
-        ctx: &ActivityContext,
-        end: Result<T, ActivityError>,
-    ) -> Result<T, ActivityError> {
-        if end.is_err() && self.kept.get() {
-            let _ = futures::executor::block_on(ctx.record_heartbeat(true));
-        }
-        end
-    }
 }
 
 /// The reply's steps: it takes the hold by [`hold::take`], as the laying does, since an update
@@ -272,25 +238,22 @@ fn replied(request: &Request, result: &UpdateResult) -> Result<(), ActivityError
 /// linked or equal: another's hold ends the activity at once with the holder named, and an entry
 /// at the path ends it at once as well, since a holder that replied and released has left its
 /// result there. Behind that entry it first syncs the result's directory, so that the entry's
-/// name is durable, then releases only a hold that its own take linked, in this attempt or in an
-/// earlier attempt of its activity ([`Tries`]); a take whose link stands notes it, also where the
-/// sync behind that link failed.
-fn take_path(request: &Request, tries: &Tries) -> Result<(), ActivityError> {
+/// name is durable, then releases the hold where this take linked it or where the entry is this
+/// request's own result, read as [`UpdateResult::read`] reads it, with no memory of an earlier
+/// attempt; an equal hold beside another entry stays for the update's reply, which frees it.
+fn take_path(request: &Request) -> Result<(), ActivityError> {
     holds_directory(request)?;
-    let taken = hold::take_noting(request, &tries.kept);
-    tries.kept.set(tries.kept.get() || tries.linked);
-    taken.map_err(|error| match error {
+    let linked = hold::take(request).map_err(|error| match error {
         FormatError::Stands { .. } => held_by(request),
         error => classified(error),
     })?;
-    let linked = tries.kept.get();
     let path = request.result();
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(classified(FormatError::io(path, error))),
         Ok(_) => {
             sync_directory(path).map_err(classified)?;
-            if linked {
+            if linked || UpdateResult::read(path).is_ok_and(|result| result.id == request.id()) {
                 hold::release(request).map_err(classified)?;
             }
             let ended = format!(
@@ -1689,15 +1652,6 @@ mod tests {
             stayed.map(|result| result.id).ok(),
             Some("update-8".to_owned())
         );
-    }
-
-    /// The laying and the take of an attempt with no earlier attempt behind it.
-    fn assigned(request: &Request, name: &str, version: u64) -> Result<(), ActivityError> {
-        super::assigned(request, name, version, &Tries::default())
-    }
-
-    fn take_path(request: &Request) -> Result<(), ActivityError> {
-        super::take_path(request, &Tries::default())
     }
 
     /// A request of `id` from a file of its own in `dir`, with the text of `dir/request.json`,
