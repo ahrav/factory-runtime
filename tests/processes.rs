@@ -208,6 +208,42 @@ fn an_owner_only_request_leaves_its_text_in_no_file_another_user_reads() {
     );
 }
 
+/// The runner refuses a handed directory mode short of owner `rwx`, 500 here, and a handed file
+/// mode short of owner read, 200 beside a usable 700, ahead of its first directory: each ends
+/// as `RunError::Io` of kind `PermissionDenied` whose text names the stage's directory, the mode
+/// and the owner bits it lacks, written by hand, and the stage's directory does not stand. The
+/// check judges the mode handed, so it holds at the test's own umask (issue #124, decision 8).
+/// Rejects a runner that creates the stage's directory or the attempt's ahead of the check, one
+/// that checks the directory mode alone, and an error of another kind.
+#[test]
+fn the_runner_refuses_a_mode_short_of_an_owner_bit_ahead_of_its_first_directory() {
+    let dir = TempDir::new();
+    let stage = dir.path().join("runs").join("apply");
+    for (modes, mode, lacks) in [
+        ((0o600, 0o500), "0500", "0200"),
+        ((0o200, 0o700), "0200", "0400"),
+    ] {
+        let ran = update::run(&["true"], "# Stage\n", &stage, LIMIT, modes);
+        let Err(RunError::Io(refused)) = ran else {
+            panic!("{modes:?}: expected a refusal, found {ran:?}");
+        };
+        assert_eq!(
+            refused.kind(),
+            std::io::ErrorKind::PermissionDenied,
+            "{modes:?}"
+        );
+        let text = format!(
+            "{}: refused ahead of its creation: the mode {mode} lacks the owner bits {lacks} under ",
+            stage.display()
+        );
+        assert!(refused.to_string().starts_with(&text), "{refused}");
+        assert!(
+            !dir.path().join("runs").exists(),
+            "{modes:?}: a directory was made"
+        );
+    }
+}
+
 #[test]
 fn the_instructions_give_the_request_the_target_and_the_change() {
     let (dir, request) = shipped_request();
@@ -251,6 +287,8 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
         "passes with `present`",
         "fails with `absent`",
         "a complete read of the target finds no line",
+        "a read that would show a change which an applier of this request handed to the target",
+        "a side of the target that can lag behind an applier's write",
         "for every other reading state no finding",
         "no later line takes its place",
         "behind `> `",
@@ -269,12 +307,14 @@ fn the_assignment_gives_the_request_the_change_the_version_and_the_answer_in_its
             .filter(|line| line.starts_with("- "))
             .collect();
         let authority = format!("- authority: {version}");
+        let result = format!("- result: {}", request.result().display());
         assert_eq!(
             items,
             [
                 "- request: dashboard-update-1",
                 "- change: Show the count of builds that passed this week",
                 &authority,
+                &result,
             ]
         );
         let answer = format!(
@@ -1502,21 +1542,27 @@ fn a_failure_carries_20_long_lines_whole() {
     assert_eq!(lines.last(), Some(&format!("line 40 {zeros}").as_str()));
 }
 
+/// A command that cannot start ends with its reason: one with no word reaches no start and lays
+/// nothing, and a program that does not stand leaves in the attempt's output log one line with
+/// the program and the cause, and no argument. A directory that cannot be made is a system error
+/// ahead of the start. Rejects a run that cannot start read as a refused write, which the
+/// application tries again, and a log that holds no reason (issue 58's line on a command that did
+/// not start).
 #[test]
-fn a_run_that_cannot_start_is_an_io_error() {
+fn a_run_that_cannot_start_keeps_its_reason_in_its_log() {
     let dir = TempDir::new();
     let empty: [&str; 0] = [];
     assert!(matches!(
         run(&empty, "# Nothing\n", dir.path()),
-        Err(RunError::Io(_))
+        Err(RunError::Unstartable(_))
     ));
     // A command with no word reaches no start, and leaves no attempt.
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     let missing = dir.path().join("no-such-program");
     let command = [missing.as_os_str(), OsStr::new("--an-argument")];
     match run(&command, "# Nothing\n", &dir.path().join("stage")) {
-        Err(RunError::Io(error)) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
-        other => panic!("expected an I/O error, found {other:?}"),
+        Err(RunError::Unstartable(error)) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
+        other => panic!("expected a run that cannot start, found {other:?}"),
     }
     // No process wrote the attempt's output, so the runner wrote there the program and the
     // cause, and no argument. Rejects a runner that leaves the output empty.
@@ -1530,6 +1576,81 @@ fn a_run_that_cannot_start_is_an_io_error() {
         run(&["true"], "# Nothing\n", Path::new("")),
         Err(RunError::Io(_))
     ));
+}
+
+/// The bytes of an entry that a party other than the runner lays in an attempt's directory.
+const LAID: &str = "laid by another party\n";
+
+/// One run of a program that does not stand in a fresh directory, with a thread that lays an
+/// entry holding [`LAID`] at `name` of the run's attempt directory as soon as that directory
+/// stands. The directory and the run's end where the entry came ahead of the runner's creation
+/// of `name`; none where the runner's came first.
+fn laid_ahead(name: &str) -> Option<(TempDir, Result<PathBuf, RunError>)> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = TempDir::new();
+    let entry = dir.path().join("attempt-1").join(name);
+    let missing = dir.path().join("no-such-program");
+    let ended = AtomicBool::new(false);
+    let (ran, laid) = std::thread::scope(|scope| {
+        let layer = scope.spawn(|| loop {
+            let opened = fs::File::options()
+                .write(true)
+                .create_new(true)
+                .open(&entry);
+            match opened {
+                Ok(mut file) => break file.write_all(LAID.as_bytes()).is_ok(),
+                // The attempt's directory does not stand yet.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    if ended.load(Ordering::Acquire) {
+                        break false;
+                    }
+                }
+                // The runner's own entry stands there.
+                Err(_) => break false,
+            }
+        });
+        let ran = run(&[missing.as_os_str()], "# Nothing\n", dir.path());
+        ended.store(true, Ordering::Release);
+        (ran, layer.join().expect("the layer does not panic"))
+    });
+    laid.then_some((dir, ran))
+}
+
+/// An entry that the runner did not make, laid at `output.log` or at `instruction.md` of an
+/// attempt's directory between the runner's making of that directory and its own creation of
+/// that name, stands behind the refused run with its bytes, and the directory with it: the
+/// runner removes the names it made alone. A trial in which the runner's creation came first
+/// is made again in a fresh directory. Rejects a runner that removes both names and the
+/// directory behind each refused creation, as `unmake` did ahead of this case.
+#[test]
+fn an_entry_the_runner_did_not_make_stands_behind_its_refused_making() {
+    for name in ["output.log", "instruction.md"] {
+        let (dir, ran) = (0..2000).find_map(|_| laid_ahead(name)).unwrap_or_else(|| {
+            panic!("no entry at {name} came ahead of the runner's in 2000 runs")
+        });
+        match ran {
+            Err(RunError::Io(error)) => {
+                assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists, "{name}");
+            }
+            other => panic!("{name}: expected a refused making, found {other:?}"),
+        }
+        let attempt = dir.path().join("attempt-1");
+        let left: Vec<_> = fs::read_dir(&attempt)
+            .unwrap_or_else(|error| panic!("{name}: the attempt's directory: {error}"))
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            left,
+            [name],
+            "{name}: what stands in the attempt's directory"
+        );
+        assert_eq!(
+            fs::read_to_string(attempt.join(name)).unwrap(),
+            LAID,
+            "{name}"
+        );
+    }
 }
 
 /// A dashboard that is a symbolic link to a regular file, the file behind it holding `DASHBOARD`.
@@ -1559,6 +1680,31 @@ fn verify_fails_over_a_dashboard_that_is_a_symbolic_link() {
     assert_eq!(verified.status.code(), Some(1));
     let evidence = fs::read_to_string(&verified.evidence).unwrap();
     assert!(evidence.contains("is a symbolic link"), "{evidence}");
+}
+
+/// A dashboard that stands and cannot be read: the verifier writes its evidence, which states no
+/// finding, and ends at status 1; ahead of ticket 71 it ended with no evidence. Passed over where
+/// the mode binds nothing, as for root.
+#[test]
+fn verify_fails_with_evidence_over_a_dashboard_it_cannot_read() {
+    let (dir, request) = shipped_request();
+    let target = dir.path().join("dashboard/dashboard.md");
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&target).is_ok() {
+        eprintln!("the dashboard reads under mode 000 here: case passed over");
+        return;
+    }
+    let verified = failure(verify(&dir, &request));
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(verified.status.code(), Some(1));
+    assert!(
+        verified.evidence_written,
+        "no evidence: {}",
+        verified.output
+    );
+    let evidence = fs::read_to_string(&verified.evidence).unwrap();
+    assert!(evidence.contains("cannot be read"), "{evidence}");
+    assert_eq!(dashboard(&dir), DASHBOARD);
 }
 
 /// The file in which the example's applier keeps the version it admitted for request `id`,
@@ -1881,7 +2027,9 @@ fn an_applier_behind_the_kill_of_the_locks_holder_makes_its_change() {
         .arg("-KILL")
         .args(ids.split_whitespace())
         .status();
-    assert!(killed.expect("run kill").success());
+    // The runner kills the group at the leader's end, so the second id can be gone ahead of kill's
+    // signal to it, which ends kill above 0; the holder's own end below says that it was killed.
+    killed.expect("run kill");
     let killed = failure(held.join().expect("the killed run returns"));
     assert_eq!(killed.status.code(), None, "the holder ended by its signal");
 

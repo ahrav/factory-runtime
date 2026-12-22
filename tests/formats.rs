@@ -10,6 +10,7 @@ use factory_runtime::update::{
 };
 use std::fs;
 use std::io::ErrorKind;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 const REQUEST: &str = r#"{
@@ -102,8 +103,18 @@ fn a_request_in_a_directory_whose_path_breaks_a_line_is_refused() {
             r#""board""#,
             &format!("{:?}", elsewhere.to_str().unwrap()),
         );
-        fs::write(inner.join("absolute.json"), absolute).expect("write the request");
-        let request = Request::read(&inner.join("absolute.json")).expect(name);
+        fs::write(inner.join("absolute.json"), &absolute).expect("write the request");
+        let error = Request::read(&inner.join("absolute.json")).expect_err(name);
+        assert_refused(error, "result", name);
+        // With an absolute result as well, the directory stays out of the instructions.
+        let out = dir.path().join("result.json");
+        let both = edited(
+            &absolute,
+            r#""out/result.json""#,
+            &format!("{:?}", out.to_str().unwrap()),
+        );
+        fs::write(inner.join("both.json"), both).expect("write the request");
+        let request = Request::read(&inner.join("both.json")).expect(name);
         assert_eq!(request.target(), elsewhere);
     }
 }
@@ -616,7 +627,8 @@ fn text_behind_the_object_is_refused_as_json() {
 /// through `Request::read`, by the field's name: the owner and the successor as ids, the id, the
 /// owner, the successor and the result's file name at most 200 bytes, the bound of a transfer's
 /// name (panel finding C22), and `deadline_seconds` at most 100 years. The value at each bound
-/// reads. Rejects a door removed with a refusal lost.
+/// reads. Rejects a door removed with a refusal lost, and an owner or a successor of any length,
+/// which names a directory the file system refuses (issue 36's row C37).
 #[test]
 fn the_second_doors_refusals_stand_in_the_reader() {
     let dir = TempDir::new();
@@ -661,7 +673,7 @@ fn the_second_doors_refusals_stand_in_the_reader() {
     read(&edited(REQUEST, r#""deadline_seconds": 30"#, largest)).expect("100 years");
 }
 
-/// `Request::check_paths` holds a read request's paths to the runtime's two directories beside
+/// `Request::check_paths` holds a read request's paths to the runtime's three directories beside
 /// the result, a rule outside the reader.
 #[test]
 fn a_request_that_meets_the_runtimes_directories_is_refused_by_check_paths() {
@@ -671,8 +683,15 @@ fn a_request_that_meets_the_runtimes_directories_is_refused_by_check_paths() {
     let cases = [
         (r#""out/result.json""#, r#""out/runs""#, "result"),
         (r#""out/result.json""#, r#""out/assignments""#, "result"),
+        (r#""out/result.json""#, r#""out/holds""#, "result"),
+        (
+            r#""out/result.json""#,
+            r#""out/holds/result.json""#,
+            "result",
+        ),
         (r#""board""#, r#""out/assignments/mira""#, "target"),
         (r#""board""#, r#""out/runs/update-7/apply""#, "target"),
+        (r#""board""#, r#""out/holds/board""#, "target"),
     ];
     for (from, to, field) in cases {
         let error = read(&edited(REQUEST, from, to))
@@ -720,9 +739,15 @@ fn the_runtimes_directories_are_compared_as_the_paths_resolve() {
 
 /// The file system reads `sub/..` as nothing while `sub` does not stand, and the runtime's later
 /// writes make `sub`: so a `result` spelled through `sub/..` would name one file at the check and
-/// another at the writes. It is refused by its field. A `..` that follows directories that stand
+/// another at the writes. It is refused by its field, with the system's reason (round 1's C19).
+/// A `..` that follows directories that stand
 /// passes. Only the last `..` decides: with `out` standing and `sub` missing, a path whose first
-/// `..` follows `out` or the request's directory, and whose last follows `sub`, is refused.
+/// `..` follows `out` or the request's directory, and whose last follows `sub`, is refused. A
+/// stat that fails for another cause than a missing directory decides nothing: with `out` closed
+/// to a search, the check of `out/sub/..` ends with a system error that names that path, which
+/// an activity tries again, and with no refusal. Rejects a failed stat read as a refusal, which
+/// ends an update for good over a directory that is closed for a while. That part is passed
+/// over where the mode binds nothing, as for root.
 #[test]
 fn a_result_through_a_directory_that_does_not_stand_is_refused() {
     let dir = TempDir::new();
@@ -734,12 +759,17 @@ fn a_result_through_a_directory_that_does_not_stand_is_refused() {
             &format!("\"{result}\""),
         ))
     };
+    let long = format!("{}/../result.json", "a".repeat(256));
+    let longest = format!("{}/../result.json", "a".repeat(4096));
     for result in [
         "sub/../result.json",
         "sub/../out/result.json",
         "out/sub/../../result.json",
+        &long,
+        &longest,
     ] {
         let refused = spelled(result).check_paths().expect_err(result);
+        assert!(refused.to_string().contains("(os error "), "{refused}");
         assert_refused(refused, "result", result);
     }
     fs::create_dir(dir.path().join("out")).expect("lay out");
@@ -761,6 +791,23 @@ fn a_result_through_a_directory_that_does_not_stand_is_refused() {
         let refused = request.check_paths().expect_err(result);
         assert_refused(refused, "result", result);
     }
+    let closed = dir.path().join("out");
+    let through = closed.join("sub/..");
+    let request = spelled("out/sub/../result.json");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).expect("close out");
+    let unseen = fs::metadata(&through).is_err_and(|e| e.kind() == ErrorKind::PermissionDenied);
+    let checked = request.check_paths();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).expect("open out");
+    if !unseen {
+        eprintln!("out takes a search under mode 000 here: that part passed over");
+        return;
+    }
+    let error = checked.expect_err("a stat that fails");
+    assert!(
+        matches!(&error, FormatError::Io { path, source }
+            if *path == through && source.kind() == ErrorKind::PermissionDenied),
+        "{error:?}"
+    );
 }
 
 /// `Request::is_result` tells the result's entry, `out/result.json` beside the request, in each
@@ -876,6 +923,75 @@ fn from_a_removed_working_directory_the_results_entry_is_told() {
         .output()
         .expect("run this test again as a child");
     assert_eq!(child.status.code(), Some(3), "{child:?}");
+}
+
+/// Tells this test binary, run again as a child, the request whose trees it asks of from a
+/// working directory it removed.
+const REMOVED_IN_TREES: &str = "FACTORY_RUNTIME_TEST_REMOVED_IN_TREES";
+
+/// A child enters `out/assignments/ada/sub`, removes it, and asks `Request::in_trees` of
+/// `../update-7.md`, which names the standing instruction `out/assignments/ada/update-7.md`: the
+/// directory has no absolute path there, and the answer is an error. Rejects a refusal that takes
+/// that failure for a path outside the trees, `Ok(false)` (the later round's finding A).
+#[test]
+fn from_a_removed_working_directory_in_a_tree_the_output_is_not_told_outside() {
+    if let Some(request) = std::env::var_os(REMOVED_IN_TREES) {
+        let request = Request::read(Path::new(&request)).expect("it reads");
+        let sub = request.assignments().join("ada/sub");
+        std::env::set_current_dir(&sub).expect("enter assignments/ada/sub");
+        fs::remove_dir(&sub).expect("remove assignments/ada/sub");
+        let code = match request.in_trees(Path::new("../update-7.md")) {
+            Err(_) => 3,
+            Ok(false) => 4,
+            Ok(true) => 5,
+        };
+        std::process::exit(code);
+    }
+    let dir = TempDir::new();
+    fs::create_dir_all(dir.path().join("out/assignments/ada/sub")).expect("lay the directory");
+    dir.write("out/assignments/ada/update-7.md", "# Standing\n");
+    let child = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        .args([
+            "--exact",
+            "from_a_removed_working_directory_in_a_tree_the_output_is_not_told_outside",
+        ])
+        .env(REMOVED_IN_TREES, dir.write("request.json", REQUEST))
+        .output()
+        .expect("run this test again as a child");
+    assert_eq!(child.status.code(), Some(3), "{child:?}");
+}
+
+/// With the result's directory standing and `runs` absent, a link `ahead` to `out/runs/update-7`
+/// and an output through it: while the link does not resolve, `Request::in_trees` answers an
+/// error, and once the directory stands, `Ok(true)`. Rejects a refusal that compares the link's
+/// own name, which lies outside the trees, and takes it for outside (the later round's finding B).
+#[test]
+fn an_output_through_a_link_into_runs_that_does_not_resolve_yet_is_not_told_outside() {
+    let dir = TempDir::new();
+    fs::create_dir(dir.path().join("out")).expect("lay out");
+    let request = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
+    std::os::unix::fs::symlink("out/runs/update-7", dir.path().join("ahead")).expect("link");
+    let out = dir.path().join("ahead/record.json");
+    let told = request.in_trees(&out);
+    assert!(told.is_err(), "while the link does not resolve: {told:?}");
+    fs::create_dir_all(request.runs()).expect("lay runs/update-7");
+    assert!(request.in_trees(&out).unwrap(), "once the directory stands");
+}
+
+/// `out/runs-notes`, a standing directory beside the result whose name begins as `runs` does,
+/// holds no tree: an output there is told outside, `Ok(false)`, and the same file name under
+/// `out/runs`, which does not stand, inside, as is one under `out/holds`, which does not stand
+/// either. Rejects a comparison of the paths as text, by which `out/runs-notes/record.json`
+/// begins with `out/runs` (the later round's C12), and one that leaves `holds` out of the trees.
+#[test]
+fn an_output_in_a_directory_named_as_a_tree_begins_is_outside_and_in_the_tree_inside() {
+    let dir = TempDir::new();
+    fs::create_dir_all(dir.path().join("out/runs-notes")).expect("lay out/runs-notes");
+    let request = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
+    let told = |out: &str| request.in_trees(&dir.path().join(out)).expect(out);
+    assert!(!told("out/runs-notes/record.json"), "runs-notes is a tree");
+    assert!(told("out/runs/record.json"), "runs is no tree");
+    assert!(told("out/holds/record.json"), "holds is no tree");
 }
 
 /// `Request::one_name` with the directory's rule given as a value: `Record.json` is the result
@@ -2030,8 +2146,9 @@ fn a_holders_file_with_two_addresses_reads_to_each_holding() {
 
 /// Group 2: a holders file is read by the request's rules, each refusal by the field's name, an
 /// entry's field by its place: another version, an unknown field, an address that stands
-/// twice, a name that is no id and a successor equal to its owner among them. Rejects a file
-/// read by looser rules than a request.
+/// twice, a name that is no id, an owner or a successor of over 200 bytes and a successor
+/// equal to its owner among them; a name of 200 bytes reads. Rejects a file read by looser
+/// rules than a request, and a holder's name of any length (issue 49's review, at high).
 #[test]
 fn a_holders_file_outside_the_rules_is_refused_by_the_field_name() {
     let cases = [
@@ -2141,12 +2258,26 @@ fn a_holders_file_outside_the_rules_is_refused_by_the_field_name() {
             edited(HOLDERS, r#""successor": "sol""#, r#""successor": "noor""#),
             "holders[0].successor",
         ),
+        (
+            "an owner of 201 bytes",
+            edited(HOLDERS, r#""noor""#, &format!("\"{}\"", "u".repeat(201))),
+            "holders[0].owner",
+        ),
+        (
+            "a successor of 201 bytes",
+            edited(HOLDERS, r#""sol""#, &format!("\"{}\"", "u".repeat(201))),
+            "holders[0].successor",
+        ),
     ];
     let dir = TempDir::new();
     for (case, text, field) in cases {
         let error = Holders::read(&dir.write("holders.json", &text)).expect_err(case);
         assert_refused(error, field, case);
     }
+    // The bound: a name of 200 bytes reads, as the request's reader has it.
+    let names = edited(HOLDERS, r#""noor""#, &format!("\"{}\"", "u".repeat(200)));
+    let names = edited(&names, r#""sol""#, &format!("\"{}\"", "v".repeat(200)));
+    Holders::read(&dir.write("holders.json", &names)).expect("names of 200 bytes");
 }
 
 /// A key of a limits' file with its limits.
