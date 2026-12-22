@@ -283,7 +283,8 @@ tag and no release.
               test -f "$p" && test ! -h "$p" || echo "$p"; done | awk '{ print } END { exit NR > 0 }' &&
           jq -s -e --arg s "${s%% *}" 'length == 1 and (.[0] | keys == ["build", "conformance_tests", "contract", "contract_version", "fixtures", "reference_client"] and .build == {path: "Cargo.lock", sha256: $s} and (.contract_version | type) == "string")' "$m" &&
           for r in "$(jq -r .fixtures "$m")"/request/accepted/*; do
-              jq -s -e --arg v "$(jq -r .contract_version "$m")" 'length == 1 and (.[0].version | tojson) == $v' "$r" >/dev/null || echo "$r"; done | awk '{ print } END { exit NR > 0 }'
+              test -f "$r" && test ! -h "$r" &&
+                  jq -s -e --slurpfile m "$m" 'length == 1 and (.[0] | type == "object" and has("version") and (.version | tojson) == $m[0].contract_version)' "$r" >/dev/null || echo "$r"; done | awk '{ print } END { exit NR > 0 }'
 
   They leave to the test the rule of the four paths (relative, of plain parts, inside the tree,
   each a regular file or a directory that holds one), a hidden entry of `request/accepted`, which
