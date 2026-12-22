@@ -729,6 +729,25 @@ fn an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due
     printed(&next(dir.path(), &at("2026-01-01T00:00:20.000Z")), install);
 }
 
+/// `next` whose lines cannot be written, its output on `/dev/full`, ends at status 1 with one line
+/// on the error stream (the panel round's C13). Rejects a print that panics at status 101.
+#[test]
+fn lines_that_cannot_be_written_end_next_at_status_1() {
+    let dir = checkpoint(&awaiting(), &[ADA_MD]);
+    let full = fs::OpenOptions::new().write(true).open("/dev/full");
+    let output = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+        .args(["next", "--from"])
+        .arg(dir.path())
+        .args(["--at", "2026-01-01T00:00:19.999Z"])
+        .stdout(full.expect("open /dev/full"))
+        .output()
+        .expect("run the binary");
+    assert_eq!(output.status.code(), Some(1));
+    let line =
+        "factory-runtime: the lines could not be written: No space left on device (os error 28)\n";
+    assert_eq!(String::from_utf8_lossy(&output.stderr), line);
+}
+
 /// `next` starts no runtime (round 1's C39): with the runtime's worker threads set to 0, which
 /// stops a runtime at its start, the usage error of `next` ends at status 2 with the usage, and the
 /// awaited answer prints. Rejects a `next` dispatched on the runtime.

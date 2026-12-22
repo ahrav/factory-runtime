@@ -338,7 +338,8 @@ acknowledgement that failed; the operator reads the result's path
 (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`).
 
 `next` ends at status 0 where it printed, at status 1 with one line on the error stream and
-nothing on the output where it refuses, and at status 2 with the usage
+nothing on the output where it refuses, at status 1 with one line where its lines cannot be
+written (`lines_that_cannot_be_written_end_next_at_status_1`), and at status 2 with the usage
 (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`,
 `a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). It calls no
 connection and changes no file

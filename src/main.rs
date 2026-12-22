@@ -783,7 +783,10 @@ fn next(dir: &Path, at: Option<&str>) -> Result<ExitCode, String> {
         })
     };
     let at = at.map(parsed).transpose()?;
-    print!("{}", checkpoint::next(dir, at, SystemTime::now)?);
+    let lines = checkpoint::next(dir, at, SystemTime::now)?;
+    let mut out = io::stdout().lock();
+    let written = out.write_all(lines.as_bytes()).and_then(|()| out.flush());
+    written.map_err(|e| format!("the lines could not be written: {e}"))?;
     Ok(ExitCode::SUCCESS)
 }
 
