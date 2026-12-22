@@ -64,11 +64,21 @@ fn ends(event: &HistoryEvent, scheduled: i64) -> bool {
     }
 }
 
-/// The ids of the events that schedule an application.
-fn applications(events: &[HistoryEvent]) -> Vec<i64> {
+/// The events that schedule an application: the id of each, and the most attempts that the
+/// engine may make of it by the retry policy of its schedule, 0 where that sets no bound.
+fn applications(events: &[HistoryEvent]) -> Vec<(i64, i32)> {
     let apply = ActivityDefinition::name(&Activities::apply);
+    let most = |event: &HistoryEvent| match &event.attributes {
+        Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled)) => {
+            let policy = scheduled.retry_policy.as_ref();
+            policy.map_or(0, |policy| policy.maximum_attempts)
+        }
+        _ => 0,
+    };
     let scheduled = events.iter().filter(|event| schedules(event, apply));
-    scheduled.map(|event| event.event_id).collect()
+    scheduled
+        .map(|event| (event.event_id, most(event)))
+        .collect()
 }
 
 /// Awaits `call`, a call of the replay module's helpers to the server, which sets no deadline of
@@ -124,7 +134,7 @@ async fn run(id: &str, first: &Path, second: &Path) {
     let events = bounded(id, 3, until, checked(&case, id)).await;
     let stopped = events.len();
     let applied = applications(&events);
-    let ended = |at: &i64| events.iter().any(|event| ends(event, *at));
+    let ended = |(at, _): &(i64, i32)| events.iter().any(|event| ends(event, *at));
     assert!(
         applied.len() == 1 && !applied.iter().any(ended),
         "{id}, step 3: the applications {applied:?} of the history, one with no end; the rows:\n{:#?}",
@@ -212,16 +222,20 @@ async fn run(id: &str, first: &Path, second: &Path) {
     assert_eq!(case.dashboard(), once, "{id}, step 8: the target");
     assert_eq!(stored(), "2\n", "{id}, step 8: the stored version");
 
-    // 9. The line once, the result in the owner's name, one attempt of the application.
+    // 9. The line once, the result in the owner's name, one application, which the engine may
+    // attempt once.
     assert_eq!(case.dashboard(), once, "{id}, step 9: the target");
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Completed, "{id}, step 9");
     assert_eq!(result.answered_by.as_deref(), Some("ada"), "{id}, step 9");
-    let applied = applications(&events);
+    let most: Vec<i32> = (applications(&events).iter())
+        .map(|(_, most)| *most)
+        .collect();
     assert_eq!(
-        applied.len(),
-        1,
-        "{id}, step 9: the applications; the rows:\n{rows:#?}"
+        most,
+        [1],
+        "{id}, step 9: the attempts that the engine may make of each application; the \
+         rows:\n{rows:#?}"
     );
 
     // 10. The closed record.
@@ -234,15 +248,19 @@ async fn run(id: &str, first: &Path, second: &Path) {
     );
     let counted = [("ada".to_owned(), "counted".to_owned())];
     assert_eq!(answers(&out), counted, "{id}, step 10: {out}");
-    let keys = ["kind", "version", "outcome", "found"];
+    assert_eq!(
+        out["answers"][0]["version"], 1,
+        "{id}, step 10: the version of the answer: {out}"
+    );
+    let keys = ["kind", "version", "holder", "outcome", "found"];
     let entries = out["actions"].as_array().expect("the actions");
     let actions: Vec<Value> = (entries.iter())
         .map(|action| keys.map(|key| action[key].clone()).to_vec().into())
         .collect();
     let due = serde_json::json!([
-        ["apply", 1, "unknown", "present"],
-        ["install", 2, "completed", null],
-        ["verify", 2, "completed", "present"],
+        ["apply", 1, "ada", "unknown", "present"],
+        ["install", 2, "lin", "completed", null],
+        ["verify", 2, "lin", "completed", "present"],
     ]);
     assert_eq!(Value::from(actions), due, "{id}, step 10: {out}");
 
@@ -281,7 +299,11 @@ async fn run(id: &str, first: &Path, second: &Path) {
 /// version, and each workflow task completed by the worker of its side of the stop, with 0 failed
 /// and 0 timed-out tasks. Rejects an applier that stores no admitted version (step 7), one whose
 /// comparison with the stored version is never true (step 8), and a record that opens no read
-/// where one is due (step 6, where the second worker is the head's).
+/// where one is due (step 6, where the second worker is the head's); a workflow that lets the
+/// engine attempt the application again, which the run's history holds as one schedule all the
+/// same (step 9); an `answer` that sends no version, which the record counts for the first
+/// holder as it counts one under version 1, and a record that takes the raised version and
+/// leaves its install with the former holder (step 10).
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_update_moves_between_the_two_builds_each_way_and_applies_once() {

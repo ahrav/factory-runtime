@@ -360,10 +360,11 @@ and 30 for the request, which bound each wait. Each step's message names its num
    applier: status 3, an evidence that states version 1 and the stored 2, and the target and its
    stored version unchanged.
 9. The line stands once, the result is `completed` in the owner's name, and the history holds
-   one application.
+   one application, scheduled for one attempt of the engine's.
 10. The closed record holds version 1 with the owner and version 2 with the successor,
-    installed; one answer, `counted`; and the application under 1 `unknown`, the install and
-    the read under 2 `completed`, the read finding the change `present`.
+    installed; one answer, under version 1, `counted`; and the application under 1 with the
+    owner `unknown`, the install and the read under 2 with the successor `completed`, the read
+    finding the change `present`.
 11. The first workflow task behind the stop went to the workflow's own queue, and each workflow
     task was completed by the worker of its side of the stop, read from the process id by which
     the history names the worker that completed it.
@@ -404,6 +405,12 @@ the install and `request` ends at no status 0 inside the request's deadline.
 - A crash of the server or of the database, a second engine, and more than one host.
 - Writers at the target that overlap: the case's append runs outside the example applier's
   lock, and the late application runs once, behind the update's end.
+- An action under the version that the target stores already: the case runs none, so an
+  applier that refuses the standing version as well passes it; the applier's plain tests
+  (`tests/processes.rs`) hold that admission.
+- Equal lists of the two runs' histories: the case compares none, so a pair whose commands
+  differ in their order alone, which the engine refuses in no task, passes it; the replay's case
+  above compares the lists.
 
 ## The two transitions
 
