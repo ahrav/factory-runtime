@@ -468,7 +468,9 @@ enum Standing {
     Nothing,
 }
 
-/// What stands at the result's path of `request`, read as `request` reads a result.
+/// What stands at the result's path of `request`, read as `request` reads a result, and through
+/// the bound of [`RESULT_BYTES`]: of a regular file past it the read stops one byte behind the
+/// bound, and the file reads as no result.
 fn standing_of(request: &Request) -> Standing {
     let path = request.result();
     match path.symlink_metadata() {
@@ -477,10 +479,22 @@ fn standing_of(request: &Request) -> Standing {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Standing::Nothing,
         Err(e) => return Standing::Entry(format!("cannot be read: {e}")),
     }
-    match UpdateResult::read(path) {
+    let mut bytes = Vec::new();
+    let read = File::open(path).and_then(|file| {
+        io::Read::read_to_end(&mut io::Read::take(file, RESULT_BYTES + 1), &mut bytes)
+    });
+    match read {
+        Ok(_) if bytes.len() as u64 > RESULT_BYTES => {
+            return Standing::Entry(format!(
+                "reads as no result: it holds more than {RESULT_BYTES} bytes"
+            ));
+        }
+        Ok(_) => {}
+        Err(e) => return Standing::Entry(format!("cannot be read: {e}")),
+    }
+    match UpdateResult::parse(&bytes) {
         Ok(result) if result.id == request.id() => Standing::Own(result),
         Ok(result) => Standing::Other(result.id),
-        Err(FormatError::Io { source, .. }) => Standing::Entry(format!("cannot be read: {source}")),
         Err(_) => Standing::Entry("reads as no result".to_owned()),
     }
 }

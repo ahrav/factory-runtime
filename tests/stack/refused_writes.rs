@@ -689,3 +689,53 @@ async fn request_ends_at_status_3_over_an_update_that_is_open_and_names_its_resu
         "an instruction was laid"
     );
 }
+
+/// A result of the request's own id, padded with spaces past the 64 KiB that `request` reads of
+/// an entry at the result's path (`RESULT_BYTES` in `src/main.rs`, whose plain case is
+/// `request_tells_how_the_update_of_its_id_ended_where_its_result_stands` in
+/// `tests/command.rs`): behind an update that completed, a later `request` of the file gets the
+/// plain refusal of the files, and its look at the update that the server holds reads the entry
+/// through the same bound, so it adds that the update ended with no result of its own and why.
+/// Rejects a look that reads the entry whole, which reads the padded file as the update's own
+/// result and adds nothing to the refusal.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_later_request_reads_a_result_past_its_bound_as_no_result() {
+    let id = "past-the-bound";
+    let case = counting(id, 20, 60).await;
+    lay_logs(&case, "request-later");
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = request.wait(until).await;
+    assert!(status.success(), "request ended with {status}");
+    let path = case.path("result.json");
+    let written = fs::read_to_string(&path).expect("read the result");
+    // Trailing spaces keep the JSON valid and bring the file to one byte past 64 KiB.
+    let past = format!("{written}{}", " ".repeat(64 * 1024 + 1 - written.len()));
+    fs::write(&path, &past).expect("pad the result");
+    let file = case.path("request.json");
+    let file = file.to_str().expect("a UTF-8 path");
+    let later = case
+        .start("request-later", &["request", file])
+        .wait(until)
+        .await;
+
+    let told = told_by(&case, "request-later");
+    assert_eq!(later.code(), Some(3), "the later request said {told:?}");
+    let refused = format!(
+        "{}: a file stands at the result's path, and the runtime replaces no result",
+        path.display()
+    );
+    assert!(told.contains(&refused), "{told}");
+    let added = format!(
+        "; the update of this id ended with no result of its own: the entry at {} reads as no \
+         result: it holds more than 65536 bytes",
+        path.display()
+    );
+    assert!(told.contains(&added), "{told}");
+    assert_eq!(fs::read_to_string(&path).expect("read the entry"), past);
+}
