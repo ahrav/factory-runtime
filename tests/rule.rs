@@ -18,6 +18,11 @@
 //! reads `moving`, the room of a leaving lead counted in the fit, an ask while a lead that only a
 //! move names has room, and a lowering that counts toward the bound a lead of the factory's that
 //! holds no duty a move leaves with it.
+//!
+//! The worlds of issue #138 state which lead spare that has lasted names. They reject the last
+//! asked lead named while an empty one asked earlier could go, a duty moved or sent to the lead that
+//! goes, a marked lead taken for spare's own, and an earlier lead drained where the last asked one
+//! is marked.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1101,19 +1106,129 @@ fn the_largest_limits_a_file_takes_count_rooms_and_credits_without_overflow() {
     let duties = vec![duty("d1", 1, "ada", 1), duty("d2", 2, "noor", 2)];
     let world = World::new(Some(limit(u64::MAX, u64::MAX, 0)), leads, duties);
     // The room ahead of noor, ada's and nia's, passes what a count holds and still fits noor's
-    // one duty: spare holds and lasts, noor is leaving, and d2 goes to ada. The credit of two
-    // asked leads that have not answered passes it too, and no lead is asked for.
+    // one duty: spare holds and lasts. The gate lets leads 1, 2 and 3 go, and nia, the last asked
+    // of them, retires, while d2 stays at noor. The credit of two asked leads that have not
+    // answered passes what a count holds too, and no lead is asked for.
     let expected = Ruling {
-        transfers: vec![moving("d2", "noor", "ada", 2)],
+        transfers: vec![],
         ask: 0,
-        retirements: vec![],
+        retirements: vec![3],
         spare: true,
-        leaving: vec![4],
+        leaving: vec![3],
         waiting: Some(0),
         bound: Some(u64::MAX),
         marked: vec![],
     };
     assert_eq!(world.rule(), expected);
+}
+
+#[test]
+fn spare_retires_the_last_asked_lead_the_gate_lets_go_and_moves_no_duty() {
+    let leads = vec![
+        named("ada", 1),
+        asked(1, Some("nia")),
+        asked(2, Some("noor")),
+        asked(3, Some("pim")),
+    ];
+    let duties = vec![duty("d1", 1, "ada", 1), answered(duty("d2", 2, "pim", 2))];
+    let world = World::new(Some(limit(4, 2, 0)), leads, duties);
+    // pim's one duty fits the room ahead: spare holds and, at a span of 0, has lasted. A duty names
+    // pim, and nothing names nia or noor: noor, the last asked of the two, retires.
+    let expected = Ruling {
+        transfers: vec![],
+        ask: 0,
+        retirements: vec![2],
+        spare: true,
+        leaving: vec![2],
+        waiting: Some(0),
+        bound: Some(4),
+        marked: vec![],
+    };
+    assert_eq!(world.rule(), expected);
+
+    // noor's one duty may move and fits ada's room, and it stays: nia, whom nothing names, retires.
+    let leads = vec![
+        named("ada", 1),
+        asked(1, Some("nia")),
+        asked(2, Some("noor")),
+    ];
+    let duties = vec![duty("d1", 1, "ada", 1), duty("d2", 2, "noor", 2)];
+    let world = World::new(Some(limit(3, 2, 0)), leads, duties);
+    let expected = Ruling {
+        retirements: vec![1],
+        leaving: vec![1],
+        bound: Some(3),
+        ..expected
+    };
+    assert_eq!(world.rule(), expected);
+}
+
+/// A key whose `leads_at_most` fell from 3 to 2, which marks noor, lead 2: ada holds a duty, so
+/// two leads stand ahead of noor. A span of 0, `held_at_most` 2.
+fn lowered_to_two(duties: Vec<Summary>) -> World {
+    let leads = vec![
+        named("ada", 1),
+        asked(1, Some("nia")),
+        asked(2, Some("noor")),
+    ];
+    let mut world = World::new(Some(limit(2, 2, 0)), leads, duties);
+    world.kept = kept(3);
+    world
+}
+
+#[test]
+fn a_marked_lead_retires_by_its_mark_beside_the_one_spare_names() {
+    let mut duties = vec![
+        duty("d1", 1, "ada", 1),
+        duty("d2", 2, "ada", 1),
+        duty("d3", 3, "noor", 2),
+    ];
+    // noor's one duty fits nia's room, so spare holds and has lasted. noor is marked and no
+    // candidate; nia is, and nothing names nia: it retires and takes no duty. d3 waits, since ada
+    // is full and nia leaves, and the budget of 2 with 3 leads on record bars the ask.
+    let expected = Ruling {
+        transfers: vec![],
+        ask: 0,
+        retirements: vec![1],
+        spare: true,
+        leaving: vec![1, 2],
+        waiting: Some(1),
+        bound: Some(2),
+        marked: vec![2],
+    };
+    assert_eq!(lowered_to_two(duties.clone()).rule(), expected);
+
+    // With no duty at noor both go in one ruling, noor by its mark and nia for spare.
+    duties.pop();
+    let expected = Ruling {
+        retirements: vec![2, 1],
+        waiting: Some(0),
+        ..expected
+    };
+    assert_eq!(lowered_to_two(duties).rule(), expected);
+}
+
+#[test]
+fn spare_names_no_lead_where_the_last_asked_one_is_marked_and_the_gate_holds_the_others() {
+    let duties = vec![
+        duty("d1", 1, "ada", 1),
+        duty("d2", 2, "nia", 2),
+        duty("d3", 3, "nia", 2),
+    ];
+    // noor holds nothing, which fits: spare holds and has lasted. Two duties name nia, the one
+    // candidate, and noor, the last asked lead, is marked: noor retires by its mark, and nia serves
+    // on with both duties, though ada has room for one.
+    let expected = Ruling {
+        transfers: vec![],
+        ask: 0,
+        retirements: vec![2],
+        spare: true,
+        leaving: vec![2],
+        waiting: Some(0),
+        bound: Some(2),
+        marked: vec![2],
+    };
+    assert_eq!(lowered_to_two(duties).rule(), expected);
 }
 
 #[test]

@@ -40,9 +40,15 @@
 //! span, and nothing else. The last evaluation is quiet, every move has settled, and no two
 //! transfers of the stretch name one duty.
 //!
+//! Group 3 (issue #138), the order of retirement: the same stretch from every start of one key with
+//! the factory's lead and two asked ones that serve, each of the three holding 0 to `held_at_most`
+//! duties, for a `held_at_most` of 1, 2 and 3. The test fails where a value counts no start whose
+//! stretch retires for spare an asked lead ahead of the last asked one.
+//!
 //! Rejects an ask while a holder has room, an ask past the budget, a move of a duty that may not
 //! move or is moving, a target taken past its limit or leaving, a lead that leaves on the rule's
-//! own move, a retirement at the first spare task, one ahead of the gate, a ruling that takes an
+//! own move, a retirement at the first spare task, one ahead of the gate, the last asked lead named
+//! for spare while an empty one asked earlier could go, a ruling that takes an
 //! order from its inputs' listing, and a record that keeps a moment of spare past a task without
 //! spare or starts one there.
 
@@ -526,8 +532,14 @@ fn checker(w: &World, key: u8) -> Expected {
             .since
             .map_or(span == 0, |since| w.now - since >= span);
     let mut leaving = marks.clone();
+    // Behind a span of spare one more lead leaves: of the asked leads with no mark, the last asked
+    // one that the gate lets go on these inputs; where it lets none go, the last asked lead of all,
+    // or none where that lead is marked.
     if lasted {
-        leaving.extend(last.and_then(|i| number(&leads[i])));
+        let unmarked = |n: &u32| !marks.contains(n);
+        let goes = |n: &u32| unmarked(n) && gate(w, Who::Asked(*n));
+        let first = asked.iter().copied().filter(goes).max();
+        leaving.extend(first.or(asked.iter().copied().max().filter(unmarked)));
     }
     let away = |l: Who| number(&l).is_some_and(|n| leaving.contains(&n));
 
@@ -591,6 +603,8 @@ struct Floors {
     by_spare: u64,
     /// Retirements by spare of a lead that a transfer emptied, with `spare_seconds` above 0.
     by_spare_behind_transfer: u64,
+    /// Retirements by spare of an asked lead ahead of the key's last asked one.
+    by_spare_ahead: u64,
     by_lowered_bound: u64,
     by_removed_entry: u64,
     refused: u64,
@@ -702,6 +716,11 @@ fn check(w: &World, key: u8, inputs: &Inputs, ruling: &Ruling, e: &Expected) {
             context()
         );
     }
+    // P8 of a key with limits: a retirement that no mark brings stands where spare holds and has
+    // lasted, and names the last asked of the leads with no mark that the gate lets go. The last
+    // asked lead that leaves where the gate lets none go retires once it is one of those.
+    let goes = |l: &&Who| matches!(l, Who::Asked(n) if !e.marks.contains(n)) && gate(w, **l);
+    let named = leads.iter().filter(goes).max();
     for &n in &ruling.retirements {
         let n = u32::try_from(n).expect("a walk's lead number");
         assert!(
@@ -710,7 +729,8 @@ fn check(w: &World, key: u8, inputs: &Inputs, ruling: &Ruling, e: &Expected) {
             context()
         );
         let for_spare = !e.marks.contains(&n);
-        assert!(!for_spare || (e.spare && e.lasted), "P8: {}", context());
+        let ruled = e.spare && e.lasted && named == Some(&Who::Asked(n));
+        assert!(!for_spare || ruled, "P8: {}", context());
     }
 }
 
@@ -994,12 +1014,14 @@ impl World {
         for &n in &ruling.retirements {
             let place = self.asked.iter().position(|a| u64::from(a.number) == n);
             let lead = self.asked.remove(place.expect("a retired lead"));
+            let later = |a: &Asked| a.key == key && a.number > lead.number;
             match self.limits[k] {
                 None => floors.by_removed_entry += 1,
                 Some(_) if e.marks.contains(&lead.number) => floors.by_lowered_bound += 1,
                 Some((_, _, span)) => {
                     floors.by_spare += 1;
                     floors.by_spare_behind_transfer += u64::from(lead.emptied && span > 0);
+                    floors.by_spare_ahead += u64::from(self.asked.iter().any(later));
                 }
             }
         }
@@ -1207,40 +1229,121 @@ fn settle(w: &World, floors: &mut Floors, read: &mut Readings) -> (World, Vec<St
     (w.canonical(), moved.collect(), rulings.iter().all(quiet))
 }
 
+/// Each world's evaluation of a stretch, once: many stretches meet in one world.
+type Steps = HashMap<World, (World, Vec<String>, bool)>;
+
+/// Walks the stretch of ten evaluations from `start`: the last one is quiet, every move has
+/// settled, and no two transfers name one duty.
+fn stretch(start: &World, steps: &mut Steps, floors: &mut Floors, read: &mut Readings) {
+    let mut w = start.clone();
+    let mut moved: Vec<String> = Vec::new();
+    let mut quiet = false;
+    for _ in 0..10 {
+        let step = match steps.get(&w) {
+            Some(step) => step.clone(),
+            None => {
+                let step = settle(&w, floors, read);
+                steps.insert(w, step.clone());
+                step
+            }
+        };
+        for request in &step.1 {
+            assert!(
+                !moved.contains(request),
+                "a stretch moves {request} twice from {start:#?}"
+            );
+            moved.push(request.clone());
+        }
+        (w, quiet) = (step.0, step.2);
+    }
+    assert!(
+        quiet,
+        "the stretch's last evaluation is not quiet from {start:#?}"
+    );
+    assert!(
+        w.sent.is_empty(),
+        "a move outlives the stretch from {start:#?}"
+    );
+}
+
 #[test]
 fn from_every_world_a_stretch_of_its_own_ends_quiet_with_every_move_settled() {
-    let (mut floors, mut read) = (Floors::default(), Readings::new());
-    // Each world's evaluation of a stretch, once: many stretches meet in one world.
-    let mut steps: HashMap<World, (World, Vec<String>, bool)> = HashMap::new();
+    let (mut floors, mut read, mut steps) = (Floors::default(), Readings::new(), Steps::new());
     for start in &walk().worlds {
-        let mut w = start.clone();
-        let mut moved: Vec<String> = Vec::new();
-        let mut quiet = false;
-        for _ in 0..10 {
-            let step = match steps.get(&w) {
-                Some(step) => step.clone(),
-                None => {
-                    let step = settle(&w, &mut floors, &mut read);
-                    steps.insert(w, step.clone());
-                    step
-                }
+        stretch(start, &mut steps, &mut floors, &mut read);
+    }
+}
+
+/// Every start of the first key with the factory's lead and two asked ones that serve, under
+/// `leads_at_most` 3 and a span of 2 seconds, where each of the three holds 0 to `held_at_most`
+/// duties and each duty may move or not.
+fn seeds(held_at_most: u64) -> Vec<World> {
+    let loads: Vec<Vec<bool>> = (0..=held_at_most)
+        .flat_map(|held| (0..1u8 << held).map(move |free| (held, free)))
+        .map(|(held, free)| (0..held).map(|place| free >> place & 1 == 1).collect())
+        .collect();
+    let seed = |held: [&Vec<bool>; 3]| {
+        let mut w = World::start();
+        w.limits[0] = Some((3, held_at_most, 2));
+        w.asked = Vec::from([1, 2].map(|number| Asked {
+            key: 0,
+            number,
+            joined: true,
+            emptied: false,
+        }));
+        let leads = [Who::Factory(0), Who::Asked(1), Who::Asked(2)];
+        let duties = leads
+            .into_iter()
+            .zip(held)
+            .flat_map(|(l, free)| free.iter().map(move |f| (l, f)));
+        for (id, (holder, free)) in (1..).zip(duties) {
+            let own = Hold {
+                holder,
+                version: 1,
+                stopped: !free,
+                closed: false,
             };
-            for request in &step.1 {
-                assert!(
-                    !moved.contains(request),
-                    "a stretch moves {request} twice from {start:#?}"
-                );
-                moved.push(request.clone());
-            }
-            (w, quiet) = (step.0, step.2);
+            w.duties.push(Duty {
+                id,
+                key: 0,
+                accepted: u64::from(id),
+                told: own.clone(),
+                own,
+                unread: false,
+            });
         }
-        assert!(
-            quiet,
-            "the stretch's last evaluation is not quiet from {start:#?}"
+        w
+    };
+    let mut seeds = Vec::new();
+    for ada in &loads {
+        for first in &loads {
+            seeds.extend(loads.iter().map(|second| seed([ada, first, second])));
+        }
+    }
+    seeds
+}
+
+#[test]
+fn from_every_seed_spare_retires_the_last_asked_lead_the_gate_lets_go() {
+    for held_at_most in 1..=3 {
+        let started = Instant::now();
+        let (mut floors, mut read) = (Floors::default(), Readings::new());
+        let seeds = seeds(held_at_most);
+        // The seeds whose stretch retires for spare an asked lead ahead of the last asked one.
+        let mut ahead = 0;
+        for seed in &seeds {
+            let stood = floors.by_spare_ahead;
+            stretch(seed, &mut Steps::new(), &mut floors, &mut read);
+            ahead += u64::from(floors.by_spare_ahead > stood);
+        }
+        eprintln!(
+            "held_at_most {held_at_most}: {} seeds, {ahead} retire a lead ahead, {:?}; {floors:?}",
+            seeds.len(),
+            started.elapsed()
         );
         assert!(
-            w.sent.is_empty(),
-            "a move outlives the stretch from {start:#?}"
+            ahead > 0,
+            "no seed at held_at_most {held_at_most} retires a lead ahead of the last asked one"
         );
     }
 }

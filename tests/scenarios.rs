@@ -22,8 +22,10 @@
 //! read behind the deadlines of the task's time, names the lead neither as holder nor as either
 //! end of a move whose install has not returned (P7), and a retirement by spare comes at a task
 //! where the walk's own reading of D5, over the summaries the allocation read, has held for a
-//! whole span since its run began, and at each task where it has, the key's last asked lead
-//! reads leaving or retired (P8). At each ask every serving lead of the key is full (P2) and
+//! whole span since its run began, and names the lead that spare names there: the key's last asked
+//! lead that no summary read and no unsettled move names, or else its last asked lead. At each task
+//! where that reading has held for a whole span, the lead it names reads leaving or retired (P8).
+//! At each ask every serving lead of the key is full (P2) and
 //! the key's leads stay inside `leads_at_most` (P3). No retirement follows an ask, nor an ask a
 //! retirement, inside a stretch of a key with no outside event (P9); the scenarios hold it and do
 //! not reach a world that breaks it, which the record's cases of point 27 hold. No duty misses
@@ -37,8 +39,9 @@
 //! transfer, a retirement on a spare moment, an ask while a lead has room, an ask past the bound,
 //! a move taken under another cause than `transfer`, a refused move that changed its duty, a
 //! count of the read-out that the duties' own records do not hold, a duty's own deadline missed
-//! where the limits allowed it, a last asked lead that serves on behind a span of spare that
-//! lasted, and a scenario that ends otherwise than the ticket states.
+//! where the limits allowed it, a lead that spare names and that serves on behind a span that
+//! lasted, an empty asked lead kept behind one that a duty still names, and a scenario that ends
+//! otherwise than the ticket states.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -123,6 +126,8 @@ struct Counts {
     over_application: u64,
     behind_handoff: u64,
     by_spare: u64,
+    /// The retirements by spare of a lead ahead of the key's last asked one.
+    ahead: u64,
     by_bound: u64,
     /// The retirements of a lead that a move taken had left.
     behind_move: u64,
@@ -717,19 +722,16 @@ impl Walk {
             let spare = spare(&before, &summaries, &key);
             let stood = self.spare.get(&key).copied();
             let mine = |l: &&Value| l["scope"] == key.as_str();
-            // Where the walk's own reading of D5 has held for a whole span, the last asked lead of
-            // the key leaves: it serves on behind no span that lasted.
-            if spare && stood.is_some_and(|m| t >= m + SPAN) {
-                let standing = list(&before, "leads").filter(|l| l["state"] != "retired");
-                let last = standing
-                    .filter(mine)
-                    .filter_map(|l| l["number"].as_u64())
-                    .max();
-                let behind = list(&after, "leads").find(|l| l["number"].as_u64() == last);
+            // Where the walk's own reading of D5 has held for a whole span, the lead it names leaves:
+            // it serves on behind no span that lasted.
+            let lasted = spare && stood.is_some_and(|m| t >= m + SPAN);
+            let named = lasted.then(|| named(&before, &summaries, &key)).flatten();
+            if lasted {
+                let behind = list(&after, "leads").find(|l| l["number"].as_u64() == named);
                 let state = behind.map(|l| text(&l["state"])).unwrap_or_default();
                 assert!(
                     state == "leaving" || state == "retired",
-                    "{name}: lead {last:?} reads {state} behind a span of spare at {t}"
+                    "{name}: lead {named:?} reads {state} behind a span of spare at {t}"
                 );
             }
             // At each ask every serving lead of the key is full, and the leads stay in the bound.
@@ -765,13 +767,15 @@ impl Walk {
                     );
                     self.counts.by_bound += 1;
                 } else {
-                    let lasted = stood.is_some_and(|m| t >= m + SPAN);
-                    assert!(
-                        spare && lasted,
-                        "{}: lead {number} retired on a spare moment at {t}",
-                        self.script.name
+                    assert_eq!(
+                        named,
+                        Some(*number),
+                        "{name}: the lead that spare names, against one retired at {t}"
                     );
                     self.counts.by_spare += 1;
+                    let stands = |l: &Value| mine(&l) && l["state"] != "retired";
+                    let later = |l: &Value| stands(l) && l["number"].as_u64() > Some(*number);
+                    self.counts.ahead += u64::from(list(&after, "leads").any(later));
                 }
             }
             let standing = list(&after, "leads")
@@ -970,6 +974,24 @@ fn spare(read: &Value, duties: &[Summary], key: &str) -> bool {
     within && leads[last]["name"].as_str().map_or(0, count) <= fit
 }
 
+/// The asked lead of `key` that spare names once it has lasted, as the walk reads it from the
+/// read-out ahead of the rule and the summaries the allocation holds: the last asked one that no
+/// open duty and no unsettled move names, or else the last asked one. Where a lowered bound marks
+/// that lead, it leaves by its mark.
+fn named(read: &Value, duties: &[Summary], key: &str) -> Option<u64> {
+    let free = |l: &&&Value| {
+        let ends =
+            |o: &Value| o["kind"] == "move" && (o["from"] == l["name"] || o["to"] == l["name"]);
+        let holds = |d: &Summary| d.holder.is_some() && d.holder.as_deref() == l["name"].as_str();
+        !duties.iter().any(holds) && !list(read, "open").any(ends)
+    };
+    let asked: Vec<&Value> = list(read, "leads")
+        .filter(|l| l["scope"] == key && l["number"].is_u64() && l["state"] != "retired")
+        .collect();
+    let last = asked.iter().rfind(free).or(asked.last());
+    last.and_then(|l| l["number"].as_u64())
+}
+
 /// A scenario of `scopes` campaigns of `duties` duties each, all accepted at 0, under
 /// `leads_at_most`, whose applications run a minute, walked over twice the spare span.
 fn script(name: &'static str, scopes: usize, duties: usize, leads_at_most: u64) -> Script {
@@ -1044,8 +1066,10 @@ fn none_handed_at_a_deadline(name: &str, duties: &BTreeMap<String, Duty>) {
 /// accepted last waiting, one move refused behind its duty's handoff, every duty completed, and
 /// no own deadline missed among the ten accepted first.
 /// Back to one (1, 10 then 2, 5): the fourth lead answers late and works slowly, so behind the
-/// span its duty that may move moves and only then is it retired; four spans, each ahead of a
-/// retirement by spare, until `ada` alone stands; a new duty inside a span that leaves spare whole
+/// span its duty that may move moves (at 210 seconds); the third, empty once its duty ends, is
+/// retired ahead of it (at 255), and the fourth behind the end of its last duty (at 375); four
+/// spans, each ahead of a retirement by spare, until `ada` alone stands; a new duty inside a span
+/// that leaves spare whole
 /// keeps its moment (at 285 and at 480 seconds), and two at 300 seconds that break it start the
 /// span again. Back to one with `leads_at_most`
 /// lowered to 1 at 150 seconds: the four asked leads retire behind the gate with no span, the
@@ -1071,7 +1095,7 @@ fn the_five_scenarios_end_as_the_ticket_states() {
     };
     let mut back = Script {
         late_answer: Some((4, 60)),
-        slow: Some((4, 120)),
+        slow: Some((4, 180)),
         until: 2 * DEADLINE,
         ..script("back to one", 1, 10, 5)
     };
@@ -1137,6 +1161,7 @@ fn the_five_scenarios_end_as_the_ticket_states() {
         "back to one: a deadline missed"
     );
     assert_eq!((counts.by_spare, counts.by_bound), (4, 0));
+    assert_eq!(counts.ahead, 1, "{counts:?}");
     assert!(counts.behind_move > 0, "{counts:?}");
     assert_eq!((counts.whole, counts.broke), (2, 1), "{counts:?}");
     assert_eq!(counts.alone, [FACTORY]);

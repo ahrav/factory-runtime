@@ -122,9 +122,12 @@ pub struct Ruling {
 /// is read by this count, while the ask's budget counts every lead of the key. Spare holds where
 /// the key has an asked lead, each lead ahead of the last asked one counts at most
 /// `held_at_most` duties or counts only work that stays where it stands (held, `may_move` false and
-/// no move), and the last asked lead's duties fit the room of the serving leads ahead; once it has
-/// lasted `spare_seconds` from `kept.spare_since`, or from `at` where none stands, the last asked
-/// lead is leaving. A duty is independent where `may_move` holds and no move of it is unsettled.
+/// no move), and the last asked lead's duties fit the room of the serving leads ahead. Once it has
+/// lasted `spare_seconds` from `kept.spare_since`, or from `at` where none stands, one more lead is
+/// leaving: of the asked leads with no mark, the last asked one that the retirement's gate, below,
+/// lets go on these inputs, and where it lets none go, the last asked lead of all, or no lead where
+/// that one is marked. So duties move for spare only where no lead without a mark can go at once.
+/// A duty is independent where `may_move` holds and no move of it is unsettled.
 /// Each lead's newest independent duties above `held_at_most`, and every independent duty of a
 /// leaving lead, wait; the key's waiting duties go, oldest `accepted_at` first, then by id, each
 /// to the first serving lead in joining order that is not leaving and has room. The ask is for
@@ -236,8 +239,11 @@ pub fn rule(
             let span = Duration::from_secs(limit.spare_seconds);
             since.checked_add(span).is_some_and(|due| at >= due)
         });
-    if let Some(last) = last.filter(|_| lasted) {
-        leaving.extend(order[last].number());
+    if lasted {
+        let candidate = |n: &&u64| !marked.contains(n);
+        let mut candidates = asked.iter().rev().filter(candidate);
+        let named = candidates.find(|n| free(n));
+        leaving.extend(named.or(asked.last().filter(candidate)));
     }
     let is_leaving = |l: &Lead| l.number().is_some_and(|n| leaving.contains(&n));
 
