@@ -597,9 +597,9 @@ fn address() -> String {
 }
 
 /// Runs `request` of a copy of the case's request file in a directory of its own, in the case's
-/// namespace, and returns the directory with the command's status and its standard error; its
-/// standard output stays empty.
-async fn request_elsewhere(case: &Case, until: Instant) -> (TempDir, ExitStatus, String) {
+/// namespace, and returns the command's status and its standard error; its standard output stays
+/// empty, and the directory goes with the call.
+async fn request_elsewhere(case: &Case, until: Instant) -> (ExitStatus, String) {
     let elsewhere = TempDir::new();
     let text = fs::read_to_string(case.path("request.json")).expect("read the request");
     let file = elsewhere.write("request.json", &text);
@@ -609,8 +609,7 @@ async fn request_elsewhere(case: &Case, until: Instant) -> (TempDir, ExitStatus,
         .wait(until)
         .await;
     assert_eq!(log(elsewhere.path(), "request.out"), "");
-    let said = log(elsewhere.path(), "request");
-    (elsewhere, status, said)
+    (status, log(elsewhere.path(), "request"))
 }
 
 fn schedules(event: &HistoryEvent, activity: &str) -> bool {
@@ -674,7 +673,7 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     // copy, where no result of that update ever stands; and no run of the engine.
     // Rejects a command that prints the library's text, which names a run id, and one that names
     // the copy's `result`.
-    let (elsewhere, again, said) = request_elsewhere(&case, until).await;
+    let (again, said) = request_elsewhere(&case, until).await;
     assert_eq!(again.code(), Some(3), "{said}");
     let open = format!(
         "factory-runtime: request {id} did not start: the namespace {} holds an open update of \
@@ -684,7 +683,6 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
         case.path("result.json").display()
     );
     assert_eq!(said, open);
-    drop(elsewhere);
     // A request of the id beside the first whose `result` names an entry that stands: the entry
     // refuses it, and the server's word names the path of the open update's own result. Rejects
     // a word that calls the update ended, or reads the second file's path as the update's.
@@ -804,9 +802,8 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     assert_eq!(case.log("answer-ada"), ended);
     // Behind the end a second request from another directory is told that the update ended,
     // and where its result stands; it is told to take no new `id`.
-    let (elsewhere, again, said) = request_elsewhere(&case, until).await;
+    let (again, said) = request_elsewhere(&case, until).await;
     assert_eq!(again.code(), Some(3), "{said}");
-    drop(elsewhere);
     let closed = format!(
         "factory-runtime: request {id} did not start: the namespace {} holds an update of this \
          id that has ended, and an id serves one update; where it wrote a result, that result \
