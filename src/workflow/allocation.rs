@@ -223,7 +223,7 @@ pub async fn send_change(client: &Client, change: &Change) -> Result<(), Unsent>
 }
 
 /// What a read of the allocation found.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Standing {
     /// The record's read-out, as a worker gave it.
     Read(String),

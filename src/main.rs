@@ -127,7 +127,7 @@ the update, and refuses outside one, as while the update waits for its next run 
 failed.
 next: reads the checkpoint directory --from names with no server and prints the next safe
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.
-allocate: sends the limits' file <f> as a change of the namespace's allocation that expects its
+allocate: sends the limits' file <f> as a change of the namespace's allocation where it stands at
 version <n>, and ends at 0 where the allocation stands at n+1 with the file's limits, at 3
 where it still stands at n, no connection came or no value came in 15 seconds, and at 1 where
 it stands at another version, at n+1 with other limits, or has ended, and where the server holds
@@ -1050,10 +1050,11 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     replace(out, name, request.result(), &text).map(|()| ExitCode::SUCCESS)
 }
 
-/// Sends the limits' file `file` as a change of the namespace's allocation that expects the
-/// version `expect`, then reads the record once by the read-out's query, all inside
-/// `ALLOCATION_TIMEOUT`, and ends as [`judged`] says, or at 1 with the line [`FULL`] where the
-/// engine refused the change at its limit of signals. It reads the file by the limits' reader
+/// Reads the namespace's allocation, sends the limits' file `file` as a change where it stands at
+/// the version `expect`, and reads it again, all inside `ALLOCATION_TIMEOUT`; each read ends as
+/// [`judged`] says, so no repeat, refused change or change with no first read lengthens the history
+/// that every task replays. It ends at 1 with the line [`FULL`] where the engine refused the
+/// change at its limit of signals. It reads the file by the limits' reader
 /// ahead of any call and ends at status 1 with the reader's words where the reader refuses it,
 /// and at 1 where the server's variables do not name a server or the server holds no such
 /// namespace. With no outcome it names the cause.
@@ -1068,6 +1069,14 @@ async fn allocate(file: &Path, expect: u64) -> Result<ExitCode, String> {
             connected => connected.map_err(|e| e.to_string())?,
         };
         refuse_unheld(&target, &client).await?;
+        let stood = workflow::read_allocation(&client).await;
+        if stood == workflow::Standing::Unknown {
+            let why = "the engine gave no read-out ahead of it, and it was not sent";
+            return Ok(Err(why.to_owned()));
+        }
+        if judged(Some(stood.clone()), &limits, expect) != Err(None) {
+            return Ok(Ok(stood));
+        }
         match workflow::send_change(&client, &change).await {
             Ok(()) => Ok(Ok(workflow::read_allocation(&client).await)),
             Err(workflow::Unsent::Full) => Err(FULL.to_owned()),

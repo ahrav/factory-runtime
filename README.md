@@ -896,9 +896,10 @@ one part 10 of [docs/contract/v0.md](docs/contract/v0.md) states.
 
 `allocate` reads the file by the limits' reader ahead of any call, as a request is read, and a
 file the reader refuses ends it at status 1 with the reader's words and no connection. It then
-sends the file's path and text as a change that expects the version `--expect` names, which
-starts the allocation where the change expects version 0 and none runs, and reads the allocation
-once, all inside 15 seconds. The allocation takes a change that expects its standing version at
+reads the allocation, sends the file's path and text as a change where it stands at the version
+`--expect` names, none being version 0, whose change starts it, and reads it again, all inside 15
+seconds; so a repeat, a refused change and one with no first read add no signal to the
+allocation's history. The allocation takes a change that expects its standing version at
 the next version with the file's limits, and any other change changes nothing; a change moves no
 duty. `allocate` ends:
 
@@ -911,7 +912,8 @@ duty. `allocate` ends:
   - `the change has no outcome: <cause>; the same command again or allocation settles it`, where
     it ended ahead of them: no connection came, with the connection's own cause, the address and
     that the commands need a server at the address `TEMPORAL_ADDRESS` names; the call that sent
-    the change failed; or the engine gave no read-out that shows its end, as for a read it
+    the change failed; or the engine gave no read-out, ahead of a change it then did not get or
+    behind one, as for a read it
     refused as busy beside another that waits for the same task, or as not ready, as while the
     allocation's task keeps failing, or for a paused allocation;
 - at 1, with `expected version <n>, the allocation stands at version <v>`, otherwise, also at

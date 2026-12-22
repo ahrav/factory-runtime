@@ -21,11 +21,6 @@ const BOUND: Duration = Duration::from_secs(30);
 const NO_OUTCOME: &str = "factory-runtime: no outcome in 15s; allocation says whether a worker \
                           answers, and the same command again settles it once one does\n";
 
-/// The line of a change where the engine gave no read-out ahead of the end of the 15 seconds.
-const NO_READ_OUT: &str = "factory-runtime: the change has no outcome: the engine gave no \
-                           read-out that shows its end; the same command again or allocation \
-                           settles it\n";
-
 /// The line of either command in a namespace that the server does not hold.
 const NO_NAMESPACE: &str = "factory-runtime: the server holds no namespace of the name \
                             TEMPORAL_NAMESPACE holds, and the runtime creates none: register it on \
@@ -224,10 +219,9 @@ impl Case {
 /// `allocation` ends at 1 and writes nothing, and a change that expects version 1 ends at 1 with
 /// the allocation at version 0. In a namespace that the server does not hold, `allocation` and a
 /// change that expects version 0 or 1 each end at 1 with the one line that names the variable and
-/// not the namespace, and nothing is written. With no worker, two changes that expect version 0,
-/// with different limits, run side by side and each ends at 3: one with the line of its 15
-/// seconds, and the other with that line, or with the line of no read-out where the engine refuses
-/// its read as busy beside the first one's. The worker starts, and one task judges both, as the
+/// not the namespace, and nothing is written. With no worker, a change
+/// that expects version 0 ends at 3 with the line of its 15 seconds, and a second one with other
+/// limits, which a client sends with no read ahead, waits beside it. The worker starts, and one task judges both, as the
 /// history shows: both signals stand ahead of its start, the case's arrangement, without which
 /// it fails. The first in the history sent again ends at 0 at version 1, and the other sent
 /// again at 1; the read-out equals the text written by hand of the first one's limits at version
@@ -275,19 +269,16 @@ async fn of_two_changes_that_expect_version_0_one_stands_and_the_other_is_refuse
     let ahead = case.allocated("first-1", "first.json", 1, until).await;
     assert_eq!(ahead, (1, at_0.into()));
 
-    let mut sent =
-        numbers.map(|(name, _)| case.allocate(&format!("{name}-0"), &format!("{name}.json"), 0));
-    let mut spent = 0;
-    for (process, (name, _)) in sent.iter_mut().zip(numbers) {
-        let status = process.wait(until).await;
-        let (code, line) = case.printed(&format!("{name}-0"), status);
-        assert!(
-            code == 3 && [NO_OUTCOME, NO_READ_OUT].contains(&&*line),
-            "{code}: {line}"
-        );
-        spent += usize::from(line == NO_OUTCOME);
-    }
-    assert!(spent > 0, "neither change waited its 15 seconds");
+    let ended = case.allocated("first-0", "first.json", 0, until).await;
+    assert_eq!(ended, (3, NO_OUTCOME.into()));
+    let path = case.path("second.json");
+    let change = Change {
+        path: path.to_str().expect("a UTF-8 path").to_owned(),
+        text: limits(numbers[1].0, numbers[1].1),
+        expect: 0,
+    };
+    let sent = within(until, send_change(&case.client, &change)).await;
+    assert_eq!(sent, Ok(()));
 
     case.start_worker();
     let (ahead, at) = case.first_task(until).await;
@@ -393,6 +384,43 @@ async fn an_allocation_that_no_worker_answers_writes_no_read_out() {
     let by_hand = read_out(case.dir.path(), &[at.clone(), at], name, held);
     assert_eq!(written, by_hand);
     case.names_none();
+}
+
+/// The signals that `allocate` adds to the allocation's history, as the engine holds them: one for a
+/// change at the standing version, and none for a repeat, a refused change or, with the worker
+/// gone, a change whose read had no answer. Rejects a command that sends ahead of its read.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_repeat_and_a_refused_change_add_no_signal_to_the_history() {
+    let mut case = Case::allocating("signals-added").await;
+    let until = Instant::now() + BOUND;
+    for (name, held) in [("first", (2, 2, 60)), ("second", (3, 1, 30))] {
+        case.dir.write(&format!("{name}.json"), &limits(name, held));
+    }
+    case.start_worker();
+    // Each row's file, the version it expects, the status by hand and the signals it adds.
+    let rows = [
+        ("first", "first.json", 0, 0, 1),
+        ("repeat", "first.json", 0, 0, 0),
+        ("behind", "second.json", 0, 1, 0),
+        ("ahead", "second.json", 7, 1, 0),
+        ("standing", "second.json", 1, 0, 1),
+        ("no-worker", "first.json", 2, 3, 0),
+    ];
+    let mut held = 0;
+    let mut found = Vec::new();
+    for (row, file, expect, status, _) in rows {
+        if status == 3 {
+            drop(case.worker.take());
+        }
+        let (code, _) = case.allocated(row, file, expect, until).await;
+        let events = within(until, case.history(ALLOCATION_ID)).await;
+        let signals = driver::count(&events, EventType::WorkflowExecutionSignaled);
+        found.push((row, code, signals - held));
+        held = signals;
+    }
+    let by_hand = rows.map(|(row, _, _, status, added)| (row, status, added));
+    assert_eq!(found, by_hand);
 }
 
 /// An allocation that ended. With the worker at work on a duty that `request` started, and no
