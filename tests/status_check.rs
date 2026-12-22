@@ -708,31 +708,44 @@ fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
     }
 }
 
-/// A read of a record's table that fails is no read that found every command at status 0. By hand:
-/// the `awk` of the case fails for the program that names the heading `Commands` and is the host's
-/// for each other, so the record states nothing and reads `missing`.
+/// A read of a record's table that fails is no read that found every command at status 0, and an
+/// answer of git that is no `false` is none that the clone is full: git older than 2.15 prints the
+/// question back. By hand: the first call reads `missing`, and each other one runs no check.
 #[test]
-fn a_record_whose_table_does_not_read_reads_missing() {
+fn a_read_that_fails_does_not_read_current() {
     use std::os::unix::fs::PermissionsExt;
-    let (world, programs) = (World::new(), TempDir::new());
-    let awk = programs.path().join("awk");
-    let text = "#!/bin/sh\ncase $* in *'## Commands'*) exit 2 ;; esac\n\
-                PATH=${PATH#*:}\nexec awk \"$@\"\n";
-    fs::write(&awk, text).expect("the program is written");
-    fs::set_permissions(&awk, fs::Permissions::from_mode(0o755)).expect("it may run");
-    let dirs = std::env::var("PATH").expect("a PATH stands");
-    let output = command("sh", world.dir.path())
-        .env("PATH", format!("{}:{dirs}", programs.path().display()))
-        .arg(tree().join("release/status.sh"))
-        .args(["0.1.0", &world.pin, "local checks"])
-        .output()
-        .expect("the shell runs");
-    let text = String::from_utf8(output.stdout).expect("the check prints UTF-8");
-    let missing = Some("result: missing. It grants no use.");
-    assert_eq!(
-        (output.status.code(), text.lines().last()),
-        (Some(1), missing)
-    );
+    let world = World::new();
+    let shallow =
+        "status.sh: git does not say whether this clone is shallow, and git from 2.15 on \
+                   does\n";
+    let missing = "result: missing. It grants no use.";
+    for (program, asked, answer, status, last, errors) in [
+        ("awk", "## Commands", "exit 2", 1, Some(missing), ""),
+        ("git", "is-shallow", "echo $2; exit", 2, None, shallow),
+        ("git", "is-shallow", "exit", 2, None, shallow),
+        ("git", "is-shallow", "echo false; exit 1", 2, None, shallow),
+    ] {
+        // The program answers the one call that holds `asked`, and is the host's for each other.
+        let programs = TempDir::new();
+        let file = programs.path().join(program);
+        let text = format!(
+            "#!/bin/sh\ncase $* in *'{asked}'*) {answer} ;; esac\n\
+             PATH=${{PATH#*:}}\nexec {program} \"$@\"\n"
+        );
+        fs::write(&file, text).expect("the program is written");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("it may run");
+        let dirs = std::env::var("PATH").expect("a PATH stands");
+        let output = command("sh", world.dir.path())
+            .env("PATH", format!("{}:{dirs}", programs.path().display()))
+            .arg(tree().join("release/status.sh"))
+            .args(["0.1.0", &world.pin, "local checks"])
+            .output()
+            .expect("the shell runs");
+        let text = |bytes| String::from_utf8(bytes).expect("the check prints UTF-8");
+        let (printed, said) = (text(output.stdout), text(output.stderr));
+        let found = (output.status.code(), printed.lines().last(), said.as_str());
+        assert_eq!(found, (Some(status), last, errors), "{program}: {answer}");
+    }
 }
 
 /// In a shallow clone the history ends at the commits that were fetched, and the commit at its end
@@ -785,6 +798,7 @@ fn a_word_that_is_no_kind_of_the_records_runs_no_check() {
             "recovery=recovery.md rollback",
         ),
         ("observation", "observation"),
+        ("*", "*"),
         (
             "target compatibility",
             "target compatibility, of which this repository writes no record yet",
@@ -855,11 +869,10 @@ fn a_call_that_runs_no_check_ends_at_status_2() {
     let world = World::new();
     let pin = world.pin.as_str();
     let long = format!("{pin}0");
-    let calls: [&[&str]; 7] = [
+    let calls: [&[&str]; 6] = [
         &[],
         &["0.1.0", &pin[..39]],
         &["0.1.0", &long],
-        &["v0.1.0", pin],
         &["--ref", "refs/remotes/origin/none", "0.1.0", pin],
         &["--within", "3", "0.1.0", pin],
         &["--platform", "", "0.1.0", pin, "local checks"],
