@@ -1306,6 +1306,26 @@ fn the_one_timer_is_due_at_a_span_s_end_or_the_earliest_closes_by() {
     assert_eq!(record::open(&retired), [closing(), lay(1, true)]);
 }
 
+/// Group 4, D8: a span's end that does not fit a moment names no timer. Lead 1 serves, and one task
+/// with no event drops every duty, so no `closes_by` stands and spare holds from that task on: at
+/// 600 seconds the timer is due a span of 60 seconds later, and at the greatest whole second the
+/// clock holds nothing is open. Rejects a span's end added unchecked, which panics there.
+#[test]
+fn a_span_s_end_that_does_not_fit_a_moment_names_no_timer() {
+    let limits = file(&[("reports", "board", 3, 1, 60)]);
+    let a1 = told("a-1", 1, 1, Some("ada"), Some(WorkState::Active));
+    let x = free("x-1", 1, 1, "ada");
+    let events = vec![change(&limits, 0), tell(&a1), tell(&x)];
+    let asked = record::task(Record::default(), events, at(1));
+    let served = record::task(asked, vec![laid(1, false), answer(1, "lin")], at(2));
+    let spare = record::task(served.clone(), vec![], at(CLOSES));
+    assert_eq!(record::open(&spare), [Open::Timer { due: at(660) }]);
+    let greatest = UNIX_EPOCH + Duration::from_secs(i64::MAX.unsigned_abs());
+    assert_eq!(greatest.checked_add(Duration::from_secs(60)), None);
+    let far = record::task(served, vec![], greatest);
+    assert_eq!(record::open(&far), []);
+}
+
 /// The world of the read-out: [`two_asked`], then at 2 seconds lead 1's laying ends standing and
 /// it answers as `lin`, lead 2 answers as `ada`, a name another lead stands under, and `x-1` moves
 /// to `lin`, while lead 2's laying is owed.
