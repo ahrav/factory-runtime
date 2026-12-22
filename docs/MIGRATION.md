@@ -17,7 +17,9 @@ A checkpoint is one directory that holds two entries, `record.json` and `manifes
 - `record.json`: the duty's record as `record` writes it, byte for byte, one JSON object of
   `version` 0 whose fields the README's section "The record" lists.
 - `files/`: a copy of each file the record names, each path once: the file of each entry of
-  `instructions`, then the evidence of each entry of `actions` that states one. A checkpoint
+  `instructions` that reads `laid`, then the evidence of each entry of `actions` that states
+  one; a failed entry's file, which its laying did not lay, is none of them
+  (`a_duty_behind_a_failed_laying_exports_with_no_copy_of_the_file_it_did_not_lay`). A checkpoint
   whose record names no file needs no `files/`
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`).
 - `manifest.json`: one JSON object with the fields `version`, `record` and `files` and no

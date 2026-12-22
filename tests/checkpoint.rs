@@ -75,7 +75,9 @@
 //! `open`, an instruction file that is missing or does not read, and a copy changed behind its
 //! write are each refused with nothing new beside `<dir>`; a `<dir>` that stands and a staging
 //! name that stands are each refused and stay as they were. The refusal outside a safe pause is
-//! one line where the open item's path holds control characters. Stopped behind
+//! one line where the open item's path holds control characters. A duty whose owner's laying
+//! failed exports at its successor's awaited answer, with no copy of the file that no laying
+//! laid (issue 154). Stopped behind
 //! the copies, the staging directory holds the record and every copy and no manifest; stopped
 //! ahead of the rename, no `<dir>` stands and a second export passes; stopped behind it, `<dir>`
 //! is whole by the reader's check. The syncs' order and two failed syncs are held in
@@ -2126,6 +2128,42 @@ async fn an_export_to_a_name_of_255_bytes_holds() {
     let exported = checkpoint::export(&to, &staging, read, |_| false).await;
     assert_eq!(exported, Ok(()));
     assert!(checkpoint::check(&to).is_ok());
+}
+
+/// The owner's laying of version 1, which the engine tried to the duty's deadline: the task at
+/// 20 s lists it as failed with its last try's error, and no file stands at its name.
+const ADA_FAILED: &str = r#"    {
+      "to": "ada",
+      "version": 1,
+      "file": "/updates/assignments/ada/form-1.md",
+      "at": "2026-01-01T00:00:20.000Z",
+      "outcome": "failed",
+      "reason": "/updates/assignments/ada: Permission denied (os error 13)"
+    }"#;
+
+/// Group 4, a failed laying (issue 154): the owner's laying failed to the duty's deadline, the
+/// successor's instruction stands and its answer is awaited, which is a safe pause. The export
+/// passes and the set is whole, with a copy of the successor's instruction and of the install's
+/// evidence and none of the owner's file, which no laying laid and which does not stand. Rejects
+/// a record that names a failed entry's file among its files, under which the export of such a
+/// duty ends at a file that does not read.
+#[tokio::test]
+async fn a_duty_behind_a_failed_laying_exports_with_no_copy_of_the_file_it_did_not_lay() {
+    let work = TempDir::new();
+    let text = lay(
+        &work,
+        &handed().replace(ADA_LAID, ADA_FAILED),
+        &[LIN_MD, INSTALLED_MD],
+    );
+    let to = work.path().join("checkpoint");
+    let staging = checkpoint::staging(&to).expect("a name");
+    let exported = run_export(&work, &staging, vec![text.clone(), text], None).await;
+    assert_eq!(exported, Ok(()));
+    assert!(checkpoint::check(&to).is_ok());
+    let copies = fs::read_dir(to.join("files")).expect("the copies");
+    let mut copies: Vec<_> = copies.map(|copy| copy.unwrap().file_name()).collect();
+    copies.sort();
+    assert_eq!(copies, ["1-form-1.md", "2-evidence.md"]);
 }
 
 /// Group 1: a history whose acceptance falls inside a millisecond reads back in, also where its
