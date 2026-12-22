@@ -10,8 +10,8 @@
 //! answer with its laying, an open reply, the cause `deadline`, a wait for the next attempt, a
 //! refusal at the target, spent
 //! installs, two entries of one name, a laying behind the task that stopped naming it, a
-//! resolution that found no holder, a laying that the engine ended at its bound and one that
-//! failed for good. Every
+//! resolution that found no holder, a laying that the engine ended at its bound, one that
+//! failed for good and a read open ahead of a laying and an awaited answer. Every
 //! field name and every fixed word that a read-out holds stands in its list's table, in the
 //! table's order, each open entry holds fields its kind's row names, each held by one entry of
 //! that kind at least, and every field and every
@@ -364,6 +364,17 @@ fn unreported() -> Record {
     run(held(), &course)
 }
 
+/// Behind [`held`], a transfer to the successor at 3 s over the open application, which ends
+/// `unknown`: the install of version 2 returned at 4 s, and the read that the application owes is
+/// open under the running duty, whose assignment waits for the successor's laying and answer.
+fn reading() -> Record {
+    let installed = Event::Installed {
+        number: 2,
+        ended: Acted::Completed(evidence("install", 1)),
+    };
+    run(held(), &[(transfer("lin", 1), 3000), (installed, 4000)])
+}
+
 /// The read-out of `record` as a JSON value.
 fn value(record: &Record) -> Value {
     serde_json::from_str(&record.read_out()).expect("a read-out is JSON")
@@ -681,7 +692,7 @@ fn unlisted(
 }
 
 /// The courses beside the fixtures, each named by what it reaches that the five do not.
-fn courses() -> [(&'static str, Record); 13] {
+fn courses() -> [(&'static str, Record); 14] {
     [
         ("an awaited answer with its laying", accept(TEXT)),
         ("an open reply", replying()),
@@ -699,6 +710,7 @@ fn courses() -> [(&'static str, Record); 13] {
             run(accept(TEXT), &[(outlasted(), 15_000)]),
         ),
         ("a read behind an application of unknown end", unreported()),
+        ("a read ahead of a laying and an awaited answer", reading()),
     ]
 }
 
@@ -875,6 +887,31 @@ fn the_courses_hold_the_sentences_of_the_part() {
         entries[0]["at"], "2027-01-01T00:02:00.000Z",
         "no entry of the end at 121 s"
     );
+
+    // `open` keeps the order of its table: the timers, then the read, the laying and the answer.
+    let (due, runs) = ("2027-01-01T00:02:00.000Z", "/updates/runs/form-1/verify");
+    let expected = serde_json::json!([
+        { "kind": "timer", "deadline": "request", "due": due },
+        { "kind": "timer", "deadline": "duty", "due": "2027-01-01T00:00:20.000Z" },
+        { "kind": "verify", "evidence": runs },
+        { "kind": "lay", "name": "lin", "evidence": "/updates/assignments/lin/form-1.md" },
+        { "kind": "answer", "name": "lin" },
+    ]);
+    assert_eq!(value(&reading())["open"], expected);
+    // That read finds the change present at 5 s and ends the duty, so its task stops naming the
+    // laying, whose end at 6 s leaves no entry beside the owner's of 1 s.
+    let present = Read::Passed(Reading {
+        evidence: evidence("verify", 1),
+        revision: None,
+        found: Some("present".to_owned()),
+    });
+    let ended = Event::Verified {
+        number: 3,
+        ended: present,
+    };
+    let ended = value(&run(reading(), &[(ended, 5000), (laid("lin", 2), 6000)]));
+    let entries = ended["instructions"].as_array().unwrap();
+    assert!(ended["state"] == "closed" && entries.len() == 1 && entries[0]["to"] == "ada");
 
     // The duty's timer leaves `open` once an answer counted or a task read the duty's
     // deadline. A read-out names what the last task left: behind the laying at 1 s it names the

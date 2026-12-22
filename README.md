@@ -744,7 +744,8 @@ reads that path to another directory, as through a per-process link. Part 11 of
 one for each list, with each field's type, when it is written and its fixed words, and five
 fixtures under `docs/contract/v0/record` hold one read-out of each state. In short, a field that
 holds nothing is left out,
-every time is RFC 3339 in UTC to the millisecond, and every list keeps the order of its events:
+every time is RFC 3339 in UTC to the millisecond, and every list keeps the order of its events,
+but `open` the order of its table in part 11:
 
 - `request`: the accepted request as the runtime carries it, its file's path and text.
 - `accepted_at`: the workflow's start time as the engine recorded it; both deadlines count from
@@ -772,13 +773,15 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
 - `instructions`: each laying that ended, and a resolution that found no holder: to whom, its
   version, its file, when it ended, `laid` or `failed`, and a failed one's `reason`, the last
   error cut to 1,024 bytes, a working value; a resolution's entry names no holder and no file.
-  Two entries of one name share its one file, which holds the name's last `laid` version. A
-  laying that ends behind the task that stopped naming it, the task of an answer that counted,
-  of the handoff, of a transfer or of the request's deadline, is left to run and its end stands
-  in no entry; one that ends in that task is listed, and where that task read the deadline that
-  bounds the laying's tries, it lists the laying as `failed`, as it does a laying whose tries the
-  engine ended ahead of that task, with the last try's error. The record tells a task by its
-  time, so it reads two tasks at one moment as one (part 11 of the contract).
+  Two entries of one name share its one file, which holds at least the name's last `laid`
+  version. A laying that ends behind the task that stopped naming it, the task of an answer that
+  counted, of the handoff, of a transfer, of the request's deadline or of a read that ended the
+  duty while the assignment was open again, as behind a transfer over an open application, is
+  left to run and its end stands in no entry; one that ends in that task is listed, and where
+  that task read the deadline that bounds the laying's tries, it lists the laying as `failed`, as
+  it does a laying whose tries the engine ended ahead of that task, with the last try's error.
+  The record tells a task by its time, so it reads two tasks at one moment as one (part 11 of
+  the contract).
 - `answers`: each answer the update read: the name and the version it named where it named
   them, when, and `counted`, or `refused` with the reason.
 - `actions`: each install, application and read of the verifier the workflow starts, each one
