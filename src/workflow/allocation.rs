@@ -1,20 +1,22 @@
 //! The allocation of one namespace as one Temporal workflow (D2 of the specification of scaling).
 //! Its state is the allocation's record ([`crate::allocation::record`]): the record starts empty,
-//! and each workflow task that brings a change applies its changes by `task`, at the task's time,
-//! in the order of the task's signals; nothing else changes the record. It runs on the duties'
-//! task queue and worker, under one id a namespace, [`ALLOCATION_ID`]. The first change starts it,
-//! sent as a signal with start, and nothing else does: neither the worker nor a request starts it.
+//! and each workflow task that brings a change or a duty's tell applies them by `task`, at the
+//! task's time, in the order of the task's signals; nothing else changes the record. It runs on
+//! the duties' task queue and worker, under one id a namespace, [`ALLOCATION_ID`]. The first
+//! change starts it, sent as a signal with start, and nothing else does: neither the worker, nor a
+//! request, nor a tell starts it.
 //!
-//! A change is a signal; the workflow takes no update. A change's payload that does not read
-//! changes nothing, so no signal fails a task, but for one that the SDK takes as a reference to
-//! external storage, which fails ahead of the handler. The driver starts no activity and no timer.
-//! A query, `allocation`, reads the record out and changes nothing.
+//! A change is a signal and a tell is a signal; the workflow takes no update. A payload of either
+//! that does not read changes nothing, so no signal fails a task, but for one that the SDK takes
+//! as a reference to external storage, which fails ahead of the handler. The driver starts no
+//! activity and no timer, whatever the record names open. A query, `allocation`, reads the record
+//! out and changes nothing.
 //!
-//! The turn of the allocation's history: at a task that brings a change and at which the engine
-//! suggests a new history, the run continues as a new one under the same id, whose one input is
-//! the record whole in its carried form ([`Record::carry`]), so the engine's counts of a run's
-//! events and signals start again. The engine refuses a turn while a signal that the task did not
-//! read waits, and the next task, which reads that signal as well, turns.
+//! The turn of the allocation's history: at a task that brings a change or a tell and at which the
+//! engine suggests a new history, the run continues as a new one under the same id, whose one
+//! input is the record whole in its carried form ([`Record::carry`]), so the engine's counts of a
+//! run's events and signals start again. The engine refuses a turn while a signal that the task
+//! did not read waits, and the next task, which reads that signal as well, turns.
 
 use std::error::Error;
 
@@ -55,7 +57,7 @@ const CARRY_CAP: usize = 2_000_000;
 pub struct Allocation {
     /// The allocation's record.
     record: Record,
-    /// The changes that the signals of the task in progress brought, in their order.
+    /// The changes and tells that the signals of the task in progress brought, in their order.
     events: Vec<Event>,
 }
 
@@ -89,11 +91,11 @@ impl Allocation {
         Allocation { record, events }
     }
 
-    /// Applies each task's changes, once its signals are in, by `task` at the task's time, and
-    /// then turns the history where the engine suggests it and [`carried`] gives the record. The
-    /// wait takes a token of its own, so a cancel request ends no allocation. A task with no time
-    /// panics, which fails the task and leaves the run open; core stamps each task's time from its
-    /// history.
+    /// Applies each task's changes and tells, once its signals are in, by `task` at the task's
+    /// time, and then turns the history where the engine suggests it and [`carried`] gives the
+    /// record. The wait takes a token of its own, so a cancel request ends no allocation. A task
+    /// with no time panics, which fails the task and leaves the run open; core stamps each task's
+    /// time from its history.
     #[run]
     pub async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<()> {
         let ctx = &*ctx;
@@ -128,6 +130,16 @@ impl Allocation {
         if let Some(Change { path, text, expect }) = change {
             self.events.push(Event::Change { path, text, expect });
         }
+    }
+
+    /// Takes a duty's tell in any form of payload: one JSON payload that reads as a duty's
+    /// summary is a tell, which the task hands to the record, and any other input changes
+    /// nothing. A payload the SDK takes as a reference to external storage fails ahead of this
+    /// handler. The pinned server takes no signal whose input holds more than 2 MiB.
+    #[signal]
+    pub fn tell(&mut self, _ctx: &mut SyncWorkflowContext<Self>, input: RawValue) {
+        let summary = json_data(&input).and_then(|data| serde_json::from_slice(&data).ok());
+        self.events.extend(summary.map(Event::Tell));
     }
 
     /// The record read out; it reads the record alone and changes nothing. Where [`capped`]

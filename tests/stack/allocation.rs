@@ -23,7 +23,7 @@ const NO_OUTCOME: &str =
 
 /// A limits' file of one key, `reports` and `board`, with its three numbers, and the directory of
 /// its instructions, `leads-<name>`.
-fn limits(name: &str, (leads, held, spare): (u64, u64, u64)) -> String {
+pub(super) fn limits(name: &str, (leads, held, spare): (u64, u64, u64)) -> String {
     format!(
         "{{\"version\": 0, \"instructions\": \"leads-{name}\", \"limits\": [{{\"scope\": \
          \"reports\", \"responsibility\": \"board\", \"leads_at_most\": {leads}, \
@@ -76,7 +76,7 @@ fn read_out(
 }
 
 /// The end of a client's `call`, which the case fails where it has not come at `until`.
-async fn within<T>(until: Instant, call: impl std::future::Future<Output = T>) -> T {
+pub(super) async fn within<T>(until: Instant, call: impl std::future::Future<Output = T>) -> T {
     let ended = tokio::time::timeout_at(until.into(), call).await;
     ended.unwrap_or_else(|_| panic!("a call of the client did not end in time"))
 }
@@ -120,13 +120,19 @@ impl Case {
     }
 
     /// Runs `allocate` to its end, and returns its status and its lines, as `printed` reads them.
-    async fn allocated(&self, log: &str, name: &str, expect: u64, until: Instant) -> (i32, String) {
+    pub(super) async fn allocated(
+        &self,
+        log: &str,
+        name: &str,
+        expect: u64,
+        until: Instant,
+    ) -> (i32, String) {
         let status = self.allocate(log, name, expect).wait(until).await;
         self.printed(log, status)
     }
 
     /// Runs `allocation --out out.json` to its end, and returns what `allocated` does.
-    async fn allocation(&self, log: &str, until: Instant) -> (i32, String) {
+    pub(super) async fn allocation(&self, log: &str, until: Instant) -> (i32, String) {
         self.allocation_in(&self.namespace, log, until).await
     }
 
@@ -152,7 +158,7 @@ impl Case {
 
     /// Runs `allocation --out out.json`, which the case fails where it does not end at 0, and
     /// returns the text of the file it wrote.
-    async fn read_out(&self, log: &str, until: Instant) -> String {
+    pub(super) async fn read_out(&self, log: &str, until: Instant) -> String {
         let (status, printed) = self.allocation(log, until).await;
         assert_eq!(status, 0, "{printed}");
         fs::read_to_string(self.path("out.json")).expect("read the read-out")
@@ -187,7 +193,7 @@ impl Case {
     /// the case's directory, where those commands write, holds the allocation's id, the namespace
     /// or the task queue's name. The lines of the worker and of `request` are left out: each says
     /// at its start which namespace it serves or waits in.
-    fn names_none(&self) {
+    pub(super) fn names_none(&self) {
         let others =
             ["worker", "request"].map(|name| [format!("{name}.log"), format!("{name}.out.log")]);
         for entry in fs::read_dir(self.dir.path()).expect("list the case's directory") {

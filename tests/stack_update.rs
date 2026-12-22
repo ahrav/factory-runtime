@@ -62,6 +62,8 @@ mod refusal;
 mod refused_writes;
 #[path = "stack/signals.rs"]
 mod signals;
+#[path = "stack/stopped_holder.rs"]
+mod stopped_holder;
 #[path = "stack/threads.rs"]
 mod threads;
 #[path = "stack/transfer.rs"]
