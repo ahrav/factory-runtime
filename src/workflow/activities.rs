@@ -807,22 +807,32 @@ const ITEM_BYTES: u64 = 256;
 fn reading(evidence: PathBuf) -> Result<Reading, FormatError> {
     let unread = |error| FormatError::io(&evidence, error);
     let file = fs::File::open(&evidence).map_err(unread)?;
+    let (revision, found) = items(BufReader::new(file)).map_err(unread)?;
+    Ok(Reading {
+        revision,
+        found,
+        evidence,
+    })
+}
+
+/// The revision and the finding that the evidence's bytes, `lines`, state, as [`reading`] says,
+/// or the error of the first read of them that failed, behind whatever was read.
+fn items(mut lines: impl BufRead) -> std::io::Result<(Option<String>, Option<String>)> {
     // Each item as the first line that begins with its name gives it: `Some(None)` where that
     // line is too long, not UTF-8 text, blank behind the name, or, for `found`, of another value.
     let (mut revision, mut found): (Option<Option<String>>, Option<Option<String>>) = (None, None);
-    let mut lines = BufReader::new(file);
     let mut line = Vec::new();
     loop {
         line.clear();
         let read = (&mut lines)
             .take(ITEM_BYTES + 1)
             .read_until(b'\n', &mut line);
-        if read.map_err(unread)? == 0 {
+        if read? == 0 {
             break;
         }
         let whole = line.len() as u64 <= ITEM_BYTES;
         if !whole && !line.ends_with(b"\n") {
-            lines.skip_until(b'\n').map_err(unread)?;
+            lines.skip_until(b'\n')?;
         }
         let bytes = match line.strip_suffix(b"\n") {
             Some(ended) => ended.strip_suffix(b"\r").unwrap_or(ended),
@@ -837,11 +847,11 @@ fn reading(evidence: PathBuf) -> Result<Reading, FormatError> {
             }
         }
     }
-    Ok(Reading {
-        revision: revision.flatten(),
-        found: found.flatten().filter(|f| f == "present" || f == "absent"),
-        evidence,
-    })
+    let found = found.flatten();
+    Ok((
+        revision.flatten(),
+        found.filter(|f| f == "present" || f == "absent"),
+    ))
 }
 
 /// Each activity reads the file it is handed by the one reader, [`Request::parse`], then holds
@@ -1009,11 +1019,25 @@ mod tests {
     /// line ends in LF or CRLF, or at the evidence's end; a line that is no UTF-8 text states
     /// nothing, and hides no item on another line; an item with no value, or with white space
     /// alone, states nothing, and no later line takes its place. Evidence that cannot be opened,
-    /// or that opens and cannot be read, a directory here, is an error that names the path.
+    /// or that opens and cannot be read, a directory here, is an error that names the path, and a
+    /// read that fails once behind bytes it gave is that read's error: at the evidence's start,
+    /// behind a whole line, and inside a line longer than an item's, which a reader of any file
+    /// can meet and no file of a case holds.
     /// Rejects a carriage return kept in a value, which gives no finding, a blank revision given
-    /// as a revision, and a failed read given as evidence that states nothing.
+    /// as a revision, a failed read given as evidence that states nothing, and a failed read
+    /// inside a long line that is read on from as that line's end.
     #[test]
     fn reading_states_each_lines_item_and_fails_over_evidence_it_cannot_read() {
+        /// A reader whose first read fails and whose later reads find its end.
+        struct FailsOnce(bool);
+        impl Read for FailsOnce {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                if std::mem::replace(&mut self.0, true) {
+                    return Ok(0);
+                }
+                Err(std::io::Error::other("the device failed"))
+            }
+        }
         let fixture = order::Fixture::new("reading-lines");
         let path = fixture.0.join("evidence.md");
         let (r1, present) = (Some("r1"), Some("present"));
@@ -1047,6 +1071,12 @@ mod tests {
                 error.to_string().contains(unread.to_str().unwrap()),
                 "{error}"
             );
+        }
+        let long = format!("- revision: {}", "r".repeat(300));
+        for given in ["", "- revision: r1\n- found: present\n", &long] {
+            let bytes = BufReader::new(given.as_bytes().chain(FailsOnce(false)));
+            let error = items(bytes).expect_err(given);
+            assert_eq!(error.to_string(), "the device failed", "{given}");
         }
     }
 
