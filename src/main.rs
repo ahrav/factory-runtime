@@ -22,8 +22,9 @@ use factory_runtime::update::{
 };
 use factory_runtime::workflow::{
     self, Activities, Allocation, Change, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT,
-    HEARTBEAT_INTERVAL, TASK_QUEUE,
+    ALLOCATION_QUEUE, HEARTBEAT_INTERVAL, TASK_QUEUE,
 };
+use futures::{future::join_all, FutureExt};
 use temporalio_client::errors::{
     WorkflowGetResultError, WorkflowInteractionError, WorkflowQueryError, WorkflowStartError,
     WorkflowUpdateError,
@@ -54,6 +55,11 @@ const ALLOCATION_TIMEOUT: Duration = Duration::from_secs(15);
 /// The line of an allocation that ended: its run closed, and while the engine keeps that run no
 /// change starts the allocation again.
 const ENDED: &str = "the allocation of this namespace has ended";
+/// The line of the allocation's two commands in a namespace that the server does not hold, which
+/// names the variable, since no line of theirs names the namespace.
+const NO_NAMESPACE: &str = "the server holds no namespace of the name TEMPORAL_NAMESPACE holds, \
+                            and the runtime creates none: register it on the server, or name one \
+                            the server holds";
 /// `RESULT_BYTES` limits the size of an existing result that `request` reads to report an
 /// earlier outcome; of a larger entry it reads one byte more and gives the plain refusal.
 const RESULT_BYTES: u64 = 64 * 1024;
@@ -119,8 +125,9 @@ next: reads the checkpoint directory --from names with no server and prints the 
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.
 allocate: sends the limits' file <f> as a change of the namespace's allocation that expects its
 version <n>, and ends at 0 where the allocation stands at n+1 with the file's limits, at 3
-where it still stands at n or no value came in 15 seconds, and at 1 where it stands at another
-version, at n+1 with other limits, or has ended.
+where it still stands at n, no connection came or no value came in 15 seconds, and at 1 where
+it stands at another version, at n+1 with other limits, or has ended, and where the server holds
+no such namespace.
 allocation: writes the allocation's read-out, and waits up to 15 seconds for one.";
 
 fn main() -> ExitCode {
@@ -243,7 +250,8 @@ fn usage_fault(args: &[&str]) -> String {
     }
 }
 
-/// Registers the workflow and its activities on the task queue and runs until SIGTERM, SIGINT or
+/// Registers the workflow and its activities on the task queue, and the allocation on a queue of
+/// its own, each on a worker of the engine's, and runs both until SIGTERM, SIGINT or
 /// SIGHUP reaches it. It then polls for no new task, waits for the activities it runs, reports
 /// them and ends at status 0, so a stopped worker loses the outcome of no command it started. The
 /// limit bounds each command, an attempt has its allowance, and the syncs behind a command have no
@@ -294,8 +302,6 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let options = WorkerOptions::new(TASK_QUEUE)
         .register_workflow::<DashboardUpdate>()
         .map_err(|e| format!("the workflow did not register: {e}"))?
-        .register_workflow::<Allocation>()
-        .map_err(|e| format!("the allocation did not register: {e}"))?
         .register_activities(Activities::new(apply, verify, holders))
         // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
         .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
@@ -308,7 +314,16 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         // run that pass is thrown away and each task replays its history at the tasks' own times.
         .max_cached_workflows(0_usize)
         .build();
-    let worker = Worker::new(&runtime, client, options).map_err(|e| format!("no worker: {e}"))?;
+    // The allocation's worker names the same build and keeps no run between tasks either.
+    let allocation = WorkerOptions::new(ALLOCATION_QUEUE)
+        .register_workflow::<Allocation>()
+        .map_err(|e| format!("the allocation did not register: {e}"))?
+        .deployment_options(options.deployment_options.clone())
+        .max_cached_workflows(options.max_cached_workflows)
+        .build();
+    let worker =
+        |o| Worker::new(&runtime, client.clone(), o).map_err(|e| format!("no worker: {e}"));
+    let workers = [worker(options)?, worker(allocation)?];
     // The start's line, like the stop's, is written apart; the first poll waits up to a second.
     let line = format!(
         "factory-runtime: the worker serves the namespace {} of the server at {}; SIGTERM, \
@@ -318,10 +333,17 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let (served, serving) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || (say(io::stderr(), &line), drop(served)));
     let _ = serving.recv_timeout(Duration::from_secs(1));
-    worker
-        .run_until(stop)
-        .await
-        .map_err(|e| format!("the worker stopped: {e}"))?;
+    // One signal stops both workers, and one whose run ends by itself stops the other, which still
+    // waits for the commands it runs.
+    let stop = stop.shared();
+    let ends = workers.each_ref().map(Worker::shutdown_handle);
+    let runs = workers.map(|worker| async {
+        let ran = worker.run_until(stop.clone()).await;
+        ends.iter().for_each(|end| end());
+        ran
+    });
+    let ran: Result<(), _> = join_all(runs).await.into_iter().collect();
+    ran.map_err(|e| format!("the worker stopped: {e}"))?;
     // The end waits a second at most for the stop's line, and leaves a line it cannot write.
     let _ = written.recv_timeout(Duration::from_secs(1));
     Ok(ExitCode::SUCCESS)
@@ -1036,7 +1058,8 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
 /// version `expect`, then reads the record once by the read-out's query, all inside
 /// `ALLOCATION_TIMEOUT`, and ends as [`judged`] says. It reads the file by the limits' reader
 /// ahead of any call and ends at status 1 with the reader's words where the reader refuses it,
-/// and at 1 where the server's variables do not name a server; a failed connection is no outcome.
+/// and at 1 where the server's variables do not name a server or the server holds no such
+/// namespace. With no outcome it names the cause.
 async fn allocate(file: &Path, expect: u64) -> Result<ExitCode, String> {
     let (path, text) = read_text(file).map_err(|e| located(file, e))?;
     let limits = Limits::parse(&path, &text).map_err(|e| located(file, e))?;
@@ -1044,29 +1067,42 @@ async fn allocate(file: &Path, expect: u64) -> Result<ExitCode, String> {
     let change = Change { path, text, expect };
     let read = async {
         let client = match target.connect().await {
-            Err(Connect(..)) => return Ok::<_, String>(None),
+            Err(e @ Connect(..)) => return Ok::<_, String>(Err(e.to_string())),
             connected => connected.map_err(|e| e.to_string())?,
         };
-        let Some(()) = workflow::send_change(&client, &change).await else {
-            return Ok(None);
-        };
-        Ok(Some(workflow::read_allocation(&client).await))
+        refuse_unheld(&target, &client).await?;
+        if let Err(why) = workflow::send_change(&client, &change).await {
+            return Ok(Err(format!("the call that sent it failed: {why}")));
+        }
+        Ok(Ok(workflow::read_allocation(&client).await))
     };
-    let read = tokio::time::timeout(ALLOCATION_TIMEOUT, read).await;
-    match judged(read.unwrap_or(Ok(None))?, &limits, expect) {
+    let unsettled = |why| {
+        format!("the change has no outcome: {why}; the same command again or allocation settles it")
+    };
+    let (read, no_outcome) = match tokio::time::timeout(ALLOCATION_TIMEOUT, read).await {
+        Ok(read) => match read? {
+            Ok(read) => {
+                let why = "the engine gave no read-out that shows its end";
+                (Some(read), unsettled(why.to_owned()))
+            }
+            Err(why) => (None, unsettled(why)),
+        },
+        Err(_) => {
+            let line = format!(
+                "no outcome in {ALLOCATION_TIMEOUT:?}; allocation says whether a worker answers, \
+                 and the same command again settles it once one does"
+            );
+            (None, line)
+        }
+    };
+    match judged(read, &limits, expect) {
         Ok(version) => {
             say(io::stdout(), &format!("allocation: version {version}"));
             Ok(ExitCode::SUCCESS)
         }
         Err(Some(refused)) => Err(refused),
         Err(None) => {
-            say(
-                io::stderr(),
-                &format!(
-                    "factory-runtime: no outcome in {ALLOCATION_TIMEOUT:?}; \
-                     the same command again or allocation settles it"
-                ),
-            );
+            say(io::stderr(), &format!("factory-runtime: {no_outcome}"));
             Ok(ExitCode::from(3))
         }
     }
@@ -1104,12 +1140,13 @@ fn judged(
 /// ends at 0 once the file stands; the read-out names no request file, so a new file is its
 /// owner's alone. Where no allocation stands, where it has ended, where the engine gives no
 /// read-out and where no worker answers within `ALLOCATION_TIMEOUT`, it ends at status 1 with one
-/// line of its own and writes nothing. It connects without [`hold_namespace`], as `allocate` does,
-/// so no line names the namespace: one that the server does not hold has no allocation.
+/// line of its own and writes nothing, as it does ahead of the read where the server holds no such
+/// namespace.
 async fn allocation(out: &Path) -> Result<ExitCode, String> {
     let name = out.file_name().ok_or("the --out path names no file")?;
     let target = Target::from_env().map_err(|e| e.to_string())?;
     let client = target.connect().await.map_err(|e| e.to_string())?;
+    refuse_unheld(&target, &client).await?;
     let read = tokio::time::timeout(ALLOCATION_TIMEOUT, workflow::read_allocation(&client));
     match read.await {
         Ok(workflow::Standing::Read(text)) => {
@@ -1293,6 +1330,20 @@ async fn connect() -> Result<(Target, Client), String> {
 /// second behind it, so a command started in that second is refused once; and a later failure
 /// of the engine library's own validation of the namespace is not covered.
 async fn hold_namespace(target: &Target, client: &Client) -> Result<(), String> {
+    held(target, described(target, client).await)
+}
+
+/// Asks as [`hold_namespace`] does, and refuses a namespace the server does not hold with a line
+/// that names no namespace; any other failure of the question is left to the command's own call.
+async fn refuse_unheld(target: &Target, client: &Client) -> Result<(), String> {
+    match described(target, client).await {
+        Err(status) if status.code() == Code::NotFound => Err(NO_NAMESPACE.to_owned()),
+        _ => Ok(()),
+    }
+}
+
+/// The server's answer to one question for the target's namespace.
+async fn described(target: &Target, client: &Client) -> Result<(), tonic::Status> {
     let asked = DescribeNamespaceRequest {
         namespace: target.namespace.clone(),
         ..Default::default()
@@ -1301,7 +1352,7 @@ async fn hold_namespace(target: &Target, client: &Client) -> Result<(), String> 
         .clone()
         .describe_namespace(tonic::Request::new(asked))
         .await;
-    held(target, answered.map(|_| ()))
+    answered.map(|_| ())
 }
 
 /// What the server's answer to that question makes of the command: it goes on where the server

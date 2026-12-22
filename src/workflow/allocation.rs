@@ -1,9 +1,11 @@
 //! The allocation of one namespace as one Temporal workflow (D2 of the specification of scaling).
 //! Its state is the allocation's record ([`crate::allocation::record`]): the record starts empty,
 //! and each workflow task that brings a change applies its changes by `task`, at the task's time,
-//! in the order of the task's signals; nothing else changes the record. It runs on the duties'
-//! task queue and worker, under one id a namespace, [`ALLOCATION_ID`]. The first change starts it,
-//! sent as a signal with start, and nothing else does: neither the worker nor a request starts it.
+//! in the order of the task's signals; nothing else changes the record. It runs on a task queue
+//! of its own, [`ALLOCATION_QUEUE`], which the worker polls beside the duties' queue, so a worker
+//! of a build that holds no allocation takes no task of it; and under one id a namespace,
+//! [`ALLOCATION_ID`]. The first change starts it, sent as a signal with start, and nothing else
+//! does: neither the worker nor a request starts it.
 //!
 //! A change is a signal; the workflow takes no update. A change's payload that does not read
 //! changes nothing, so no signal fails a task, but for one that the SDK takes as a reference to
@@ -23,12 +25,17 @@ use temporalio_common::data_converters::RawValue;
 use temporalio_macros::{workflow, workflow_methods};
 use temporalio_sdk::{SyncWorkflowContext, WorkflowContext, WorkflowContextView, WorkflowResult};
 
-use super::{capped, detached, json, json_data, TASK_QUEUE};
+use super::{capped, detached, json, json_data};
 use crate::allocation::record::{task, Event, Record};
 
 /// The allocation's id in the engine. A request's id is refused by its `.`, so no update of a
 /// request takes it.
 pub const ALLOCATION_ID: &str = "factory-runtime.allocation";
+
+/// The task queue of the allocation alone: a worker that meets a read of a workflow it does not
+/// hold serves nothing more, so no task of the allocation stands on the duties' queue, which a
+/// worker of every build polls.
+pub const ALLOCATION_QUEUE: &str = "factory-runtime-allocation";
 
 /// The allocation of one namespace.
 #[workflow]
@@ -95,15 +102,16 @@ impl Allocation {
     }
 }
 
-/// Sends `change` to the allocation of the client's namespace, and returns none where no outcome
-/// came. A change that expects version 0 goes as a signal with start, which starts the allocation
-/// where none runs, under the policy that refuses an id whose run has closed; any other goes as a
-/// signal alone. A refusal of either, as reaching no run that may take it, is an outcome: the
-/// read behind it says whether no allocation stands or it has ended.
-pub async fn send_change(client: &Client, change: &Change) -> Option<()> {
+/// Sends `change` to the allocation of the client's namespace, and returns why where the call that
+/// sent it failed with no outcome: the description of the server's code alone, since the server's
+/// message can name the run. A change that expects version 0 goes as a signal with start, which
+/// starts the allocation where none runs, under the policy that refuses an id whose run has
+/// closed; any other goes as a signal alone. A refusal of either, as reaching no run that may take
+/// it, is an outcome: the read behind it says whether no allocation stands or it has ended.
+pub async fn send_change(client: &Client, change: &Change) -> Result<(), &'static str> {
     let input = json(&serde_json::to_value(change).expect("a change encodes"));
-    if change.expect == 0 {
-        let options = WorkflowStartOptions::new(TASK_QUEUE, ALLOCATION_ID)
+    let code = if change.expect == 0 {
+        let options = WorkflowStartOptions::new(ALLOCATION_QUEUE, ALLOCATION_ID)
             .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
             .build();
         let sent = client.signal_with_start_workflow(
@@ -114,19 +122,22 @@ pub async fn send_change(client: &Client, change: &Change) -> Option<()> {
             options,
         );
         match sent.await {
-            Ok(_) => Some(()),
+            Ok(_) => return Ok(()),
             // The SDK hands the server's refusal of a start over a closed run on as a status.
-            Err(WorkflowStartError::Rpc(s)) if s.code() == Code::AlreadyExists => Some(()),
-            Err(_) => None,
+            Err(WorkflowStartError::Rpc(s)) if s.code() == Code::AlreadyExists => return Ok(()),
+            Err(WorkflowStartError::Rpc(s)) => s.code(),
+            Err(_) => Code::Unknown,
         }
     } else {
         let handle = client.get_workflow_handle::<Allocation>(ALLOCATION_ID);
         let sent = handle.signal(Allocation::change, input, WorkflowSignalOptions::default());
         match sent.await {
-            Ok(()) | Err(WorkflowInteractionError::NotFound(_)) => Some(()),
-            Err(_) => None,
+            Ok(()) | Err(WorkflowInteractionError::NotFound(_)) => return Ok(()),
+            Err(WorkflowInteractionError::Rpc(s)) => s.code(),
+            Err(_) => Code::Unknown,
         }
-    }
+    };
+    Err(code.description())
 }
 
 /// What a read of the allocation found.

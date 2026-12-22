@@ -119,8 +119,9 @@ application, which has one attempt, fails the update with no applier run. With t
 server ends the worker's polls, and the worker runs and reports a task that reached it through
 one of them. A task handed out in the moment in which the server ends the polls can still be
 lost, since the SDK takes the first poll that the server ended as the end of them all. With the
-key the worker ends once the server has ended its polls, which the worker asks for in one call
-that the SDK does not repeat: where the server does not take that call, the polls stand until
+key the worker ends once the server has ended its polls, which the worker asks for in one call a
+task queue, of which it polls two, the duties' and the allocation's, and which the SDK does not
+repeat: where the server does not take such a call, the polls stand until
 they expire by themselves, and a task handed to one of them meanwhile is run; and while the
 server does not answer at all, a stopped worker does not end by itself, where without the key
 one that runs no script ends in half a minute. The stopper's kill ends such a worker. The key
@@ -812,9 +813,12 @@ what a checkpoint carries, each line, and what a safe pause is.
     factory-runtime allocation --out allocation.json
 
 A namespace holds one allocation: the limits a factory requested, under a version, beside the
-namespace's open duties. It is the state of one workflow of the engine, on the duties' worker and
-task queue, and the first change starts it: neither the worker nor `request` starts one. The
-limits' file is the one part 10 of [docs/contract/v0.md](docs/contract/v0.md) states.
+namespace's open duties. It is the state of one workflow of the engine, on a task queue of its
+own, and the first change starts it: neither the worker nor `request` starts one. A `worker` of
+this build or a later one serves it beside the duties, as one process with one stop; a worker of a
+build that holds no allocation, as the release v0.1.0's, takes no task of it and serves its duties
+on, so with such workers alone `allocate` ends at 3 and `allocation` at 1. The limits' file is the
+one part 10 of [docs/contract/v0.md](docs/contract/v0.md) states.
 
 `allocate` reads the file by the limits' reader ahead of any call, as a request is read, and a
 file the reader refuses ends it at status 1 with the reader's words and no connection. It then
@@ -827,14 +831,21 @@ duty. `allocate` ends:
 - at 0, printing `allocation: version <v>`, where the allocation stands at n+1 with limits equal
   to the file's, whichever caller set them, so the same command again returns the version it
   set;
-- at 3, with `no outcome in 15s; the same command again or allocation settles it`, where it still
-  stands at n or no value came: no worker, no connection, the 15 seconds spent, or a read the
-  engine refused as busy, as one read beside another that waits for the same task is, or as not
-  ready, as while the allocation's task keeps failing, or rejected for a paused allocation;
+- at 3, no outcome, with a line that names the cause:
+  - `no outcome in 15s; allocation says whether a worker answers, and the same command again
+    settles it once one does`, where the 15 seconds were spent, as with no worker;
+  - `the change has no outcome: <cause>; the same command again or allocation settles it`, where
+    it ended ahead of them: no connection came, with the connection's own cause, the address and
+    that the commands need a server at the address `TEMPORAL_ADDRESS` names; the call that sent
+    the change failed; or the engine gave no read-out that shows its end, as for a read it
+    refused as busy beside another that waits for the same task, or as not ready, as while the
+    allocation's task keeps failing, or for a paused allocation;
 - at 1, with `expected version <n>, the allocation stands at version <v>`, otherwise, also at
   n+1 with other limits, and with `the allocation of this namespace has ended` where it has
-  ended. No allocation reads as version 0. An unset or empty `TEMPORAL_ADDRESS` or
-  `TEMPORAL_NAMESPACE`, or an address that is no `host:port`, ends it at 1 as well.
+  ended. No allocation reads as version 0. Where the server holds no namespace of the name that
+  `TEMPORAL_NAMESPACE` holds, it ends at 1 as well, with a line that says so and names the
+  variable, and nothing was sent; so it does with an unset or empty `TEMPORAL_ADDRESS` or
+  `TEMPORAL_NAMESPACE`, or an address that is no `host:port`.
 
 The first change comes ahead of the requests it is to count. A repeat of `allocate`, or
 `allocation`, settles a change only while no further change was accepted behind it: the
@@ -846,8 +857,9 @@ at a higher version.
 a duty's record, and ends at status 0 once the file stands; a new file is its owner's alone, 600
 less the umask's bits. `--out` names a file of the caller's own: the command reads no hold and no
 request, so a caller names no path that a request's result or the runtime's directories use.
-Where no allocation stands, where it has ended, where the engine gives no read-out and where no
-worker answers within 15 seconds, it ends at status 1 with one line of its
+Where no allocation stands, where it has ended, where the engine gives no read-out, where no
+worker answers within 15 seconds, where no connection comes and where the server holds no
+namespace of that name, it ends at status 1 with one line of its
 own and writes nothing, so it ends above 0 ahead of the first change. The read-out is one JSON
 object of `version` 0; a field that holds nothing is left out, and a moment is RFC 3339 in UTC to
 the millisecond, the time of the task that took it:
@@ -877,8 +889,8 @@ is counted until its summary next changes.
 
 Neither command prints the allocation's id in the engine, the namespace or a task queue's name,
 and the read-out holds none of them. The namespace is the one `TEMPORAL_NAMESPACE` names, and it
-stands ahead of the first change: no command creates one, and in a namespace the server does not
-hold no allocation stands. The directories a limits' file names are trusted as
+stands ahead of the first change: no command creates one. The directories a limits' file names are
+trusted as
 [docs/TRUST.md](docs/TRUST.md) states for those a request names, and no command admits a request
 or a change from another party. Who may call `allocate` is the factory's.
 

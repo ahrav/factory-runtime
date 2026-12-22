@@ -66,7 +66,9 @@ mod activities;
 mod allocation;
 
 pub use activities::Activities;
-pub use allocation::{read_allocation, send_change, Allocation, Change, Standing, ALLOCATION_ID};
+pub use allocation::{
+    read_allocation, send_change, Allocation, Change, Standing, ALLOCATION_ID, ALLOCATION_QUEUE,
+};
 
 use std::error::Error;
 use std::future::{poll_fn, Future};
@@ -96,7 +98,7 @@ use crate::update::record::{self, Acted, Event, Open, Read, Reading, Record};
 use crate::update::{Request, RequestFile};
 use activities::{Act, Assignment, Reply};
 
-/// The task queue on which the worker polls and the commands start the update and the allocation.
+/// The task queue on which the worker polls for the update's tasks and the commands start it.
 pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
 
 /// The handle of an update that [`start`] started.
