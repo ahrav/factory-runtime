@@ -73,7 +73,7 @@ mod room;
 
 pub use activities::Activities;
 pub use allocation::{read_allocation, send_change, Allocation, Change, Standing, ALLOCATION_ID};
-pub use room::{moves, room};
+pub use room::{door, moves, room};
 
 use std::error::Error;
 use std::future::{poll_fn, Future};
@@ -356,9 +356,9 @@ impl DashboardUpdate {
         }
     }
 
-    /// Refuses at the door a transfer that the record refuses as the earlier messages of its
-    /// task left it, except one that expects the version a due handoff would take, and of the
-    /// rest each one that [`room`] refuses, that exception's among them.
+    /// Refuses at the door what [`door`] refuses of the record as the earlier messages of its
+    /// task left it: what the record refuses, except a transfer that expects the version a due
+    /// handoff would take, and a move that [`room`] refuses, that exception's among them.
     #[update_validator(transfer)]
     pub fn admit(
         &self,
@@ -366,13 +366,7 @@ impl DashboardUpdate {
         input: &Transfer,
     ) -> Result<(), Box<dyn Error + Send + Sync>> {
         let record = self.record.as_ref().map_err(|refused| refused.clone())?;
-        // A handoff that may be due at this task's time, which the validator cannot read, can
-        // still make the expected version stand; the handler judges such a transfer.
-        let behind_handoff = record.handoff_due() && input.expect == record.version() + 1;
-        match record.refusal(&input.to, input.expect) {
-            Some(refused) if !behind_handoff => Err(refused.into()),
-            _ => Ok(room(record)?),
-        }
+        Ok(door(record, &input.to, input.expect)?)
     }
 
     /// Judges a transfer behind the deadlines of its own task, and in the same step raises the

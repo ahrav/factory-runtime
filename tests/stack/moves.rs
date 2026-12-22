@@ -24,10 +24,12 @@ impl Case {
 /// A quote-dense request at the text's bound encodes to some 393,000 bytes, so its duty has 55
 /// moves, which the case makes one behind another. The 56th is refused at status 1 with the count
 /// and leaves no event, and so is one that expects the version a due handoff would take, which
-/// the handler would judge. Then the holder's answer completes the update, with its result and
+/// the handler would judge; one that expects a stale version reads the version that stands, as
+/// below the count. Then the holder's answer completes the update, with its result and
 /// the change once. Rejects no count, under which the engine ends the update some moves later
-/// with no reply (issue 127), a refusal by the handler, whose outcome stands in the history, and
-/// a transfer ahead of a due handoff that passes the count by.
+/// with no reply (issue 127), a refusal by the handler, whose outcome stands in the history,
+/// a transfer ahead of a due handoff that passes the count by, and a count judged ahead of the
+/// record.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_duty_moved_to_its_count_is_refused_one_move_more_and_ends_with_its_reply() {
@@ -60,6 +62,12 @@ async fn a_duty_moved_to_its_count_is_refused_one_move_more_and_ends_with_its_re
          is the answer of {holder} or the deadline of the request\n"
     );
     assert_eq!(case.log("transfer-zoe"), refused.repeat(2));
+    let mut stale = case.transfer(id, "mia", 55);
+    assert_eq!(stale.wait(until).await.code(), Some(1));
+    let stands = format!(
+        "factory-runtime: request {id}: expected version 55, the duty stands at version 56\n"
+    );
+    assert_eq!(case.log("transfer-mia"), stands);
     assert_eq!(case.weight(id).await, weight, "a refusal left an event");
     case.answer_as(id, holder, 56, until).await;
     let status = request.wait(until).await;

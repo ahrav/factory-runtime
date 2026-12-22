@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use factory_runtime::update::record::{self, Acted, Event, Open, Read, Reading, Record};
 use factory_runtime::update::{Request, RequestFile};
-use factory_runtime::workflow::{moves, room};
+use factory_runtime::workflow::{door, moves, room};
 
 /// The bytes of a path of 64 bytes, a plain one.
 const PATH: &str = "/updates/of/the/reports/board/in/a/directory/of/its/own/req.json";
@@ -128,9 +128,12 @@ fn the_count_of_moves_is_the_one_worked_by_hand() {
 /// A duty under a quote-dense request at the text's bound moves 55 times: at 54 moves a further
 /// one is taken, and at 55 it is refused with the count, the engine's bounds, what the record
 /// opened, the version that stays, what still moves the duty and what remains, with the record as
-/// it stood. The record's own step, which a replay runs, takes the 56th. Rejects a refusal in the
-/// handler's step, which would change what a replayed history gives, a count off by one, and
-/// words that ask for the same command again.
+/// it stood. The door gives that refusal to a move that expects the version and to one that
+/// expects the version a due handoff would take, and to a stale version it gives the record's
+/// own, the version that stands. The record's own step, which a replay runs, takes the 56th.
+/// Rejects a refusal in the handler's step, which would change what a replayed history gives, a
+/// count off by one, words that ask for the same command again, a door with no count or with
+/// none on either of the two moves, and a count judged ahead of the record.
 #[test]
 fn a_move_is_refused_at_the_count_at_the_door_alone() {
     let mut record = Record::accept(quote_dense(), at(0));
@@ -138,6 +141,7 @@ fn a_move_is_refused_at_the_count_at_the_door_alone() {
         record = moved(record);
     }
     assert_eq!(room(&record), Ok(()));
+    assert_eq!(door(&record, "zoe", 55), Ok(()));
     record = moved(record);
     let stood = record.clone();
     let refused = room(&record).expect_err("the count is reached");
@@ -150,12 +154,18 @@ fn a_move_is_refused_at_the_count_at_the_door_alone() {
          still moves it, to the successor, and what remains is the answer of kai or the deadline \
          of the request"
     );
+    for expect in [56, 57] {
+        assert_eq!(door(&record, "zoe", expect), Err(refused.clone()));
+    }
+    let stale = "expected version 55, the duty stands at version 56";
+    assert_eq!(door(&record, "zoe", 55), Err(stale.to_owned()));
     assert_eq!(record, stood);
     assert_eq!(moved(record).version(), 57);
 }
 
-/// Behind the handoff no deadline moves the duty on, and the refusal says so. Rejects a refusal
-/// that promises a handoff that was made, and a count of the transfers alone.
+/// Behind the handoff no deadline moves the duty on, and the refusal says so, at the door as
+/// well. Rejects a refusal that promises a handoff that was made, a count of the transfers
+/// alone, and a door that holds the count only while a handoff may be due.
 #[test]
 fn the_refusal_behind_the_handoff_names_no_deadline_that_moves_the_duty() {
     let mut record = Record::accept(quote_dense(), at(0));
@@ -168,6 +178,7 @@ fn the_refusal_behind_the_handoff_names_no_deadline_that_moves_the_duty() {
     let words = "stays at version 56, no deadline moves it on, and what remains is the answer of \
                  lin or";
     assert!(refused.contains(words), "{refused}");
+    assert_eq!(door(&record, "zoe", 56), Err(refused));
 }
 
 /// What the refusal promises is so. At the count the answer of the one who holds the duty still
