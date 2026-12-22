@@ -640,7 +640,8 @@ pub struct Record {
     /// The moment of the task whose step named the present holder's laying: the acceptance for a
     /// request's pair, the resolution's return for an address, or the return of the present
     /// version's install; a version under install names none, so a moving duty keeps the one
-    /// before.
+    /// before. Behind a resume it stays that return, though the laying is named from the task of
+    /// the read that settles the resume's application.
     named_since: SystemTime,
     /// The stage that is open; none once the result is fixed.
     opened: Option<Opened>,
@@ -2731,6 +2732,8 @@ pub fn open(record: &Record) -> Vec<Open> {
 /// A safe pause's timers are the request's deadline and the duty's deadline alone. The timer of
 /// a next attempt on the target is no deadline's: a record that keeps it open stands at no safe
 /// pause, and the refusal names that timer, the attempt's kind and its due moment (issue 135).
+/// A laying whose tries the engine ended at their bound is still named: its record stands at no
+/// safe pause until a task reads the deadline that bounds them or stops naming it (issue 154).
 /// An install that spent its attempts waits for nothing. The refusal names the close, the first
 /// other item the record keeps open, or the first action that reads `open` or owes.
 pub fn safe_pause(record: &Record) -> Result<(), String> {

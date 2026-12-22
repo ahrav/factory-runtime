@@ -252,11 +252,15 @@ released build wrote a checkpoint.
 A checkpoint written ahead of the `outcome` of an instruction's entry (issue 154), whose record
 holds an instruction, is not read in by a build with it. That build wrote each entry of
 `instructions` with `to`, `version`, `file` and `at` alone; the read-in takes no second form, so
-`next` refuses the record with one line that reads ``field `instructions`: missing field
+`next` and `resume` refuse the record with one line that reads ``field `instructions`: missing field
 `outcome` `` and the place in the list
-(`a_checkpoint_whose_instruction_states_no_outcome_is_refused`), and `export` refuses in the same
+(`a_checkpoint_whose_instruction_states_no_outcome_is_refused`;
+`resume::a_resume_refuses_by_the_callers_files_ahead_of_any_connection`, by `resume`, ahead of any
+connection and with nothing started), and `export` refuses in the same
 words a read-out that a worker of that build gives (no case shows the export). The way on is to
-export again once the command and the worker run this build. No released build wrote a checkpoint.
+export again once the command and the worker run this build, while the installation that holds the
+duty still answers: where it is lost, no build with the `outcome` resumes the duty from that set.
+No released build wrote a checkpoint.
 
 A checkpoint directory is the one its caller names, trusted as [TRUST.md](TRUST.md) states.
 Its digests catch an accident, and no party that can write the directory; a checkpoint is not
@@ -467,7 +471,14 @@ reads `install`, `apply` or
 `next`;
 `an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`, by the
 export's function; `a_wait_for_the_next_attempt_is_no_safe_pause_and_a_spent_install_is_one` in
-`tests/transitions.rs`, for each kind). A duty whose installs are spent waits for
+`tests/transitions.rs`, for each kind). A laying whose tries the engine ended at their bound, as
+over a directory that refuses writes, is still named with its last error until the deadline that
+bounds it has come, the duty's where that deadline hands the duty on and else the request's, or
+until an answer, a transfer or a read stops naming it: until then its record stands at no safe
+pause, and `export`, `next` and `resume` refuse it with that laying named
+(`resume::a_laying_that_outlasts_its_bound_behind_a_resume_stays_named_to_the_duty_deadline`, by the
+predicate; `resume::a_resume_refuses_by_the_callers_files_ahead_of_any_connection`, by `resume`; no
+case shows `export` or `next` there). A duty whose installs are spent waits for
 nothing and stays at a safe pause, as the last case holds, where no entry owes anything: an older
 application of unknown end that no install fenced still owes, and so does the one that a resume
 entered, where that resume's own installs are spent
@@ -700,6 +711,16 @@ no answer counts. An answer then counts only where it names the raised version, 
 where that version is the first its name holds, as behind the handoff
 (`a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else`,
 `resume::the_successor_of_a_resumed_handoff_answers_with_no_version_named`).
+
+The laying behind that read can fail for good, as over a file that another build's words laid
+([contract](contract/v0.md), part 4): the duty then fails at once, at `assignment` with nothing said
+of the target, or at `application` where an answer had counted in the record read in, and the
+laying's entry in `instructions` gives the reason
+(`resume::a_laying_that_fails_for_good_behind_a_resume_lists_its_entry_and_fails_the_update`).
+A deadline that comes while that read is owed lists no laying, since none was named
+(`resume::a_deadline_over_the_settling_read_lists_no_laying`). A failed entry that the set holds
+stays ahead of what the resumed duty adds, and the set needs no copy of its file
+(`resume::a_set_with_a_failed_laying_is_resumed_and_its_entries_stand_first`).
 
 A duty that moves to a version whose three installs ended `failed`, and none of whose entries
 owes anything, keeps nothing but its timers
