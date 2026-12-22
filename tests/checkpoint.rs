@@ -629,14 +629,15 @@ fn checkpoint(record: &str, copies: &[(&str, &str, &str)]) -> TempDir {
 
 /// Runs `next` on `dir` with the arguments `at`, with both connection variables unset.
 fn next(dir: &Path, at: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
-        .args(["next", "--from"])
+    let bin = env!("CARGO_BIN_EXE_factory-runtime");
+    Command::new("timeout")
+        .args(["10", bin, "next", "--from"])
         .arg(dir)
         .args(at)
         .env_remove("TEMPORAL_ADDRESS")
         .env_remove("TEMPORAL_NAMESPACE")
         .output()
-        .expect("run the binary")
+        .expect("run the binary under timeout")
 }
 
 /// `next` printed `lines` at status 0, with nothing on the error stream.
@@ -1234,14 +1235,8 @@ fn a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named() {
 fn refused_at_once(damage: impl FnOnce(&Path), line: &str) {
     let dir = checkpoint(&verified(), &[ADA_MD, APPLIED_MD, VERIFIED_MD]);
     damage(dir.path());
-    let bin = env!("CARGO_BIN_EXE_factory-runtime");
-    let output = Command::new("timeout")
-        .args(["10", bin, "next", "--from"])
-        .arg(dir.path())
-        .output()
-        .expect("run the binary under timeout");
     let line = line.replace("{dir}", &dir.path().display().to_string());
-    refused(&output, &line);
+    refused(&next(dir.path(), &[]), &line);
 }
 
 /// Group 2: an entry that is no plain file is refused by name ahead of its open. A named pipe at
@@ -1651,6 +1646,22 @@ async fn run_export(
     checkpoint::export(&to, staging, scripted(texts), |point| Some(point) == at).await
 }
 
+/// The awaited answer's record behind a transfer to `kai` at 5 s and `kai`'s install failed at
+/// 5.25 s, by the driver's steps: it waits for the second install, due at 6.25 s (issue 135).
+fn waiting_for_an_install() -> Record {
+    let transfer = Event::Transfer {
+        to: "kai".to_owned(),
+        expect: 1,
+    };
+    let failed = Event::Installed {
+        number: 1,
+        ended: Acted::Failed(None),
+    };
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let moved = record::task(start, vec![transfer], moment("2026-01-01T00:00:05.000Z"));
+    record::task(moved, vec![failed], moment("2026-01-01T00:00:05.250Z"))
+}
+
 /// An answer in `lin`'s name ahead of the handoff, refused, added to the awaited answer's record
 /// behind its instruction.
 fn awaiting_with_a_refused_answer() -> String {
@@ -1670,7 +1681,8 @@ fn awaiting_with_a_refused_answer() -> String {
 /// it. Two read-outs that differ, both at a safe pause, the second taken behind the manifest:
 /// once by one refused answer, and once by that answer's moment alone, at an equal length. A
 /// second read that fails, with the set whole. A record that keeps open a laying, an
-/// application, a verification or a reply, and a duty that the request's deadline closed over an
+/// application, a verification or a reply, one that waits for its next install behind a failed
+/// one, and a duty that the request's deadline closed over an
 /// application whose entry reads `open`. An instruction file that is missing, and a directory at
 /// its path, which opens and does not read. A copy changed
 /// behind its write, which the reader's check refuses ahead of the second read. Rejects a set
@@ -1741,6 +1753,12 @@ async fn an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_lea
             closed_in_the_assignment(Some("open")),
             vec![ADA_MD, LIN_MD],
             "no safe pause: the record keeps open: reply {dir}/result.json",
+        ),
+        (
+            waiting_for_an_install().read_out(),
+            vec![ADA_MD],
+            "no safe pause: the record keeps open: timer attempt 2026-01-01T00:00:06.250Z, the \
+             wait for its next install",
         ),
         (
             closing_over_the_application(),
@@ -2845,8 +2863,10 @@ fn an_install_and_its_return_are_held_to_the_versions_and_to_what_they_admit() {
 /// driver's steps and on texts edited from them by hand. A transfer gives the duty to `kai` at
 /// 5 s, and `kai`'s install fails at 5.25 s: the record waits for the second attempt with the
 /// attempt's timer due at 6.25 s, 1 second behind that end, and no action open; that text reads
-/// in as itself, and `next` refuses it with the timer named, ahead of the due moment and behind
-/// it, since a record between two attempts stands at no safe pause. The timer's task at 6.25 s
+/// in as itself, and `next`, bounded at 10 seconds, refuses it with the wait, its kind and its due
+/// moment named, behind the due moment, where a `next` that took the wait for a safe pause loops
+/// over a due timer that no transition takes away, and ahead of it, since a record between two
+/// attempts stands at no safe pause. The timer's task at 6.25 s
 /// opens the second install, which fails at 6.5 s, and the timer's task at 8.5 s, 2 seconds
 /// behind, the third; that text reads in. Refused at `actions`: the second install stated at
 /// the first's end, where a retry stood ahead of issue 135; the third stated 1 second behind
@@ -2856,11 +2876,6 @@ fn an_install_and_its_return_are_held_to_the_versions_and_to_what_they_admit() {
 /// and a pause between two attempts.
 #[test]
 fn a_retry_behind_a_failed_install_stands_at_its_due_moment_and_its_wait_is_no_safe_pause() {
-    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
-    let transfer = Event::Transfer {
-        to: "kai".to_owned(),
-        expect: 1,
-    };
     let failed = |number| Event::Installed {
         number,
         ended: Acted::Failed(None),
@@ -2875,11 +2890,7 @@ fn a_retry_behind_a_failed_install_stands_at_its_due_moment_and_its_wait_is_no_s
         let refusal = Record::read_in(text).expect_err(text);
         assert_eq!(refusal.field(), Some("actions"), "{refusal}\n{text}");
     };
-    let once = [
-        (transfer, "2026-01-01T00:00:05.000Z"),
-        (failed(1), "2026-01-01T00:00:05.250Z"),
-    ];
-    let waiting = once.iter().fold(start, task);
+    let waiting = waiting_for_an_install();
     let text = waiting.read_out();
     let wait = DUTY_TIMER
         .replace("duty", "attempt")
@@ -2889,10 +2900,11 @@ fn a_retry_behind_a_failed_install_stands_at_its_due_moment_and_its_wait_is_no_s
     reads_in(&text);
     let dir = checkpoint(&text, &[ADA_MD]);
     let line = format!(
-        "{}/record.json: the record keeps open: timer attempt 2026-01-01T00:00:06.250Z",
+        "{}/record.json: the record keeps open: timer attempt 2026-01-01T00:00:06.250Z, the wait \
+         for its next install",
         dir.path().display()
     );
-    for at in ["2026-01-01T00:00:06.000Z", "2026-01-01T00:00:07.000Z"] {
+    for at in ["2026-01-01T00:00:07.000Z", "2026-01-01T00:00:06.000Z"] {
         refused(&next(dir.path(), &["--at", at]), &line);
     }
     let twice = [

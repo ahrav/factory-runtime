@@ -3116,6 +3116,43 @@ fn a_failed_install_waits_and_a_spent_one_names_what_moves_the_duty() {
     assert_eq!(reason(&record), moves_on);
 }
 
+/// Group 1, the ruling that a wait between two attempts is no safe pause (issue 135): behind one
+/// failed install and behind two, behind a failed application whose read found the change absent,
+/// and behind a failed read, [`record::safe_pause`] refuses the record with the wait, the kind it
+/// waits for and the due moment named, each due moment counted by hand; behind the third failed
+/// install, which waits for nothing, it passes. Rejects a pause between two attempts, a refusal
+/// that leaves out what the record waits for, and one that takes a spent install for a wait.
+#[test]
+fn a_wait_for_the_next_attempt_is_no_safe_pause_and_a_spent_install_is_one() {
+    let failed = |number| vec![installed(number, Acted::Failed(None))];
+    let timer = || vec![Event::Due(Deadline::Attempt)];
+    let applied = |ended| Event::Applied { number: 1, ended };
+    let moved = record::task(accepted(), vec![transfer(STRANGER, 1)], at(1));
+    let once = record::task(moved, failed(1), at(2));
+    let twice = record::task(record::task(once.clone(), timer(), at(3)), failed(2), at(4));
+    let spent = record::task(
+        record::task(twice.clone(), timer(), at(6)),
+        failed(3),
+        at(7),
+    );
+    let absent = (verified(2, reads()[2].clone()), 1);
+    let application = course(&[(applied(Acted::Failed(None)), 1), absent]);
+    let passed = applied(Acted::Completed(evidence("applied")));
+    let read = course(&[(passed, 1), (verified(2, Read::Failed(None)), 5)]);
+    for (record, due, kind) in [
+        (&once, 3, "install"),
+        (&twice, 6, "install"),
+        (&application, 2, "apply"),
+        (&read, 6, "verify"),
+    ] {
+        let due = rfc3339(at(due));
+        let refusal =
+            format!("the record keeps open: timer attempt {due}, the wait for its next {kind}");
+        assert_eq!(record::safe_pause(record), Err(refusal));
+    }
+    assert_eq!(record::safe_pause(&spent), Ok(()));
+}
+
 /// Group 1, issue 135's sentence 3: the install of version 2, which a transfer to a third name
 /// took, ends `failed` a second ahead of the duty's deadline, so its next attempt is due at that
 /// deadline. The task the timer brings reads the deadline ahead of the wait and hands the duty
