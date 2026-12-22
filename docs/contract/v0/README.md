@@ -11,7 +11,9 @@ A file's place says how it reads:
 
 - `request/accepted/` and `result/accepted/`: the reader takes the file.
 - `request/refused/<field>/` and `result/refused/<field>/`: the reader refuses the file by the
-  field `<field>`, as parts 2 and 3 of the document state.
+  field `<field>`, as parts 2 and 3 of the document state, but for one request under
+  `request/refused/result/`, named below, which the reader takes and the check of the paths behind
+  it refuses by that field.
 - `request/not-an-object/` and `result/not-an-object/`: the reader refuses the file as no JSON
   object, with no field named.
 - `limits/accepted/`, `limits/refused/<field>/` and `limits/not-an-object/`: the same for the

@@ -461,11 +461,13 @@ disk the duty is outside a safe pause. An update that v0.1.0 resolved from a hol
 name of over 200 bytes replays on this build, as one run between the two showed; this build's
 worker refuses such a holders file at its start. An update that v0.1.0 moved by a transfer over
 an open application or an open verification, its install returned, does not replay on this build:
-[docs/UPGRADING.md](docs/UPGRADING.md) gives its signs and the way back. Read in the engine's
-source and not run: an update whose `result` or `target` an earlier build took under
-one of the runtime's own names in another letter case does replay, and each activity that this
-build runs for it is refused, its reply among them: it ends with no result, and what an application
-changed and the hold it took stay. Let such an update end on the earlier build first.
+[docs/UPGRADING.md](docs/UPGRADING.md) gives its signs and the way back. Read in the code
+and not run: an update whose `result` or `target` an earlier build took under one of the
+runtime's own names beside the result (`assignments`, `runs`, `holds`) in another ASCII letter
+case, or whose `result` stands in a directory so named as `holds`, does replay, and each activity
+that this build runs for it, save the resolution of an address, is refused, its reply among them:
+it ends with no result, and what an application changed and any hold it took stay. Let such an
+update end on the earlier build first.
 The record's timers are relative: the server counts
 each from the completion of the
 task that starts it, as it counts an activity's timeout, so a timer carries the same lag as an

@@ -30,7 +30,7 @@ first. v0.1.0 promises replay only on the build that wrote the history.
 
 The refusal of `record --out` in one of the three trees keeps its comparison
 by the resolved path, whose limit on a directory that folds case the
-contract's part 7 states.
+contract's part 6 states under `record`.
 
 **Reason:** the second look read a file of any length whole where the first
 stopped at its bound. In a directory that folds case, a result named `Runs`
