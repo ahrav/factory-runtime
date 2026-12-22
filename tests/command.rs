@@ -30,6 +30,7 @@ const USAGE: &str = "usage:
   factory-runtime answer --request <id> --as <name> [--authority <n>]
   factory-runtime transfer --request <id> --to <name> --expect <n>
   factory-runtime record --request <id> --out <file>
+  factory-runtime export --request <id> --to <dir>
   factory-runtime next --from <dir> [--at <time>]
   factory-runtime --help
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
@@ -44,17 +45,29 @@ ends, and waits for the command's own process alone, SIGCHLD ignored or not. Beh
 application that failed or whose end the update did not see, the verifier reads the target once
 any install that is due has run and ahead of any further application, which runs only behind a
 read that found the change absent, and not at all behind an application of unknown end that no
-install fenced. On SIGTERM, SIGINT or SIGHUP the worker takes no new task, waits for the commands
-it runs and ends at status 0. The worker reads the holders file once, at its start, and resolves
-from it the address of a request that names no owner and successor.
-request: waits for the update's reply and prints its outcome with the result's path. Beside
-the result, the files of a failed application or verification stand under runs/<id>/, and any
-instruction that a failed assignment laid under assignments/.
+install fenced. Inside a run's attempt, a making of its files that the file system refuses for a
+while, or a start refused for want of a resource, is made again 1 second later while the
+attempt's allowance stands. A laying of an instruction, a resolution of an address or a reply
+that fails for a while, as where the file system refuses its write, is tried again until the
+deadline that bounds it, the reply's with no bound. On SIGTERM, SIGINT or SIGHUP the worker
+takes no new task, waits for the commands it runs and ends at status 0. The worker reads the
+holders file once, at its start, and resolves from it the address of a request that names no
+owner and successor.
+request: waits for the update's end up to the request's deadline and 12 seconds more and prints
+its outcome with the result's path: it ends at 0 where the result reads completed, at 1 where it
+reads failed, and at 3, no outcome of this run, where it started nothing, its start got no
+answer, its end was not seen inside its wait or the server gave no word of it to the wait, or
+the update ended with no result of its own; the update goes on behind it. A later request of the
+same file starts nothing and says how the update stands. Beside the result, the files of a
+failed application or verification stand under runs/<id>/, and any instruction that a failed
+assignment laid under assignments/.
 answer: prints that the server took the answer; the result's answered_by names whose answer
 counted.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
 update refused it, and at 3 with no connection or no outcome in 15 seconds.
 record: writes the update's record as a worker returns it, and waits up to 15 seconds for one.
+export: writes the checkpoint directory --to names, which must not stand, at a safe pause of
+the update, and refuses outside one.
 next: reads the checkpoint directory --from names with no server and prints the next safe
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.
 ";
@@ -71,7 +84,7 @@ fn request(from: &str, to: &str) -> (TempDir, String) {
 fn request_refuses_an_owner_that_leaves_its_directory_by_the_field_name() {
     let (_dir, file) = request(r#""ada""#, r#""../ada""#);
     let output = run(&["request", &file]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("field `owner`"), "{stderr}");
 }
@@ -82,7 +95,7 @@ fn request_refuses_an_owner_that_leaves_its_directory_by_the_field_name() {
 fn request_refuses_a_result_named_as_a_directory_of_the_runtime() {
     let (_dir, file) = request(r#""result.json""#, r#""runs""#);
     let output = run(&["request", &file]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("field `result`"), "{stderr}");
 }
@@ -95,7 +108,7 @@ fn request_refuses_a_result_that_names_no_file_by_the_staging_prefix() {
     for result in ["out/", "out/.", ".result-staging-1"] {
         let (_dir, file) = request(r#""result.json""#, &format!("\"{result}\""));
         let output = run(&["request", &file]);
-        assert_eq!(output.status.code(), Some(1), "{result}");
+        assert_eq!(output.status.code(), Some(3), "{result}");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains("field `result`"), "{result}: {stderr}");
         assert!(
@@ -116,7 +129,7 @@ fn request_refuses_a_file_that_stands_at_the_result_path() {
     let (dir, file) = request(r#""ada""#, r#""ada""#);
     let standing = dir.write("result.json", "an earlier result\n");
     let output = run(&["request", &file]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&output.stderr);
     let told = format!(
         "factory-runtime: {}: a file stands at the result's path, and the runtime replaces no \
@@ -167,7 +180,7 @@ fn request_tells_how_the_update_of_its_id_ended_where_its_result_stands() {
             dir.write("result.json", standing);
         }
         let output = run(&["request", &file]);
-        assert_eq!(output.status.code(), Some(1), "{standing}");
+        assert_eq!(output.status.code(), Some(3), "{standing}");
         let stderr = String::from_utf8_lossy(&output.stderr);
         let told = match ended {
             Some(ended) => format!(
@@ -195,7 +208,7 @@ fn request_refuses_an_id_whose_runs_stand_beside_the_result() {
     let runs = dir.path().join("runs/dashboard-update-1");
     fs::create_dir_all(&runs).expect("lay earlier runs");
     let output = run(&["request", &file]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&output.stderr);
     let told = format!(
         "factory-runtime: {}: the runs of this id stand beside the result: an update of this id \
@@ -209,6 +222,54 @@ fn request_refuses_an_id_whose_runs_stand_beside_the_result() {
     assert_eq!(stderr, told);
 }
 
+/// A lookup of `runs/<id>` can return `PermissionDenied` when `runs` lacks search permission.
+/// `request` then reports `runs/<id>: Permission denied` on stderr and exits with status 3, ahead
+/// of any connection: a server's address that a listener holds takes none. Rejects a refusal that
+/// connects to add how the update stands (the check of round 1's repairs).
+#[test]
+fn request_refuses_an_id_whose_runs_cannot_be_looked_up() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, file) = request(r#""ada""#, r#""ada""#);
+    let runs = dir.path().join("runs");
+    let id = runs.join("dashboard-update-1");
+    fs::create_dir_all(&id).expect("lay earlier runs");
+    fs::set_permissions(&runs, fs::Permissions::from_mode(0o600)).expect("close runs");
+    let denied = id
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+    let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    server
+        .set_nonblocking(true)
+        .expect("a listener that does not wait");
+    let address = server.local_addr().expect("its address").to_string();
+    let outputs = denied.then(|| {
+        let unseen = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+            .args(["request", &file])
+            .env("TEMPORAL_ADDRESS", &address)
+            .env("TEMPORAL_NAMESPACE", "default")
+            .output()
+            .expect("run the binary");
+        dir.write("result.json", "an earlier result\n");
+        (unseen, run(&["request", &file]))
+    });
+    fs::set_permissions(&runs, fs::Permissions::from_mode(0o700)).expect("open runs");
+    let Some((unseen, standing)) = outputs else {
+        eprintln!("runs takes a search under mode 600 here: case passed over");
+        return;
+    };
+    assert!(server.accept().is_err(), "request connected to the server");
+    assert_eq!(unseen.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&unseen.stderr);
+    let named = format!("{}: Permission denied", id.display());
+    assert!(stderr.contains(&named), "{stderr}");
+    assert_eq!(standing.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&standing.stderr);
+    assert!(
+        stderr.contains("a file stands at the result's path"),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn request_refuses_a_runs_directory_that_is_a_link() {
     let (dir, file) = request(r#""ada""#, r#""ada""#);
@@ -216,7 +277,7 @@ fn request_refuses_a_runs_directory_that_is_a_link() {
     std::os::unix::fs::symlink(dir.path().join("elsewhere"), dir.path().join("runs"))
         .expect("lay runs as a link");
     let output = run(&["request", &file]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&output.stderr);
     let runs = dir.path().join("runs");
     let named = format!("{}: the runs directory is a link", runs.display());
@@ -245,7 +306,7 @@ fn request_refuses_an_id_whose_runs_it_cannot_look_up() {
         tree.join("dashboard-update-1").display()
     );
     assert_eq!(String::from_utf8_lossy(&output.stderr), told);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
 }
 
 /// A `result` spelled `sub/../result.json`, with no directory `sub` beside the request, reads to
@@ -258,7 +319,7 @@ fn request_refuses_a_result_through_a_directory_that_does_not_stand_beside_a_res
     let output = run(&["request", &file]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("field `result`"), "{stderr}");
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     assert!(!dir.path().join("sub").exists());
     assert_eq!(
         fs::read_to_string(&standing).expect("read the standing file"),
@@ -277,7 +338,7 @@ fn request_refuses_a_result_through_a_directory_that_does_not_stand_beside_a_lin
     let output = run(&["request", &file]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("field `result`"), "{stderr}");
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     assert!(!dir.path().join("sub").exists());
 }
 
@@ -287,7 +348,7 @@ fn a_missing_request_file_is_named_once() {
     let file = dir.path().join("missing.json");
     let file = file.to_str().expect("a UTF-8 path");
     let output = run(&["request", file]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(stderr.matches(file).count(), 1, "{stderr}");
 }
@@ -318,11 +379,13 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
         (vec![], "no command was given"),
         (
             vec![OsStr::new("deliver")],
-            "`deliver` is none of the commands worker, request, answer, transfer, record and next",
+            "`deliver` is none of the commands worker, request, answer, transfer, record, export \
+             and next",
         ),
         (
             vec![OsStr::new("de\nliver")],
-            r"`de\nliver` is none of the commands worker, request, answer, transfer, record and next",
+            "`de\\nliver` is none of the commands worker, request, answer, transfer, record, \
+             export and next",
         ),
         (vec![not_utf8], "an argument is not UTF-8 text"),
         (unquoted.map(OsStr::new).to_vec(), worker),
@@ -382,7 +445,9 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
 /// none of the commands.
 #[test]
 fn each_listed_command_is_one_the_binary_takes() {
-    for word in ["worker", "request", "answer", "transfer", "record", "next"] {
+    for word in [
+        "worker", "request", "answer", "transfer", "record", "export", "next",
+    ] {
         let output = run(&[word, "--mistyped", "x"]);
         assert_eq!(output.status.code(), Some(2), "{word}");
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -494,7 +559,7 @@ fn no_connection_names_its_cause_and_the_server_the_commands_need() {
 }
 
 /// A request file far above the text's bound, a sparse file of 1 TiB, and a source with no end,
-/// `/dev/zero`: the command ends at status 1 with the text's refusal ahead of any connection,
+/// `/dev/zero`: the command ends at status 3 with the text's refusal ahead of any connection,
 /// which states the file's whole size, and `more` where the source states none. Rejects a read of
 /// the whole file ahead of the bound, which takes the file's size in memory or does not end.
 #[test]
@@ -506,7 +571,7 @@ fn request_refuses_a_file_far_above_the_texts_bound_with_no_read_of_it_whole() {
     let sparse = sparse.to_str().expect("a UTF-8 path");
     for (file, found) in [(sparse, "1099511627776"), ("/dev/zero", "more")] {
         let output = run(&["request", file]);
-        assert_eq!(output.status.code(), Some(1), "{file}");
+        assert_eq!(output.status.code(), Some(3), "{file}");
         let stderr = String::from_utf8_lossy(&output.stderr);
         let refusal =
             format!("{file}: field `text`: expected at most 196608 bytes, found {found}\n");
@@ -515,9 +580,9 @@ fn request_refuses_a_file_far_above_the_texts_bound_with_no_read_of_it_whole() {
 }
 
 /// An unknown word prints the usage at status 2, and the usage names every command the binary
-/// takes, once each, in this order: the commands of issue 22, the transfer of issue 28 and the
-/// reader of issue 40, and then the call for help. Rejects a usage that leaves out a command a
-/// merge brought.
+/// takes, once each, in this order: the commands of issue 22, the transfer of issue 28, the export
+/// of issue 51 and the reader of issue 40, and then the call for help. Rejects a usage that leaves
+/// out a command a merge brought.
 #[test]
 fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
     let output = run(&["deliver"]);
@@ -530,9 +595,40 @@ fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
         .filter_map(|line| line.split(' ').next())
         .collect();
     let all = [
-        "worker", "request", "answer", "transfer", "record", "next", "--help",
+        "worker", "request", "answer", "transfer", "record", "export", "next", "--help",
     ];
     assert_eq!(commands, all, "{stderr}");
+    // An export with no `--to` is no command, and the usage names the export.
+    let output = run(&["export", "--request", "dashboard-update-1"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("\n  factory-runtime export --request <id> --to <dir>\n"),
+        "{stderr}"
+    );
+}
+
+/// An export to a directory that stands ends at status 1 with one line on the error stream, with
+/// no server named, and leaves the directory as it was. Rejects an export that connects ahead of
+/// its first step, which names the missing server instead.
+#[test]
+fn an_export_to_a_directory_that_stands_is_refused_ahead_of_any_connection() {
+    let dir = TempDir::new();
+    dir.write("kept.md", "An earlier set.\n");
+    let to = dir.path().to_str().expect("a UTF-8 path");
+    let output = run(&["export", "--request", "dashboard-update-1", "--to", to]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let line = format!(
+        "factory-runtime: {to}: an entry stands there, and the export writes none over it\n"
+    );
+    assert_eq!(stderr, line);
+    let names: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["kept.md"]);
 }
 
 /// A service at the address that answers in another protocol than the server's gets the same
@@ -571,7 +667,7 @@ fn a_service_of_another_protocol_at_the_address_is_named_in_plain_words() {
 }
 
 /// A line that cannot be written changes no status: a refusal whose standard error is a full
-/// device ends at the refusal's status 1, a misuse whose standard error is one ends at 2, and a
+/// device ends at the refusal's status 3, a misuse whose standard error is one ends at 2, and a
 /// call for help whose standard output is one ends at 0. Rejects a command that prints by a
 /// macro that panics there, which ends at 101.
 #[test]
@@ -586,7 +682,7 @@ fn a_line_that_cannot_be_written_leaves_the_status_as_it_is() {
         .stderr(Stdio::from(full()))
         .status()
         .expect("run the binary");
-    assert_eq!(refused.code(), Some(1));
+    assert_eq!(refused.code(), Some(3));
     let misused = command(&["deliver"])
         .stderr(Stdio::from(full()))
         .status()
