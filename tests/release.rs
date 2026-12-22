@@ -260,15 +260,20 @@ const PRIVATE: [&str; 4] = ["home", "Users", "root", "tmp"];
 /// The document of uses, which names records by their paths.
 const ADOPTION: &str = "docs/ADOPTION.md";
 
+/// Whether `path` of `tree`, or a directory on the way to it, is a link.
+fn linked(tree: &Path, path: &str) -> bool {
+    let ways = path.match_indices('/').map(|(end, _)| &path[..end]);
+    ways.chain([path]).any(|part| {
+        let entry = tree.join(part).symlink_metadata();
+        entry.is_ok_and(|entry| entry.file_type().is_symlink())
+    })
+}
+
 /// Where `release/evidence` stands as anything but a directory reached through no link, its
 /// fault: a link at `release` or at `release/evidence`, or an entry that is no directory. No
 /// read follows a link.
 fn evidence_fault(tree: &Path) -> Option<String> {
-    let linked = ["release", EVIDENCE].into_iter().any(|path| {
-        let entry = tree.join(path).symlink_metadata();
-        entry.is_ok_and(|entry| entry.file_type().is_symlink())
-    });
-    if linked {
+    if linked(tree, EVIDENCE) {
         return Some(format!("{EVIDENCE} is reached through a link"));
     }
     let entry = tree.join(EVIDENCE).symlink_metadata().ok()?;
@@ -623,7 +628,7 @@ fn evidence_faults(tree: &Path) -> Vec<String> {
 #[test]
 fn each_record_the_document_of_uses_names_is_one_a_table_names() {
     let tree = tree();
-    let text = fs::read_to_string(tree.join(ADOPTION)).expect("docs/ADOPTION.md reads");
+    let text = adoption(&tree).unwrap_or_else(|fault| panic!("{fault}"));
     let rows: Vec<(String, String)> = evidence(&tree)
         .unwrap_or_else(|fault| panic!("{fault}"))
         .into_iter()
@@ -642,6 +647,15 @@ fn each_record_the_document_of_uses_names_is_one_a_table_names() {
         "{ADOPTION} breaks the rules of the records it names:\n{}",
         faults.join("\n")
     );
+}
+
+/// The text of `docs/ADOPTION.md` of `tree`, or its fault: a link at `docs` or at the document,
+/// or a document that does not read. No read follows a link.
+fn adoption(tree: &Path) -> Result<String, String> {
+    if linked(tree, ADOPTION) {
+        return Err(format!("{ADOPTION} is reached through a link"));
+    }
+    fs::read_to_string(tree.join(ADOPTION)).map_err(|error| format!("{ADOPTION}: {error}"))
 }
 
 /// The faults of `text`, a document that names records, against `rows`, each a record's path
@@ -954,5 +968,28 @@ fn a_name_that_is_no_utf_8_is_a_fault_of_its_directory() {
         let due = r#"release/evidence/v0.1.0 holds "\xFF.md", a name that is no UTF-8"#;
         assert_eq!(evidence_faults(&tree), [due]);
     }
+    fs::remove_dir_all(&tree).expect("the scratch directory is removed");
+}
+
+/// The document of uses is read through no link: a link at `docs` or at the document is its
+/// fault, as one at `release` or at `release/evidence` is the records'.
+#[test]
+fn the_document_of_uses_is_read_through_no_link() {
+    use std::os::unix::fs::symlink;
+    let tree = Path::new(env!("CARGO_TARGET_TMPDIR")).join("release-links");
+    let (elsewhere, docs) = (tree.join("elsewhere"), tree.join("docs"));
+    let _ = fs::remove_dir_all(&tree);
+    fs::create_dir_all(&elsewhere).expect("the scratch directory is made");
+    fs::write(elsewhere.join("ADOPTION.md"), "# Adoption\n").expect("the document is written");
+    let due = Err("docs/ADOPTION.md is reached through a link".to_owned());
+    symlink("elsewhere", &docs).expect("the link is made");
+    assert_eq!(adoption(&tree), due);
+    fs::remove_file(&docs).expect("the link is removed");
+    fs::create_dir(&docs).expect("the directory is made");
+    symlink("../elsewhere/ADOPTION.md", tree.join(ADOPTION)).expect("the link is made");
+    assert_eq!(adoption(&tree), due);
+    fs::remove_file(tree.join(ADOPTION)).expect("the link is removed");
+    fs::rename(elsewhere.join("ADOPTION.md"), tree.join(ADOPTION)).expect("the document moves");
+    assert_eq!(adoption(&tree), Ok("# Adoption\n".to_owned()));
     fs::remove_dir_all(&tree).expect("the scratch directory is removed");
 }
