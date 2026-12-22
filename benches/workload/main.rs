@@ -243,8 +243,9 @@ impl Arm {
 }
 
 /// Runs the arm's program `run` once with the caller's options, and reads its line, the last
-/// line of its output, or why it gave none.
-fn run_arm(program: &Path, options: &Options) -> Result<Value, String> {
+/// line of its output, held to [`rules::whole`] beside the command's first line, `first`, or why
+/// it gave none.
+fn run_arm(program: &Path, options: &Options, first: Option<&Value>) -> Result<Value, String> {
     let mut command = Command::new(program);
     command.args(["run", "--scenario", options.scenario.name()]);
     if let Some(rate) = options.rate {
@@ -270,7 +271,10 @@ fn run_arm(program: &Path, options: &Options) -> Result<Value, String> {
         .rev()
         .find(|line| !line.trim().is_empty())
         .unwrap_or("");
-    serde_json::from_str(last).map_err(|e| format!("its last line is no line of a run: {e}"))
+    let none = |why: String| format!("its last line is no line of a run: {why}");
+    let line = serde_json::from_str(last).map_err(|e| none(e.to_string()))?;
+    rules::whole(&line, first).map_err(none)?;
+    Ok(line)
 }
 
 /// Prints the report of the program's own runs, or the comparison where a base arm is given;
@@ -310,7 +314,8 @@ pub fn reported(head: &Path, options: &Options) -> Result<String, String> {
     for (at, (arm, program)) in order.iter().enumerate() {
         let (number, of, name) = (at + 1, order.len(), arm.name());
         eprintln!("workload: run {number} of {of}, {name}");
-        let line = run_arm(program, options).map_err(|why| {
+        let first = lines.first().map(|(_, line)| line);
+        let line = run_arm(program, options, first).map_err(|why| {
             format!("run {number} of {of} ({name}) gave no line: {why}; no figure is printed")
         })?;
         lines.push((*arm, line));
@@ -365,9 +370,10 @@ pub fn reported(head: &Path, options: &Options) -> Result<String, String> {
 }
 
 /// Writes each count and figure of the lines with its least, median and greatest for each arm,
-/// and, behind two arms, its reading.
+/// over the arm's runs that hold it and with their count where a run holds none, and, behind two
+/// arms, its reading.
 fn table(text: &mut String, arms: &[Arm], lines: &[(Arm, Value)]) {
-    let cell = |text: String| format!("{text:>32}");
+    let cell = |text: String| format!("  {text:>30}");
     let heads: Vec<String> = arms
         .iter()
         .map(|arm| cell(format!("{} least / median / greatest", arm.name())))
@@ -388,12 +394,20 @@ fn table(text: &mut String, arms: &[Arm], lines: &[(Arm, Value)]) {
             let held = |arm: Arm| values(arm).into_iter().flatten().collect::<Vec<f64>>();
             let cells: Vec<String> = arms
                 .iter()
-                .map(|arm| match spread(&held(*arm)) {
-                    Some(s) => {
-                        let (least, median) = (shown(s.least), shown(s.median));
-                        cell(format!("{least} / {median} / {}", shown(s.greatest)))
+                .map(|arm| {
+                    let held = held(*arm);
+                    let runs = values(*arm).len();
+                    let of = match held.len() == runs {
+                        true => String::new(),
+                        false => format!(" ({} of {runs})", held.len()),
+                    };
+                    match spread(&held) {
+                        Some(s) => {
+                            let (least, median) = (shown(s.least), shown(s.median));
+                            cell(format!("{least} / {median} / {}{of}", shown(s.greatest)))
+                        }
+                        None => cell(format!("no value{of}")),
                     }
-                    None => cell("no value".into()),
                 })
                 .collect();
             let reading = match (compared, worse(name)) {

@@ -799,6 +799,7 @@ fn kinds_table(text: &str) -> (Option<String>, Vec<Vec<String>>) {
 /// use's `: `, to the first cell of exactly one row of the table of kinds. A use stands on one
 /// line: a line right behind it that is neither blank nor a use is a fault, since a kind on it
 /// would join no row.
+/// The uses number four, and each but the one numbered 1 names a kind: its `none` joins no row.
 fn use_faults(text: &str) -> Vec<String> {
     let (_, rows) = kinds_table(text);
     let uses = section(text, "The uses").unwrap_or_default();
@@ -810,7 +811,7 @@ fn use_faults(text: &str) -> Vec<String> {
             let list = list.trim_end_matches('.').split(", ");
             let kinds = list.flat_map(|part| part.split(" and "));
             kinds
-                .filter(|kind| *kind != "none")
+                .filter(|kind| *kind != "none" || !item.starts_with("1. "))
                 .map(move |kind| (item, kind))
         })
         .collect();
@@ -821,8 +822,8 @@ fn use_faults(text: &str) -> Vec<String> {
             (count != 1).then_some(fault)
         })
         .collect();
-    if kinds.is_empty() {
-        faults.push("the uses name no kind".to_owned());
+    if uses.lines().filter(|line| is_use(line)).count() != 4 {
+        faults.push("the uses are not four".to_owned());
     }
     for (item, next) in uses.lines().zip(uses.lines().skip(1)) {
         if is_use(item) && !is_use(next) && !next.trim().is_empty() {
@@ -864,8 +865,11 @@ const KINDS_TABLE: &str =
 fn each_kind_a_use_names_is_the_first_cell_of_one_row_of_the_kinds() {
     let text = adoption(&tree()).unwrap_or_else(|fault| panic!("{fault}"));
     assert_eq!(use_faults(&text), Vec::<String>::new(), "{ADOPTION}");
-    let uses =
-        |item: &str, more: &str| use_faults(&format!("## The uses\n{item}\n{KINDS_TABLE}{more}"));
+    let uses = |item: &str, more: &str| {
+        let behind = "3. One: rollback rehearsal.\n4. Wider: rollback rehearsal.\n";
+        let text = format!("## The uses\n1. A: none.\n{item}\n{behind}{KINDS_TABLE}{more}");
+        use_faults(&text)
+    };
     let right = "2. Observe: local checks and rollback rehearsal.";
     assert_eq!(uses(right, ""), Vec::<String>::new());
     let item = "3. One live target: the rollback rehearsal.";
@@ -876,9 +880,11 @@ fn each_kind_a_use_names_is_the_first_cell_of_one_row_of_the_kinds() {
         1
     );
     assert_eq!(
-        uses("1. The existing factory alone: none.", ""),
-        ["the uses name no kind"]
+        uses("2. Observe: none.", ""),
+        ["\"none\" of the use \"2. Observe: none.\" is the first cell of 0 rows"]
     );
+    let three: Vec<_> = text.lines().filter(|l| !l.starts_with("4. ")).collect();
+    assert_eq!(use_faults(&three.join("\n")), ["the uses are not four"]);
     let first = "2. Observe: local checks";
     for next in ["   and rollback drill.", "and rollback drill."] {
         let due = format!("the use {first:?} goes on in the line {next:?}");

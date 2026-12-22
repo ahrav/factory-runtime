@@ -219,6 +219,9 @@ One pull request cuts a release, on `main`:
    alone. Where `main` moves under the cut, the branch
    takes it in, the author's run of step 5 and each kind's command run again at the new head, and
    the records are written again ahead of the landing.
+   A kind whose command that head's tree does not hold has no record in the cut: its record and
+   its row are written on `main` behind the landing, and the record names the later commit of
+   `main` it ran at and says that this is not the release's commit.
    The cut leaves `docs/ADOPTION.md` as it stands; a change of its own behind the landing brings
    that document to the new release's records.
 7. A second party's run of the same checks at the pull request's head, recorded on the pull
@@ -230,14 +233,16 @@ One pull request cuts a release, on `main`:
 8. The landing, by a merge commit, so that the commit the records name stands in `main`'s history
    below the landing; a squash or a rebase leaves it out of that history.
 
-**The notes** hold what the release holds by path; what was not run; its performance, or "not
+**The notes** hold what the release holds by path; each change of a file under `version` 0 since
+the last tag, as part 1 of the contract asks; what was not run; where the figures of its
+performance stand, a pull request's body or the release's text on the review host, or "not
 measured at this revision" with the pull request that brings the first baseline; each condition
 of a release that its capability does not meet, with what brings it; what else is no part of
 it; the issues that stand open and concern the released code; the versions and licenses, by
-`docs/VERSIONS.md`; the license; and that a release grants no use. They hold no count and no
-commit id: no file can state a run at the commit that holds it. The runs stand in the release's
-records, which name the commit below their own, in the record of the clean checkout and in the
-release's text on the review host.
+`docs/VERSIONS.md`; the license; and that a release grants no use. They hold no count, no
+measured figure and no commit id: no file can state a run at the commit that holds it. The runs
+stand in the release's records, which name the commit below their own, in the record of the clean
+checkout and in the release's text on the review host.
 
 ## Behind the landing
 

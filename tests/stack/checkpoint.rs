@@ -399,11 +399,11 @@ async fn a_resumes_install_outlasts_the_duty_deadline_and_the_driver_does_not_sp
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_transfer_that_a_resumes_first_task_rejects_is_taken_when_it_is_sent_again() {
-    let id = "transfer-again";
+    let id = "resumed-transfer";
     let case = Case::without_worker(Some(&request(id, 60, 120)), None).await;
     let duty = exported(case, id).await;
     let (mut case, until) = (duty.case, duty.until);
-    case.namespace = support::namespace("transfer-again-fresh");
+    case.namespace = support::namespace("resumed-transfer-fresh");
     case.move_to(&address()).await;
     let mut resume = case.start("resume", &["resume", "--from", "set"]);
     case.accepted(id, until).await;
