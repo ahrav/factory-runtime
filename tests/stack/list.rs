@@ -310,6 +310,36 @@ mod rules {
         }
     }
 
+    /// Rejects a list that tells a wait to less than the nanosecond, to the millisecond say, which
+    /// reads a timer one nanosecond off a wait as an attempt's.
+    #[test]
+    fn a_timer_one_nanosecond_off_a_wait_is_refused() {
+        let nanosecond = Duration::from_nanos(1);
+        for wait in [1, 2].map(Duration::from_secs) {
+            for off in [wait - nanosecond, wait + nanosecond] {
+                let mut rows = failed(3_250, 0);
+                rows[10].fire = off;
+                let refused = list(&rows).expect_err("a timer off a wait reads");
+                assert!(refused.contains("the timer 3 of event 11"), "{refused}");
+            }
+        }
+    }
+
+    /// A timer whose completed task the rows do not hold: the failed end's id stands in the
+    /// task's place. Rejects a list that tells an attempt's timer ahead of its look for the task
+    /// that wrote it, which reads the first, and one that then takes the latest started task
+    /// ahead of the timer, which reads the second as the duty's deadline.
+    #[test]
+    fn a_timer_behind_no_started_task_is_refused() {
+        for fire in [1_000, 16_750] {
+            let mut rows = failed(3_250, fire);
+            rows[10].behind = 8;
+            let refused = list(&rows).expect_err("a timer behind no task reads");
+            let named = "the timer 3 of event 11 stands behind no started workflow task";
+            assert!(refused.contains(named), "{refused}");
+        }
+    }
+
     #[test]
     fn another_activity_type_reads_apart() {
         let assign = history(250, [("1", 119_750), ("2", 19_750)], "assign");

@@ -337,6 +337,46 @@ async fn ended(
     }
 }
 
+/// The runs of a two-build case, each as its id, the program of its first worker, of `request`
+/// and of each command ahead of the stop, and the program of its second worker and answer: the
+/// head alone and, with an earlier build's program, that build alone and the two crossings, under
+/// `ids` in this order, by which [`settled`] reads the two builds' own runs.
+fn pairs<'a>(
+    ids: [&'static str; 4],
+    head: &'a Path,
+    earlier: Option<&'a Path>,
+) -> Vec<(&'static str, &'a Path, &'a Path)> {
+    let [alone, other, forward, back] = ids;
+    let mut pairs = vec![(alone, head, head)];
+    if let Some(earlier) = earlier {
+        pairs.extend([
+            (other, earlier, earlier),
+            (forward, earlier, head),
+            (back, head, earlier),
+        ]);
+    }
+    pairs
+}
+
+/// Rejects a case whose crossing runs one build on both sides of the stop, under which no
+/// history crosses, and one that lays the two builds' own runs in another order than the
+/// pass-over reads them in.
+#[test]
+fn the_runs_are_each_build_alone_and_the_two_crossings() {
+    let (head, earlier) = (Path::new("head"), Path::new("earlier"));
+    let ids = ["alone", "other", "forward", "back"];
+    assert_eq!(pairs(ids, head, None), [("alone", head, head)]);
+    assert_eq!(
+        pairs(ids, head, Some(earlier)),
+        [
+            ("alone", head, head),
+            ("other", earlier, earlier),
+            ("forward", earlier, head),
+            ("back", head, earlier),
+        ]
+    );
+}
+
 /// V1 and V2: each run carries its update to a completed result in the owner's name, with the
 /// request's line once in the target, 0 failed and 0 timed-out workflow tasks, its first task
 /// behind the stop on the workflow's own queue, and each workflow task completed by the worker of
@@ -350,14 +390,13 @@ async fn ended(
 async fn an_update_ends_under_the_other_build_with_its_history_replayed() {
     let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
     let earlier = std::env::var_os(EARLIER).map(PathBuf::from);
-    let mut pairs = vec![("head-alone", head, head)];
-    if let Some(earlier) = earlier.as_deref() {
-        pairs.extend([
-            ("earlier-alone", earlier, earlier),
-            ("earlier-to-head", earlier, head),
-            ("head-to-earlier", head, earlier),
-        ]);
-    }
+    let ids = [
+        "head-alone",
+        "earlier-alone",
+        "earlier-to-head",
+        "head-to-earlier",
+    ];
+    let pairs = pairs(ids, head, earlier.as_deref());
     for (id, first, second) in &pairs {
         let (first, second) = (first.display(), second.display());
         println!(
@@ -514,30 +553,121 @@ fn parted_by_the_wait(earlier: &[Entry], head: &[Entry]) -> bool {
     timers(earlier) == [0, 0, 0] && timers(head) == [0, 1, 1]
 }
 
-/// Rejects a pass-over of an earlier build that holds the wait, in whole or at one of the two
-/// attempts, one for a head that has taken the wait out at either, and one that counts the timers
-/// wherever they stand: a new break between such two builds would land unseen.
+/// A list written by hand, as far as the pass-over and the comparison read one: the two
+/// deadlines' timers that the update's first task starts, and `timers` timers of an attempt
+/// ahead of the first failed end and behind each.
+fn parts(timers: [usize; 3]) -> Vec<Entry> {
+    let mut parts = timers.map(|count| vec![Entry::Attempt(1); count]);
+    parts[0].splice(0..0, [Entry::Timer(120), Entry::Timer(20)]);
+    parts.join(&Entry::Event(EventType::ActivityTaskFailed))
+}
+
+/// Rejects a pass-over of an earlier build that holds the wait, in whole or at either of the two
+/// attempts, one for a head that has taken the wait out at either or that starts a further timer
+/// of a wait, ahead of the first failed end or behind one, and one that counts the timers
+/// wherever they stand or a deadline's timer among them: a new break between such two builds
+/// would land unseen.
 #[test]
 fn the_wait_parts_two_builds_where_the_head_alone_holds_it() {
-    // A list with `timers` timers of an attempt ahead of the first failed end and behind each.
-    let list = |timers: [usize; 3]| -> Vec<Entry> {
-        let parts = timers.map(|count| vec![Entry::Attempt(1); count]);
-        parts.join(&Entry::Event(EventType::ActivityTaskFailed))
-    };
-    let (none, both) = (list([0, 0, 0]), list([0, 1, 1]));
+    let (none, both) = (parts([0, 0, 0]), parts([0, 1, 1]));
     assert!(parted_by_the_wait(&none, &both));
     for (earlier, head) in [
         (&both, &both),
-        (&list([0, 1, 0]), &both),
+        (&parts([0, 1, 0]), &both),
+        (&parts([0, 0, 1]), &both),
         (&none, &none),
-        (&none, &list([0, 1, 0])),
-        (&none, &list([0, 0, 1])),
-        (&none, &list([0, 2, 0])),
-        (&none, &list([0, 0, 2])),
-        (&none, &list([2, 0, 0])),
+        (&none, &parts([0, 1, 0])),
+        (&none, &parts([0, 0, 1])),
+        (&none, &parts([0, 2, 0])),
+        (&none, &parts([0, 0, 2])),
+        (&none, &parts([0, 2, 1])),
+        (&none, &parts([0, 1, 2])),
+        (&none, &parts([2, 0, 0])),
+        (&none, &parts([1, 1, 1])),
         (&both, &none),
     ] {
         assert!(!parted_by_the_wait(earlier, head), "{earlier:?} {head:?}");
+    }
+}
+
+/// How the second case ends over its runs, each its id and the run where it ended well, in the
+/// order of [`pairs`]. Where [`parted_by_the_wait`] holds of the two builds' own runs, which both
+/// ended well, it passes over the crossings, whose ends it drops, and the comparison, and returns
+/// true. Else it fails where a run did not end well, and holds the runs equal as [`equal`] does.
+fn settled(ended: Vec<(&'static str, Option<Ran>)>) -> bool {
+    if let [(_, Some(head)), (_, Some(earlier)), ..] = &ended[..] {
+        if parted_by_the_wait(&earlier.list, &head.list) {
+            return true;
+        }
+    }
+    let failed: Vec<&str> = (ended.iter())
+        .filter(|(_, ran)| ran.is_none())
+        .map(|(id, _)| *id)
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "the runs that did not end with a completed result and 0 failed workflow tasks: \
+         {failed:?}"
+    );
+    let ran: Vec<Ran> = ended.into_iter().filter_map(|(_, ran)| ran).collect();
+    equal(&ran);
+    false
+}
+
+/// The second case's end over four runs written by hand, each none where it did not end well,
+/// else its result and its timers as [`parts`] takes them. Rejects a pass-over where the earlier
+/// build's own run did not end well, one wherever the two builds' lists differ, and one that
+/// reads the two builds in the other order; a case that drops a run that did not end well and
+/// compares the rest; and a comparison of the results alone, of the lists alone, or of every run
+/// but the last.
+#[test]
+fn the_second_case_ends_by_its_four_runs() {
+    let ids = ["head-alone", "earlier-alone", "forward", "back"];
+    let ends = |runs: [Option<(&str, [usize; 3])>; 4]| {
+        let ran = |id, (result, timers): (&str, _)| Ran {
+            id,
+            result: result.to_owned(),
+            rows: Vec::new(),
+            list: parts(timers),
+        };
+        let ended = ids.into_iter().zip(runs);
+        let ended = ended.map(|(id, run)| (id, run.map(|run| ran(id, run))));
+        let ended: Vec<_> = ended.collect();
+        std::panic::catch_unwind(|| settled(ended))
+            .map_err(|panic| panic.downcast_ref::<String>().cloned().unwrap_or_default())
+    };
+    let (none, both, install) = ([0, 0, 0], [0, 1, 1], [0, 1, 0]);
+    let well = |timers| Some(("completed", timers));
+    assert_eq!(ends([well(both), well(none), None, None]), Ok(true));
+    assert_eq!(ends([well(both); 4]), Ok(false));
+    for (runs, fails) in [
+        (
+            [well(both), None, None, None],
+            r#"0 failed workflow tasks: ["earlier-alone", "forward", "back"]"#,
+        ),
+        (
+            [well(both), well(both), None, well(both)],
+            r#"0 failed workflow tasks: ["forward"]"#,
+        ),
+        (
+            [well(install), well(both), well(install), well(both)],
+            "the lists of head-alone and earlier-alone",
+        ),
+        (
+            [well(none), well(both), well(both), well(none)],
+            "the lists of head-alone and earlier-alone",
+        ),
+        (
+            [well(both), well(both), well(both), well(install)],
+            "the lists of head-alone and back",
+        ),
+        (
+            [well(both), well(both), well(both), Some(("failed", both))],
+            "the results of head-alone and back",
+        ),
+    ] {
+        let failed = ends(runs).expect_err(fails);
+        assert!(failed.contains(fails), "{failed}");
     }
 }
 
@@ -557,14 +687,13 @@ fn the_wait_parts_two_builds_where_the_head_alone_holds_it() {
 async fn an_update_behind_a_failed_install_ends_under_the_other_build() {
     let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
     let earlier = std::env::var_os(EARLIER).map(PathBuf::from);
-    let mut pairs = vec![("failed-head-alone", head, head)];
-    if let Some(earlier) = earlier.as_deref() {
-        pairs.extend([
-            ("failed-earlier-alone", earlier, earlier),
-            ("failed-earlier-to-head", earlier, head),
-            ("failed-head-to-earlier", head, earlier),
-        ]);
-    }
+    let ids = [
+        "failed-head-alone",
+        "failed-earlier-alone",
+        "failed-earlier-to-head",
+        "failed-head-to-earlier",
+    ];
+    let pairs = pairs(ids, head, earlier.as_deref());
     for (id, first, second) in &pairs {
         let (first, second) = (first.display(), second.display());
         println!(
@@ -577,24 +706,12 @@ async fn an_update_behind_a_failed_install_ends_under_the_other_build() {
         AssertUnwindSafe(run_behind_a_failed_install(id, first, second)).catch_unwind()
     });
     let ended = futures::future::join_all(runs).await;
-    if let [Ok(head), Ok(earlier), ..] = &ended[..] {
-        if parted_by_the_wait(&earlier.list, &head.list) {
-            println!(
-                "passed over: the two crossings and the comparison of the two builds, since \
-                 the earlier build stands ahead of the wait between two attempts, a break of \
-                 replay that docs/VERIFICATION.md states under \"The wait between two attempts\""
-            );
-            return;
-        }
+    let ended = (pairs.iter().zip(ended)).map(|((id, ..), ended)| (*id, ended.ok()));
+    if settled(ended.collect()) {
+        println!(
+            "passed over: the two crossings and the comparison of the two builds, since \
+             the earlier build stands ahead of the wait between two attempts, a break of \
+             replay that docs/VERIFICATION.md states under \"The wait between two attempts\""
+        );
     }
-    let failed: Vec<&str> = (pairs.iter().zip(&ended))
-        .filter(|(_, ended)| ended.is_err())
-        .map(|((id, ..), _)| *id)
-        .collect();
-    assert!(
-        failed.is_empty(),
-        "the runs that did not end with a completed result and 0 failed workflow tasks: \
-         {failed:?}"
-    );
-    equal(&ended.into_iter().flatten().collect::<Vec<_>>());
 }
