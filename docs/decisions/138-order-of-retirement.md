@@ -1,0 +1,29 @@
+## 2026-12-22: Spare that has lasted names the last asked lead the gate lets go, and its moment stands only where it holds for the leads that remain
+
+**Decision:** once spare has lasted, the rule names one lead as leaving: of the asked leads that a
+lowered bound does not mark, the last asked one that the retirement's gate would let go on the
+task's inputs, ahead of the ruling's own transfers. That lead retires in the same ruling and takes
+no transfer. Where the gate lets none of them go, the rule names the last asked lead of all, whose
+independent duties then move into room, or no lead where that one is marked. Whether spare holds is
+still judged on the last asked lead of all, and one span brings one retirement for spare.
+
+The rule's ruling states beside `spare` a second reading, `spare_stands`: spare holds at the task,
+and, on the same inputs, it still holds for the leads that remain behind the ruling's retirements.
+The record keeps a moment of spare only where it does. In the place of the sentence on the spare
+moment of the entry "The allocation's record carries the leads and the moves, and evaluates the
+rule once a task", which begins "The spare moment follows the rule's ruling of spare at the task",
+this holds: no moment stands behind a task where spare does not hold, or holds no more for the
+leads that remain behind its retirements; behind an ask or a retirement where it does, the moment
+is the task's own; and else it is the one that stood. The record gains no field.
+
+**Reason:** points 30 to 32 of the comments of issue #73. While the last asked lead alone could
+leave for spare, one duty that may not move there kept every lead asked before it on the record,
+also where they held nothing. A lead whose gate already passes costs no transfer to retire, so
+duties move for spare only where no such lead stands. For the moment: with the first reading alone
+a retirement started a span for the remaining leads even where they were full, and the next task,
+which could come a whole span later and read their duties closed, retired a lead on spare that had
+lasted 0 seconds. The rule has each input of the second reading at hand, so it reads spare twice in
+one evaluation; the record would need the rule's counts again, or a second evaluation.
+
+**What would change it:** a later correction of D5 in the specification; or a run of the built
+allocation in which leads that hold nothing still stand for longer than one span each.

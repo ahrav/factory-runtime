@@ -1,6 +1,7 @@
 //! The rule's stated worlds (group 3 of issue #91), each with its ruling written here by hand from
 //! the ticket, the parent specification's D4 to D7 and their corrections: the transfers, the ask
-//! and the retirements, and beside them spare, the leaving leads, `waiting`, the bound and the
+//! and the retirements, and beside them spare, whether it stands behind the retirements, the
+//! leaving leads, `waiting`, the bound and the
 //! marks. No stack and no record: each world is the rule's inputs as a record would give them.
 //!
 //! Rejects a move of a duty that may not move, a move into room an unsettled move holds, a leaving
@@ -21,8 +22,9 @@
 //!
 //! The worlds of issue #138 state which lead spare that has lasted names. They reject the last
 //! asked lead named while an empty one asked earlier could go, a duty moved or sent to the lead that
-//! goes, a marked lead taken for spare's own, and an earlier lead drained where the last asked one
-//! is marked.
+//! goes, a marked lead taken for spare's own, an earlier lead drained where the last asked one is
+//! marked, and spare that stands behind a retirement where it does not hold for the leads that
+//! remain.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -190,6 +192,7 @@ fn a_duty_above_its_limit_that_may_not_move_stays_beside_room() {
         ask: 0,
         retirements: vec![],
         spare: true,
+        spare_stands: true,
         leaving: vec![],
         waiting: Some(0),
         bound: Some(2),
@@ -216,6 +219,7 @@ fn a_move_that_holds_the_only_room_leaves_the_newest_duty_waiting_and_asks() {
         ask: 1,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(1),
         bound: Some(3),
@@ -236,6 +240,7 @@ fn a_leaving_lead_serves_again_where_spare_breaks_and_what_moved_stays_moved() {
         ask: 0,
         retirements: vec![],
         spare: true,
+        spare_stands: true,
         leaving: vec![1],
         waiting: Some(0),
         bound: Some(3),
@@ -257,6 +262,7 @@ fn a_leaving_lead_serves_again_where_spare_breaks_and_what_moved_stays_moved() {
         ask: 0,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(1),
         bound: Some(3),
@@ -273,6 +279,7 @@ fn of_two_independent_duties_above_a_limit_the_newest_leaves_and_a_tie_goes_by_i
         ask: 0,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(0),
         bound: Some(2),
@@ -315,6 +322,7 @@ fn the_oldest_waiting_duty_takes_the_first_lead_with_room_its_successor_in_its_p
         ask: 0,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(0),
         bound: Some(3),
@@ -340,6 +348,7 @@ fn two_unplaced_duties_at_two_a_lead_ask_for_one_lead() {
         ask: 1,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(2),
         bound: Some(3),
@@ -356,6 +365,7 @@ fn an_ask_is_cut_by_leads_at_most() {
         ask: 1,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(2),
         bound: Some(2),
@@ -376,6 +386,7 @@ fn a_changed_limit_binds_the_next_transfer_and_the_next_ask() {
         ask: 0,
         retirements: vec![],
         spare: true,
+        spare_stands: true,
         leaving: vec![],
         waiting: Some(0),
         bound: Some(2),
@@ -387,6 +398,7 @@ fn a_changed_limit_binds_the_next_transfer_and_the_next_ask() {
     let moved = Ruling {
         transfers: vec![moving("d2", "ada", "nia", 1)],
         spare: false,
+        spare_stands: false,
         ..quiet
     };
     assert_eq!(world.rule(), moved);
@@ -397,6 +409,7 @@ fn a_changed_limit_binds_the_next_transfer_and_the_next_ask() {
         ask: 2,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(2),
         bound: Some(3),
@@ -427,6 +440,7 @@ fn a_leaving_lead_stays_leaving_over_its_own_moves_end_and_tell() {
         ask: 0,
         retirements: vec![],
         spare: true,
+        spare_stands: true,
         leaving: vec![1],
         waiting: Some(0),
         bound: Some(2),
@@ -452,6 +466,7 @@ fn a_leaving_lead_stays_leaving_over_its_own_moves_end_and_tell() {
     let retired = Ruling {
         transfers: vec![],
         retirements: vec![1],
+        spare_stands: false,
         ..sent
     };
     assert_eq!(world.rule(), retired);
@@ -470,6 +485,7 @@ fn an_asked_lead_that_answers_behind_one_that_never_does_stays_on_room_no_transf
         ask: 0,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(0),
         bound: Some(3),
@@ -493,6 +509,7 @@ fn answered_work_alone_ahead_keeps_no_empty_asked_lead_and_no_ask_follows_its_re
         ask: 0,
         retirements: vec![1],
         spare: true,
+        spare_stands: false,
         leaving: vec![1],
         waiting: Some(0),
         bound: Some(2),
@@ -503,6 +520,7 @@ fn answered_work_alone_ahead_keeps_no_empty_asked_lead_and_no_ask_follows_its_re
     let quiet = Ruling {
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         ..retired
     };
@@ -526,6 +544,7 @@ fn an_independent_duty_beside_answered_work_keeps_the_asked_lead_it_needs() {
         ask: 0,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(1),
         bound: Some(2),
@@ -565,6 +584,7 @@ fn a_moving_summary_held_by_its_target_counts_once_there() {
         ask: 0,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(0),
         bound: Some(3),
@@ -586,6 +606,7 @@ fn a_last_asked_lead_whose_told_duty_is_moving_ahead_does_not_fit_with_its_secon
         ask: 0,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(0),
         bound: Some(2),
@@ -610,6 +631,7 @@ fn with_a_successor_on_the_record_no_duty_moves_twice_over_a_stretch() {
         ask: 0,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(0),
         bound: Some(3),
@@ -621,6 +643,7 @@ fn with_a_successor_on_the_record_no_duty_moves_twice_over_a_stretch() {
     let spare = Ruling {
         transfers: vec![],
         spare: true,
+        spare_stands: true,
         ..sent.clone()
     };
     (world.moves, world.now) = (vec![moving("d3", "ada", "lin", 1)], 101);
@@ -633,6 +656,7 @@ fn with_a_successor_on_the_record_no_duty_moves_twice_over_a_stretch() {
     (world.kept.spare_since, world.now) = (Some(at(101)), 103);
     let retired = Ruling {
         retirements: vec![1],
+        spare_stands: false,
         leaving: vec![1],
         ..spare
     };
@@ -661,6 +685,7 @@ fn a_lead_a_lowered_bound_makes_leave_waits_with_its_duty_where_no_lead_has_room
         ask: 0,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![2],
         waiting: Some(1),
         bound: Some(2),
@@ -700,6 +725,7 @@ fn a_factory_lead_that_joins_past_the_bound_makes_no_lead_leave_and_bars_the_ask
         ask: 0,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(1),
         bound: Some(2),
@@ -725,6 +751,7 @@ fn a_lowered_bound_marks_the_last_asked_lead_through_a_break_in_spare_until_it_i
         ask: 0,
         retirements: vec![],
         spare: true,
+        spare_stands: true,
         leaving: vec![2],
         waiting: Some(0),
         bound: Some(2),
@@ -746,6 +773,7 @@ fn a_lowered_bound_marks_the_last_asked_lead_through_a_break_in_spare_until_it_i
     let broken = Ruling {
         transfers: vec![moving("d3", "ada", "nia", 1), moving("d4", "ada", "nia", 1)],
         spare: false,
+        spare_stands: false,
         ..lowered.clone()
     };
     assert_eq!(world.rule(), broken);
@@ -778,6 +806,7 @@ fn a_duty_handed_back_to_its_moves_source_counts_there_and_nothing_moves_onto_it
         ask: 0,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(0),
         bound: Some(2),
@@ -804,6 +833,7 @@ fn a_move_passed_by_a_handoff_holds_its_target_until_the_record_settles_it() {
         ask: 0,
         retirements: vec![],
         spare: true,
+        spare_stands: true,
         leaving: vec![1],
         waiting: Some(0),
         bound: Some(3),
@@ -814,6 +844,7 @@ fn a_move_passed_by_a_handoff_holds_its_target_until_the_record_settles_it() {
     world.moves = vec![];
     let retired = Ruling {
         retirements: vec![1],
+        spare_stands: false,
         ..held
     };
     assert_eq!(world.rule(), retired);
@@ -831,6 +862,7 @@ fn a_name_that_holds_another_keys_duty_does_not_retire_and_holds_room_in_this_ke
         ask: 0,
         retirements: vec![],
         spare: true,
+        spare_stands: true,
         leaving: vec![1],
         waiting: Some(0),
         bound: Some(2),
@@ -841,6 +873,7 @@ fn a_name_that_holds_another_keys_duty_does_not_retire_and_holds_room_in_this_ke
     world.others = vec![];
     let retired = Ruling {
         retirements: vec![1],
+        spare_stands: false,
         ..held.clone()
     };
     assert_eq!(world.rule(), retired);
@@ -850,6 +883,7 @@ fn a_name_that_holds_another_keys_duty_does_not_retire_and_holds_room_in_this_ke
     let moved = Ruling {
         transfers: vec![moving("d2", "ada", "sam", 1)],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         ..held
     };
@@ -873,6 +907,7 @@ fn a_key_with_no_limit_gets_no_transfer_or_ask_and_its_asked_leads_retire_by_the
         ask: 0,
         retirements: vec![1],
         spare: false,
+        spare_stands: false,
         leaving: vec![1, 2],
         waiting: None,
         bound: Some(2),
@@ -914,6 +949,7 @@ fn a_removed_and_restored_entry_keeps_the_bound_last_used_and_the_marks_across_t
         ask: 0,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![1, 2],
         waiting: None,
         bound: Some(2),
@@ -933,6 +969,7 @@ fn a_removed_and_restored_entry_keeps_the_bound_last_used_and_the_marks_across_t
         ask: 0,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![2],
         waiting: Some(0),
         bound: Some(2),
@@ -983,6 +1020,7 @@ fn a_factory_lead_whose_name_a_transfer_refuses_gives_no_room_to_placement_or_th
         ask: 0,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(0),
         bound: Some(3),
@@ -1031,6 +1069,7 @@ fn a_lead_a_lowered_bound_marks_retires_at_the_first_ruling_whatever_the_span() 
         ask: 0,
         retirements: vec![1],
         spare: true,
+        spare_stands: false,
         leaving: vec![1],
         waiting: Some(0),
         bound: Some(1),
@@ -1060,6 +1099,7 @@ fn a_retirement_by_spare_waits_for_its_span_from_the_first_spare_task() {
         ask: 0,
         retirements: vec![],
         spare: true,
+        spare_stands: true,
         leaving: vec![],
         waiting: Some(0),
         bound: Some(2),
@@ -1073,6 +1113,7 @@ fn a_retirement_by_spare_waits_for_its_span_from_the_first_spare_task() {
     world.now = 101;
     let retired = Ruling {
         retirements: vec![1],
+        spare_stands: false,
         leaving: vec![1],
         ..waiting.clone()
     };
@@ -1107,13 +1148,14 @@ fn the_largest_limits_a_file_takes_count_rooms_and_credits_without_overflow() {
     let world = World::new(Some(limit(u64::MAX, u64::MAX, 0)), leads, duties);
     // The room ahead of noor, ada's and nia's, passes what a count holds and still fits noor's
     // one duty: spare holds and lasts. The gate lets leads 1, 2 and 3 go, and nia, the last asked
-    // of them, retires, while d2 stays at noor. The credit of two asked leads that have not
-    // answered passes what a count holds too, and no lead is asked for.
+    // of them, retires, while d2 stays at noor and still fits. The credit of two asked leads that
+    // have not answered passes what a count holds too, and no lead is asked for.
     let expected = Ruling {
         transfers: vec![],
         ask: 0,
         retirements: vec![3],
         spare: true,
+        spare_stands: true,
         leaving: vec![3],
         waiting: Some(0),
         bound: Some(u64::MAX),
@@ -1133,12 +1175,14 @@ fn spare_retires_the_last_asked_lead_the_gate_lets_go_and_moves_no_duty() {
     let duties = vec![duty("d1", 1, "ada", 1), answered(duty("d2", 2, "pim", 2))];
     let world = World::new(Some(limit(4, 2, 0)), leads, duties);
     // pim's one duty fits the room ahead: spare holds and, at a span of 0, has lasted. A duty names
-    // pim, and nothing names nia or noor: noor, the last asked of the two, retires.
+    // pim, and nothing names nia or noor: noor, the last asked of the two, retires. Behind it pim's
+    // duty still fits.
     let expected = Ruling {
         transfers: vec![],
         ask: 0,
         retirements: vec![2],
         spare: true,
+        spare_stands: true,
         leaving: vec![2],
         waiting: Some(0),
         bound: Some(4),
@@ -1147,6 +1191,7 @@ fn spare_retires_the_last_asked_lead_the_gate_lets_go_and_moves_no_duty() {
     assert_eq!(world.rule(), expected);
 
     // noor's one duty may move and fits ada's room, and it stays: nia, whom nothing names, retires.
+    // Behind nia noor's duty still fits at ada.
     let leads = vec![
         named("ada", 1),
         asked(1, Some("nia")),
@@ -1185,12 +1230,14 @@ fn a_marked_lead_retires_by_its_mark_beside_the_one_spare_names() {
     ];
     // noor's one duty fits nia's room, so spare holds and has lasted. noor is marked and no
     // candidate; nia is, and nothing names nia: it retires and takes no duty. d3 waits, since ada
-    // is full and nia leaves, and the budget of 2 with 3 leads on record bars the ask.
+    // is full and nia leaves, and the budget of 2 with 3 leads on record bars the ask. Behind nia
+    // d3 fits nowhere, so no moment of spare stands.
     let expected = Ruling {
         transfers: vec![],
         ask: 0,
         retirements: vec![1],
         spare: true,
+        spare_stands: false,
         leaving: vec![1, 2],
         waiting: Some(1),
         bound: Some(2),
@@ -1198,7 +1245,8 @@ fn a_marked_lead_retires_by_its_mark_beside_the_one_spare_names() {
     };
     assert_eq!(lowered_to_two(duties.clone()).rule(), expected);
 
-    // With no duty at noor both go in one ruling, noor by its mark and nia for spare.
+    // With no duty at noor both go in one ruling, noor by its mark and nia for spare, and no asked
+    // lead is left for spare to hold for.
     duties.pop();
     let expected = Ruling {
         retirements: vec![2, 1],
@@ -1217,12 +1265,14 @@ fn spare_names_no_lead_where_the_last_asked_one_is_marked_and_the_gate_holds_the
     ];
     // noor holds nothing, which fits: spare holds and has lasted. Two duties name nia, the one
     // candidate, and noor, the last asked lead, is marked: noor retires by its mark, and nia serves
-    // on with both duties, though ada has room for one.
+    // on with both duties, though ada has room for one. Behind noor nia is the last asked lead, and
+    // its two duties do not fit that room.
     let expected = Ruling {
         transfers: vec![],
         ask: 0,
         retirements: vec![2],
         spare: true,
+        spare_stands: false,
         leaving: vec![2],
         waiting: Some(0),
         bound: Some(2),
@@ -1250,6 +1300,7 @@ fn a_successor_later_in_joining_order_is_tried_in_its_place_not_first() {
         ask: 0,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(0),
         bound: Some(3),
@@ -1277,6 +1328,7 @@ fn the_leads_the_factory_named_join_by_the_moment_first_read_not_by_name() {
         ask: 0,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(0),
         bound: Some(3),
@@ -1303,6 +1355,7 @@ fn the_key_s_waiting_duties_are_placed_oldest_accepted_first_whatever_their_ids(
         ask: 0,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(1),
         bound: Some(3),
@@ -1342,6 +1395,7 @@ fn a_moving_duty_with_no_move_of_the_allocation_is_no_work_that_stays_ahead() {
         ask: 0,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(0),
         bound: Some(2),
@@ -1368,6 +1422,7 @@ fn answered_work_whose_move_is_unsettled_is_no_work_that_stays_ahead() {
         ask: 0,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(0),
         bound: Some(2),
@@ -1380,6 +1435,7 @@ fn answered_work_whose_move_is_unsettled_is_no_work_that_stays_ahead() {
     let settled = Ruling {
         retirements: vec![1],
         spare: true,
+        spare_stands: false,
         leaving: vec![1],
         ..unsettled
     };
@@ -1401,6 +1457,7 @@ fn a_lead_of_the_factory_that_only_a_move_names_stands_and_takes_the_next_duty()
         ask: 0,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(0),
         bound: Some(3),
@@ -1454,6 +1511,7 @@ fn a_move_that_lands_late_at_a_lead_only_it_names_moves_no_duty_twice() {
         ask: 0,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(0),
         bound: Some(3),
@@ -1500,6 +1558,7 @@ fn no_mark() -> Ruling {
         ask: 0,
         retirements: vec![],
         spare: false,
+        spare_stands: false,
         leaving: vec![],
         waiting: Some(0),
         bound: Some(2),
@@ -1534,13 +1593,16 @@ fn a_refused_move_behind_a_lowering_leaves_the_key_above_the_bound_until_spare_l
     (world.moves, world.kept, world.now) = (vec![], kept(2), 101);
     let above = Ruling {
         spare: true,
+        spare_stands: true,
         ..no_mark()
     };
     assert_eq!(world.rule(), above);
     // Two seconds on spare has lasted: lead 2 leaves by spare alone and, never answered, retires.
+    // Behind it nia is the last asked lead, and its duty fits no room at ada.
     (world.kept.spare_since, world.now) = (Some(at(101)), 103);
     let retired = Ruling {
         retirements: vec![2],
+        spare_stands: false,
         leaving: vec![2],
         ..above
     };
@@ -1569,6 +1631,7 @@ fn a_lowering_counts_no_lead_of_the_factory_that_only_a_move_names() {
         ask: 0,
         retirements: vec![],
         spare: true,
+        spare_stands: true,
         leaving: vec![],
         waiting: Some(0),
         bound: Some(2),
@@ -1594,6 +1657,7 @@ fn a_lowering_counts_no_lead_of_the_factory_that_only_a_move_names() {
     world.now = 101;
     let refused = Ruling {
         spare: false,
+        spare_stands: false,
         waiting: Some(1),
         ..lowered
     };

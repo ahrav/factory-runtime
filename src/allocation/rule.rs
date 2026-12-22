@@ -93,6 +93,9 @@ pub struct Ruling {
     pub retirements: Vec<u64>,
     /// Whether spare holds at this task.
     pub spare: bool,
+    /// Whether spare holds at this task and still holds, on the same inputs, for the leads that
+    /// remain behind `retirements`: only then does a moment of spare stand behind the task.
+    pub spare_stands: bool,
     /// The asked leads that are leaving, by number.
     pub leaving: Vec<u64>,
     /// D7's `waiting`, where the key has limits.
@@ -217,22 +220,26 @@ pub fn rule(
     marked.retain(|n| above(n));
     let mut leaving = marked.clone();
 
-    let last = order.iter().rposition(|l| l.number().is_some());
-    let spare = last.is_some_and(|last| {
+    // D5's spare for the leads `order`, in joining order.
+    let spare_for = |order: &[&Lead]| {
+        let Some(last) = order.iter().rposition(|l| l.number().is_some()) else {
+            return false;
+        };
         let ahead = &order[..last];
         // Point 26 of issue #73's comments states D5's second condition. commentlint: allow(JUDGE)
         // A lead ahead of the last asked lead satisfies D5's second condition if its D4 count is
         // at most `held_at_most` or every counted duty is `held` with `may_move` false and no
         // unsettled move.
         let within = |name: &str| load(name) <= h || load(name) == staying(name);
-        let serving = |l: &&&Lead| l.number().is_none_or(|n| !leaving.contains(&n));
+        let serving = |l: &&&Lead| l.number().is_none_or(|n| !marked.contains(&n));
         let fit = (ahead.iter().filter(serving).filter_map(|l| l.name()))
             .filter(|name| unnameable(name).is_none())
             .map(|name| h.saturating_sub(load(name)))
             .fold(0, u64::saturating_add);
         ahead.iter().filter_map(|l| l.name()).all(within)
             && order[last].name().map_or(0, load) <= fit
-    });
+    };
+    let spare = spare_for(&order);
     // A moment that the span takes past what a moment holds is one no task reaches.
     let lasted = spare
         && kept.spare_since.map_or(limit.spare_seconds == 0, |since| {
@@ -300,11 +307,15 @@ pub fn rule(
         .saturating_add(freed);
     let short = unplaced.saturating_sub(credit);
     let budget = bound.saturating_sub(leads.len() as u64);
+    let retirements: Vec<u64> = leaving.iter().rev().filter(|n| free(n)).copied().collect();
+    let mut remain = order.clone();
+    remain.retain(|l| l.number().is_none_or(|n| !retirements.contains(&n)));
     Ruling {
         transfers,
         ask: short.div_ceil(h).min(budget),
-        retirements: leaving.iter().rev().filter(|n| free(n)).copied().collect(),
+        retirements,
         spare,
+        spare_stands: spare && spare_for(&remain),
         leaving: leaving.iter().copied().collect(),
         waiting: Some(unplaced),
         bound: Some(bound),

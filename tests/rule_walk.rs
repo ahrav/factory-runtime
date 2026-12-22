@@ -49,8 +49,9 @@
 //! move or is moving, a target taken past its limit or leaving, a lead that leaves on the rule's
 //! own move, a retirement at the first spare task, one ahead of the gate, the last asked lead named
 //! for spare while an empty one asked earlier could go, a ruling that takes an
-//! order from its inputs' listing, and a record that keeps a moment of spare past a task without
-//! spare or starts one there.
+//! order from its inputs' listing, a moment of spare kept for the leads that remain behind a
+//! retirement where spare does not hold for them, and a record that keeps a moment of spare past a
+//! task without spare or starts one there.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -396,6 +397,8 @@ fn who(name: &str) -> Who {
 #[derive(Clone, Debug)]
 struct Expected {
     spare: bool,
+    /// Spare read over the leads that remain behind the retirements as well.
+    stands: bool,
     lasted: bool,
     leaving: BTreeSet<u32>,
     marks: BTreeSet<u32>,
@@ -480,6 +483,7 @@ fn checker(w: &World, key: u8) -> Expected {
         let stands = !asked.is_empty() || w.duties.iter().any(|d| d.key == key);
         return Expected {
             spare: false,
+            stands: false,
             lasted: false,
             leaving: asked.iter().copied().collect(),
             marks: (memory.marked.iter().copied())
@@ -515,8 +519,10 @@ fn checker(w: &World, key: u8) -> Expected {
     }
     marks.retain(|&n| above(n));
 
-    let last = leads.iter().rposition(|l| number(l).is_some());
-    let spare = last.is_some_and(|i| {
+    let spare_of = |leads: &[Who]| {
+        let Some(i) = leads.iter().rposition(|l| number(l).is_some()) else {
+            return false;
+        };
         let ahead = &leads[..i];
         let crowded = ahead
             .iter()
@@ -526,7 +532,8 @@ fn checker(w: &World, key: u8) -> Expected {
             .map(|&l| h.saturating_sub(t.count(l)))
             .sum();
         !crowded && t.count(leads[i]) <= open
-    });
+    };
+    let spare = spare_of(&leads);
     let lasted = spare
         && memory
             .since
@@ -573,20 +580,21 @@ fn checker(w: &World, key: u8) -> Expected {
         .map(|&l| h.saturating_sub(t.count(l)) - t.room(l))
         .sum();
     let short = (unplaced.len() as u64).saturating_sub(unanswered * h + freed);
+    let retire: Vec<u32> = (leaving.iter().rev().copied())
+        .filter(|&n| gate(w, Who::Asked(n)))
+        .collect();
+    let stays = |l: &Who| !number(l).is_some_and(|n| retire.contains(&n));
+    let remain: Vec<Who> = leads.iter().copied().filter(stays).collect();
     Expected {
         spare,
+        stands: spare && spare_of(&remain),
         lasted,
         bound: Some(bound),
         waiting: Some(unplaced.len() as u64),
         ask: short
             .div_ceil(h)
             .min(bound.saturating_sub(leads.len() as u64)),
-        retire: leaving
-            .iter()
-            .rev()
-            .copied()
-            .filter(|&n| gate(w, Who::Asked(n)))
-            .collect(),
+        retire,
         quiet: leads.iter().all(|&l| t.count(l) <= h) && leads.len() as u64 <= bound && !lasted,
         leaving,
         marks,
@@ -630,13 +638,14 @@ fn check(w: &World, key: u8, inputs: &Inputs, ruling: &Ruling, e: &Expected) {
         .collect();
     let retire: Vec<u64> = e.retire.iter().map(|&n| u64::from(n)).collect();
     let ruled = (
-        ruling.spare,
+        (ruling.spare, ruling.spare_stands),
         &ruling.leaving,
         ruling.waiting,
         ruling.ask,
         &ruling.retirements,
     );
-    let expected = (e.spare, &numbers(&e.leaving), e.waiting, e.ask, &retire);
+    let spare = (e.spare, e.stands);
+    let expected = (spare, &numbers(&e.leaving), e.waiting, e.ask, &retire);
     assert_eq!(
         ruled,
         expected,
@@ -1025,8 +1034,9 @@ impl World {
                 }
             }
         }
-        // The record keeps D5's moment from the ruling: none behind a task without spare, this
-        // task's behind an ask or a retirement where spare holds, and else the one that stood.
+        // The record keeps D5's moment from the ruling: none behind a task without spare or where
+        // spare does not hold for the leads that remain, this task's behind an ask or a retirement
+        // where it does, and else the one that stood.
         let starts = ruling.ask > 0 || retires;
         let now = self.now;
         let marked = ruling
@@ -1035,18 +1045,19 @@ impl World {
             .map(|&n| u32::try_from(n).expect("a number"))
             .collect();
         let record = &mut self.record[k];
-        record.since = match (ruling.spare, starts) {
+        record.since = match (ruling.spare_stands, starts) {
             (false, _) => None,
             (true, true) => Some(now),
             (true, false) => record.since.or(Some(now)),
         };
         (record.bound, record.marked) = (ruling.bound, marked);
         // The checker keeps its own from its own reading, in D5's words: the moment of the first
-        // task of the unbroken run of spare, which its own ask or retirement starts again.
+        // task of the unbroken run of spare, which its own ask or retirement starts again, and which
+        // ends where spare does not hold for the leads that remain behind its retirements.
         let checker = &mut self.checker[k];
         let again = e.ask > 0 || !e.retire.is_empty();
         let stood = checker.since.filter(|_| !again);
-        checker.since = e.spare.then(|| stood.unwrap_or(now));
+        checker.since = e.stands.then(|| stood.unwrap_or(now));
         (checker.bound, checker.marked) = (e.bound, e.marks.clone());
         self.asked_since[k] |= ruling.ask > 0;
         self.retired_since[k] |= retires;

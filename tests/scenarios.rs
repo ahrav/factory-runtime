@@ -719,9 +719,14 @@ impl Walk {
         };
         for k in 0..self.script.scopes {
             let key = scope(k);
-            let spare = spare(&before, &summaries, &key);
+            let spare = spare(&before, &summaries, &key, &[]);
             let stood = self.spare.get(&key).copied();
             let mine = |l: &&Value| l["scope"] == key.as_str();
+            let retired: Vec<u64> = (retiring.iter().filter(|(.., s)| *s == key))
+                .map(|(number, ..)| *number)
+                .collect();
+            // The same reading over the leads that remain behind this task's retirements.
+            let stands = spare && self::spare(&before, &summaries, &key, &retired);
             // Where the walk's own reading of D5 has held for a whole span, the lead it names leaves:
             // it serves on behind no span that lasted.
             let lasted = spare && stood.is_some_and(|m| t >= m + SPAN);
@@ -785,11 +790,12 @@ impl Walk {
             if !retiring.is_empty() && !standing.iter().any(|l| l["number"].is_u64()) {
                 self.counts.alone = standing.iter().map(|l| text(&l["name"])).collect();
             }
-            // D5's moment, as the walk keeps it: none behind a task without spare or with no asked
-            // lead left, this task's behind an ask or a retirement, else the one that stood.
+            // D5's moment, as the walk keeps it: none behind a task without spare or where spare does
+            // not hold for the leads that remain, this task's behind an ask or a retirement, else the
+            // one that stood.
             let asked_here = (asked.iter())
                 .any(|n| list(&after, "leads").any(|l| l["number"] == *n && mine(&l)));
-            let retired_here = retiring.iter().any(|(.., s)| *s == key);
+            let retired_here = !retired.is_empty();
             let again = asked_here || retired_here;
             // P9: no retirement follows an ask, nor an ask a retirement, inside one stretch.
             let stretch = self.stretch.entry(key.clone()).or_default();
@@ -803,8 +809,7 @@ impl Walk {
                 *stretch != (true, true),
                 "{name}: an ask and a retirement at {t}"
             );
-            let stands = standing.iter().any(|l| l["number"].is_u64());
-            let next = match (spare && stands, again) {
+            let next = match (stands, again) {
                 (false, _) => None,
                 (true, true) => Some(t),
                 (true, false) => stood.or(Some(t)),
@@ -932,14 +937,16 @@ fn room(read: &Value, duties: &[Summary], key: &str, lead: &str) -> u64 {
     HELD.saturating_sub((named + coming.count()) as u64)
 }
 
-/// D5's spare for `key`, as the walk reads it from the read-out's leads and moves and the
+/// D5's spare for `key` over its leads but those of the numbers `gone`, as the walk reads it from
+/// the read-out's leads and moves and the
 /// summaries the allocation holds, ahead of the rule: the key has an asked lead; each lead ahead
 /// of the last asked one counts at most `held_at_most` duties, or counts only duties that stay
 /// where they stand (held, `may_move` false and no move); and the last asked lead's duties fit
 /// the room of the serving leads ahead.
-fn spare(read: &Value, duties: &[Summary], key: &str) -> bool {
+fn spare(read: &Value, duties: &[Summary], key: &str, gone: &[u64]) -> bool {
+    let left = |l: &Value| l["number"].as_u64().is_some_and(|n| gone.contains(&n));
     let leads: Vec<&Value> = list(read, "leads")
-        .filter(|l| l["scope"] == key && l["state"] != "retired")
+        .filter(|l| l["scope"] == key && l["state"] != "retired" && !left(l))
         .collect();
     let Some(last) = leads.iter().rposition(|l| l["number"].is_u64()) else {
         return false;
