@@ -138,7 +138,8 @@ impl World {
 
     /// Runs the check of the tree under test with `arguments` in `dir` of the repository, under
     /// each shell, holds each run to `status`, and returns what each printed on its two streams.
-    /// The caller's zone is nine hours ahead of UTC, and no instant of the check follows it.
+    /// The caller's zone is nine hours ahead of UTC, and no instant of the check follows it. The
+    /// caller also has git read each path as its literal text, and no path of the check follows it.
     fn runs(&self, dir: &str, arguments: &[&str], status: i32) -> Vec<(String, String)> {
         let dirs = std::env::var_os("PATH").expect("a PATH stands");
         let stands = |name: &str| std::env::split_paths(&dirs).any(|dir| dir.join(name).is_file());
@@ -147,6 +148,7 @@ impl World {
             println!("under {shell}: {arguments:?}");
             let output = command(shell, &self.dir.path().join(dir))
                 .env("TZ", "JST-9")
+                .env("GIT_LITERAL_PATHSPECS", "1")
                 .args(*options)
                 .arg(tree().join("release/status.sh"))
                 .args(arguments)

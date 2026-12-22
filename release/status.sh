@@ -15,6 +15,8 @@
 set -u
 LC_ALL=C
 export LC_ALL
+# Set in the reader's environment, these have git match the check's paths by another rule.
+unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
 usage() {
     echo "usage: sh release/status.sh [--ref <ref>] [--platform '<kernel> <arch>'] <version> <commit> [<kind>]..." >&2
     exit 2
