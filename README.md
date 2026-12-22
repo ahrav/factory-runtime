@@ -816,8 +816,8 @@ states no value.
 - A limits' file's `spare_seconds`: part 10.
 - The call timeout of `transfer` and the count of transfers of one duty: "The authority version
   and the transfer" above, which part 7 puts outside the contract.
-- The call timeout of `record` and the bytes of its read-out: "The record" above, which part 7
-  puts outside the contract.
+- The call timeout of `record`: "The record" above, which part 7 puts outside the contract.
+- The bytes of the record's read-out: part 11.
 - The platforms: "Checks" below and [docs/VERSIONS.md](docs/VERSIONS.md).
 - The ports of the local stack and the characters of its scratch directory's path: "Checks"
   below.
