@@ -158,8 +158,8 @@ impl World {
         printed
     }
 
-    /// Holds the check's status and its last line for the pin and `kinds`, and nothing on its
-    /// standard error, where `case` names what the case planted.
+    /// Holds the check's status and its last line for the pin and `kinds`, nothing on its standard
+    /// error and the repository's directory unchanged, where `case` names what the case planted.
     fn holds(&self, case: &str, options: &[&str], kinds: &[&str], status: i32, result: &str) {
         println!("{case}");
         let arguments = [options, &["0.1.0", &self.pin], kinds].concat();
@@ -167,6 +167,8 @@ impl World {
             assert_eq!(output.lines().last(), Some(result), "{case}: {output}");
             assert_eq!(errors, "", "{case}");
         }
+        let changed = self.git(ANYONE, &["status", "--porcelain"]);
+        assert_eq!(changed, "", "{case}: the check changes nothing");
     }
 
     /// The last line of a check that found no fault.
@@ -276,7 +278,7 @@ fn a_withdrawal_that_breaks_the_tables_form_reads_missing() {
 #[test]
 fn what_does_not_stand_reads_missing() {
     type Plant = fn(&World);
-    let cases: [(&str, &[&str], Plant); 15] = [
+    let cases: [(&str, &[&str], Plant); 16] = [
         ("no table", &[], |world| {
             let table = world.dir.path().join("release/status.tsv");
             fs::remove_file(table).expect("the table is removed");
@@ -314,6 +316,14 @@ fn what_does_not_stand_reads_missing() {
             world.record("recovery", &world.pin);
             world.land(ANYONE);
         }),
+        (
+            "a commit's cell that git reads as an option",
+            &["local checks"],
+            |world| {
+                world.record("local checks", "--output=planted");
+                world.land(ANYONE);
+            },
+        ),
         ("an empty cell of a record", &["local checks"], |world| {
             world.record("local checks", &format!("{}\t", world.pin));
             world.land(ANYONE);

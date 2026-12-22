@@ -36,8 +36,8 @@ done
 version=$1 commit=$2
 shift 2
 case $version in '' | *[!0-9.]*) usage ;; esac
-case $commit in *[!0-9a-f]*) usage ;; esac
-[ ${#commit} -eq 40 ] || usage
+is_id() { case $1 in *[!0-9a-f]*) false ;; *) [ ${#1} -eq 40 ] ;; esac; }
+is_id "$commit" || usage
 view=$(git rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null) || {
     printf '%s\n' "status.sh: no commit stands at $ref in this directory's repository" >&2
     exit 2
@@ -193,6 +193,11 @@ ROW
         continue
         ;;
     esac
+    # The cell reaches git as an argument, and one of another form can read there as an option.
+    if ! is_id "$made_at"; then
+        fault missing "the row of $kind of v$version names $made_at, which is no full commit id"
+        continue
+    fi
     ran=$(committed "$made_at^{commit}")
     if [ -z "$ran" ]; then
         fault missing "the record of $kind names $made_at, a commit this clone does not hold"
