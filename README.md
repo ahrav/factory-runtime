@@ -378,9 +378,12 @@ its own id, and once the result was moved away it takes the freed hold, lays its
 and leaves that hold, or ends at once under the hold of an id that `request` has
 since admitted. An update that this build did not start, open across the change of build, and a
 duty resumed past its application hold nothing until their next laying, application or reply,
-so a second request can be admitted beside them; where an earlier build laid its instruction,
-which names no result, that next laying reads it as another entry and fails the update at
-`assignment`.
+so a second request can be admitted beside them. Where an earlier build laid the instruction of
+a name, which names no result, a later laying for that name reads it as another entry and fails
+the update at `assignment`, or at `application` where one had started, so a holder who returns
+behind the change of build ends the update; a laying for a name with no such instruction takes
+the hold and goes on. A second request that is admitted beside such an update takes the hold,
+and the earlier build's update then fails each application at that hold and ends with no result.
 
 ### Two updates of one dashboard
 
