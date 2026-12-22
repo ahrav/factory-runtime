@@ -925,6 +925,75 @@ fn from_a_removed_working_directory_the_results_entry_is_told() {
     assert_eq!(child.status.code(), Some(3), "{child:?}");
 }
 
+/// Tells this test binary, run again as a child, the request whose trees it asks of from a
+/// working directory it removed.
+const REMOVED_IN_TREES: &str = "FACTORY_RUNTIME_TEST_REMOVED_IN_TREES";
+
+/// A child enters `out/assignments/ada/sub`, removes it, and asks `Request::in_trees` of
+/// `../update-7.md`, which names the standing instruction `out/assignments/ada/update-7.md`: the
+/// directory has no absolute path there, and the answer is an error. Rejects a refusal that takes
+/// that failure for a path outside the trees, `Ok(false)` (the later round's finding A).
+#[test]
+fn from_a_removed_working_directory_in_a_tree_the_output_is_not_told_outside() {
+    if let Some(request) = std::env::var_os(REMOVED_IN_TREES) {
+        let request = Request::read(Path::new(&request)).expect("it reads");
+        let sub = request.assignments().join("ada/sub");
+        std::env::set_current_dir(&sub).expect("enter assignments/ada/sub");
+        fs::remove_dir(&sub).expect("remove assignments/ada/sub");
+        let code = match request.in_trees(Path::new("../update-7.md")) {
+            Err(_) => 3,
+            Ok(false) => 4,
+            Ok(true) => 5,
+        };
+        std::process::exit(code);
+    }
+    let dir = TempDir::new();
+    fs::create_dir_all(dir.path().join("out/assignments/ada/sub")).expect("lay the directory");
+    dir.write("out/assignments/ada/update-7.md", "# Standing\n");
+    let child = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        .args([
+            "--exact",
+            "from_a_removed_working_directory_in_a_tree_the_output_is_not_told_outside",
+        ])
+        .env(REMOVED_IN_TREES, dir.write("request.json", REQUEST))
+        .output()
+        .expect("run this test again as a child");
+    assert_eq!(child.status.code(), Some(3), "{child:?}");
+}
+
+/// With the result's directory standing and `runs` absent, a link `ahead` to `out/runs/update-7`
+/// and an output through it: while the link does not resolve, `Request::in_trees` answers an
+/// error, and once the directory stands, `Ok(true)`. Rejects a refusal that compares the link's
+/// own name, which lies outside the trees, and takes it for outside (the later round's finding B).
+#[test]
+fn an_output_through_a_link_into_runs_that_does_not_resolve_yet_is_not_told_outside() {
+    let dir = TempDir::new();
+    fs::create_dir(dir.path().join("out")).expect("lay out");
+    let request = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
+    std::os::unix::fs::symlink("out/runs/update-7", dir.path().join("ahead")).expect("link");
+    let out = dir.path().join("ahead/record.json");
+    let told = request.in_trees(&out);
+    assert!(told.is_err(), "while the link does not resolve: {told:?}");
+    fs::create_dir_all(request.runs()).expect("lay runs/update-7");
+    assert!(request.in_trees(&out).unwrap(), "once the directory stands");
+}
+
+/// `out/runs-notes`, a standing directory beside the result whose name begins as `runs` does,
+/// holds no tree: an output there is told outside, `Ok(false)`, and the same file name under
+/// `out/runs`, which does not stand, inside, as is one under `out/holds`, which does not stand
+/// either. Rejects a comparison of the paths as text, by which `out/runs-notes/record.json`
+/// begins with `out/runs` (the later round's C12), and one that leaves `holds` out of the trees.
+#[test]
+fn an_output_in_a_directory_named_as_a_tree_begins_is_outside_and_in_the_tree_inside() {
+    let dir = TempDir::new();
+    fs::create_dir_all(dir.path().join("out/runs-notes")).expect("lay out/runs-notes");
+    let request = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
+    let told = |out: &str| request.in_trees(&dir.path().join(out)).expect(out);
+    assert!(!told("out/runs-notes/record.json"), "runs-notes is a tree");
+    assert!(told("out/runs/record.json"), "runs is no tree");
+    assert!(told("out/holds/record.json"), "holds is no tree");
+}
+
 /// `Request::one_name` with the directory's rule given as a value: `Record.json` is the result
 /// `record.json` under a rule that folds case and another name under one that does not, and a
 /// name that differs by more than case is another under both. On a directory, a second hard link

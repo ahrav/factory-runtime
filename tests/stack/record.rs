@@ -163,11 +163,15 @@ async fn carried(case: &Case, id: &str) -> Vec<Value> {
 /// Holds that the last line of `record` names its conflict with the result of `id` and the next
 /// step, a separate output.
 fn names_the_result(case: &Case, id: &str) {
+    refused(case, &format!("--out names the result of request {id}"));
+}
+
+/// Holds that the last line of `record` names `conflict` and the next step, a separate output.
+fn refused(case: &Case, conflict: &str) {
     let log = fs::read_to_string(case.path("record.log")).expect("read the record's log");
     let said = log.lines().last().unwrap_or_default();
-    let conflict = format!("--out names the result of request {id}");
     assert!(
-        said.contains(&conflict) && said.ends_with("choose a separate output file"),
+        said.contains(conflict) && said.ends_with("choose a separate output file"),
         "{log}"
     );
 }
@@ -337,6 +341,142 @@ async fn reading_a_duty_does_not_displace_its_pending_result() {
             .unwrap()
             .outcome,
         Outcome::Completed
+    );
+}
+
+/// `record` writes in none of the three trees that the runtime lays beside the result. With the
+/// owner's instruction standing for the open duty, `record` at its path, at that path through a
+/// link to `assignments`, at a new name in `runs/<id>/` through a `..` while `runs` does not
+/// stand, and
+/// at that name given bare from beside the result while `runs` does not stand, ends at status 1
+/// with the line that names the directory, and the instruction stands byte for byte with its
+/// mode; behind the reply, `record` at a new name in the standing `runs/<id>/`, and at one in the
+/// standing `holds/`, ends so as well and creates nothing there, and two calls that need only a
+/// record that reads follow them: `record` at a
+/// name in a directory that stands nowhere, outside the trees, ends at status 1 with the line that
+/// it compared nothing, and creates nothing, and `record` at `.result-staging-1-0` beside the
+/// result, a name the writer reserves for its staging files, ends at status 1 with the line that
+/// names it so, and creates nothing. Rejects a `record` that replaces the instruction or lays a
+/// file in `runs` or in `holds`, where it would stand as the hold of a result of its name, a
+/// refusal that compares the names alone, which the link passes, one that
+/// compares a relative path unanchored, which the bare name passes, one that takes a directory
+/// that does not resolve for one outside, and a `record` that writes at a staging name, which the
+/// worker would link at its result.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn record_writes_nothing_in_the_trees_beside_the_result() {
+    use std::os::unix::fs::PermissionsExt;
+    let id = "record-in-trees";
+    let case = Case::new(Some(&request(id, 30, 120)), None).await;
+    let (_, deadline) = case.deadlines();
+    let (mut requester, started, _) = case.request();
+    let until = started + deadline;
+    let laid = format!("assignments/ada/{id}.md");
+    case.wait_for(&laid, until).await;
+    let file = case.path(&laid);
+    let held = |file: &Path| {
+        (
+            fs::read(file).unwrap(),
+            fs::metadata(file).unwrap().permissions().mode(),
+        )
+    };
+    let standing = held(&file);
+    std::os::unix::fs::symlink("assignments", case.path("trees")).expect("link the trees");
+    let conflict =
+        format!("--out lies in a directory the runtime writes beside the result of request {id}");
+    let run = format!("runs/{id}/record.json");
+    assert!(
+        !case.path("runs").exists(),
+        "runs stands ahead of the answer"
+    );
+    for out in [
+        &laid,
+        &format!("trees/ada/{id}.md"),
+        &format!("dashboard/../{run}"),
+        &run,
+    ] {
+        let (read, _) = case.record(id, out, until).await;
+        assert_eq!(read.code(), Some(1), "record at {out}");
+        refused(&case, &format!("{out}: {conflict}"));
+        assert_eq!(
+            held(&file),
+            standing,
+            "the instruction changed behind record at {out}"
+        );
+        assert!(
+            !case.path("runs").exists(),
+            "runs came to stand behind record at {out}"
+        );
+    }
+    assert!(case.answer(id, "ada", until).await.success());
+    let reply = requester.wait(until).await;
+    assert!(reply.success(), "request ended with {reply}");
+    let names = |dir: &str| {
+        let listed = fs::read_dir(case.path(dir)).expect("list the directory");
+        let mut names: Vec<_> = listed.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let before = names(&format!("runs/{id}"));
+    let (read, laid) = case.record(id, &run, until).await;
+    assert_eq!(
+        (read.code(), laid),
+        (Some(1), None),
+        "status; a record in runs"
+    );
+    refused(&case, &format!("{run}: {conflict}"));
+    assert_eq!(
+        names(&format!("runs/{id}")),
+        before,
+        "an entry came to stand in runs/{id}"
+    );
+    let hold = format!("holds/{id}.json");
+    let before = names("holds");
+    let (read, laid) = case.record(id, &hold, until).await;
+    assert_eq!(
+        (read.code(), laid),
+        (Some(1), None),
+        "status; a record in holds"
+    );
+    refused(&case, &format!("{hold}: {conflict}"));
+    assert_eq!(names("holds"), before, "an entry came to stand in holds");
+    // A first directory that stands nowhere, outside the trees, does not resolve: no comparison.
+    let gone = format!("gone/{id}.json");
+    let (read, _) = case.record(id, &gone, until).await;
+    let log = fs::read_to_string(case.path("record.log")).expect("read the record's log");
+    let said = log.lines().last().unwrap_or_default();
+    let uncompared = format!(
+        "{gone}: not compared with the directories the runtime writes \
+         beside the result of request {id}: "
+    );
+    assert_eq!(read.code(), Some(1), "record at {gone}");
+    assert!(
+        said.contains(&uncompared) && said.ends_with("; no record was written"),
+        "{log}"
+    );
+    assert!(
+        !case.path("gone").exists(),
+        "gone came to stand behind record at {gone}"
+    );
+    // A name the writer reserves for the result's staging files, beside the result.
+    let staged = ".result-staging-1-0";
+    let standing_entries = entries(&case);
+    let (read, written) = case.record(id, staged, until).await;
+    assert_eq!(
+        (read.code(), written),
+        (Some(1), None),
+        "status; a record at {staged}"
+    );
+    refused(
+        &case,
+        &format!(
+            "{staged}: a name the runtime reserves for its staging files; no record was written"
+        ),
+    );
+    assert_eq!(
+        entries(&case),
+        standing_entries,
+        "an entry came to stand behind record at {staged}"
     );
 }
 
