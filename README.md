@@ -410,10 +410,24 @@ The mode of the request file decides who else on the host reads what the runtime
 request, and only while that file holds the accepted request's bytes: a new file takes the
 request file's read and write bits with owner read and no execute bit, and a new directory takes
 its access bits with owner `rwx` and with search where read stands, each less what the creating
-process's umask masks; a file that a command writes keeps the command's mode. Where the request
-file's path names no regular file when an entry is created, or the file there cannot be read or
-holds other bytes than the accepted text, the entry is its owner's alone: 600 or 700, less the
-umask's bits.
+thread's umask masks, or 077 where the thread reports none; a file that a command writes keeps the
+command's mode. Where the request file's path names no regular file when an entry is created, or
+the file there cannot be read or holds other bytes than the accepted text, the entry is its owner's
+alone: 600 or 700, less the umask's bits. An instruction that a laying puts in the place of a lower
+version's takes only the bits that both the mode it would take as a new file and the instruction
+that stood there hold, and the group that the file system gives it at its creation, a set-group-id
+parent's included; the standing instruction's group is not copied. A default ACL of the
+parent, under which the kernel applies no umask, can narrow an entry further, and equal bits carry
+neither the request file's group nor its ACL. A mode to be handed that lacks owner `rwx` for a
+directory the worker creates in, or owner read for a file it reads back, as the umask 0200, 0100
+or 0400 of its thread leaves it, fails the operation ahead of that entry, with the path, the mode
+and the mask in the failure that the worker reports to the engine at the end of each attempt. An
+attempt of a stage, which the engine runs once, meets the refusal again each second while its
+allowance stands, as above, and the engine's history holds its failure; a laying so refused is
+tried again until the deadline that bounds it, and the history holds its failure where that
+deadline ended the tries; a reply so refused is tried again with no bound, so the history holds
+no end of it while it is tried. An equal file that stands still
+counts as written.
 
 ### What a killed process and a loss of power leave
 
@@ -671,9 +685,33 @@ completes, a limit of this build that a later change lifts; one host's runs stan
 A read that
 meets an open task travels, answer or refusal, in that task's message, and the update goes on where
 its own commands and the transfers that task takes leave that room in the pinned stack's 4 MiB a
-message, with one query buffered for an update; `docs/DECISIONS.md` gives the measured sizes. If
-`--out` names this request's result entry, `record` exits with status 1 without writing a
-snapshot; choose a separate output file. Where `--out` ends in the result's name, or in one equal
+message, with one query buffered for an update; `docs/DECISIONS.md` gives the measured sizes.
+Ahead of any staging `record` checks `--out` in this order: against the result, against the three
+directories the runtime writes beside it, and for a reserved staging name. An `--out` gets the
+line of the first check that refuses it, and each line below follows the program's name on
+standard error, as `factory-runtime: <line>`. If
+`--out` names this request's result entry, or lies at any depth in `assignments/`, `runs/` or
+`holds/` beside that result, the directories the runtime writes there, `record` exits with status 1
+without writing a snapshot; choose a separate output file. The refusal covers that result and
+the three directories beside the result of the request whose record is read: only that request's
+paths are checked, and no other request is looked up, so an `--out` in directories that only
+another request's result stands beside is not told. Where `record` cannot tell whether `--out`
+lies in those directories, as where its directory has no absolute path, or lies outside them and
+does not resolve whole, through a link that points to nothing or a directory that does not stand,
+it ends at status 1 ahead of any staging with `<out>: not compared with the directories the runtime
+writes beside the result of request <id>: <error>; no record was written` and creates nothing.
+Those directories are told as
+`request` tells them: `--out`'s directory resolved, so that neither a link in it nor a `..`
+passes, its last name as given, and the names alone where the directories do not stand yet.
+They are told by their resolved paths and not by the directories' identities, so a second
+spelling of the same directory that resolves to another path, as on a directory that folds case
+or through a second mount of it, is not told, and the paths are read as the record carries the
+request's and as the `record` process resolves them.
+An `--out` whose final name begins with `.result-staging-`, in any ASCII case and in any
+directory, is a name the runtime reserves for its staging files: `record` ends at status 1 ahead
+of any staging with `<out>: a name the runtime reserves for its staging files; no record was
+written; choose a separate output file` and creates nothing.
+Where `--out` ends in the result's name, or in one equal
 to it without regard to case, and it cannot compare the two, as where a parent of either path is
 no directory or its lookup fails, it ends at status 1 with `<out>: not compared with the result:
 <error>` and writes nothing, but for a result's directory that plainly does not stand yet: its

@@ -9,9 +9,8 @@ use super::durable::{deepest_standing, sync, Durable};
 use super::format::{check_id, FormatError};
 use super::request::{Request, MAX_NAME_BYTES};
 use super::result::{publish_once, sync_directory};
-use std::fs::{self, DirBuilder, File};
+use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
-use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 
 /// What stands at a hold's path.
@@ -60,7 +59,8 @@ impl Hold {
 /// other reads what stands. `Ok(true)` where this call's link made the hold, and `Ok(false)`
 /// where the hold already held a line equal to the request's line;
 /// [`FormatError::Stands`] where another entry stands there, which stays.
-/// The directories it makes take the request's directory mode and the hold its file mode, as
+/// The directories it makes take the request's directory mode, by [`Request::make`], which
+/// refuses a mode short of owner `rwx` ahead of the first of them, and the hold its file mode, as
 /// [`Request::modes`] gives them at each call.
 pub(crate) fn take(request: &Request) -> Result<bool, FormatError> {
     let path = request.hold();
@@ -69,9 +69,7 @@ pub(crate) fn take(request: &Request) -> Result<bool, FormatError> {
         let holds = path.parent().unwrap_or(Path::new("/"));
         let beside = request.beside();
         let stood = deepest_standing(beside);
-        let (_, dirs) = request.modes();
-        let made = DirBuilder::new().mode(dirs).recursive(true).create(holds);
-        made.map_err(|error| FormatError::io(holds, error))?;
+        request.make(holds)?;
         sync(Durable::Directories {
             from: beside,
             upto: &stood,
@@ -293,5 +291,83 @@ mod tests {
             (directory, under, free),
             (Hold::Unread, Hold::Unread, Hold::Free)
         );
+    }
+
+    /// Under umasks 0200, 0100 and 0400, each in a child of its own, a take refuses the directory
+    /// mode that the request at 600 gives, 500, 600 and 300, ahead of the first directory it would
+    /// make, once where the result's directory `x/y` is missing and once where it stands: the
+    /// diagnostic names `holds`, the mode, the owner bit it lacks and the thread's umask, each
+    /// written by hand, and neither `x` nor `holds` comes to stand (issue #124, decision 8). Where
+    /// `holds` stands, the take makes no directory and links its hold; at 0400 the hold's own file
+    /// mode, 200, is refused at its path. Rejects a create with no check, which leaves a directory
+    /// the worker cannot use and ends with the bare `PermissionDenied`; a check of the result's
+    /// directory alone, which makes `holds` where that directory stands; and a check that also
+    /// runs where `holds` stands.
+    #[test]
+    fn a_take_refuses_a_directory_mode_short_of_an_owner_bit_ahead_of_its_first_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let sides = ["missing", "standing", "held"];
+        let owners = || fs::Permissions::from_mode(0o600);
+        if let Some(root) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
+            let root = Path::new(&root);
+            let found = sides.map(|side| {
+                let request = Request::read(&root.join(side).join("request.json")).unwrap();
+                let end = take(&request).map_or_else(|e| e.to_string(), |new| format!("{new}"));
+                let stands = ["x", "x/y/holds"].map(|dir| root.join(side).join(dir).exists());
+                format!("{end}; x and holds stand: {stands:?}")
+            });
+            fs::write(root.join("found"), found.join("\n")).unwrap();
+            // Its owner reads it: umask 0400 leaves a new file at 266.
+            fs::set_permissions(root.join("found"), owners()).unwrap();
+            return;
+        }
+        let name =
+            "a_take_refuses_a_directory_mode_short_of_an_owner_bit_ahead_of_its_first_directory";
+        for (umask, dirs, lacks) in [
+            ("0200", "0500", "0200"),
+            ("0100", "0600", "0100"),
+            ("0400", "0300", "0400"),
+        ] {
+            let root = unit_dir("owner-bits");
+            // The request files stand ahead of the child, which at umask 0400 could not read a
+            // file it made.
+            for side in sides {
+                request(&root, side);
+                let file = root.join(side).join("request.json");
+                let text = fs::read_to_string(&file).unwrap();
+                fs::write(&file, text.replace("../result.json", "x/y/result.json")).unwrap();
+                fs::set_permissions(&file, owners()).unwrap();
+            }
+            fs::create_dir_all(root.join("standing/x/y")).unwrap();
+            fs::create_dir_all(root.join("held/x/y/holds")).unwrap();
+            let child = std::process::Command::new("sh")
+                .args(["-c", &format!(r#"umask {umask} && exec "$@""#), "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("update::hold::tests::{name}")])
+                .env("FACTORY_RUNTIME_CHILD", &root)
+                .output()
+                .unwrap();
+            let found = fs::read_to_string(root.join("found"));
+            fs::remove_dir_all(&root).unwrap();
+            let report = String::from_utf8_lossy(&child.stdout);
+            assert!(report.contains("ok. 1 passed"), "{umask}: {child:?}");
+            let refused = |place: &str, mode: &str, lacks: &str| {
+                format!(
+                    "{}: refused ahead of its creation: the mode {mode} lacks the owner bits \
+                     {lacks} under the creating thread's umask {umask}",
+                    root.join(place).display()
+                )
+            };
+            let held = match umask {
+                "0400" => refused("held/x/y/holds/result.json", "0200", "0400"),
+                _ => "true".into(),
+            };
+            let expected = [
+                refused("missing/x/y/holds", dirs, lacks) + "; x and holds stand: [false, false]",
+                refused("standing/x/y/holds", dirs, lacks) + "; x and holds stand: [true, false]",
+                held + "; x and holds stand: [true, true]",
+            ];
+            assert_eq!(found.unwrap(), expected.join("\n"), "{umask}");
+        }
     }
 }
