@@ -99,7 +99,9 @@ or sets another.
   any update, one with its reply or its result as well, shows an activity open at the kill: a
   retried activity counts open until the start-to-close timeout behind its last attempt's
   start, since the history records no earlier attempt and the worker stops each at that
-  timeout.
+  timeout. So is a run in which an answer owed to an update open at the kill came due behind
+  the kill by the owner's rule, as an instruction a handoff lays behind the settle's reading
+  does.
 
 ## What a run reads
 

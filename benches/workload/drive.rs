@@ -227,12 +227,10 @@ struct Due {
 }
 
 impl Due {
-    /// Whether this answer is due at `now` by the owner's rule, its instruction standing `after`
-    /// or longer behind its appearance; none where the instruction has not appeared.
-    fn due_at(&self, now: SystemTime) -> Option<bool> {
-        appeared(&self.instruction)
-            .ok()
-            .map(|at| now >= at + self.after)
+    /// When this answer comes due by the owner's rule, its instruction standing `after` behind
+    /// its appearance; none where the instruction has not appeared.
+    fn comes_due(&self) -> Option<SystemTime> {
+        appeared(&self.instruction).ok().map(|at| at + self.after)
     }
 }
 
@@ -288,7 +286,7 @@ impl Owner {
                 // updates and the answers that went.
                 dues.retain(|due| due.answered || !due.result.exists());
                 for due in dues.iter_mut().filter(|due| !due.answered) {
-                    if due.due_at(now) == Some(true) {
+                    if due.comes_due().is_some_and(|at| now >= at) {
                         due.answered = true;
                         let (client, id, name) = (client.clone(), due.id.clone(), due.name.clone());
                         let failing = failing.clone();
@@ -340,8 +338,16 @@ impl Owner {
         let now = SystemTime::now();
         let dues = self.dues.lock().expect("the owner's list");
         let owed = dues.iter().filter(|due| due.id == id && !due.answered);
-        let laid: Vec<bool> = owed.filter_map(|due| due.due_at(now)).collect();
-        !laid.is_empty() && laid.into_iter().all(|due| due)
+        let laid: Vec<SystemTime> = owed.filter_map(Due::comes_due).collect();
+        !laid.is_empty() && laid.iter().all(|at| now >= *at)
+    }
+
+    /// When each answer owed to the updates `ids` whose instruction has appeared came due.
+    fn came_due(&self, ids: &[&String]) -> Vec<(String, SystemTime)> {
+        let dues = self.dues.lock().expect("the owner's list");
+        let owed = dues.iter().filter(|due| ids.contains(&&due.id));
+        owed.filter_map(|due| Some((due.id.clone(), due.comes_due()?)))
+            .collect()
     }
 
     /// The first answer that did not go, where one did not.
@@ -939,6 +945,18 @@ pub fn open_at_kill(
     }
 }
 
+/// Refuses a recovery where an answer owed to an update open at the kill, `due` by its id with
+/// the moment it came due, came due behind the kill: an instruction laid behind the settle's
+/// reading, as a handoff the kill fell inside lays, puts a part of the owner's delay in the time.
+pub fn due_behind_kill(due: &[(String, SystemTime)], kill: SystemTime) -> Result<(), Fault> {
+    match due.iter().find(|(_, at)| *at > kill) {
+        Some((id, _)) => Err(Fault(format!(
+            "update {id}: an answer came due behind the kill"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Whether a worker's end, by its status, is the kill's: the signal KILL ended it.
 pub fn ended_by_kill(status: ExitStatus) -> bool {
     use std::os::unix::process::ExitStatusExt;
@@ -1122,11 +1140,12 @@ pub async fn idle(
 
 /// The recovery scenario: at the arrival window's end the owner holds its answers until the
 /// history of every update records its reply's completion, or the completion of the activity
-/// that lays its instruction with no answer sent and that answer due, so every update open at the
-/// kill is open in its assignment, no activity is open on the worker, and the owner answers each
-/// in its first pass behind the kill. Then the worker is killed by its process id, the next one
-/// starts at once, and the owner answers again. It returns the run's line, none where the worker
-/// ended ahead of its kill or a history shows an activity open at the kill.
+/// that lays its instruction with no answer sent, so every update open at the kill is open in
+/// its assignment and no activity is open on the worker. Then the worker is killed by its
+/// process id, the next one starts at once, and the owner answers again. It returns the run's
+/// line, none where the worker ended ahead of its kill or a history shows an activity open at the
+/// kill, or an answer owed to an update open at it came due behind it. The settle waits for
+/// each such answer to come due, so the owner sends them in its first pass behind the kill.
 pub async fn recovery(
     namespace: &str,
     example: &Path,
@@ -1167,9 +1186,7 @@ pub async fn recovery(
                 {
                     continue
                 }
-                Ok(_) => {
-                    "an activity is open, or an answer went with no reply or is not due".into()
-                }
+                Ok(_) => "an activity is open, or an answer went or is not due".into(),
                 Err(e) => format!("its history does not read: {e}"),
             };
             unsettled.get_or_insert(format!("update {id}: {why}"));
@@ -1216,6 +1233,8 @@ pub async fn recovery(
         histories.push((id.clone(), events));
     }
     open_at_kill(&histories, kill)?;
+    let ids: Vec<&String> = open.iter().map(|&at| &updates[at].id).collect();
+    due_behind_kill(&driver.owner.came_due(&ids), kill)?;
     driver.histories(&mut updates, until).await?;
     accepted_late(&updates, window.start, arrivals.interval)?;
     driver.owner.settled().await?;

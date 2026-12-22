@@ -1117,6 +1117,24 @@ fn the_kill_audit_reads_every_update_and_a_retried_activitys_earlier_attempt() {
     assert_eq!(drive::open_at_kill(&histories[..1], t(3)), Ok(()));
 }
 
+/// A recovery is refused where an answer owed to an update open at the kill came due behind
+/// the kill, by a millisecond as well, and stands where each came due at the kill or ahead of
+/// it. Rejects an audit that reads the first answer alone, or refuses one due at the kill.
+#[test]
+fn a_recovery_with_an_answer_due_behind_its_kill_is_refused() {
+    let kill = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+    let ms = Duration::from_millis(1);
+    let due = [
+        ("u-1".to_owned(), kill - ms),
+        ("u-1".to_owned(), kill),
+        ("u-2".to_owned(), kill + ms),
+    ];
+    let fault = drive::due_behind_kill(&due, kill).expect_err("an answer due behind the kill");
+    assert_eq!(fault.0, "update u-2: an answer came due behind the kill");
+    assert_eq!(drive::due_behind_kill(&due[..2], kill), Ok(()));
+    assert_eq!(drive::due_behind_kill(&[], kill), Ok(()));
+}
+
 /// A process's record is read behind the last closing parenthesis of its name, whose bytes need
 /// be no UTF-8, and a table of the processes holds such a process: from a made process directory,
 /// the process 42, named `a) b` and a byte that starts a character it does not end, has the
