@@ -587,28 +587,45 @@ mod tests {
     /// The standing check's bound reads the longest text it is to check whole (the panel's C5,
     /// the ticket's Risk): a text of the request's text bound and the room of an instruction's
     /// lines, published once and then again, counts as published the second time and stays one
-    /// file; a text one byte above the standing check's bound, published again, stands as
-    /// another's. Rejects a standing bound below the longest instruction, such as the result's
-    /// bound in its place, which takes an instruction that stands for another's.
+    /// file. The bound is the ticket's figure, 262,144 bytes, written here by hand: a text of
+    /// that length, published again, counts as published; a text one byte above it, published
+    /// again, stands as another's; and so does a file one byte longer than a text of that length,
+    /// whose first 262,144 bytes are the text. Rejects a standing bound below the longest
+    /// instruction, such as the result's bound in its place, which takes an instruction that
+    /// stands for another's; a bound of another figure; a bound that takes a file at it for
+    /// another's; and a check that reads to the bound alone, which takes the head of a longer
+    /// file for the text.
     #[test]
     fn the_longest_instruction_stands_as_published_and_one_byte_above_the_bound_as_anothers() {
         let dir = unit_dir("standing-bound");
+        let again = |path: &Path, text: &str| {
+            publish_once(path, text, 0o600, &|bytes| bytes == text.as_bytes())
+        };
         let publish_twice = |name: &str, len: usize| {
             let (path, text) = (dir.join(name), "i".repeat(len));
-            let same = |bytes: &[u8]| bytes == text.as_bytes();
-            publish_once(&path, &text, 0o600, &same).expect("the first publication");
-            publish_once(&path, &text, 0o600, &same)
+            again(&path, &text).expect("the first publication");
+            again(&path, &text)
         };
         let longest = publish_twice("longest.md", MAX_TEXT_BYTES + INSTRUCTION_ROOM);
-        let above = publish_twice("above.md", STANDING_BYTES + 1);
+        let at = publish_twice("at.md", 262_144);
+        let above = publish_twice("above.md", 262_145);
+        let longer = dir.join("longer.md");
+        fs::write(&longer, "i".repeat(262_145)).unwrap();
+        let longer = again(&longer, &"i".repeat(262_144));
         let count = fs::read_dir(&dir).unwrap().count();
         fs::remove_dir_all(&dir).unwrap();
         assert!(longest.is_ok(), "{longest:?}");
-        assert!(
-            matches!(above, Err(FormatError::Stands { .. })),
-            "{above:?}"
-        );
-        assert_eq!(count, 2, "one file each, and no staging file");
+        assert!(at.is_ok(), "a text of 262,144 bytes: {at:?}");
+        for (case, stands) in [
+            ("one byte above the bound", above),
+            ("a longer file", longer),
+        ] {
+            assert!(
+                matches!(stands, Err(FormatError::Stands { .. })),
+                "{case}: {stands:?}"
+            );
+        }
+        assert_eq!(count, 4, "one file each, and no staging file");
     }
 
     /// `STANDING` represents `completed()` and supplies the exact bytes `publish` must preserve.

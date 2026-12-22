@@ -270,12 +270,20 @@ mod tests {
         );
     }
 
-    /// Every sync of the runtime goes through this helper: the tree's `src/` holds one call of
-    /// `sync_all`, this module's, and no call of `sync_data` or of a system call of the sync,
-    /// outside comments. Rejects a second call anywhere in `src/`, which this helper's recorder
-    /// and its order tests would not see (issue #70, C20).
+    /// Every sync of the runtime goes through this helper: the tree's `src/` names `sync_all`
+    /// once outside comments and texts, in this module's one call, and names no `sync_data` and
+    /// no system call of the sync, `fsync`, `fdatasync` or `syncfs`. Rejects a second call
+    /// anywhere in `src/`, also one made through the function's name handed on as a value, which
+    /// this helper's recorder and its order tests would not see (issue #70, C20).
     #[test]
     fn one_call_of_sync_all_stands_under_src() {
+        /// Whether `line` names `word` as code: not at the end of a text, and not as the head of
+        /// a longer name, as this test's own name holds it.
+        fn names(line: &str, word: &str) -> bool {
+            let ends = |c: char| c == '"' || c == '_' || c.is_ascii_alphanumeric();
+            let mut places = line.match_indices(word);
+            places.any(|(at, _)| !line[at + word.len()..].starts_with(ends))
+        }
         fn walk(dir: &Path, found: &mut Vec<(PathBuf, String)>) {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
@@ -285,8 +293,8 @@ mod tests {
                     let text = std::fs::read_to_string(&path).unwrap();
                     let code = text.lines().filter(|line| !line.trim().starts_with("//"));
                     for line in code {
-                        let calls = ["sync_all", "sync_data", "fsync", "fdatasync"];
-                        if calls.iter().any(|call| line.contains(&format!("{call}("))) {
+                        let calls = ["sync_all", "sync_data", "fsync", "fdatasync", "syncfs"];
+                        if calls.iter().any(|call| names(line, call)) {
                             found.push((path.clone(), line.trim().to_owned()));
                         }
                     }
