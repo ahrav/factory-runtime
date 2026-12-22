@@ -288,12 +288,15 @@ async fn an_address_the_file_lacks_fails_the_assignment_at_once() {
     let said = format!(
         "factory-runtime: request {id} started; it waits for its reply from a worker of the \
          namespace {}, and where the owner's instruction is laid, it stands under {}, in the \
-         directory of the owner that a worker resolves for the request's address\n\
-         factory-runtime: no answer of a holder that a worker resolved for the request's address \
-         counted inside the request's deadlines, no holder was resolved for it, or an \
+         directory of the owner that a worker resolves for the request's address; the owner \
+         answers {}\
+         factory-runtime: no application started under a counted answer of a holder that a worker \
+         resolved for the request's address inside the request's deadlines, no holder was \
+         resolved for it, or an \
          instruction was not laid; an instruction that was laid stands under {}\n",
         case.namespace,
         assignments.display(),
+        deadlines(&case, "the successor"),
         assignments.display()
     );
     assert_eq!(case.log("request"), said);
@@ -328,6 +331,14 @@ async fn an_address_the_file_lacks_fails_the_assignment_at_once() {
         events.iter().any(tried_no_more),
         "the resolution that found no holder was left to be tried again"
     );
+    // The worker says that resolution in one line, as the write it is and tried no more (issue
+    // #156), by hand from the address that the case's request names. Rejects a failed resolution
+    // that the worker does not say, or says as a laying's.
+    let resolved = format!(
+        "factory-runtime: request {id}: resolve failed at attempt 1, tried no more: the worker's \
+         holders file names no holder of scope reports and responsibility monthly-board\n"
+    );
+    assert_eq!(case.worker_log(2, until).await, serves(&case) + &resolved);
 }
 
 #[tokio::test]
