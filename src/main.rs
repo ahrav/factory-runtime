@@ -49,8 +49,8 @@ the applier or the verifier is one attempt of up to 60 seconds with a heartbeat 
 a heartbeat timeout of 3 seconds, and the update counts up to 3 runs of each under an authority
 version; the worker kills the process group of a run that reaches its 60 seconds. Behind a run
 that failed, the next of its kind starts 1 second later, and 2 seconds behind the second such
-failure; a verifier whose target shows a change later than that waits inside its own 60
-seconds. Behind an
+failure; a read that states no finding counts as failed, so an update over a target that shows a
+change up to about 3 seconds late completes on a later read. Behind an
 application that failed or whose end the update did not see, the verifier reads the target once
 any install that is due has run and ahead of any further application, which runs only behind a
 read that found the change absent, and not at all behind an application of unknown end that no

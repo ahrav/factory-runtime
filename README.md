@@ -165,8 +165,10 @@ authority version, a read's behind the latest application; these are working val
 install, an application or a read that ended `failed` by the runner's report, the next attempt
 of its kind starts 1 second behind that end, and 2 seconds behind the second such end, working
 values, at a timer the record names, `attempt` in its `open`; an attempt that ended `unknown` is
-followed at once, and so is the read behind a failed application. A verifier whose target shows
-a change later than those 3 seconds cover waits inside its own 60 seconds. Inside its
+followed at once, and so is the read behind a failed application. A read that states no finding
+ends `failed`, so the wait stands between such reads: behind a completed application an update
+over a target that shows a change up to about 3 seconds late completes on a later read, and fails
+at `verification` with `effect` `unread` only once its reads are spent. Inside its
 attempt, a making of the attempt's directory or files that the file system refuses for a while,
 as a directory under `runs` that takes no name, or a start that the system refuses for want of a
 resource, is made again 1 second later, a working value, while the attempt's bound stands and the
@@ -188,7 +190,10 @@ target changed in part, and a process that left the script's group runs on. Behi
 application that failed or ended `unknown`, the next action on the target is the verifier's
 read: a read that finds the change present completes the update with no second application, one
 that finds it absent alone lets a further application start, and one that finds neither is
-read again. An application of unknown end that no later version's install fences can still
+read again. The runtime takes a verifier's `- found: absent` as true and does not bound how late
+the target shows a change, so a verifier states it only of a side that would show what an
+applier handed over, and over a side that lags states no finding until the line shows. An
+application of unknown end that no later version's install fences can still
 write, so no further application starts behind it: the update closes. Where the update ends, at
 the request's deadline or otherwise, behind such an application, over an action that is open,
 or over an action of unknown end with no read behind it that found the change present or
