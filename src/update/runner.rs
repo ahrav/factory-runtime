@@ -179,10 +179,10 @@ impl std::error::Error for RunError {}
 /// The runner and the command name every file of the attempt by its path, so the run holds
 /// while `dir` and the attempt directory stay where they are from the start of the run to its
 /// end. The runner checks that `evidence.md` is a regular file, following a symbolic link,
-/// ahead of opening it, and opens `output.log` for reading only on a failure. A party that
-/// writes in the attempt directory can put a FIFO at either name between the check and the
-/// open, or ahead of the read of `output.log`, and the open then blocks until a writer opens
-/// the FIFO. The attempt directory is the caller's, and the runner does not defend it against
+/// ahead of opening it, and reads `output.log` only on a failure, from its own handle of the
+/// file it created and not by the name. A party that writes in the attempt directory can put a
+/// FIFO at that name between the check and the open, and the open then blocks until a writer
+/// opens the FIFO. The attempt directory is the caller's, and the runner does not defend it against
 /// such a party.
 pub fn run<S: AsRef<OsStr>>(
     command: &[S],
@@ -210,11 +210,13 @@ pub fn run<S: AsRef<OsStr>>(
         .and_then(|mut file| file.write_all(instruction.as_bytes()))
         .map_err(RunError::Io)?;
     let output = OpenOptions::new()
+        .read(true)
         .append(true)
         .create_new(true)
         .mode(files)
         .open(&output_path)
         .map_err(RunError::Io)?;
+    let log = output.try_clone().map_err(RunError::Io)?;
     let mut child = Command::new(program)
         .args(words)
         .arg(&instruction_path)
@@ -244,7 +246,7 @@ pub fn run<S: AsRef<OsStr>>(
             status,
             evidence,
             evidence_written,
-            output: tail(&output_path),
+            output: tail(&log),
             log: output_path,
             unkilled: stopped.err().map(io::Error::from),
         }))
@@ -437,11 +439,10 @@ fn default_ignorable(c: char) -> bool {
         .any(|&(low, high)| (low..=high).contains(&u32::from(c)))
 }
 
-fn tail(path: &Path) -> String {
+fn tail(mut file: &File) -> String {
     let mut bytes = Vec::new();
-    let read = File::open(path).and_then(|mut file| {
-        let length = file.metadata()?.len();
-        file.seek(SeekFrom::Start(length.saturating_sub(OUTPUT_BYTES)))?;
+    let read = file.metadata().and_then(|entry| {
+        file.seek(SeekFrom::Start(entry.len().saturating_sub(OUTPUT_BYTES)))?;
         file.take(OUTPUT_BYTES).read_to_end(&mut bytes)
     });
     if read.is_err() {

@@ -621,6 +621,33 @@ fn a_refused_signal_at_the_leaders_end_fails_the_run() {
     }
 }
 
+/// The round's finding C43: behind a refused signal at the leader's end (`kill` refused here
+/// with EPERM), the command wrote a line to its output, put a FIFO in the place of `output.log`
+/// and ended at 1. The run returns inside 10 seconds, and the failure's tail holds the line
+/// written to the file the runner created. Rejects a runner that opens `output.log` by its name
+/// again for the tail, whose open of the FIFO waits for a writer that never comes.
+#[test]
+fn a_fifo_at_the_outputs_name_blocks_no_read_of_its_tail() {
+    let (dir, _) = request_in_a_directory("fifo-at-output");
+    let script = "echo written; log=\"${2%/*}/output.log\"; rm \"$log\"; mkfifo \"$log\"; exit 1";
+    let (send, returned) = std::sync::mpsc::channel();
+    let running = dir.clone();
+    std::thread::spawn(move || {
+        let ran = refusing(&[(calls::KILL, EPERM)], false, || {
+            run_in(&running, "fifo", script, ACTIVITY_TIMEOUT)
+        });
+        let _ = send.send(ran);
+    });
+    let ran = returned.recv_timeout(Duration::from_secs(10));
+    fs::remove_dir_all(&dir).unwrap();
+    let ran = ran.expect("the run returned inside 10 seconds");
+    let Err(RunError::Failed(failure)) = ran else {
+        panic!("the run returned {ran:?}, not a failure")
+    };
+    assert!(failure.unkilled.is_some(), "{failure:?}");
+    assert_eq!(failure.output, "written", "{failure:?}");
+}
+
 /// Decision 2 of issue #126, at the limit: where the timer's signal to the group is refused, the
 /// command that ends by itself behind the limit (a sleep of 2 seconds under a limit of 1) ends
 /// the run as an I/O error, not as one stopped at its limit. Rejects a refused signal at the
