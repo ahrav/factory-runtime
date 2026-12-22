@@ -19,7 +19,8 @@
 //! worker's start, and in `stack/threads.rs` the idle 11 seconds and the waits of 3 seconds and
 //! of 1 second, with two bounds of its own: the 10 seconds past its first case's request
 //! deadline and the 20 seconds in which its second request lays its instruction, and the seconds
-//! for which the cases of refused writes close a directory or let the worker open no file.
+//! for which the cases of refused writes close a directory or let the worker open no file, and
+//! the interval cases' faults.
 //! The export's
 //! case holds its applier until it has refused an export over the running application, and ends
 //! with one export that waits out the record's call timeout with its worker stopped.
@@ -40,6 +41,8 @@ mod effect;
 mod export;
 #[path = "stack/held_path.rs"]
 mod held_path;
+#[path = "stack/interval.rs"]
+mod interval;
 #[path = "stack/load.rs"]
 mod load;
 #[path = "stack/outage.rs"]

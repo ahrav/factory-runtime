@@ -42,7 +42,10 @@ the applier and up to 3 of the verifier under an authority version, each run one
 heartbeat each second and a heartbeat timeout of 3 seconds, each run for up to 60 seconds; the
 worker sends SIGKILL to the process group of a run that reaches its 60 seconds, less what earlier
 makings of its attempt took, and of a run whose command ends, and waits with no deadline for its own
-process alone, SIGCHLD ignored or not. Behind an application that failed or whose end the update did
+process alone, SIGCHLD ignored or not. Behind a run that failed, the next of its kind starts 1 second
+later, and 2 seconds behind the second such failure; a read that states no finding counts as failed,
+so an update over a target that shows a change up to about 3 seconds late completes on a later read.
+Behind an application that failed or whose end the update did
 not see, the verifier reads the target once any install that is due has run and ahead of any further
 application, which runs only behind a read that found the change absent, and not at all behind an
 application of unknown end that no install fenced. Inside a run's attempt, a making of its files that
@@ -72,7 +75,8 @@ transfer: ends at 0 where the record took the next version and its holder, at 1 
 update refused it, and at 3 with no connection or no outcome in 15 seconds.
 record: writes the update's record as a worker returns it, and waits up to 15 seconds for one.
 export: writes the checkpoint directory --to names, which must not stand, at a safe pause of
-the update, and refuses outside one.
+the update, and refuses outside one, as while the update waits for its next run behind one that
+failed.
 next: reads the checkpoint directory --from names with no server and prints the next safe
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.
 ";

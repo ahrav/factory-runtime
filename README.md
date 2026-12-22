@@ -206,7 +206,10 @@ The example's verifier reads the dashboard once and ends its evidence with the l
 dashboard behind `> `. Over a dashboard that it may not read it writes its evidence, which states
 no finding, and ends at status 1. The worker's instruction to the
 verifier asks any `--verify` command for the same two items: `- found: absent` only where a
-complete read of the target finds no line that ends with `(request <id>)`, for every other
+complete read of the target finds no line that ends with `(request <id>)`, on a side of the
+target that would show a change which an applier of this request handed to it; over a side that
+can lag behind an applier's write, no finding and a status above 0 while the read does not show
+the line; for every other
 reading no finding at all and a status above 0, and a revision only where the read gave one;
 and each line copied from the target behind `> `, since a line of the evidence that begins
 `- revision: ` or `- found: ` is read as that item.
@@ -222,16 +225,27 @@ line takes its place.
 Each run of the applier or the verifier is one attempt of up to 60 seconds, with a heartbeat
 each second and a heartbeat timeout of 3 seconds, and the engine retries none of them: the
 update counts up to 3 attempts of an install, of an application and of a read under each
-authority version, a read's behind the latest application; these are working values. Inside its
+authority version, a read's behind the latest application; these are working values. Behind an
+install, an application or a read that ended `failed` by the runner's report, the next attempt
+of its kind starts 1 second behind that end, and 2 seconds behind the second such end, working
+values, at a timer the record names, `attempt` in its `open`; an attempt that ended `unknown` is
+followed at once, and so is the read behind a failed application. A read that states no finding
+ends `failed`, so the wait stands between such reads: behind a completed application an update
+over a target that shows a change up to about 3 seconds late completes on a later read, and fails
+at `verification` with `effect` `unread` only once its reads are spent. Inside its
 attempt, a making of the attempt's directory or files that the file system refuses for a while,
 as a directory under `runs` that takes no name, or a start that the system refuses for want of a
 resource, is made again 1 second later, a working value, while the attempt's allowance stands,
 the time the engine allowed it on the worker's monotonic clock from the hand-over of its work to
-a thread, which the stage's entry checks, and the engine holds the attempt, each asked ahead of
-each further making and behind each wait: no command started, so nothing is repeated. The last of
+a thread, which the stage's entry checks, and the engine, by its last word, holds the attempt: no
+command started, so nothing is repeated, and where the allowance ends first the attempt fails as
+one whose command did not start. Ahead of each further
+making, and behind each wait, the worker reads its own allowance and the word of the engine that
+its last heartbeat's answer brought, one heartbeat a second; so a command can start about a
+second, and more where that answer is late, behind its update's end, and a result that reads
+`unread` covers it. The last of
 these checks stands ahead of the making of the attempt's files, so a making that takes long can
-start its command behind the allowance or an update's end. Where the allowance ends first
-the attempt fails as one whose command did not start. Ended at once, with the runner's report: a
+start its command behind the allowance or an update's end. Ended at once, with the runner's report: a
 name too long for
 the file system, a link where the runtime expects its directory, and a program that does not
 stand or may not be run, with its reason in the attempt's `output.log`. An attempt that ends with
@@ -291,7 +305,10 @@ that evidence reads as text and its syncs pass. Behind an
 application that failed or ended `unknown`, the next action on the target is the verifier's
 read: a read that finds the change present completes the update with no second application, one
 that finds it absent alone lets a further application start, and one that finds neither is
-read again. An application of unknown end that no later version's install fences can still
+read again. The runtime takes a verifier's `- found: absent` as true and does not bound how late
+the target shows a change, so a verifier states it only of a side that would show what an
+applier handed over, and over a side that lags states no finding until the line shows. An
+application of unknown end that no later version's install fences can still
 write, so no further application starts behind it: the update closes. Where the update ends, at
 the request's deadline or otherwise, behind such an application, over an action that is open,
 or over an action of unknown end with no read behind it that found the change present or
@@ -799,7 +816,8 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
   returned.
 - `successor`: whom the duty's deadline hands the duty to.
 - `target_revision`: the target's revision as the latest read of the verifier that stated one read it.
-- `open`: what the update waits for: its timers with their due moments, the resolution of the
+- `open`: what the update waits for: its timers with their due moments, `request`, `duty`, and
+  `attempt` while the next attempt on the target waits behind a failed one, the resolution of the
   address, the laying of an instruction with its file, the answer with the holder's name, the
   install, the application or the verification with the directory of its evidence, and the reply
   with the result's file.
@@ -827,7 +845,9 @@ there, it takes 600 less them.
 
 `export` writes the update's checkpoint at the directory `--to` names, which must not stand,
 while the update is at a safe pause: its instruction stands and its answer is awaited, or it is
-closed with its reply ended and no action open. It takes the record by the query that `record`
+closed with its reply ended and no action open. An update that waits for its next attempt behind
+a failed install, application or read is at none, and the refusal names that wait and its due
+moment, 1 or 2 seconds behind that failure. It takes the record by the query that `record`
 uses, twice, and writes `record.json`, a copy of each instruction and evidence file the record
 names and the manifest in a new directory beside `--to`, which one rename puts in place. It
 ends at status 0 with one line that names `--to`. Outside a safe pause, where `--to` stands,
@@ -847,7 +867,8 @@ reply where
 the request's deadline is due, or `none` for a closed duty, with the target's revision or that
 none was read, and each item the record keeps open. It refuses a set with a file missing or
 changed with that file named, and a record outside a safe pause with the open item named, a
-closing duty and an action of unknown end that no read behind it settled among them. It
+closing duty, an action of unknown end that no read behind it settled and the wait for a next
+attempt behind a failed one among them. It
 starts nothing and changes no file. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
 what a checkpoint carries, each line, and what a safe pause is.
 
@@ -895,9 +916,9 @@ states no value.
   `deadline_seconds`.
 - The bytes of a verifier's item `- revision: ` or `- found: `: part 4, the verifier's
   instruction.
-- A command's seconds, its heartbeat, the attempts of an install, an application and a read, and
-  the seconds and the spacing of the tries of a laying, a reply and a resolution, which have no
-  count: part 5, "The time and the attempts".
+- A command's seconds, its heartbeat, the attempts of an install, an application and a read and
+  the time between two of one kind, and the seconds and the spacing of the tries of a laying, a
+  reply and a resolution, which have no count: part 5, "The time and the attempts".
 - The bound of the close's install and read: part 5, "The close".
 - How many activities a worker runs at once: part 5, "How many at once".
 - The seconds of one dial of the server: part 6, "The two environment variables".
