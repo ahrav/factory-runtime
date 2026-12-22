@@ -218,13 +218,15 @@ async fn a_run_past_the_suggestion_turns_at_its_next_task_and_a_refused_turn_los
 /// A run whose carried record does not read. A client starts the allocation with the tree's
 /// carried form under version 1, as a later build's turn would. The head's worker fails the
 /// run's task by a message that names both versions, and the run stays open with its input as it
-/// was; the same worker then lays the instruction of a duty. Rejects a build that starts such a
-/// run anew from an empty record or ends it, and a worker that ends by it.
+/// was; the same worker then lays the instruction of a duty. The engine gives no read-out of such a
+/// run, so `allocate` ends at 3 with the line that says so, and the history holds no signal. Rejects
+/// a build that starts such a run anew from an empty record or ends it, a worker that ends by it,
+/// and a change sent behind a read that gave no read-out.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_run_whose_carried_record_does_not_read_stays_open_with_its_input() {
     let id = "carried-record";
-    let case = Case::new(Some(&request(id, 20, 120)), None).await;
+    let mut case = Case::new(Some(&request(id, 20, 120)), None).await;
     let until = Instant::now() + BOUND;
     let carried = include_str!("../allocation/carried-v0.json");
     let later = carried.replacen("\"version\": 0", "\"version\": 1", 1);
@@ -255,4 +257,27 @@ async fn a_run_whose_carried_record_does_not_read_stays_open_with_its_input() {
     };
     let input = start.input.as_ref().expect("the run's input");
     assert_eq!(input.payloads[0].data, later.into_bytes());
+
+    case.dir.write("limits.json", &limits("first", (2, 4, 60)));
+    let handle = case.client.get_workflow_handle::<Allocation>(ALLOCATION_ID);
+    // From the task's third attempt on the engine refuses a read at once; ahead of it one waits.
+    // With the worker gone in the second, no attempt runs in which the engine would hold a signal
+    // back from the history.
+    let mut attempt = 0;
+    while attempt < 3 {
+        tokio::time::sleep(POLL).await;
+        let described = within(until, handle.describe(WorkflowDescribeOptions::default())).await;
+        let described = described.expect("describe the allocation").raw_description;
+        let task = described.pending_workflow_task.expect("the run's task");
+        attempt = task.attempt;
+        if attempt == 2 && task.started_time.is_some() {
+            drop(case.worker.take());
+        }
+    }
+    let unread = case.allocated("allocate", "limits.json", 0, until).await;
+    let line = "factory-runtime: the change has no outcome: the engine gave no read-out ahead of \
+                it, and it was not sent; the same command again or allocation settles it\n";
+    let events = within(until, case.history(ALLOCATION_ID)).await;
+    let signals = count(&events, EventType::WorkflowExecutionSignaled);
+    assert_eq!((unread, signals), ((3, line.into()), 0));
 }
