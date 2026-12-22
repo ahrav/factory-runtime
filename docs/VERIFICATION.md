@@ -203,8 +203,9 @@ copy of the command reads a list the test writes; no test mounts a file system.
 One more test kills the command's shell while the stand-in of cargo waits, and holds that the
 stand-in ends and the next run builds and keeps its own commit's program.
 
-The case, `replay::an_update_ends_under_the_other_build_with_its_history_replayed` in
-`tests/stack/replay.rs`, runs one schedule in four runs side by side, each in a namespace and a
+Two cases of `tests/stack/replay.rs` run on the pair, each with a schedule of its own. The first,
+`replay::an_update_ends_under_the_other_build_with_its_history_replayed`, runs its schedule in
+four runs side by side, each in a namespace and a
 directory of its own: each build alone, and the two crossings, in which the first worker,
 `request` and the first answer are one build's and the second worker and answer the other's:
 
@@ -232,15 +233,44 @@ directory, and the four histories read equal as lists. With no earlier program t
 alone. The case prints each run's programs, and a plain test of its module holds that the
 command hands the earlier build's program on in the variable the case reads.
 
+The second, `replay::an_update_behind_a_failed_install_ends_under_the_other_build`, carries an
+update whose history holds two failed attempts, an install ahead of the stop and a read behind it,
+in the same four runs. A script in front of the example's applier and of its verifier ends the
+first run of each at status 1 with no evidence:
+
+1. A worker starts, and `request` starts an update of the shipped example.
+2. Once the owner's instruction stands and the history shows the task that took the end of its
+   laying, the first build's `transfer` moves the duty to a third name. The install of version 2
+   ends `failed` once and passes at its next attempt, and that name's instruction is laid.
+3. Once the history holds that failed install and the laying's end and ends in a completed
+   workflow task, the worker is killed by SIGKILL and the update's sticky task queue is reset.
+4. A second worker starts, and its build's `answer` sends that name's answer. The first read behind
+   the application ends `failed` with no finding, the second passes, and `request` ends inside the
+   duty deadline of 20 seconds from its start.
+
+Each run shows what a run of the first case does, with a `completed` result in the third name's
+name, and its history holds two failed activities. The four results are equal but for id and
+directory, and the four lists are equal. So a crossing replays the failed install and what the
+first build did behind it, and the lists compare what each build does behind the failed read. The
+case rejects two builds that give other commands behind a failed end: behind the install by a
+failed workflow task in a crossing, behind the read by the lists. The read fails behind the stop
+since an update that has its answer takes no message until its result, so nothing holds it still
+there for a stop.
+
 ### The list
 
 `tests/stack/list.rs` reads a history as a list: each event's kind, an activity's type, a
 signal's name, and a timer's deadline in whole seconds, which is the timer's start-to-fire time
 plus the started time of the workflow task whose completion wrote it, less the time of the
 history's first event. A timer whose sum is no whole number of seconds, to the nanosecond, fails
-the reading with the timer named. The list names no timer by its id or its order and compares no
-start-to-fire times: two runs whose tasks start at other moments, and whose start-to-fire times
-differ by as much, read one timer equal, and two timers started in the other order read apart.
+the reading with the timer named, but for the timer of a next attempt on the target. That one
+starts in the task that read the failed end before it, for a wait of whole seconds from that task's
+start, and the engine names a timer by a number alone, so its own times tell it: a timer whose
+deadline is no whole number of seconds and whose start-to-fire time is one reads as an attempt's,
+by that wait in seconds. The list names no timer by its id or its order and compares no
+start-to-fire time of a deadline's timer: two runs whose tasks start at other moments, and whose
+start-to-fire times differ by as much, read one deadline's timer equal, and two such timers started
+in the other order read apart.
 Its rules are plain tests on rows written by hand, and the reader's on events written by hand.
 
 ### Why the pair is the upgrade and the rollback
@@ -265,9 +295,9 @@ A change stays replayable where it keeps the same commands in the same order for
 where the later build reads every payload an earlier build wrote (the workflow's input, each
 activity's result and each message), and where the earlier build reads every payload the later
 build writes into a history that the earlier build may carry, as behind a rollback. A contributor
-keeps all three, and runs the case on the change's pair.
+keeps all three, and runs the two cases on the change's pair.
 
-What fails the case:
+What fails the case, the first or the second by its own schedule:
 
 - A change of the kind, the name or the order of the commands that the schedule reaches, by
   the list, and where the kind differs at one position also by a failed workflow task in a
@@ -288,10 +318,41 @@ What fails the case:
 What does not fail it: a change of a command's other attributes that alters neither a list nor
 a result, and a change that the schedule does not reach.
 
+The second case passes over one break, the one that the next section states. Where the earlier
+build's own run of its schedule holds no timer of an attempt, and the head's own run holds both,
+behind the failed install and behind the failed read, the earlier build stands ahead of the wait
+between two attempts. The case then holds each build alone, prints one line that names the break
+and that section, and passes over the two crossings and the comparison of the two builds. It reads
+this from the two builds' own runs alone, each of which must have ended well and read as a list;
+else the case fails. On every other pair the crossings must pass: on one whose earlier build holds
+the wait, and on one whose head does not.
+
+### The wait between two attempts
+
+The wait between two attempts of one kind on the target (issue 135, pull request 140) is a break of
+replay in both directions. Behind an install or a read that ended `failed`, the build ahead of it
+schedules the next attempt in the task that read the failed end, and the build with the wait starts
+a timer there. So neither build carries, across that landing, a history of the other's that holds a
+failed install or a failed read and the attempt behind it. Behind a failed application both builds
+make the read first, and the two part only where that read ends inside the application's wait,
+which no run has shown.
+
+What an operator sees, as issue 196 reports: the other build's worker fails each workflow task of
+such an update and prints nothing of it, and `request` gets no result, past the request's deadline
+as well. What the one who changes the build does: let each such update end under the build that
+started it, or keep a worker of that build on the queue until it has ended. A task that reaches the
+other build's worker fails all the same. As issue 196 reports, starting a worker of the history's
+own build ended an update behind a failed install at once; it reports no such run behind a failed
+read.
+
 ### What the case does not establish
 
-- One schedule, crossed at one place, the wait for the answer.
-- A first answer that changes no state: the answer that counts is the carrying build's.
+- Two schedules, each crossed at one place, the wait for the answer.
+- A first answer that changes no state, in the first schedule: the answer that counts is the
+  carrying build's in both.
+- A failed application, a second failed attempt of one kind, and a stop while an attempt's timer
+  runs or a read is open. A crossing replays no failed read: the lists alone compare what the two
+  builds do behind one.
 - A command's attributes beyond its kind and its name, and a change that the schedule does not
   reach.
 - One host, one engine and one database.
