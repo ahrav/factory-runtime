@@ -373,7 +373,21 @@ number:
     the history names the worker that completed it.
 12. Beside those runs one duty closes at a failed application under the earlier build, or under
     the head where no earlier build is given; that build's worker and `record`, and then the
-    head's, read it out to equal bytes.
+    head's, read it out. The head's read-out holds every member of the earlier build's with an
+    equal value at every depth: lists are of equal length and compared entry by entry, and an
+    object may hold further members, so a build whose read-out gained a member passes. Where the
+    two are one build, the read-outs are equal bytes. A build that does not replay the duty, drops
+    or renames a member, changes a value, or lists an entry more or fewer fails here. The
+    comparison has a plain check of its own on four made pairs
+    (`a_read_out_holds_an_earlier_one_with_further_members_and_no_other_difference`).
+
+A second case of the file,
+`a_duty_closed_behind_a_failed_laying_or_resolution_reads_out_with_that_end_under_the_head`, reads
+two duties out under both builds that closed at the assignment, behind a laying that met other bytes
+at its instruction's name and behind an address with no holder. The head lists that end in
+`instructions` as `failed` (issue 154), where a build ahead of it lists none, so step 12's
+comparison would fail on such a duty by the lists' lengths; the case holds the head's one entry
+and, by that comparison, every other member.
 
 The case's applier hands the instruction, its change taken out, to the example's applier, which
 compares the stated version with the stored one and stores an admitted one, and ends at that
