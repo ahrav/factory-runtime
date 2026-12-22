@@ -476,9 +476,12 @@ later path from that, so its error lines name the resolved path (in `src/checkpo
 `a_destination_is_resolved_against_the_working_directory`); the export's function binds its
 destination and its staging path so at its entry, and refuses a relative one where the working
 directory has no absolute name (`an_export_keeps_to_its_paths_as_bound_at_its_entry`). It takes a
-staging path beside `<dir>` alone, under another name.
+staging path in `<dir>`'s directory alone, however that is spelled, under another plain file name
+(`an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging`).
 The directory of both is the one their parent resolved to at that entry, whatever link changes later
 (`an_export_keeps_to_the_directory_a_link_gave_at_its_entry`); one renamed or replaced is not held.
+One that stands then and does not resolve to a path is refused ahead of the first read
+(`an_export_keeps_to_its_paths_as_bound_at_its_entry`).
 The path is the caller's to choose outside the duty's own paths: once the record is read, and
 ahead of the staging directory, the export refuses at status 1 with one line a `<dir>` that is
 the request's result, or that lies in one of the three trees the runtime writes beside it,
@@ -516,8 +519,9 @@ export with `<dir>` named, and the entry stays as it was (in `src/checkpoint.rs`
 export ends with that error named and renames nothing (no case shows it). The cases, and the
 export, need a file system that takes a rename which replaces nothing; on one that does not, the
 export ends at status 1 with its error, as `Invalid argument (os error 22)`. Where the directory
-above a `<dir>` outside the three trees does not stand, it ends at status 1 with a line that names
-that directory and says that the export creates none, so the directory above `<dir>` stands already
+above a `<dir>` outside the three trees does not stand at the export's entry, it ends at status 1
+with a line that names that directory and says that none stood there at that entry and that the
+export creates none, so one that the export's first read creates comes too late
 (`an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was`). Each copy takes its file's
 access bits and, where the caller may give it, its group, by the function `record --out` gives its
 file by; a group it cannot give has no more access than others, and the users of the file's own

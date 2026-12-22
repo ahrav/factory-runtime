@@ -2067,7 +2067,7 @@ async fn an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was() {
     let reads = scripted(vec![text.clone(), text.clone()]);
     let refusal = checkpoint::export(&below, &at_below, reads, |_| false).await;
     let line = format!(
-        "{}: no directory stands there, and the export creates none",
+        "{}: no directory stood there at the export's entry, and the export creates none",
         work.path().join("nowhere").display()
     );
     assert_eq!(refusal, Err(line.clone()));
@@ -2079,7 +2079,16 @@ async fn an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was() {
     };
     let refusal = checkpoint::export(&below, &at_below, laying, |_| false).await;
     assert_eq!(refusal, Err(line));
-    fs::remove_dir(work.path().join("nowhere")).expect("the directory is empty");
+    // One that the first read removes did stand at the entry, and the line says no other.
+    let removing = async || {
+        fs::remove_dir(work.path().join("nowhere")).expect("the directory is empty");
+        Ok::<_, String>(text.clone())
+    };
+    let refusal = checkpoint::export(&below, &at_below, removing, |_| false).await;
+    let line =
+        "not compared with the paths the runtime writes for request form-1: No such file or \
+                directory (os error 2); no set was written";
+    assert_eq!(refusal, Err(format!("{}: {line}", below.display())));
 
     fs::create_dir(&staging).expect("lay the staging name");
     fs::write(staging.join("kept.md"), "Another export's.\n").expect("lay a file");
@@ -3521,6 +3530,12 @@ fn a_spent_install_is_no_safe_pause_over_an_unknown_end_and_the_line_says_what_i
     let unknown = vec![kai(), lost(1), lost(2), lost(3)];
     let unfenced = vec![answer(), kai(), fail(2), due(), fail(3), due(), fail(4)];
     let unread = vec![answer(), kai(), back(2), lin(), lost(4), lost(5), lost(6)];
+    let laid = Event::Laid {
+        name: "lin".to_owned(),
+        version: 3,
+        ok: true,
+    };
+    let passed_on = vec![kai(), lost(1), lin(), back(3), laid];
     let read = "reads unknown: no read behind it stated the change present or absent";
     let fence = "reads unknown: no later version's install fences it";
     for (history, kind, owes, copies) in [
@@ -3531,12 +3546,6 @@ fn a_spent_install_is_no_safe_pause_over_an_unknown_end_and_the_line_says_what_i
     ] {
         let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
         let steps = history.into_iter().zip((2..).step_by(2));
-    let laid = Event::Laid {
-        name: "lin".to_owned(),
-        version: 3,
-        ok: true,
-    };
-    let passed_on = vec![kai(), lost(1), lin(), back(3), laid];
         let built = steps.fold(start, |record, (event, second)| {
             let at = moment(&format!("2026-01-01T00:00:{second:02}.000Z"));
             record::task(record, vec![event], at)
@@ -4794,6 +4803,8 @@ async fn an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging() {
         ("runs", tree),
         ("assignments/ada/staged", beside),
         ("set", beside),
+        // No name of its own: joined to its directory it is an entry that stands.
+        ("..", beside),
     ] {
         let staging = work.path().join(staging);
         let reads = scripted(vec![text.clone(), text.clone()]);
@@ -4802,6 +4813,11 @@ async fn an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging() {
         assert_eq!(refusal, Err(format!("{}: {problem}", staging.display())));
         assert_eq!(contents(work.path()), before);
     }
+    // The destination's directory under another spelling is the same directory.
+    let staging = work.path().join("assignments/../.set.export");
+    let reads = scripted(vec![text.clone(), text]);
+    let ended = checkpoint::export(&work.path().join("set"), &staging, reads, |_| false).await;
+    assert_eq!(ended, Ok(()));
 
     // The request's result is `later/../result.json`, and `later` does not stand yet.
     let work = TempDir::new();
@@ -4875,9 +4891,10 @@ fn other_in(work: &Path) -> (PathBuf, Contents) {
 /// destination as bound at its entry; one whose callback enters `other` behind the copies, and
 /// whose second read then fails, removes its own staging directory; and `other`, which holds an
 /// entry of the staging name, stays as it was by both. From a working directory that was removed
-/// a relative destination is refused ahead of any staging, and an absolute one exports. Rejects
-/// an export that resolves either path at its use, which renames or removes the entry of `other`,
-/// and one that asks for the working directory where neither path needs it.
+/// a relative destination, and one by `/proc/self/cwd`, is refused ahead of any read, and one spelled
+/// whole exports. Rejects an export that resolves either path at its use, which renames or removes
+/// the entry of `other`, one that keeps a path whose directory does not resolve, and one that asks
+/// for the working directory where neither path needs it.
 #[tokio::test]
 async fn an_export_keeps_to_its_paths_as_bound_at_its_entry() {
     let Some((work, text)) = child_of("an_export_keeps_to_its_paths_as_bound_at_its_entry") else {
@@ -4934,6 +4951,11 @@ async fn an_export_keeps_to_its_paths_as_bound_at_its_entry() {
     let ended = checkpoint::export(to, staging, unread, |_| false).await;
     let line = "the working directory: No such file or directory (os error 2)";
     assert_eq!(ended, Err(line.to_owned()));
+    // By `/proc/self/cwd` that directory still stands, and no path leads to it.
+    let ended = checkpoint::export(by_cwd, beside, unread, |_| false).await;
+    let line = "/proc/self/cwd: it does not resolve to a path";
+    let cause = "No such file or directory (os error 2)";
+    assert_eq!(ended, Err(format!("{line}: {cause}")));
     let (to, staging) = (work.join(to), work.join(staging));
     let ended = checkpoint::export(&to, &staging, twice(), |_| false).await;
     assert_eq!(ended, Ok(()));

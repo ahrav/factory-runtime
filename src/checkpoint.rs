@@ -446,20 +446,24 @@ pub fn resolved(to: &Path) -> Result<PathBuf, String> {
 }
 
 /// The absolute `path` below its parent as that one resolves now, its last name joined as given and
-/// not resolved; `path` itself where the parent does not resolve.
-fn bound(path: &Path) -> PathBuf {
-    let at = || Some((path.parent()?.canonicalize().ok()?).join(path.components().next_back()?));
-    at().unwrap_or_else(|| path.to_owned())
+/// not resolved; `path` itself where no parent `stood`, for [`apart`] alone, which refuses it.
+fn bound(path: &Path, stood: bool) -> Result<PathBuf, String> {
+    let above = path.parent().unwrap_or(path);
+    match above.canonicalize() {
+        Ok(dir) => Ok(dir.join(path.file_name().unwrap_or("..".as_ref()))),
+        Err(_) if !stood => Ok(path.to_owned()),
+        Err(e) => Err(fault(above, format!("it does not resolve to a path: {e}"))),
+    }
 }
 
 /// Refuses a `path` that the duty of `request` needs: its result, by [`Request::is_result`], and a
 /// place in a tree that the runtime writes beside it, by [`Request::in_trees`], as `record --out`
 /// refuses them; so it does where either cannot tell, and names the directory above `path` where
-/// neither can since that one does not stand, or did not at the export's entry, by `stood`. It
+/// neither can since that one did not stand at the export's entry, by `stood`. It
 /// compares `at`, the path as [`bound`] there, and its lines show `path`.
 fn apart(request: &Request, at: &Path, path: &Path, stood: bool) -> Result<(), String> {
     let id = request.id();
-    let absent = "no directory stands there, and the export creates none";
+    let absent = "no directory stood there at the export's entry, and the export creates none";
     let needed = |place: &str| {
         let way = "no set was written; choose another directory";
         Err(fault(path, format!("it {place} of request {id}; {way}")))
@@ -470,7 +474,7 @@ fn apart(request: &Request, at: &Path, path: &Path, stood: bool) -> Result<(), S
         Ok((true, _)) => needed("is the result"),
         Ok(_) => needed("lies in a directory the runtime writes beside the result"),
         Err(e) => Err(match path.parent() {
-            Some(above) if !above.exists() => fault(above, absent),
+            Some(above) if !stood => fault(above, absent),
             _ => fault(
                 path,
                 format!(
@@ -514,10 +518,10 @@ pub async fn export(
     mut stop: impl FnMut(Point) -> bool,
 ) -> Result<(), String> {
     let (to, staging) = (&resolved(to)?, &resolved(staging)?);
-    let (at, staged) = (&bound(to), &bound(staging));
     let stood = to.parent().is_some_and(Path::exists);
+    let (at, staged) = (&bound(to, stood)?, &bound(staging, stood)?);
     // One directory holds both, so the one sync behind the rename keeps both names.
-    if staging == to || staging.parent() != to.parent() {
+    if staged == at || staged.parent() != at.parent() || staging.file_name().is_none() {
         let problem = "expected the staging directory under another name beside the destination";
         return Err(fault(staging, problem));
     }
