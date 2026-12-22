@@ -22,8 +22,9 @@
 //! of 1 second, with two bounds of its own: the 10 seconds past its first case's request
 //! deadline and the 20 seconds in which its second request lays its instruction, and the seconds
 //! for which the cases of refused writes close a directory or let the worker open no file, and
-//! the interval cases' faults.
-//! The export's
+//! the interval cases' faults. In
+//! `stack/overlapping_reads.rs` the 5 seconds between its readers' start and the example's are a
+//! made delay. The export's
 //! case holds its applier until it has refused an export over the running application, and ends
 //! with one export that waits out the record's call timeout with its worker stopped. In
 //! `stack/rehearsal.rs` the made delay of 2 seconds ahead of its second worker's start, inside its
@@ -53,10 +54,14 @@ mod held_path;
 mod interval;
 #[path = "stack/load.rs"]
 mod load;
+#[path = "stack/memory.rs"]
+mod memory;
 #[path = "stack/moves.rs"]
 mod moves;
 #[path = "stack/outage.rs"]
 mod outage;
+#[path = "stack/overlapping_reads.rs"]
+mod overlapping_reads;
 #[path = "stack/power.rs"]
 mod power;
 #[path = "stack/read_under_way.rs"]
