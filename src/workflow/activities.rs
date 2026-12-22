@@ -1207,7 +1207,8 @@ mod tests {
     /// no applier starts. Rejects a riding that reads another clock than the allowance that the
     /// stage's entry checks, as the engine's deadline of the attempt on the wall clock, 10 seconds
     /// on, which makes the files again behind the allowance and starts the command there (the
-    /// window's ruling C).
+    /// window's ruling C). Under the same allowance, not overrun, a making refused once is made a
+    /// second time; rejects a riding-out that makes no run again (pull request 132's C2).
     #[test]
     fn a_making_refused_until_the_allowance_passes_in_a_sleep_starts_no_command() {
         use std::os::unix::fs::PermissionsExt;
@@ -1249,6 +1250,13 @@ mod tests {
             (0, 0),
             "the starts and the attempts' directories"
         );
+        let mut makings = 0;
+        let ridden = ridden(held(2500), ACTIVITY_TIMEOUT, |_| {
+            makings += 1;
+            let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+            (makings > 1).then_some(()).ok_or(RunError::Io(denied))
+        });
+        assert_eq!((ridden.is_ok(), makings), (true, 2), "{ridden:?}");
     }
 
     #[test]
