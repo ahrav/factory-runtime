@@ -3,6 +3,7 @@
 //! The crate is under construction and holds the parts of the runtime built so far. README.md
 //! states what the runtime owns.
 
+pub mod allocation;
 pub mod connection;
 pub mod update;
 pub mod workflow;
