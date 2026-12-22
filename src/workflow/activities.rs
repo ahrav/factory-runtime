@@ -392,7 +392,19 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
     limit: Duration,
     read: impl Fn(PathBuf) -> T,
 ) -> Result<T, ActivityError> {
-    match staged(command, request, stage, bound, instruction, limit)? {
+    stage_end(
+        staged(command, request, stage, bound, instruction, limit)?,
+        read,
+    )
+}
+
+/// How a stage's run, `staged`, ends its activity: what `read` makes of the evidence of a run
+/// that passed, or a failure that carries it where a failed run wrote some.
+fn stage_end<T: Serialize + Send + Sync + 'static>(
+    staged: Result<PathBuf, RunError>,
+    read: impl Fn(PathBuf) -> T,
+) -> Result<T, ActivityError> {
+    match staged {
         Ok(evidence) => Ok(read(evidence)),
         Err(RunError::Failed(failure)) => {
             let details = failure
@@ -405,23 +417,30 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
                     .build(),
             ))
         }
-        Err(stopped @ RunError::Stopped { .. }) => Err(stopped_at_bound(stopped)),
+        Err(ended @ (RunError::Stopped { .. } | RunError::Lost(_))) => Err(of_unknown_end(ended)),
         Err(error) => Err(error.into()),
     }
 }
 
-/// The failure of a run that the runner stopped at its limit: its details are [`Acted::Unknown`],
-/// so an install, an application and a read stopped there end `unknown`.
-fn stopped_at_bound(stopped: RunError) -> ActivityError {
-    let ended = Acted::Unknown("it was stopped at its bound".to_owned());
-    let failure = ApplicationFailure::builder(stopped.to_string()).details(ended);
+/// The failure of a run whose end the runner did not see: its details are [`Acted::Unknown`],
+/// with the reason, so an install, an application and a read that ended so end `unknown`. The
+/// runner stopped it at its limit, or lost its command behind the start, where the limit's timer
+/// did not start or the wait for its process failed, and that command can still write.
+fn of_unknown_end(ended: RunError) -> ActivityError {
+    let reason = match ended {
+        RunError::Lost(_) => "the runner lost its command behind the start",
+        _ => "it was stopped at its bound",
+    };
+    let failure =
+        ApplicationFailure::builder(ended.to_string()).details(Acted::Unknown(reason.to_owned()));
     ActivityError::application(failure.build())
 }
 
 /// `run_applier` runs the applier's `command` for the stage as [`run_stage`] does, with the same
 /// syncs of its evidence, and returns its evidence where it passed. A failure's details are the
 /// run's [`Acted`]: a refusal at the target, status 3 with evidence, another failure with the
-/// evidence it wrote, or a run the runner stopped at its limit, of unknown end.
+/// evidence it wrote, or a run of unknown end: one the runner stopped at its limit or lost behind
+/// its start.
 fn run_applier(
     command: &[String],
     request: &Request,
@@ -430,7 +449,12 @@ fn run_applier(
     instruction: &str,
     limit: Duration,
 ) -> Result<PathBuf, ActivityError> {
-    let (message, ended) = match staged(command, request, stage, bound, instruction, limit)? {
+    applier_end(staged(command, request, stage, bound, instruction, limit)?)
+}
+
+/// How the applier's run, `staged`, ends its activity, as [`run_applier`] states.
+fn applier_end(staged: Result<PathBuf, RunError>) -> Result<PathBuf, ActivityError> {
+    let (message, ended) = match staged {
         Ok(evidence) => return Ok(evidence),
         Err(RunError::Failed(failure)) => {
             let evidence = failure.evidence_written.then(|| failure.evidence.clone());
@@ -443,7 +467,9 @@ fn run_applier(
             let message = format!("{failure}; its output stands in {}", failure.log.display());
             (message, ended)
         }
-        Err(stopped @ RunError::Stopped { .. }) => return Err(stopped_at_bound(stopped)),
+        Err(ended @ (RunError::Stopped { .. } | RunError::Lost(_))) => {
+            return Err(of_unknown_end(ended))
+        }
         Err(error) => return Err(error.into()),
     };
     let refused = matches!(ended, Acted::Refused(_));
@@ -469,7 +495,7 @@ fn deadline(ctx: &ActivityContext) -> Option<Instant> {
 
 /// Runs `command` for the stage and syncs the evidence it wrote, as [`run_stage`] states: the
 /// evidence of a run that passed, or the failed run, whose evidence, where it wrote some, synced,
-/// or the run the runner stopped at its limit, `limit`; its run comes by [`ridden`] within
+/// or the run the runner stopped at its limit, `limit`, or lost; its run comes by [`ridden`] within
 /// `bound`.
 /// A refusal of the applier whose syncs fail stays a refusal, not run again, with no evidence.
 fn staged(
@@ -510,7 +536,7 @@ fn staged(
             }
             Ok(Err(RunError::Failed(failure)))
         }
-        Err(stopped @ RunError::Stopped { .. }) => Ok(Err(stopped)),
+        Err(ended @ (RunError::Stopped { .. } | RunError::Lost(_))) => Ok(Err(ended)),
         Err(error) => Err(error.into()),
     }
 }

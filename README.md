@@ -218,9 +218,9 @@ the attempt fails as one whose command did not start. Ended at once, with the ru
 name too long for
 the file system, a link where the runtime expects its directory, and a program that does not
 stand or may not be run, with its reason in the attempt's `output.log`. An attempt that ends with
-no report of its run, past its bound or stopped at it, behind a missed heartbeat, never
-started,
-or left open at a transfer or the update's end, ends `unknown`, and its later report counts for
+no report of its run, past its bound or stopped at it, lost by the runner behind its start, behind
+a missed heartbeat, never started, or left open at a transfer or the update's end, ends
+`unknown`, and its later report counts for
 nothing. A start of an attempt that the host refuses, for want of a thread, is a failed attempt
 and runs nothing later, and an attempt whose work begins once the time the engine allowed it
 has passed, counted on the worker's monotonic clock from the work's arrival, starts no command.

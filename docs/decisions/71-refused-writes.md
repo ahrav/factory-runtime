@@ -34,7 +34,10 @@ ends an attempt: a second clock, as the engine's deadline on the wall clock, wou
 start behind the end that the allowance sees. A name too long for the file system, a link
 where the runtime expects its directory, a program that does not stand or may not be run, and a
 command with no word end the attempt at once, the program and the reason standing in the
-attempt's output log where the command cannot start.
+attempt's output log where the command cannot start. A run that the runner lost behind its
+start, where the limit's timer did not start or the wait for its process failed, ends the
+attempt `unknown`, as one stopped at its limit: the lost command can still write, so no further
+application may start behind it.
 
 `request` waits no longer than the request's deadline and 12 seconds, counted from ahead of its
 start of the update, and ends at status 3 where the outcome is not known; the update goes on

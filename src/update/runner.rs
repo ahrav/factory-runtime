@@ -52,7 +52,9 @@ pub enum RunError {
     /// with the program and the reason.
     Unstartable(io::Error),
     /// The command started and the runner lost it: the limit's timer did not start, at which the
-    /// runner killed the command's process group, or the wait for the process failed.
+    /// runner killed the command's process group, or the wait for the process failed. Its end
+    /// is not known and the command can still write, so an install, an application and a read
+    /// whose run the runner lost end `unknown`, as one it stopped at its limit does.
     Lost(io::Error),
     /// The process ended without a passed run.
     Failed(Failure),
