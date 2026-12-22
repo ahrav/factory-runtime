@@ -9,7 +9,8 @@ and its result, the runtime's three trees beside the result (`assignments`, `run
 a checkpoint directory that `next
 --from` names, the checkpoint directory that `export --to` names with its parent, where the
 export stages the set and renames it into place, the scratch and cache directories of
-`./check.sh`, and a test's temporary directory.
+`./check.sh`, a test's temporary directory, and the worker's temporary directory, in which the
+example's verifier keeps its copy of the dashboard while it runs.
 
 Those directories, and every directory through which their paths resolve, are trusted. They are
 writable by that user and by parties it trusts with its own rights, and by nobody else. The caller

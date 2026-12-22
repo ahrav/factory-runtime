@@ -2,7 +2,8 @@
 //! stack that `./check.sh` starts, on its own copy of the
 //! shipped example in a temporary directory and with its own request id. Every expectation comes
 //! from the dashboard target, the result file, the instruction files, the workflow's state as
-//! the client reads it, and the commands' standard output and error, each read on its own.
+//! the client reads it, what a case's made scripts write in its directory, and the commands'
+//! standard output and error, each read on its own.
 //!
 //! Each case registers a namespace of its own and hands it to its `worker`, `request` and
 //! `answer` in `TEMPORAL_NAMESPACE`, or to its own client where a case starts the workflow
@@ -15,8 +16,8 @@
 //! seconds in which the script's processes end behind it, those that the
 //! cases of the stop (`stack/signals.rs`) name, and the 30 seconds of each case of the allocation
 //! (`stack/allocation.rs`), which runs no request; and the made delays are case 5's, ahead of
-//! its worker's start, the second that the applier of case 9 and of the hangup case takes, in
-//! which the signal reaches its worker, those that the cases of the stop name, and the two
+//! its worker's start, the gate of the applier of case 9 and of the hangup case, which holds it
+//! open through the signal to its worker, those that the cases of the stop name, and the two
 //! seconds that each load case gives its read-out's query to reach the server ahead of its
 //! worker's start, and in `stack/threads.rs` the idle 11 seconds and the waits of 3 seconds and
 //! of 1 second, with two bounds of its own: the 10 seconds past its first case's request
@@ -24,7 +25,8 @@
 //! for which the cases of refused writes close a directory or let the worker open no file, and
 //! the interval cases' faults. In
 //! `stack/overlapping_reads.rs` the 5 seconds between its readers' start and the example's are a
-//! made delay. The export's
+//! made delay, and in `stack/transfer.rs` the waits and delays that its constants and its made
+//! applier name. The export's
 //! case holds its applier until it has refused an export over the running application, and ends
 //! with one export that waits out the record's call timeout with its worker stopped. In
 //! `stack/rehearsal.rs` the made delay of 2 seconds ahead of its second worker's start, inside its
@@ -94,7 +96,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-use common::{example, kill_started, start_of, tree, TempDir};
+use common::{example, recorded, signal_started, start_of, stat_of, tree, TempDir};
 use factory_runtime::update::{Effect, Outcome, Request, RequestFile, Stage, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
 use rustix::process::{
@@ -195,6 +197,14 @@ impl Process {
     /// Sends the process SIGTERM, the signal a supervisor stops it by.
     fn terminate(&self) {
         self.signal(Signal::TERM);
+    }
+
+    /// The process's number and its start, one line, as a made applier reads them to
+    /// signal that process and no later one of its number.
+    fn recorded(&self) -> String {
+        let pid = Pid::from_child(&self.child);
+        let start = start_of(pid).unwrap_or_else(|| panic!("{} is gone", self.name));
+        format!("{} {start}\n", pid.as_raw_nonzero())
     }
 
     /// Waits for the process to end, and fails the case where it has not ended at `until`.
@@ -1041,7 +1051,9 @@ exit 3
 /// is the exit status with that attempt's log's path, and each read behind it the verifier's
 /// status with its own log's path, written out by hand here, and no event of the history holds
 /// the marker. The history is read as its events' debug text, which shows each string of an event
-/// whole and a payload's bytes in base64. Rejects an activity whose message carries the last
+/// whole and, of a payload of more than 64 bytes, the first and the last 32 alone, in base64: so
+/// the case sees no output that an activity put in a payload. Rejects an activity whose message
+/// carries the last
 /// lines of its command's output.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
@@ -1094,7 +1106,7 @@ async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
     assert_eq!(failures, expected);
     let history = format!("{events:?}");
     assert!(
-        !history.contains("a-marker"),
+        !history.contains("a-marker-of-the-appliers-output"),
         "the history holds the marker"
     );
 }
@@ -1263,20 +1275,21 @@ async fn a_linked_assignments_directory_fails_the_assignment_with_nothing_laid_t
     assert_eq!(case.dashboard(), DASHBOARD);
 }
 
-/// A made applier: it records its start, takes a second, and then applies as the shipped applier
-/// does.
-const SLOW_APPLIER: &str = "#!/bin/sh
+/// A made applier: it records its start, waits for the case's gate, ten seconds at most, and then
+/// applies as the shipped applier does.
+const GATED_APPLIER: &str = "#!/bin/sh
 echo started >> applications.log
-sleep 1
+i=0; while [ ! -e gate ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
 exec sh apply.sh \"$1\" \"$2\"
 ";
 
 /// A stop of the worker over an open application: `signal` reaches the worker of the request
-/// `id` while its applier runs. The worker ends at status 0 behind the application, with the
+/// `id` while its applier waits at its gate, which the case opens once it has read what the worker
+/// says at the signal. The worker ends at status 0 behind the application, with the
 /// target changed, and a second worker carries the update to `completed` on the one
 /// application.
 async fn a_stop_over_an_open_application(id: &str, signal: Signal) {
-    let mut case = Case::new(Some(&request(id, 20, 120)), Some(SLOW_APPLIER)).await;
+    let mut case = Case::new(Some(&request(id, 20, 120)), Some(GATED_APPLIER)).await;
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;
@@ -1292,14 +1305,14 @@ async fn a_stop_over_an_open_application(id: &str, signal: Signal) {
     );
     let mut worker = case.worker.take().expect("the case's worker");
     worker.signal(signal);
-    // The worker says at the signal that it waits for its commands, while the applier's second
-    // runs: an operator who sent the signal over an open application otherwise reads nothing
+    // The worker says at the signal that it waits for its commands, while the applier stands at
+    // its gate: an operator who sent the signal over an open application otherwise reads nothing
     // for up to 60 seconds. Rejects a worker that says it behind its wait.
     while !case.log("worker").ends_with(STOPS) {
         assert!(Instant::now() < until, "{}", case.log("worker"));
         tokio::time::sleep(POLL).await;
     }
-    // The applier's second still runs, so a line written behind the wait finds the target
+    // The applier still stands at its gate, so a line written behind the wait finds the target
     // changed.
     assert_eq!(
         case.dashboard(),
@@ -1314,6 +1327,7 @@ async fn a_stop_over_an_open_application(id: &str, signal: Signal) {
             .is_none(),
         "the worker ended ahead of its line"
     );
+    case.dir.write("gate", "");
     let ended = worker.wait(until).await;
 
     assert!(
@@ -1768,7 +1782,7 @@ fn worker_in(demo: &Path) -> Option<(Pid, String)> {
 #[test]
 fn a_number_that_names_a_process_of_another_start_is_sent_nothing() {
     let mut other = Command::new("sleep").arg("9").spawn().expect("sleep runs");
-    kill_started(Pid::from_child(&other), "another start").expect("nothing sent");
+    signal_started(Pid::from_child(&other), "another start", Signal::KILL).expect("nothing sent");
     std::thread::sleep(Duration::from_millis(200));
     let ended = other.try_wait().ok().flatten();
     let _ = other.kill();
@@ -1868,7 +1882,7 @@ async fn run_readme_script(
             if let Some((worker, start)) = laid.and_then(|demo| worker_in(&demo)) {
                 let _ = match once {
                     Once::Term => kill_process(shell, Signal::TERM),
-                    _ => kill_started(worker, &start),
+                    _ => signal_started(worker, &start, Signal::KILL),
                 };
                 acted = true;
             }

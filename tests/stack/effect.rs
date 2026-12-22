@@ -11,7 +11,8 @@ use factory_runtime::update::rfc3339;
 use serde_json::{json, Value};
 
 /// A made applier: it appends the line with no look, writes its evidence, and then sends its
-/// worker the signal `signal` once, by the process id the case recorded.
+/// worker the signal `signal` once, by the process id the case recorded, where the process of that
+/// id started when the recorded worker did; where it did not, it fails.
 fn signalling(signal: &str) -> String {
     format!(
         "#!/bin/sh
@@ -21,10 +22,18 @@ target=$(field target \"$1\")
 printf -- '- %s (request %s)\\n' \"$(field change \"$1\")\" \"$(field request \"$1\")\" \\
     >>\"$target/dashboard.md\"
 printf '# Application\\n\\nAppended the line.\\n' >\"$2\"
-[ -e signalled ] || {{ : >signalled; kill -{signal} \"$(cat worker.pid)\"; }}
+[ ! -e signalled ] || exit 0
+: >signalled
+{RECORDED}kill -{signal} \"$worker\"
 "
     )
 }
+
+/// The shell lines by which a made applier takes its worker from `worker.pid`, as
+/// [`Case::record_worker`] writes it, and ends above 0 where that number names another process.
+pub(super) const RECORDED: &str = "read -r worker began <worker.pid
+[ \"$(cut -d' ' -f22 \"/proc/$worker/stat\")\" = \"$began\" ]
+";
 
 /// The control's one made delay: its applier waits this long ahead of an application's write.
 const LATE: Duration = Duration::from_secs(17);
@@ -61,10 +70,11 @@ printf '# Done\\n\\nUnder version %s.\\n' \"$authority\" >\"$2\"
 const RESUME_AFTER: Duration = Duration::from_secs(33);
 
 impl Case {
-    /// Writes the worker's process id where the made appliers read it.
+    /// Writes the worker's process id and its start where the made appliers read them, by
+    /// [`RECORDED`].
     pub(super) fn record_worker(&self) {
         let worker = self.worker.as_ref().expect("a worker runs");
-        self.dir.write("worker.pid", &worker.child.id().to_string());
+        self.dir.write("worker.pid", &worker.recorded());
     }
 }
 
@@ -167,12 +177,8 @@ async fn a_delayed_reply_is_read_before_a_retry_and_completes_once() {
     assert!(case.answer(id, "ada", until).await.success());
     case.wait_for("signalled", until).await;
     tokio::time::sleep(RESUME_AFTER).await;
-    let pid = fs::read_to_string(case.path("worker.pid")).expect("the worker's id");
-    let resumed = Command::new("kill").args(["-CONT", &pid]).status();
-    assert!(
-        resumed.expect("run kill").success(),
-        "the worker was not resumed"
-    );
+    let worker = case.worker.as_ref().expect("the case's worker");
+    worker.signal(Signal::CONT);
 
     let closed = completed_once(&case, id, &mut request, until).await;
     assert_eq!(closed["actions"][0]["reason"], "it missed its heartbeat");

@@ -3,7 +3,7 @@
 //! engine, by a gate file, for a process's end, or for its worker's stop as the operating system
 //! reports it, inside the request's deadline from its start, and takes no made delay.
 
-use super::effect::{completed_once, entries, entry};
+use super::effect::{completed_once, entries, entry, RECORDED};
 use super::record::read_out;
 use super::replay::reset;
 use super::*;
@@ -110,8 +110,7 @@ printf '# Application\\n\\nAppended the line.\\n' >\"$2\"
 echo \"apply $(field authority \"$1\") appended\" >>order
 [ ! -e stopped ] || exit 0
 : >stopped
-worker=$(cat worker.pid)
-kill -STOP \"$worker\"
+{RECORDED}kill -STOP \"$worker\"
 stopped() {{
     for stat in /proc/\"$worker\"/task/*/stat; do
         case $(sed 's/^.*) //' \"$stat\") in T*) ;; *) return 1 ;; esac

@@ -9,10 +9,12 @@
 //! worker's end, the processes of the command's group, the result, the target, and the server's
 //! description of the update and of its namespace.
 //!
-//! The made delays and bounds of these cases: the second of case 9's applier, in which SIGHUP
-//! reaches the worker; the gates of the ended applier's first child and of the leaving applier's
-//! member, which the cases open behind the reply and which open by themselves after ten
-//! seconds; and the engine's retry interval of a second, inside which the case of the activity
+//! The made delays and bounds of these cases: the gate of case 9's applier, which the case opens
+//! once it has read the worker's line at the signal; the gates of the ended applier's first child
+//! and of the leaving applier's
+//! member, which the cases open behind the reply; each gate opens by itself after ten
+//! seconds; the two seconds in which a killed process of a group may still end behind the reply;
+//! and the engine's retry interval of a second, inside which the case of the activity
 //! task holds its worker.
 
 use super::*;
@@ -23,20 +25,39 @@ use temporalio_common::protos::temporal::api::enums::v1::PendingActivityState;
 use temporalio_common::protos::temporal::api::workflowservice::v1::DescribeNamespaceRequest;
 
 /// The ids of the processes of the process group `group` that run. One that has ended and
-/// waits for its parent to read its status does not.
-fn members(group: i32) -> Vec<String> {
-    let of_group = |entry: fs::DirEntry| {
-        let id = entry.file_name().into_string().ok()?;
-        let stat = fs::read_to_string(entry.path().join("stat")).ok()?;
-        // Behind the command's name in brackets: the state, the parent, the group.
-        let mut fields = stat.rsplit_once(") ")?.1.split(' ');
-        let (state, _parent, of) = (fields.next()?, fields.next()?, fields.next()?);
-        (state != "Z" && of == group.to_string()).then_some(id)
+/// waits for its parent to read its status does not. A record that cannot be read for a process
+/// that stands fails the case, so no scan that missed a process reads as an empty group.
+fn members(group: Pid) -> Vec<String> {
+    let group = group.as_raw_nonzero().to_string();
+    let runs_in = |id: &String| {
+        let Some(stat) = stat_of(id) else {
+            return false;
+        };
+        // The state, the parent, the group.
+        let mut fields = stat.split(' ');
+        fields.next() != Some("Z") && fields.nth(1) == Some(&group)
     };
     let processes = fs::read_dir("/proc").expect("list the processes");
-    processes
-        .filter_map(|entry| of_group(entry.ok()?))
-        .collect()
+    let ids = processes.filter_map(|entry| {
+        let name = entry.expect("an entry of /proc").file_name();
+        let name = name.into_string().ok()?;
+        name.parse::<u32>().is_ok().then_some(name)
+    });
+    ids.filter(runs_in).collect()
+}
+
+/// The processes of the group `group` that run on, two seconds behind the call at the most: a
+/// process that took the runner's SIGKILL ends when it next runs, which can be behind the reply.
+/// The gates of the cases' appliers stay shut for ten seconds.
+async fn left_of(group: Pid) -> Vec<String> {
+    let until = Instant::now() + Duration::from_secs(2);
+    loop {
+        let left = members(group);
+        if left.is_empty() || Instant::now() > until {
+            return left;
+        }
+        tokio::time::sleep(POLL).await;
+    }
 }
 
 /// SIGHUP reaches the worker while its applier runs: the signal of a closed terminal and of a
@@ -54,11 +75,11 @@ async fn a_hangup_over_an_open_application_loses_no_outcome() {
 }
 
 /// A made applier whose leader is a shell that waits for its child, as a script waits for the
-/// tool it runs. The child records its start; on the first run alone it waits for the case's gate,
+/// tool it runs. It records its number and its start. The child records its start; on the first run alone it waits for the case's gate,
 /// ten seconds at most, and records that it went past it; and it applies as the shipped applier
 /// does.
 const CHILD_APPLIER: &str = "#!/bin/sh
-echo $$ > applier.pid
+echo \"$$ $(cut -d' ' -f22 /proc/$$/stat)\" > applier.pid
 sh -c 'echo started >> applications.log
 i=0 first=yes; [ \"$(wc -l < applications.log)\" -gt 1 ] && i=200 first=
 while [ ! -e gate ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
@@ -76,7 +97,8 @@ echo \"the leader went on at status $?\" >> applications.log
 /// gate behind the reply, and records that it went past the gate to the applier, which the case
 /// reads whatever the target holds by then, so a first child that goes on by itself, ahead of the
 /// case's gate on a slow host, fails it as well. The leader waits for its gated child, and the
-/// case sees the leader and its child in the group just ahead of its signal to the leader's id: a
+/// case sees the leader and its child in the group just ahead of its signal to the leader, which
+/// goes to the process that started when the leader recorded: a
 /// scan that sees no process fails the case.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
@@ -91,20 +113,16 @@ async fn an_applier_ended_by_a_signal_leaves_no_process_to_change_the_target_beh
         .await;
     assert!(case.answer(id, "ada", until).await.success());
     case.wait_for("applications.log", until).await;
-    let leader: i32 = fs::read_to_string(case.path("applier.pid"))
-        .expect("read the applier's id")
-        .trim()
-        .parse()
-        .expect("an id");
+    let applier = fs::read_to_string(case.path("applier.pid")).expect("read the applier's record");
+    let (leader, start) = recorded(&applier);
     let held = members(leader);
     assert!(
-        held.len() > 1 && held.contains(&leader.to_string()),
+        held.len() > 1 && held.contains(&leader.as_raw_nonzero().to_string()),
         "ahead of the signal the applier's group holds {held:?}, not its leader and the child"
     );
-    let pid = Pid::from_raw(leader).expect("an id above 0");
-    kill_process(pid, Signal::TERM).expect("signal the applier's leader");
+    signal_started(leader, start, Signal::TERM).expect("signal the applier's leader");
     let status = request.wait(until).await;
-    let left = members(leader);
+    let left = left_of(leader).await;
     // A child that runs on applies here, behind the reply.
     case.dir.write("gate", "");
     while !members(leader).is_empty() {
@@ -288,7 +306,7 @@ async fn a_worker_stopped_with_an_activity_task_in_its_hands_runs_and_reports_it
 /// waits for the case's gate, ten seconds at most, and records that it went on; the leader
 /// waits for the member's start, applies as the shipped applier does and exits at status 0.
 const LEAVING_APPLIER: &str = "#!/bin/sh
-echo $$ > applier.pid
+echo \"$$ $(cut -d' ' -f22 /proc/$$/stat)\" > applier.pid
 sh -c 'echo started >> member.log
 i=0; while [ ! -e gate ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
 echo went on >> member.log' &
@@ -353,12 +371,9 @@ async fn a_worker_started_with_sigchld_ignored_reports_the_leaders_end_and_stops
         .await;
     assert!(case.answer(id, "ada", until).await.success());
     let status = request.wait(until).await;
-    let leader: i32 = fs::read_to_string(case.path("applier.pid"))
-        .expect("read the applier's id")
-        .trim()
-        .parse()
-        .expect("an id");
-    let left = members(leader);
+    let applier = fs::read_to_string(case.path("applier.pid")).expect("read the applier's record");
+    let (leader, _) = recorded(&applier);
+    let left = left_of(leader).await;
     // A member that runs on records here, behind the reply.
     case.dir.write("gate", "");
     while !members(leader).is_empty() {

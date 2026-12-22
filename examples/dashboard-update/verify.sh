@@ -10,7 +10,9 @@
 #
 # It reads the dashboard once, into a copy of its own, behind a sync of the dashboard's content
 # by the `sync FILE` of GNU coreutils, so that the bytes it reads are durable under the model the
-# README states; where that sync fails it ends above status 0 with no evidence. Every evidence
+# README states; where that sync fails it ends above status 0 with no evidence. The copy stands
+# in the worker's temporary directory, TMPDIR or else /tmp, readable by the worker's user alone,
+# until the verifier ends; one killed at its limit leaves it there. Every evidence
 # written behind that read ends with the list item "- revision: <SHA-256 of the bytes read>",
 # followed by "- found: present" where it passes and "- found: absent" where no line ends with
 # "(request <id>)"; it states no finding for any other reading.

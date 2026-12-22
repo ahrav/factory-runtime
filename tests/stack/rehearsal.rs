@@ -24,7 +24,8 @@ use temporalio_common::protos::temporal::api::enums::v1::TaskQueueKind;
 /// that applier's status where it is above 0. Behind status 0 an instruction that holds a change
 /// appends the request's line with no look at the target; behind its first append, which it marks
 /// by the file `appended`, it keeps the instruction as `late.md` and kills the worker whose process
-/// id stands in `worker.pid`. So a second admitted application shows as a second line.
+/// id and start stand in `worker.pid`, and fails where that number names another process. So a
+/// second admitted application shows as a second line.
 const APPLIER: &str = r#"#!/bin/sh
 set -eu
 here=$(dirname "$0")
@@ -39,7 +40,9 @@ printf -- '- %s (request %s)\n' "$change" "$(field request "$1")" >>"$(field tar
 [ ! -e "$here/appended" ] || exit 0
 : >"$here/appended"
 cp -- "$1" "$here/late.md"
-kill -KILL "$(cat "$here/worker.pid")"
+read -r worker began <"$here/worker.pid"
+[ "$(cut -d' ' -f22 "/proc/$worker/stat")" = "$began" ]
+kill -KILL "$worker"
 "#;
 
 const WORKER: [&str; 5] = [
@@ -117,7 +120,7 @@ async fn run(id: &str, first: &Path, second: &Path) {
     // 1. The first build's worker, on the case's applier, and its `request`.
     let mut worker = start(first, "worker-1", &WORKER);
     let first_id = worker.child.id().to_string();
-    case.dir.write("worker.pid", &first_id);
+    case.dir.write("worker.pid", &worker.recorded());
     let started = Instant::now();
     let mut request = start(first, "request", &["request", file]);
     let until = started + deadline;
