@@ -13,7 +13,10 @@ rows stand on issues 144, 147 and 107. Four choices in them are this change's:
   call that does not wait, so while a release hangs there the others of its
   directory fail and are tried again: an activity's thread holds one of the
   worker's slots until its work returns, and no timeout interrupts a lock call
-  that waits. This changes the entry of
+  that waits. A laying or an application that ends at an entry at the result's
+  path tries such a refused removal alone again, up to 20 times at 50
+  milliseconds, since no reply follows where its update has ended.
+  This changes the entry of
   issue 77, "One update holds a result's path, from its take to its reply",
   whose release took no lock and could remove a later holder's hold where it hung.
 - An entry of `assignments` that is no directory does not refuse a `request`:

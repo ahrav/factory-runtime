@@ -397,12 +397,29 @@ fn take_and_look(request: &Request, owed: Option<&Path>) -> Result<Option<bool>,
     }
 }
 
-/// The steps of [`take_path`] behind an entry that stands at the result's path.
+/// Working values: how many further times [`clear`] makes a release that the lock of `holds`
+/// refused, and how long it waits ahead of each: a second in all.
+const RELEASES_AGAIN: usize = 20;
+const RELEASE_AGAIN: Duration = Duration::from_millis(50);
+
+/// The steps of [`take_path`] behind an entry that stands at the result's path. A release that
+/// finds the lock of `holds` held is made again, that release alone, up to `RELEASES_AGAIN`
+/// times: where the update's reply has ended, no later try frees the hold. Another error of the
+/// release ends it, since a second look behind a removal whose sync failed would find the path
+/// free.
 fn clear(request: &Request, linked: bool) -> Result<(), FormatError> {
     let path = request.result();
     sync_directory(path)?;
     if linked || UpdateResult::read(path).is_ok_and(|result| result.id == request.id()) {
-        hold::release(request)?;
+        let mut released = hold::release(request);
+        for _ in 0..RELEASES_AGAIN {
+            if !released.as_ref().is_err_and(hold::turn_is_held) {
+                break;
+            }
+            std::thread::sleep(RELEASE_AGAIN);
+            released = hold::release(request);
+        }
+        return released;
     }
     Ok(())
 }
@@ -2699,6 +2716,43 @@ mod tests {
         let linked = (Err(true), Hold::Of("update-7".into()));
         assert_eq!(ends[1], linked, "a failed sync behind the link");
         assert_eq!(freed, Hold::Free, "the next attempt kept the hold");
+    }
+
+    /// A laying's and an application's cleanup behind the request's own result, as where its update
+    /// ended, over a lock of `holds` that another thread holds for 100 milliseconds: each ends at
+    /// once at the entry, with its hold removed. A release that removed the hold and whose sync
+    /// then failed is not made again there: that error ends the laying's attempt. Rejects a cleanup
+    /// with one try, which leaves a hold that nothing frees, and one that makes any failed release
+    /// again, whose second look finds the path free and passes the failed sync for done.
+    #[test]
+    fn a_cleanup_tries_its_release_again_where_the_lock_was_held_and_for_no_other_error() {
+        let dir = hold_dir("cleanup");
+        let request = request_in(&dir, "result.json");
+        completed().write(request.result()).unwrap();
+        fs::create_dir(dir.join("holds")).unwrap();
+        let late: [&dyn Fn() -> Result<(), ActivityError>; 2] =
+            [&|| take_path(&request), &|| taken(&request, None).map(drop)];
+        let ends = late.map(|act| {
+            let turn = fs::File::open(dir.join("holds")).unwrap();
+            turn.lock().unwrap();
+            let freeing = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                turn.unlock().unwrap();
+            });
+            let end = act().map_err(handed);
+            freeing.join().unwrap();
+            (end, Hold::read(&request.hold()))
+        });
+        let _ = fs::remove_file(request.hold());
+        recorder::start(None, None);
+        take_path(&request).expect_err("a result stands");
+        let last = recorder::take().len() - 1;
+        recorder::start(Some(last), None);
+        let unsynced = take_path(&request).map_err(handed);
+        let synced = recorder::take().len() - 1;
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(ends, [(Err(false), Hold::Free), (Err(false), Hold::Free)]);
+        assert_eq!((unsynced, synced), (Err(true), last), "a failed sync");
     }
 
     /// The steps of an application's attempt, as [`Activities::apply`] runs them: the take and

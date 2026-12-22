@@ -9,7 +9,7 @@ use super::durable::{deepest_standing, sync, Durable};
 use super::format::{check_id, FormatError};
 use super::request::{Request, MAX_NAME_BYTES};
 use super::result::{publish_once, replace_in, sync_directory};
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 
@@ -110,8 +110,18 @@ fn own_turn(request: &Request, path: &Path) -> Result<Option<File>, FormatError>
         return Ok(None);
     }
     let holds = File::open(path.parent().unwrap_or(Path::new("/"))).map_err(io)?;
-    holds.try_lock().map_err(|error| io(error.into()))?;
+    holds.try_lock().map_err(|error| match error {
+        TryLockError::Error(error) => io(error),
+        held => io(std::io::Error::new(ErrorKind::WouldBlock, held)),
+    })?;
     Ok(own().map_err(io)?.then_some(holds))
+}
+
+/// Whether `error` is the refusal of [`own_turn`] by a lock that another holds, and no other error
+/// of a renewal or a release: behind it the call acted on nothing.
+pub(crate) fn turn_is_held(error: &FormatError) -> bool {
+    let held = |source: &std::io::Error| source.get_ref().is_some_and(|e| e.is::<TryLockError>());
+    matches!(error, FormatError::Io { source, .. } if held(source))
 }
 
 /// Writes the line of `request`'s hold again where its own stands, in a staged file renamed over
@@ -387,7 +397,8 @@ mod tests {
             let refused = ended.expect("it waited for the lock");
             assert!(
                 matches!(&refused, Err(FormatError::Io { path, source })
-                    if *path == held && source.kind() == ErrorKind::WouldBlock),
+                    if *path == held && source.kind() == ErrorKind::WouldBlock)
+                    && refused.as_ref().is_err_and(turn_is_held),
                 "{refused:?}"
             );
             assert_eq!(stands, (Hold::Of("update-north".to_owned()), Some(stood)));

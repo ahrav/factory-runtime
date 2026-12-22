@@ -517,8 +517,8 @@ its place, keeps the lock of `holds` under which it looked at that hold, so it a
 request's that a worker of this build took, and
 while it hangs each other removal and each other writing of a line again in that directory fails
 and none waits: a writing again and a reply's removal are tried again by their own attempts, and
-the removal of a laying or an application falls to its update's reply where no try of its own
-makes it; an attempt of a reply that hangs between
+the removal of a laying or an application is tried again for a second and falls then to its
+update's reply where no further try of its own makes it; an attempt of a reply that hangs between
 its take and its result's link can link its result at the path of a later holder; an attempt of
 a laying or an application that hangs ahead of its take until behind its update's reply can,
 once the path is free again, take the hold, lay its instruction or start its applier behind an
@@ -532,7 +532,10 @@ another id, whose laying then ends at that entry, or end at once under that id's
 its update behind the result it delivered. A laying whose end the engine did not record runs
 again behind that end: ahead of its update's reply it takes its equal hold and goes on as
 before; behind that reply, while the result stands, it ends at once at it and frees a hold of
-its own id, and once the result was moved away it takes the freed hold, lays its instruction
+its own id, as a late application does; either leaves that hold where another removal or writing
+again in that directory holds the lock for longer than a second, and a later `request` on that
+path then names the file to remove. Once the result was moved away the laying takes the freed
+hold, lays its instruction
 and leaves that hold, or ends at once under the hold of an id that `request` has
 since admitted. An update that this build did not start, open across the change of build, and a
 duty resumed past its application hold nothing until their next laying, application or reply,
