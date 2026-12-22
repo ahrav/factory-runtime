@@ -230,11 +230,14 @@ and, where a transfer or the handoff took a version, under `runs/<id>/` that ver
 
 ### The verifier's two items
 
-The example's verifier reads the dashboard once and ends its evidence with the list item
+The example's verifier reads the dashboard once, into a copy that it makes in its temporary
+directory, `TMPDIR` or else `/tmp`, and removes as it ends, and ends its evidence with the list item
 `- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with
 `- found: present` where it passes or `- found: absent` where no line of the dashboard ends with
 `(request <id>)`; it states no finding for any other reading, and it copies each line of the
-dashboard behind `> `. Over a dashboard that it may not read it writes its evidence, which states
+dashboard behind `> `. That directory needs room for the whole dashboard: where the copy cannot be
+made whole, the verifier ends above status 0 with no evidence, and that read ends `failed`. Over a
+dashboard that it may not read it writes its evidence, which states
 no finding, and ends at status 1. The worker's instruction to the
 verifier asks any `--verify` command for the same two items: `- found: absent` only where a
 complete read of the target finds no line that ends with `(request <id>)`, on a side of the

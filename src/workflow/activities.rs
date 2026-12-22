@@ -846,7 +846,7 @@ mod order;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::update::{recorder, Stage};
+    use crate::update::{child, recorder, Stage};
     use std::convert::identity;
 
     /// [`super::lay`] at the mode of a file for no request.
@@ -1040,7 +1040,7 @@ mod tests {
     fn a_making_refused_twice_and_then_taken_starts_the_command_once_in_one_attempt() {
         use std::os::unix::fs::PermissionsExt;
         let name = "a_making_refused_twice_and_then_taken_starts_the_command_once_in_one_attempt";
-        let Some(dir) = child_of(name) else {
+        let Some(dir) = child::body(module_path!(), name) else {
             return;
         };
         let request = request_in(&dir, "result.json");
@@ -1435,9 +1435,10 @@ mod tests {
     #[test]
     fn each_entry_made_for_a_request_takes_the_request_files_access_bits() {
         use std::os::unix::fs::PermissionsExt;
-        let Some(root) =
-            child_of("each_entry_made_for_a_request_takes_the_request_files_access_bits")
-        else {
+        let Some(root) = child::body(
+            module_path!(),
+            "each_entry_made_for_a_request_takes_the_request_files_access_bits",
+        ) else {
             return;
         };
         let dir = root.join("made");
@@ -1520,7 +1521,7 @@ mod tests {
     fn a_request_narrowed_while_a_write_syncs_narrows_the_file_the_write_creates() {
         use std::os::unix::fs::PermissionsExt;
         let name = "a_request_narrowed_while_a_write_syncs_narrows_the_file_the_write_creates";
-        let Some(dir) = child_of(name) else {
+        let Some(dir) = child::body(module_path!(), name) else {
             return;
         };
         let request = request_in(&dir, "x/result.json");
@@ -1553,7 +1554,7 @@ mod tests {
     fn a_request_narrowed_while_a_laying_waits_its_turn_narrows_the_instruction() {
         use std::os::unix::fs::PermissionsExt;
         let name = "a_request_narrowed_while_a_laying_waits_its_turn_narrows_the_instruction";
-        let Some(dir) = child_of(name) else {
+        let Some(dir) = child::body(module_path!(), name) else {
             return;
         };
         let request = request_in(&dir, "x/result.json");
@@ -1757,41 +1758,6 @@ mod tests {
         assert_eq!(stands, laid, "the second's instruction went");
     }
 
-    /// The output of this test binary run again for the case `name` alone, in a child at
-    /// `umask`, with `dir` in the variable `FACTORY_RUNTIME_CHILD`: a case that sets a umask sets
-    /// it there, never in the process the other cases share.
-    fn in_child(name: &str, umask: &str, dir: &Path) -> std::process::Output {
-        std::process::Command::new("sh")
-            .args(["-c", &format!(r#"umask {umask} && exec "$@""#), "sh"])
-            .arg(std::env::current_exe().unwrap())
-            .args(["--exact", &format!("workflow::activities::tests::{name}")])
-            .env("FACTORY_RUNTIME_CHILD", dir)
-            .output()
-            .unwrap()
-    }
-
-    /// Whether `child`, a run of [`in_child`], passed and ran one case: a name that matches no
-    /// case runs none and passes.
-    fn ran_once(child: &std::process::Output) -> bool {
-        let report = String::from_utf8_lossy(&child.stdout);
-        child.status.success() && report.contains("test result: ok. 1 passed")
-    }
-
-    /// Runs the case `name` again alone in a child at umask 022, with a new directory of its own,
-    /// and gives `None` where it passed there; in that child, the directory, for its body.
-    fn child_of(name: &str) -> Option<PathBuf> {
-        if let Some(dir) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
-            return Some(PathBuf::from(dir));
-        }
-        let base = std::path::absolute(std::env::temp_dir()).unwrap();
-        let dir = base.join(format!("factory-runtime-{name}-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let child = in_child(name, "022", &dir);
-        fs::remove_dir_all(&dir).unwrap();
-        assert!(ran_once(&child), "{child:?}");
-        None
-    }
-
     /// A laying that replaces a lower version's instruction gives the new one the bits that
     /// both the standing instruction and the handed mode hold, at umask 022 in a child, each row
     /// by hand (issue #124, decision 6): 600 under 644 is 600, which fails where the handed mode
@@ -1810,7 +1776,7 @@ mod tests {
             (0o640, 0o604, 0o600),
             (0o444, 0o640, 0o440),
         ];
-        if let Some(dir) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
+        if let Some(dir) = child::root() {
             let request = request_in(Path::new(&dir), "result.json");
             let own = |version| assignment_instruction(&request, "ada", version);
             let path = request.instruction("ada");
@@ -1835,10 +1801,10 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let name =
             "a_replaced_instruction_takes_the_bits_the_standing_one_and_the_handed_mode_both_hold";
-        let child = in_child(name, "022", &dir);
+        let child = child::run(module_path!(), name, "022", &dir);
         let found = fs::read_to_string(dir.join("found"));
         fs::remove_dir_all(&dir).unwrap();
-        assert!(ran_once(&child), "{child:?}");
+        assert!(child::ran_once(&child), "{child:?}");
         let expected = rows.map(|(standing, handed, mode)| {
             format!("{standing:o} under {handed:o}: {mode:o}, version 2: true")
         });
@@ -1862,7 +1828,7 @@ mod tests {
     #[test]
     fn a_directory_mode_short_of_an_owner_bit_is_refused_ahead_of_the_first_directory() {
         use std::os::unix::fs::PermissionsExt;
-        if let Some(root) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
+        if let Some(root) = child::root() {
             let root = Path::new(&root);
             let [missing, standing] = ["missing", "standing"].map(|side| {
                 let request = request_in(&root.join(side), "x/y/result.json");
@@ -1929,10 +1895,10 @@ mod tests {
                 fs::write(root.join(side).join("request.json"), "").unwrap();
             }
             fs::create_dir_all(root.join("standing/x/y/assignments/ada")).unwrap();
-            let child = in_child(name, umask, &root);
+            let child = child::run(module_path!(), name, umask, &root);
             let found = fs::read_to_string(root.join("found"));
             fs::remove_dir_all(&root).unwrap();
-            assert!(ran_once(&child), "{umask}: {child:?}");
+            assert!(child::ran_once(&child), "{umask}: {child:?}");
             let refused = |place: &str, mode: u32, lacks: u32| {
                 format!(
                     "{}: refused ahead of its creation: the mode {mode:04o} lacks the owner bits \
@@ -1981,7 +1947,7 @@ mod tests {
     fn a_file_mode_short_of_owner_read_is_refused_ahead_of_its_staging_file() {
         use std::os::unix::fs::PermissionsExt;
         let result = UpdateResult::of("update-7", Some("ada".into()), Ok("/e.md".into()));
-        if let Some(dir) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
+        if let Some(dir) = child::root() {
             let dir = Path::new(&dir);
             let fresh = request_in(&dir.join("fresh"), "x/y/result.json");
             let equal = request_in(&dir.join("equal"), "x/y/result.json");
@@ -2009,11 +1975,11 @@ mod tests {
         }
         result.write(&dir.join("equal/x/y/result.json")).unwrap();
         let name = "a_file_mode_short_of_owner_read_is_refused_ahead_of_its_staging_file";
-        let child = in_child(name, "0400", &dir);
+        let child = child::run(module_path!(), name, "0400", &dir);
         let found = fs::read_to_string(dir.join("found"));
         let path = dir.join("fresh/x/y/result.json");
         fs::remove_dir_all(&dir).unwrap();
-        assert!(ran_once(&child), "{child:?}");
+        assert!(child::ran_once(&child), "{child:?}");
         let refused = format!(
             "{}: refused ahead of its creation: the mode 0200 lacks the owner bits 0400 \
              under the creating thread's umask 0400",

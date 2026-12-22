@@ -4,6 +4,8 @@
 //! The directories this module works in are trusted as `docs/TRUST.md` states, and a failure
 //! that needs another party inside them is outside this increment.
 
+#[cfg(test)]
+pub(crate) mod child;
 mod durable;
 mod format;
 pub mod hold;

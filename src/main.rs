@@ -2023,12 +2023,16 @@ fn words(flag: &str, command: &str) -> Result<Vec<String>, String> {
 }
 
 #[cfg(test)]
+#[path = "update/child.rs"]
+#[allow(dead_code)] // The library's cases call each of its functions.
+mod child;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use factory_runtime::checkpoint::access;
     use std::cell::Cell;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    use std::path::PathBuf;
     use std::time::UNIX_EPOCH;
     use temporalio_client::tonic;
 
@@ -2244,7 +2248,7 @@ mod tests {
     }
 
     thread_local!(static RIVAL: Cell<Option<u32>> = const { Cell::new(None) });
-    thread_local!(static WATCHED: Cell<Option<PathBuf>> = const { Cell::new(None) });
+    thread_local!(static WATCHED: Cell<Option<std::path::PathBuf>> = const { Cell::new(None) });
 
     /// The usage names the limit of a run that the worker holds it to. Rejects a usage left at
     /// its old figure where the limit changes.
@@ -2886,30 +2890,6 @@ mod tests {
         }
     }
 
-    /// Runs the case `name` again alone in a child at umask 022, with a new directory of its own,
-    /// and gives `None` where it passed there; in that child, the directory, for its body.
-    fn child_of(name: &str) -> Option<PathBuf> {
-        const CHILD: &str = "FACTORY_RUNTIME_MODES_CHILD";
-        if let Some(dir) = std::env::var_os(CHILD) {
-            return Some(PathBuf::from(dir));
-        }
-        let base = std::path::absolute(std::env::temp_dir()).unwrap();
-        let dir = base.join(format!("factory-runtime-{name}-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let child = std::process::Command::new("sh")
-            .args(["-c", r#"umask 022 && exec "$@""#, "sh"])
-            .arg(std::env::current_exe().unwrap())
-            .args(["--exact", &format!("tests::{name}")])
-            .env(CHILD, &dir)
-            .output()
-            .unwrap();
-        fs::remove_dir_all(&dir).unwrap();
-        let printed = String::from_utf8_lossy(&child.stdout);
-        assert!(child.status.success(), "{printed}");
-        assert!(printed.contains("1 passed"), "{printed}");
-        None
-    }
-
     /// Where another call's record comes to stand at `out` between this call's lookup, which saw
     /// none, and its publication, the output keeps that first record's mode and holds this call's
     /// record whole: for a first record of mode 400, owner-only and narrower than any usual umask
@@ -2922,7 +2902,9 @@ mod tests {
     #[test]
     fn replace_keeps_the_mode_of_a_record_that_came_to_stand_after_the_lookup() {
         let name = "replace_keeps_the_mode_of_a_record_that_came_to_stand_after_the_lookup";
-        let Some(root) = child_of(name) else { return };
+        let Some(root) = child::body(module_path!(), name) else {
+            return;
+        };
         let (dir, request) = (root.join("out"), root.join("request.json"));
         fs::create_dir(&dir).unwrap();
         let out = dir.join("record.json");
@@ -2961,7 +2943,9 @@ mod tests {
     #[test]
     fn a_new_record_is_its_owners_alone_where_its_text_names_no_request_file() {
         let name = "a_new_record_is_its_owners_alone_where_its_text_names_no_request_file";
-        let Some(dir) = child_of(name) else { return };
+        let Some(dir) = child::body(module_path!(), name) else {
+            return;
+        };
         let (empty, out) = (dir.join("empty.json"), dir.join("out/record.json"));
         let script = "#!/bin/sh\n";
         fs::create_dir(dir.join("out"))
@@ -3013,7 +2997,9 @@ mod tests {
     #[test]
     fn a_reused_request_path_lends_its_bits_to_no_older_record_or_entry() {
         let name = "a_reused_request_path_lends_its_bits_to_no_older_record_or_entry";
-        let Some(dir) = child_of(name) else { return };
+        let Some(dir) = child::body(module_path!(), name) else {
+            return;
+        };
         let mode = |path| fs::metadata(path).unwrap().mode() & 0o7777;
         let (path, out) = (dir.join("request.json"), dir.join("out/record.json"));
         fs::create_dir(dir.join("out")).unwrap();

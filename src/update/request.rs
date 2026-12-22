@@ -631,37 +631,19 @@ fn resolved(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::{folds, handed, modes, umask, umask_in, usable, Request, RequestFile};
+    use crate::update::child;
     use std::fs;
     use std::io::{Error, ErrorKind};
     use std::os::unix::fs::{symlink, PermissionsExt};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
-    /// The variable that hands a case, run again in a child, its directory.
-    const CHILD: &str = "FACTORY_RUNTIME_REQUEST_CHILD";
-
-    /// What the case `name` of this module, run again alone in a child at umask 022, wrote to
-    /// `found` in its directory, which is made here and holds `request.json`, the text `{}\n` at
-    /// mode 644, open as the child's standard input too.
-    fn found_in_a_child(name: &str) -> String {
-        let base = std::path::absolute(std::env::temp_dir()).unwrap();
-        let dir = base.join(format!("factory-runtime-{name}-{}", std::process::id()));
-        let request = dir.join("request.json");
-        fs::create_dir(&dir)
-            .and_then(|()| fs::write(&request, "{}\n"))
-            .and_then(|()| fs::set_permissions(&request, fs::Permissions::from_mode(0o644)))
-            .unwrap();
-        let child = std::process::Command::new("sh")
-            .args(["-c", r#"umask 022 && exec "$@""#, "sh"])
-            .arg(std::env::current_exe().unwrap())
-            .args(["--exact", &format!("update::request::tests::{name}")])
-            .env(CHILD, &dir)
-            .stdin(fs::File::open(&request).unwrap())
-            .output()
-            .unwrap();
-        let found = fs::read_to_string(dir.join("found"));
-        fs::remove_dir_all(&dir).unwrap();
-        assert!(child.status.success(), "{child:?}");
-        found.unwrap()
+    /// The request `stdin` in a child's directory `dir`, its standard input too, at mode 644 with
+    /// the text `{}\n`.
+    fn at_644(dir: &Path) -> PathBuf {
+        let request = dir.join("stdin");
+        fs::write(&request, "{}\n").unwrap();
+        fs::set_permissions(&request, fs::Permissions::from_mode(0o644)).unwrap();
+        request
     }
 
     /// Where the folding rule of the result's directory cannot be read, a name that differs from a
@@ -709,36 +691,28 @@ mod tests {
     /// link in the directory, and a refusal of every link.
     #[test]
     fn a_request_path_through_a_link_of_a_processs_own_lends_no_bits() {
-        const NAME: &str = "a_request_path_through_a_link_of_a_processs_own_lends_no_bits";
-        let Some(dir) = std::env::var_os(CHILD) else {
-            let expected = ["600 700"; 6].into_iter().chain(["644 755"; 2]);
-            let expected: Vec<_> = expected.collect();
-            assert_eq!(found_in_a_child(NAME), expected.join("\n"));
+        let name = "a_request_path_through_a_link_of_a_processs_own_lends_no_bits";
+        let Some(dir) = child::body(module_path!(), name) else {
             return;
         };
-        let dir = Path::new(&dir);
-        let request = dir.join("request.json");
-        std::env::set_current_dir(dir).unwrap();
-        symlink("/proc/self/fd/0", dir.join("own")).unwrap();
-        symlink("request.json", dir.join("plain")).unwrap();
-        let own = [
-            "/dev/stdin",
-            "/dev/fd/0",
-            "/proc/self/fd/0",
-            "/proc/thread-self/fd/0",
-            "/proc/self/cwd/request.json",
-        ];
-        let paths = own.map(|path| Path::new(path).to_path_buf());
-        let found: Vec<_> = paths
-            .into_iter()
-            .chain([dir.join("own"), request.clone(), dir.join("plain")])
-            .map(|path| {
-                assert_eq!(fs::read_to_string(&path).unwrap(), "{}\n", "{path:?}");
-                let (files, dirs) = modes(&path, Some("{}\n"));
-                format!("{files:o} {dirs:o}")
-            })
-            .collect();
-        fs::write(dir.join("found"), found.join("\n")).unwrap();
+        let request = at_644(&dir);
+        std::env::set_current_dir(&dir).unwrap();
+        let [own, plain] = ["own", "plain"].map(|link| dir.join(link));
+        symlink("/proc/self/fd/0", &own).unwrap();
+        symlink("stdin", &plain).unwrap();
+        for (path, given) in [
+            (Path::new("/dev/stdin"), (0o600, 0o700)),
+            (Path::new("/dev/fd/0"), (0o600, 0o700)),
+            (Path::new("/proc/self/fd/0"), (0o600, 0o700)),
+            (Path::new("/proc/thread-self/fd/0"), (0o600, 0o700)),
+            (Path::new("/proc/self/cwd/stdin"), (0o600, 0o700)),
+            (&own, (0o600, 0o700)),
+            (&request, (0o644, 0o755)),
+            (&plain, (0o644, 0o755)),
+        ] {
+            assert_eq!(fs::read_to_string(path).unwrap(), "{}\n", "{path:?}");
+            assert_eq!(modes(path, Some("{}\n")), given, "{path:?}");
+        }
     }
 
     /// The mask is the calling thread's own: in a process at umask 022 a request at 644 gives 644
@@ -751,21 +725,12 @@ mod tests {
     /// 644 and 755 (round C2, second run C5).
     #[test]
     fn a_thread_with_a_umask_of_its_own_masks_by_it_and_a_status_with_none_by_077() {
-        const NAME: &str =
-            "a_thread_with_a_umask_of_its_own_masks_by_it_and_a_status_with_none_by_077";
-        let Some(dir) = std::env::var_os(CHILD) else {
-            let found = found_in_a_child(NAME);
-            let lines: Vec<_> = found.lines().collect();
-            assert_eq!(lines[..3], ["644 755", "600 700", "600 700"]);
-            let named = "the mode 0500 lacks the owner bits 0200 under the creating thread's \
-                         umask 0077";
-            assert!(lines[3].ends_with(named), "{found}");
+        let name = "a_thread_with_a_umask_of_its_own_masks_by_it_and_a_status_with_none_by_077";
+        let Some(dir) = child::body(module_path!(), name) else {
             return;
         };
-        let dir = Path::new(&dir);
-        let request = dir.join("request.json");
-        let line = |(files, dirs): (u32, u32)| format!("{files:o} {dirs:o}");
-        let shared = line(modes(&request, Some("{}\n")));
+        let request = at_644(&dir);
+        assert_eq!(modes(&request, Some("{}\n")), (0o644, 0o755));
         let own = std::thread::scope(|scope| {
             let own = scope.spawn(|| {
                 use rustix::thread::{unshare_unsafe, UnshareFlags};
@@ -774,16 +739,19 @@ mod tests {
                 // anew.
                 unsafe { unshare_unsafe(UnshareFlags::FS) }.unwrap();
                 rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
-                let refused = usable(dir, 0o500, 0o700).unwrap_err();
-                (line(modes(&request, Some("{}\n"))), refused.to_string())
+                let refused = usable(&dir, 0o500, 0o700).unwrap_err();
+                (modes(&request, Some("{}\n")), refused.to_string())
             });
             own.join().unwrap()
         });
+        assert_eq!(own.0, (0o600, 0o700));
+        let named =
+            "the mode 0500 lacks the owner bits 0200 under the creating thread's umask 0077";
+        assert!(own.1.ends_with(named), "{}", own.1);
         let file = fs::File::open(&request).unwrap();
         let none = umask_in(b"Name:\tworker\nState:\tR (running)\n");
-        let none = line(handed(Some(file), Some("{}\n"), none));
-        let found = [shared, own.0, none, own.1].join("\n");
-        fs::write(dir.join("found"), found).unwrap();
+        let given = handed(Some(file), Some("{}\n"), none);
+        assert_eq!(given, (0o600, 0o700));
     }
 
     /// The calculation of the modes on a handle that reads the request's bytes: a file opened
@@ -794,16 +762,15 @@ mod tests {
     /// kernel's masking, 666 and 777 (issue #124, decision 2). The umask is set in a child.
     #[test]
     fn a_readable_handle_at_266_that_gives_the_requests_bytes_lends_its_bits() {
-        const NAME: &str = "a_readable_handle_at_266_that_gives_the_requests_bytes_lends_its_bits";
-        if let Some(dir) = std::env::var_os(CHILD) {
-            let (dir, request) = (Path::new(&dir), Path::new(&dir).join("request.json"));
-            let file = fs::File::open(&request).unwrap();
-            fs::set_permissions(&request, fs::Permissions::from_mode(0o266)).unwrap();
-            let (files, dirs) = handed(Some(file), Some("{}\n"), umask());
-            fs::write(dir.join("found"), format!("{files:o} {dirs:o}")).unwrap();
+        let name = "a_readable_handle_at_266_that_gives_the_requests_bytes_lends_its_bits";
+        let Some(dir) = child::body(module_path!(), name) else {
             return;
-        }
-        assert_eq!(found_in_a_child(NAME), "644 755");
+        };
+        let request = at_644(&dir);
+        let file = fs::File::open(&request).unwrap();
+        fs::set_permissions(&request, fs::Permissions::from_mode(0o266)).unwrap();
+        let given = handed(Some(file), Some("{}\n"), umask());
+        assert_eq!(given, (0o644, 0o755));
     }
 
     /// By hand: a status whose task name is no UTF-8 gives the umask its own line states, 022,
