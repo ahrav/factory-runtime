@@ -18,6 +18,7 @@ use super::*;
 
 use rustix::process::{getrlimit, prlimit, Resource, Rlimit};
 use std::os::unix::fs::PermissionsExt;
+use temporalio_client::{WorkflowCancelOptions, WorkflowTerminateOptions};
 
 /// A directory whose mode a case changed. Dropping it gives the directory back whole, so that
 /// the case reads what the update left and its directory goes with it.
@@ -177,6 +178,22 @@ async fn completed_once(case: &Case, id: &str, mut request: Process, until: Inst
         .collect();
     let once = [["apply", "completed"], ["verify", "completed"]];
     assert_eq!(ended, once.map(|e| e.map(str::to_owned)), "{closed}");
+    // One line an attempt, not one a making (issue #156): behind its start's line the worker
+    // says a failed try of the laying or of the reply, which the engine makes again, and nothing
+    // of an action whose refused makings were ridden out inside its one attempt. Rejects a
+    // worker that writes a line for each refused making.
+    let lines = case.worker_log(1, until).await;
+    let behind = lines.strip_prefix(&serves(case));
+    let behind = behind.unwrap_or_else(|| panic!("the start's line: {lines}"));
+    let tried_again = |line: &&str| {
+        ["lay", "reply"].iter().any(|write| {
+            line.starts_with(&format!(
+                "factory-runtime: request {id}: {write} failed at attempt "
+            ))
+        })
+    };
+    let other: Vec<&str> = behind.lines().filter(|line| !tried_again(line)).collect();
+    assert!(other.is_empty(), "{other:?}");
 }
 
 /// Group 1, the reply, critical: the result's directory takes no name from the answer on, for 5
@@ -367,6 +384,25 @@ async fn a_new_holders_directory_closed_for_6_seconds_behind_a_transfer_holds_th
         met.is_some_and(|m| m.contains("assignments/kai")),
         "{started:?}"
     );
+    // The worker said each refused try of the laying, one line a try with the engine's attempt,
+    // and none of the try that laid it (issue #156). A staging name's end differs by the try.
+    let lines = case.worker_log(started.attempt as usize, until).await;
+    let refused = lines
+        .strip_prefix(&serves(&case))
+        .expect("the start's line");
+    let refused: Vec<&str> = refused.lines().collect();
+    assert_eq!(refused.len(), started.attempt as usize - 1, "{lines}");
+    for (line, n) in refused.iter().zip(1..) {
+        let start = format!(
+            "factory-runtime: request {id}: lay failed at attempt {n}: {}/",
+            holder.display()
+        );
+        assert!(line.starts_with(&start), "{line}");
+        assert!(
+            line.ends_with(": Permission denied (os error 13)"),
+            "{line}"
+        );
+    }
 
     let told = told_by(&case, "request");
     assert!(
@@ -547,20 +583,134 @@ async fn a_result_whose_directory_cannot_be_read_stands_open_until_it_can() {
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
 }
 
+/// The failed assignment result is visible while the first `request` is still running.
+/// The later `request` reports the open update under the failed request's `id`.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_failed_result_over_an_open_update_names_no_further_update() {
+    let id = "failed-unsynced";
+    let case = counting(id, 2, 4).await;
+    fs::create_dir(case.path("runs")).expect("make the runs directory");
+    lay_logs(&case, "request-later");
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline + REPLY_MARGIN;
+
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    let mode = Mode::set(case.dir.path().to_path_buf(), 0o300);
+    if fs::read_dir(case.dir.path()).is_ok() {
+        eprintln!("the directory reads under mode 300 here: case passed over");
+        return;
+    }
+    case.wait_for("result.json", until).await;
+    let file = case.path("request.json");
+    let file = file.to_str().expect("a UTF-8 path");
+    let later = case
+        .start("request-later", &["request", file])
+        .wait(until)
+        .await;
+    let first = request.child.try_wait().expect("look at request");
+    drop(mode);
+    let status = request.wait(until).await;
+
+    let told = told_by(&case, "request-later");
+    assert_eq!(later.code(), Some(3), "the later request said {told:?}");
+    let path = case.path("result.json");
+    let refused = format!(
+        "factory-runtime: {0}: a file stands at the result's path: the result of request {id}, \
+         which failed at assignment; the update of this id is open, and its result stands at {0}\n",
+        path.display()
+    );
+    assert_eq!(told, refused);
+    assert_eq!(first, None, "the first request ended ahead of the sync");
+    assert_eq!(status.code(), Some(1), "request ended with {status}");
+    assert_eq!(case.result(id).outcome, Outcome::Failed(Stage::Assignment));
+}
+
 /// Another request's result, as its writer leaves it.
 const OTHER_RESULT: &str = r#"{"version": 0, "id": "another-update", "outcome": "completed",
   "answered_by": "ada", "evidence": "/evidence.md", "live_adoption": "pending"}
 "#;
 
+/// The end of the line of a `request` whose update ended with no reply.
+fn unreplied(id: &str) -> String {
+    format!(
+        "a result need not stand there, and `factory-runtime record --request {id} --out <file>` \
+         shows what the update did\n"
+    )
+}
+
+/// An update that a client of the server terminates, with no worker to take it, ends with no
+/// reply: the `request` that waits for it ends at status 3, and says that nothing stands at the
+/// result's path, how the engine ended the update, and the record. Rejects a line that leaves the
+/// end unsaid, which reads as a reply that is still to come.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_terminated_update_ends_its_request_with_how_the_engine_ended_it() {
+    let id = "terminated-update";
+    let case = Case::without_worker(Some(&request(id, 20, 60)), None).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    case.accepted(id, until).await;
+    let handle = case.client.get_workflow_handle::<DashboardUpdate>(id);
+    let ended = handle.terminate(WorkflowTerminateOptions::default()).await;
+    ended.expect("the server ends the update");
+    let status = request.wait(until).await;
+
+    let told = told_by(&case, "request");
+    assert_eq!(status.code(), Some(3), "request said {told:?}");
+    let ended = format!(
+        "factory-runtime: request {id}: ended with no result: nothing stands at {}; the engine \
+         ended this update with no reply (terminated); {}",
+        case.path("result.json").display(),
+        unreplied(id)
+    );
+    assert_eq!(told, waits(&case, id) + &ended);
+}
+
+/// A cancel request over an open laying, which the owner's closed directory of instructions keeps
+/// open, ends the update with no reply well ahead of its deadline, and the line says so.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_cancelled_update_ends_its_request_with_how_the_engine_ended_it() {
+    let id = "cancelled-update";
+    let case = counting(id, 20, 60).await;
+    let owner = case.path("assignments/ada");
+    fs::create_dir_all(&owner).expect("make the owner's directory");
+    let _closed = Mode::set(owner.clone(), 0o555);
+    if takes_a_name(&owner) {
+        eprintln!("the directory takes a name under mode 555 here: case passed over");
+        return;
+    }
+    let (mut request, started, _) = case.request();
+    let until = started + Duration::from_secs(15);
+    case.worker_log(2, until).await;
+    let handle = case.client.get_workflow_handle::<DashboardUpdate>(id);
+    let asked = handle.cancel(WorkflowCancelOptions::default()).await;
+    asked.expect("the server takes the cancel request");
+    let status = request.wait(until).await;
+
+    let told = told_by(&case, "request");
+    assert_eq!(status.code(), Some(3), "request said {told:?}");
+    let ended = "the engine ended this update with no reply (cancelled); ".to_owned();
+    assert!(told.ends_with(&(ended + &unreplied(id))), "{told}");
+}
+
 /// Group 5, an end no retry cures, behind a result that came to stand: behind the request's
 /// start, which found no result, the case lays another request's result at the path. The
 /// application looks at the path behind its take of the hold and ends at once with no applier
 /// started, the reply ends at once at that result and removes its own hold, and the result stays
-/// as it stands; `request` ends at status 3 and names that request's id; the update fails marked
-/// as one that no retry runs again, with the reply's failure as its cause. Rejects the other
+/// as it stands; `request` ends at status 3 and names that request's id, the reply's own cause and
+/// the record; the update fails marked
+/// as one that no retry runs again, with the reply's failure as its cause. The worker says each of
+/// the 3 applications in one line with no number, and the reply in one, tried no more (issue
+/// #156). Rejects the other
 /// id's result tried again, behind which the reply rides out the request's deadline and the
-/// case's wait for `request` ends at that deadline, and an update failed as the reply's failure,
-/// which a caller's retry policy runs again whole (the later round).
+/// case's wait for `request` ends at that deadline, an update failed as the reply's failure,
+/// which a caller's retry policy runs again whole (the later round), and an application whose
+/// refusal ahead of its command the worker does not say.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn another_requests_result_at_the_path_ends_the_reply_at_once() {
@@ -578,17 +728,34 @@ async fn another_requests_result_at_the_path_ends_the_reply_at_once() {
 
     let told = told_by(&case, "request");
     assert_eq!(status.code(), Some(3), "request said {told:?}");
-    let named = format!(
-        "{} is the result of request another-update",
-        case.path("result.json").display()
+    let path = case.path("result.json");
+    let path = path.display();
+    let ended = format!(
+        "factory-runtime: request {id}: ended with no result of its own: {path} is the result of \
+         request another-update; the engine ended this update with no reply (its reply's attempts \
+         failed: {path}: another file stands there already and stays); {}",
+        unreplied(id)
     );
-    assert!(told.contains(&named), "{told}");
+    assert_eq!(told, waits(&case, id) + &ended);
     assert_eq!(
         fs::read_to_string(case.path("result.json")).unwrap(),
         OTHER_RESULT
     );
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Failed);
     assert_eq!(said(&case, "applications.log"), "", "an applier started");
+    // Its start, each application with the read behind it, and the reply.
+    let lines = case.worker_log(1 + 3 * 2 + 1, until).await;
+    let applied = format!(
+        "factory-runtime: request {id}: apply failed: {path}: an entry stands at the result's \
+         path, so this update lays, applies and writes nothing there; the attempt left no \
+         directory\n"
+    );
+    assert_eq!(lines.matches(&applied).count(), 3, "{lines}");
+    let replied = format!(
+        "factory-runtime: request {id}: reply failed at attempt 1, tried no more: {path}: another \
+         file stands there already and stays\n"
+    );
+    assert!(lines.ends_with(&replied), "{lines}");
     let failure = history(&case, id)
         .await
         .into_iter()
@@ -614,7 +781,8 @@ async fn another_requests_result_at_the_path_ends_the_reply_at_once() {
 
 /// Group 5, an end no retry cures, at a laying: behind the request's start, with no worker yet,
 /// the case lays other bytes at the owner's instruction's name. The laying ends at once, the
-/// update fails at `assignment` with no applier started, and the bytes stay. Rejects a conflicting
+/// update fails at `assignment` with no applier started, and the bytes stay; the worker says the
+/// refusal in one line, tried no more (issue #156). Rejects a conflicting
 /// entry tried again to the duty's deadline.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
@@ -637,6 +805,12 @@ async fn other_bytes_at_an_instructions_name_fail_the_assignment_at_once() {
     assert!(told.contains("failed at assignment"), "{told}");
     assert_eq!(case.result(id).outcome, Outcome::Failed(Stage::Assignment));
     assert_eq!(fs::read_to_string(&instruction).unwrap(), OTHER);
+    let refused = format!(
+        "factory-runtime: request {id}: lay failed at attempt 1, tried no more: {}: another file \
+         stands there already and stays\n",
+        instruction.display()
+    );
+    assert_eq!(case.worker_log(2, until).await, serves(&case) + &refused);
     assert!(
         !case.path("runs").exists(),
         "a stage behind the assignment ran"

@@ -16,6 +16,7 @@
 
 use super::*;
 use crate::update::record::{self, Event, Open, Read, Record};
+use crate::update::run;
 use crate::workflow::{acted, read, why};
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 use std::time::{Instant, SystemTime};
@@ -683,7 +684,8 @@ fn a_run_lost_behind_its_start_is_made_once() {
 /// as such a refusal also where the runner cannot remove the attempt's output log (its removal
 /// refused with EACCES), and the riding-out makes the run again inside the same attempt: the
 /// second making, with no filter, starts the command, and the application ends `completed`. The
-/// log that stays holds the one line of the program and the reason, whose number the C library
+/// log that stays holds, behind the runner's first line, the one line of the program and the
+/// reason, whose number the C library
 /// gives. Rejects a runner that reads the refusal as a command that cannot start, behind which
 /// the attempt ends `failed` with no command run (issue 144, round 1's C21).
 #[test]
@@ -718,6 +720,8 @@ fn a_start_refused_for_want_of_a_resource_whose_log_stays_is_made_again() {
     assert_eq!(ended, Acted::Completed(dir.join("attempt-2/evidence.md")));
     let log = log.expect("the log that could not go");
     let line = format!("the runner did not start {}: ", dir.join("log-1").display());
+    let (own, log) = log.split_once('\n').expect("the runner's first line");
+    assert!(own.starts_with("the runner: "), "{own}");
     assert!(log.starts_with(&line) && log.lines().count() == 1, "{log}");
 }
 
