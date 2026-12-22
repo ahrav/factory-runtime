@@ -368,7 +368,8 @@ entry `open`, and both refuse it with the entry named
 `a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`, by `next`). An open duty
 that keeps nothing but its timers open, which moves to a version whose install spent its
 attempts, passes it neither: both refuse it with the failed installs and the two ways on named,
-a transfer to another name or the duty's deadline with its due moment
+a transfer to another name or the deadline that moves it with its due moment, the duty's where
+it hands the duty to the successor, else the request's
 (`a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open`, by `next` and by the
 export's function). At this
 base two states pass it:

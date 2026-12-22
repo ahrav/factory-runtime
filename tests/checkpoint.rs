@@ -2991,6 +2991,33 @@ async fn a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open() {
     let refusal = run_export(&work, &staging, vec![text.clone(), text], None).await;
     assert_eq!(refusal, Err(format!("no safe pause: {stalled}")));
     let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let task = |r, (event, t): &(Event, &str)| record::task(r, vec![event.clone()], moment(t));
+    // The successor `lin` takes the duty by a transfer at 5 s, and its installs fail at 5.25 s,
+    // 5.5 s and 5.75 s. A task at the duty's deadline raises no version where the successor
+    // holds the duty, so the line names the request's deadline, 120 s behind the acceptance.
+    // Rejects a line that names the duty's deadline wherever its timer stands.
+    let to_lin = Event::Transfer {
+        to: "lin".to_owned(),
+        expect: 1,
+    };
+    let failed = |number| {
+        let ended = Acted::Failed(None);
+        Event::Installed { number, ended }
+    };
+    let history = [
+        (to_lin, "2026-01-01T00:00:05.000Z"),
+        (failed(1), "2026-01-01T00:00:05.250Z"),
+        (failed(2), "2026-01-01T00:00:05.500Z"),
+        (failed(3), "2026-01-01T00:00:05.750Z"),
+    ];
+    let held = history.iter().fold(start.clone(), task);
+    let dir = checkpoint(&held.read_out(), &[ADA_MD]);
+    let by_request = stalled.replace(
+        "the duty's deadline at 2026-01-01T00:00:20.000Z",
+        "the request's deadline at 2026-01-01T00:02:00.000Z",
+    );
+    let line = format!("{}/record.json: {by_request}", dir.path().display());
+    refused(&next(dir.path(), &at("2026-01-01T00:00:10.000Z")), &line);
     let history = [
         (
             Event::answer_of(br#"{"name": "ada"}"#),
@@ -3019,7 +3046,6 @@ async fn a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open() {
             "2026-01-01T00:00:06.000Z",
         ),
     ];
-    let task = |r, (event, t): &(Event, &str)| record::task(r, vec![event.clone()], moment(t));
     let moved = history.iter().fold(start, task);
     let dir = checkpoint(&moved.read_out(), &[ADA_MD, KAI_MD, INSTALLED_MD]);
     let line = format!(
