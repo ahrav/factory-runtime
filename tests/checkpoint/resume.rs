@@ -554,8 +554,11 @@ fn a_transfer_waits_for_the_return_of_an_install_behind_the_resume() {
 
 /// A task at or behind the duty's deadline, 20 s, hands nothing on while the install that a
 /// resume opened at 19.5 s is open, nor behind an end that is no return: the retry's refusal ends
-/// the duty with no reply, and a return, also a retry's, brings the handoff in its own task.
-/// Rejects a handoff that takes version 3 at the deadline, and one that the wait loses.
+/// the duty with no reply, and a return, also a retry's, brings the handoff in its own task. In
+/// the wait behind a failed end a transfer is refused with the failed install named, the duty's
+/// deadline hands nothing on, and the task at the attempt's due moment opens the retry alone.
+/// Rejects a handoff that takes version 3 at the deadline or at the attempt's timer, a transfer
+/// that takes it inside the wait, and a handoff that the wait loses.
 #[test]
 fn the_duty_deadlines_handoff_waits_for_the_return_of_an_install_behind_the_resume() {
     let course = [
@@ -575,6 +578,26 @@ fn the_duty_deadlines_handoff_waits_for_the_return_of_an_install_behind_the_resu
         let handed = resumed(&awaiting(), "19", &history);
         stands(&handed, 3, Some("lin"), &[install(tasks + 1, 3, false)]);
     }
+    // The failed install waits a second for its retry, and both rules hold inside that wait.
+    let mut waiting = vec![(None, "19.500"), (failure(2), "19.750"), (None, "20")];
+    let attempt = Open::Timer {
+        deadline: record::Deadline::Attempt,
+        due: moment(&t("20.750")),
+    };
+    let mut held = resumed(&awaiting(), "19", &waiting);
+    let line = "the duty resumes at version 2 and takes no other until its install returns: \
+        action 2 (install) reads failed";
+    assert_eq!(held.admission("kai", 2).as_deref(), Some(line));
+    let judged = held.transfer("kai", 2, moment(&t("20.250")));
+    assert_eq!(judged, Err(line.to_owned()));
+    stands(&held, 2, Some("ada"), &[]);
+    assert!(record::open(&held).contains(&attempt), "{held:?}");
+    waiting.push((None, "20.750"));
+    let retried = resumed(&awaiting(), "19", &waiting);
+    stands(&retried, 2, Some("ada"), &[install(3, 2, false)]);
+    waiting.push((Some(installed(3, returned())), "21"));
+    let handed = resumed(&awaiting(), "19", &waiting);
+    stands(&handed, 3, Some("lin"), &[install(4, 3, false)]);
 }
 
 /// A task at or behind the request's deadline, 120 s, takes no version while the install that a
@@ -607,9 +630,10 @@ fn the_request_deadlines_close_waits_for_the_end_of_the_install_behind_the_resum
 }
 
 /// Three installs behind a resume that end with no return, the retry of the failed first at its due
-/// moment, 12 s, leave version 2 standing with its timers alone: neither
-/// a transfer nor the duty's deadline takes a further version, and the request's deadline ends
-/// the duty with no reply. No end of the three says that the target would have admitted it, and
+/// moment, 12 s, leave version 2 standing with its timers alone: neither a transfer nor the duty's
+/// deadline takes a further version, an answer is refused since the install has not returned, and
+/// the request's deadline ends the duty with no reply. No end of the three says that the target
+/// would have admitted it, and
 /// version 3 could be admitted as equal. Rejects a further version behind spent attempts, and a
 /// result where nothing showed that the duty lives here.
 #[test]
@@ -628,6 +652,9 @@ fn a_resume_whose_installs_all_failed_takes_no_further_version_and_ends_with_no_
     let line = "the duty resumes at version 2 and takes no other until its install returns: \
         action 4 (install) reads failed";
     assert_eq!(spent.refusal("kai", 2).as_deref(), Some(line));
+    let answered = step(spent, &(Event::answer_of(br#"{"name": "ada"}"#), "20"));
+    let reason = "\"reason\": \"the duty moves to version 2, whose install has not returned\"";
+    assert!(answered.read_out().contains(reason), "{answered:?}");
     let ended = resumed(&awaiting(), "10", &course);
     ends_with_no_reply(&ended, 2, NO_RETURN);
     let dir = checkpoint(&ended.read_out(), &[ADA_MD]);
@@ -638,6 +665,89 @@ fn a_resume_whose_installs_all_failed_takes_no_further_version_and_ends_with_no_
     );
     printed(&next(dir.path(), &[]), &line);
     ends_with_no_reply(&resumed(&awaiting(), "10", &course), 2, NO_RETURN);
+}
+
+/// The request's deadline, 120 s, inside the second that a resume's failed install waits for its
+/// retry: the task at the deadline finds no install open and ends the duty with no result and no
+/// reply, and the retry that was due at 120.25 s is not made. Rejects a deadline that waits for
+/// the attempts that are left, and a retry behind it.
+#[test]
+fn the_request_deadline_inside_a_resumed_installs_wait_ends_the_duty_with_no_further_attempt() {
+    let course = [
+        (None, "118.500"),
+        (failure(2), "119.250"),
+        (None, "120"),
+        (None, "120.250"),
+    ];
+    let waiting = resumed(&awaiting(), "118", &course[..2]);
+    let due = "the record keeps open: timer attempt 2026-01-01T00:02:00.250Z, the wait for its \
+        next install";
+    assert_eq!(record::safe_pause(&waiting), Err(due.to_owned()));
+    for tasks in [3, 4] {
+        let ended = resumed(&awaiting(), "118", &course[..tasks]);
+        ends_with_no_reply(&ended, 2, NO_RETURN);
+        let actions = ended.read_out().matches("\"number\": ").count();
+        assert_eq!(actions, 2, "the resume's entry and its one install");
+    }
+}
+
+/// The owner's answer counted, the application completed, and a read stated the change absent. A
+/// transfer to `kai` came inside the wait behind that read, and his three installs failed at their
+/// due moments, so the duty stands in the verification with its timer alone, at a safe pause that
+/// `next` reads. A resume refuses it by its stage, and the command ahead of any connection. The
+/// read-in tells the stage by the latest application, which behind a resume is the resume's own,
+/// so a resume that took this set would write a record that does not read in: the case reads that
+/// record in where no refusal comes. Rejects a resume with no such refusal.
+#[test]
+fn a_duty_paused_in_the_verification_is_read_by_next_and_not_resumed() {
+    let applied = Event::Applied {
+        number: 1,
+        ended: Acted::Completed(APPLIED_MD.0.into()),
+    };
+    let transfer = Event::Transfer {
+        to: "kai".to_owned(),
+        expect: 1,
+    };
+    let failed = |number| installed(number, Acted::Failed(None));
+    let due = || Event::Due(record::Deadline::Attempt);
+    let history = [
+        (Event::answer_of(br#"{"name": "ada"}"#), "2"),
+        (applied, "3"),
+        (found(2, "absent"), "4"),
+        (transfer, "4.500"),
+        (failed(3), "5"),
+        (due(), "6"),
+        (failed(4), "6.500"),
+        (due(), "8.500"),
+        (failed(5), "9"),
+    ];
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let paused = history.iter().fold(start, step);
+    assert_eq!(paused.stage(), Some(Stage::Verification));
+    stands(&paused, 2, Some("kai"), &[]);
+    assert_eq!(record::safe_pause(&paused), Ok(()));
+
+    let place = TempDir::new();
+    let copies = [ADA_MD, APPLIED_MD, VERIFIED_MD];
+    let dir = placed(&place, &paused.read_out(), &copies);
+    let lines = "request: form-1\nnext: moving to kai version 2, whose install failed in actions \
+        3, 4, 5 and spent its attempts; a transfer to another name or the request's deadline at \
+        2026-01-01T00:02:00.000Z moves it on\nrevision: 4f2c\n\
+        open: timer request 2026-01-01T00:02:00.000Z\n";
+    printed(
+        &next(dir.path(), &["--at", "2026-01-01T00:00:10.000Z"]),
+        lines,
+    );
+
+    let line =
+        "the duty stands at the verification, and a resume takes a duty up at its assignment";
+    let taken = paused.resume(moment(&t("10"))).map(|start| {
+        let first = record::task(start, Vec::new(), moment(&t("10.500")));
+        holds(&first, &first.read_out());
+    });
+    assert_eq!(taken, Err(line.to_owned()));
+    let named = format!("{}/record.json: {line}", dir.path().display());
+    refused(&resume(dir.path()), &named);
 }
 
 /// A duty that was resumed once, whose install returned and whose answer is awaited, is read out
