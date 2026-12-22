@@ -652,7 +652,7 @@ fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
     let odd = "`./check.sh` with a status that is no bare number:";
     let two =
         format!("{head}\n| `cargo build` | 0 | |\n{failed}\n| `sum`, as the line has it | 127 | |");
-    let cases: [(String, &[&str]); 9] = [
+    let cases: [(String, &[&str]); 10] = [
         (two, &[one, "`sum`, as the line has it at status 127"]),
         (
             format!("{head}\n| `./check.sh` | 0 each | |"),
@@ -673,6 +673,8 @@ fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
             format!("~~~ sh\n```\n~~~ sh\n~~~\n\n{head}\n{failed}"),
             &[one],
         ),
+        // A row of a fenced block is a row: the record's one table may stand in one.
+        (format!("```text\n{head}\n{failed}\n\n```"), &[one]),
         // The line behind the table's names is a command where it is no rule.
         (format!("| Command | Status | Counts |\n{failed}"), &[one]),
         // A status that stands outside the table is the reader's to read.

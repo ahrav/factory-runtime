@@ -954,7 +954,12 @@ fn a_records_platform_and_commands_read_in_one_form() {
         assert_eq!(faults(&right, platform).len(), due, "{platform:?}");
     }
     let list = "## Run\n- The platform: Linux, aarch64.\n## Commands\n- `./check.sh`: status 0.\n";
+    // The table stands whole, with its blank line behind it, inside a fenced block.
+    let fenced = right
+        .replace("A run.\n", "```")
+        .replace("The cases.", "```");
     let mut texts = vec![list.to_owned(), format!("{right}| `cargo build` | 0 | |\n")];
+    texts.push(fenced);
     texts.extend(
         [
             "| `git checkout` and the three `export`s | 0 each | |",
