@@ -59,10 +59,16 @@ From the present build to the next one:
 1. The factory starts no further update on the present build: it holds back each `request` it
    would send.
 2. Each open update ends under the present build, by its answers or by its request's deadline.
-   For each request the factory sent, read its record and wait for `state` `closed`, or for
-   `request` to end with its result, as the README has it:
+   For each request the factory sent, wait for `request` to end with its result, which it reads
+   once the update's workflow has closed. A record whose `state` reads `closed` shows no such
+   end: the state reads so once the result is fixed, while the reply can still stand under
+   `open`, and the workflow's last task follows the reply. The record shows the update's
+   progress, as the README has it:
 
        factory-runtime record --request dashboard-update-1 --out record.json
+
+   Where a `request` ended ahead of its result, the factory reads at its engine, by its own
+   means, that the update's workflow has closed.
 
 3. Each worker of the present build is stopped by SIGTERM, with the wait the README states
    ahead of a kill, and ends at status 0 behind the scripts it runs.
