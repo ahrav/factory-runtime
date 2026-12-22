@@ -12,30 +12,39 @@
 //! `bo` as successor, a duty's deadline at 300 seconds and the request's at 900; the limits hold
 //! `held_at_most` 2 and `spare_seconds` 60, and a task of the allocation runs every 15 seconds.
 //!
-//! At every record reached: each duty's own record names one holder and the read-out counts it
-//! once; no target holds two writes of one change; every timer the allocation names is due behind
-//! the task's time, and none for a span behind an ask. At each retirement each duty's own record,
+//! At every record reached: each duty's own record names one holder, and the read-out's counts
+//! equal a tally of the duties' own records, each duty once under the scope, the holder and the
+//! word of the latest summary its record told that the allocation read; no target holds two
+//! writes of one change; every timer the allocation names is due behind
+//! the task's time, and none for a span behind an ask. A move taken shows in the duty's own
+//! record under the cause `transfer`, at the version above the one the move expected, and a move
+//! refused leaves the duty's own record as it stood. At each retirement each duty's own record,
 //! read behind the deadlines of the task's time, names the lead neither as holder nor as either
 //! end of a move whose install has not returned (P7), and a retirement by spare comes at a task
 //! where the walk's own reading of D5, over the summaries the allocation read, has held for a
 //! whole span since its run began (P8). At each ask every serving lead of the key is full (P2) and
 //! the key's leads stay inside `leads_at_most` (P3). No retirement follows an ask, nor an ask a
 //! retirement, inside a stretch of a key with no outside event (P9); the scenarios hold it and do
-//! not reach a world that breaks it, which the record's cases of point 27 hold.
+//! not reach a world that breaks it, which the record's cases of point 27 hold. No duty misses
+//! its own deadline that the limits allowed to be met: each duty's own record counts an answer by
+//! the moment 300 seconds behind its acceptance, but the duties a scenario's script holds past it
+//! and, at 10 times the demand, duties among the ten that waited.
 //!
 //! The walk fails where it counts no ask, no retirement by spare, none by a lowered bound, no
 //! refused move, no unknown move, no quiet evaluation, no move over an application that an answer
 //! of the move's task opened, or no move behind a spent handoff. Rejects a retirement ahead of a
 //! transfer, a retirement on a spare moment, an ask while a lead has room, an ask past the bound,
-//! and a scenario that ends otherwise than the ticket states.
+//! a move taken under another cause than `transfer`, a refused move that changed its duty, a
+//! count of the read-out that the duties' own records do not hold, a duty's own deadline missed
+//! where the limits allowed it, and a scenario that ends otherwise than the ticket states.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use factory_runtime::allocation::record::{self as allocation, Ended, Event, Open, Record};
-use factory_runtime::update::record::{self as duty, Acted, Read, Reading, Summary};
-use factory_runtime::update::{Request, RequestFile};
+use factory_runtime::update::record::{self as duty, Acted, Read, Reading, Summary, WorkState};
+use factory_runtime::update::{parse_rfc3339, Request, RequestFile};
 use serde_json::Value;
 
 /// The working values of the ticket: a task every 15 seconds, `spare_seconds` 60, `held_at_most`
@@ -146,6 +155,9 @@ struct Walk {
     duties: BTreeMap<String, Duty>,
     /// The events for the allocation, each with the moment of the task that reads it.
     inbox: Vec<(u64, Event)>,
+    /// Each open duty's latest summary among the tells the allocation's tasks have read, as the
+    /// duty's own record told it.
+    read: BTreeMap<String, Summary>,
     /// The moves started whose end the allocation has not read, by request and version.
     flight: BTreeSet<(String, u64)>,
     /// The moves taken whose install has not returned: the duty, the source, the target and the
@@ -235,6 +247,7 @@ impl Walk {
             alloc: Record::default(),
             duties: BTreeMap::new(),
             inbox: vec![(0, change)],
+            read: BTreeMap::new(),
             flight: BTreeSet::new(),
             transit: Vec::new(),
             attempts: BTreeMap::new(),
@@ -498,11 +511,22 @@ impl Walk {
                         _ => (t + TICK, t),
                     };
                     self.sent += 1;
+                    // The duty's own record ahead of the transfer, behind the deadlines of `t`.
+                    let stood = duty::task(record.clone(), vec![], at(t));
+                    let stood = (stood.version(), stood.holder().map(str::to_owned));
                     self.step(&m.request, vec![transfer], t, first);
                     let record = &self.duties[&m.request].record;
+                    let read: Value = serde_json::from_str(&record.read_out()).expect("JSON");
                     let taken =
                         record.version() == m.expect + 1 && record.holder() == Some(&m.to[..]);
                     if taken {
+                        // The duty's own record took the move's version under the cause `transfer`.
+                        let took = |v: &&Value| v["version"].as_u64() == Some(m.expect + 1);
+                        let cause = list(&read, "versions")
+                            .find(took)
+                            .map(|v| text(&v["cause"]));
+                        let cause = cause.as_deref();
+                        assert_eq!(cause, Some("transfer"), "{}: the move's cause", m.request);
                         self.counts.resent += u64::from(again);
                         self.counts.moved.insert(m.request.clone());
                         self.left.insert(m.from.clone());
@@ -516,8 +540,6 @@ impl Walk {
                         if applying {
                             // The answer of the move's task opened the application, which the
                             // transfer ends unknown; the target's assignment follows the install.
-                            let read: Value =
-                                serde_json::from_str(&record.read_out()).expect("JSON");
                             let apply = read["actions"].as_array().into_iter().flatten();
                             let unknown = apply
                                 .filter(|a| a["kind"] == "apply")
@@ -533,10 +555,13 @@ impl Walk {
                         }
                         self.counts.behind_handoff += u64::from(spent);
                     } else {
+                        // A refused transfer leaves the duty's own record as it stood.
+                        let stands = (record.version(), record.holder().map(str::to_owned));
+                        let id = &m.request;
+                        assert_eq!(stands, stood, "{id}: a refused transfer changed the duty");
                         let raised = |v: &Value| {
                             v["cause"] == "deadline" && v["version"].as_u64() > Some(m.expect)
                         };
-                        let read: Value = serde_json::from_str(&record.read_out()).expect("JSON");
                         if read["versions"]
                             .as_array()
                             .into_iter()
@@ -570,6 +595,24 @@ impl Walk {
                 self.flight.remove(&(request.clone(), *expect));
             }
         }
+        // Each open duty's latest summary among the tells read, by its version and then its
+        // number: a task's open tells, then its closes; none at or behind its `closes_by`.
+        let tells = events.iter().filter_map(|event| match event {
+            Event::Tell(summary) => Some(summary),
+            _ => None,
+        });
+        let (open, closed): (Vec<_>, Vec<_>) = tells.partition(|s| s.work_state.is_some());
+        for s in open {
+            let order = |s: &Summary| (s.authority_version, s.number);
+            let held = self.read.get(&s.request);
+            if held.is_none_or(|held| order(held) < order(s)) {
+                self.read.insert(s.request.clone(), s.clone());
+            }
+        }
+        for s in closed {
+            self.read.remove(&s.request);
+        }
+        self.read.retain(|_, s| s.closes_by > at(t));
         // The record as the task's events leave it, ahead of the rule: the inputs of D5. A task's
         // outside events end each key's stretch of P9: an acceptance, an answer or a deadline
         // that leaves a duty that could move unable to, a close, and a change.
@@ -629,27 +672,39 @@ impl Walk {
                 );
             }
         }
-        // Each duty's own record names one holder, and the read-out counts each duty once.
+        // Each duty's own record names one holder, and the read-out counts each duty once: its
+        // counts equal a tally of the duties' own records, each under the scope, the holder and
+        // the word of the latest summary its record told that the allocation read.
         for (id, d) in &self.duties {
             if d.record.result().is_none() {
                 assert!(d.record.holder().is_some(), "{id}: no holder at {t}");
             }
         }
-        let counted: u64 = list(&after, "actual")
-            .flat_map(|key| key["holders"].as_array().into_iter().flatten())
-            .map(|h| {
-                ["active", "queued", "idle", "blocked"]
-                    .iter()
-                    .map(|w| h[w].as_u64().expect("a count"))
-                    .sum::<u64>()
+        type Tally = BTreeMap<(String, Option<String>), [u64; 4]>;
+        let mut tally = Tally::new();
+        for s in self.read.values() {
+            let word = match s.work_state {
+                Some(WorkState::Active) => 0,
+                Some(WorkState::Queued) => 1,
+                Some(WorkState::Idle) => 2,
+                Some(WorkState::Blocked) => 3,
+                None => continue,
+            };
+            tally
+                .entry((s.scope.clone(), s.holder.clone()))
+                .or_default()[word] += 1;
+        }
+        let counted: Tally = list(&after, "actual")
+            .flat_map(|key| list(key, "holders").map(move |h| (key, h)))
+            .map(|(key, h)| {
+                let words = ["active", "queued", "idle", "blocked"];
+                let counts = words.map(|w| h[w].as_u64().expect("a count"));
+                let holder = h["holder"].as_str().map(str::to_owned);
+                ((text(&key["scope"]), holder), counts)
             })
-            .sum();
-        assert_eq!(
-            counted,
-            self.alloc.duties().count() as u64,
-            "{}: a duty counted twice",
-            self.script.name
-        );
+            .collect();
+        let name = self.script.name;
+        assert_eq!(counted, tally, "{name}: the read-out's counts at {t}");
 
         let bound = match self.script.lower {
             Some((when, bound)) if t >= when => Some(bound),
@@ -660,6 +715,21 @@ impl Walk {
             let spare = spare(&before, &summaries, &key);
             let stood = self.spare.get(&key).copied();
             let mine = |l: &&Value| l["scope"] == key.as_str();
+            // Where the walk's own reading of D5 has held for a whole span, the last asked lead of
+            // the key leaves: it serves on behind no span that lasted.
+            if spare && stood.is_some_and(|m| t >= m + SPAN) {
+                let standing = list(&before, "leads").filter(|l| l["state"] != "retired");
+                let last = standing
+                    .filter(mine)
+                    .filter_map(|l| l["number"].as_u64())
+                    .max();
+                let behind = list(&after, "leads").find(|l| l["number"].as_u64() == last);
+                let state = behind.map(|l| text(&l["state"])).unwrap_or_default();
+                assert!(
+                    state == "leaving" || state == "retired",
+                    "{name}: lead {last:?} reads {state} behind a span of spare at {t}"
+                );
+            }
             // At each ask every serving lead of the key is full, and the leads stay in the bound.
             if asked
                 .iter()
@@ -934,13 +1004,32 @@ fn ids(range: std::ops::Range<usize>) -> Vec<String> {
     range.map(|n| id(0, n)).collect()
 }
 
+/// The duties that missed their own deadline, of those whose deadline the walk reached by
+/// `until`: each duty's own record, read for an answer that counted at or ahead of the moment
+/// `DUTY_DEADLINE` seconds behind its acceptance.
+fn late(duties: &BTreeMap<String, Duty>, until: u64) -> Vec<String> {
+    let missed = |d: &Duty| {
+        let due = seconds(d.record.accepted_at()) + DUTY_DEADLINE;
+        let read: Value = serde_json::from_str(&d.record.read_out()).expect("JSON");
+        let in_time = |a: &Value| {
+            let answered = a["at"].as_str().and_then(parse_rfc3339);
+            a["verdict"] == "counted" && answered.is_some_and(|moment| moment <= at(due))
+        };
+        due <= until && !list(&read, "answers").any(in_time)
+    };
+    let late = duties.iter().filter(|(_, d)| missed(d));
+    late.map(|(id, _)| id.clone()).collect()
+}
+
 /// The five scenarios, with `held_at_most` 2, as scopes, duties and `leads_at_most`, each as the
 /// ticket states its end. One campaign (1, 2, 3) and 20 more (21, 2 each, 3 each): no ask and no
 /// move over twice the spare span. 5 times the demand (1, 10, 5): 4 leads asked for, 8 duties
 /// moved, one move's first attempt unknown and the move sent again, one move over an application
-/// that an answer of its task opened, and every duty completed. 10 times the demand (1, 20, 5): 4
+/// that an answer of its task opened, and every duty completed, each inside its own deadline. 10
+/// times the demand (1, 20, 5): 4
 /// asked and no fifth, `waiting` 10 at the first evaluation at which the four serve, the ten
-/// accepted last waiting, one move refused behind its duty's handoff, and every duty completed.
+/// accepted last waiting, one move refused behind its duty's handoff, every duty completed, and
+/// no own deadline missed among the ten accepted first.
 /// Back to one (1, 10 then 2, 5): the fourth lead answers late and works slowly, so behind the
 /// span its duty that may move moves and only then is it retired; four spans, each ahead of a
 /// retirement by spare, until `ada` alone stands; a new duty inside a span that leaves spare whole
@@ -995,6 +1084,11 @@ fn the_five_scenarios_end_as_the_ticket_states() {
 
     let (counts, alloc, duties) = Walk::new(five).run();
     ended("5 times", &alloc, &duties);
+    assert_eq!(
+        late(&duties, DEADLINE),
+        [""; 0],
+        "5 times: a deadline missed"
+    );
     assert_eq!(counts.asked, 4);
     assert_eq!(counts.moved, ids(2..10).into_iter().collect());
     assert_eq!((counts.unknown, counts.resent, counts.refused), (1, 1, 0));
@@ -1004,6 +1098,13 @@ fn the_five_scenarios_end_as_the_ticket_states() {
 
     let (counts, alloc, duties) = Walk::new(ten).run();
     ended("10 times", &alloc, &duties);
+    // The ten accepted first found room at the first evaluation, so the limits allowed their
+    // deadlines; of the ten that waited, the one whose move the driver held to its deadline
+    // missed it.
+    let missed = late(&duties, DEADLINE);
+    let waited = ids(10..20);
+    assert!(missed.iter().all(|id| waited.contains(id)), "{missed:?}");
+    assert!(missed.contains(&id(0, 19)), "{missed:?}");
     assert_eq!(counts.asked, 4);
     // `ada` works the first and keeps the second within its bound; the ten accepted last wait.
     let free = [vec![id(0, 1)], ids(10..20)].concat();
@@ -1014,6 +1115,11 @@ fn the_five_scenarios_end_as_the_ticket_states() {
 
     let (counts, alloc, duties) = Walk::new(back).run();
     ended("back to one", &alloc, &duties);
+    assert_eq!(
+        late(&duties, 2 * DEADLINE),
+        [""; 0],
+        "back to one: a deadline missed"
+    );
     assert_eq!((counts.by_spare, counts.by_bound), (4, 0));
     assert!(counts.behind_move > 0, "{counts:?}");
     assert_eq!((counts.whole, counts.broke), (2, 1), "{counts:?}");
@@ -1022,6 +1128,9 @@ fn the_five_scenarios_end_as_the_ticket_states() {
 
     let (counts, alloc, duties) = Walk::new(lowered).run();
     ended("back to one, lowered", &alloc, &duties);
+    // `bo`, the first asked lead, takes the third and fourth duties and works the third for 225
+    // seconds, so the fourth alone passes its own deadline with no answer.
+    assert_eq!(late(&duties, DEADLINE), [id(0, 3)]);
     assert_eq!((counts.by_spare, counts.by_bound), (0, 4));
     assert_eq!(counts.behind_handoff, 1);
     all.push(counts);
