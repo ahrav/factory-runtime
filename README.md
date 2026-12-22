@@ -903,8 +903,9 @@ open updates, with what answers each:
 1. Which updates are open, and since when: each line, by its `accepted_at`.
 2. What each waits on: `pending` names the runtime's own work, or a `task` that no worker has
    taken. An empty `pending` means that the update waits for an answer or a timer, and `record`
-   says which; a timer that fired with no worker shows as a `task` that no worker has taken. The
-   engine names no task of an update that an operator paused in the engine.
+   says which; a timer that fired with no worker shows as a `task` that no worker has taken. An
+   update or an activity that was paused through the engine's own tools is listed as any other, and
+   no line says that it is paused.
 3. Whose move it is, and under which version: `record`.
 4. Since when it waits so: the item's `at`.
 5. What takes effect next: `record`.
@@ -912,8 +913,9 @@ open updates, with what answers each:
    a `resolve` or a `reply` with an `attempt` above 1 and `last_failed` true. An install, an
    application or a verification that failed before shows in `record` alone.
 7. Whether a worker polls: `polled_at`. One poll stands for up to a minute, so `null` or a moment
-   older than that tells that no worker waits for a task; a recent one does not tell that one
-   polls now.
+   older than that suggests that no worker waits for a task: the engine reports the polls of one
+   part of its queue, so a worker that polls another part leaves that moment as it stood. A recent
+   one does not tell that one polls now.
 
 The read is a scan and no snapshot: an update that starts or ends meanwhile may be missed, and so
 may one that started a moment ahead of the read, since the engine's list trails its record of a
