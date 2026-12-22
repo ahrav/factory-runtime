@@ -14,7 +14,10 @@
 //! are case 5's, ahead of its worker's start, the second that case 9's applier takes, in which
 //! the signal reaches its worker, the two seconds that each load case gives its read-out's query
 //! to reach the server ahead of its worker's start, and the seconds for which the cases of
-//! refused writes close a directory.
+//! refused writes close a directory or let the worker open no file.
+//! The outage's case of
+//! `stack/outage.rs` is the one that runs alone, in a step of its own behind the others, since it
+//! stops for 18 seconds the cluster they share and a case beside it would fail by that outage.
 
 mod common;
 mod support;
@@ -23,10 +26,14 @@ mod support;
 mod address;
 #[path = "stack/driver.rs"]
 mod driver;
+#[path = "stack/effect.rs"]
+mod effect;
 #[path = "stack/held_path.rs"]
 mod held_path;
 #[path = "stack/load.rs"]
 mod load;
+#[path = "stack/outage.rs"]
+mod outage;
 #[path = "stack/power.rs"]
 mod power;
 #[path = "stack/record.rs"]
@@ -44,7 +51,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
 use common::{example, tree, TempDir};
-use factory_runtime::update::{Outcome, Request, RequestFile, Stage, UpdateResult};
+use factory_runtime::update::{Effect, Outcome, Request, RequestFile, Stage, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
 use rustix::process::{
     kill_process, kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions,
@@ -406,21 +413,6 @@ fn line(id: &str) -> String {
     format!("- {CHANGE} (request {id})")
 }
 
-/// The update's history as the server holds it.
-async fn history(case: &Case, id: &str) -> Vec<HistoryEvent> {
-    case.client
-        .get_workflow_handle::<DashboardUpdate>(id)
-        .fetch_history(WorkflowFetchHistoryOptions::default())
-        .into_events()
-        .await
-        .expect("read the workflow's history")
-}
-
-fn count(events: &[HistoryEvent], kind: EventType) -> usize {
-    let of_kind = |event: &&HistoryEvent| event.event_type() == kind;
-    events.iter().filter(of_kind).count()
-}
-
 fn schedules(event: &HistoryEvent, activity: &str) -> bool {
     matches!(
         &event.attributes,
@@ -621,9 +613,15 @@ echo started >> applications.log
 exit 1
 ";
 
+/// An applier that fails: each failed application is followed by a read of the target, which
+/// finds the change absent and alone lets a further application start, and the update fails at
+/// `application` with `effect` `absent` and the evidence of that read. The record's entries are
+/// pairs, each a failed application with a read that found the change absent directly behind
+/// it, and `request` prints the failed stage with the effect. Rejects a retry with no read, a
+/// failed result that says nothing of the target, and a `request` that prints no effect.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
-async fn a_failed_application_fails_the_update_with_one_application_started() {
+async fn a_failed_application_fails_the_update_with_the_change_read_absent() {
     let id = "failed-application";
     let case = Case::new(Some(&request(id, 20, 120)), Some(FAILING_APPLIER)).await;
     let (_, deadline) = case.deadlines();
@@ -636,18 +634,34 @@ async fn a_failed_application_fails_the_update_with_one_application_started() {
     let status = request.wait(until).await;
 
     assert!(!status.success(), "request ended with {status}");
+    let said = fs::read_to_string(case.path("request.log")).expect("read what request printed");
+    let line = format!("request {id}: failed at application, effect absent; result ");
+    assert!(said.starts_with(&line), "{said}");
     assert_eq!(case.dashboard(), DASHBOARD);
     let started_runs =
         fs::read_to_string(case.path("applications.log")).expect("read the applier's runs");
-    assert_eq!(
-        started_runs, "started\n",
-        "the applier started more than once"
-    );
-    assert!(!case.path("runs/failed-application/verify").exists());
+    let closed = record::read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let entries = closed["actions"].as_array().expect("the actions");
+    let applications = entries.iter().filter(|a| a["kind"] == "apply").count();
+    assert_eq!(started_runs, "started\n".repeat(applications), "{closed}");
+    assert!(!entries.is_empty() && entries.len() % 2 == 0, "{closed}");
+    for pair in entries.chunks(2) {
+        let read = [
+            &pair[0]["kind"],
+            &pair[0]["outcome"],
+            &pair[1]["kind"],
+            &pair[1]["found"],
+        ];
+        assert_eq!(read, ["apply", "failed", "verify", "absent"], "{closed}");
+    }
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Failed(Stage::Application));
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
-    assert_eq!(result.evidence, None);
+    assert_eq!(result.effect, Some(Effect::Absent));
+    let evidence = result.evidence.expect("the read's evidence");
+    assert!(evidence.starts_with(case.path("runs/failed-application/verify")));
+    let read = fs::read_to_string(&evidence).expect("read the read's evidence");
+    assert!(read.contains("- found: absent\n"), "{read}");
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
 }
 
@@ -657,9 +671,10 @@ exit 3
 ";
 
 /// What a failing applier prints stays in its attempt's directory (issue #81): the marker stands
-/// in the attempt's `output.log`, the applier's failure in the update's history is the exit
-/// status with that log's path, written out by hand here, and no event of the history holds the
-/// marker. The history is read as its events' debug text, which shows each string of an event
+/// in each attempt's `output.log`, each of the applier's three failures in the update's history
+/// is the exit status with that attempt's log's path, and each read behind it the verifier's
+/// status with its own log's path, written out by hand here, and no event of the history holds
+/// the marker. The history is read as its events' debug text, which shows each string of an event
 /// whole and a payload's bytes in base64. Rejects an activity whose message carries the last
 /// lines of its command's output.
 #[tokio::test]
@@ -676,9 +691,15 @@ async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
     assert!(case.answer(id, "ada", until).await.success());
     assert!(!request.wait(until).await.success());
 
-    let log = case.path("runs/talking-applier/apply/attempt-1/output.log");
-    let printed = fs::read_to_string(&log).expect("read the attempt's log");
-    assert_eq!(printed, "a-marker-of-the-appliers-output\n");
+    let runs = case.path("runs/talking-applier");
+    let logs = [1, 2, 3].map(|n| {
+        let log = |stage| runs.join(format!("{stage}/attempt-{n}/output.log"));
+        (log("apply"), log("verify"))
+    });
+    for (log, _) in &logs {
+        let printed = fs::read_to_string(log).expect("read the attempt's log");
+        assert_eq!(printed, "a-marker-of-the-appliers-output\n");
+    }
     let events = case
         .client
         .get_workflow_handle::<DashboardUpdate>(id)
@@ -694,8 +715,17 @@ async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
     };
     let failures: Vec<String> = events.iter().filter_map(failed).collect();
     let end = "the process ended with exit status: 3 and wrote no evidence";
-    let expected = format!("{end}; its output stands in {}", log.display());
-    assert_eq!(failures, [expected]);
+    let read = "the process ended with exit status: 1";
+    let expected: Vec<String> = logs
+        .iter()
+        .flat_map(|(applied, verified)| {
+            [
+                format!("{end}; its output stands in {}", applied.display()),
+                format!("{read}; its output stands in {}", verified.display()),
+            ]
+        })
+        .collect();
+    assert_eq!(failures, expected);
     let history = format!("{events:?}");
     assert!(
         !history.contains("a-marker"),
@@ -1009,7 +1039,7 @@ async fn refused_ahead_of_every_activity(valid: &str, id: &str, text: &str, fiel
 const TEXT_BOUND: usize = 196_608;
 
 /// A request whose text is one byte above the reader's bound, under an id of its own and beside
-/// a worker of its namespace: `request` ends at status 1 with the reader's refusal alone, which
+/// a worker of its namespace: `request` ends at status 3 with the reader's refusal alone, which
 /// names the field `text`, the text's size and the bound; the server holds no execution of the
 /// id, in its own words for that, which are not its words for a namespace it does not hold;
 /// and no instruction, no run and no result stands, with the target as it stood. Rejects a
@@ -1032,7 +1062,7 @@ async fn a_request_one_byte_above_the_texts_bound_is_refused_ahead_of_any_start(
     let (mut request, started, _) = case.request();
     let status = request.wait(started + deadline).await;
 
-    assert_eq!(status.code(), Some(1), "request ended with {status}");
+    assert_eq!(status.code(), Some(3), "request ended with {status}");
     let log = fs::read_to_string(case.path("request.log")).expect("read the request's log");
     let refusal = format!(
         "factory-runtime: {}: field `text`: expected at most {TEXT_BOUND} bytes, found {}\n",

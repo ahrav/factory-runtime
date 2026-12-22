@@ -40,6 +40,30 @@ pub enum Outcome {
     Failed(Stage),
 }
 
+/// What a result that failed at the application or the verification states of the target (the
+/// parent's D6): the change `applied` or `absent`, by the read whose evidence the result names, or
+/// `unread`, with no evidence, where no read stated either. A result that reads `unread` says
+/// nothing of the target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Applied,
+    Absent,
+    Unread,
+}
+
+impl Effect {
+    const ALL: [Effect; 3] = [Effect::Applied, Effect::Absent, Effect::Unread];
+
+    /// The effect's name as a result file holds it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Effect::Applied => "applied",
+            Effect::Absent => "absent",
+            Effect::Unread => "unread",
+        }
+    }
+}
+
 /// The reply to one request. The file's `live_adoption` is no field of this type: every result
 /// file reads `pending`, so no file grants a use of the runtime. The outcome binds the other
 /// fields as [`UpdateResult::read`] states; [`UpdateResult::write`] refuses what `read` would
@@ -49,12 +73,15 @@ pub struct UpdateResult {
     /// The request's id.
     pub id: String,
     pub outcome: Outcome,
-    /// The name whose answer was accepted; `None` where nobody answered, which is where the
+    /// The name whose answer counted last; `None` where none counted, which is where the
     /// assignment failed.
     pub answered_by: Option<String>,
-    /// The absolute path of the verifier's evidence; `None` where no verification ran, and
-    /// possibly where the verification failed. The file holds the path as text, so
-    /// [`UpdateResult::write`] refuses a path that is not UTF-8.
+    /// What a result that failed at the application or the verification states of the target;
+    /// `None` for a completed result and a failed assignment.
+    pub effect: Option<Effect>,
+    /// The absolute path of the evidence of the verifier's read that completed the update or that
+    /// stated the effect; `None` at a failed assignment and where the effect is `unread`. The
+    /// file holds the path as text, so [`UpdateResult::write`] refuses a path that is not UTF-8.
     pub evidence: Option<PathBuf>,
 }
 
@@ -68,6 +95,8 @@ struct Repr<'a> {
     failed_stage: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     answered_by: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effect: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     evidence: Option<&'a str>,
     live_adoption: &'static str,
@@ -100,9 +129,11 @@ impl UpdateResult {
     /// Reads the result file at `path` by the request's rules, a repeated field and a string
     /// with a NUL in it refused among them. It also refuses a `failed` outcome
     /// with no `failed_stage` and a `completed` one with one; a `completed` one with no evidence;
-    /// an answer where the assignment failed and none where it passed; evidence where the update
-    /// failed ahead of its verification; and an evidence path that is not absolute. A path that
-    /// ends with `/` or `/.`, or whose file name has the writer's staging prefix, gets
+    /// an answer where the assignment failed and none where it passed; an effect where the
+    /// outcome is `completed` or the assignment failed, and none where the application or the
+    /// verification failed; evidence where the assignment failed or the effect is `unread`, and
+    /// none where it is `applied` or `absent`; and an evidence path that is not absolute. A path
+    /// that ends with `/` or `/.`, or whose file name has the writer's staging prefix, gets
     /// [`FormatError::Io`]: a staging file is no result.
     ///
     /// The reader opens `path` as the caller names it and reads it whole, with no bound on its
@@ -143,6 +174,13 @@ impl UpdateResult {
             }
         };
         let answered_by = fields.optional_string("answered_by")?;
+        let effect = match fields.optional_string("effect")? {
+            None => None,
+            Some(effect) => match Effect::ALL.into_iter().find(|e| e.name() == effect) {
+                Some(effect) => Some(effect),
+                None => return Err(refuse("effect", format!("unknown effect {effect:?}"))),
+            },
+        };
         let evidence = fields.optional_string("evidence")?.map(PathBuf::from);
         let assignment_failed = outcome == Outcome::Failed(Stage::Assignment);
         if assignment_failed && answered_by.is_some() {
@@ -151,18 +189,35 @@ impl UpdateResult {
         if !assignment_failed && answered_by.is_none() {
             return Err(refuse("answered_by", "missing where the assignment passed"));
         }
+        match (outcome, effect) {
+            (Outcome::Completed, Some(_)) => {
+                return Err(refuse("effect", "present where the outcome is completed"))
+            }
+            (Outcome::Failed(Stage::Assignment), Some(_)) => {
+                return Err(refuse("effect", "present where the assignment failed"))
+            }
+            (Outcome::Failed(Stage::Application | Stage::Verification), None) => {
+                return Err(refuse("effect", "missing where an application started"))
+            }
+            _ => {}
+        }
         if evidence.as_deref().is_some_and(|path| !path.is_absolute()) {
             return Err(refuse("evidence", "expected an absolute path"));
         }
         if outcome == Outcome::Completed && evidence.is_none() {
             return Err(refuse("evidence", "missing where the outcome is completed"));
         }
-        if matches!(
-            outcome,
-            Outcome::Failed(Stage::Assignment | Stage::Application)
-        ) && evidence.is_some()
-        {
-            return Err(refuse("evidence", "present where no verification ran"));
+        if assignment_failed && evidence.is_some() {
+            return Err(refuse("evidence", "present where no application started"));
+        }
+        match (effect, &evidence) {
+            (Some(Effect::Unread), Some(_)) => {
+                return Err(refuse("evidence", "present where the effect is unread"))
+            }
+            (Some(Effect::Applied | Effect::Absent), None) => {
+                return Err(refuse("evidence", "missing where a read stated the effect"))
+            }
+            _ => {}
         }
         match fields.string("live_adoption")?.as_str() {
             "pending" => {}
@@ -178,6 +233,7 @@ impl UpdateResult {
             id,
             outcome,
             answered_by,
+            effect,
             evidence,
         })
     }
@@ -276,22 +332,28 @@ impl UpdateResult {
             outcome,
             failed_stage,
             answered_by: self.answered_by.as_deref(),
+            effect: self.effect.map(Effect::name),
             evidence,
             live_adoption: "pending",
         })
     }
 
     /// The result of the request `id` that ended as `ended`, with `answered_by` the name whose
-    /// answer counted, which a failed assignment leaves out.
+    /// answer counted last, which a failed assignment leaves out.
     pub fn of(id: &str, answered_by: Option<String>, ended: Ended) -> UpdateResult {
-        let (outcome, evidence) = match ended {
-            Ok(evidence) => (Outcome::Completed, Some(evidence)),
-            Err((stage, evidence)) => (Outcome::Failed(stage), evidence),
+        let (outcome, effect, evidence) = match ended {
+            Ok(evidence) => (Outcome::Completed, None, Some(evidence)),
+            Err((stage, None)) => (Outcome::Failed(stage), None, None),
+            Err((stage, Some(stated))) => {
+                let (effect, evidence) = stated.split();
+                (Outcome::Failed(stage), Some(effect), evidence)
+            }
         };
         UpdateResult {
             id: id.to_owned(),
             outcome,
             answered_by: answered_by.filter(|_| outcome != Outcome::Failed(Stage::Assignment)),
+            effect,
             evidence,
         }
     }
@@ -468,6 +530,7 @@ mod tests {
             id: "update-7".into(),
             outcome: Outcome::Completed,
             answered_by: Some("tomas".into()),
+            effect: None,
             evidence: Some("/results/update-7/verify/evidence.md".into()),
         }
     }

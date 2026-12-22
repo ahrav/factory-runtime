@@ -193,6 +193,20 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
             .collect();
         assert_eq!(listed, items);
     }
+    let verify = verifier_instruction(&request);
+    for item in [
+        "`- revision: `",
+        "`- found: present`",
+        "`- found: absent`",
+        "passes with `present`",
+        "fails with `absent`",
+        "a complete read of the target finds no line",
+        "for every other reading state no finding",
+        "no later line takes its place",
+        "behind `> `",
+    ] {
+        assert!(verify.contains(item), "{item} is not stated: {verify}");
+    }
 }
 
 #[test]
@@ -675,6 +689,42 @@ fn a_line_another_writer_appends_during_an_application_stands() {
         .expect("the first application passes");
     assert_eq!(dashboard(&dir), format!("{DASHBOARD}{other}{LINE}\n"));
     verify(&dir, &request).expect("the verifier passes");
+}
+
+/// Appliers of many requests at once on one dashboard each add their line: none fails and every
+/// line stands. Rejects an applier that takes no lock, whose rename drops a line that another
+/// applier wrote between its read of the dashboard and its rename: with the example's applier
+/// and its `flock` taken out, the case failed in each of 10 runs.
+#[test]
+fn appliers_at_once_on_one_dashboard_each_add_their_line() {
+    let (dir, _) = shipped_request();
+    let text = fs::read_to_string(example("request.json")).expect("read the shipped request");
+    let appliers: Vec<_> = (0..32)
+        .map(|n| {
+            let id = format!("at-once-{n}");
+            let file = dir.path().join(format!("{id}.json"));
+            fs::write(&file, text.replace("dashboard-update-1", &id)).expect("write a request");
+            let request = Request::read(&file).expect("the request reads");
+            let stage = dir.path().join(format!("apply-{n}"));
+            std::thread::spawn(move || {
+                run(
+                    &script(&example("apply.sh")),
+                    &applier_instruction(&request, 1),
+                    &stage,
+                )
+            })
+        })
+        .collect();
+    for (n, applier) in appliers.into_iter().enumerate() {
+        applier
+            .join()
+            .expect("the applier returns")
+            .expect("the applier passes");
+        let line =
+            format!("- Show the count of builds that passed this week (request at-once-{n})\n");
+        assert_eq!(dashboard(&dir).matches(&line).count(), 1, "{n}");
+    }
+    assert!(dashboard(&dir).starts_with(DASHBOARD));
 }
 
 #[test]
@@ -1470,12 +1520,11 @@ fn verify_fails_over_a_dashboard_that_is_a_symbolic_link() {
     assert!(evidence.contains("is a symbolic link"), "{evidence}");
 }
 
-/// A dashboard that stands and cannot be read: the verifier writes its evidence and ends at
-/// status 1, a judged no, which the runtime counts, where it ended with no evidence, which the
-/// runtime reads as no judgement and runs again to the request's deadline. Passed over where
+/// A dashboard that stands and cannot be read: the verifier writes its evidence, which states no
+/// finding, and ends at status 1; ahead of ticket 71 it ended with no evidence. Passed over where
 /// the mode binds nothing, as for root.
 #[test]
-fn verify_judges_no_over_a_dashboard_it_cannot_read() {
+fn verify_fails_with_evidence_over_a_dashboard_it_cannot_read() {
     let (dir, request) = shipped_request();
     let target = dir.path().join("dashboard/dashboard.md");
     fs::set_permissions(&target, fs::Permissions::from_mode(0o000)).unwrap();
@@ -1993,10 +2042,6 @@ fn a_command_that_outlives_its_limit_is_stopped_with_its_descendants() {
     }
     assert!(!dir.path().join("late").exists(), "the command ran on");
     assert!(!dir.path().join("stage/attempt-1/evidence.md").exists());
-    assert!(
-        !dir.path().join("stage/attempt-1/status").exists(),
-        "a stopped run has a mark"
-    );
 }
 
 /// A stopped run reads as one in the error's text, with its limit.

@@ -5,7 +5,7 @@ mod common;
 
 use common::{example, TempDir};
 use factory_runtime::update::{
-    FormatError, Holders, Holding, Outcome, Request, RequestFile, Stage, UpdateResult,
+    Effect, FormatError, Holders, Holding, Outcome, Request, RequestFile, Stage, UpdateResult,
 };
 use std::fs;
 use std::io::ErrorKind;
@@ -732,7 +732,8 @@ fn the_runtimes_directories_are_compared_as_the_paths_resolve() {
 
 /// The file system reads `sub/..` as nothing while `sub` does not stand, and the runtime's later
 /// writes make `sub`: so a `result` spelled through `sub/..` would name one file at the check and
-/// another at the writes. It is refused by its field. A `..` that follows directories that stand
+/// another at the writes. It is refused by its field, with the system's reason (round 1's C19).
+/// A `..` that follows directories that stand
 /// passes. Only the last `..` decides: with `out` standing and `sub` missing, a path whose first
 /// `..` follows `out` or the request's directory, and whose last follows `sub`, is refused. A
 /// stat that fails for another cause than a missing directory decides nothing: with `out` closed
@@ -761,6 +762,7 @@ fn a_result_through_a_directory_that_does_not_stand_is_refused() {
         &longest,
     ] {
         let refused = spelled(result).check_paths().expect_err(result);
+        assert!(refused.to_string().contains("(os error "), "{refused}");
         assert_refused(refused, "result", result);
     }
     fs::create_dir(dir.path().join("out")).expect("lay out");
@@ -1110,6 +1112,7 @@ fn completed() -> UpdateResult {
         id: "update-7".into(),
         outcome: Outcome::Completed,
         answered_by: Some("tomas".into()),
+        effect: None,
         evidence: Some("/results/update-7/verify/evidence.md".into()),
     }
 }
@@ -1159,6 +1162,7 @@ fn a_different_result_leaves_the_first_in_place() {
             "another outcome",
             UpdateResult {
                 outcome: Outcome::Failed(Stage::Verification),
+                effect: Some(Effect::Absent),
                 ..completed()
             },
         ),
@@ -1421,6 +1425,21 @@ fn a_result_outside_the_rules_is_written_not_at_all() {
     .write(&path)
     .expect_err("refused");
     assert_refused(error, "evidence", "evidence with a NUL");
+    let error = UpdateResult {
+        outcome: Outcome::Failed(Stage::Application),
+        effect: Some(Effect::Unread),
+        ..completed()
+    }
+    .write(&path)
+    .expect_err("refused");
+    assert_refused(error, "evidence", "evidence where the effect is unread");
+    let error = UpdateResult {
+        outcome: Outcome::Failed(Stage::Verification),
+        ..completed()
+    }
+    .write(&path)
+    .expect_err("refused");
+    assert_refused(error, "effect", "no effect where the verification failed");
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -1439,13 +1458,18 @@ fn a_result_outside_the_rules_is_written_not_at_all() {
     );
 }
 
-/// The hand-written result, failed at `stage`, with or without its answer and its evidence.
-fn failed_at(stage: &str, answer: bool, evidence: bool) -> String {
+/// The hand-written result, failed at `stage`, with or without its answer, with the effect
+/// `effect` where given, and with or without its evidence.
+fn failed_at(stage: &str, answer: bool, effect: Option<&str>, evidence: bool) -> String {
     let mut text = edited(
         RESULT,
         r#""outcome": "completed","#,
         &format!("\"outcome\": \"failed\",\n  \"failed_stage\": \"{stage}\","),
     );
+    if let Some(effect) = effect {
+        let stated = format!("  \"effect\": \"{effect}\",\n  \"evidence\": ");
+        text = edited(&text, "  \"evidence\": ", &stated);
+    }
     if !answer {
         text = edited(&text, "  \"answered_by\": \"tomas\",\n", "");
     }
@@ -1459,33 +1483,40 @@ fn failed_at(stage: &str, answer: bool, evidence: bool) -> String {
     text
 }
 
+/// Group 2 of the effect (the parent's D6): each failed result the rules allow reads and
+/// writes back the same: a failed assignment with no answer, no effect and no evidence, and a
+/// failed application or verification with its answer and each effect, `applied` and `absent`
+/// with the evidence of the read that stated it and `unread` with none. Rejects a reader that
+/// drops the effect, and one that pairs an effect with other evidence than D6 states.
 #[test]
 fn each_failed_result_the_rules_allow_reads_and_writes_back_the_same() {
     let evidence = || Some(PathBuf::from("/results/update-7/verify/evidence.md"));
-    let failed = |stage, answered_by: Option<&str>, evidence| UpdateResult {
+    let failed = |stage, answered_by: Option<&str>, effect, evidence| UpdateResult {
         id: "update-7".into(),
         outcome: Outcome::Failed(stage),
         answered_by: answered_by.map(Into::into),
+        effect,
         evidence,
     };
-    let shapes = [
-        (
-            failed_at("assignment", false, false),
-            failed(Stage::Assignment, None, None),
-        ),
-        (
-            failed_at("application", true, false),
-            failed(Stage::Application, Some("tomas"), None),
-        ),
-        (
-            failed_at("verification", true, false),
-            failed(Stage::Verification, Some("tomas"), None),
-        ),
-        (
-            failed_at("verification", true, true),
-            failed(Stage::Verification, Some("tomas"), evidence()),
-        ),
-    ];
+    let mut shapes = vec![(
+        failed_at("assignment", false, None, false),
+        failed(Stage::Assignment, None, None, None),
+    )];
+    for (name, stage) in [
+        ("application", Stage::Application),
+        ("verification", Stage::Verification),
+    ] {
+        for (effect, read) in [
+            (Effect::Applied, evidence()),
+            (Effect::Absent, evidence()),
+            (Effect::Unread, None),
+        ] {
+            shapes.push((
+                failed_at(name, true, Some(effect.name()), read.is_some()),
+                failed(stage, Some("tomas"), Some(effect), read),
+            ));
+        }
+    }
     for (text, expected) in shapes {
         let dir = TempDir::new();
         let read = UpdateResult::read(&dir.write("hand.json", &text)).expect(&text);
@@ -1533,27 +1564,75 @@ fn a_result_outside_the_rules_is_refused_by_the_field_name() {
         ),
         (
             "evidence where the assignment failed",
-            failed_at("assignment", false, true),
+            failed_at("assignment", false, None, true),
             "evidence",
         ),
         (
-            "evidence where the application failed",
-            failed_at("application", true, true),
+            "evidence where the effect is unread",
+            failed_at("application", true, Some("unread"), true),
             "evidence",
+        ),
+        (
+            "no evidence where the change is applied",
+            failed_at("verification", true, Some("applied"), false),
+            "evidence",
+        ),
+        (
+            "no evidence where the change is absent",
+            failed_at("application", true, Some("absent"), false),
+            "evidence",
+        ),
+        (
+            "an effect where the outcome is completed",
+            edited(
+                RESULT,
+                "  \"evidence\": ",
+                "  \"effect\": \"applied\",\n  \"evidence\": ",
+            ),
+            "effect",
+        ),
+        (
+            "an effect where the assignment failed",
+            failed_at("assignment", false, Some("absent"), false),
+            "effect",
+        ),
+        (
+            "no effect where the application failed",
+            failed_at("application", true, None, true),
+            "effect",
+        ),
+        (
+            "no effect where the verification failed",
+            failed_at("verification", true, None, false),
+            "effect",
+        ),
+        (
+            "an unknown effect",
+            failed_at("application", true, Some("maybe"), true),
+            "effect",
+        ),
+        (
+            "an effect of null where the application failed",
+            edited(
+                &failed_at("application", true, Some("absent"), true),
+                r#""effect": "absent""#,
+                r#""effect": null"#,
+            ),
+            "effect",
         ),
         (
             "an answer where the assignment failed",
-            failed_at("assignment", true, false),
+            failed_at("assignment", true, None, false),
             "answered_by",
         ),
         (
             "no answer where the application failed",
-            failed_at("application", false, false),
+            failed_at("application", false, Some("absent"), true),
             "answered_by",
         ),
         (
             "no answer where the verification failed",
-            failed_at("verification", false, true),
+            failed_at("verification", false, Some("absent"), true),
             "answered_by",
         ),
         (
@@ -1643,7 +1722,7 @@ fn a_result_outside_the_rules_is_refused_by_the_field_name() {
         (
             "an answer of null where the assignment failed",
             edited(
-                &failed_at("assignment", false, false),
+                &failed_at("assignment", false, None, false),
                 r#""id": "update-7","#,
                 "\"id\": \"update-7\",\n  \"answered_by\": null,",
             ),
@@ -1652,7 +1731,7 @@ fn a_result_outside_the_rules_is_refused_by_the_field_name() {
         (
             "evidence of null where the verification failed",
             edited(
-                &failed_at("verification", true, false),
+                &failed_at("verification", true, Some("unread"), false),
                 r#""id": "update-7","#,
                 "\"id\": \"update-7\",\n  \"evidence\": null,",
             ),
@@ -1728,8 +1807,10 @@ fn refusal(kind: &str, path: &Path) -> FormatError {
 /// a file under `not-an-object` is refused as no JSON object, with no field named. An accepted
 /// result is, byte for byte, what the writer lays for the value read from it, so the fixtures
 /// hold the indentation, the order of the fields and the line feed at the end that the
-/// contract states. The six accepted results are the bytes of results that runs on the local
-/// stack left, with the names and the directory replaced.
+/// contract states. The accepted results with no `effect` are the bytes of results that runs on
+/// the local stack left, with the names and the directory replaced; the four that failed at
+/// `application` or `verification` state `effect`, each of its values at least once, and were
+/// written by hand as the writer lays them.
 #[test]
 fn each_fixture_of_the_contract_reads_as_its_place_says() {
     let evidence = |attempt: u8| {
@@ -1739,23 +1820,44 @@ fn each_fixture_of_the_contract_reads_as_its_place_says() {
         )))
     };
     let failed = Outcome::Failed;
+    let (applied, absent, unread) = (
+        Some(Effect::Applied),
+        Some(Effect::Absent),
+        Some(Effect::Unread),
+    );
     let results = [
-        ("completed", Outcome::Completed, Some("ada"), evidence(1)),
+        (
+            "completed",
+            Outcome::Completed,
+            Some("ada"),
+            None,
+            evidence(1),
+        ),
         (
             "completed-behind-the-handoff",
             Outcome::Completed,
             Some("lin"),
+            None,
             evidence(1),
         ),
         (
             "failed-at-application",
             failed(Stage::Application),
             Some("ada"),
-            None,
+            absent,
+            evidence(3),
+        ),
+        (
+            "failed-at-application-with-the-change-applied",
+            failed(Stage::Application),
+            Some("ada"),
+            applied,
+            evidence(1),
         ),
         (
             "failed-at-assignment",
             failed(Stage::Assignment),
+            None,
             None,
             None,
         ),
@@ -1763,12 +1865,14 @@ fn each_fixture_of_the_contract_reads_as_its_place_says() {
             "failed-at-verification",
             failed(Stage::Verification),
             Some("ada"),
+            unread,
             None,
         ),
         (
             "failed-at-verification-with-evidence",
             failed(Stage::Verification),
             Some("ada"),
+            absent,
             evidence(3),
         ),
     ];
@@ -1779,13 +1883,14 @@ fn each_fixture_of_the_contract_reads_as_its_place_says() {
         "each accepted result has its value here"
     );
     let dir = TempDir::new();
-    for (case, outcome, answered_by, evidence) in results {
+    for (case, outcome, answered_by, effect, evidence) in results {
         let path = &accepted.join(format!("{case}.json"));
         let read = UpdateResult::read(path).expect(case);
         let value = UpdateResult {
             id: "dashboard-update-1".into(),
             outcome,
             answered_by: answered_by.map(Into::into),
+            effect,
             evidence,
         };
         assert_eq!(read, value, "{case}");

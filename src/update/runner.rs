@@ -16,15 +16,12 @@ use std::time::Duration;
 use rustix::io::Errno;
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 
-use super::instruction::stated_authority;
 use crate::connection::{ADDRESS_VAR, NAMESPACE_VAR};
 
 const ATTEMPT: &str = "attempt-";
 const INSTRUCTION: &str = "instruction.md";
 const EVIDENCE: &str = "evidence.md";
 const OUTPUT: &str = "output.log";
-/// The mark of a run that ended by itself: its exit code, or `signal`, behind the wait.
-pub(crate) const STATUS: &str = "status";
 
 /// How many of the process's last lines of output a failure carries.
 const OUTPUT_LINES: usize = 20;
@@ -39,19 +36,22 @@ const EVIDENCE_BYTES: usize = 64 * 1024;
 pub enum RunError {
     /// The runner returns `Io` if `dir` is empty, or any of these steps fails: making `dir`
     /// absolute, creating `dir`, reading it, creating the attempt directory, writing the
-    /// instruction, creating the output file, starting the limit's timer, or waiting for the
-    /// process. Every step but the last two comes ahead of the start, so no command started.
+    /// instruction, or creating the output file. Each comes ahead of the start, so no command
+    /// started, and the runner removed the attempt's directory where it had made one.
     Io(io::Error),
     /// The command did not start for want of a resource of the system (`EAGAIN`, `ENOMEM`,
     /// `EMFILE`, `ENFILE`, or `EPERM` from the C library's start of a process at its start). The
-    /// runner removed the attempt's output log, so the attempt holds nothing that reads as a
-    /// start.
+    /// runner removed the attempt's output log, its instruction and its directory, so nothing of
+    /// the attempt reads as a start, and a run made again leaves no directory for each refusal.
     Unavailable(io::Error),
     /// The command cannot start: it holds no word, or its start failed for another reason, as
     /// a program that does not stand or may not be run, or for want of a resource where the
     /// runner could not remove the log. Where the attempt's output log stands, it holds one line
     /// with the program and the reason.
     Unstartable(io::Error),
+    /// The command started and the runner lost it: the limit's timer did not start, at which the
+    /// runner killed the command's process group, or the wait for the process failed.
+    Lost(io::Error),
     /// The process ended without a passed run.
     Failed(Failure),
     /// The process ran to the run's `limit`, and the runner killed its process group. The
@@ -103,6 +103,7 @@ impl fmt::Display for RunError {
                 )
             }
             RunError::Unstartable(error) => write!(f, "the process cannot start: {error}"),
+            RunError::Lost(error) => write!(f, "the runner lost the started process: {error}"),
             RunError::Failed(failure) => {
                 write!(f, "{failure}")?;
                 if !failure.output.is_empty() {
@@ -137,13 +138,12 @@ impl std::error::Error for RunError {}
 /// attempt directory and appends two words to the command: the paths of `instruction.md` and
 /// `evidence.md`, both in the attempt directory. Standard output and standard error go to
 /// `output.log` in the attempt directory; it keeps the whole output, and the attempt
-/// directories stay after the run: bounding and removing them are the caller's. The runner
+/// directories stay after the run, but for one whose making or start failed as
+/// [`RunError::Io`] and [`RunError::Unavailable`] say: bounding and removing them are the
+/// caller's. The runner
 /// creates `output.log` last ahead of the start: where the start fails for want of a resource
 /// it removes the log, and for any other cause it writes there the program's name and why, so
-/// a log that stands names an attempt whose command started or cannot start. Behind the wait for
-/// a command that ended by itself, it writes the exit code, or `signal`, to `status` in the
-/// attempt directory, the mark by which a later run tells a judged run; a stopped run has none.
-/// The runner
+/// a log that stands names an attempt whose command started or cannot start. The runner
 /// syncs none of the attempt's files or directories; making the evidence durable is the
 /// caller's as well, ahead of the return of the activity that reports it. The run
 /// passes where the process ends at status 0 and the evidence file holds text. The runner reads
@@ -196,14 +196,20 @@ pub fn run<S: AsRef<OsStr>>(
     let instruction_path = attempt.join(INSTRUCTION);
     let evidence = attempt.join(EVIDENCE);
     let output_path = attempt.join(OUTPUT);
+    // A making refused here leaves no attempt's directory, as a start refused for want of a
+    // resource does below: no command started in it, and a caller may make the run again.
+    let unmade = |error| {
+        unmake(&attempt);
+        RunError::Io(error)
+    };
     File::create_new(&instruction_path)
         .and_then(|mut file| file.write_all(instruction.as_bytes()))
-        .map_err(RunError::Io)?;
+        .map_err(unmade)?;
     let output = OpenOptions::new()
         .append(true)
         .create_new(true)
         .open(&output_path)
-        .map_err(RunError::Io)?;
+        .map_err(unmade)?;
     let spawned = output.try_clone().and_then(|stdout| {
         Command::new(program)
             .args(words)
@@ -219,16 +225,18 @@ pub fn run<S: AsRef<OsStr>>(
     });
     let mut child = match spawned {
         Ok(child) => child,
-        Err(error) => return Err(unstarted(output, &output_path, program.as_ref(), error)),
+        Err(error) => match unstarted(output, &output_path, program.as_ref(), error) {
+            RunError::Unavailable(error) => {
+                unmake(&attempt);
+                return Err(RunError::Unavailable(error));
+            }
+            error => return Err(error),
+        },
     };
-    let (status, stopped) = wait_within(&mut child, limit).map_err(RunError::Io)?;
+    let (status, stopped) = wait_within(&mut child, limit).map_err(RunError::Lost)?;
     if stopped {
         return Err(RunError::Stopped { limit });
     }
-    let code = status
-        .code()
-        .map_or("signal".to_owned(), |code| code.to_string());
-    fs::write(attempt.join(STATUS), format!("{code}\n")).map_err(RunError::Io)?;
     let evidence_written = holds_text(&evidence);
     if status.success() && evidence_written {
         Ok(evidence)
@@ -318,6 +326,15 @@ fn exited_unread(pid: Pid) -> io::Result<()> {
     }
 }
 
+/// Removes the files of `attempt`, whose command did not start, and the directory, by their names
+/// and with no handle, so that a want of handles leaves no more than it found where it can.
+fn unmake(attempt: &Path) {
+    for name in [INSTRUCTION, OUTPUT] {
+        let _ = fs::remove_file(attempt.join(name));
+    }
+    let _ = fs::remove_dir(attempt);
+}
+
 fn create_attempt(dir: &Path) -> io::Result<PathBuf> {
     let mut n = highest_attempt(dir)?;
     loop {
@@ -337,102 +354,30 @@ fn create_attempt(dir: &Path) -> io::Result<PathBuf> {
 fn highest_attempt(dir: &Path) -> io::Result<u64> {
     let mut highest = 0;
     for entry in fs::read_dir(dir)? {
-        highest = highest.max(number(&entry?.file_name()).unwrap_or(0));
+        let name = entry?.file_name();
+        let n = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(ATTEMPT))
+            .and_then(|n| n.parse::<u64>().ok());
+        highest = highest.max(n.unwrap_or(0));
     }
     Ok(highest)
-}
-
-/// The `n` of an entry named `attempt-<n>`.
-fn number(name: &OsStr) -> Option<u64> {
-    name.to_str()?.strip_prefix(ATTEMPT)?.parse().ok()
-}
-
-/// The output log marks an attempted start; [`Attempt::judged`] reads the run's judgement on
-/// demand.
-pub(crate) struct Attempt {
-    pub log: Option<PathBuf>,
-    dir: PathBuf,
-}
-
-impl Attempt {
-    /// `judged` returns the evidence path when `status` holds a positive `i32` exit code and the
-    /// evidence holds text. A run the runner stopped has no `status`.
-    pub(crate) fn judged(&self) -> io::Result<Option<PathBuf>> {
-        let code = match fs::read_to_string(self.dir.join(STATUS)) {
-            Ok(code) => Some(code),
-            Err(error) if error.kind() == ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        };
-        let no = code.and_then(|code| code.trim().parse::<i32>().ok()) > Some(0);
-        let evidence = self.dir.join(EVIDENCE);
-        Ok((no && text(&evidence)?).then_some(evidence))
-    }
-
-    /// The authority version that the attempt's instruction states in its list item
-    /// `- authority: <n>`; none where it states none there, or no instruction stands.
-    pub(crate) fn authority(&self) -> io::Result<Option<u64>> {
-        match fs::read_to_string(self.dir.join(INSTRUCTION)) {
-            Ok(text) => Ok(stated_authority(&text)),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-}
-
-/// The attempts of the runs in `dir`, in the order of their numbers; none where `dir` does not
-/// stand.
-pub(crate) fn attempts(dir: &Path) -> io::Result<Vec<Attempt>> {
-    let entries = match fs::read_dir(dir) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        entries => entries?,
-    };
-    let mut numbered = Vec::new();
-    for entry in entries {
-        let name = entry?.file_name();
-        if let Some(n) = number(&name) {
-            numbered.push((n, dir.join(name)));
-        }
-    }
-    numbered.sort();
-    let mut found = Vec::with_capacity(numbered.len());
-    for (_, attempt) in numbered {
-        let log = attempt.join(OUTPUT);
-        // A log that cannot be looked at is no proof that nothing started.
-        let log = match log.symlink_metadata() {
-            Ok(_) => Some(log),
-            Err(error) if error.kind() == ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        };
-        found.push(Attempt { log, dir: attempt });
-    }
-    Ok(found)
 }
 
 /// Whether `path` names a regular file of UTF-8 text with a character other than white space,
 /// a control character or a default ignorable code point. The regular-file check precedes the
 /// open, so evidence validation skips pipes and devices before opening them.
 fn holds_text(path: &Path) -> bool {
-    text(path).unwrap_or(false)
-}
-
-/// `text` applies the [`holds_text`] predicate and propagates I/O errors with one exception: a
-/// missing entry reads as no text.
-fn text(path: &Path) -> io::Result<bool> {
-    let entry = match fs::metadata(path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
-        entry => entry?,
-    };
-    if !entry.is_file() {
-        return Ok(false);
-    }
-    reads_as_text(File::open(path)?, entry.len())
+    fs::metadata(path).is_ok_and(|entry| {
+        entry.is_file() && File::open(path).is_ok_and(|file| reads_as_text(file, entry.len()))
+    })
 }
 
 /// Whether `file`, of `length` bytes when the runner looked, is UTF-8 text to its end and
 /// holds a visible character. The file is read through one buffer of at most `EVIDENCE_BYTES`,
 /// so its size is no bound on the runner's memory, and each part is judged once: the bytes of
 /// a character that the end of a part cuts wait for the next part.
-fn reads_as_text(mut file: File, length: u64) -> io::Result<bool> {
+fn reads_as_text(mut file: File, length: u64) -> bool {
     let size = usize::try_from(length).unwrap_or(EVIDENCE_BYTES);
     let mut buffer = vec![0; size.clamp(EVIDENCE_BYTES / 16, EVIDENCE_BYTES)];
     // How many bytes at the buffer's start wait for the rest of their character.
@@ -440,14 +385,14 @@ fn reads_as_text(mut file: File, length: u64) -> io::Result<bool> {
     let mut seen = false;
     loop {
         let filled = match file.read(&mut buffer[held..]) {
-            Ok(0) => return Ok(seen && held == 0),
+            Ok(0) => return seen && held == 0,
             Ok(read) => held + read,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
+            Err(_) => return false,
         };
         let whole = whole_characters(&buffer[..filled]);
         let Ok(text) = std::str::from_utf8(&buffer[..whole]) else {
-            return Ok(false);
+            return false;
         };
         seen = seen || text.chars().any(visible);
         buffer.copy_within(whole..filled, 0);

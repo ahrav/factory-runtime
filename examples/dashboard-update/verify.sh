@@ -3,9 +3,9 @@
 # from the applier. It passes where exactly one line ends with "(request <id>)" and that line is
 # "- <change> (request <id>)", and quotes that line in its evidence, Markdown, written to the
 # second word. Otherwise, a dashboard.md that holds a NUL byte or that it may not read among
-# them, it writes what it read and ends at status 1, so that the runtime counts it as a judged
-# no; an instruction that names no request, target or change ends it at status 2 with no
-# evidence. A command that fails on the way ends it at a status above 0, with
+# them, it writes what it read and ends at status 1; an instruction that names no request, target
+# or change ends it at status 2 with no evidence. A command that fails on the way ends it at a
+# status above 0, with
 # no evidence or a short one (`set -e`). It calls no model and reaches no network.
 #
 # It reads the dashboard once, into a copy of its own, behind a sync of the dashboard's content

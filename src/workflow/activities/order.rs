@@ -1,7 +1,6 @@
 //! Groups 1 to 4 of the order of an update's syncs, on the recorder that stands in for the sync.
 //! Each list is worked by hand from the order that ticket 42 states ("The order" and "Above the
-//! result's directory"): a stage syncs its evidence, then the run's mark `status` (ticket 71),
-//! then each directory from its attempt's up
+//! result's directory"): a stage syncs its evidence, then each directory from its attempt's up
 //! to the result's, and on up to the deepest directory that stood where it created the result's;
 //! `assign` syncs each directory from `assignments` up to the result's ahead of the publication,
 //! and `reply` the levels above the result's directory that it created; the publication syncs,
@@ -125,19 +124,30 @@ fn stage(request: &Request, stage: &str, command: &[String], fail: Option<usize>
         read_behind.set(Some(recorder::noted()));
         evidence
     };
-    let dir = stage_directory(request, stage).expect("the stage's directory");
-    let ended = run_stage(command, request, &dir, "# Stage\n", read);
+    let ended = run_stage(
+        command,
+        request,
+        stage,
+        "# Stage\n",
+        ACTIVITY_TIMEOUT,
+        None,
+        read,
+    );
     let calls = recorder::take();
     let ended = ended.map_err(|error| match error {
-        Unpassed::Again(message) => Failed {
-            message,
-            carries_evidence: false,
-        },
-        Unpassed::Started { message, read, .. } => Failed {
-            message,
-            carries_evidence: read.is_some(),
-        },
-        Unpassed::Unstartable(message) => panic!("the command did not start: {message}"),
+        ActivityError::Application(failure) => {
+            assert!(
+                !failure.is_non_retryable(),
+                "the stage's rule decides a further attempt"
+            );
+            Failed {
+                message: failure.source_error().to_string(),
+                // `details` reads the details the activity built as of no encoding, and reads
+                // absent details as none.
+                carries_evidence: !matches!(failure.details::<PathBuf>(), Ok(None)),
+            }
+        }
+        other => panic!("expected an application failure, found {other:?}"),
     });
     StageEnd {
         calls,
@@ -186,7 +196,6 @@ const STAGE_LISTS: [StageLists; 3] = [
         result: "result.json",
         first: &[
             "runs/update-7/apply/attempt-1/evidence.md",
-            "runs/update-7/apply/attempt-1/status",
             "runs/update-7/apply/attempt-1",
             "runs/update-7/apply",
             "runs/update-7",
@@ -195,7 +204,6 @@ const STAGE_LISTS: [StageLists; 3] = [
         ],
         again: &[
             "runs/update-7/apply/attempt-2/evidence.md",
-            "runs/update-7/apply/attempt-2/status",
             "runs/update-7/apply/attempt-2",
             "runs/update-7/apply",
             "runs/update-7",
@@ -207,7 +215,6 @@ const STAGE_LISTS: [StageLists; 3] = [
         result: "x/y/result.json",
         first: &[
             "x/y/runs/update-7/apply/attempt-1/evidence.md",
-            "x/y/runs/update-7/apply/attempt-1/status",
             "x/y/runs/update-7/apply/attempt-1",
             "x/y/runs/update-7/apply",
             "x/y/runs/update-7",
@@ -218,7 +225,6 @@ const STAGE_LISTS: [StageLists; 3] = [
         ],
         again: &[
             "x/y/runs/update-7/apply/attempt-2/evidence.md",
-            "x/y/runs/update-7/apply/attempt-2/status",
             "x/y/runs/update-7/apply/attempt-2",
             "x/y/runs/update-7/apply",
             "x/y/runs/update-7",
@@ -230,7 +236,6 @@ const STAGE_LISTS: [StageLists; 3] = [
         result: "x/result.json",
         first: &[
             "x/runs/update-7/apply/attempt-1/evidence.md",
-            "x/runs/update-7/apply/attempt-1/status",
             "x/runs/update-7/apply/attempt-1",
             "x/runs/update-7/apply",
             "x/runs/update-7",
@@ -240,7 +245,6 @@ const STAGE_LISTS: [StageLists; 3] = [
         ],
         again: &[
             "x/runs/update-7/apply/attempt-2/evidence.md",
-            "x/runs/update-7/apply/attempt-2/status",
             "x/runs/update-7/apply/attempt-2",
             "x/runs/update-7/apply",
             "x/runs/update-7",
@@ -347,9 +351,8 @@ fn a_failed_sync_fails_the_stage_and_its_next_attempt_syncs_every_level_again() 
                     }
                     other => panic!("{case}: {other:?}"),
                 }
-                // Calls 0 and 1 are the evidence's and the mark's; group 4 starts behind a
-                // directory's.
-                if k <= 1 {
+                // Call 0 is the evidence's sync; group 4 starts behind a directory's.
+                if k == 0 {
                     continue;
                 }
                 let again = stage(&request, name, &writes_evidence(status), None);
@@ -360,17 +363,8 @@ fn a_failed_sync_fails_the_stage_and_its_next_attempt_syncs_every_level_again() 
     }
 }
 
-/// The applier's `command` run for the stage `name` of `request` on an empty instruction, tried
-/// again as its activity tries it: an install's failure is, an application's is not.
-fn applier(command: &[String], request: &Request, name: &str) -> Result<PathBuf, ActivityError> {
-    let dir = stage_directory(request, name).expect("the stage's directory");
-    run_applier(command, request, &dir, "", name == INSTALL)
-}
-
 /// An install or an application whose evidence or its directory fails its sync: a refusal, status
-/// 3, is not run again and carries its details, and a failure at 0 carries none and is run again
-/// where it is an install's (the second review round, C12); an application that started is not
-/// run again (ticket 71). Rejects a retry of a refusal or of an application.
+/// 3, is not run again, and a failure at 0 is (the second review round, C12). Rejects a retry.
 #[test]
 fn a_refusal_whose_evidence_fails_its_sync_is_still_a_refusal() {
     let cases = [INSTALL, APPLY].map(|n| [(n, 0, 0), (n, 0, 1), (n, 3, 0), (n, 3, 1)]);
@@ -378,21 +372,20 @@ fn a_refusal_whose_evidence_fails_its_sync_is_still_a_refusal() {
         let (fixture, case) = (Fixture::new("refusal"), format!("{name}, {status}, {k}"));
         let (command, request) = (writes_evidence(status), fixture.request("result.json"));
         recorder::start(Some(k), None);
-        let ended = applier(&command, &request, name);
+        let ended = run_applier(&command, &request, name, "", ACTIVITY_TIMEOUT, None);
         recorder::take();
         let Err(ActivityError::Application(failed)) = ended else {
             panic!("{case}")
         };
-        let ended_at_once = status == 3 || name == APPLY;
-        assert_eq!(failed.is_non_retryable(), ended_at_once, "{case}");
+        assert_eq!(failed.is_non_retryable(), status == 3, "{case}");
         assert_eq!(failed.details::<Acted>().is_err(), status == 3, "{case}");
     }
 }
 
 /// A refusal at the target is status 3 with evidence (the parent's D4): an install or an
-/// application that ends at 3 and wrote evidence is not run again and carries its details, and
-/// one that ends at 3 and wrote none is an ordinary failure with none, which the engine may run
-/// again where it is an install's. Rejects a refusal read from the status alone.
+/// application that ends at 3 and wrote evidence is not run again, and one that ends at 3 and
+/// wrote none is an ordinary failure, which the engine may run again. Rejects a refusal read
+/// from the status alone.
 #[test]
 fn status_3_is_a_refusal_only_with_evidence() {
     for (name, written) in [INSTALL, APPLY].map(|n| [(n, true), (n, false)]).concat() {
@@ -400,12 +393,12 @@ fn status_3_is_a_refusal_only_with_evidence() {
         let request = fixture.request("result.json");
         let silent = vec!["sh".into(), "-c".into(), "exit 3".into()];
         let command = if written { writes_evidence(3) } else { silent };
-        let Err(ActivityError::Application(failed)) = applier(&command, &request, name) else {
+        let Err(ActivityError::Application(failed)) =
+            run_applier(&command, &request, name, "", ACTIVITY_TIMEOUT, None)
+        else {
             panic!("{case}")
         };
-        let ended_at_once = written || name == APPLY;
-        assert_eq!(failed.is_non_retryable(), ended_at_once, "{case}");
-        assert_eq!(failed.details::<Acted>().is_err(), written, "{case}");
+        assert_eq!(failed.is_non_retryable(), written, "{case}");
     }
 }
 
@@ -415,6 +408,7 @@ pub(super) fn completed() -> UpdateResult {
         id: "update-7".into(),
         outcome: Outcome::Completed,
         answered_by: Some("ada".into()),
+        effect: None,
         evidence: Some("/evidence.md".into()),
     }
 }

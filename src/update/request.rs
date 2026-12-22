@@ -117,10 +117,10 @@ impl Request {
     /// without the other is refused by the missing one's name. The values are then held to the
     /// rules in this order: `id`, `scope` and `responsibility` are ids; the target, so read, is
     /// one line of text, since it stands in the instructions as one line; `change` is one line
-    /// of text; `owner` and `successor`, where given, are ids, since each names a directory, and
+    /// of text; `owner` and `successor`, where given, are each an id and then of at most 200 bytes, since each names a directory, and
     /// they differ; `duty_deadline_seconds` is below `deadline_seconds`, which is
     /// at most 100 years; the `result` path ends with a file name outside the writer's staging
-    /// names, not with `/` or `/.`; the id, the owner, the successor and the result's file name
+    /// names, not with `/` or `/.`; the id and the result's file name
     /// hold at most 200 bytes, the bound a transfer's name holds to.
     ///
     /// It reads the path and the text alone: no file, no clock and no working directory, so it
@@ -250,7 +250,8 @@ impl Request {
             let through: PathBuf = parts[..=last].iter().collect();
             // A stat that fails for another cause than a missing directory is a system error.
             let standing = match fs::metadata(&through) {
-                Ok(entry) => entry.is_dir(),
+                Ok(entry) if entry.is_dir() => Ok(()),
+                Ok(_) => Err(io::Error::from(io::ErrorKind::NotADirectory)),
                 Err(e)
                     if matches!(
                         e.kind(),
@@ -259,15 +260,15 @@ impl Request {
                             | io::ErrorKind::InvalidFilename
                     ) =>
                 {
-                    false
+                    Err(e)
                 }
                 Err(e) => return Err(FormatError::io(&through, e)),
             };
-            if !standing {
+            if let Err(why) = standing {
                 return Err(refuse(
                     "result",
                     format!(
-                        "expected {} to be a directory that stands",
+                        "expected {} to be a directory that stands: {why}",
                         through.display()
                     ),
                 ));

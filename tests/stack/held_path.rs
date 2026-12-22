@@ -64,7 +64,7 @@ async fn left_nothing(case: &Case, id: &str) {
 }
 
 /// Group 1, critical: while the first request waits for its answer, a second request of
-/// another id names its result path. The second ends at status 1 with the first id named,
+/// another id names its result path. The second ends at status 3 with the first id named,
 /// leaves nothing, and the first is answered and completes with its one result, behind which
 /// no hold stands. At the base the second is started and its instruction laid. Rejects a hold
 /// that `request` does not read, and one that the laying does not take, under which the first
@@ -84,7 +84,7 @@ async fn a_second_request_on_an_open_updates_path_starts_nothing_and_names_the_h
     let mut later = case.start("request-second", &["request", &file]);
     let status = ended_with_nothing_laid(&case, &mut later, second, until).await;
     let told = said(&case, "request-second.log");
-    assert_eq!(status.code(), Some(1), "the second request said {told:?}");
+    assert_eq!(status.code(), Some(3), "the second request said {told:?}");
     let named = format!(
         "request {second}: request {first} holds the result's path {}, and its update is open",
         case.path("result.json").display()
@@ -134,9 +134,10 @@ pub(super) fn laid_first(then: &str) -> String {
 /// Group 2, critical: two requests of two ids on one result path start with no worker, so both
 /// pass the looks of `request`, and both are answered ahead of the worker's start, so each
 /// update's first task starts its laying and its application together. The link of the hold
-/// decides: exactly one request ends at status 0, the other at 1 with the winner named, and the
-/// result's directory holds one instruction, one id under `runs/`, one result and no hold, with
-/// the change once and one start of the applier; the applier waits for an instruction to stand
+/// decides: exactly one request ends at status 0, the other at 3 with the winner named, and the
+/// result's directory holds one instruction, no application of the other's under `runs/`, one
+/// result and no hold, with the change once and one start of the applier; the applier waits for
+/// an instruction to stand
 /// ([`laid_first`]). Rejects an application that takes no hold,
 /// under which the loser, answered ahead of its laying's end, applies its change as well.
 #[tokio::test]
@@ -162,13 +163,13 @@ async fn of_two_requests_answered_ahead_of_the_worker_exactly_one_changes_the_ta
     let logs = [said(&case, "request.log"), said(&case, "request-south.log")];
     let codes = statuses.map(|status| status.code());
     let (winner, loser, told) = match codes {
-        [Some(0), Some(1)] => (north, south, &logs[1]),
-        [Some(1), Some(0)] => (south, north, &logs[0]),
+        [Some(0), Some(3)] => (north, south, &logs[1]),
+        [Some(3), Some(0)] => (south, north, &logs[0]),
         _ => panic!("not one request completed: {codes:?}, {logs:?}"),
     };
     assert!(told.contains(&format!("request {winner}")), "{told}");
     assert_eq!(case.assignments(), [format!("ada/{winner}.md")]);
-    assert_eq!(names(&case, "runs"), [winner]);
+    assert!(!case.path(&format!("runs/{loser}/apply")).exists());
     assert_eq!(case.result(winner).outcome, Outcome::Completed);
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(winner)));
     assert!(!case.dashboard().contains(&line(loser)));
@@ -207,7 +208,7 @@ async fn a_hold_that_an_ended_update_left_is_named_until_it_is_removed() {
     let status = request.wait(until).await;
     assert_eq!(
         status.code(),
-        Some(1),
+        Some(3),
         "request said {:?}",
         said(&case, "request.log")
     );
@@ -220,7 +221,7 @@ async fn a_hold_that_an_ended_update_left_is_named_until_it_is_removed() {
     let mut later = case.start("request-second", &["request", &file]);
     let status = ended_with_nothing_laid(&case, &mut later, second, until).await;
     let told = said(&case, "request-second.log");
-    assert_eq!(status.code(), Some(1), "the second request said {told:?}");
+    assert_eq!(status.code(), Some(3), "the second request said {told:?}");
     let named = format!(
         "request {first} holds the result's path {path}, and its update ended: remove {hold} \
          once no update writes at {path}, so this request starts nothing",
@@ -255,7 +256,7 @@ async fn a_hold_of_an_id_the_engine_does_not_know_is_named_and_starts_nothing() 
     let status = ended_with_nothing_laid(&case, &mut request, id, started + deadline).await;
 
     let told = said(&case, "request.log");
-    assert_eq!(status.code(), Some(1), "request said {told:?}");
+    assert_eq!(status.code(), Some(3), "request said {told:?}");
     let named = format!(
         "{} holds the path for request stranger-update, which the server does not know: remove \
          {} once no update writes at {}",

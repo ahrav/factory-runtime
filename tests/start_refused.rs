@@ -2,15 +2,14 @@
 //! limit of the process, one after the other in its one test. With the soft limit of the user's
 //! processes at 0 the kernel refuses the command's start. With the soft limit of open files at
 //! one handle more than the process holds, the runner makes the attempt's directory, writes the
-//! instruction and creates the output log, each on that one handle in turn, and is refused the
-//! second handle on the log that the command's output takes. Under each the runner reports the
-//! run as one that did not start for want of a resource and removes the attempt's output log,
-//! so nothing of the attempt reads as a start, and a later run starts. Rejects a runner that
-//! leaves the log, behind which the application starts no applier for the rest of the update;
-//! one that reads the refusal as a command that cannot start, which ends the stage at once; and
-//! one that creates the log ahead of the instruction, whose refused write of the instruction
-//! then leaves a log behind no start. A limit that binds nothing, as that of processes for
-//! root, is passed over.
+//! instruction and creates the output log, and is refused the second handle, on the log, that the
+//! command's output takes. Under each the runner reports the
+//! run as one that did not start for want of a resource and removes the attempt's directory, so
+//! nothing of the attempt reads as a start, and a later run starts in its place. Rejects a runner
+//! that leaves the log, or the directory with the instruction, which a riding-out makes again each
+//! second (the lane's review, finding 4); and one that reads the refusal as a command that cannot
+//! start, which ends the stage at once. A limit that binds nothing, as that of processes
+//! for root, is passed over.
 
 use factory_runtime::update::{self, RunError};
 use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
@@ -23,8 +22,8 @@ fn a_start_refused_for_want_of_a_resource_leaves_no_log() {
     let dir = std::env::temp_dir().join(format!("factory-runtime-nproc-{}", std::process::id()));
     fs::create_dir(&dir).expect("make the case's directory, which stands nowhere yet");
     let command = ["sh", "-c", "printf '# Ran\\n' >\"$2\"", "stage"];
-    // The lowest handle that is free, which a file opened now takes: a limit one above it
-    // leaves the process that handle and no second one.
+    // The lowest handle that is free, which a file opened now takes: a limit one above it leaves
+    // the process that handle alone.
     let free = {
         let probe = fs::File::open("/dev/null").expect("open a file");
         u64::try_from(probe.as_raw_fd()).expect("a handle's number")
@@ -44,9 +43,7 @@ fn a_start_refused_for_want_of_a_resource_leaves_no_log() {
         setrlimit(resource, lowered).expect("lower the soft limit");
         let refused = update::run(&command, "# Nothing\n", &stage, Duration::from_secs(60));
         setrlimit(resource, held).expect("give the soft limit back");
-        let attempt = stage.join("attempt-1");
-        let (instruction, log) = (attempt.join("instruction.md"), attempt.join("output.log"));
-        let laid = (instruction.is_file(), log.exists());
+        let laid = stage.join("attempt-1").exists();
         let later = update::run(&command, "# Nothing\n", &stage, Duration::from_secs(60));
         let ran = later.as_ref().ok().map(fs::read_to_string);
         ends.push((name, stage, refused, laid, later, ran));
@@ -61,12 +58,11 @@ fn a_start_refused_for_want_of_a_resource_leaves_no_log() {
             matches!(refused, Err(RunError::Unavailable(_))),
             "{name}: expected a start refused for want of a resource, found {refused:?}"
         );
-        assert_eq!(
-            laid,
-            (true, false),
-            "{name}: the log of a command that never started stands"
+        assert!(
+            !laid,
+            "{name}: the attempt of a command that never started stands"
         );
-        assert_eq!(later.unwrap(), stage.join("attempt-2/evidence.md"));
+        assert_eq!(later.unwrap(), stage.join("attempt-1/evidence.md"));
         assert_eq!(ran.unwrap().unwrap(), "# Ran\n");
     }
 }
