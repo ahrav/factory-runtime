@@ -52,8 +52,10 @@
 //! directory, and another's hold on the result's path or an entry at that path behind a laying's
 //! take, so that at one result path at most one update lays, applies and writes; a system error
 //! on the runtime's own files is tried again. Where the engine ends
-//! the tries at their bound, the driver hands the record no end: the timer of that bound ends the
-//! stage or the holder's turn. An action that the record no longer names is left to run, and its
+//! the tries at their bound, the timer of that bound ends the stage or the holder's turn: the
+//! driver holds the resolution's end back, and hands a laying's end on as one at its bound, with
+//! its last error, which the record keeps for the task that reads that bound's deadline. An action
+//! that the record no longer names is left to run, and its
 //! end counts for nothing.
 //!
 //! The worker sends SIGKILL to the process group of an applier or a verifier at the command's
@@ -97,8 +99,8 @@ use temporalio_sdk::{
     WorkflowCancellationToken, WorkflowContext, WorkflowContextView, WorkflowResult,
 };
 
-use crate::update::record::{self, Acted, Event, Open, Read, Reading, Record};
-use crate::update::{Request, RequestFile};
+use crate::update::record::{self, Acted, Event, Laying, Open, Read, Reading, Record};
+use crate::update::{Request, RequestFile, Stage};
 use activities::{Act, Assignment, Reply};
 
 /// The task queue on which the worker polls and the commands start the update and the allocation.
@@ -222,21 +224,34 @@ pub struct DashboardUpdate {
     accepted: Option<Record>,
 }
 
-/// The input of `transfer`: the name to hand the duty to and the version the caller expects. A
-/// field it does not know is passed over.
+/// The input of `transfer`: the name to hand the duty to, the version the caller expects, and
+/// the token of the call that sent it, which the outcome carries back, so a caller tells its own
+/// outcome from one that an earlier call under the same update id was given. A field it does not
+/// know is passed over.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Transfer {
     pub to: String,
     pub expect: u64,
+    pub token: String,
 }
 
-/// How the handler of `transfer` ended: the record took the version and its holder, or it
-/// refused the transfer, with the reason.
+/// How the handler of `transfer` ended, with the token of the call it judged: the record took the
+/// version and its holder, with the stage open behind it, or it refused the transfer, with the
+/// reason and the version it was judged at.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Transferred {
-    Accepted { version: u64, holder: String },
-    Refused { reason: String },
+    Accepted {
+        version: u64,
+        holder: String,
+        token: String,
+        stage: Option<Stage>,
+    },
+    Refused {
+        reason: String,
+        token: String,
+        version: u64,
+    },
 }
 
 /// The end of something the driver started, as the record's event; the reply's failure ends the
@@ -362,16 +377,28 @@ impl DashboardUpdate {
         ctx: &mut SyncWorkflowContext<Self>,
         input: Transfer,
     ) -> Transferred {
+        let token = input.token;
         let (Ok(record), Some(at)) = (&mut self.record, ctx.workflow_time()) else {
             let reason = "the engine gave the task no time".to_owned();
-            return Transferred::Refused { reason };
+            let version = self.record.as_ref().map_or(0, Record::version);
+            return Transferred::Refused {
+                reason,
+                token,
+                version,
+            };
         };
         match record.transfer(&input.to, input.expect, at) {
             Ok(()) => Transferred::Accepted {
                 version: record.version(),
                 holder: input.to,
+                token,
+                stage: record.stage(),
             },
-            Err(reason) => Transferred::Refused { reason },
+            Err(reason) => Transferred::Refused {
+                reason,
+                token,
+                version: record.version(),
+            },
         }
     }
 
@@ -386,6 +413,16 @@ impl DashboardUpdate {
     ) -> Result<String, Box<dyn Error + Send + Sync>> {
         match &self.record {
             Ok(record) => Ok(capped(record.read_out())?),
+            Err(refused) => Err(refused.clone().into()),
+        }
+    }
+
+    /// The query returns the record's authority version or propagates the refusal stored in
+    /// `self.record`.
+    #[query]
+    pub fn version(&self, _ctx: &WorkflowContextView) -> Result<u64, Box<dyn Error + Send + Sync>> {
+        match &self.record {
+            Ok(record) => Ok(record.version()),
             Err(refused) => Err(refused.clone().into()),
         }
     }
@@ -498,10 +535,10 @@ async fn next_task(
 /// write of the workflow's own runs within `bound`, the due moment that the record which names it
 /// gives it: one that ended for good ends as failed, and the reply's failure stays an error,
 /// which ends the workflow, marked as one that no retry runs again where the reply's was, with the
-/// reply's failure as its cause. One whose tries the engine ended at its bound hands the record
-/// no end, and neither does one whose bound has come at `at`, which starts nothing, as a timeout
-/// of 0 would read as none: the timer of that bound, which the record names beside it, ends the
-/// stage or the holder's turn.
+/// reply's failure as its cause. A resolution whose tries the engine ended at its bound hands the
+/// record no end, and a laying hands it its last error; neither starts where its bound has come
+/// at `at`, as a timeout of 0 would read as none: the timer of that bound, which the record names
+/// beside it, ends the stage or the holder's turn.
 fn begin<'a>(
     ctx: &'a WorkflowContext<DashboardUpdate>,
     file: &RequestFile,
@@ -535,14 +572,32 @@ fn begin<'a>(
             let laid =
                 ctx.execute_activity(Activities::assign, input, options_at(ACTIVITY_TIMEOUT));
             Box::pin(async move {
-                let ok = handed(laid.await).await.is_ok();
-                Ok(Event::Laid { name, version, ok })
+                // An end at the bound reaches the record as well: the bound's deadline ends the
+                // holder's turn, and the task that reads it lists the laying with that error.
+                let ended = match laid.await {
+                    Ok(_) => Laying::Laid,
+                    Err(ActivityExecutionError::Failed(failed))
+                        if failed.retry_state() == RetryState::Timeout =>
+                    {
+                        let error = ActivityExecutionError::Failed(failed);
+                        Laying::Outlasted(why(&error))
+                    }
+                    Err(error) => Laying::Failed(why(&error)),
+                };
+                Ok(Event::Laid {
+                    name,
+                    version,
+                    ended,
+                })
             })
         }
         Open::Resolve => {
             let options = options(RESOLVE_TIMEOUT, STEADY, bound, at);
             let resolved = ctx.execute_activity(Activities::resolve, file, options);
-            Box::pin(async move { Ok(Event::Resolved(handed(resolved.await).await.ok())) })
+            Box::pin(async move {
+                let ended = handed(resolved.await).await;
+                Ok(Event::Resolved(ended.map_err(|error| why(&error))))
+            })
         }
         Open::Install {
             number,
@@ -608,8 +663,8 @@ fn begin<'a>(
     }
 }
 
-/// The end of an activity as the driver hands it to the record: none where the engine ended its
-/// tries at the activity's bound, whose timer the record names beside it. The server reports that
+/// The end of the resolution as the driver hands it to the record: none where the engine ended
+/// its tries at its bound, whose timer the record names beside it. The server reports that
 /// end with the retry state `Timeout`, as the pinned server 1.32 does also for an attempt still
 /// queued or running at the bound. An end at a count of attempts, which only a history of an
 /// earlier build holds, stays the failure it was.
@@ -624,6 +679,19 @@ async fn handed<T>(
         }
         end => end.map_err(Box::new),
     }
+}
+
+/// The activity's reason: the deepest nonempty message in the failure chain.
+fn why(error: &ActivityExecutionError) -> String {
+    let mut message = error.failure().map(|failure| failure.message.as_str());
+    let mut cause = error.cause();
+    while let Some(inner) = cause {
+        let said = Some(inner.failure().message.as_str()).filter(|m| !m.is_empty());
+        message = said.or(message);
+        cause = inner.cause();
+    }
+    let said = message.filter(|m| !m.is_empty());
+    said.map_or_else(|| error.to_string(), str::to_owned)
 }
 
 /// `acted` reads how an install or an application ended: its evidence where the activity

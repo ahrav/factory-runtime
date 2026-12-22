@@ -349,8 +349,9 @@ number:
    request's line stands once in the target, and the history holds one application with no end.
 4. The update's sticky task queue is reset, and `second`'s `transfer` to the successor,
    expecting version 1, is sent with no worker running.
-5. Behind a made delay of 2 seconds `second`'s worker starts; the transfer ends at status 0 with
-   version 2, held by the successor.
+5. Behind a made delay of 2 seconds `second`'s worker starts; the transfer ends at status 0, and
+   its line names version 2 and the successor in the words of the build that sent it: the head's
+   `version 2, moving to lin`, or, from the earlier build, that or `version 2, held by lin`.
 6. `request` ends at status 0, with no failed or timed-out workflow task in the history, and the
    transfer's acceptance stands in the first workflow task that the second worker completed. The
    made delay of step 5 orders the two process starts alone: a failure at step 6 with the message
@@ -372,7 +373,21 @@ number:
     the history names the worker that completed it.
 12. Beside those runs one duty closes at a failed application under the earlier build, or under
     the head where no earlier build is given; that build's worker and `record`, and then the
-    head's, read it out to equal bytes.
+    head's, read it out. The head's read-out holds every member of the earlier build's with an
+    equal value at every depth: lists are of equal length and compared entry by entry, and an
+    object may hold further members, so a build whose read-out gained a member passes. Where the
+    two are one build, the read-outs are equal bytes. A build that does not replay the duty, drops
+    or renames a member, changes a value, or lists an entry more or fewer fails here. The
+    comparison has a plain check of its own on four made pairs
+    (`a_read_out_holds_an_earlier_one_with_further_members_and_no_other_difference`).
+
+A second case of the file,
+`a_duty_closed_behind_a_failed_laying_or_resolution_reads_out_with_that_end_under_the_head`, reads
+two duties out under both builds that closed at the assignment, behind a laying that met other bytes
+at its instruction's name and behind an address with no holder. The head lists that end in
+`instructions` as `failed` (issue 154), where a build ahead of it lists none, so step 12's
+comparison would fail on such a duty by the lists' lengths; the case holds the head's one entry
+and, by that comparison, every other member.
 
 The case's applier hands the instruction, its change taken out, to the example's applier, which
 compares the stated version with the stored one and stores an admitted one, and ends at that
@@ -460,6 +475,14 @@ or no deadlines in its request, fails the check by the map.
    taking the next version or counting its holder's answer. To a duty that
    was closed ahead of the step, the listing is admitted in the task that fixed its result
    alone, by the moment of that fix, whatever else is stamped in its millisecond.
+   Unit (b) of issue 154 adds two kinds of entry. A failed entry (`outcome` `failed`, with its
+   `reason`) is the end of a laying that `open` named under a version its name held: its own end
+   with no file laid, or the end of a laying that a step of its task stopped naming, by the
+   deadline that bounds its tries or behind the engine's end of those tries. A resolution's entry,
+   with no holder and no file, stands under version 1 by the resolution's end that found no holder,
+   where no name holds the duty. No entry repeats a laying's end that stands. A laying's entry of
+   `open` carries a `reason` only once the engine ended its tries, by the step's own end or as the
+   record ahead of the step shows it, and the reason leaves with the laying.
    The read-out's `open` states a laying by its name and an install, an application or a read
    by its kind, with no version and no entry number. So the model takes a laying that `open`
    names as the holder's by that name, and an install, an application or a read as the open
