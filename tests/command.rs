@@ -816,6 +816,7 @@ fn allocate_refuses_a_limits_file_by_the_field_name_with_no_connection() {
         let output = run_at(&address.to_string(), &args);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(output.stdout.is_empty());
         assert!(
             stderr.contains(&format!("{}: ", file.display())),
             "{stderr}"
@@ -853,6 +854,7 @@ fn allocate_with_no_connection_ends_at_3_with_no_outcome() {
         let output = run_at(&address, &["allocate", "--file", file, "--expect", expect]);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!((output.status.code(), stderr.as_ref()), (Some(3), line));
+        assert!(output.stdout.is_empty());
     }
     let output = run_at(
         &address,
@@ -862,11 +864,12 @@ fn allocate_with_no_connection_ends_at_3_with_no_outcome() {
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     let named = format!("factory-runtime: no connection to the Temporal server at {address}: ");
     assert!(stderr.starts_with(&named), "{stderr}");
-    assert!(!out.exists());
+    assert!(output.stdout.is_empty() && !out.exists());
     let output = run_at("127.0.0.1", &["allocate", "--file", file, "--expect", "1"]);
     let refused = "factory-runtime: TEMPORAL_ADDRESS is not an address of the form host:port\n";
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!((output.status.code(), stderr.as_ref()), (Some(1), refused));
+    assert!(output.stdout.is_empty());
 }
 
 /// The usage names the allocation's two commands in their forms. Rejects a usage that leaves

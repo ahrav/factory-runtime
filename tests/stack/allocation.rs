@@ -119,25 +119,29 @@ impl Case {
         self.start(log, &["allocate", "--file", name, "--expect", &expect])
     }
 
-    /// Runs `allocate` to its end, and returns its status and its printed lines, its standard
-    /// output's ahead of its standard error's.
+    /// Runs `allocate` to its end, and returns its status and its lines, as `printed` reads them.
     async fn allocated(&self, log: &str, name: &str, expect: u64, until: Instant) -> (i32, String) {
         let status = self.allocate(log, name, expect).wait(until).await;
-        (status.code().expect("a status"), self.printed(log))
+        self.printed(log, status)
     }
 
-    /// Runs `allocation --out out.json` to its end, and returns its status and its printed lines,
-    /// its standard output's ahead of its standard error's.
+    /// Runs `allocation --out out.json` to its end, and returns what `allocated` does.
     async fn allocation(&self, log: &str, until: Instant) -> (i32, String) {
         let args = ["allocation", "--out", "out.json"];
         let status = self.start(log, &args).wait(until).await;
-        (status.code().expect("a status"), self.printed(log))
+        self.printed(log, status)
     }
 
-    /// The lines that the case's process `name` printed, its standard output's ahead of its
-    /// standard error's.
-    fn printed(&self, name: &str) -> String {
-        self.out(name) + &self.log(name)
+    /// The status of the case's process `name`, which ended at `status`, with its lines: those of
+    /// its standard output at status 0 and of its standard error at any other. The case fails
+    /// where the other stream holds a byte.
+    fn printed(&self, name: &str, status: ExitStatus) -> (i32, String) {
+        let (mut lines, mut other) = (self.out(name), self.log(name));
+        if !status.success() {
+            std::mem::swap(&mut lines, &mut other);
+        }
+        assert_eq!(other, "", "{name} ended at {status}, on the other stream");
+        (status.code().expect("a status"), lines)
     }
 
     /// Runs `allocation --out out.json`, which the case fails where it does not end at 0, and
@@ -213,8 +217,8 @@ impl Case {
 /// its absolute path. No printed line and no file holds the allocation's id, the namespace or the
 /// task queue's name.
 /// Rejects two competing changes both reported at 0, as a record that takes a change whatever
-/// version it expects gives; no allocation read as no outcome; and an end at 0 on the limits
-/// alone, with the version left out.
+/// version it expects gives; no allocation read as no outcome; an end at 0 on the limits alone,
+/// with the version left out; and a line on the other stream.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn of_two_changes_that_expect_version_0_one_stands_and_the_other_is_refused() {
@@ -237,11 +241,9 @@ async fn of_two_changes_that_expect_version_0_one_stands_and_the_other_is_refuse
     let mut sent =
         numbers.map(|(name, _)| case.allocate(&format!("{name}-0"), &format!("{name}.json"), 0));
     for (process, (name, _)) in sent.iter_mut().zip(numbers) {
-        let status = process.wait(until).await.code();
-        assert_eq!(
-            (status, case.printed(&format!("{name}-0"))),
-            (Some(3), NO_OUTCOME.into())
-        );
+        let status = process.wait(until).await;
+        let ended = case.printed(&format!("{name}-0"), status);
+        assert_eq!(ended, (3, NO_OUTCOME.into()));
     }
 
     case.start_worker();
@@ -323,7 +325,7 @@ async fn an_allocation_that_no_worker_answers_writes_no_read_out() {
         .env("TEMPORAL_ADDRESS", address.to_string())
         .env("TEMPORAL_NAMESPACE", &case.namespace)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("start allocate at the listener");
@@ -334,11 +336,9 @@ async fn an_allocation_that_no_worker_answers_writes_no_read_out() {
     assert!(!case.path("out.json").exists());
     let unheard = unheard.wait_with_output().expect("wait for allocate");
     let took = started.elapsed();
-    let printed = String::from_utf8_lossy(&unheard.stderr);
-    assert_eq!(
-        (unheard.status.code(), printed.as_ref()),
-        (Some(3), NO_OUTCOME)
-    );
+    let printed = [&unheard.stdout, &unheard.stderr].map(|text| String::from_utf8_lossy(text));
+    assert_eq!(unheard.status.code(), Some(3));
+    assert_eq!(printed, ["", NO_OUTCOME]);
     assert!(took < Duration::from_secs(20), "{took:?}");
 
     let sent = within(until, send_change(&case.client, &changes[1])).await;
