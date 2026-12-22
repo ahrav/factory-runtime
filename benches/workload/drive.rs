@@ -275,13 +275,14 @@ impl Owner {
                 if holding.load(Ordering::SeqCst) {
                     continue;
                 }
-                let now = SystemTime::now();
                 let mut dues = looked.lock().expect("the owner's list");
                 // A hold set while this pass waited for the lock holds this pass as well, so
                 // the recovery's settle reads no answer that goes behind its reading.
                 if holding.load(Ordering::SeqCst) {
                     continue;
                 }
+                // Read behind the lock, so a hold ended meanwhile sends what the settle read due.
+                let now = SystemTime::now();
                 // An update with its result is owed nothing more, so the list holds the open
                 // updates and the answers that went.
                 dues.retain(|due| due.answered || !due.result.exists());
