@@ -26,3 +26,30 @@ spent 3 seconds later, the update still failing at the request's deadline.
 
 **What would change it:** measured faults at a target that outlast the two values and that an
 update should ride out, or deadlines that the 3 seconds make too short.
+
+## 2026-12-22: A statement of absent stands on the verifier's read of the side an applier writes
+
+**Decision:** a verifier states the change absent only on a read that would show a change which
+an applier of this request handed to the target; over a side of the target that can lag behind
+an applier's write, a read that does not show the line states no finding and ends above status
+0, and passes once it shows the line. An applier's own look for its line, where it makes one, is
+a look at the side it writes to. The runtime's course stays as the entry above leaves it: it
+takes `absent` as true and bounds no lateness, `unread` licenses no second request under a new
+id, and the read behind a new version's install stands on the same condition. A read with no
+finding fails, so the wait above stands between such reads, and the update fails at
+`verification` with `unread` once its reads are spent. The contract's parts 3, 4 and 5 and both
+instructions say so; `version` stays 0.
+
+**Reason:** over a target that takes a write at once and serves reads from a copy, a read stated
+the change absent inside a tenth of a second behind a completed application, and the result read
+`absent` over a target that held the line a second later; behind an application that handed the
+line over and then failed, that read started a second application, and the target held the line
+twice (issue 139). The wait between attempts moves that bound and does not close it: at a
+lateness of 2.5 seconds the line was written twice behind a result that read `completed`. The
+runtime cannot see a target's lateness, and any figure of its own, a second read behind the wait
+or a longer wait, would be a guess about every adopter's target. The verifier is the adopter's
+program and knows which side of its target it reads, so the condition is its own.
+
+**What would change it:** an adopter whose target can give no read of the side it writes to and
+can state a bound on its lateness: that would bring forward a second read behind the wait, or a
+lateness that the request states and the runtime waits out ahead of a read that counts.
