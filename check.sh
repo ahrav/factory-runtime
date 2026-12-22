@@ -66,8 +66,8 @@ TMPDIR=$resolved
 # where the shell's number is the same in both: one id, the shell's, is a mount of its own
 # namespace. A kernel older than 4.1, one built without pid namespaces, or a sandbox that writes
 # no such row is refused as well.
-{ while read -r key ids && [ "$key" != NSpid: ]; do :; done; } 2>/dev/null </proc/self/status &&
-    [ "$key" = NSpid: ] && [ "$ids" = "$$" ] || {
+{ while read -r key ids || { key=; false; }; do [ "$key" != NSpid: ] || break; done; } 2>/dev/null \
+    </proc/self/status && [ "$key" = NSpid: ] && [ "$ids" = "$$" ] || {
     echo "check.sh: /proc is not of this shell's pid namespace" >&2
     exit 1
 }

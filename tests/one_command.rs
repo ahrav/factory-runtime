@@ -1008,15 +1008,20 @@ fn lay(world: &mut World, case: &str) {
             fs::write(&shadow, kill).expect("the world's kill");
             world.vars.push(("BASH_ENV", shadow.into()));
         }
-        "nspid-two" | "nspid-none" => {
+        "nspid-two" | "nspid-none" | "nspid-cut" => {
             // The world's read, a function that the command's shell takes ahead of its builtin,
             // answers the read of the row NSpid as a mount of an ancestor's namespace does where
             // the shell's number is the same in both, with that number twice, or as a kernel older
-            // than 4.1, with no such row.
+            // than 4.1, with no such row, or from a status that ends at the shell's id with no line
+            // end.
             let read = r#"read() {
     builtin read "$@" || return
     [ "${2-}" = key ] && [ "$key" = NSpid: ] || return 0
-    if [ "$STAND_IN_CASE" = nspid-two ]; then ids="$ids"$'\t'"$ids"; else key=Other:; fi
+    case $STAND_IN_CASE in
+    nspid-two) ids="$ids"$'\t'"$ids" ;;
+    nspid-none) key=Other: ;;
+    nspid-cut) exec < <(printf 'NSpid:\t%s' "$$") && builtin read "$@" ;;
+    esac
 }
 "#;
             let shadow = world.dir.join("read.sh");
@@ -2685,6 +2690,17 @@ fn a_proc_of_another_namespace_or_with_no_nspid_row_ends_the_command_ahead_of_it
         ends_on(case, &run, 1, line, false, 1);
         assert!(run.calls.is_empty(), "{case}: {}", run.calls);
     }
+}
+
+/// A status whose last bytes are the row's key and the shell's id, with no line end, can have lost
+/// the row's further ids: the command ends at status 1 on the guard's line, ahead of its first
+/// job, with no call. Rejects a guard that takes what a failed read left for a whole row.
+#[test]
+fn a_status_cut_short_at_the_shell_s_id_ends_the_command_ahead_of_its_jobs() {
+    let run = run("nspid-cut", false);
+    let line = "/proc is not of this shell's pid namespace";
+    ends_on("nspid-cut", &run, 1, line, false, 1);
+    assert!(run.calls.is_empty(), "{}", run.calls);
 }
 
 /// The head of the next two cases: a stop's wait of 1 s, and a process that leads a group of its
