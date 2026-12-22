@@ -79,10 +79,10 @@ A run that ends above status 0 is read by the rule for a reader's run under "The
   `tests/workload.rs`, which times two recoveries of the workload. The maintainers read it as one
   that fails by chance and hold it with issue 181. The rehearsal's case and the replay's passed in
   that run, and the outage's step, which stands behind the failed one, did not run in it.
-  A second case fails by chance at this commit,
+- That a run at the commit passes each plain test. Neither run recorded here failed
   `a_failure_prints_at_most_16384_bytes_of_a_log_cut_behind_the_mask` of `tests/one_command.rs`,
-  a plain test, behind whose failure no stack case runs; the commit
-  2b47defa1b55b2f3ef06f92beddd700da262fd24 of `main` repairs it.
+  a plain test; the commit can fail it by chance, and a run that fails there runs no stack case.
+  The commit 2b47defa1b55b2f3ef06f92beddd700da262fd24 of `main` repairs it.
 - A move between two builds that differ. The two builds of the pair are of equal sources, so the
   case shows its own harness and that each build carries what the other wrote where both are one
   program.
