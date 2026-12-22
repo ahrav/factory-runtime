@@ -510,7 +510,9 @@ group are others to the copy then; no ACL is carried (`a_copy_takes_its_file_s_a
 second group). Where a file carries an extended access ACL, its copy has its owner's bits alone, so
 that of a file of mode 644 has 600, as has the file `record --out`
 writes in place of such a file (`a_copy_of_a_file_with_an_acl_gives_its_group_no_more_than_others`,
-passed over where the file system takes no ACL, and by hand in `src/checkpoint.rs`). Where the
+passed over where the file system takes no ACL, and by hand in `src/checkpoint.rs`). Where no
+`/proc` is mounted, no ACL can be asked for, and each copy has its owner's bits alone (there,
+`a_file_whose_acl_cannot_be_asked_for_lends_its_owner_s_bits_alone`). Where the
 directory above a copy holds a default ACL, the copy holds none of it: the entries it took from
 that ACL are taken off ahead of its bits, which would be their mask
 (`a_copy_under_a_default_acl_holds_no_entry_of_it`, passed over where the file system takes no

@@ -603,7 +603,7 @@ impl Read for Copying<'_> {
 
 /// Gives `file` the access bits of `kept`, and its group where the caller may give it; where the
 /// group stays another, that group has no more access than others have. Set-ID and sticky bits
-/// are left off, as is an ACL; where `kept` carries one, `file` takes its owner's bits alone.
+/// are left off, as is an ACL; where [`extended`] tells one, `file` takes the owner's bits alone.
 /// All three are read from the one file that `kept` holds open, whatever has replaced its name.
 /// An ACL that `file` took from its directory's default ACL is taken off ahead of the bits, which
 /// would be its mask and open its named entries. Returns the access bits it gave `file`.
@@ -613,7 +613,7 @@ pub fn carry(file: &File, kept: &File) -> io::Result<u32> {
         let _ = std::os::unix::fs::fchown(file, None, Some(kept.gid()));
     }
     let carried = file.metadata()?.gid() == kept.gid();
-    let bits = access(kept.mode(), carried && list.is_some(), list == Some(true));
+    let bits = access(kept.mode(), carried, list);
     match rustix::fs::fremovexattr(file, "system.posix_acl_access") {
         Ok(()) | Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => {}
         Err(e) => return Err(e.into()),
@@ -633,13 +633,17 @@ fn within(target: &Path, asked: u32, read: u32) -> Result<(), String> {
 
 /// Whether the open `file` carries an extended access ACL; a file system that keeps none gives
 /// `false`. `/proc` answers for a handle opened with no right to read as well; where it does not
-/// stand this gives `None`, for which [`carry`] holds the group to the others' bits.
-fn extended(file: &File) -> io::Result<Option<bool>> {
-    let open = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(file));
+/// stand no ACL can be asked for, and this gives `true`, since one can have denied a reader.
+fn extended(file: &File) -> io::Result<bool> {
+    #[cfg(not(test))]
+    let proc = "/proc";
+    #[cfg(test)]
+    let proc = tests::PROC.get();
+    let open = format!("{proc}/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(file));
     match rustix::fs::getxattr_query(open, "system.posix_acl_access") {
-        Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => Ok(Some(false)),
-        Err(rustix::io::Errno::NOENT) => Ok(None),
-        held => held.map(|_| Some(true)).map_err(io::Error::from),
+        Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => Ok(false),
+        Err(rustix::io::Errno::NOENT) => Ok(true),
+        held => held.map(|_| true).map_err(io::Error::from),
     }
 }
 
@@ -710,6 +714,8 @@ mod tests {
         static READING: Cell<Option<u32>> = const { Cell::new(None) };
         /// A handle of the copy whose mode was read in [`READING`]'s place.
         static HELD: RefCell<Option<File>> = const { RefCell::new(None) };
+        /// Where the lookup of an ACL on this thread finds `/proc`.
+        pub(super) static PROC: Cell<&str> = const { Cell::new("/proc") };
     }
 
     /// The mode a test laid for this thread in place of the mode read from `copy`, which is held.
@@ -932,6 +938,27 @@ mod tests {
         fs::remove_dir_all(&work).unwrap();
         assert_eq!(modes.map(|mode| format!("{mode:o}")), ["644", "600", "600"]);
         assert_eq!((staged.len(), refused, exported), (0, true, Ok(())));
+    }
+
+    /// Where no `/proc` is mounted, which the lookup's path stands in for, a file's ACL cannot be
+    /// asked for, and the file lends its owner's bits alone: 0600 of 0644 and 0700 of 0755, by hand,
+    /// though it carries none. Rejects the others' bits kept, which an ACL could have denied.
+    #[test]
+    fn a_file_whose_acl_cannot_be_asked_for_lends_its_owner_s_bits_alone() {
+        let id = std::process::id();
+        let work = std::env::temp_dir().join(format!("factory-runtime-unasked-{id}"));
+        fs::create_dir(&work).unwrap();
+        let [kept, file] = ["kept", "file"].map(|name| File::create(work.join(name)).unwrap());
+        PROC.set("/no-proc");
+        let lent = [0o644, 0o755].map(|bits| {
+            kept.set_permissions(fs::Permissions::from_mode(bits))
+                .unwrap();
+            let asked = carry(&file, &kept).unwrap();
+            format!("{asked:o} {:o}", file.metadata().unwrap().mode())
+        });
+        PROC.set("/proc");
+        fs::remove_dir_all(&work).unwrap();
+        assert_eq!(lent, ["600 100600", "700 100700"]);
     }
 
     /// A relative destination is the working directory's, spelled as given, and an absolute one

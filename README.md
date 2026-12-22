@@ -814,9 +814,9 @@ one the ACL denied reads it as one of the others; neither set-ID bits, nor the s
 bit, nor an ACL are carried, and where the directory holds a default ACL, the new file holds none
 of its entries. The command sees an ACL only where the file system shows it as the attribute
 `system.posix_acl_access`: on a mount whose server keeps a list of another kind, name an output path
-that no such list guards. Where no `/proc` is mounted it cannot ask for one: the new file's group has
-no more access than others, so 640 comes back 600, and others keep the bits they had, also where a
-list denied one of them. It ends at status 0
+that no such list guards. Where no `/proc` is mounted it cannot ask for one, and every replaced file
+comes back with its owner's bits alone, 600 for 644, with an ACL or none: set the group's or others'
+bits on the file behind the command where they are wanted, or mount `/proc`. It ends at status 0
 once the file stands. A link at `--out` to a file is replaced by a file with its target's bits; a
 link that points to nothing is not replaced, since the writer's link meets its name on each of
 three tries, and `record` ends at status 1 with nothing written; an entry
