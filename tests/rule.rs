@@ -24,8 +24,11 @@
 //! asked lead named while an empty one asked earlier could go, a duty moved or sent to the lead that
 //! goes, a marked lead taken for spare's own, an earlier lead drained where the last asked one is
 //! marked, spare that stands behind a retirement where it does not hold for the leads that
-//! remain, an empty lead named that another key's duty or an unsettled move holds, and a place left
-//! out of the fit at a lead of the factory's that only a move toward it names.
+//! remain, an empty lead named that another key's duty or an unsettled move holds, an earlier lead
+//! that has not answered passed over for a later one that a duty names, a place left out of the fit
+//! at a lead of the factory's that only a move toward it names, a move read for that fit whose
+//! duty's summary has passed it, and a place at a lead of the factory's whose last duty is moving
+//! away left out of placement or of the ask's credit.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1207,6 +1210,13 @@ fn spare_retires_the_last_asked_lead_the_gate_lets_go_and_moves_no_duty() {
         ..expected
     };
     assert_eq!(world.rule(), expected);
+
+    // The same where lead 1 has not answered: it has no name, so nothing names it, and the gate
+    // lets it go ahead of noor, whose duty stays. Its room was no part of the fit.
+    let leads = vec![named("ada", 1), asked(1, None), asked(2, Some("noor"))];
+    let duties = vec![duty("d1", 1, "ada", 1), duty("d2", 2, "noor", 2)];
+    let world = World::new(Some(limit(3, 2, 0)), leads, duties);
+    assert_eq!(world.rule(), expected);
 }
 
 /// A key whose last asked lead, pim, holds d3, and whose earlier two, nia and noor, hold no duty of
@@ -1286,6 +1296,89 @@ fn the_place_beside_a_move_to_a_factory_lead_with_no_duty_counts_for_the_fit() {
         waiting: Some(0),
         bound: Some(3),
         marked: vec![],
+    };
+    assert_eq!(world.rule(), expected);
+}
+
+#[test]
+fn the_fit_reads_a_move_at_a_factory_lead_only_while_its_duty_names_the_source_at_its_version() {
+    // d1 landed at nia at version 2, and its own deadline handed it back to ada at version 3,
+    // while its move from ada still stands.
+    let leads = vec![named("ada", 1), asked(1, Some("nia"))];
+    let duties = vec![answered(duty("d1", 1, "ada", 3)), duty("d2", 2, "nia", 2)];
+    let mut world = World::new(Some(limit(2, 2, 0)), leads, duties);
+    world.moves = vec![moving("d1", "ada", "nia", 1)];
+    // The move expects version 1 and d1 names ada at 3: it takes d1 off ada no more, so by point
+    // 37 a duty stays at ada and the place beside it counts. nia's d2 fits there: spare holds and
+    // has lasted. d2 and the move name nia, the one asked lead, which leaves, and d2 goes to ada.
+    let expected = Ruling {
+        transfers: vec![moving("d2", "nia", "ada", 2)],
+        ask: 0,
+        retirements: vec![],
+        spare: true,
+        spare_stands: true,
+        leaving: vec![1],
+        waiting: Some(0),
+        bound: Some(2),
+        marked: vec![],
+    };
+    assert_eq!(world.rule(), expected);
+
+    // d1 was on its way from ada to lin when another transfer took it to nia at version 2, where
+    // its answer counted. No summary names lin, and the move that names it as its target counts
+    // toward it no more: lin stands on the record until the move settles, and by point 37 its one
+    // place is no part of the fit. ada is full, so d1 fits nowhere and spare does not hold.
+    let leads = vec![named("ada", 1), named("lin", 2), asked(1, Some("nia"))];
+    let duties = vec![duty("d2", 2, "ada", 1), answered(duty("d1", 1, "nia", 2))];
+    let mut world = World::new(Some(limit(3, 1, 0)), leads, duties);
+    world.moves = vec![moving("d1", "ada", "lin", 1)];
+    let expected = Ruling {
+        transfers: vec![],
+        spare: false,
+        spare_stands: false,
+        leaving: vec![],
+        bound: Some(3),
+        ..expected
+    };
+    assert_eq!(world.rule(), expected);
+}
+
+#[test]
+fn the_places_at_a_factory_lead_whose_last_duty_moves_away_count_for_placement_and_the_ask() {
+    let leads = vec![named("ada", 1), named("lin", 2), asked(1, Some("nia"))];
+    let duties = vec![
+        duty("d1", 1, "ada", 1),
+        duty("d2", 2, "lin", 1),
+        duty("d3", 3, "lin", 1),
+        duty("d4", 4, "lin", 1),
+    ];
+    let mut world = World::new(Some(limit(4, 2, 0)), leads, duties);
+    world.moves = vec![moving("d1", "ada", "nia", 1)];
+    // d1, ada's last duty, is on its way to nia: ada counts nothing, and by point 37 its room is no
+    // part of spare's fit. Placement and the ask's credit do not read that predicate. lin counts 3
+    // against 2, and its newest, d4, takes ada's free place, ahead of nia's. Spare: lin counts 3.
+    let expected = Ruling {
+        transfers: vec![moving("d4", "lin", "ada", 1)],
+        ask: 0,
+        retirements: vec![],
+        spare: false,
+        spare_stands: false,
+        leaving: vec![],
+        waiting: Some(0),
+        bound: Some(4),
+        marked: vec![],
+    };
+    assert_eq!(world.rule(), expected);
+
+    // At `held_at_most` 1 and with no d4, lin counts 2 against 1 and d3 waits: ada's one place is
+    // d1's until the move lands, and nia's is the move's. The ask credits the place that d1 is
+    // leaving, so no lead is asked for, though the budget has one.
+    world.limit = Some(limit(4, 1, 0));
+    world.duties.pop();
+    let expected = Ruling {
+        transfers: vec![],
+        waiting: Some(1),
+        ..expected
     };
     assert_eq!(world.rule(), expected);
 }
