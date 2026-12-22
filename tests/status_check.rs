@@ -120,6 +120,19 @@ impl World {
         self.write("release/evidence/v0.1.0/records.tsv", &text);
     }
 
+    /// Writes the record of a release as step 6 of "The cut" has it: made at the commit that stands,
+    /// and landed by the next one, which the tag and the release's row then name, with the file
+    /// `beside` changed in that one as well where it has a name.
+    fn cut(&mut self, beside: &str) {
+        self.record("local checks", &self.git(ANYONE, &["rev-parse", "HEAD"]));
+        if !beside.is_empty() {
+            self.write(beside, "A change.\n");
+        }
+        self.pin = self.land(ANYONE);
+        self.git(ANYONE, &["tag", "-f", "-a", "v0.1.0", "-m", "v0.1.0"]);
+        self.table(&[self.release("current", "-")], ANYONE);
+    }
+
     /// Runs the check of the tree under test with `arguments` in `dir` of the repository, under
     /// each shell, holds each run to `status`, and returns what each printed on its two streams.
     fn runs(&self, dir: &str, arguments: &[&str], status: i32) -> Vec<(String, String)> {
@@ -223,6 +236,10 @@ fn a_release_with_nothing_against_it_reads_current() {
     let record = format!("0.1.0\t{}\trecovery\twithdrawn\tissue 9", world.pin);
     world.table(&[world.release("current", "-"), record], ANYONE);
     world.holds("a kind not asked for", &[], &kinds, 0, &current);
+    let mut world = World::new();
+    world.cut("");
+    let current = world.current();
+    world.holds("a record made below the pin", &[], &kinds, 0, &current);
 }
 
 #[test]
@@ -334,7 +351,23 @@ fn what_does_not_stand_reads_missing() {
 #[test]
 fn what_differs_from_the_readers_pin_reads_mismatched() {
     type Plant = fn(&mut World, &str);
-    let cases: [(&str, &[&str], &[&str], Plant); 6] = [
+    let cases: [(&str, &[&str], &[&str], Plant); 8] = [
+        (
+            "a record made below a pin that changes another file",
+            &[],
+            &["local checks"],
+            |world, _| world.cut("release/evidence/other.md"),
+        ),
+        (
+            "a record made at no ancestor of the pin",
+            &[],
+            &["local checks"],
+            |world, _| {
+                // The branch's one commit differs from the pin by the release's records alone.
+                world.record("local checks", &world.git(ANYONE, &["rev-parse", "record"]));
+                world.land(ANYONE);
+            },
+        ),
         ("another pinned commit", &[], &[], |world, _| {
             world.pin = "a".repeat(40);
         }),

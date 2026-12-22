@@ -108,6 +108,10 @@ in UTC with the committer:
 - `result:` last: `current` at status 0, or each fault's word once at status 1. At status 2 no
   check ran, and one line on the standard error says why.
 
+A record counts as made at the pinned commit where its commit is that one, or where it is an
+ancestor of it and the two trees differ by files under `release/evidence/v<version>/` alone, as
+step 6 of "The cut" lays the records of a release after v0.1.0.
+
 The check grants no use and changes nothing, and nothing that builds the runtime runs it or reads
 the table. `cargo test --locked --test status_check` holds its status and its last line for each
 fault, on repositories that the test makes. A reader runs a copy of the script that it has read,

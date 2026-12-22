@@ -68,6 +68,16 @@ committed() {
         2>/dev/null | sed 1d
 }
 landing() { committed --first-parent "$view" -- ":/$1"; }
+# Whether a record made at <commit> was made at the pin: at the pin itself or, as the cut has the
+# records of a release after v0.1.0, at an ancestor of it whose tree differs from the pin's by
+# files of the release's own records alone.
+at_pin() { # <commit>
+    [ "$1" = "$commit" ] || {
+        git merge-base --is-ancestor "$1" "$commit" 2>/dev/null &&
+            git diff-tree --quiet -r "$1" "$commit" -- ":(top)" \
+                ":(top,exclude)release/evidence/v$version/" 2>/dev/null
+    }
+}
 # Prints the one row of the table on the input whose cells <a> and <b> are <the two cells>, a tab
 # between. It ends at 1 where no row is, at 2 where several are, and at 3 where the row has not
 # five cells that each hold something, which a read by the shell would shift.
@@ -189,7 +199,7 @@ ROW
         continue
     fi
     printf '%s\n' "$kind: $file, on $made_on; its run is no older than its commit, $ran, and no younger than its landing, $(landing "$file")"
-    [ "$made_at" = "$commit" ] ||
+    at_pin "$made_at" ||
         fault mismatched "the record of $kind was made at $made_at, and the pin is $commit"
     [ -z "$platform" ] || [ "$made_on" = "$platform" ] ||
         fault mismatched "the record of $kind was made on $made_on, and the target is $platform"
