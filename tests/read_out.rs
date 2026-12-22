@@ -12,7 +12,8 @@
 //! resolution that found no holder, a laying that the engine ended at its bound and one that
 //! failed for good. Every
 //! field name and every fixed word that a read-out holds stands in its list's table, in the
-//! table's order, each open entry holds the fields its kind's row names, and every field and every
+//! table's order, each open entry holds fields its kind's row names, each held by one entry of
+//! that kind at least, and every field and every
 //! fixed word a table names stands in one read-out at least. Rejects a fixture edited by hand, a
 //! field added to the read-out and left out of the document, a table that names a field or a word
 //! the read-out does not write, a field left out, written as `null` or as an empty list, and
@@ -24,7 +25,9 @@
 //!
 //! Group 2, the times: the formatter against instants worked by hand, leap days, a century that
 //! is no leap year, the first and the last day of each month, the last millisecond of a year and
-//! a moment ahead of 1970 among them. Rejects wrong calendar arithmetic.
+//! a moment ahead of 1970 among them, and the reader of that form, which gives each whole
+//! millisecond back and refuses another form or a date outside the calendar. Rejects wrong
+//! calendar arithmetic either way.
 //!
 //! Group 3, the cap on the query's answer, counted in the bytes of the read-out as it travels.
 //!
@@ -40,7 +43,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use factory_runtime::update::record::{
     self, Acted, Deadline, Event, Laying, Read, Reading, Record,
 };
-use factory_runtime::update::{rfc3339, Request, RequestFile};
+use factory_runtime::update::{parse_rfc3339, rfc3339, Request, RequestFile};
 use factory_runtime::workflow::capped;
 use serde_json::Value;
 
@@ -368,6 +371,19 @@ fn each_fixture_is_the_read_out_of_its_course_byte_for_byte() {
         let path = Path::new(FIXTURES).join(format!("{name}.json"));
         let fixture = fs::read_to_string(&path).expect("the fixture reads");
         assert_eq!(record.read_out(), fixture, "{name}: the course's read-out");
+        let read = Record::read_in(&fixture).expect("the fixture reads in");
+        // The closing record's stages' ends hold the close's own, which no read-out shows.
+        if name != "closing" {
+            assert_eq!(
+                read, record,
+                "{name}: the read-in rebuilds the record whole"
+            );
+        }
+        assert_eq!(
+            read.read_out(),
+            fixture,
+            "{name}: read in, it reads out alike"
+        );
         assert_eq!(
             value(&record)["state"],
             name,
@@ -497,7 +513,8 @@ fn orders(text: &str) -> Vec<(String, Vec<String>)> {
 /// `unlisted` returns one string per table violation in `text`, and records each list's fields
 /// and their fixed words in `held`. Each object's fields stand in its table in the table's
 /// order, and each fixed word in its field's row. The `request` fields match the `request` row
-/// exactly, including order. Each open entry holds the fields its kind's row names, and the
+/// exactly, including order. Each open entry holds fields its kind's row names, each of which
+/// some entry of that kind holds, and the
 /// entries follow the `Kind` table's order. The `deadline` row orders the `request` timer before
 /// the `duty` timer. The result's fields stand in part 3's table.
 fn unlisted(
@@ -579,10 +596,17 @@ fn unlisted(
             let kind = kinds
                 .iter()
                 .find(|(kind, _)| object["kind"] == kind.as_str());
-            let named = kind.map(|(_, fields)| fields.iter().cloned().collect());
+            let named: Option<BTreeSet<String>> =
+                kind.map(|(_, fields)| fields.iter().cloned().collect());
             let fields: BTreeSet<String> = object.as_object().unwrap().keys().cloned().collect();
             let carried: BTreeSet<String> = fields.into_iter().filter(|f| f != "kind").collect();
-            if named != Some(carried.clone()) {
+            let kind = object["kind"].as_str().unwrap_or_default();
+            held.extend(
+                carried
+                    .iter()
+                    .map(|f| (format!("open {kind}"), f.clone(), String::new())),
+            );
+            if !named.is_some_and(|named| carried.is_subset(&named)) {
                 faults.push(format!("open {}: its fields {carried:?}", object["kind"]));
             }
         }
@@ -597,7 +621,7 @@ fn unlisted(
 }
 
 /// The courses beside the fixtures, each named by what it reaches that the five do not.
-fn courses() -> [(&'static str, Record); 11] {
+fn courses() -> [(&'static str, Record); 12] {
     [
         ("an awaited answer with its laying", accept(TEXT)),
         ("an open reply", replying()),
@@ -609,6 +633,10 @@ fn courses() -> [(&'static str, Record); 11] {
         ("a resolution that found no holder", unresolved()),
         ("a laying that the engine ended at its bound", overtaken()),
         ("a laying that failed for good", failed()),
+        (
+            "a laying whose tries ended ahead of its bound",
+            run(accept(TEXT), &[(outlasted(), 15_000)]),
+        ),
         ("a read behind an application of unknown end", unreported()),
     ]
 }
@@ -623,6 +651,13 @@ fn each_name_and_word_of_a_read_out_stands_in_its_table() {
     }
     // Every field and every fixed word of the tables stands in a read-out.
     let mut named = BTreeSet::new();
+    for (kind, fields) in &kinds {
+        named.extend(
+            fields
+                .iter()
+                .map(|f| (format!("open {kind}"), f.clone(), String::new())),
+        );
+    }
     for (list, table) in &tables {
         for (field, words) in table {
             named.insert((list.clone(), field.clone(), String::new()));
@@ -795,10 +830,13 @@ fn entries(record: &Record) -> Vec<[Value; 4]> {
 /// resolution that found no holder leave no entry: a resolution with no holder against an
 /// address unresolved at the request's deadline, and a laying whose tries the engine ended at
 /// their bound, the duty's deadline, ahead of it or in its task, with its last try's error,
-/// against a first task behind that deadline. Ahead of the deadline that end fails nothing. A
-/// reason is cut at its bound. Rejects a failed laying or resolution left out of the record, a
-/// reason left out, an end at the bound that fails the update ahead of the deadline, and an
-/// uncut reason.
+/// against a first task behind that deadline. Ahead of the deadline that end fails nothing, its
+/// error stands as the laying's `reason` in `open`, and the record read in from that read-out
+/// lists the laying as the record it was read from does; a task that stops naming such a laying,
+/// by a transfer or an answer, lists it in that task or a later one. A reason is cut at its bound.
+/// Rejects a failed laying or resolution left out of the record, a reason left out, an end at the
+/// bound that fails the update ahead of the deadline, a kept error the read-out does not carry,
+/// and an uncut reason.
 #[test]
 fn a_closed_duty_says_why_it_failed_by_its_entries() {
     let resolution =
@@ -830,6 +868,14 @@ fn a_closed_duty_says_why_it_failed_by_its_entries() {
     let ahead = value(&run(accept(TEXT), &[(outlasted(), 15_000)]));
     assert_eq!(ahead["state"], "held");
     assert!(ahead.get("instructions").is_none() && ahead["open"][2]["kind"] == "lay");
+    assert_eq!(ahead["open"][2]["reason"], REFUSED);
+    // The read-out holds the kept error: the record read in from it lists the laying at the
+    // duty's deadline with that error, as the record it was read from does.
+    let kept = run(accept(TEXT), &[(outlasted(), 15_000)]);
+    let read = Record::read_in(&kept.read_out()).expect("the kept error reads in");
+    assert_eq!(read, kept, "the read-in rebuilds the kept error");
+    let deadline = [(Event::Due(Deadline::Duty), 20_000)];
+    assert_eq!(entries(&run(read, &deadline)), [laying(REFUSED)]);
     assert_eq!(value(&overtaken())["holder"], "lin");
     for stop in [transfer("lin", 1), answer("ada", None)] {
         let later = run(
@@ -915,6 +961,23 @@ fn a_moment_reads_as_rfc_3339_in_utc_to_the_millisecond() {
     ];
     for (moment, text) in moments {
         assert_eq!(rfc3339(moment), text);
+        let sub_milli = moment
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos() % 1_000_000);
+        if sub_milli == 0 {
+            assert_eq!(parse_rfc3339(text), Some(moment), "{text}");
+        }
+    }
+    let other = [
+        "2027-01-01T00:00:00Z",
+        "2027-01-01T00:00:00.000+00:00",
+        "2027-01-01 00:00:00.000Z",
+        "2100-02-29T00:00:00.000Z",
+        "2027-13-01T00:00:00.000Z",
+        "2027-01-01T24:00:00.000Z",
+    ];
+    for text in other {
+        assert_eq!(parse_rfc3339(text), None, "{text}");
     }
     // Each month of 2027, which is no leap year, by the count of days ahead of it in the year
     // and by its length: its first day's first second and its last day's last.

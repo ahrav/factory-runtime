@@ -1,0 +1,3 @@
+kind	version	commit	platform	record
+local checks	0.1.0	521b75be2114ac6b7b60acac5163492b9ddc075e	Linux aarch64	checks.md
+recovery	0.1.0	521b75be2114ac6b7b60acac5163492b9ddc075e	Linux aarch64	recovery.md

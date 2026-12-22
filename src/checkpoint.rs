@@ -1,0 +1,896 @@
+//! A checkpoint of one duty: a directory of plain files that is read with no engine (the parent
+//! specification's D1). `record.json` is the record's read-out byte for byte, `files/` holds a
+//! copy of each file the record names, and `manifest.json` binds both by their lengths and their
+//! SHA-256 digests. [`check`] holds a directory whole or refuses it, [`next`] states the next
+//! safe action of the record it holds, and [`export`] writes one at a safe pause (D5).
+//!
+//! A checkpoint directory is the caller's to name, and is trusted as `docs/TRUST.md` states.
+//! Its digests catch an accident and no party that can write the directory, and a checkpoint is
+//! not signed.
+
+use std::ffi::{OsStr, OsString};
+use std::fmt::Display;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::update::record::{self, shown, Event, Open, Record};
+use crate::update::{refuse, rfc3339, sync, Durable, Fields, FormatError, VERSION};
+
+/// The size of the pieces in which [`sha256`] reads.
+const PIECE: usize = 64 * 1024;
+
+/// The length of the bytes that `reader` gives, and their SHA-256 as 64 lower-case hex digits.
+/// It reads them in pieces of a fixed size and holds one piece at a time, so its memory does not
+/// grow with the length.
+pub fn sha256(mut reader: impl Read) -> io::Result<(u64, String)> {
+    use aws_lc_rs::digest::{Context, SHA256};
+    let mut context = Context::new(&SHA256);
+    let mut piece = vec![0; PIECE];
+    let mut length = 0;
+    loop {
+        match reader.read(&mut piece) {
+            Ok(0) => break,
+            Ok(n) => {
+                context.update(&piece[..n]);
+                length += n as u64;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let digest = context.finish();
+    let hex = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    Ok((length, hex))
+}
+
+/// The length and the digest of `record.json`.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stated {
+    bytes: u64,
+    sha256: String,
+}
+
+/// The copy of one file the record names: the path as the record names it, and the copy's name
+/// under `files/`, its length and its digest.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    path: String,
+    copy: String,
+    bytes: u64,
+    sha256: String,
+}
+
+/// The manifest: one JSON object of `version` 0 with `record` and `files`, every field present
+/// and none other.
+#[derive(Serialize)]
+struct Manifest {
+    version: u64,
+    record: Stated,
+    files: Vec<Entry>,
+}
+
+impl Manifest {
+    fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
+        let mut fields = Fields::parse(bytes)?;
+        let record: Stated = fields.require("record")?;
+        let files: Vec<Entry> = fields.require("files")?;
+        fields.finish()?;
+        let one_name = |name: &str| !matches!(name, "" | "." | "..") && !name.contains(['/', '\0']);
+        if let Some(entry) = files.iter().find(|entry| !one_name(&entry.copy)) {
+            let problem = format!(
+                "expected a copy that is one file name with no separator, found {:?}",
+                entry.copy
+            );
+            return Err(refuse("files", problem));
+        }
+        Ok(Manifest {
+            version: VERSION,
+            record,
+            files,
+        })
+    }
+}
+
+/// `path` and what is wrong with it, as one line: each control character of either shows escaped,
+/// so a path's name and a file's text open no line in a refusal and reach no terminal as a control.
+fn fault(path: &Path, problem: impl Display) -> String {
+    shown(&format!("{}: {problem}", path.display()))
+}
+
+/// Refuses the bytes of `reader`, read from `path`, where their length or their digest is not
+/// the `bytes` and the `stated` digest of the manifest.
+fn held(path: &Path, reader: impl Read, bytes: u64, stated: &str) -> Result<(), String> {
+    let (length, digest) = sha256(reader).map_err(|e| fault(path, e))?;
+    if length != bytes {
+        return Err(fault(
+            path,
+            format!("{length} bytes, where the manifest states {bytes}"),
+        ));
+    }
+    if digest != stated {
+        return Err(fault(
+            path,
+            "its SHA-256 is not the one the manifest states",
+        ));
+    }
+    Ok(())
+}
+
+/// The length of the entry at `path`, whose kind is read with no link followed: a link, a named
+/// pipe, a device, a socket or a directory is refused by name ahead of any open.
+fn plain(path: &Path) -> Result<u64, String> {
+    use std::os::unix::fs::FileTypeExt;
+    let meta = fs::symlink_metadata(path).map_err(|e| fault(path, e))?;
+    let kind = meta.file_type();
+    let found = [
+        (kind.is_symlink(), "a link"),
+        (kind.is_fifo(), "a named pipe"),
+        (kind.is_block_device() || kind.is_char_device(), "a device"),
+        (kind.is_socket(), "a socket"),
+        (kind.is_dir(), "a directory"),
+    ];
+    match found.iter().find(|(is, _)| *is) {
+        Some((_, found)) => Err(fault(path, format!("expected a plain file, found {found}"))),
+        None => Ok(meta.len()),
+    }
+}
+
+/// The [`plain`] file at `path`, open where its length is the `bytes` the manifest states; the
+/// read takes no more than `bytes` and one, so [`held`] refuses a file that grows under it.
+fn bounded(path: &Path, bytes: u64) -> Result<io::Take<File>, String> {
+    let length = plain(path)?;
+    if length != bytes {
+        let problem = format!("{length} bytes, where the manifest states {bytes}");
+        return Err(fault(path, problem));
+    }
+    let file = File::open(path).map_err(|e| fault(path, e))?;
+    Ok(file.take(bytes.saturating_add(1)))
+}
+
+/// Holds the checkpoint at `dir` whole (the parent's D2) and returns the record it holds. In
+/// this order: the manifest reads; `record.json` has the length and the digest the manifest
+/// states and reads in as a record; the paths the record names are the manifest's, each once
+/// and in the record's order, compared as text; and each copy under `files/` has its entry's
+/// length and digest. The refusal is one line that names the first file that fails.
+/// Each file it reads is plain, and a length the manifest states is compared ahead of its read.
+pub fn check(dir: &Path) -> Result<Record, String> {
+    let manifest_path = dir.join("manifest.json");
+    plain(&manifest_path)?;
+    let bytes = fs::read(&manifest_path).map_err(|e| fault(&manifest_path, e))?;
+    let manifest = Manifest::parse(&bytes).map_err(|e| fault(&manifest_path, e))?;
+    let record_path = dir.join("record.json");
+    let mut bytes = Vec::new();
+    let read = bounded(&record_path, manifest.record.bytes)?.read_to_end(&mut bytes);
+    read.map_err(|e| fault(&record_path, e))?;
+    let stated = &manifest.record;
+    held(&record_path, &bytes[..], stated.bytes, &stated.sha256)?;
+    let text = String::from_utf8(bytes).map_err(|e| fault(&record_path, e))?;
+    let record = Record::read_in(&text).map_err(|e| fault(&record_path, e))?;
+    let files = record.files();
+    // One comparison of paths, as text: one file under two spellings would pass by one entry.
+    let spelled = files.iter().enumerate().find_map(|(n, a)| {
+        let other = files[..n].iter().find(|b| *b == a)?;
+        Some((other.display(), a.display()))
+    });
+    if let Some((a, b)) = spelled {
+        let problem = format!("it names one file under two spellings, {a} and {b}");
+        return Err(fault(&record_path, problem));
+    }
+    let named: Vec<&OsStr> = files.into_iter().map(Path::as_os_str).collect();
+    let listed: Vec<&OsStr> = manifest.files.iter().map(|e| OsStr::new(&e.path)).collect();
+    if let Some(path) = named.iter().find(|path| !listed.contains(path)) {
+        let problem = "the record names it, and no entry of the manifest gives it";
+        return Err(fault(Path::new(path), problem));
+    }
+    if let Some(path) = listed.iter().find(|path| !named.contains(path)) {
+        let problem = format!(
+            "an entry gives {}, which the record does not name",
+            Path::new(path).display()
+        );
+        return Err(fault(&manifest_path, problem));
+    }
+    if named != listed {
+        let problem = "the entries are not the record's paths once each in the record's order";
+        return Err(fault(&manifest_path, problem));
+    }
+    for entry in &manifest.files {
+        let copy = dir.join("files").join(&entry.copy);
+        let file = bounded(&copy, entry.bytes)?;
+        held(&copy, file, entry.bytes, &entry.sha256)?;
+    }
+    Ok(record)
+}
+
+/// The lines that `next` prints for the checkpoint at `dir` at the moment that `at` gives (the
+/// parent's D6). It checks the set by [`check`] and refuses a record outside a safe pause by
+/// [`record::safe_pause`]; only then does it read `at`, so a deadline that falls due during the
+/// check counts, and it refuses a moment ahead of [`Record::last_moment`], naming both. It
+/// takes each deadline that is due at `at` by the transition
+/// function, the request's first, as a driver takes a timer whose due moment its task's time has
+/// reached. Then it states the first item the record keeps open that is no timer: `answer` with
+/// the holder's name and the authority version, `lay` with the name, the instruction's file and
+/// the authority version it is laid under, `install` with the holder, the install's directory and
+/// the version a due handoff took (issue 29),
+/// or `reply` with the result's path and the failed stage; and `none` with the result's path
+/// where nothing stays open. It refuses an open duty that keeps nothing but timers open. `none`
+/// speaks of the read-out: where the reply spent its attempts,
+/// the read-out holds no result, and the line says so and nothing of the disk. The line
+/// `revision:` gives the target's revision, or that none was read, and one line `open:` follows
+/// for each item the record keeps open, in the order of [`record::open`]. The record's texts in
+/// these lines show each control character escaped, so a revision or a path opens no line.
+pub fn next(dir: &Path, at: impl FnOnce() -> SystemTime) -> Result<String, String> {
+    let refused = |problem: String| fault(&dir.join("record.json"), problem);
+    let mut record = check(dir)?;
+    record::safe_pause(&record).map_err(refused)?;
+    let at = at();
+    // `next` answers from the record as it stands, and not as it stood at an earlier moment.
+    let last = record.last_moment();
+    if at < last {
+        let (at, last) = (rfc3339(at), rfc3339(last));
+        let problem =
+            format!("the moment {at} is ahead of {last}, the last moment it shows reached");
+        return Err(refused(problem));
+    }
+    let due = |record: &Record| {
+        record::open(record).iter().find_map(|item| match item {
+            Open::Timer { deadline, due } if *due <= at => Some(*deadline),
+            _ => None,
+        })
+    };
+    // Each due deadline's transition takes its timer out of what the record keeps open.
+    while let Some(deadline) = due(&record) {
+        record = record::transition(record, &Event::Due(deadline), at);
+    }
+    let open = record::open(&record);
+    let result = record.request().result().display();
+    let action = match open.iter().find(|item| !matches!(item, Open::Timer { .. })) {
+        Some(item @ (Open::Answer | Open::Lay { .. })) => {
+            let version = record.version();
+            format!("{} version {version}", record.describe(item))
+        }
+        // The install's line names the holder of the version it installs, as `lay` names the
+        // name it lays for.
+        Some(item @ Open::Install { version, .. }) => {
+            let holder = record.holder().unwrap_or_default();
+            let words = record.describe(item);
+            let dir = words.strip_prefix("install ").unwrap_or(&words);
+            format!("install {holder} {dir} version {version}")
+        }
+        Some(
+            item @ Open::Reply {
+                ended: Err((stage, _)),
+                ..
+            },
+        ) => format!("{} failed at {}", record.describe(item), stage.name()),
+        // No deadline opens an application, a verification or a completed reply.
+        Some(item) => {
+            return Err(refused(format!(
+                "the record keeps open: {}",
+                record.describe(item)
+            )))
+        }
+        // An open duty that keeps nothing but its timers open moves to a version whose install
+        // spent its attempts (issue 29): no line of D6 states it, and `none` would read as closed.
+        None if record.stage().is_some() => {
+            let version = record.version();
+            return Err(refused(format!(
+                "the duty moves to version {version}, whose install has not returned, and keeps \
+                 open nothing but its timers"
+            )));
+        }
+        None if record.replied() == Some(true) => format!("none {result}"),
+        None => {
+            format!("none {result}; the reply spent its attempts, and the record holds no result")
+        }
+    };
+    let revision = shown(record.target_revision().unwrap_or("none read"));
+    let mut lines = format!("next: {}\nrevision: {revision}\n", shown(&action));
+    for item in &open {
+        lines.push_str(&format!("open: {}\n", shown(&record.describe(item))));
+    }
+    Ok(lines)
+}
+
+/// A point of [`export`] at which a case stops it as a kill there would, leaving what stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Point {
+    /// Behind `record.json` and every copy, and ahead of the manifest.
+    Copied,
+    /// Behind the check and the second read, just ahead of the rename.
+    Renaming,
+    /// Just behind the rename.
+    Renamed,
+}
+
+/// How a step of [`export`] behind the staging directory's creation ended other than with the
+/// set durable at its place.
+enum Halt {
+    /// A refusal or a failed step ahead of the rename: the staging directory is removed.
+    Failed(String),
+    /// A failed step behind the rename: the set stands at its place, the staging name is given up,
+    /// and nothing is removed.
+    Published(String),
+    /// A stop at a point: what stands stays as it is.
+    Stopped(Point),
+}
+
+impl Halt {
+    /// Whether the export removes its staging directory behind this halt: behind a failure ahead
+    /// of the rename alone.
+    fn removes_staging(&self) -> bool {
+        matches!(self, Halt::Failed(_))
+    }
+}
+
+impl From<String> for Halt {
+    fn from(problem: String) -> Halt {
+        Halt::Failed(problem)
+    }
+}
+
+/// The exports this process has named a staging directory for.
+static EXPORTS: AtomicU64 = AtomicU64::new(0);
+
+/// A staging name beside `to`, new for each call: `.<name>.export-<pid>-<nanoseconds>-<n>`, the
+/// process's id, the moment of the call and the count of calls of the process before it, with
+/// `<name>` cut to its first bytes where the whole would pass 255 bytes.
+pub fn staging(to: &Path) -> Result<PathBuf, String> {
+    // `to` must end in its literal file name: `file_name` reads `foo` from `foo/` and `foo/.`.
+    let spelled = |name: &&OsStr| {
+        let name = name.as_encoded_bytes();
+        to.as_os_str().as_encoded_bytes().ends_with(name)
+    };
+    let name = to
+        .file_name()
+        .filter(spelled)
+        .ok_or_else(|| fault(to, "the path ends in no name the export can create"))?;
+    let moment = SystemTime::now().duration_since(UNIX_EPOCH);
+    let nanoseconds = moment.map_or(0, |since| since.as_nanos());
+    let count = EXPORTS.fetch_add(1, Ordering::Relaxed);
+    let suffix = format!(".export-{}-{nanoseconds}-{count}", std::process::id());
+    let cut = name.len().min(255 - 1 - suffix.len());
+    let mut staged = OsString::from(".");
+    staged.push(OsStr::from_bytes(&name.as_bytes()[..cut]));
+    staged.push(suffix);
+    Ok(to.with_file_name(staged))
+}
+
+/// `to` resolved against the working directory once, at an export's start, so every later path
+/// is derived from one place; an absolute `to` stays, and the spelling is kept (second round, C15).
+pub fn resolved(to: &Path) -> Result<PathBuf, String> {
+    let here = std::env::current_dir().map_err(|e| format!("the working directory: {e}"))?;
+    Ok(here.join(to))
+}
+
+/// Writes the checkpoint of the record that `read` gives at `to` (the parent's D5), in this
+/// order. It refuses a `to` that stands, whatever it is, and leaves it as it is. It takes the
+/// record by `read`, reads it in, and refuses it outside a safe pause by
+/// [`record::safe_pause`], with the open item or entry named. It creates `staging`, and fails
+/// where that name stands; there it writes `record.json` with the read-out's bytes and, under
+/// `files/`, a copy of each file of [`Record::files`], named by its place in that list from 1, a
+/// hyphen and the path's file name; then the manifest. It checks the set by [`check`], takes the
+/// record a second time, and refuses where the two read-outs differ byte for byte. Then it
+/// renames `staging` to `to`. Each copy takes its file's access bits and group by [`carry`].
+/// A copy whose bits, read back from it ahead of its first byte, are wider than those is refused.
+///
+/// Each file is synced as it is written, `files/` and `staging` ahead of the manifest, `staging`
+/// again ahead of the rename, and the directory of `to`, opened ahead of the rename, behind it.
+/// A refusal or a failed step removes the staging directory it created, and names it where it
+/// does not go; a failed sync behind the rename leaves the set at `to` and says so. `stop`
+/// returns true at a [`Point`] to end the export there and leave what stands, as a kill would.
+/// The export reads a record and copies files: it changes nothing in the duty it read, and
+/// nothing locks a file between the two reads.
+pub async fn export(
+    to: &Path,
+    staging: &Path,
+    mut read: impl AsyncFnMut() -> Result<String, String>,
+    mut stop: impl FnMut(Point) -> bool,
+) -> Result<(), String> {
+    match to.symlink_metadata() {
+        Ok(_) => {
+            return Err(fault(
+                to,
+                "an entry stands there, and the export writes none over it",
+            ))
+        }
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(fault(to, e)),
+        Err(_) => {}
+    }
+    let text = read().await?;
+    let record =
+        Record::read_in(&text).map_err(|e| format!("the record as read does not read in: {e}"))?;
+    // The open item's path is the request's text: its control characters show escaped.
+    record::safe_pause(&record).map_err(|problem| shown(&format!("no safe pause: {problem}")))?;
+    fs::create_dir(staging).map_err(|e| fault(staging, e))?;
+    match stage_and_rename(to, staging, &text, &record, &mut read, &mut stop).await {
+        Ok(()) => Ok(()),
+        Err(halt) => {
+            let removes = halt.removes_staging();
+            let problem = match halt {
+                Halt::Stopped(point) => format!("stopped at {point:?}"),
+                Halt::Failed(problem) | Halt::Published(problem) => problem,
+            };
+            match removes.then(|| fs::remove_dir_all(staging)) {
+                Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => Err(format!(
+                    "{problem}; {}: not removed: {e}",
+                    staging.display()
+                )),
+                _ => Err(problem),
+            }
+        }
+    }
+}
+
+/// The steps of [`export`] in the staging directory it created: the copies, the manifest, the
+/// check and the second read, the rename and the sync behind it.
+async fn stage_and_rename(
+    to: &Path,
+    staging: &Path,
+    text: &str,
+    record: &Record,
+    read: &mut impl AsyncFnMut() -> Result<String, String>,
+    stop: &mut impl FnMut(Point) -> bool,
+) -> Result<(), Halt> {
+    let mut stop_at = |point| {
+        if stop(point) {
+            return Err(Halt::Stopped(point));
+        }
+        Ok(())
+    };
+    durable(&staging.join("record.json"), text.as_bytes())?;
+    let files = staging.join("files");
+    fs::create_dir(&files).map_err(|e| fault(&files, e))?;
+    let mut entries = Vec::new();
+    for (place, path) in record.files().into_iter().enumerate() {
+        let name = path.file_name().map(OsStr::to_string_lossy);
+        let name = name.ok_or_else(|| fault(path, "the record names no file there"))?;
+        let copy = format!("{}-{name}", place + 1);
+        let unread = |e| fault(path, format!("the record names it, and {e}"));
+        let source = File::open(path).map_err(|e| unread(Copying::unread(e)))?;
+        let meta = source.metadata().map_err(|e| unread(Copying::unread(e)))?;
+        let target = files.join(&copy);
+        // The copy is created owner-only and given its file's bits and group ahead of its first byte.
+        let mut file = created(&target, 0o600)?;
+        let asked = carry(&file, &meta, path).map_err(|e| fault(&target, e))?;
+        let read = file.metadata().map_err(|e| fault(&target, e))?.mode();
+        #[cfg(test)]
+        let read = tests::reading(&file).unwrap_or(read);
+        within(&target, asked, read)?;
+        let copying = Copying {
+            source,
+            target: &target,
+            copy: &mut file,
+        };
+        let (length, digest) = sha256(copying).map_err(unread)?;
+        kept(&target, &file)?;
+        entries.push(Entry {
+            path: path.to_string_lossy().into_owned(),
+            copy,
+            bytes: length,
+            sha256: digest,
+        });
+    }
+    synced(&files)?;
+    synced(staging)?;
+    stop_at(Point::Copied)?;
+    let (length, digest) = sha256(text.as_bytes()).expect("a text reads");
+    let manifest = Manifest {
+        version: VERSION,
+        record: Stated {
+            bytes: length,
+            sha256: digest,
+        },
+        files: entries,
+    };
+    let written = serde_json::to_string_pretty(&manifest).expect("a manifest serializes") + "\n";
+    durable(&staging.join("manifest.json"), written.as_bytes())?;
+    check(staging)?;
+    if read().await? != text {
+        let problem = "the record changed between the export's two reads; the set is refused";
+        return Err(Halt::Failed(problem.to_owned()));
+    }
+    synced(staging)?;
+    let parent = to.parent().filter(|parent| !parent.as_os_str().is_empty());
+    let parent = parent.unwrap_or(Path::new("."));
+    let opened = File::open(parent).map_err(|e| fault(parent, e))?;
+    stop_at(Point::Renaming)?;
+    publish(staging, to)?;
+    stop_at(Point::Renamed)?;
+    let (path, handle) = (parent, Some(&opened));
+    sync(Durable::File { path, handle }).map_err(|e| unsynced(to, e))
+}
+
+/// The halt behind a failed sync `e` of the directory of `to`, behind the rename: the set stands
+/// at `to`, and the line says so.
+fn unsynced(to: &Path, e: impl Display) -> Halt {
+    let problem = format!("the set stands whole, and the sync of its name failed: {e}");
+    Halt::Published(fault(to, problem))
+}
+
+/// A reader of `source` that writes each piece it gives to `copy`, the file `target`, as well.
+/// Its errors keep their kind and say which side failed.
+struct Copying<'a> {
+    source: File,
+    target: &'a Path,
+    copy: &'a mut File,
+}
+
+impl Copying<'_> {
+    /// The error `e` of the source, as one that says it does not read.
+    fn unread(e: io::Error) -> io::Error {
+        io::Error::new(e.kind(), format!("it does not read: {e}"))
+    }
+}
+
+impl Read for Copying<'_> {
+    fn read(&mut self, piece: &mut [u8]) -> io::Result<usize> {
+        let length = self.source.read(piece).map_err(Copying::unread)?;
+        self.copy.write_all(&piece[..length]).map_err(|e| {
+            let problem = format!("its copy {} does not write: {e}", self.target.display());
+            io::Error::new(e.kind(), problem)
+        })?;
+        Ok(length)
+    }
+}
+
+/// Gives `file` the access bits of `kept`, and its group where the caller may give it; where the
+/// group stays another, that group has no more access than others have. Set-ID and sticky bits
+/// are left off, and an ACL is not carried; the group is held so too where `from` carries one.
+/// An ACL that `file` took from its directory's default ACL is taken off ahead of the bits, which
+/// would be its mask and open its named entries. Returns the access bits it gave `file`.
+pub fn carry(file: &File, kept: &fs::Metadata, from: &Path) -> io::Result<u32> {
+    if file.metadata()?.gid() != kept.gid() {
+        let _ = std::os::unix::fs::fchown(file, None, Some(kept.gid()));
+    }
+    let carried = file.metadata()?.gid() == kept.gid();
+    let bits = access(kept.mode(), carried, extended(from)?);
+    match rustix::fs::fremovexattr(file, "system.posix_acl_access") {
+        Ok(()) | Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => {}
+        Err(e) => return Err(e.into()),
+    }
+    file.set_permissions(fs::Permissions::from_mode(bits))
+        .map(|()| bits)
+}
+
+/// Refuses the copy `target` whose mode `read` holds a bit outside `asked`; a narrower one stands.
+fn within(target: &Path, asked: u32, read: u32) -> Result<(), String> {
+    let wider = "the file system gave the copy wider access bits than the export asked for";
+    if read & 0o7777 & !asked != 0 {
+        return Err(fault(target, wider));
+    }
+    Ok(())
+}
+
+/// Whether `from` carries an extended access ACL; a file system that keeps none gives `false`.
+fn extended(from: &Path) -> io::Result<bool> {
+    match rustix::fs::getxattr_query(from, "system.posix_acl_access") {
+        Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => Ok(false),
+        held => held.map(|_| true).map_err(io::Error::from),
+    }
+}
+
+/// The access bits of `mode`, its group's held to its others' unless `carried` and not `extended`.
+pub fn access(mode: u32, carried: bool, extended: bool) -> u32 {
+    let bits = mode & 0o777;
+    if carried && !extended {
+        bits
+    } else {
+        bits & (!0o070 | bits << 3)
+    }
+}
+
+/// Creates the file `path` for writing with the access bits `mode` less the umask, or as a
+/// default ACL of the directory above decides in the umask's place where one stands, and fails
+/// where the path already exists.
+fn created(path: &Path, mode: u32) -> Result<File, String> {
+    File::options()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)
+        .map_err(|e| fault(path, e))
+}
+
+/// Creates the file `path` with `bytes` and syncs it, refusing a name that stands.
+fn durable(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut file = created(path, 0o666)?;
+    file.write_all(bytes).map_err(|e| fault(path, e))?;
+    kept(path, &file)
+}
+
+/// Syncs the file `path` through `file`, the handle that wrote it.
+fn kept(path: &Path, file: &File) -> Result<(), String> {
+    let handle = Some(file);
+    sync(Durable::File { path, handle }).map_err(|e| e.to_string())
+}
+
+/// Renames `staging` to `to` by a rename that replaces nothing: an entry that stands at `to`, an
+/// empty directory among them, ends it with `to` named, and both stay as they were. Where the file
+/// system refuses the flag, the error is named, and no rename that replaces follows.
+fn publish(staging: &Path, to: &Path) -> Result<(), String> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    renameat_with(CWD, staging, CWD, to, RenameFlags::NOREPLACE)
+        .map_err(|e| fault(to, io::Error::from(e)))
+}
+
+/// Syncs the directory `dir`, so the names in it stand behind a crash.
+fn synced(dir: &Path) -> Result<(), String> {
+    let (from, upto) = (dir, dir);
+    sync(Durable::Directories { from, upto }).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::update::record::{Acted, Deadline, Laying};
+    use crate::update::{recorder, Request};
+    use std::cell::{Cell, RefCell};
+    use std::time::Duration;
+
+    const EIO: &str = ": the sync failed: Input/output error (os error 5)";
+
+    thread_local! {
+        /// A mode that stands in for a copy's own as the export reads it back on this thread.
+        static READING: Cell<Option<u32>> = const { Cell::new(None) };
+        /// A handle of the copy whose mode was read in [`READING`]'s place.
+        static HELD: RefCell<Option<File>> = const { RefCell::new(None) };
+    }
+
+    /// The mode a test laid for this thread in place of the mode read from `copy`, which is held.
+    pub(super) fn reading(copy: &File) -> Option<u32> {
+        let mode = READING.get()?;
+        HELD.set(Some(copy.try_clone().unwrap()));
+        Some(mode)
+    }
+    /// The read-out of a record at a safe pause that names three files, laid in `work`: `ada`'s
+    /// instruction, `lin`'s behind the duty's deadline, and the evidence of the install of the
+    /// version the handoff took.
+    fn laid(work: &Path) -> String {
+        let text = r#"{"version": 0, "id": "form-1", "scope": "reports", "responsibility": "board",
+            "target": "board", "change": "Add a row",
+            "owner": "ada", "successor": "lin", "duty_deadline_seconds": 20,
+            "deadline_seconds": 120, "result": "result.json"}"#;
+        let carried = serde_json::json!({ "path": work.join("request.json"), "text": text });
+        let request = Request::parse(serde_json::from_value(carried).unwrap()).unwrap();
+        let at = |seconds| UNIX_EPOCH + Duration::from_secs(seconds);
+        let laid = |name: &str, version| Event::Laid {
+            name: name.to_owned(),
+            version,
+            ended: Laying::Laid,
+        };
+        let duty = Event::Due(Deadline::Duty);
+        // The handoff at the duty's deadline takes version 2, whose install, the record's first
+        // entry, ends ahead of the laying of `lin`'s instruction under it.
+        let installed = Event::Installed {
+            number: 1,
+            ended: Acted::Completed(work.join("runs/form-1/install/attempt-1/evidence.md")),
+        };
+        let course = [
+            (laid("ada", 1), 1),
+            (duty, 20),
+            (installed, 20),
+            (laid("lin", 2), 21),
+        ];
+        let step = |record, (event, s): &(Event, u64)| record::transition(record, event, at(*s));
+        let record = course.iter().fold(Record::accept(request, at(0)), step);
+        for file in record.files() {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "An instruction.\n").unwrap();
+        }
+        record.read_out()
+    }
+
+    /// The export of the record [`laid`] gives to `set` in a new directory `work`, run on a thread
+    /// of its own whose recorder fails the call `fail` and watches the name `watched` in `work`;
+    /// `stop` is handed each point and the staging name. Returns `work`, the export's end, each
+    /// call's path within `work`, behind `held ` where the caller held its handle, and for each
+    /// call `1` where `watched` stood, else `0`.
+    fn recorded(
+        tag: &str,
+        fail: Option<usize>,
+        watched: &str,
+        mut stop: impl FnMut(Point, &Path) -> bool + Send + 'static,
+    ) -> (PathBuf, Result<(), String>, Vec<String>, String) {
+        let id = std::process::id();
+        let work = std::env::temp_dir().join(format!("factory-runtime-syncs-{id}-{tag}"));
+        fs::create_dir(&work).unwrap();
+        let (to, staging) = (work.join("set"), work.join(".set.export"));
+        let (text, watched) = (laid(&work), work.join(watched));
+        let ran = std::thread::spawn(move || {
+            recorder::start(fail, Some(&watched));
+            let read = async || Ok::<_, String>(text.clone());
+            let export = export(&to, &staging, read, |point| stop(point, &staging));
+            (futures::executor::block_on(export), recorder::take())
+        });
+        let (ended, calls) = ran.join().unwrap();
+        let path = |call: &recorder::Call| call.path.strip_prefix(&work).unwrap().to_owned();
+        let held = calls
+            .iter()
+            .map(|c| format!("{}{}", ["", "held "][c.held as usize], path(c).display()));
+        let stood = calls.iter().map(|c| ["0", "1"][c.stands as usize]);
+        (work.clone(), ended, held.collect(), stood.collect())
+    }
+
+    /// For a record that names three files the export syncs `record.json` and each copy through the
+    /// handle that wrote it, `files/` and the staging directory, each with no manifest standing;
+    /// the manifest and the staging directory again, with it standing; and the directory of
+    /// `<dir>` last, through the handle opened ahead of the rename, with `<dir>` standing at that
+    /// call and at no call ahead of it. Rejects a sync moved across the manifest or the rename, a
+    /// file synced by a handle of its own, and a sync left out.
+    #[test]
+    fn the_export_syncs_its_copies_then_its_directories_then_the_manifest_then_its_name() {
+        let watched = ".set.export/manifest.json";
+        let (work, ended, manifest, before) = recorded("manifest", None, watched, |_, _| false);
+        let (again, named_ended, named, behind) = recorded("name", None, "set", |_, _| false);
+        fs::remove_dir_all(work).unwrap();
+        fs::remove_dir_all(again).unwrap();
+        assert_eq!((ended, named_ended), (Ok(()), Ok(())));
+        let order = [
+            "held .set.export/record.json",
+            "held .set.export/files/1-form-1.md",
+            "held .set.export/files/2-form-1.md",
+            "held .set.export/files/3-evidence.md",
+            ".set.export/files",
+            ".set.export",
+            "held .set.export/manifest.json",
+            ".set.export",
+            "held ",
+        ];
+        assert_eq!([manifest, named], [order, order]);
+        assert_eq!([before, behind], ["000000110", "000000001"]);
+    }
+
+    /// A failed sync of the staging directory ahead of the rename ends the export with its line
+    /// and no later sync, nothing at `<dir>`, and the staging directory gone. Rejects an export
+    /// that goes on behind the failure or leaves its staging directory.
+    #[test]
+    fn a_sync_that_fails_ahead_of_the_rename_leaves_nothing() {
+        let (work, ended, calls, _) = recorded("ahead", Some(7), "set", |_, _| false);
+        let staging = work.join(".set.export");
+        let left = [work.join("set").exists(), staging.exists()];
+        fs::remove_dir_all(&work).unwrap();
+        assert_eq!(ended, Err(format!("{}{EIO}", staging.display())));
+        assert_eq!((calls.len(), left), (8, [false, false]));
+    }
+
+    /// A failed sync of the directory of `<dir>` behind the rename ends the export with the line
+    /// that the set stands whole, the set at `<dir>` is whole, and a directory laid at the staging
+    /// name behind the rename still stands at the end (round 1's C5; the second review's C4 and
+    /// C5). Rejects a removal by the staging name behind a published set.
+    #[test]
+    fn a_sync_that_fails_behind_the_rename_leaves_the_set_whole() {
+        let lay =
+            |point, staging: &Path| point == Point::Renamed && fs::create_dir(staging).is_err();
+        let (work, ended, calls, _) = recorded("behind", Some(8), "set", lay);
+        let (to, staging) = (work.join("set"), work.join(".set.export"));
+        let (whole, laid) = (check(&to).map(|_| ()), staging.is_dir());
+        fs::remove_dir_all(&work).unwrap();
+        let failed = format!("{}{EIO}", work.display());
+        let line = format!("the set stands whole, and the sync of its name failed: {failed}");
+        assert_eq!(ended, Err(fault(&to, line)));
+        assert_eq!((calls.len(), whole, laid), (9, Ok(()), true));
+    }
+
+    /// A copy asked for 0600 is refused by its path where its mode reads 0644, and stands where it
+    /// reads 0400, narrower. Rejects a check left out and one that asks the two to be equal.
+    #[test]
+    fn a_copy_whose_bits_read_wider_than_asked_is_refused_and_a_narrower_one_stands() {
+        let wider = "the file system gave the copy wider access bits than the export asked for";
+        let copy = Path::new("files/1-form-1.md");
+        assert_eq!(
+            within(copy, 0o600, 0o644),
+            Err(format!("files/1-form-1.md: {wider}"))
+        );
+        assert_eq!(within(copy, 0o600, 0o400), Ok(()));
+    }
+
+    /// With the copies' files of 0600 and a copy's mode read back as 0644 behind `carry`, the
+    /// export refuses its first copy by its path, no byte of its file written to it, the staging
+    /// directory gone and no `<dir>` standing. Rejects a copy loop that reads no bits back, or
+    /// reads them behind the copy's bytes.
+    #[test]
+    fn an_export_refuses_a_copy_read_wider_than_asked_ahead_of_its_first_byte() {
+        let id = std::process::id();
+        let work = std::env::temp_dir().join(format!("factory-runtime-wider-{id}"));
+        fs::create_dir(&work).unwrap();
+        let (to, staging) = (work.join("set"), work.join(".set.export"));
+        let text = laid(&work);
+        for file in Record::read_in(&text).unwrap().files() {
+            fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        READING.set(Some(0o100644));
+        let read = async || Ok::<_, String>(text.clone());
+        let ended = futures::executor::block_on(export(&to, &staging, read, |_| false));
+        READING.set(None);
+        let written = HELD.take().map(|copy| copy.metadata().unwrap().len());
+        let left = [to.exists(), staging.exists()];
+        fs::remove_dir_all(&work).unwrap();
+        let copy = staging.join("files/1-form-1.md");
+        let line = "the file system gave the copy wider access bits than the export asked for";
+        assert_eq!(ended, Err(fault(&copy, line)));
+        assert_eq!((written, left), (Some(0), [false, false]));
+    }
+
+    /// A copy of a file of 0640 gets 0600 where its group stays another, and 0640 carried, by hand
+    /// (second round, C1); no run here makes a directory of a second group.
+    #[test]
+    fn a_copy_gives_another_group_no_more_than_others() {
+        assert_eq!(access(0o640, false, false), 0o600);
+        assert_eq!(access(0o640, true, false), 0o640);
+    }
+
+    /// A file of 0660 that carries an extended ACL gives its copy 0600, and with none 0660 where
+    /// its group is carried, by hand. Rejects a copy whose group takes the ACL's mask.
+    #[test]
+    fn an_acl_s_mask_gives_the_copy_s_group_no_more_than_others() {
+        assert_eq!(access(0o660, true, true), 0o600);
+        assert_eq!(access(0o660, true, false), 0o660);
+    }
+
+    /// A relative destination is the working directory's, spelled as given, and an absolute one
+    /// stays (second round, C15).
+    #[test]
+    fn a_destination_is_resolved_against_the_working_directory() {
+        let here = std::env::current_dir().unwrap().display().to_string();
+        let given = resolved(Path::new("a/set/.")).unwrap().into_os_string();
+        assert_eq!(given, OsString::from(here + "/a/set/."));
+        assert_eq!(resolved(Path::new("/set")), Ok(PathBuf::from("/set")));
+    }
+
+    /// The halt of a failed sync behind the rename asks no removal of the staging name the rename
+    /// gave up and says in its line that the set stands, a stop asks no removal, and each failure
+    /// ahead of the rename asks one (round 1's C5, with W4). Rejects a cleanup by the staging name
+    /// behind a published set, a line that leaves a published set unsaid, and `unsynced`
+    /// returning a failure ahead of the rename; the run that fails that sync is
+    /// `a_sync_that_fails_behind_the_rename_leaves_the_set_whole`.
+    #[test]
+    fn only_a_failure_ahead_of_the_rename_removes_the_staging_directory() {
+        let ahead = Halt::from("a file the record names does not read".to_owned());
+        let behind = unsynced(Path::new("set"), io::Error::other("no sync"));
+        assert!(ahead.removes_staging());
+        assert!(!behind.removes_staging());
+        assert!(!Halt::Stopped(Point::Renamed).removes_staging());
+        let line = "set: the set stands whole, and the sync of its name failed: no sync";
+        assert!(matches!(behind, Halt::Published(said) if said == line));
+    }
+
+    /// An empty directory that stands at `to` at the rename is refused with `to` named, and it and
+    /// the staged set stay as they were; with nothing there the set takes its place (round 1's C3,
+    /// with W3). Rejects a rename that replaces an empty directory.
+    #[test]
+    fn the_rename_replaces_no_empty_directory() {
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-publish-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let (staging, to) = (dir.join(".set.export"), dir.join("set"));
+        fs::create_dir(&staging).unwrap();
+        fs::write(staging.join("record.json"), "{}\n").unwrap();
+        fs::create_dir(&to).unwrap();
+        let refused = publish(&staging, &to);
+        let kept = (
+            fs::read_dir(&to).unwrap().count(),
+            fs::read_to_string(staging.join("record.json")).ok(),
+        );
+        fs::remove_dir(&to).unwrap();
+        let published = publish(&staging, &to);
+        let placed = fs::read_to_string(to.join("record.json")).ok();
+        let left = staging.exists();
+        fs::remove_dir_all(&dir).unwrap();
+        let line = format!("{}: File exists (os error 17)", to.display());
+        assert_eq!(refused, Err(line));
+        assert_eq!(kept, (0, Some("{}\n".to_owned())));
+        assert_eq!(
+            (published, placed, left),
+            (Ok(()), Some("{}\n".to_owned()), false)
+        );
+    }
+}
