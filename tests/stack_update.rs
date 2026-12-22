@@ -16,7 +16,9 @@
 //! its worker's start, the second that the applier of case 9 and of the hangup case takes, in
 //! which the signal reaches its worker, those that the cases of the stop name, and the two
 //! seconds that each load case gives its read-out's query to reach the server ahead of its
-//! worker's start.
+//! worker's start, and in `stack/threads.rs` the idle 11 seconds and the waits of 3 seconds and
+//! of 1 second, with two bounds of its own: the 10 seconds past its first case's request
+//! deadline and the 20 seconds in which its second request lays its instruction.
 //! The outage's case of
 //! `stack/outage.rs` is the one that runs alone, in a step of its own behind the others, since it
 //! stops for 18 seconds the cluster they share and a case beside it would fail by that outage.
@@ -36,12 +38,16 @@ mod load;
 mod outage;
 #[path = "stack/power.rs"]
 mod power;
+#[path = "stack/read_under_way.rs"]
+mod read_under_way;
 #[path = "stack/record.rs"]
 mod record;
 #[path = "stack/refusal.rs"]
 mod refusal;
 #[path = "stack/signals.rs"]
 mod signals;
+#[path = "stack/threads.rs"]
+mod threads;
 #[path = "stack/transfer.rs"]
 mod transfer;
 

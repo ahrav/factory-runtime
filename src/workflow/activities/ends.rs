@@ -138,8 +138,9 @@ fn a_run_the_runner_stops_at_its_bound_ends_unknown() {
     let (dir, request) = request_in_a_directory("stopped");
     let command = ["sh", "-c", "sleep 5"].map(str::to_owned);
     let bound = Duration::from_secs(1);
-    let applied = run_applier(&command, &request, APPLY, "# Apply\n", bound);
-    let verified = run_stage(&command, &request, VERIFY, "# Verify\n", bound, reading);
+    let (apply, verify) = ("# Apply\n", "# Verify\n");
+    let applied = run_applier(&command, &request, APPLY, None, apply, bound);
+    let verified = run_stage(&command, &request, VERIFY, None, verify, bound, reading);
     fs::remove_dir_all(&dir).unwrap();
     let stopped = "it was stopped at its bound";
     let applied = applied.expect_err("the applier ran past its bound");
