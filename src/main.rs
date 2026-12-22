@@ -16,9 +16,10 @@ use factory_runtime::checkpoint::{self, carry};
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::update::hold::Hold;
+use factory_runtime::update::shown;
 use factory_runtime::update::{
     check_id, modes, parse_rfc3339, read_text, FormatError, Holders, Outcome, Request, Stage,
-    UpdateResult, MOMENT_FORM,
+    UpdateResult, MOMENT_FORM, RESULT_BYTES,
 };
 use factory_runtime::workflow::{
     self, Activities, Allocation, Change, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT,
@@ -65,9 +66,6 @@ const ALLOCATION_TIMEOUT: Duration = Duration::from_secs(15);
 /// The line of an allocation that ended: its run closed, and while the engine keeps that run no
 /// change starts the allocation again.
 const ENDED: &str = "the allocation of this namespace has ended";
-/// `RESULT_BYTES` limits the size of an existing result that `request` reads to report an
-/// earlier outcome; of a larger entry it reads one byte more and gives the plain refusal.
-const RESULT_BYTES: u64 = 64 * 1024;
 /// A working value: how long a command waits, behind its end, for the runtime's threads to end.
 /// Threads with no work end within it; one held by a hung host lookup is left to the process's
 /// exit.
@@ -636,13 +634,12 @@ enum Standing {
     Nothing(Option<String>),
 }
 
-/// What stands at the result's path of `request`, read as `request` reads a result, and through
-/// the bound of [`RESULT_BYTES`]: of a regular file past it the read stops one byte behind the
-/// bound, and the file reads as no result.
+/// What stands at the result's path of `request`, read by [`UpdateResult::read`], whose bound is
+/// [`RESULT_BYTES`]: a regular file past it reads as no result.
 fn standing_of(request: &Request) -> Standing {
     let path = request.result();
-    match path.symlink_metadata() {
-        Ok(entry) if entry.is_file() => {}
+    let length = match path.symlink_metadata() {
+        Ok(entry) if entry.is_file() => entry.len(),
         Ok(_) => return Standing::Entry("is not a regular file".to_owned()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Standing::Nothing(match Hold::read(&request.hold()) {
@@ -651,23 +648,14 @@ fn standing_of(request: &Request) -> Standing {
             })
         }
         Err(e) => return Standing::Entry(format!("cannot be read: {e}")),
-    }
-    let mut bytes = Vec::new();
-    let read = File::open(path).and_then(|file| {
-        io::Read::read_to_end(&mut io::Read::take(file, RESULT_BYTES + 1), &mut bytes)
-    });
-    match read {
-        Ok(_) if bytes.len() as u64 > RESULT_BYTES => {
-            return Standing::Entry(format!(
-                "reads as no result: it holds more than {RESULT_BYTES} bytes"
-            ));
-        }
-        Ok(_) => {}
-        Err(e) => return Standing::Entry(format!("cannot be read: {e}")),
-    }
-    match UpdateResult::parse(&bytes) {
+    };
+    match UpdateResult::read(path) {
         Ok(result) if result.id == request.id() => Standing::Own(result),
         Ok(result) => Standing::Other(result.id),
+        Err(FormatError::Io { source, .. }) => Standing::Entry(format!("cannot be read: {source}")),
+        Err(_) if length > RESULT_BYTES as u64 => Standing::Entry(format!(
+            "reads as no result: it holds more than {RESULT_BYTES} bytes"
+        )),
         Err(_) => Standing::Entry("reads as no result".to_owned()),
     }
 }
@@ -815,14 +803,12 @@ fn later(refused: String, held: Option<String>) -> String {
 }
 
 /// `standing` formats the refusal for an occupied result path. The caller sets `readable` for a
-/// regular file; when at most [`RESULT_BYTES`] of it, read from the open file, read as the
-/// result of the request's own id, the refusal says how that update ended.
+/// regular file; when it reads by [`UpdateResult::read`], inside the bound of a result's text,
+/// as the result of the request's own id, the refusal says how that update ended.
 fn standing(path: &Path, readable: bool, file: &Path, id: &str) -> String {
     let earlier = readable
-        .then(|| io::read_to_string(io::Read::take(File::open(path).ok()?, RESULT_BYTES + 1)).ok())
+        .then(|| UpdateResult::read(path).ok())
         .flatten()
-        .filter(|text| text.len() as u64 <= RESULT_BYTES)
-        .and_then(|text| UpdateResult::parse(text.as_bytes()).ok())
         .filter(|result| result.id == id);
     match earlier {
         Some(result) => {
@@ -1214,7 +1200,7 @@ async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
         record_text(client.as_ref().expect("a connection"), id).await
     };
     checkpoint::export(&resolved, &staging, read, |_| false).await?;
-    let line = format!("request {id}: checkpoint {}", to.display());
+    let line = shown(&format!("request {id}: checkpoint {}", to.display()));
     announce(std::io::stdout().lock(), &line, &resolved)?;
     Ok(ExitCode::SUCCESS)
 }
@@ -1223,7 +1209,7 @@ async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
 fn announce(mut out: impl Write, line: &str, to: &Path) -> Result<(), String> {
     let failed = "the set stands whole, and its line could not be written";
     let written = writeln!(out, "{line}").and_then(|()| out.flush());
-    written.map_err(|e| format!("{}: {failed}: {e}", to.display()))
+    written.map_err(|e| shown(&format!("{}: {failed}: {e}", to.display())))
 }
 
 /// How many lookups [`replace`] makes of `out`, where an entry comes to stand behind each.
@@ -1323,10 +1309,10 @@ fn next(dir: &Path, at: Option<&str>) -> Result<ExitCode, String> {
         })
     };
     let at = at.map(parsed).transpose()?;
-    print!(
-        "{}",
-        checkpoint::next(dir, || at.unwrap_or_else(SystemTime::now))?
-    );
+    let lines = checkpoint::next(dir, at, SystemTime::now)?;
+    let mut out = io::stdout().lock();
+    let written = out.write_all(lines.as_bytes()).and_then(|()| out.flush());
+    written.map_err(|e| format!("the lines could not be written: {e}"))?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -2050,6 +2036,14 @@ mod tests {
             let failed = announce(Closed(writes), "request a: checkpoint d", Path::new("/x/d"));
             assert_eq!(failed, Err(line.to_owned()));
         }
+        // A destination whose name holds a line feed shows it escaped (issue 165).
+        let failed = announce(
+            Closed(false),
+            "request a: checkpoint d",
+            Path::new("/x/d\ne"),
+        );
+        let line = "/x/d\\ne: the set stands whole, and its line could not be written: broken pipe";
+        assert_eq!(failed, Err(line.to_owned()));
     }
 
     /// How `allocate` ends on each read, for a file of an empty list of limits under
