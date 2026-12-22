@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
 
@@ -14,7 +14,8 @@ use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::lines;
 use factory_runtime::update::{
-    modes, parse_rfc3339, FormatError, Holders, Outcome, Request, Stage, UpdateResult, MOMENT_FORM,
+    modes, parse_rfc3339, Effect, FormatError, Holders, Outcome, Request, RequestFile, Stage,
+    UpdateResult, MOMENT_FORM,
 };
 use factory_runtime::workflow::{
     self, Activities, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT, HEARTBEAT_INTERVAL,
@@ -27,11 +28,15 @@ use temporalio_client::errors::{
 use temporalio_client::grpc::WorkflowService;
 use temporalio_client::tonic::Code;
 use temporalio_client::{
-    tonic, Client, WorkflowDescribeOptions, WorkflowExecuteUpdateOptions, WorkflowExecutionStatus,
-    WorkflowGetResultOptions, WorkflowQueryOptions,
+    tonic, Client, WorkflowDescribeOptions, WorkflowExecuteUpdateOptions,
+    WorkflowExecutionDescription, WorkflowExecutionStatus, WorkflowGetResultOptions,
+    WorkflowQueryOptions,
 };
+use temporalio_common::error::IncomingError;
+use temporalio_common::protos::temporal::api::common::v1::WorkflowExecution;
+use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
 use temporalio_common::protos::temporal::api::workflowservice::v1::{
-    DescribeNamespaceRequest, DescribeWorkflowExecutionResponse,
+    DescribeNamespaceRequest, DescribeWorkflowExecutionResponse, GetWorkflowExecutionHistoryRequest,
 };
 use temporalio_common::worker::WorkerDeploymentOptions;
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
@@ -157,6 +162,9 @@ async fn serve(args: &[&str]) -> Result<ExitCode, String> {
             | ["worker", "--verify", verify, "--apply", apply, "--holders", holders],
             _,
         ) => worker(apply, verify, Some(Path::new(holders))).await,
+        // A call for help behind `request` is a misuse, as behind each other command: a request
+        // file of that name is named by a path, as `./--help`.
+        (["request", "--help" | "-h"], _) => Ok(refuse_usage(&usage_fault(args))),
         (["request", file], _) => request(Path::new(file)).await,
         (
             ["answer", "--request", id, "--as", name] | ["answer", "--as", name, "--request", id],
@@ -312,7 +320,8 @@ fn stop_signal(kind: SignalKind) -> Result<Signal, String> {
 /// `REPLY_MARGIN`; the wait holds nothing durable, and the update goes on behind the command's
 /// end. [`report`] says how the update stands. An update goes on where its `request` ends ahead
 /// of the reply, so no refusal of a second `request` tells the caller to take a new `id` while
-/// the first update may be open.
+/// the first update may be open: the one that names a new `id` stands behind a failed result of
+/// the id, which that update wrote.
 async fn request(file: &Path) -> Result<ExitCode, String> {
     let request = Request::read(file)
         .and_then(|request| request.check_paths().map(|()| request))
@@ -353,7 +362,10 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
     if let Some(refused) = standing {
         // The connection and the look behind it end inside one wait, so a server that stalls
         // holds no refusal: behind the wait the refusal has no word of the update.
-        let look = async { heard(&connect().await.ok()?.1, &request).await };
+        let look = async {
+            let (target, client) = connect().await.ok()?;
+            heard(&client, &target, &request).await
+        };
         let held = tokio::time::timeout(REPLY_MARGIN, look)
             .await
             .ok()
@@ -373,23 +385,35 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         Ok(Err(e)) => return Err(unstarted(id, Some(e))),
         Err(_) => return Err(unstarted(id, None)),
     };
-    let laid = match request.pair() {
-        Some(pair) => format!(
-            "it stands at {}",
-            request.instruction(&pair.owner).display()
+    // The request holds both deadlines, so the line says how long the owner has: a caller who
+    // sends the answer by hand reads it nowhere else ahead of the handoff.
+    let (laid, owner, successor) = match request.pair() {
+        Some(pair) => (
+            format!("at {}", request.instruction(&pair.owner).display()),
+            pair.owner.as_str(),
+            pair.successor.as_str(),
         ),
-        None => format!(
-            "it stands under {}, in the directory of the owner that a worker resolves for the \
-             request's address",
-            request.assignments().display()
+        None => (
+            format!(
+                "under {}, in the directory of the owner that a worker resolves for the \
+                 request's address",
+                request.assignments().display()
+            ),
+            "the owner",
+            "the successor",
         ),
     };
     say(
         io::stderr(),
         &format!(
             "factory-runtime: request {id} started; it waits for its reply from a worker of the \
-             namespace {}, and where the owner's instruction is laid, {laid}",
+             namespace {}, and where the owner's instruction is laid, it stands {laid}; {owner} \
+             answers inside {} seconds of the start (`duty_deadline_seconds`), behind which the \
+             duty and an instruction of its own are {successor}'s, and the update ends at {} \
+             seconds (`deadline_seconds`)",
             target.namespace,
+            request.duty_deadline_seconds(),
+            request.deadline_seconds(),
         ),
     );
     let end = handle.get_result(WorkflowGetResultOptions::default());
@@ -436,7 +460,8 @@ const NO_OUTCOME: u8 = 3;
 /// failure to observe it. Behind an end, the result of the request's own id gives the line and
 /// the status, 0 where it reads `completed` and 1 where it reads `failed`, behind which it names
 /// on its standard error where the failed stage's files stand; with no such result it says what
-/// stands there as its error, which ends it at `NO_OUTCOME`. Where the wait saw no end by its
+/// stands there as its error, which ends it at `NO_OUTCOME`, and behind an end with no reply how
+/// the update ended, by [`unreplied`]. Where the wait saw no end by its
 /// limit, or the server gave no answer to the wait, it ends at `NO_OUTCOME`, says where the
 /// result stands or will stand, and starts nothing again.
 fn report(
@@ -479,12 +504,8 @@ fn report(
                     Outcome::Failed(stage) => (ExitCode::FAILURE, Some(stage)),
                 },
                 _ => {
-                    // The innermost cause of a failure is the runtime's own word on it.
-                    if let Err(WorkflowGetResultError::Failed(failed)) = ended {
-                        let cause = std::iter::successors(Some(&*failed), |f| f.cause()).last();
-                        return Err(format!("{line}; {}", cause.unwrap_or(&failed)));
-                    }
-                    return Err(line);
+                    let unreplied = ended.err().and_then(|end| unreplied(id, &end));
+                    return Err(line + &unreplied.unwrap_or_default());
                 }
             };
             say(io::stdout(), &line);
@@ -497,6 +518,36 @@ fn report(
             Ok(code)
         }
     }
+}
+
+/// What the line of `request` says behind an update that the engine ended with no reply, by
+/// `end`: how it ended, with a failure's cause; that a result need not stand at the result's
+/// path; and the record, which shows what the update did to the target. The innermost cause of a
+/// failure is the runtime's own word on it, as the reply's writing names its path and the
+/// system's error; each control character of it is escaped.
+fn unreplied(id: &str, end: &WorkflowGetResultError) -> Option<String> {
+    let how = match end {
+        WorkflowGetResultError::Terminated { .. } => "terminated".to_owned(),
+        WorkflowGetResultError::Cancelled { .. } => "cancelled".to_owned(),
+        WorkflowGetResultError::TimedOut => "timed out".to_owned(),
+        WorkflowGetResultError::Failed(failed) => {
+            let causes = || std::iter::successors(Some(&**failed), |failure| failure.cause());
+            // Only the reply's activity fails an update; one that a reader refuses holds none.
+            let replied = causes().any(|cause| matches!(cause, IncomingError::Activity(_)));
+            let how = if replied {
+                "its reply's attempts failed"
+            } else {
+                "failed"
+            };
+            let cause = causes().last().map(ToString::to_string);
+            format!("{how}: {}", lines::one_line(&cause.unwrap_or_default()))
+        }
+        _ => return None,
+    };
+    Some(format!(
+        "; the engine ended this update with no reply ({how}); a result need not stand there, and \
+         `factory-runtime record --request {id} --out <file>` shows what the update did"
+    ))
 }
 
 /// What stands at a request's result path.
@@ -576,17 +627,23 @@ impl Standing {
 
 /// What the server's word on the update of the request's id adds to a refusal that the files
 /// made: that it is open, with where its result stands or will stand, or how it ended where no
-/// result of its own stands, which the refusal's line tells already where one does.
-/// `heard` returns `None` where `describe` fails, times out after `REPLY_MARGIN` or tells neither.
-async fn heard(client: &Client, request: &Request) -> Option<String> {
-    let handle = client.get_workflow_handle::<DashboardUpdate>(request.id());
-    let described = handle.describe(WorkflowDescribeOptions::default());
-    let described = tokio::time::timeout(REPLY_MARGIN, described)
-        .await
-        .ok()?
-        .ok()?;
+/// result of its own stands, which the refusal's line tells already where one does. Where the
+/// update's own request named another result's path than this file does, it names that path, since
+/// what stands at this file's tells nothing of that update.
+/// `heard` returns `None` where the server gives no word inside `REPLY_MARGIN` or one that tells
+/// neither.
+async fn heard(client: &Client, target: &Target, request: &Request) -> Option<String> {
+    let (described, named) = word(client, target, request.id()).await;
+    let open = open(&described?)?;
+    if let Some(path) = named.filter(|path| path != request.result()) {
+        return Some(if open {
+            format!("the update of this id is open, and {}", will_stand(&path))
+        } else {
+            format!("the update of this id has ended; {}", stood(Some(&path)))
+        });
+    }
     let standing = standing_of(request);
-    match (open(described.raw())?, &standing) {
+    match (open, &standing) {
         (true, _) => Some(format!(
             "the update of this id is open, and {}",
             standing.open(request)
@@ -607,7 +664,9 @@ fn later(refused: String, held: Option<String>) -> String {
 
 /// `standing` formats the refusal for an occupied result path. The caller sets `readable` for a
 /// regular file; when at most [`RESULT_BYTES`] of it, read from the open file, read as the
-/// result of the request's own id, the refusal says how that update ended.
+/// result of the request's own id, the refusal says how that update ended. Behind a failed
+/// result, which that update wrote, it also says what a further update of the change takes, or,
+/// where the result states the change `applied`, that the target holds it.
 fn standing(path: &Path, readable: bool, file: &Path, id: &str) -> String {
     let earlier = readable
         .then(|| io::read_to_string(io::Read::take(File::open(path).ok()?, RESULT_BYTES + 1)).ok())
@@ -619,7 +678,20 @@ fn standing(path: &Path, readable: bool, file: &Path, id: &str) -> String {
         Some(result) => {
             let ended = match result.outcome {
                 Outcome::Completed => "completed".to_owned(),
-                Outcome::Failed(stage) => format!("failed at {}", stage.name()),
+                Outcome::Failed(stage) => {
+                    let effect = result.effect.map(|e| format!(", effect {}", e.name()));
+                    let failed =
+                        format!("failed at {}{}", stage.name(), effect.unwrap_or_default());
+                    match result.effect {
+                        Some(Effect::Applied) => format!("{failed}: the target holds the change"),
+                        _ => format!(
+                            "{failed}; an id serves one update and the runtime replaces no \
+                             result: a further update of the change takes a new `id` in {}, and \
+                             another `result` there or this one moved away",
+                            file.display()
+                        ),
+                    }
+                }
             };
             format!(
                 "{}: a file stands at the result's path: the result of request {id}, which \
@@ -637,36 +709,95 @@ fn standing(path: &Path, readable: bool, file: &Path, id: &str) -> String {
 }
 
 /// The refusal of a request whose id the namespace has seen. The server refuses the start alike
-/// for an open update and an ended one, so one question asks which, inside `REPLY_MARGIN`;
+/// for an open update and an ended one, so [`word`] asks which, inside `REPLY_MARGIN`;
 /// where it gets no answer in that time, the refusal says open or ended.
 async fn seen(client: &Client, target: &Target, request: &Request) -> String {
     let id = request.id();
+    let (reply, named) = word(client, target, id).await;
+    let named = named.as_deref();
+    refused(
+        &target.namespace,
+        id,
+        request.result(),
+        reply.as_ref(),
+        named,
+    )
+}
+
+/// The server's word on the update of `id`, by two questions asked at once, each inside
+/// `REPLY_MARGIN`: how it stands, and the result's path that its own request named.
+async fn word(
+    client: &Client,
+    target: &Target,
+    id: &str,
+) -> (Option<DescribeWorkflowExecutionResponse>, Option<PathBuf>) {
     let handle = client.get_workflow_handle::<DashboardUpdate>(id);
     let described = handle.describe(WorkflowDescribeOptions::default());
-    let described = tokio::time::timeout(REPLY_MARGIN, described).await;
+    let (described, named) = tokio::join!(
+        tokio::time::timeout(REPLY_MARGIN, described),
+        tokio::time::timeout(REPLY_MARGIN, named(client, target, id)),
+    );
     let described = described.ok().and_then(Result::ok);
-    let reply = described.as_ref().map(|described| described.raw());
-    refused(&target.namespace, id, request.result(), reply)
+    (
+        described.map(WorkflowExecutionDescription::into_raw),
+        named.ok().flatten(),
+    )
+}
+
+/// The result's path that the update of `id` named in its own request: the first event of its
+/// history holds the file it was started from. `None` where the server gives no such event.
+async fn named(client: &Client, target: &Target, id: &str) -> Option<PathBuf> {
+    let asked = GetWorkflowExecutionHistoryRequest {
+        namespace: target.namespace.clone(),
+        execution: Some(WorkflowExecution {
+            workflow_id: id.to_owned(),
+            run_id: String::new(),
+        }),
+        maximum_page_size: 1,
+        ..Default::default()
+    };
+    let answered = client
+        .clone()
+        .get_workflow_execution_history(tonic::Request::new(asked))
+        .await
+        .ok()?;
+    let first = answered.into_inner().history?.events.into_iter().next()?;
+    match first.attributes? {
+        Attributes::WorkflowExecutionStartedEventAttributes(started) => {
+            started_from(&started.input?.payloads.first()?.data, id)
+        }
+        _ => None,
+    }
+}
+
+/// The `result` of the request that `input` holds, the JSON of a start's request file, where the
+/// one reader takes it as a request of `id`: the bytes come from outside the process.
+fn started_from(input: &[u8], id: &str) -> Option<PathBuf> {
+    let file: RequestFile = serde_json::from_slice(input).ok()?;
+    let request = Request::parse(file).ok()?;
+    (request.id() == id).then(|| request.result().to_owned())
 }
 
 /// The line of that refusal for the server's `reply` to the question, and for none: open,
-/// ended, or open or ended where the reply tells neither. `result` is the path the file names.
+/// ended, or open or ended where the reply tells neither. `result` is the path the file names,
+/// and `named` the one that the update's own request named, where the server gave it: the line
+/// then names that path alone.
 fn refused(
     namespace: &str,
     id: &str,
     result: &Path,
     reply: Option<&DescribeWorkflowExecutionResponse>,
+    named: Option<&Path>,
 ) -> String {
     let refused = format!("request {id} did not start: the namespace {namespace} holds");
-    let stands = stands(result);
+    let stands = named.map_or_else(|| stands(result), will_stand);
     match reply.and_then(open) {
         Some(true) => {
             format!("{refused} an open update of this id, and an id serves one update; {stands}")
         }
         Some(false) => format!(
-            "{refused} an update of this id that has ended, and an id serves one update; where \
-             it wrote a result, that result stands at the `result` of the file it was started \
-             from"
+            "{refused} an update of this id that has ended, and an id serves one update; {}",
+            stood(named)
         ),
         None => format!(
             "{refused} an update of this id, open or ended, and an id serves one update; where \
@@ -692,7 +823,26 @@ fn open(reply: &DescribeWorkflowExecutionResponse) -> Option<bool> {
     }
 }
 
-/// Where the result of an open update will stand. The command knows the id, and of the path
+/// Where the result of an open update will stand, whose own request named `path`. The path comes
+/// from the server, so no control character of it reaches the terminal.
+fn will_stand(path: &Path) -> String {
+    let path = lines::one_line(&path.display().to_string());
+    format!("its result will stand at {path}, the result's path that its own request named")
+}
+
+/// Where the result of an ended update stands, where it wrote one, by the path that its own
+/// request named, where the server gave that; escaped as [`will_stand`] escapes it.
+fn stood(named: Option<&Path>) -> String {
+    let named = named.map(|path| lines::one_line(&path.display().to_string()) + ", ");
+    format!(
+        "where it wrote a result, that result stands at {}the `result` of the file it was started \
+         from",
+        named.unwrap_or_default()
+    )
+}
+
+/// Where the result of an open update will stand, where the server gave no request of its own.
+/// The command knows the id, and of the path
 /// that the update's own request named only what this file reads now: `result`.
 fn stands(result: &Path) -> String {
     format!(
@@ -704,13 +854,17 @@ fn stands(result: &Path) -> String {
 
 /// Where the files of an update that failed at `stage` stand, since the result names the stage
 /// alone. A failed assignment can leave no instruction, and a failed application or
-/// verification no evidence.
+/// verification no evidence, and no file of a run that a deadline or a transfer left open says
+/// so, so the line behind those two names the record, whose actions say how each run ended.
 fn reasons(request: &Request, stage: Stage) -> String {
     let wrote = |stages: &str| {
         format!(
             "the files that the runs of {stages} wrote, their instructions, their output and any \
-             evidence, stand under {}",
-            request.runs().display()
+             evidence, stand under {}; `factory-runtime record --request {} --out <file>` shows \
+             how each run ended, one that the request's deadline or a transfer left open among \
+             them",
+            request.runs().display(),
+            request.id()
         )
     };
     match stage {
@@ -1215,7 +1369,12 @@ mod tests {
             nothing.contains("ended with no result: nothing stands at"),
             "{nothing}"
         );
-        assert!(nothing.ends_with("; /r: File name too long"), "{nothing}");
+        // This failure holds no activity's, so it is told as the update's own and not its reply's.
+        let told =
+            "; the engine ended this update with no reply (failed: /r: File name too long); a \
+             result need not stand there, and `factory-runtime record --request update-7 --out \
+             <file>` shows what the update did";
+        assert!(nothing.ends_with(told), "{nothing}");
         assert!(
             other.contains("is the result of request update-8"),
             "{other}"
@@ -1320,8 +1479,67 @@ mod tests {
                     /requests/result.json where that update was started from this file and the \
                     file has not changed since";
         for reply in [None, Some(&described(None)), Some(&described(Some(0)))] {
-            assert_eq!(refused("ns", "an-id", result, reply), told);
+            assert_eq!(refused("ns", "an-id", result, reply, None), told);
         }
+    }
+
+    /// Where the server gave the request that the update of the id was started from, a second
+    /// request from another file is told the result's path that request named, open, ended or
+    /// neither, and no path of its own file; no control character of that path reaches the
+    /// terminal. Rejects a line that names the second file's `result`, where no result of that
+    /// update ever stands, and one that prints the server's path as it came.
+    #[test]
+    fn a_second_request_is_told_the_path_that_the_updates_own_request_named() {
+        let named = Path::new("/first/a\n\x1b[2J/result.json");
+        let told = |status| {
+            let reply = described(status);
+            refused(
+                "ns",
+                "an-id",
+                Path::new("/copy/r"),
+                Some(&reply),
+                Some(named),
+            )
+        };
+        let begins = "request an-id did not start: the namespace ns holds";
+        let stands =
+            "its result will stand at /first/a\\n\\u{1b}[2J/result.json, the result's path \
+                      that its own request named";
+        assert_eq!(
+            told(Some(1)),
+            format!("{begins} an open update of this id, and an id serves one update; {stands}")
+        );
+        assert_eq!(
+            told(Some(2)),
+            format!(
+                "{begins} an update of this id that has ended, and an id serves one update; where \
+                 it wrote a result, that result stands at /first/a\\n\\u{{1b}}[2J/result.json, the \
+                 `result` of the file it was started from"
+            )
+        );
+        assert_eq!(
+            told(None),
+            format!(
+                "{begins} an update of this id, open or ended, and an id serves one update; where \
+                 it is open, {stands}"
+            )
+        );
+    }
+
+    /// The input of an update's start, written here by hand as one JSON object of `path` and
+    /// `text`, gives the `result` of a request of the id, resolved against the directory of the
+    /// file it was started from, and nothing for a request of another id, for bytes that are no
+    /// request file and for none.
+    #[test]
+    fn the_starts_input_gives_the_result_path_of_a_request_of_the_id() {
+        let text = r#"{\"version\": 0, \"id\": \"an-id\", \"scope\": \"reports\", \"responsibility\": \"board\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 5, \"deadline_seconds\": 30, \"result\": \"out/result.json\"}"#;
+        let input = format!(r#"{{"path": "/first/request.json", "text": "{text}"}}"#);
+        let read = |id| started_from(input.as_bytes(), id);
+        assert_eq!(read("an-id"), Some(PathBuf::from("/first/out/result.json")));
+        assert_eq!(read("another-id"), None);
+        let no_text = br#"{"path": "/first/request.json"}"#;
+        assert_eq!(started_from(no_text, "an-id"), None);
+        assert_eq!(started_from(b"", "an-id"), None);
     }
 
     /// The question for the namespace lets the command go on where the server holds the

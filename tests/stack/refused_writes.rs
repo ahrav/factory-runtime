@@ -18,6 +18,7 @@ use super::*;
 
 use rustix::process::{getrlimit, prlimit, Resource, Rlimit};
 use std::os::unix::fs::PermissionsExt;
+use temporalio_client::WorkflowTerminateOptions;
 
 /// A directory whose mode a case changed. Dropping it gives the directory back whole, so that
 /// the case reads what the update left and its directory goes with it.
@@ -509,9 +510,47 @@ const OTHER_RESULT: &str = r#"{"version": 0, "id": "another-update", "outcome": 
   "answered_by": "ada", "evidence": "/evidence.md", "live_adoption": "pending"}
 "#;
 
+/// The end of the line of a `request` whose update ended with no reply.
+fn unreplied(id: &str) -> String {
+    format!(
+        "a result need not stand there, and `factory-runtime record --request {id} --out <file>` \
+         shows what the update did\n"
+    )
+}
+
+/// An update that a client of the server terminates, with no worker to take it, ends with no
+/// reply: the `request` that waits for it ends at status 3, and says that nothing stands at the
+/// result's path, how the engine ended the update, and the record. Rejects a line that leaves the
+/// end unsaid, which reads as a reply that is still to come.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_terminated_update_ends_its_request_with_how_the_engine_ended_it() {
+    let id = "terminated-update";
+    let case = Case::without_worker(Some(&request(id, 20, 60)), None).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    case.accepted(id, until).await;
+    let handle = case.client.get_workflow_handle::<DashboardUpdate>(id);
+    let ended = handle.terminate(WorkflowTerminateOptions::default()).await;
+    ended.expect("the server ends the update");
+    let status = request.wait(until).await;
+
+    let told = told_by(&case, "request");
+    assert_eq!(status.code(), Some(3), "request said {told:?}");
+    let ended = format!(
+        "factory-runtime: request {id}: ended with no result: nothing stands at {}; the engine \
+         ended this update with no reply (terminated); {}",
+        case.path("result.json").display(),
+        unreplied(id)
+    );
+    assert_eq!(told, waits(&case, id) + &ended);
+}
+
 /// Group 5, an end no retry cures, at the reply: behind the request's start, which found no
 /// result, the case lays another request's result at the path. The reply ends at once and
-/// leaves it as it stands, and `request` ends at status 3 and names that request's id; the update
+/// leaves it as it stands, and `request` ends at status 3 and names that request's id, the
+/// reply's own cause and the record; the update
 /// fails marked as one that no retry runs again, with the reply's failure as its cause. Rejects
 /// the other id's result tried again, behind which the reply rides out the request's deadline
 /// and the case's wait for `request` ends at that deadline, and an update failed as the reply's
@@ -533,11 +572,15 @@ async fn another_requests_result_at_the_path_ends_the_reply_at_once() {
 
     let told = told_by(&case, "request");
     assert_eq!(status.code(), Some(3), "request said {told:?}");
-    let named = format!(
-        "{} is the result of request another-update",
-        case.path("result.json").display()
+    let path = case.path("result.json");
+    let path = path.display();
+    let ended = format!(
+        "factory-runtime: request {id}: ended with no result of its own: {path} is the result of \
+         request another-update; the engine ended this update with no reply (its reply's attempts \
+         failed: {path}: another file stands there already and stays); {}",
+        unreplied(id)
     );
-    assert!(told.contains(&named), "{told}");
+    assert_eq!(told, waits(&case, id) + &ended);
     assert_eq!(
         fs::read_to_string(case.path("result.json")).unwrap(),
         OTHER_RESULT

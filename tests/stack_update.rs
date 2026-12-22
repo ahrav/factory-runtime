@@ -492,13 +492,36 @@ fn line(id: &str) -> String {
 }
 
 /// The line of the case's `request` of `id` behind its start, on its standard error; the owner
-/// of every case's request is `ada`.
+/// of every case's request is `ada` and its successor `lin`, and the line names the two
+/// deadlines that the case's request file states.
 fn waits(case: &Case, id: &str) -> String {
     format!(
         "factory-runtime: request {id} started; it waits for its reply from a worker of the \
-         namespace {}, and where the owner's instruction is laid, it stands at {}\n",
+         namespace {}, and where the owner's instruction is laid, it stands at {}; ada answers \
+         {}",
         case.namespace,
-        case.path(&format!("assignments/ada/{id}.md")).display()
+        case.path(&format!("assignments/ada/{id}.md")).display(),
+        deadlines(case, "lin")
+    )
+}
+
+/// The end of that line: the case's two deadlines, with whose the duty is behind the first.
+fn deadlines(case: &Case, successor: &str) -> String {
+    let (duty, deadline) = case.deadlines();
+    format!(
+        "inside {} seconds of the start (`duty_deadline_seconds`), behind which the duty and an \
+         instruction of its own are {successor}'s, and the update ends at {} seconds \
+         (`deadline_seconds`)\n",
+        duty.as_secs(),
+        deadline.as_secs()
+    )
+}
+
+/// What the line behind a failed application or verification of `id` says of the record.
+fn runs_in_the_record(id: &str) -> String {
+    format!(
+        "`factory-runtime record --request {id} --out <file>` shows how each run ended, one that \
+         the request's deadline or a transfer left open among them"
     )
 }
 
@@ -617,17 +640,18 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     assert_eq!(case.out("worker"), "");
     // A second request of the id from another directory, while the update is open, starts
     // nothing and names where the open update's result will stand: at the path its own request
-    // named, which is this copy's only where the copy started it; and no run of the engine.
-    // Rejects a command that prints the library's text, which names a run id.
+    // named, which the server gives with the request it was started from, and no path of this
+    // copy, where no result of that update ever stands; and no run of the engine.
+    // Rejects a command that prints the library's text, which names a run id, and one that names
+    // the copy's `result`.
     let (elsewhere, again, said) = request_elsewhere(&case, until).await;
     assert_eq!(again.code(), Some(3), "{said}");
     let open = format!(
         "factory-runtime: request {id} did not start: the namespace {} holds an open update of \
-         this id, and an id serves one update; its result will stand at the result's path that \
-         its own request named, which is {} where that update was started from this file and \
-         the file has not changed since\n",
+         this id, and an id serves one update; its result will stand at {}, the result's path \
+         that its own request named\n",
         case.namespace,
-        elsewhere.path().join("result.json").display()
+        case.path("result.json").display()
     );
     assert_eq!(said, open);
     drop(elsewhere);
@@ -708,8 +732,9 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     let closed = format!(
         "factory-runtime: request {id} did not start: the namespace {} holds an update of this \
          id that has ended, and an id serves one update; where it wrote a result, that result \
-         stands at the `result` of the file it was started from\n",
-        case.namespace
+         stands at {}, the `result` of the file it was started from\n",
+        case.namespace,
+        case.path("result.json").display()
     );
     assert_eq!(said, closed);
     // A second request of the file itself, from its own directory, the rerun of the example:
@@ -729,6 +754,24 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     );
     assert_eq!(case.log("rerun"), stands);
     assert_eq!(case.out("rerun"), "");
+    // A request of the id in the same directory that names another `result`, where nothing
+    // stands: the runs of the id refuse it, and the server's word names the path where the
+    // update's result stands. Rejects a line that reads the second file's path as the update's,
+    // which says of a completed update that it ended with no result.
+    let text = fs::read_to_string(case.path("request.json")).expect("read the request");
+    let text = text.replace("\"result.json\"", "\"other.json\"");
+    let other = case.dir.write("other-request.json", &text);
+    let other = other.to_str().expect("a UTF-8 path");
+    let again = case.start("other", &["request", other]).wait(until).await;
+    assert_eq!(again.code(), Some(3));
+    let stands = format!(
+        "; the update of this id has ended; where it wrote a result, that result stands at {}, \
+         the `result` of the file it was started from\n",
+        case.path("result.json").display()
+    );
+    let said = case.log("other");
+    assert!(said.ends_with(&stands), "{said}");
+    assert!(!said.contains("with no result"), "{said}");
 }
 
 /// Each command in a namespace that the server does not hold ends at status 1, `request` at 3,
@@ -948,8 +991,9 @@ async fn a_reported_success_over_an_unchanged_target_fails_the_verification() {
     assert_eq!(case.out("request"), outcome);
     let failed = format!(
         "factory-runtime: the files that the runs of the applier and of the verifier wrote, \
-         their instructions, their output and any evidence, stand under {}\n",
-        case.path("runs/unchanged-target").display()
+         their instructions, their output and any evidence, stand under {}; {}\n",
+        case.path("runs/unchanged-target").display(),
+        runs_in_the_record(id)
     );
     let said = format!("{}{failed}", waits(&case, id));
     assert_eq!(case.log("request"), said);
@@ -1024,8 +1068,9 @@ async fn a_failed_application_fails_the_update_with_the_change_read_absent() {
     assert_eq!(case.out("request"), outcome);
     let failed = format!(
         "factory-runtime: the files that the runs of the applier wrote, their instructions, \
-         their output and any evidence, stand under {}\n",
-        case.path("runs/failed-application").display()
+         their output and any evidence, stand under {}; {}\n",
+        case.path("runs/failed-application").display(),
+        runs_in_the_record(id)
     );
     let said = format!("{}{failed}", waits(&case, id));
     assert_eq!(case.log("request"), said);
