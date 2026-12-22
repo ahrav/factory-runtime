@@ -235,6 +235,9 @@ members_of() {
 # where the job or a member of its group that has not ended stands behind the KILL's wait. Behind
 # a group it stops what is left of the job's session the same way: the commands that the job
 # started in groups of their own.
+# A member's id is signalled as the scan read it: the list keeps no start of a member, so where a
+# member ends and the kernel gives its id to another process between the scan and the signal, the
+# signal reaches that process.
 stop() {
     local deadline name grace
     for name in TERM KILL ''; do
