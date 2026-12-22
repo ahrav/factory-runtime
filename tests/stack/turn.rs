@@ -11,6 +11,7 @@ use super::stopped_holder::{counted, counts, rests};
 use super::*;
 use factory_runtime::update::record::{Summary, WorkState};
 use factory_runtime::workflow::{send_change, Allocation, Change, Sent, ALLOCATION_ID};
+use futures::StreamExt;
 use temporalio_client::WorkflowSignalOptions;
 use temporalio_common::data_converters::RawValue;
 use temporalio_common::protos::temporal::api::common::v1::Payload;
@@ -112,7 +113,7 @@ impl Case {
 /// case says so in one line, and holds that the run turned and that the read-out behind the turn
 /// equals the one ahead.
 ///
-/// Then tells of made-up duties, 16 at a time, reach the runs that follow, until the engine has
+/// Then tells of made-up duties, 16 at a time with no rest between, reach the runs that follow, until the engine has
 /// refused a turn since a tell waited and that run has turned at a later task all the same. The
 /// read-out counts each duty that was told. A tell above the server's bound of a signal's input,
 /// 2 MiB, is refused at the server, and the read-out behind it is the one ahead of it.
@@ -161,17 +162,19 @@ async fn a_run_past_the_suggestion_turns_at_its_next_task_and_a_refused_turn_los
     let send = |input| allocation.signal(Allocation::tell, input, WorkflowSignalOptions::default());
     let mut told = 0;
     loop {
-        let sixteen = (told..told + 16).map(|n| send(tell(format!("made-{n}"), "reports")));
-        for sent in within(until, futures::future::join_all(sixteen)).await {
+        let tells = (told..told + 64).map(|n| send(tell(format!("made-{n}"), "reports")));
+        let sends = futures::stream::iter(tells).buffer_unordered(16);
+        for sent in within(until, sends.collect::<Vec<_>>()).await {
             sent.expect("send a tell");
         }
-        told += 16;
-        let runs = case.rested(&first, until).await;
+        told += 64;
+        let runs = case.runs(&first, until).await;
         let (_, turned) = runs.split_last().expect("a run");
         if turned.iter().any(|events| refused(events)) {
             break;
         }
     }
+    case.rested(&first, until).await;
     let read = case.read_out("allocation", until).await;
     assert_eq!(counted(&read), counts(&[("ada", "idle", told)]));
 
