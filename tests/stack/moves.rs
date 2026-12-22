@@ -52,9 +52,9 @@ async fn a_duty_moved_to_its_count_is_refused_one_move_more_and_ends_with_its_re
         assert_eq!(more.wait(until).await.code(), Some(1));
     }
     let refused = format!(
-        "factory-runtime: request {id}: no further move: under this request a duty has 55 moves, \
-         two applications or reads counted as one, which keep room for the reply inside the \
-         bounds of the engine, 52428800 bytes and 51200 events of history and 2000 updates, and \
+        "factory-runtime: request {id}: no further move: under this request a history holds 55 \
+         moves with room for the reply, two applications or reads counted as one, inside the \
+         bounds of the engine, 52428800 bytes and 51200 events, and \
          the record opened 55 installs, 0 applications and 0 reads; the duty stays at version \
          56, the deadline of the duty alone still moves it, to the successor, and what remains \
          is the answer of {holder} or the deadline of the request\n"
