@@ -2250,14 +2250,15 @@ pub fn open(record: &Record) -> Vec<Open> {
 
 /// Whether `record` stands at a safe pause (the parent's D4): it is not closing, what it keeps
 /// open names its deadlines' timers and the awaited answer and nothing else, no action reads
-/// `open`, and each
-/// action that reads `unknown` owes nothing by the writer's own test, `Record::owed`, by which
-/// a duty that ends over it does not close: a read behind it stated the change present or
-/// absent, and a later version's install fences it where it is an application. The timer of a
-/// next attempt is no deadline's: a record that waits for one stands between two attempts on
-/// the target, whose next is an install, an application or a read, and is refused with that
-/// timer named. The refusal names
-/// the close, the first other item it keeps open, or the first action that reads `open` or owes.
+/// `open`, and each action that reads `unknown` owes nothing by the writer's own test,
+/// `Record::owed`, by which a duty that ends over it does not close: a read behind it stated the
+/// change present or absent, and a later version's install fences it where it is an application.
+/// A safe pause is a moment at which the record owes the target no action of its own accord, and
+/// a wait between two attempts is an action that is decided and only deferred, so a record that
+/// waits to try an install, an application or a read again is refused, with the attempt's timer,
+/// its due moment and the kind it waits for named (issue 135). An install that spent its
+/// attempts waits for nothing. The refusal names the close, the first other item the record keeps
+/// open, or the first action that reads `open` or owes.
 pub fn safe_pause(record: &Record) -> Result<(), String> {
     if let Some(Opened::Closing(stage)) = &record.opened {
         let stage = stage.name();
@@ -2271,7 +2272,14 @@ pub fn safe_pause(record: &Record) -> Result<(), String> {
         item => matches!(item, Open::Answer),
     };
     if let Some(item) = open.iter().find(|item| !rests(item)) {
-        return Err(format!("the record keeps open: {}", record.describe(item)));
+        let waits = match (item, record.next()) {
+            (Open::Timer { .. }, Some(kind)) => format!(", the wait for its next {kind}"),
+            _ => String::new(),
+        };
+        return Err(format!(
+            "the record keeps open: {}{waits}",
+            record.describe(item)
+        ));
     }
     let unsettled = |a: &&Action| a.outcome == "open" || record.owed(a);
     if let Some(action) = record.actions.iter().find(unsettled) {

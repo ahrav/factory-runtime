@@ -70,7 +70,8 @@ transfer: ends at 0 where the record took the next version and its holder, at 1 
 update refused it, and at 3 with no connection or no outcome in 15 seconds.
 record: writes the update's record as a worker returns it, and waits up to 15 seconds for one.
 export: writes the checkpoint directory --to names, which must not stand, at a safe pause of
-the update, and refuses outside one.
+the update, and refuses outside one, as while the update waits for its next run behind one that
+failed.
 next: reads the checkpoint directory --from names with no server and prints the next safe
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.
 ";

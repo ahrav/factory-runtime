@@ -57,7 +57,7 @@ program and knows which side of its target it reads, so the condition is its own
 can state a bound on its lateness: that would bring forward a second read behind the wait, or a
 lateness that the request states and the runtime waits out ahead of a read that counts.
 
-## 2026-12-22: A record that waits for its next attempt reads in by its due moment and stands at no safe pause
+## 2026-12-22: A record that holds a retry or waits for one reads in by the wait's due moment
 
 **Decision:** the read-in of a record (the entry "A checkpoint is a directory read with no
 engine, and its digest is SHA-256 by `aws-lc-rs`") holds a retry to the wait: an install, an
@@ -65,22 +65,33 @@ application or a read behind a failed one of its kind that its version counts st
 first task at or behind its due moment, 1 second behind the first such end and 2 seconds behind
 the second, so that no entry of a later millisecond than the due moment's stands ahead of its
 start; behind any other end an entry stands at that end, as before. A stage that runs keeps an
-entry open or waits for its next attempt, by the writer's own test. The attempt's timer is no
-deadline's: `record::safe_pause` refuses a record that keeps it open, with the timer named, so
-`export` and `next` refuse a record between two attempts as they refuse one whose action runs,
-and the list of the states at a safe pause stays the one of the entry "A checkpoint is written
-by a command of its own, at a safe pause, from two reads, durable ahead of its rename". The due
-moment of the attempt's timer reads in to the millisecond, as each moment does.
+entry open or waits for its next attempt, by the writer's own test. The due moment of the
+attempt's timer reads in to the millisecond, as each moment does.
 
 **Reason:** the read-in holds the entries to the writer's rules, and the writer no longer opens
 a retry in the task that read a failed end; a reader that kept the earlier rule would refuse
-every record that holds a retry. The safe pause: behind the wait the next action is an install,
-an application or a read on the target, for which `next` has no line, and ahead of the wait
-those instants stood inside one task, where no export fell; refusing them keeps what a
-checkpoint can hold as it was, at the price of a refusal for a second or two, which the
-caller's second call answers. Weighed and set aside: the wait as a safe pause by the letter of
-the predicate, timers alone, which adds states that `next` would have to refuse or to name by
-new lines, and a set whose next action is an attempt on the target.
+every record that holds a retry. A record at a safe pause can hold a retry behind it, so a
+checkpoint meets this.
 
-**What would change it:** a line of `next` for an install's, an application's or a read's next
-attempt, or waits long enough that an operator cannot find a pause between them.
+**What would change it:** another rule of the writer for the moment of a retry.
+
+## 2026-12-22: A wait between two attempts is no safe pause
+
+**Decision:** `record::safe_pause` refuses a record that waits to try an install, an application
+or a read again, so `export` and `next` refuse it, at any moment. The refusal is the function's
+own form, "the record keeps open: ", with the attempt's timer, its due moment and the kind it
+waits for: `timer attempt <due>, the wait for its next install`, `apply` or `verify`. A duty
+whose install spent its attempts waits for nothing and stays at a safe pause, as before the
+wait. This reads the predicate of the parent's D4, "timers and the awaited answer and nothing
+else", for a timer that the sentence did not know: its timers are the two deadlines'.
+
+**Reason:** a safe pause is a moment at which the record owes the target no action of its own
+accord, and a wait is an action on the target that is decided and only deferred. The export is
+refused for 1 or 2 seconds, which the caller's second call answers, and `next` needs no line for
+a deferred attempt. Ahead of the wait those instants stood inside one task, where no export
+fell, so what a checkpoint can hold stays as it was. Weighed and set aside: the wait as a safe
+pause by the letter of the sentence, timers alone. The transition of a due attempt's timer takes
+that timer out of nothing, since the driver's step opens the attempt, so `next` behind the due
+moment would loop over it, or need a line for an action on the target that no reader may start.
+
+**What would change it:** an adopter that must export inside a wait.

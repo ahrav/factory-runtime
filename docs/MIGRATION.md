@@ -372,11 +372,16 @@ entry `open`, and both refuse it with the entry named
 (`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`;
 `a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`, by `next`). A record that
 waits for its next attempt behind a failed one (issue 135) keeps that attempt's timer open and
-no action: it stands between two attempts on the target, its next action is an install, an
-application or a read, for which `next` has no line, and both refuse it with the timer named;
-the wait lasts a second or two, and the caller's second call is the retry
+no action, and is at no safe pause: at one the record owes the target no action of its own
+accord, and the wait is an action on the target that is decided and only deferred. Both refuse
+it with the timer, its due moment and the kind it waits for named, `install`, `apply` or
+`verify`; the wait lasts a second or two, and the caller's second call is the retry
 (`a_retry_behind_a_failed_install_stands_at_its_due_moment_and_its_wait_is_no_safe_pause`, by
-`next`; no case shows the export's refusal of it). At this
+`next`;
+`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`, by the
+export's function; `a_wait_for_the_next_attempt_is_no_safe_pause_and_a_spent_install_is_one` in
+`tests/transitions.rs`, for each kind). A duty whose install spent its attempts waits for
+nothing and stays at a safe pause, as the last case holds. Beside it, at this
 base two states pass it:
 
 - an instruction stands and its answer is awaited, with the duty's deadline due or not

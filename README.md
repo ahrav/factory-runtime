@@ -644,7 +644,9 @@ there, it takes 600 less them.
 
 `export` writes the update's checkpoint at the directory `--to` names, which must not stand,
 while the update is at a safe pause: its instruction stands and its answer is awaited, or it is
-closed with its reply ended and no action open. It takes the record by the query that `record`
+closed with its reply ended and no action open. An update that waits for its next attempt behind
+a failed install, application or read is at none, and the refusal names that wait and its due
+moment, 1 or 2 seconds behind that failure. It takes the record by the query that `record`
 uses, twice, and writes `record.json`, a copy of each instruction and evidence file the record
 names and the manifest in a new directory beside `--to`, which one rename puts in place. It
 ends at status 0 with one line that names `--to`. Outside a safe pause, where `--to` stands,
