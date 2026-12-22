@@ -65,20 +65,24 @@ them:
 
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
 it starts the scripts in its own working directory. It splits each command into words at blank
-space, so a script is named by a path free of blanks. On SIGTERM, SIGINT or SIGHUP it takes no new
-task, waits for the scripts it runs, reports them and ends at status 0, also where it was started
-with that signal ignored, as `nohup` starts it with SIGHUP, and it takes SIGCHLD from an inherited
-ignore, so that each script's process is left to its wait: a worker that is to outlive its
-terminal is started in a session of its own, as `setsid` starts it, where no hangup of the
-terminal reaches it. The stop goes to the worker's process alone, and whoever sends it waits
-longer than a script's 60 seconds before it kills, with time behind the script for the worker's
-syncs and its report, which have no bound of their own: a signal that reaches a script as well
-ends that script, whose failure the worker then reports, and a worker killed over an open
+space, so a script is named by a path free of blanks. It keeps no run of a workflow between tasks:
+each workflow task replays the update's history whole, at the tasks' own times, so an answer, a
+timer's end or an activity's end is judged in the task that reads it also where a read of the
+record reached a worker ahead of that task. The price is time on a long history, and the worker
+holds one update's run at a time, so its updates' tasks and reads take turns. On SIGTERM, SIGINT or
+SIGHUP it takes no new task, waits for the scripts it runs, reports them and ends at status 0, also
+where it was started with that signal ignored, as `nohup` starts it with SIGHUP, and it takes
+SIGCHLD from an inherited ignore, so that each script's process is left to its wait: a worker that
+is to outlive its terminal is started in a session of its own, as `setsid` starts it, where no
+hangup of the terminal reaches it. The stop goes to the worker's process alone, and whoever sends
+it waits longer than a script's 60 seconds before it kills, with time behind the script for the
+worker's syncs and its report, which have no bound of their own: a signal that reaches a script as
+well ends that script, whose failure the worker then reports, and a worker killed over an open
 application loses its outcome. Under systemd that is `KillMode=mixed` with `TimeoutStopSec` above
 60 seconds, since the default `KillMode=control-group` signals the scripts with the worker; a
 container runtime's default of 10 seconds ahead of its kill is too short. The tree ships no unit
-file. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts nothing again
-by itself: until a worker of the namespace runs, the update stays open.
+file. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts nothing again by
+itself: until a worker of the namespace runs, the update stays open.
 
 The stop relies on the server's dynamic configuration key
 `frontend.enableCancelWorkerPollsOnShutdown`, which the local stack sets. A worker reads it once,
@@ -139,7 +143,8 @@ request that waits for its worker, of a worker that starts behind the request's 
 linked `assignments` directory, of a worker stopped over an open application, of a request file
 that the reader refuses, which fails the update ahead of every activity, of a result named as the
 runtime's directory `runs`, which the activities refuse, of an answer that waits with the start,
-and of the record read out at three moments, and beside the cases of the authority version: two
+of the record read out at three moments, and of a read of it under way behind a killed worker,
+across an answer and across the duty's timer, and beside the cases of the authority version: two
 competing transfers, one answer delivered twice, a worker killed and started again behind the
 duty's deadline, one workflow task that holds a transfer with an answer and timers in four ways, a
 transfer in one task with an application's end, a transfer behind the handoff, a transfer that no
@@ -193,7 +198,10 @@ instruction and replying each have up to 3 attempts of 60 seconds. An attempt th
 no report of its run, past its bound or stopped at it, behind a missed heartbeat, never
 started,
 or left open at a transfer or the update's end, ends `unknown`, and its later report counts for
-nothing. What an applier or a verifier prints stays in `output.log` in its attempt's directory,
+nothing. A start of an attempt that the host refuses, for want of a thread, is a failed attempt
+and runs nothing later, and an attempt whose work begins once the time the engine allowed it
+has passed, counted on the worker's monotonic clock from the work's arrival, starts no command.
+What an applier or a verifier prints stays in `output.log` in its attempt's directory,
 `runs/<id>/apply/attempt-<n>` or `runs/<id>/verify/attempt-<n>` beside the result. Where a
 command ends above status 0 or writes no evidence, its stage's failure in the engine's history
 holds the command's end and that file's path, and no line of the output.
@@ -324,8 +332,10 @@ update is then taken when a worker returns, unless the server lost it, and the s
 again or `record` settles it; behind 2,000 transfers of one duty the server refuses each further
 one, and the command still ends at status 3 (issue 127). A read of the record of an open update
 that is under way while no
-worker serves the update can make the next worker judge an answer or a deadline that arrived
-meanwhile at an earlier task's time (issue 122), so a reader starts a worker and lets it take its
+worker serves the update is answered in a pass of its own, at an earlier task's time, and can
+show an answer or a deadline that arrived meanwhile as no task judges it, such as the owner's
+answer as counted where the task that reads it refuses it (issue 122); the update's tasks judge
+them at their own times, whatever the read showed. So a reader starts a worker and lets it take its
 first task before it reads the record of an open update. Status 0
 says nothing of the target. The duty's
 deadline hands the duty to the successor by the same step, once, at the first workflow task at or
@@ -698,7 +708,11 @@ The platforms: Linux on arm64 or amd64; no run of the checks stands on amd64, as
 
 The package's version, `0.1.0`, names the release `v0.1.0`, whose tag a maintainer makes behind
 its landing and whose notes stand in [release/notes/v0.1.0.md](release/notes/v0.1.0.md);
-[docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked. The request and
+[docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked. A release's
+evidence is written as records under `release/evidence/v<version>/`, which `cargo test` holds to
+their table where they stand, and [docs/ADOPTION.md](docs/ADOPTION.md) says which kinds of
+evidence each use rests on, which record stands for each kind, and which steps a factory can
+remove. The request and
 result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
 promises nothing from one release to the next, so a party pins a release. Of the binary's
 commands that contract holds three, `worker`, `request` and `answer`; `transfer`, `record` and
@@ -725,4 +739,8 @@ lays and builds its own again.
 ## Public text
 
 Every text of this repository is public. Commits, issues, logs and release artifacts hold 0
-credentials, internal identifiers, raw traces and run records.
+credentials, internal identifiers, raw traces and run records. A release's record under
+`release/evidence/` is no such run record but a statement written for publication from a run: its
+commit, platform, commands, statuses and counts, and no output as it was printed, no name of a
+host, an account or a session, no path under a home or a temporary directory and no measured
+figure.
