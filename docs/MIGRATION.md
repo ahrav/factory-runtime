@@ -548,7 +548,7 @@ the duty completes behind two exports and a refused one).
 ## What must finish ahead of a migration
 
 In this section a case named with `resume::` ahead of it stands in `tests/checkpoint/resume.rs`;
-`three_duties_move_between_two_installations` and the two cases behind it stand in
+`three_duties_move_between_two_installations` and the three cases behind it stand in
 `tests/stack/checkpoint.rs` and run on the stack of `./check.sh`; and
 `a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else` stands in
 `tests/transitions.rs`.
@@ -662,7 +662,8 @@ transfer is refused with the open install named, so a transfer of a duty that wa
 sent again once that install has returned
 (`resume::a_transfer_waits_for_the_return_of_an_install_behind_the_resume`). The handoff that the
 duty's deadline makes is held to the task that reads that return
-(`resume::the_duty_deadlines_handoff_waits_for_the_return_of_an_install_behind_the_resume`). At
+(`resume::the_duty_deadlines_handoff_waits_for_the_return_of_an_install_behind_the_resume`,
+`a_resumes_install_outlasts_the_duty_deadline_and_the_driver_does_not_spin`). At
 the request's deadline an install that is open runs to its own end, 60 seconds from its start at
 most: behind its return the close takes its version, reads the target and fixes the failed result;
 behind any other end the duty ends with a closed record and no result
