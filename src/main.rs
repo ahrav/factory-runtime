@@ -346,18 +346,21 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         None => match runs.symlink_metadata() {
             Err(e) if e.kind() == ErrorKind::NotFound => None,
             // Made from the files ahead of the connection, so it states no more than they show.
-            Ok(_) => Some(format!(
-                "{}: the runs of this id stand beside the result: an update of this id ran or \
-                 runs from this directory, open or ended, and an id serves one update; where it \
-                 is open, {}",
-                runs.display(),
-                stands(path)
+            Ok(_) => Some((
+                format!(
+                    "{}: the runs of this id stand beside the result: an update of this id ran or \
+                     runs from this directory, open or ended, and an id serves one update; where \
+                     it is open, {}",
+                    runs.display(),
+                    stands(path)
+                ),
+                None,
             )),
             // A lookup that fails refuses ahead of any connection, as one of the result's path does.
             Err(e) => return Err(format!("{}: {e}", runs.display())),
         },
     };
-    if let Some(refused) = standing {
+    if let Some((refused, next)) = standing {
         // The connection and the look behind it end at one moment, so a server that stalls holds
         // no refusal: where no word came by then, the refusal has none of the update.
         let by = tokio::time::Instant::now() + REPLY_MARGIN;
@@ -366,7 +369,7 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
             Ok(Ok((target, client))) => heard(&client, &target, &request, by).await,
             _ => None,
         };
-        return Err(later(refused, held));
+        return Err(later(refused, held.or(next)));
     }
     let (target, client) = connect().await?;
     let wait = Duration::from_secs(request.deadline_seconds()) + REPLY_MARGIN;
@@ -684,49 +687,51 @@ fn later(refused: String, held: Option<String>) -> String {
 /// result, which that update wrote, it also says what a further update of the change takes, or,
 /// where the result states the change `applied`, that the target holds it; where the result reads
 /// `unread`, it says first that the target can hold it.
-fn standing(path: &Path, readable: bool, file: &Path, id: &str) -> String {
+fn standing(path: &Path, readable: bool, file: &Path, id: &str) -> (String, Option<String>) {
     let earlier = readable
         .then(|| io::read_to_string(io::Read::take(File::open(path).ok()?, RESULT_BYTES + 1)).ok())
         .flatten()
         .filter(|text| text.len() as u64 <= RESULT_BYTES)
         .and_then(|text| UpdateResult::parse(text.as_bytes()).ok())
         .filter(|result| result.id == id);
-    match earlier {
-        Some(result) => {
-            let ended = match result.outcome {
-                Outcome::Completed => "completed".to_owned(),
-                Outcome::Failed(stage) => {
-                    let failed = failed_at(stage, result.effect);
-                    let unread = match result.effect {
-                        Some(Effect::Unread) => {
-                            ": the target can hold the change, whole or in part, so read it first"
-                        }
-                        _ => "",
-                    };
-                    match result.effect {
-                        Some(Effect::Applied) => format!("{failed}: the target holds the change"),
-                        _ => format!(
-                            "{failed}{unread}; an id serves one update and the runtime replaces \
-                             no result: a further update of the change takes a new `id` in {}, and \
-                             another `result` there or this one moved away",
-                            file.display()
-                        ),
-                    }
-                }
-            };
-            format!(
-                "{}: a file stands at the result's path: the result of request {id}, which \
-                 {ended}",
-                path.display()
-            )
+    let (ended, next) = match earlier.map(|result| (result.outcome, result.effect)) {
+        Some((Outcome::Completed, _)) => ("completed".to_owned(), None),
+        Some((Outcome::Failed(stage), effect)) => {
+            let failed = failed_at(stage, effect);
+            let next = format!(
+                "an id serves one update and the runtime replaces no result: once the update of \
+                 this id has ended, a further update of the change takes a new `id` in {}, and \
+                 another `result` there or this one moved away",
+                file.display()
+            );
+            match effect {
+                Some(Effect::Applied) => (format!("{failed}: the target holds the change"), None),
+                Some(Effect::Unread) => (
+                    format!(
+                        "{failed}: the target can hold the change, whole or in part, and can \
+                         still change while an applier of that update runs, so read it once none \
+                         can write"
+                    ),
+                    Some(next),
+                ),
+                Some(Effect::Absent) | None => (failed, Some(next)),
+            }
         }
-        None => format!(
-            "{}: a file stands at the result's path, and the runtime replaces no result: move \
-             it away, or name another `result` in {}",
-            path.display(),
-            file.display()
-        ),
-    }
+        None => {
+            let refused = format!(
+                "{}: a file stands at the result's path, and the runtime replaces no result: move \
+                 it away, or name another `result` in {}",
+                path.display(),
+                file.display()
+            );
+            return (refused, None);
+        }
+    };
+    let refused = format!(
+        "{}: a file stands at the result's path: the result of request {id}, which {ended}",
+        path.display()
+    );
+    (refused, next)
 }
 
 /// The refusal of a request whose id the namespace has seen. The server refuses the start alike

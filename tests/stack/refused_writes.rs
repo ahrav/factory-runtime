@@ -505,6 +505,51 @@ async fn a_result_whose_directory_cannot_be_read_stands_open_until_it_can() {
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
 }
 
+/// The failed assignment result is visible while the first `request` is still running.
+/// The later `request` reports the open update under the failed request's `id`.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_failed_result_over_an_open_update_names_no_further_update() {
+    let id = "failed-unsynced";
+    let case = counting(id, 2, 4).await;
+    fs::create_dir(case.path("runs")).expect("make the runs directory");
+    lay_logs(&case, "request-later");
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline + REPLY_MARGIN;
+
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    let mode = Mode::set(case.dir.path().to_path_buf(), 0o300);
+    if fs::read_dir(case.dir.path()).is_ok() {
+        eprintln!("the directory reads under mode 300 here: case passed over");
+        return;
+    }
+    case.wait_for("result.json", until).await;
+    let file = case.path("request.json");
+    let file = file.to_str().expect("a UTF-8 path");
+    let later = case
+        .start("request-later", &["request", file])
+        .wait(until)
+        .await;
+    let first = request.child.try_wait().expect("look at request");
+    drop(mode);
+    let status = request.wait(until).await;
+
+    let told = told_by(&case, "request-later");
+    assert_eq!(later.code(), Some(3), "the later request said {told:?}");
+    let path = case.path("result.json");
+    let refused = format!(
+        "factory-runtime: {0}: a file stands at the result's path: the result of request {id}, \
+         which failed at assignment; the update of this id is open, and its result stands at {0}\n",
+        path.display()
+    );
+    assert_eq!(told, refused);
+    assert_eq!(first, None, "the first request ended ahead of the sync");
+    assert_eq!(status.code(), Some(1), "request ended with {status}");
+    assert_eq!(case.result(id).outcome, Outcome::Failed(Stage::Assignment));
+}
+
 /// Another request's result, as its writer leaves it.
 const OTHER_RESULT: &str = r#"{"version": 0, "id": "another-update", "outcome": "completed",
   "answered_by": "ada", "evidence": "/evidence.md", "live_adoption": "pending"}

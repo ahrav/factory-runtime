@@ -673,17 +673,24 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     // a word that calls the update ended, or reads the second file's path as the update's.
     let text = fs::read_to_string(case.path("request.json")).expect("read the request");
     let named = |result: &str| text.replace("\"result.json\"", &format!("\"{result}\""));
-    let early = case.dir.write("early-request.json", &named("verify.sh"));
+    let early = case.dir.write("early-request.json", &named("early.json"));
     let early = early.to_str().expect("a UTF-8 path");
+    let failed = format!(
+        r#"{{"version": 0, "id": "{id}", "outcome": "failed", "failed_stage": "application",
+        "answered_by": "ada", "effect": "absent", "evidence": "/evidence.md",
+        "live_adoption": "pending"}}"#
+    );
+    let held = case.dir.write("early.json", &failed);
     let again = case.start("early", &["request", early]).wait(until).await;
     assert_eq!(again.code(), Some(3));
     let stands = format!(
-        "; the update of this id is open, and its result will stand at {}, the result's path that \
-         its own request named\n",
+        "factory-runtime: {}: a file stands at the result's path: the result of request {id}, \
+         which failed at application, effect absent; the update of this id is open, and its \
+         result will stand at {}, the result's path that its own request named\n",
+        held.display(),
         case.path("result.json").display()
     );
-    let said = case.log("early");
-    assert!(said.ends_with(&stands), "{said}");
+    assert_eq!(case.log("early"), stands);
 
     // The options of `answer` in the order other than the usage's.
     let answered = case

@@ -176,7 +176,8 @@ fn request_tells_how_the_update_of_its_id_ended_where_its_result_stands() {
     // What stands behind the result's id, and whether the line says what a further update takes.
     let absent = "failed at application, effect absent";
     let unknown = "failed at application, effect unread: the target can hold the change, whole or \
-                   in part, so read it first";
+                   in part, and can still change while an applier of that update runs, so read it \
+                   once none can write";
     let held = "failed at application, effect applied: the target holds the change";
     let cases = [
         (completed, false, Some(("completed", false))),
@@ -203,9 +204,9 @@ fn request_tells_how_the_update_of_its_id_ended_where_its_result_stands() {
         assert_eq!(output.status.code(), Some(3), "{standing}");
         let stderr = String::from_utf8_lossy(&output.stderr);
         let further = format!(
-            "; an id serves one update and the runtime replaces no result: a further update of \
-             the change takes a new `id` in {file}, and another `result` there or this one moved \
-             away"
+            "; an id serves one update and the runtime replaces no result: once the update of \
+             this id has ended, a further update of the change takes a new `id` in {file}, and \
+             another `result` there or this one moved away"
         );
         let told = match ended {
             Some((ended, next)) => format!(

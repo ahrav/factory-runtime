@@ -146,7 +146,9 @@ or the server gave no answer to the wait, and then it says where the result stan
 stand, and where it started no update or its start got no answer. The same
 file asks again: a later `request` of it starts nothing, ends at status 3, and says whether the
 update of its id is open or how it ended, behind a failed result also what a further update of
-the change takes, or that the target holds the change already, and from a copy of the file in
+the change takes once this one has ended, that the target holds the change already, or, where no
+read found the effect, that the target can hold it and is read once no applier of that update can
+write, and from a copy of the file in
 another directory the result's path that the update's own request named; `record` shows how it
 stands. A request of a new `id`,
 once the server admits it, starts the change a second time. The result names the failed stage,
@@ -276,7 +278,8 @@ namespace keeps the closed update, and `request` refuses a result that stands at
 `result` path and an id whose `runs/<id>` its lookup finds beside the result, and ends at
 status 3 where that lookup fails other than on a missing entry, so `runs` must be searchable by
 the user that runs `request`. So a rerun in the directory of an earlier run takes, beside the
-new id, another `result`, or the earlier result moved away. A second `request` of the file starts
+new id, another `result`, or, once the earlier update has ended, its result moved away. A second
+`request` of the file starts
 nothing and says how the update of its id stands, while the server's namespace still holds that
 update or its result or its `runs/<id>` still stands.
 
