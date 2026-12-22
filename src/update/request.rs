@@ -3,6 +3,7 @@
 use super::format::{check_id, holds_string, refuse, Fields, FormatError};
 use super::holders::Holding;
 use super::result::{holds_result, names_a_file, STAGING};
+use crate::checkpoint::{access, extended};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -450,8 +451,9 @@ impl Request {
 /// Only an absolute path that resolves to a regular file, opened with no wait on a writer, whose
 /// handle is a regular file and gives the text's bytes and then its end, lends its bits: a file
 /// takes its read and write bits and owner read, and no execute bit; a directory takes owner `rwx`
-/// and its group and other bits, with search where read stands. Any other path, file or text, a
-/// missing text and a failed open or read among them, gives 600 and 700. A link is followed, as
+/// and its group and other bits, with search where read stands. A file that carries an extended
+/// ACL, or whose ACL cannot be asked for through that handle, lends its owner's bits alone. Any
+/// other path, file or text, a missing text and a failed open or read among them, gives 600 and 700. A link is followed, as
 /// the reader follows it; one of a process's own, such as `/dev/stdin`, resolves in the calling
 /// process. Neither mode holds
 /// a bit that the calling thread's umask masks, as `/proc/thread-self/status` gives it (no group
@@ -468,14 +470,15 @@ pub fn modes(request: &Path, text: Option<&str>) -> (u32, u32) {
 /// The modes that [`modes`] gives for `file`, opened at a request's path, and the request's `text`.
 pub(crate) fn handed(file: Option<fs::File>, text: Option<&str>) -> (u32, u32) {
     let lent = file.zip(text).and_then(|(file, text)| {
+        let list = extended(&file).unwrap_or(true);
         let entry = file.metadata().ok().filter(fs::Metadata::is_file)?;
         let mut bytes = Vec::new();
         file.take(text.len() as u64 + 1)
             .read_to_end(&mut bytes)
             .ok()?;
-        (bytes == text.as_bytes()).then_some(entry.mode())
+        (bytes == text.as_bytes()).then(|| access(entry.mode(), true, list))
     });
-    let bits = lent.map_or(0o600, |mode| mode & 0o777 | 0o400);
+    let bits = lent.map_or(0o600, |bits| bits | 0o400);
     let status = fs::read("/proc/thread-self/status").unwrap_or_default();
     let kept = !umask_in(&status).unwrap_or(0o077);
     let dirs = 0o700 | bits & 0o077 | (bits & 0o044) >> 2;

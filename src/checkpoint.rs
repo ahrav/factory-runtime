@@ -634,7 +634,7 @@ fn within(target: &Path, asked: u32, read: u32) -> Result<(), String> {
 /// Whether the open `file` carries an extended access ACL; a file system that keeps none gives
 /// `false`. `/proc` answers for a handle opened with no right to read as well; where it does not
 /// stand no ACL can be asked for, and this gives `true`, since one can have denied a reader.
-fn extended(file: &File) -> io::Result<bool> {
+pub(crate) fn extended(file: &File) -> io::Result<bool> {
     #[cfg(not(test))]
     let proc = "/proc";
     #[cfg(test)]
